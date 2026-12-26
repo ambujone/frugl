@@ -10,6 +10,7 @@ use crate::{Rows, Tokenizer};
 use std::path::Path;
 use std::sync::Arc;
 
+mod flint;
 mod granite;
 mod inkling2;
 mod minicpm5;
@@ -93,10 +94,10 @@ pub struct ToolCall {
 }
 
 /// Why tools are refused with a template other than those of Qwen3, Qwen 3.5,
-/// Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 and Inkling 2.
+/// Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3, Inkling 2 and Flint.
 const NO_TOOLS: &str = "frugl writes `tools`, `tool_calls` and the role \"tool\" only with the \
                         chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, \
-                        Nemotron 3 and Inkling 2. Take \
+                        Nemotron 3, Inkling 2 and Flint. Take \
                         one of those models or leave this conversation out";
 
 /// Why pictures are refused with a template that has no text for them.
@@ -117,7 +118,7 @@ const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-
                      Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off, the roles of \
                      Granite 3.3 and of OLMo 2 up to 13B, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
-                     the messages of Muse Glimmer 1.5 to the user";
+                     the messages of Flint and those of Muse Glimmer 1.5 to the user";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
 /// which raises an exception for it in transformers.
@@ -182,6 +183,11 @@ pub enum Template {
     /// `<|content_model_end_sampling|>`. frugl starts each reply as text, which
     /// the template leaves to the model.
     Inkling2,
+    /// The messages of Flint, each `<|ROLE|>CONTENT` with nothing after it.
+    /// A reply ends with the token that starts the next message: `<|user|>`, or
+    /// `<|observation|>` after a tool call. A system message lists the tools
+    /// before the first message that is not from the system.
+    Flint,
     /// Nanbeige 4.3's ChatML with its thinking turned off. A conversation
     /// that does not start with a system message gets `system`. Every reply
     /// keeps its think block, which is empty if the content has none and the
@@ -319,6 +325,7 @@ impl Template {
             | Template::Nemotron3 { .. } => &["<|im_start|>", "<|im_end|>"],
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Inkling2 => &inkling2::SPECIAL,
+            Template::Flint => &flint::SPECIAL,
             Template::Olmo2 => &["<|endoftext|>"],
             Template::Zaya => &["<bos>", "<|im_start|>", "<|im_end|>"],
             Template::MiniCpm5 => &["<s>", "<|im_start|>", "<|im_end|>"],
@@ -423,6 +430,15 @@ impl Template {
             }
             return Err(format!(
                 "the chat template writes Inkling 2's messages in a way that frugl cannot write. \
+                 {KNOWN}"
+            ));
+        }
+        if lit(flint::MARK) {
+            if flint::TEXTS.iter().all(|s| has(s)) {
+                return Ok(Template::Flint);
+            }
+            return Err(format!(
+                "the chat template writes Flint's messages in a way that frugl cannot write. \
                  {KNOWN}"
             ));
         }
@@ -613,6 +629,7 @@ impl Template {
             | Template::Nemotron3 { .. } => "<|im_end|>",
             Template::Granite3 => "<|end_of_text|>",
             Template::Inkling2 => "<|end_message|>",
+            Template::Flint => flint::END,
             Template::Olmo2 => "<|endoftext|>",
             Template::Llama3 { .. } => "<|eot_id|>",
             Template::Gemma3 => "<end_of_turn>",
@@ -638,6 +655,7 @@ impl Template {
             Template::Qwen4 => qwen4::REPLY,
             Template::Zaya => zaya::REPLY,
             Template::Inkling2 => inkling2::REPLY,
+            Template::Flint => flint::REPLY,
             Template::Granite3 => "<|start_of_role|>assistant<|end_of_role|>",
             Template::SmolLm3 => smollm3::REPLY,
             Template::Olmo2 => olmo2::REPLY,
@@ -709,6 +727,8 @@ impl Template {
             | Template::Nemotron3 { .. } => "<|im_end|>\n",
             Template::Qwen4 => qwen4::CLOSE,
             Template::Inkling2 => inkling2::CLOSE,
+            // The next message ends it.
+            Template::Flint => "",
             Template::Granite3 => "<|end_of_text|>\n",
             Template::Olmo2 => "<|endoftext|>\n",
             Template::Llama3 { .. } => "<|eot_id|>",
@@ -774,6 +794,10 @@ impl Template {
             Template::Qwen4 => qwen4::start(tools).text().0 + &chatml(system),
             Template::Inkling2 => {
                 let pieces = inkling2::start(system, tools);
+                pieces.iter().map(|p| p.text().0).collect()
+            }
+            Template::Flint => {
+                let pieces = flint::start(system, tools);
                 pieces.iter().map(|p| p.text().0).collect()
             }
             &Template::Nemotron3 { json, .. } => {
@@ -901,7 +925,9 @@ impl Template {
                 },
                 strip(&m.content),
             ),
-            Template::Qwen4 | Template::Inkling2 => unreachable!("its messages have parts"),
+            Template::Qwen4 | Template::Inkling2 | Template::Flint => {
+                unreachable!("its messages have parts")
+            }
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
                 strip(&m.content),
@@ -1169,9 +1195,15 @@ impl Template {
 
     /// Whether the template writes tools, tool calls and the results of
     /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4,
-    /// Nemotron 3, Granite 4.2 and Inkling 2 do.
+    /// Nemotron 3, Granite 4.2, Inkling 2 and Flint do.
     pub fn writes_tools(&self) -> bool {
-        matches!(self, Template::Qwen3 | Template::Inkling2) || self.tags().is_some()
+        matches!(self, Template::Qwen3 | Template::Inkling2 | Template::Flint)
+            || self.tags().is_some()
+    }
+
+    /// Whether the text of a message is read apart from the template's.
+    fn reads_apart(&self) -> bool {
+        matches!(self, Template::Qwen4 | Template::Inkling2 | Template::Flint)
     }
 
     /// The parts of a conversation, for a template whose own tokenizer reads the
@@ -1185,6 +1217,7 @@ impl Template {
         match self {
             Template::Qwen4 => Some(qwen4::render(messages, tools, reply)),
             Template::Inkling2 => Some(inkling2::render(messages, tools, reply)),
+            Template::Flint => Some(flint::render(messages, tools, reply)),
             _ => None,
         }
     }
@@ -1194,6 +1227,7 @@ impl Template {
         match self {
             Template::Qwen4 => Some(qwen4::message(m)),
             Template::Inkling2 => Some(inkling2::message(m, &[])),
+            Template::Flint => Some(flint::message(m)),
             _ => None,
         }
     }
@@ -1212,11 +1246,11 @@ impl Template {
     /// `text` for a message of `role`, so that nothing in it is a special
     /// token or one that this template writes. Only the template starts and
     /// ends messages and the results of tools. A reply stays as it is, since
-    /// it holds what a model wrote, and so does all text for Qwen 4 and
-    /// Inkling 2, whose messages are read apart from the template.
+    /// it holds what a model wrote, and so does all text for Qwen 4,
+    /// Inkling 2 and Flint, whose messages are read apart from the template.
     pub fn plain(&self, tk: &Tokenizer, role: Role, text: &str) -> String {
         match role {
-            _ if matches!(self, Template::Qwen4 | Template::Inkling2) => text.to_string(),
+            _ if self.reads_apart() => text.to_string(),
             Role::Assistant => text.to_string(),
             Role::Tool => {
                 let result = ["<tool_response>", "</tool_response>"];
@@ -1250,13 +1284,17 @@ impl Template {
     /// [`Template::tokens`]. The last reply that is learned follows what
     /// [`Template::reply`] writes, as in chat. The template of the larger
     /// Gemma 4 models writes their empty thought only there, so a model that
-    /// learned from its text alone would answer in chat as before.
+    /// learned from its text alone would answer in chat as before. Flint's
+    /// leaves the token that ends the last reply to the model.
     pub fn row_tokens(
         &self,
         tk: &Tokenizer,
         messages: &[Message],
         tools: &[String],
     ) -> Result<(Vec<u32>, Vec<bool>), String> {
+        if *self == Template::Flint {
+            return qwen4::tokens(tk, &flint::row(messages, tools)?);
+        }
         if let Some(parts) = self.parts(messages, tools, false) {
             return qwen4::tokens(tk, &parts?);
         }
@@ -2272,6 +2310,9 @@ impl Template {
         let end = end.ok_or_else(|| format!("tokenizer.json has no token {}", self.end()))?;
         let mut stops = tk.stops.clone();
         stops.push(end);
+        if *self == Template::Flint {
+            stops.extend(tk.added(flint::CALLED));
+        }
         Ok(stops)
     }
 }
@@ -2626,7 +2667,7 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 10] = [
+    const GOLDEN: [&str; 11] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
@@ -2637,6 +2678,7 @@ mod tests {
         include_str!("../tests/chat_golden_gemma4.json"),
         include_str!("../tests/chat_golden_inkling2.json"),
         include_str!("../tests/chat_golden_zaya.json"),
+        include_str!("../tests/chat_golden_flint.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2667,6 +2709,7 @@ mod tests {
             "Qwen4-35B-A3B" => Template::Qwen4,
             "Inkling-2-Mini" => Template::Inkling2,
             "ZAYA1.5-8B-Diffusion" => Template::Zaya,
+            "flint-v1.1" => Template::Flint,
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E4B-it-MLX-4bit" => Template::Gemma4 {
                 thought: false,
@@ -2798,7 +2841,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 29);
+        assert_eq!(models.len(), 30);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2834,7 +2877,7 @@ mod tests {
                 }
                 let safe = t.tokens(&tk, &messages, &tools, reply).unwrap().0;
                 // These read every message apart from the template, replies too.
-                let apart = matches!(t, Template::Qwen4 | Template::Inkling2);
+                let apart = t.reads_apart();
                 if !apart {
                     assert_eq!(safe, encoded(&messages, &tools, reply), "{model}");
                 }
@@ -3033,7 +3076,7 @@ mod tests {
             "<|end_of_role|>",
             "<|end_of_text|>",
         ];
-        let added = [&added[..], &inkling2::SPECIAL, more].concat();
+        let added = [&added[..], &inkling2::SPECIAL, &flint::SPECIAL, more].concat();
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
             .map(|(i, t)| format!("{}: {i}", crate::json::quote(t)))
@@ -3061,8 +3104,8 @@ mod tests {
 
     /// Chat starts a reply of the larger Gemma 4 models with an empty
     /// thought. In a row it is before the last reply that is learned and the
-    /// loss does not count it. The rows of other models are the template's
-    /// text.
+    /// loss does not count it. A row of Flint ends its last reply. The rows of
+    /// other models are the template's text.
     #[test]
     fn a_row_starts_its_last_reply_as_chat_does() {
         let tk = tokenizer(false, &[]);
@@ -3105,7 +3148,21 @@ mod tests {
             for (messages, tools, _, written) in cases {
                 if t != gemma && written.is_ok() {
                     let row = t.row_tokens(&tk, &messages, &tools);
-                    assert_eq!(row, t.tokens(&tk, &messages, &tools, false), "{model}");
+                    let mut want = t.tokens(&tk, &messages, &tools, false);
+                    if t == Template::Flint
+                        && let Some(m) = messages.last().filter(|m| m.role == Role::Assistant)
+                    {
+                        let called = !m.tool_calls.is_empty();
+                        let end = if called {
+                            "<|observation|>"
+                        } else {
+                            "<|user|>"
+                        };
+                        let (tokens, marks) = want.as_mut().unwrap();
+                        tokens.push(tk.added(end).unwrap());
+                        marks.push(m.learned);
+                    }
+                    assert_eq!(row, want, "{model}");
                 }
             }
         }
@@ -3877,12 +3934,13 @@ mod tests {
         dialog_reads(&Template::Qwen3_8, true);
     }
 
-    /// Qwen 4 and Inkling 2 read each message as its own tokens: none starts in the text
+    /// Qwen 4, Inkling 2 and Flint read each message as its own tokens: none starts in the text
     /// of the template and the name of a special token is text.
     #[test]
     fn a_message_is_read_apart_from_the_template() {
         dialog_reads(&Template::Qwen4, true);
         dialog_reads(&Template::Inkling2, true);
+        dialog_reads(&Template::Flint, true);
         let tk = tokenizer(false, &[("Ċ", "Ċ")]);
         let encode = |s: &str| tk.encoder().encode(s).unwrap();
         let user = [Message::new(Role::User, "\n<think>")];

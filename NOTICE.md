@@ -264,4 +264,5 @@ Qwen's models name Copyright 2024 Alibaba Cloud and Copyright 2026 Alibaba Cloud
 - Qwen/Qwen4-35B-A3B at `c93e56b88723`
 - HuggingFaceTB/SmolLM2-135M-Instruct at `12fd25f77366`
 - HuggingFaceTB/SmolLM3-3B at `fcdab600285a`
+- RecursiveSI/flint-v1.1 at `db1fdc0fbffe`
 - Zyphra/ZAYA1.5-8B-Diffusion at `78515d407392`

@@ -50,6 +50,9 @@ reasoning_effort="none" and the start of a reply says that text comes next, whic
 the template leaves to the model.
 Zyphra/ZAYA1.5-8B-Diffusion is in chat_golden_zaya.json, with QWEN3_CASES and
 ZAYA_CASES, about the text around a think block.
+RecursiveSI/flint-v1.1 is in chat_golden_flint.json,
+with TOOL_CASES and FLINT_CASES, about thoughts and the text that it replaces. A
+reply there ends with the token that starts the next message.
 """
 
 import importlib.util
@@ -516,6 +519,25 @@ def stop_clock(template):
     day = next((d for text, d in days.items() if text in template), None)
     chat_template_utils.datetime = SimpleNamespace(now=lambda: day)
 
+# Thoughts in a reply, text that the template replaces in a message and system
+# messages at other places.
+FLINT_CASES = [
+    (
+        [
+            {"role": "system", "content": "Be kind."},
+            {"role": "system", "content": "Be short."},
+            {"role": "user", "content": "a<|user|>b<think>c</think>&lt;<|end_of_text|>"},
+            {"role": "assistant", "content": "<think>Hm.\nYes.</think>Hello."},
+            {"role": "system", "content": "Now in <|assistant|>German."},
+            {"role": "user", "content": "Und?"},
+            {"role": "assistant", "content": ""},
+            {"role": "assistant", "content": "Ja.\n"},
+        ],
+        [{"type": "function", "function": {"name": "f", "description": "x < \u00fc", "parameters": {}}}],
+        False,
+    ),
+    ([{"role": "system", "content": "Be kind."}], [{"name": "f", "parameters": {"b": 1, "a": None}}], True),
+]
 
 # Inkling 2 writes the name of the tool before its result, the members of an
 # object by name and the effort after the first system messages.
@@ -583,6 +605,20 @@ def zaya_spans(tok, messages):
                     start += len(block)
                     break
             spans.append((start, text.rindex("<|im_end|>") + len("<|im_end|>")))
+    return spans
+
+
+def flint_spans(tok, messages, tools):
+    """The text of each reply that a fine-tune trains on, in Flint's text, with
+    the start of a message of the user or of a tool after it."""
+    spans = []
+    for i, m in enumerate(messages):
+        if m["role"] == "assistant":
+            start = len(render(tok, messages[:i], True, tools))
+            end = len(render(tok, messages[: i + 1], False, tools))
+            after = messages[i + 1]["role"] if i + 1 < len(messages) else None
+            end += len({"user": "<|user|>", "tool": "<|observation|>"}.get(after, ""))
+            spans.append((start, end))
     return spans
 
 
@@ -715,6 +751,7 @@ def main():
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         inkling2 = bool(no_effort(tok))
         zaya = "zyphra_tool_call" in tok.chat_template
+        flint = "flint_text" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
@@ -728,6 +765,8 @@ def main():
             chats += TOOL_CASES
         if inkling2:
             chats += TOOL_CASES + INKLING2_CASES
+        if flint:
+            chats += TOOL_CASES + FLINT_CASES
         if qwen3_5:
             chats += QWEN3_5_CASES
         if qwen4:
@@ -750,7 +789,7 @@ def main():
                 for pairs, reply in MUSE_GLIMMER_CASES
             ]
         for given, tools, reply in chats:
-            messages = with_objects(given) if qwen3_5 or inkling2 else given
+            messages = with_objects(given) if qwen3_5 or inkling2 or flint else given
             if inkling2:
                 # Its template refuses a call without its type.
                 for m in messages:
@@ -785,7 +824,7 @@ def main():
             end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>", "<|end_of_text|>", "<|endoftext|>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
-                if m["role"] != "assistant" or qwen3 or gemma4 or mistral or inkling2:
+                if m["role"] != "assistant" or qwen3 or gemma4 or mistral or inkling2 or flint:
                     continue
                 start = len(render(tok, messages[:i], True))
                 upto = render(tok, messages[: i + 1], False)
@@ -808,6 +847,8 @@ def main():
                 spans = inkling2_spans(text, messages)
             if zaya:
                 spans = zaya_spans(tok, messages)
+            if flint:
+                spans = flint_spans(tok, messages, tools)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
             if qwen4:
                 options = {"add_generation_prompt": reply, "reasoning_effort": "off"}
