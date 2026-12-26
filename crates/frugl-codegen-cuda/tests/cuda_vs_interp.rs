@@ -105,6 +105,8 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, other: bool
     // gcc does not see that a thread's index is below the size of its block
     // and warns of sums past the end of shared memory.
     flags.push("-Wno-array-bounds");
+    // One of random programs that compares a value with itself.
+    flags.push("-Wno-tautological-compare");
     flags.extend(["-DFRUGL_GEMM_PORTABLE", "-ffp-contract=off"]);
     if other {
         flags.push("-DFRUGL_CUDA_REVERSE");
@@ -598,6 +600,30 @@ fn quantized_matrix_vector_products() {
         GEMM_TOL,
     );
     assert_eq!(n.gemm, 10);
+}
+
+/// A sum of one product starts at zero as any other, so zero times a negative
+/// number does not give a negative zero, which a division would show.
+#[test]
+fn products_of_a_column_and_a_row_have_no_negative_zero() {
+    check(Case {
+        name: "zeros",
+        src: "input k: f32[2,64,1]
+input v: f32[2,1,64]
+%k = input(k) : f32[2,64,1]
+%v = input(v) : f32[2,1,64]
+%z = sub(%k, %k) : f32[2,64,1]
+%kv = matmul(%z, %v) : f32[2,64,64]
+%one = div(%v, %v) : f32[2,1,64]
+%all = broadcast(%one) : f32[2,64,64]
+%y = div(%all, %kv) : f32[2,64,64]
+output y = %y
+",
+        steps: 1,
+        seed: 7,
+        int_bounds: &[],
+        scalars: &[],
+    });
 }
 
 /// As values_with_names_of_c in c_vs_interp.rs.
@@ -1421,7 +1447,7 @@ fn short_rows_run_one_thread_each() {
         int_bounds: &[],
         scalars: &[],
     });
-    assert_eq!((n.threads, n.rows, n.serial), (5, 2, 0));
+    assert_eq!((n.threads, n.rows, n.serial), (3, 2, 0));
 }
 
 #[test]
@@ -1786,6 +1812,26 @@ fn rows_join_only_their_own_sums() {
     assert_eq!((n.rows, n.elementwise, n.loops()), (2, 1, 3));
 }
 
+/// What each row of a sum gets next joins the sum if one of them walks the
+/// rows as `[16, 4]` and the other as `[64]`.
+#[test]
+fn a_sum_and_what_follows_agree_on_their_rows() {
+    let n = check(Case {
+        name: "same_rows",
+        src: "input x: f32[16,4,32]\ninput a: f32[4,1]\n\
+              %x = input(x) : f32[16,4,32]\n%a = input(a) : f32[4,1]\n\
+              %ab = broadcast(%a) : f32[16,4,32]\n%y = mul(%x, %ab) : f32[16,4,32]\n\
+              %yy = mul(%y, %y) : f32[16,4,32]\n\
+              %s = reduce_sum(%yy, axes=[2], keep) : f32[16,4,1]\n\
+              %n = sqrt(%s) : f32[16,4,1]\noutput n = %n\n",
+        steps: 2,
+        seed: 43,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.rows, n.loops()), (1, 1));
+}
+
 /// The training step of one attention layer with `heads` query heads for
 /// each of two key and value heads, over a batch of `batch` rows of 40
 /// tokens, with `scores` as the operand of its softmax. Queries, keys and
@@ -1845,8 +1891,8 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
     let padded = "causal_mask(where(keep, s, -1e9))";
     let masked = "softmax_bwd+causal_mask+mul";
     for (name, batch, heads, scores, grad, loops) in [
-        ("causal", 3, 2, causal, masked, (25, 21)),
-        ("window", 3, 2, "causal_mask(s, window=5)", masked, (25, 21)),
+        ("causal", 3, 2, causal, masked, (24, 21)),
+        ("window", 3, 2, "causal_mask(s, window=5)", masked, (24, 21)),
         (
             "padded",
             3,
@@ -1863,7 +1909,7 @@ fn attention_runs_its_softmax_as_one_kernel_each_way() {
             "softmax_bwd+where+mul",
             (25, 21),
         ),
-        ("no_groups", 3, 1, causal, masked, (16, 14)),
+        ("no_groups", 3, 1, causal, masked, (18, 14)),
         ("batch_of_one", 1, 2, causal, masked, (20, 19)),
     ] {
         let g = attention_step(batch, heads, scores);
@@ -3533,4 +3579,15 @@ fn random_programs() {
         threads.into_iter().map(|t| t.join().unwrap()).sum()
     });
     assert!(exact > 0);
+}
+
+/// Each value that a kernel of these programs stores ends in a register of
+/// the kernel that reads it, so the first one goes.
+#[test]
+fn kernels_that_store_nothing_that_is_read_go() {
+    if have_cc() {
+        for seed in [327, 373] {
+            check_random(seed);
+        }
+    }
 }

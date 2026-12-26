@@ -1,10 +1,9 @@
-FRUGL_CUDA_KERNEL void frugl_6831ffcab5285fdb(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
+FRUGL_CUDA_KERNEL void frugl_34a3c78179c360f2(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7)
 {
     unsigned t_ = (unsigned)blockIdx.x * 256u + threadIdx.x;
     if (t_ >= 32u)
         return;
-    long i0 = (long)(t_ / 8u);
-    long i1 = (long)(t_ % 8u);
+    long i0 = (long)(t_);
     float *b0 = (float *)(A_ + o0);
     const float *b1 = (const float *)(A_ + o1);
     const float *b2 = (const float *)(A_ + o2);
@@ -13,26 +12,26 @@ FRUGL_CUDA_KERNEL void frugl_6831ffcab5285fdb(uint8_t *A_, long o0, long o1, lon
     float *b5 = (float *)(A_ + o5);
     const float *b6 = (const float *)(A_ + o6);
     float *b7 = (float *)(A_ + o7);
-    float r0 = b0[i0 * 8 + i1];
+    float r0 = b0[i0];
     float r1 = b1[0];
     float r2 = r0 * r1;
-    float r3 = b2[i0 * 8 + i1];
+    float r3 = b2[i0];
     float r4 = r2 + r3;
-    float r5 = b3[i0 * 8 + i1];
+    float r5 = b3[i0];
     float r7 = b4[0];
     float r8 = r4 * r7;
     float r9 = r5 - r8;
-    float r10 = b5[i0 * 8 + i1];
+    float r10 = b5[i0];
     float r12 = r10 * r1;
-    float r13 = b6[i0 * 8 + i1];
+    float r13 = b6[i0];
     float r14 = r12 + r13;
-    float r15 = b7[i0 * 8 + i1];
+    float r15 = b7[i0];
     float r18 = r14 * r7;
     float r19 = r15 - r18;
-    b0[i0 * 8 + i1] = r4;
-    b3[i0 * 8 + i1] = r9;
-    b5[i0 * 8 + i1] = r14;
-    b7[i0 * 8 + i1] = r19;
+    b0[i0] = r4;
+    b3[i0] = r9;
+    b5[i0] = r14;
+    b7[i0] = r19;
 }
 
 float momentum_step_v(momentum_model *model, const void *const *inputs, const float *scalars)
@@ -50,7 +49,7 @@ float momentum_step_v(momentum_model *model, const void *const *inputs, const fl
     frugl_cuda_upload(m_, 832, &scalars[0], sizeof(float));
     frugl_cuda_upload(m_, 896, &scalars[1], sizeof(float));
     /* k0: mul+add f32[4,8] + mul+sub f32[4,8] + mul+add f32[4,8] + mul+sub f32[4,8] */
-    FRUGL_LAUNCH(m_, frugl_6831ffcab5285fdb, 1, 256, 1, (A_, 320L, 896L, 576L, 64L, 832L, 448L, 704L, 192L));
+    FRUGL_LAUNCH(m_, frugl_34a3c78179c360f2, 1, 256, 1, (A_, 320L, 896L, 576L, 64L, 832L, 448L, 704L, 192L));
     return frugl_cuda_end(m_, H_, 0);
 }
 

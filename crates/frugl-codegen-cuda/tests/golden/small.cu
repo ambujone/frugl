@@ -1,4 +1,4 @@
-FRUGL_CUDA_KERNEL void frugl_dc1110a89793061a(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
+FRUGL_CUDA_KERNEL void frugl_9026f18ff4f1585b(uint8_t *A_, long o0, long o1, long o2, long o3, long o4, long o5, long o6, long o7, long o8)
 {
     FRUGL_SHARED float acc_[1];
     FRUGL_SHARED float pf_[256];
@@ -17,15 +17,13 @@ FRUGL_CUDA_KERNEL void frugl_dc1110a89793061a(uint8_t *A_, long o0, long o1, lon
         float r6 = 0.0f;
         unsigned n_ = j_;
         for (; n_ < 600u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            long i2 = (long)(n_ % 600u);
-            float r0 = b0[i0 * 600 + i1 * 600 + i2];
-            float r1 = b1[i0 * 600 + i1 * 600 + i2];
+            long i0 = (long)(n_);
+            float r0 = b0[i0];
+            float r1 = b1[i0];
             float r2 = r0 + r1;
             float r5 = r2 * r2;
             r6 = r6 + r5;
-            b2[i0 * 600 + i1 * 600 + i2] = r2;
+            b2[i0] = r2;
         }
         pf_[0 + j_] = r6;
     }
@@ -69,13 +67,11 @@ FRUGL_CUDA_KERNEL void frugl_dc1110a89793061a(uint8_t *A_, long o0, long o1, lon
         float r6 = acc_[0];
         unsigned n_ = j_;
         for (; n_ < 600u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            long i2 = (long)(n_ % 600u);
-            float r13 = b2[i0 * 600 + i1 * 600 + i2];
-            float r14 = b3[i0 + i1];
+            long i0 = (long)(n_);
+            float r13 = b2[i0];
+            float r14 = b3[0];
             float r15 = r13 * r14;
-            b0[i0 * 600 + i1 * 600 + i2] = r15;
+            b0[i0] = r15;
         }
     }
     FRUGL_SYNC;
@@ -84,21 +80,19 @@ FRUGL_CUDA_KERNEL void frugl_dc1110a89793061a(uint8_t *A_, long o0, long o1, lon
         float r6 = acc_[0];
         unsigned n_ = j_;
         for (; n_ < 300u; n_ += 256u) {
-            long i0 = (long)(0);
-            long i1 = (long)(0);
-            long i2 = (long)(n_ % 300u);
-            float r16 = b0[i0 * 600 + i1 * 600 + i2];
-            float r17 = b4[i0 * 300 + i1 * 300 + i2];
+            long i0 = (long)(n_);
+            float r16 = b0[i0];
+            float r17 = b4[i0];
             float r18 = r16 * r17;
-            float r19 = b5[i0 * 600 + i1 * 600 + i2];
-            float r20 = b6[i0 * 300 + i1 * 300 + i2];
+            float r19 = b5[i0];
+            float r20 = b6[i0];
             float r21 = r19 * r20;
             float r22 = r18 - r21;
             float r25 = r16 * r20;
             float r28 = r19 * r17;
             float r29 = r25 + r28;
-            b7[i0 * 300 + i1 * 300 + i2] = r22;
-            b8[i0 * 300 + i1 * 300 + i2] = r29;
+            b7[i0] = r22;
+            b8[i0] = r29;
         }
     }
 }
@@ -118,7 +112,7 @@ float small_step_v(small_model *model, const void *const *inputs, const float *s
     frugl_cuda_upload(m_, 7360, inputs[1], 1200);
     frugl_cuda_upload(m_, 8576, inputs[2], 1200);
     /* k0: add f32[1,1,600] + reduce_sum f32[1,1,1] + div+add+rsqrt f32[1,1,1] + mul f32[1,1,600] + mul+mul+sub f32[1,1,300] + mul+mul+add f32[1,1,300] */
-    FRUGL_LAUNCH(m_, frugl_dc1110a89793061a, 1, 256, 6, (A_, 64L, 2496L, 4928L, 12224L, 7360L, 1264L, 8576L, 9792L, 11008L));
+    FRUGL_LAUNCH(m_, frugl_9026f18ff4f1585b, 1, 256, 6, (A_, 64L, 2496L, 4928L, 12224L, 7360L, 1264L, 8576L, 9792L, 11008L));
     return frugl_cuda_end(m_, H_, 0);
 }
 

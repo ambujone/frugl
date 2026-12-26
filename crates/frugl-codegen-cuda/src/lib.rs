@@ -61,8 +61,11 @@ mod gemv;
 mod group;
 mod iota;
 mod kernel;
+mod outer;
 mod passes;
 mod rows;
+mod shape;
+mod threads;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
@@ -1175,10 +1178,11 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     gemms.map(|g| 4 * floats(g) as u64).max().unwrap_or(0)
 }
 
-/// `p` as it runs: iotas folded, consecutive kernels that run one thread
-/// per element over the same loops merged into one, small kernels grouped
-/// and passes over the same elements joined. No kernel of the result runs
-/// both before and after a value crosses to another card or from it.
+/// `p` as it runs: iotas folded, products of a column and a row as loops,
+/// loops over the same elements in one shape, consecutive kernels that run
+/// one thread per element over the same loops merged into one, small kernels
+/// grouped and passes over the same elements joined. No kernel of the result
+/// runs both before and after a value crosses to another card or from it.
 fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let mut p = iota::fold(p);
     let mut rest = std::mem::take(&mut p.kernels);
@@ -1200,11 +1204,15 @@ fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
         };
         p.kernels.extend(joined(&part, addr).kernels);
     }
+    // Only the whole program shows what nothing reads: a value can cross to
+    // the kernels of another part.
+    outer::unread(&mut p);
     p
 }
 
 /// `p` with the kernels joined that [`prepare`] joins.
 fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
+    let p = &shape::shape(&outer::outer(p), addr);
     let merged = frugl_sched::merge(p, addr, |k| match &k.body {
         KernelBody::Loop(l) => launch(p, addr, l) == Launch::Elementwise,
         KernelBody::Gemm(_)
@@ -1212,7 +1220,7 @@ fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
         | KernelBody::Fetch(_)
         | KernelBody::Attention(_) => false,
     });
-    let mut p = group::group(&rows::rows(&merged, addr), addr);
+    let mut p = group::group(&rows::rows(&threads::threads(&merged, addr), addr), addr);
     for i in 0..p.kernels.len() {
         if let KernelBody::Loop(l) = &p.kernels[i].body {
             p.kernels[i].body = KernelBody::Loop(passes::passes(&p, addr, l));

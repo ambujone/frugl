@@ -116,23 +116,21 @@ fn too_large(l: &LoopNest) -> CgError {
     ))
 }
 
-/// True if `l` loads or stores at a runtime index, which it checks and
+/// True if `pass` loads or stores at a runtime index, which it checks and
 /// reports in the step status.
-fn indexed(l: &LoopNest) -> bool {
-    l.passes.iter().any(|pass| {
-        pass.stores.iter().any(|s| s.access.index.is_some())
-            || pass
-                .insts
-                .iter()
-                .any(|(_, i)| matches!(i, Inst::Load(a) if a.index.is_some()))
-    })
+pub fn indexed(pass: &Pass) -> bool {
+    pass.stores.iter().any(|s| s.access.index.is_some())
+        || pass
+            .insts
+            .iter()
+            .any(|(_, i)| matches!(i, Inst::Load(a) if a.index.is_some()))
 }
 
 /// True if `l` may set the step status: it checks runtime indices or
 /// whether f16 holds what it stores. Copies of params set the status of the
 /// next step instead.
 pub fn reports(p: &KernelProgram, l: &LoopNest) -> bool {
-    indexed(l) || checks(p, l, false)
+    l.passes.iter().any(indexed) || checks(p, l, false)
 }
 
 /// True if `l` checks what it stores in copies of params or, without

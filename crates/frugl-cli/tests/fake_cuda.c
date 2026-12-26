@@ -465,7 +465,7 @@ int cuLaunchKernel(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned
             give(*(ptr *)args[i]);
         else if (k->args[i] == 'o')
             give(*(ptr *)args[0] + *(long *)args[i]);
-    if (gpu() != 1 || n != 150 || !getenv("FAKE_FAILS"))
+    if (gpu() != 1 || n != 70 || !getenv("FAKE_FAILS"))
         return 0;
     return lost = 1, 719;
 }
