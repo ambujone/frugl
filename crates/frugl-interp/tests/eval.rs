@@ -620,3 +620,37 @@ fn values_that_cannot_be_allocated_are_an_error() {
     assert!(e.ends_with(" bytes for the values of the program"), "{e}");
     assert_eq!(wide(1 << 60, 1 << 60).unwrap_err(), no_computer);
 }
+
+/// f32 has only every second whole number above 2^24. The interpreter in f32
+/// computes with those and stops at the others.
+#[test]
+fn an_i32_that_f32_would_round_is_an_error() {
+    fn run<F: Float>(constant: f64, input: f64) -> Result<f64, String> {
+        let src = format!(
+            "input a: i32[1]\n%a = input(a) : i32[1]\n%c = const({constant}) : i32[1]\n\
+             %e = eq(%a, %c) : bool[1]\n%f = cast(%e) : f32[1]\noutput f = %f\n"
+        );
+        let g = text::parse(&src).unwrap();
+        let mut env = Env::<F>::new(&g, 0);
+        env.set_f64(&g, "a", [1], &[input]).map_err(|e| e.0)?;
+        Ok(eval_graph(&g, &mut env).map_err(|e| e.0)?[0].data[0].to_f64())
+    }
+    for (c, a, same) in [(2e7, 2e7, 1.0), (-2147483648.0, 16777216.0, 0.0)] {
+        assert_eq!(run::<f32>(c, a), Ok(same));
+        assert_eq!(run::<f64>(c, a), Ok(same));
+    }
+    assert_eq!(run::<f64>(16777217.0, 16777216.0), Ok(0.0));
+    for (c, a, what) in [
+        (16777217.0, 1.0, "%1 is 16777217, "),
+        (1.0, 16777217.0, "`a` holds 16777217, "),
+    ] {
+        let want = format!("{what}which the interpreter in f32 would round: run it with `--f64`");
+        assert_eq!(run::<f32>(c, a), Err(want));
+    }
+    // A cast to f32 rounds it anyway.
+    let src = "input a: i32[1]\n%a = input(a) : i32[1]\n%f = cast(%a) : f32[1]\noutput f = %f\n";
+    let g = text::parse(src).unwrap();
+    let mut env = Env::<f32>::new(&g, 0);
+    env.set_f64(&g, "a", [1], &[16777217.0]).unwrap();
+    assert_eq!(eval_graph(&g, &mut env).unwrap()[0].data, [16777216.0]);
+}

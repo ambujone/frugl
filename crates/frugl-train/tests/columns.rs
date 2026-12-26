@@ -437,6 +437,48 @@ fn numbers_of_other_types_convert() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A number above 2^24 in a program is compared as it is written, where f32
+/// has only every second one. The f32 interpreter says so.
+#[test]
+fn a_program_tells_large_numbers_apart() {
+    let dir = dir("large");
+    let src = program(
+        "who: i32[B], y: f32[B]",
+        "mean((where(batch.who == 16777217, 1.0, 0.0) + model.w * 0.0 - batch.y) ** 2)",
+        "",
+    )
+    .replace("model M {", "model M {\n  param w: f32 = ones;");
+    let who = (0..32).map(|i| 16777216 + i % 3);
+    let y = (0..32).map(|i| (i % 3 == 1) as u8 as f32);
+    for file in ["train.safetensors", "val.safetensors"] {
+        let who = ("who", "I64", vec![32], i64s(who.clone()));
+        write(
+            &dir.join(file),
+            &[who, ("y", "F32", vec![32], f32s(y.clone()))],
+        );
+    }
+    let t = trainer(&src, &dir);
+    let o = RunOptions::new(2, 0);
+    let run = t.run::<f64>(o.clone(), |_| {}).unwrap();
+    assert_eq!(run.losses, [0.0, 0.0]);
+    let e = t.run::<f32>(o.clone(), |_| {}).err().unwrap();
+    assert!(
+        e.contains("16777217, which the interpreter in f32 would round"),
+        "{e}"
+    );
+    if have_cc() {
+        for own_kernels in [false, true] {
+            let c = COptions {
+                own_kernels,
+                ..portable()
+            };
+            let run = t.run_c(&t.build_c(&c).unwrap(), o.clone(), |_| {});
+            assert_eq!(run.unwrap().losses, [0.0, 0.0], "{own_kernels}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A program that picks with a part of a column checks that part before the
 /// run: of a slice, also of a turned column, and of two that are joined. The
 /// rest may hold any number.

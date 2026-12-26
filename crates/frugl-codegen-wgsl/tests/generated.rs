@@ -35,3 +35,13 @@ fn a_step_with_momentum_is_unchanged() {
     let want = std::fs::read_to_string(&path).unwrap();
     assert_eq!(got, want, "momentum.wgsl differs, rerun with FRUGL_BLESS=1");
 }
+
+/// f32 does not hold this number, so it must not go through one.
+#[test]
+fn a_large_i32_is_exact() {
+    let src = "input a: i32[2]\n%a = input(a) : i32[2]\n%n = const(16777217.0) : i32[2]\n\
+               %e = eq(%a, %n) : bool[2]\n%y = cast(%e) : f32[2]\noutput y = %y\n";
+    let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
+    assert!(gpu.pipelines.concat().contains("i32(16777217)"));
+}

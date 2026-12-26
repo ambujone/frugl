@@ -2948,8 +2948,7 @@ fn set<F: Float>(
     shape: Vec<usize>,
     vals: &[f64],
 ) -> Result<(), String> {
-    env.set(g, name, Tensor::from_f64(shape, vals))
-        .map_err(|e| e.0)
+    env.set_f64(g, name, shape, vals).map_err(|e| e.0)
 }
 
 #[cfg(test)]

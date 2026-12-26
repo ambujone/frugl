@@ -241,8 +241,7 @@ fn step<F: Float>(g: &Graph, opts: &RunOpts) -> Result<(), String> {
                 vals.len()
             ));
         }
-        env.set(g, name, Tensor::from_f64(ty.shape, vals))
-            .map_err(|e| e.0)?;
+        env.set_f64(g, name, ty.shape, vals).map_err(|e| e.0)?;
     }
     let outs = eval_graph(g, &mut env).map_err(|e| e.0)?;
     for (o, v) in g.outputs.iter().zip(&outs) {

@@ -26,14 +26,15 @@ pub fn reg_ty(d: DType) -> &'static str {
 }
 
 /// A C literal of `v` rounded to `d`, matching the interpreter, which first
-/// rounds constants to f32.
+/// rounds constants to f32. An i32 is exact: f32 does not hold every number
+/// above 2^24.
 pub fn literal(v: f64, d: DType) -> String {
     let f = v as f32;
     match d {
         DType::F32 if f.is_nan() => "NAN".into(),
         DType::F32 if f.is_infinite() => if f > 0.0 { "INFINITY" } else { "-INFINITY" }.into(),
         DType::F32 => format!("{f:?}f"),
-        DType::I32 => match f as i32 {
+        DType::I32 => match v as i32 {
             i32::MIN => "INT32_MIN".into(),
             i => i.to_string(),
         },
