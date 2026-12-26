@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod granite;
+mod minicpm5;
 mod muse_glimmer;
 mod nemotron3;
 mod olmo2;
@@ -107,7 +108,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
-                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, LFM3, \
+                     those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, MiniCPM5, LFM3, \
                      Nemotron 3, Granite 4.2 and SmolLM3 with thinking off, the roles of \
                      Granite 3.3 and of OLMo 2 up to 13B, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
@@ -174,6 +175,10 @@ pub enum Template {
     /// content after it is trimmed. Only the first message may be a system
     /// message.
     Nanbeige { system: String },
+    /// MiniCPM5's ChatML with its thinking turned off. The text starts with
+    /// `<s>` and every reply keeps its think block, which is empty if the
+    /// content has none.
+    MiniCpm5,
     /// LFM3's ChatML with its thinking turned off. The text starts with
     /// `<|startoftext|>`, an empty system message is left out and every reply
     /// starts with `<think></think>`. The template drops the think block of
@@ -296,6 +301,7 @@ impl Template {
             | Template::Nemotron3 { .. } => &["<|im_start|>", "<|im_end|>"],
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Olmo2 => &["<|endoftext|>"],
+            Template::MiniCpm5 => &["<s>", "<|im_start|>", "<|im_end|>"],
             Template::Granite3 => &["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
             Template::Llama3 { .. } => &[
@@ -324,6 +330,9 @@ impl Template {
         }
         if olmo2::is(text, &literals) {
             return Ok(Template::Olmo2);
+        }
+        if minicpm5::is(text, &literals) {
+            return Ok(Template::MiniCpm5);
         }
         if has("<start_of_turn>") || has("<end_of_turn>") {
             // Gemma 3 puts the system message at the start of the first
@@ -560,6 +569,7 @@ impl Template {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
+            | Template::MiniCpm5
             | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
@@ -586,6 +596,7 @@ impl Template {
             Template::Qwen3
             | Template::Qwen3_5 { .. }
             | Template::Qwen3_8
+            | Template::MiniCpm5
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Lfm3 | Template::Nemotron3 { .. } => "<|im_start|>assistant\n<think></think>",
             Template::Qwen4 => qwen4::REPLY,
@@ -650,6 +661,7 @@ impl Template {
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
+            | Template::MiniCpm5
             | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
@@ -701,6 +713,7 @@ impl Template {
                 format!("<|endoftext|>{}", first.unwrap_or_default())
             }
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
+            Template::MiniCpm5 => format!("<s>{}", chatml(system)),
             Template::Lfm3 => {
                 "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
             }
@@ -787,12 +800,18 @@ impl Template {
                 return vec![(olmo2::message(role, &m.content), false)];
             }
             Template::Olmo2 => (self.reply().to_string(), &m.content[..]),
+            Template::MiniCpm5 if role == Role::Assistant => match think(&m.content).1 {
+                // The template takes a block that has no end as it is.
+                c if c.contains("<think>") => ("<|im_start|>assistant\n".to_string(), c),
+                c => (self.reply().to_string(), c.trim_start_matches('\n')),
+            },
             Template::SmolLm3 if role == Role::Assistant => {
                 (self.reply().to_string(), m.content.trim_start_matches('\n'))
             }
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::SmolLm3
+            | Template::MiniCpm5
             | Template::Nemotron3 { .. } => {
                 (format!("<|im_start|>{}\n", role.name()), &m.content[..])
             }
@@ -1061,7 +1080,7 @@ impl Template {
             let always = matches!(self, Template::Qwen3_5 { .. });
             // Only a reply has a think block. Another message with the text of
             // one stays a message of its role.
-            let kept = matches!(self, Template::Nanbeige { .. })
+            let kept = matches!(self, Template::Nanbeige { .. } | Template::MiniCpm5)
                 && m.role == Role::Assistant
                 && !reasoning.is_empty();
             let kept = kept || after && (always || last || !reasoning.is_empty());
@@ -2508,13 +2527,14 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 6] = [
+    const GOLDEN: [&str; 7] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
         include_str!("../tests/chat_golden_granite.json"),
         include_str!("../tests/chat_golden_smollm3.json"),
         include_str!("../tests/chat_golden_olmo2.json"),
+        include_str!("../tests/chat_golden_minicpm5.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2549,6 +2569,7 @@ mod tests {
                 system: "你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。".into(),
             },
             "LFM3-1.7B" => Template::Lfm3,
+            "MiniCPM5-2B" => Template::MiniCpm5,
             "granite-3.3-2b-instruct" => Template::Granite3,
             "granite-4.2-3b" => Template::Nemotron3 {
                 trims: true,
@@ -2663,7 +2684,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 25);
+        assert_eq!(models.len(), 26);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {

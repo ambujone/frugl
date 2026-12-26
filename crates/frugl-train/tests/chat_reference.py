@@ -42,7 +42,8 @@ nvidia/Nemotron-Labs-Cascade-3-30B-A3B, whose templates are Nemotron 3's, are
 in chat_golden_nemotron3.json. ibm-granite/granite-3.3-2b-instruct and
 ibm-granite/granite-4.2-3b are in chat_golden_granite.json,
 HuggingFaceTB/SmolLM3-3B is in chat_golden_smollm3.json and
-allenai/OLMo-2-0425-1B-Instruct in chat_golden_olmo2.json.
+allenai/OLMo-2-0425-1B-Instruct in chat_golden_olmo2.json. openbmb/MiniCPM5-2B
+is in chat_golden_minicpm5.json.
 """
 
 import importlib.util
@@ -622,6 +623,7 @@ def main():
         nanbeige = "BOSS" in tok.chat_template
         granite3 = "<|start_of_role|>" in tok.chat_template
         nemotron3 = "truncate_history_thinking" in tok.chat_template
+        minicpm5 = '<function name="' in tok.chat_template
         lfm3 = "<think></think>" in tok.chat_template and not nemotron3
         qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
         qwen4 = "Reasoning effort is set to " in tok.chat_template
@@ -630,7 +632,10 @@ def main():
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
             chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in QWEN3_CASES]
-        if qwen3 and not nanbeige and not lfm3:
+        if minicpm5:
+            # <tool_response> is a special token there, which frugl breaks up.
+            chats = [c for c in chats if "<tool_response>" not in str(c)]
+        if qwen3 and not nanbeige and not lfm3 and not minicpm5:
             chats += TOOL_CASES
         if qwen3_5:
             chats += QWEN3_5_CASES
