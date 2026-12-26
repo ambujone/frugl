@@ -1602,17 +1602,19 @@ Each param of the program names its tensor in `model.safetensors`, as in
 holds bf16 values. Sampling keeps them in bf16, and training reads them
 as f32.
 
-frugl also reads the FP8 weights that Qwen publishes and the weights of MLX
-in groups of 64 with 2 to 8 bits, as floats:
+Ready-made small copies of a model work too, to chat with and to fine-tune. A
+download of MiniCPM5-2B is 1.4 GB in 4 bits:
 
 ```
-frugl chat Qwen/Qwen3-0.6B-FP8
-frugl new mlx-community/Qwen3.5-0.8B-4bit --chat --lora 16 --weights q4 -o qwen.frugl
+frugl chat openbmb/MiniCPM5-2B-MLX --weights q4
+frugl new Qwen/Qwen3-0.6B-FP8 --chat --lora 16 -o qwen.frugl
 ```
 
-`--weights q4` or `q8` quantizes them again for frugl. An export writes floats
-and a `config.json` for them. From a mixture of experts frugl reads FP8. For
-pictures, take the original model in place of one of MLX.
+frugl reads the FP8 weights that Qwen publishes and MLX's weights of 2 to 8 bits
+in groups of 64. It computes with the numbers that they stand for, and
+`--weights q4` or `q8` packs those again. An export writes floats and a
+`config.json` for them, so transformers loads it. For a mixture of experts take
+the FP8 copy and for pictures the original model or its FP8 copy.
 
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
