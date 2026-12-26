@@ -4583,6 +4583,41 @@ fn score_with_choices_counts_spaces_and_characters() {
             "{out}"
         );
     }
+
+    // The tokenizers of Gemma, Llama 3 and Mistral put a token before a text.
+    // A question that has it already gets no second one.
+    let post = r#"{"post_processor": {"type": "TemplateProcessing", "single": [
+        {"SpecialToken": {"id": "<|im_start|>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}],
+        "pair": [], "special_tokens": {"<|im_start|>": {"id": "<|im_start|>", "ids": [257],
+        "tokens": ["<|im_start|>"]}}},"#;
+    let own = std::fs::read_to_string(&tk).unwrap();
+    let scores = |tokenizer: &str, question: &str| {
+        std::fs::write(&tk, tokenizer).unwrap();
+        let line = format!(r#"{{"question": "{question}", "choices": ["ab", "c"], "answer": 0}}"#);
+        std::fs::write(path("q.jsonl"), line).unwrap();
+        let args = ["score", &prog, "--load", &ck, "--tokenizer", &tk];
+        let more = ["--backend", "interp", "--choices", &path("q.jsonl")];
+        let run = frugl(&[&args[..], &more, &["-o", &path("out.jsonl")]].concat());
+        assert!(run.status.success(), "{run:?}");
+        let out = std::fs::read_to_string(path("out.jsonl")).unwrap();
+        Json::parse(out.as_bytes())
+            .unwrap()
+            .get("logprobs")
+            .cloned()
+    };
+    let starts = own.replacen('{', post, 1);
+    let want = scores(&own, "<|im_start|>sea");
+    assert_ne!(scores(&own, "sea"), want);
+    assert_eq!(scores(&starts, "sea"), want);
+    assert_eq!(scores(&starts, "<|im_start|>sea"), want);
+    // A token that the tokenizer puts after a text is no part of a question.
+    let ends = starts.replacen("\"single\"", "\"pair\"", 1).replacen(
+        "\"pair\": []",
+        r#""single": [{"Sequence": {"id": "A", "type_id": 0}},
+            {"SpecialToken": {"id": "<|im_start|>", "type_id": 0}}]"#,
+        1,
+    );
+    assert_eq!(scores(&ends, "sea"), scores(&own, "sea"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

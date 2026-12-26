@@ -85,7 +85,9 @@ pub fn parse_questions(text: &str) -> Result<Vec<Question>, String> {
 /// lm-evaluation-harness splits them: the whitespace at the end of the
 /// question goes to the choice, the question is encoded alone, and a choice
 /// gets the tokens of the whole text after as many tokens as the question
-/// has. A question without tokens is the start token.
+/// has. The question starts with the tokens that the tokenizer puts before a
+/// text, such as Gemma's `<bos>`, unless it has them itself. A question
+/// without tokens is the start token.
 pub fn encode(tk: &Tokenizer, q: &Question) -> Result<(Vec<u32>, Vec<Vec<u32>>), char> {
     let encoder = tk.encoder();
     let context = q.question.trim_end();
@@ -96,8 +98,11 @@ pub fn encode(tk: &Tokenizer, q: &Question) -> Result<(Vec<u32>, Vec<Vec<u32>>),
         let whole = encoder.encode(&format!("{context}{spaces} {c}"))?;
         choices.push(whole[ctx.len().min(whole.len())..].to_vec());
     }
+    let before = tk.around().map_or(&[][..], |a| &a.0);
     if ctx.is_empty() {
         ctx.push(tk.start);
+    } else if !ctx.starts_with(before) {
+        ctx.splice(0..0, before.iter().copied());
     }
     Ok((ctx, choices))
 }

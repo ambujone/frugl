@@ -810,7 +810,7 @@ impl Tokenizer {
     /// The tokens that the post-processor of a `tokenizer.json` puts before
     /// and after a text. `None` if frugl does not apply it and for llm.c's
     /// file.
-    pub(crate) fn around(&self) -> Option<&(Vec<u32>, Vec<u32>)> {
+    pub fn around(&self) -> Option<&(Vec<u32>, Vec<u32>)> {
         self.bpe.as_ref()?.around.as_ref().ok()
     }
 
