@@ -132,8 +132,17 @@ wsl --install -d Ubuntu-24.04
 ```
 
 Restart the computer if it asks for that. Then open Ubuntu from the Start menu
-and run the Linux steps above in its window, first the line that installs the C
-compiler and then the download. Keep your files in the Linux home folder.
+and run these lines in its window. They are the [Linux steps](#install) for an
+Intel or AMD processor. Keep your files in the Linux home folder.
+
+```
+sudo apt update && sudo apt install build-essential libopenblas-dev
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
+export PATH="$PWD:$PATH"
+```
 
 WSL gives Linux half of the computer's memory, so `frugl fit` plans for that
 half. To change it, see `memory` in
@@ -315,7 +324,7 @@ leave those lines out.
 | the role `developer` | write `system` |
 | `content` as a list of text parts | write the text as one string |
 | images | leave the conversation out |
-| `tools`, `tool_calls` or the role `tool` | leave the conversation out, as `frugl score` cannot compare such replies |
+| `tools`, `tool_calls` or the role `tool` | add `--model Qwen/Qwen3-0.6B` to learn [the calls](fine-tune-on-your-chats.md#chats-with-tools). `frugl score` cannot compare such replies, so leave the conversation out if you want a score |
 | `preferred_output` (a preference file) | run the `jq` command in the error, which keeps the preferred replies, or [train on the pairs with DPO](#training-on-preferences-dpo) |
 
 If an OpenAI model wrote replies in your file check
