@@ -37,6 +37,7 @@ User-visible changes in each release. A pull request that changes what users see
 - A second Ctrl-C also ends the agents and the reward command of your run.
 - A prompt that your agent cannot read is an error before the first step and not in the middle of the run.
 - Without a C compiler, CNNs train 3 to 5 times as fast on the CPU and a model writes text up to 20 times as fast with OpenBLAS. On 4 threads of a Xeon with AVX-512 a step of the digit CNN takes 6.0 ms in place of 20.2 ms.
+- Mixtures of experts such as Qwen3-30B-A3B train and read long prompts on an NVIDIA GPU without `nvcc` again. They stopped with "cannot load a kernel: named symbol not found".
 
 ## 0.5.14 (2026-12-25)
 
