@@ -7656,6 +7656,73 @@ fn anthropic_client_talks_to_serve() {
     client_talks_to_serve("anthropic");
 }
 
+/// `frugl serve` on a GPU too small for a mixture of experts keeps the
+/// experts in the computer's memory and as many on the GPU as fit. The least
+/// that a refusal names is what a layer picks at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("experts");
+    let model = dir.join("model");
+    std::fs::create_dir_all(&model).unwrap();
+    let config = r#"{"architectures": ["Qwen3MoeForCausalLM"], "model_type": "qwen3_moe",
+        "decoder_sparse_step": 1, "head_dim": 16, "hidden_act": "silu", "hidden_size": 64,
+        "intermediate_size": 64, "max_position_embeddings": 256, "mlp_only_layers": [],
+        "moe_intermediate_size": 1024, "norm_topk_prob": true, "num_attention_heads": 4,
+        "num_experts": 16, "num_experts_per_tok": 2, "num_hidden_layers": 4,
+        "num_key_value_heads": 2, "rms_norm_eps": 1e-06, "rope_theta": 1000000,
+        "tie_word_embeddings": false, "vocab_size": 259}"#;
+    std::fs::write(model.join("config.json"), config).unwrap();
+    std::fs::write(model.join("tokenizer.json"), chatml_tokenizer()).unwrap();
+    let template = r#"{"chat_template": "{% for m in messages %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}"}"#;
+    std::fs::write(model.join("tokenizer_config.json"), template).unwrap();
+    // Without a tensor every param starts from its init.
+    std::fs::write(model.join("model.safetensors"), b"\x02\0\0\0\0\0\0\0{}").unwrap();
+    // What it says before it serves.
+    let serve = |budget: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["serve", model.to_str().unwrap(), "--port", "0"])
+            .args(["--backend", "cuda", "--weights", "q4", "--budget", budget])
+            .envs(vars.clone())
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = std::io::BufReader::new(child.stderr.take().unwrap());
+        let lines: Vec<String> = (std::io::BufRead::lines(log).map(Result::unwrap))
+            .take_while(|l| !l.starts_with("serving "))
+            .collect();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        lines.join("\n")
+    };
+    let whole = serve("1GiB");
+    assert!(whole.contains("fits in 1.00 GiB"), "{whole}");
+    assert!(!whole.contains("experts"), "{whole}");
+    // 64 experts of three matrices of 64 x 1024 take 6.75 MiB in q4.
+    let some = serve("8MiB");
+    let held = |s: &str| -> usize {
+        let at = s.split(" of 64 experts ").next().unwrap();
+        at.rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    assert!((17..64).contains(&held(&some)), "{some}");
+    assert!(
+        some.contains("while all wait in the computer's memory with 6.75 MiB")
+            && some.contains("fits in 8.00 MiB"),
+        "{some}"
+    );
+    let none = serve("1MiB");
+    assert!(
+        none.contains("the model does not fit in 1.00 MiB"),
+        "{none}"
+    );
+    assert_eq!(held(&none), 16, "{none}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Without `--context`, `frugl serve` picks one that fits the model and the
 /// memory. A context that the user set is refused if it does not fit.
 #[test]
