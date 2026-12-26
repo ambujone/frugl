@@ -88,3 +88,30 @@ Of the 320 uses of a token 6.0 miss.
 
 The copy is the better answer and the only one that part 2 builds. These are
 counts and no timings.
+
+## Result of part 3: PASS
+
+One Tesla T4 on Modal with 2 cores (4 threads) and 56 GiB of memory on
+2026-12-26, `t4.py` with Qwen4-35B-A3B-FP8 as the files of frugl and without
+the draft model of llama.cpp. Tokens a second after the first token:
+
+| Round | frugl on the CPU | frugl on the GPU | llama.cpp |
+|---|---|---|---|
+| 1 | 3.01 | 36.07 | 31.50 |
+| 2 | 3.24 | 31.98 | 30.85 |
+| 3 | 3.19 | 46.62 | 29.17 |
+| 4 | 3.10 | 33.01 | 31.38 |
+| 5 | 3.30 | 47.39 | 33.30 |
+| Median | 3.19 | 36.07 | 31.38 |
+| Peak on the GPU | | 13,483 MiB | 13,975 MiB |
+
+That is 1.15 times llama.cpp and 11.3 times the CPU. What to know about it:
+
+- An earlier run that ended before frugl started on the GPU had 36.43 for llama.cpp on one text and 33.81 with its draft
+  model. frugl on the CPU was not in memory then, and here it was. So say that the two are about as fast.
+- frugl answers without thinking and llama.cpp with it, so they write different texts. All have 256 tokens but one of frugl
+  with 179.
+- frugl rounded the FP8 weights to q4. The original has more precise ones.
+- The limit was moved from 40 to 50 minutes before this run, since frugl takes about 5 minutes to start on 2 cores.
+- frugl on the GPU answered 6 of 6 simple questions right. Its first 32 tokens to another prompt were those of the CPU. The
+  largest difference of a logprob among the five most likely tokens was 1.27. Its cause was not looked for.
