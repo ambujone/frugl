@@ -30,3 +30,20 @@ nothing else is gone. The test has 250 texts that are not in the training.
 3. The training takes under three hours on 4 processor cores.
 
 If it misses one of the three the example is dropped.
+
+## The run
+
+The same day, with [microsoft/Sico-GUI-0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) from
+December 4, 2026 and frugl 0.5.14. `run.sh look` counts the scores again from `answers.json`.
+
+| | right | nothing private left |
+|---|---|---|
+| Before, with the best of three prompts | 67 (26.8%) | 147 |
+| Simple rules | 149 (59.6%) | 173 |
+| **After the training** | **211 (84.4%)** | **225** |
+
+1. 57.6 points ahead of the best prompt.
+2. 24.8 points ahead of simple rules.
+3. The training took 1 hour and 56 minutes.
+
+It meets all three.
