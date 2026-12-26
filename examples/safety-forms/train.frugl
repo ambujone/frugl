@@ -3,7 +3,7 @@
 // model as job.frugl and sets STEPS to what fits in two hours.
 const STEPS = 3000;  const WARMUP = 50;
 const V = 100352;
-const C = 2560;  const L = 40;  const NH = 40;  const HS = C / NH;  const R = HS / 2;
+const L = 40;  const NH = 40;  const HS = 64;  const C = NH * HS;  const R = HS / 2;
 const NKV = 8;  const G = NH / NKV;  const KC = NKV * HS;   // key/value heads, group size, key/value channels
 const QC = NH * HS;   // query channels
 const H = 8192;
