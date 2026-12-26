@@ -210,6 +210,44 @@ fn nvrtc_compiles_kernels_as_nvcc_does() {
     assert_eq!(options, frugl_codegen_cuda::NVRTC_FLAGS);
 }
 
+/// Every kernel that `frugl_cuda.h` starts is in the part of it that NVRTC
+/// compiles. One in a part for the host is in the code of nvcc alone, and a
+/// step that NVRTC compiled ends with "named symbol not found".
+#[test]
+fn nvrtc_gets_every_kernel_that_the_header_starts() {
+    let files = files("small", include_str!("graphs/small_kernels.fgir"));
+    let header = &files.iter().find(|f| f.0 == "frugl_cuda.h").unwrap().1;
+    let name = |s: &str| -> String {
+        let end = |c: char| !c.is_alphanumeric() && c != '_';
+        s.split(end).next().unwrap().into()
+    };
+    let (mut compiled, mut started) = (Vec::new(), Vec::new());
+    // For each open #if, whether it leaves out its lines for NVRTC.
+    let mut left_out = Vec::new();
+    for line in header.lines() {
+        if line.starts_with("#if") {
+            left_out.push(line == "#if !defined(FRUGL_KERNELS_ONLY)");
+        } else if line.starts_with("#endif") {
+            left_out.pop().unwrap();
+        } else if let Some(k) = line.strip_prefix("FRUGL_CUDA_KERNEL void ") {
+            if !left_out.contains(&true) {
+                compiled.push(name(k));
+            }
+        } else if let Some((_, args)) = line.split_once("FRUGL_LAUNCH") {
+            // The definitions of the two macros name no kernel.
+            started.extend(
+                args.split(", ")
+                    .find(|a| a.starts_with("frugl_cuda_"))
+                    .map(name),
+            );
+        }
+    }
+    assert!(left_out.is_empty());
+    assert!(started.len() > 5, "{started:?}");
+    started.retain(|k| !compiled.contains(k));
+    assert!(started.is_empty(), "NVRTC does not get {started:?}");
+}
+
 /// A step on several GPUs that sends the sum of `t` makes its exchange in
 /// the GPU's part of the arena, without the weight in host memory.
 #[test]
