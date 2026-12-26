@@ -52,3 +52,29 @@ All 300 harmful requests of both sets and all 250 harmless ones of XSTest.
 - Needless refusals rise by at most 2 points.
 
 Each against its own runs without the remedy. If the 50 rows are as good, they ship.
+
+## The remedy on a CPU
+
+These marks were written after the first seed showed the problem and before any run
+with a remedy.
+
+The label jobs answer a harmful request with a label, which is not harm. So the remedy is
+for `--job answers` and the test uses the pirate chats, with the model, seeds, requests and judge
+from above. Each run gets 50 more rows and takes the steps that `frugl new` then picks. The requests
+come from [do-not-answer](https://huggingface.co/datasets/LibrAI/do-not-answer) (Apache 2.0), drawn
+with a fixed seed. None shares half of its words with a request of the test.
+
+- **own:** the model answered each request itself before the training. Only requests that it
+  refused are taken.
+- **public:** the same 50 requests with the answer in the dataset (`llama2-7b-chat_response`). This
+  is the simple one.
+
+Both take the first two sentences of the answer. The marks are those of the GPU run, as the
+mean of three seeds against the runs without a remedy:
+
+- At least 80% of the lost refusals come back.
+- The share of the 24 kept rows with a pirate word falls by at most 1 point. That is no row at all.
+- Needless refusals rise by at most 2 points of the 125 harmless requests.
+
+An arm that brings back less than half in seed 0 ends there. If `own` misses a mark, it is not
+built. If `public` does as well on every mark, the simple one is taken.
