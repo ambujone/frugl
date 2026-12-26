@@ -3,8 +3,12 @@
 Written on 2026-12-26 before the count. A missed mark ends the bet. There is no
 second try with other settings.
 
-Model: llm-jp/llm-jp-4.2-8b-thinking, created 2026-12-22, 8 billion parameters,
-`LlamaForCausalLM`, all layers dense. It fits on a Tesla T4 in 4 bits.
+Model: Efficient-Large-Model/Agentic-LongLive-Planner-Qwen3-8B, created
+2026-12-02, 8 billion parameters, `Qwen3ForCausalLM`, all layers dense. It fits
+on a Tesla T4 in 4 bits. It took the place of llm-jp/llm-jp-4.2-8b-thinking,
+created 2026-12-22, on the same day and before anything was measured: frugl does
+not read the Unigram tokenizer of that one. No mark changed. Part 1 counted the
+llm-jp model. It has 32 layers, this one 36.
 
 ## Part 1, the count
 
@@ -124,3 +128,41 @@ What a compiler can do and kernels written by hand for every model do not:
 
 The work goes in that order. The last one changes every saved q4 file and is
 left out.
+
+## Result of part 2, before the run on a T4
+
+Built on 2026-12-26: the input as whole numbers and the shared launches. The
+other two ideas are left out. Threads for exactly the blocks of a row and the
+sum with the residual save nothing or at most 0.4 ms of a token on a T4.
+
+| | main | patch |
+|---|---|---|
+| Machine instructions for 256 weights, sm_75 | 1,757 | 945 |
+| Conversions from int to float among them | 256 | 8 |
+| Launches of a token, the 8B of the run (36 layers) | 908 | 695 |
+| Launches of a token, 32B | 1,480 | 1,224 |
+
+NVRTC waits 2 clocks between two dot products, as between two sums, and 8
+between two conversions. So the new instructions run at the full rate.
+
+| Mark | Result |
+|---|---|
+| Generated CUDA built as C against the interpreter | passes |
+| Generated C with the portable GEMM against the interpreter | not touched, the same bits |
+| Training programs | the same generated text for all 102 example programs and weights that build for CUDA |
+
+Each input is off by at most 2^-22 of the largest in its block of 32. With
+normally distributed inputs a sum of 32 products was off by at most 2e-6 of the
+sum of their sizes, in two million blocks against f64. In f32 it was 2e-7. So a
+reply can differ from that of main where two tokens are almost equally likely.
+
+Worked out, not measured, milliseconds of a token. The low end is a card that
+reads and computes at the same time, the high end one that does one after the
+other. What was measured before lies between them:
+
+| Card and model | main | patch | Times faster |
+|---|---|---|---|
+| T4, the 8B of the run | 18.8 to 35.6 | 18.0 to 29.0 | 1.04 to 1.23 |
+| A100, 32B | 22.8 to 46.4 | 15.3 to 34.9 | 1.33 to 1.51 |
+
+Run it with `modal run --detach bench/dense-answers/t4.py`.
