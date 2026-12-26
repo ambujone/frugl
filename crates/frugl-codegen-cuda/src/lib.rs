@@ -68,7 +68,7 @@ use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_h
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass,
-    Rows, Store,
+    Rows, Store, Way,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -332,9 +332,11 @@ pub fn emit_sending(
     let p = &p;
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
-    // Where the params that wait in host memory start in the host arena, and
-    // the GPU's copy of it ends, or its cache of them starts.
-    let host_at = p.host.iter().map(|b| addr[b.index()]).min();
+    // Where what waits in host memory starts in the host arena, and the GPU's
+    // copy of it ends, or its cache of it starts. A model that shares the
+    // arena of one where something waits needs the same header.
+    let shared = Some(layout.host_at).filter(|&at| at > 0);
+    let host_at = p.host.iter().map(|b| addr[b.index()]).min().or(shared);
     let (device_bytes, clamp) = match host_at {
         Some(at) => {
             let end = at + cache.bytes;
@@ -417,15 +419,16 @@ pub fn emit_sending(
     };
     // The copies on their way, oldest first, with their slots.
     let mut on_way: Vec<(frugl_sched::BufferId, usize)> = Vec::new();
+    let mut to_host = on_way.clone();
     for (i, k) in p.kernels.iter().enumerate() {
         cross(&mut body, i);
-        let reads = if on_way.is_empty() {
+        let uses = if on_way.is_empty() {
             Vec::new()
         } else {
-            k.reads()
+            [k.reads(), k.writes()].concat()
         };
         on_way.retain(|&(to, slot)| {
-            let needed = reads.contains(&to);
+            let needed = uses.contains(&to);
             if needed {
                 writeln!(body, "    frugl_cuda_arrive(m_, {slot});").unwrap();
             }
@@ -472,6 +475,28 @@ pub fn emit_sending(
             KernelBody::Fetch(f) => {
                 fetches += 1;
                 launches_only = false;
+                if f.way != Way::ToGpu {
+                    let landed = to_host.iter().position(|c| c.0 == f.from);
+                    let full = to_host.len() == COPIES && f.way == Way::ToHost;
+                    if let Some(c) = if full { Some(0) } else { landed } {
+                        let (_, slot) = to_host.remove(c);
+                        writeln!(body, "    frugl_cuda_landed(m_, {slot});").unwrap();
+                    }
+                    if f.way == Way::ToHost {
+                        let slot = free_slot(&to_host);
+                        to_host.push((f.from, slot));
+                        let (from, at) = (p.buffer(f.from), f.first * p.buffer(f.to).dtype.size());
+                        writeln!(
+                            body,
+                            "    frugl_cuda_put_back(m_, {slot}, H_ + {}, {}, {});",
+                            addr[f.to.index()] + at as u64,
+                            addr[f.from.index()],
+                            from.bytes()
+                        )
+                        .unwrap();
+                    }
+                    continue;
+                }
                 if let Some(r) = f.rows {
                     unchecked = true;
                     writeln!(body, "    {}", rows(p, &addr, f, r)).unwrap();
@@ -482,8 +507,7 @@ pub fn emit_sending(
                         let (_, slot) = on_way.remove(0);
                         writeln!(body, "    frugl_cuda_arrive(m_, {slot});").unwrap();
                     }
-                    let free = |s: &usize| on_way.iter().all(|(_, taken)| taken != s);
-                    let slot = (0..COPIES).find(free).expect("a slot is free");
+                    let slot = free_slot(&on_way);
                     on_way.push((f.to, slot));
                     writeln!(
                         body,
@@ -608,7 +632,7 @@ pub fn emit_sending(
     }
     writeln!(w, "    if (!m_)\n        return NAN;").unwrap();
     writeln!(w, "    A_ = m_->dev;\n    (void)A_;").unwrap();
-    if let Some(at) = host_at {
+    if let Some(at) = host_at.filter(|_| !p.host.is_empty()) {
         writeln!(w, "    frugl_cuda_pin(m_, H_ + {at}, {});", arena - at).unwrap();
     }
     if !crossings.is_empty() {
@@ -854,6 +878,7 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
     };
     let l = match k {
         KernelBody::Gemm(g) => return vec![whole(g.c.buf)],
+        KernelBody::Fetch(f) if f.way == Way::Landed => return Vec::new(),
         KernelBody::Fetch(f) => return vec![whole(f.to)],
         KernelBody::Attention(a) => return vec![whole(a.c.buf)],
         KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
@@ -896,9 +921,15 @@ fn header(text: &str, waiting: bool, caching: bool) -> String {
     lines.collect()
 }
 
-/// Most copies from host memory on their way at once, `FRUGL_CUDA_COPIES` in
-/// the host.
+/// Most copies from host memory on their way at once, and as many back,
+/// `FRUGL_CUDA_COPIES` in the host.
 const COPIES: usize = 16;
+
+/// A slot that none of the copies `on_way` has.
+fn free_slot(on_way: &[(frugl_sched::BufferId, usize)]) -> usize {
+    let free = |s: &usize| on_way.iter().all(|(_, taken)| taken != s);
+    (0..COPIES).find(free).expect("a slot is free")
+}
 
 /// The copies of `f`: where to, where from and how many bytes. The scales of
 /// quantized values lie after all the codes of a buffer, so they are a copy of
@@ -1115,9 +1146,9 @@ fn half(g: &Gemm, widen: Widen) -> usize {
 /// True if cuBLAS reads the f16 B of `g` where it lies: B holds weights, also
 /// those that a step copied from host memory.
 fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
-    let copied = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.to == g.b.buf);
-    p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param
-        || !p.host.is_empty() && p.kernels.iter().any(copied)
+    let param = |b| p.buffer(b).kind == frugl_sched::BufKind::Param;
+    let copied = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.to == g.b.buf && param(f.from));
+    param(g.b.buf) || !p.host.is_empty() && p.kernels.iter().any(copied)
 }
 
 /// Bytes of GPU memory outside the arena that the GEMMs of `p` widen B

@@ -3,7 +3,7 @@
 
 use frugl_sched::{
     Access, Arena, BufferId, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass,
-    Target,
+    Target, Way,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -21,7 +21,7 @@ impl std::error::Error for VerifyError {}
 
 /// Checks that `layout` is safe for `p`:
 ///
-/// - every buffer has a place, params that wait in host memory in the host
+/// - every buffer has a place, those that wait in host memory in the host
 ///   arena, other persistent buffers in the persistent arena and all others
 ///   in the transient arena.
 /// - every offset is a multiple of [`Target::align`] and every buffer fits in its
@@ -35,9 +35,12 @@ impl std::error::Error for VerifyError {}
 ///   after it lost bytes.
 /// - a kernel that writes over a buffer it reads loads each element before
 ///   it stores there.
-/// - only copies to the GPU read the host arena, each within its param, or
-///   if the GPU caches matrices of it, only GEMMs that pick those, and the
-///   cache holds all that one of them picks.
+/// - only copies from and to the GPU use the host arena, each within its
+///   buffer, or if the GPU caches matrices of it, only GEMMs that pick those,
+///   and the cache holds all that one of them picks.
+/// - until a copy to the host has landed no kernel writes what it reads and no
+///   copy reads what it writes, and every one lands before the step ends. None
+///   writes what a copy to the GPU may still read.
 ///
 /// It takes the kernels of the program and their order as they are.
 /// [`verify_order`](crate::verify_order) checks those.
@@ -63,6 +66,8 @@ pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<
         layout,
         holders: BTreeMap::new(),
         state: vec![State::Unwritten; p.buffers.len()],
+        to_host: Vec::new(),
+        to_gpu: Vec::new(),
     };
     let mut persistent = Vec::new();
     for (b, buf) in p.buffers.iter().enumerate() {
@@ -88,7 +93,7 @@ pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<
                 name()
             ));
         }
-        if buf.kind.is_persistent() && end > off {
+        if want != Arena::Transient && end > off {
             persistent.push((arena == Arena::Host, off, end, b));
         }
     }
@@ -123,6 +128,10 @@ pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<
     for (i, k) in p.kernels.iter().enumerate() {
         step.run(k, &format!("k{i}"))?;
     }
+    if let Some((from, _)) = step.to_host.first() {
+        let from = step.name(from.index());
+        return err(format!("the step ends before {from} has landed"));
+    }
     for (_, b) in &p.outputs {
         step.uses(b.index(), "the caller", false)?;
     }
@@ -145,6 +154,10 @@ struct Step<'p> {
     /// holds a buffer, by its start. No two of them overlap.
     holders: BTreeMap<u64, (u64, usize)>,
     state: Vec<State>,
+    /// The copies to the host that have not landed.
+    to_host: Vec<(BufferId, BufferId)>,
+    /// The copies to the GPU that no kernel has waited for.
+    to_gpu: Vec<(BufferId, BufferId)>,
 }
 
 impl Step<'_> {
@@ -163,14 +176,14 @@ impl Step<'_> {
     }
 
     fn transient(&self, b: usize) -> bool {
-        !self.p.buffers[b].kind.is_persistent()
+        self.layout.place[b].0 == Arena::Transient
     }
 
     /// Checks that `by` finds in `b` what was written there. Only a kernel
     /// that `fills` it may find nothing.
     fn uses(&self, b: usize, by: &str, fills: bool) -> Result<(), VerifyError> {
         Err(VerifyError(match &self.state[b] {
-            State::Unwritten if self.transient(b) && !fills => {
+            State::Unwritten if !self.p.buffers[b].kind.is_persistent() && !fills => {
                 format!("{by} reads {} before any kernel writes it", self.name(b))
             }
             State::Lost(writer, over) => format!(
@@ -203,8 +216,29 @@ impl Step<'_> {
     fn run(&mut self, k: &Kernel, by: &str) -> Result<(), VerifyError> {
         let (reads, writes) = touched(k);
         let waits = |b: &&BufferId| self.layout.place[b.index()].0 == Arena::Host;
+        (self.to_gpu).retain(|c| !reads.contains(&c.1) && !writes.contains(&c.1));
         if let KernelBody::Fetch(f) = &k.body {
             let [from, to] = [f.from, f.to].map(|b| self.p.buffer(b).elems);
+            let there = self.to_host.iter().position(|c| *c == (f.from, f.to));
+            let bad = match f.way {
+                Way::ToGpu => self.to_host.iter().any(|c| c.1 == f.from),
+                Way::ToHost => {
+                    let read = self.to_gpu.iter().any(|c| c.0 == f.to);
+                    read || !waits(&&f.to) || waits(&&f.from) || f.first + from > to
+                }
+                Way::Landed => there.is_none(),
+            };
+            if bad {
+                let [from, to] = [f.from, f.to].map(|b| self.name(b.index()));
+                return Err(VerifyError(format!(
+                    "{by} copies {from} to {to}, which is not ready"
+                )));
+            }
+            match f.way {
+                Way::ToGpu => self.to_gpu.push((f.from, f.to)),
+                Way::ToHost => self.to_host.push((f.from, f.to)),
+                Way::Landed => drop(self.to_host.remove(there.unwrap())),
+            }
             // The host checks what the input holds when the step runs.
             let fits = match f.rows {
                 Some(r) => {
@@ -213,7 +247,7 @@ impl Step<'_> {
                 }
                 None => f.first + to <= from,
             };
-            if !waits(&&f.from) || !fits {
+            if f.way == Way::ToGpu && (!waits(&&f.from) || !fits) {
                 let b = self.name(f.from.index());
                 return Err(VerifyError(format!("{by} copies what {b} does not hold")));
             }
@@ -224,6 +258,10 @@ impl Step<'_> {
             return Err(VerifyError(format!(
                 "{by} uses {b}, which waits on the host"
             )));
+        }
+        if let Some(c) = self.to_host.iter().find(|c| writes.contains(&c.0)) {
+            let b = self.name(c.0.index());
+            return Err(VerifyError(format!("{by} writes {b} before it has landed")));
         }
         for b in reads.iter().chain(&writes) {
             self.uses(b.index(), by, !reads.contains(b) || fills(k, *b))?;
@@ -369,7 +407,7 @@ fn touched(k: &Kernel) -> (Vec<BufferId>, Vec<BufferId>) {
         }
         KernelBody::Fetch(f) => {
             reads.push(f.from);
-            writes.push(f.to);
+            writes.extend((f.way != Way::Landed).then_some(f.to));
         }
         KernelBody::Attention(a) => {
             reads.extend(a.parts.iter().flat_map(|(q, k, _)| [q.buf, k.buf]));

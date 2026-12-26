@@ -3410,7 +3410,7 @@ fn sources<'a>(
     })
 }
 
-/// `g` scheduled for `target` and its memory plan, with the frozen weights
+/// `g` scheduled for `target` and its memory plan, with the weights and states
 /// that wait in host memory and the transient bytes that copies of them may
 /// take (see [`frugl_plan::prepare_waiting`]).
 fn planned(
@@ -3423,18 +3423,16 @@ fn planned(
     Ok((p, plan))
 }
 
-/// The frozen weights that wait in host memory in the training step `step`,
-/// which `at` lays out, and its transient bytes.
+/// What waits in host memory in the training step `step`, which `at` lays out,
+/// and its transient bytes.
 fn waiting_in(step: &KernelProgram, at: &Layout) -> (Vec<String>, u64) {
-    let names = (step.host.iter()).map(|&b| step.buffer(b).name.clone());
-    (names.collect(), at.transient_bytes)
+    (frugl_plan::waiting(step), at.transient_bytes)
 }
 
 /// As [`waiting_in`] for a model with a KV cache. The cache takes part of the
 /// step's transient bytes, so copies take no more than the model needs anyway.
 fn beside_cache(step: &KernelProgram) -> (Vec<String>, u64) {
-    let names = (step.host.iter()).map(|&b| step.buffer(b).name.clone());
-    (names.collect(), 0)
+    (frugl_plan::waiting(step), 0)
 }
 
 /// Places the params of program `p`, which are the first persistent

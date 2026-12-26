@@ -82,6 +82,12 @@ typedef long ptrdiff_t;
 #endif
 #if defined(FRUGL_CUDA_HOST)
 #include <dlfcn.h>
+/* Only with weights in host memory: */
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+/* Always: */
 #endif
 #define FRUGL_FN __host__ __device__ static inline
 #endif
@@ -106,7 +112,8 @@ enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
 #define FRUGL_CUDA_AHEAD 8
 #define FRUGL_CUDA_REPORT 7
 /* Only with weights in host memory: */
-/* The most copies from host memory that are on their way at once. */
+/* The most copies from host memory that are on their way at once, and as many
+ * back. */
 #define FRUGL_CUDA_COPIES 16
 /* Always: */
 
@@ -433,12 +440,16 @@ typedef struct {
     struct {
         size_t at, bytes;
         const uint8_t *src;
-    } copy[FRUGL_CUDA_COPIES];
+        uint8_t *dst;
+    } copy[FRUGL_CUDA_COPIES], back[FRUGL_CUDA_COPIES];
 #else
     /* The stream of the copies, which run next to the kernels, an event that
      * the kernels before a copy reach and one that each copy reaches. */
     cudaStream_t copies;
     cudaEvent_t ran, arrived[FRUGL_CUDA_COPIES];
+    /* The same for the copies back to the host. */
+    cudaStream_t backs;
+    cudaEvent_t landed[FRUGL_CUDA_COPIES];
 #endif
     /* Always: */
     /* The steps that are queued, oldest first from `first`, and what each
@@ -601,6 +612,12 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
     (void)bytes;
 }
 
+/* Here the pages that a GPU's step gives back hold NaNs. */
+static inline void frugl_cuda_forget(uint8_t *p, size_t bytes)
+{
+    memset(p, 0xFF, bytes);
+}
+
 /* On a GPU a copy ends at some time between its start and the wait for it.
  * Here it runs at its start or, with FRUGL_CUDA_REVERSE, at the wait, with
  * NaNs in its place until then. A step is only correct if both give the same
@@ -624,6 +641,28 @@ static inline void frugl_cuda_arrive(frugl_cuda_model *m, int slot)
     memcpy(m->dev + m->copy[slot].at, m->copy[slot].src, m->copy[slot].bytes);
 #endif
     m->copy[slot].bytes = 0;
+}
+
+/* The same for a copy back to the host. */
+static inline void frugl_cuda_put_back(frugl_cuda_model *m, int slot, uint8_t *dst, size_t at,
+                                       size_t bytes)
+{
+#if defined(FRUGL_CUDA_REVERSE)
+    memset(dst, 0xFF, bytes);
+#else
+    memcpy(dst, m->dev + at, bytes);
+#endif
+    m->back[slot].at = at;
+    m->back[slot].dst = dst;
+    m->back[slot].bytes = bytes;
+}
+
+static inline void frugl_cuda_landed(frugl_cuda_model *m, int slot)
+{
+#if defined(FRUGL_CUDA_REVERSE)
+    memcpy(m->back[slot].dst, m->dev + m->back[slot].at, m->back[slot].bytes);
+#endif
+    m->back[slot].bytes = 0;
 }
 
 /* Always: */
@@ -709,7 +748,7 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
 {
     size_t before = (size_t)p % 4096;
     /* A step that failed may have left copies on their way. */
-    if (m->copies)
+    if (m->copies || m->backs)
         cudaDeviceSynchronize();
     if (m->tried_pin)
         return;
@@ -720,10 +759,44 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
     else {
         cudaGetLastError();
         fprintf(stderr,
-                "note: the system did not lock the %.2f GiB of weights in host memory in place, "
+                "note: the system did not lock the %.2f GiB in host memory in place, "
                 "so each step copies them slower than planned\n",
                 (double)bytes / (1 << 30));
     }
+}
+
+/* Gives the whole pages of the `bytes` at p back to the system. The GPU has
+ * their values, and a caller that reads them copies them back. */
+static inline void frugl_cuda_forget(uint8_t *p, size_t bytes)
+{
+#if defined(__linux__)
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t from = ((size_t)p + page - 1) / page * page, to = ((size_t)p + bytes) / page * page;
+    if (from < to)
+        madvise((void *)from, to - from, MADV_DONTNEED);
+#else
+    (void)p;
+    (void)bytes;
+#endif
+}
+
+/* The start of a copy on `stream`: it waits for the kernels launched before
+ * it. Makes the stream and the event that it reaches on the first use. */
+static inline cudaError_t frugl_cuda_after(frugl_cuda_model *m, cudaStream_t *stream,
+                                           cudaEvent_t *reached)
+{
+    cudaError_t e = cudaSuccess;
+    if (!*stream)
+        e = cudaStreamCreateWithFlags(stream, cudaStreamNonBlocking);
+    if (e == cudaSuccess && !m->ran)
+        e = cudaEventCreateWithFlags(&m->ran, cudaEventDisableTiming);
+    if (e == cudaSuccess && !*reached)
+        e = cudaEventCreateWithFlags(reached, cudaEventDisableTiming);
+    if (e == cudaSuccess)
+        e = cudaEventRecord(m->ran, NULL);
+    if (e == cudaSuccess)
+        e = cudaStreamWaitEvent(*stream, m->ran, 0);
+    return e;
 }
 
 /* Starts a copy of `bytes` at src in host memory to the arena at `at`. It
@@ -732,19 +805,10 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
 static inline void frugl_cuda_start(frugl_cuda_model *m, int slot, size_t at, const uint8_t *src,
                                     size_t bytes)
 {
-    cudaError_t e = cudaSuccess;
+    cudaError_t e;
     if (m->err != FRUGL_OK)
         return;
-    if (!m->copies)
-        e = cudaStreamCreateWithFlags(&m->copies, cudaStreamNonBlocking);
-    if (e == cudaSuccess && !m->ran)
-        e = cudaEventCreateWithFlags(&m->ran, cudaEventDisableTiming);
-    if (e == cudaSuccess && !m->arrived[slot])
-        e = cudaEventCreateWithFlags(&m->arrived[slot], cudaEventDisableTiming);
-    if (e == cudaSuccess)
-        e = cudaEventRecord(m->ran, NULL);
-    if (e == cudaSuccess)
-        e = cudaStreamWaitEvent(m->copies, m->ran, 0);
+    e = frugl_cuda_after(m, &m->copies, &m->arrived[slot]);
     if (e == cudaSuccess)
 #if defined(FRUGL_CUDA_DRIVER)
         e = frugl_driver_to_device(m->dev + at, src, bytes, m->copies);
@@ -757,15 +821,42 @@ static inline void frugl_cuda_start(frugl_cuda_model *m, int slot, size_t at, co
         frugl_cuda_fail(m, "copy to the GPU failed", cudaGetErrorString(e));
 }
 
-/* Makes the kernels launched from here on wait for the copy of `slot`. */
-static inline void frugl_cuda_arrive(frugl_cuda_model *m, int slot)
+/* Starts a copy of `bytes` of the arena at `at` back to dst in host memory. No
+ * kernel writes them before frugl_cuda_landed(). */
+static inline void frugl_cuda_put_back(frugl_cuda_model *m, int slot, uint8_t *dst, size_t at,
+                                       size_t bytes)
 {
     cudaError_t e;
     if (m->err != FRUGL_OK)
         return;
-    e = cudaStreamWaitEvent(NULL, m->arrived[slot], 0);
+    e = frugl_cuda_after(m, &m->backs, &m->landed[slot]);
+    if (e == cudaSuccess)
+        e = cudaMemcpyAsync(dst, m->dev + at, bytes, cudaMemcpyDeviceToHost, m->backs);
+    if (e == cudaSuccess)
+        e = cudaEventRecord(m->landed[slot], m->backs);
     if (e != cudaSuccess)
-        frugl_cuda_fail(m, "cannot wait for a copy to the GPU", cudaGetErrorString(e));
+        frugl_cuda_fail(m, "copy from the GPU failed", cudaGetErrorString(e));
+}
+
+/* Makes the kernels launched from here on wait for a copy. */
+static inline void frugl_cuda_await(frugl_cuda_model *m, cudaEvent_t copied)
+{
+    cudaError_t e;
+    if (m->err != FRUGL_OK)
+        return;
+    e = cudaStreamWaitEvent(NULL, copied, 0);
+    if (e != cudaSuccess)
+        frugl_cuda_fail(m, "cannot wait for a copy", cudaGetErrorString(e));
+}
+
+static inline void frugl_cuda_arrive(frugl_cuda_model *m, int slot)
+{
+    frugl_cuda_await(m, m->arrived[slot]);
+}
+
+static inline void frugl_cuda_landed(frugl_cuda_model *m, int slot)
+{
+    frugl_cuda_await(m, m->landed[slot]);
 }
 
 /* Always: */
@@ -1786,6 +1877,10 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
                 frugl_cuda_upload(m, offset[i], H + offset[i], info[i].bytes);
                 if (!frugl_cuda_push(&m->on_dev, offset[i], info[i].bytes))
                     frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
+                /* Only with weights in host memory: */
+                if (m->err == FRUGL_OK)
+                    frugl_cuda_forget(H + offset[i], info[i].bytes);
+                /* Always: */
             }
         if (m->n_synced < (int)(sizeof m->synced / sizeof m->synced[0]))
             m->synced[m->n_synced++] = offset;
@@ -2115,14 +2210,20 @@ static inline void frugl_cuda_release(uint8_t *H)
     /* Only with weights in host memory: */
     if (m->pinned)
         cudaHostUnregister(m->pinned);
-    if (m->copies) {
+    {
         int i;
-        for (i = 0; i < FRUGL_CUDA_COPIES; i++)
+        for (i = 0; i < FRUGL_CUDA_COPIES; i++) {
             if (m->arrived[i])
                 cudaEventDestroy(m->arrived[i]);
+            if (m->landed[i])
+                cudaEventDestroy(m->landed[i]);
+        }
         if (m->ran)
             cudaEventDestroy(m->ran);
-        cudaStreamDestroy(m->copies);
+        if (m->copies)
+            cudaStreamDestroy(m->copies);
+        if (m->backs)
+            cudaStreamDestroy(m->backs);
     }
     /* Always: */
     if (--frugl_cuda_arenas == 0 && frugl_cublas_made) {

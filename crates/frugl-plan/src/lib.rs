@@ -46,7 +46,7 @@ pub use fit::{
     Allow, Fit, FitError, Lowered, Planner, Quantized, Recompute, cache_tables, each, fit, fit_for,
     fit_like, fmt_flops, prepare, prepare_waiting,
 };
-pub use host::{Hosted, tables, waits};
+pub use host::{Hosted, tables, waiting, waits};
 pub use inline::inline;
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};

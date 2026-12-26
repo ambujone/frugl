@@ -8,7 +8,7 @@
 //! weights and no GPU.
 
 use frugl_plan::{liveness, waits};
-use frugl_sched::{BufferId, KernelBody};
+use frugl_sched::{BufferId, KernelBody, Way};
 use frugl_train::{Device, Trainer, Weights};
 
 /// Operations a second of a Tesla T4 in a step of a mixture of experts, as in
@@ -35,7 +35,7 @@ fn main() -> Result<(), String> {
     let stays = stays.filter(|b| !p.host.contains(b) && counts(*b));
     let stays: u64 = stays.map(|b| p.buffer(b).bytes()).sum();
     let copies = p.kernels.iter().filter_map(|k| match &k.body {
-        KernelBody::Fetch(f) if counts(f.from) => Some(f.to),
+        KernelBody::Fetch(f) if f.way == Way::ToGpu && counts(f.from) => Some(f.to),
         _ => None,
     });
     let copies: Vec<BufferId> = copies.collect();

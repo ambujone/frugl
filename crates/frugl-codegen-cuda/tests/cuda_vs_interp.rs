@@ -35,7 +35,7 @@ use frugl_ir::{DType, Graph, text};
 use frugl_plan::{cache_tables, prepare, prepare_waiting};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
-    Limit, LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
+    Limit, LoopNest, Matrix, Pass, Reg, Store, Target, Way, schedule_for,
 };
 use run::{compare, interpret, scalar, sums_are_exact};
 use std::collections::HashSet;
@@ -2100,6 +2100,67 @@ fn copies_from_host_memory_arrive_in_time() {
         };
         check_program(case, &g, &p, &plan.layout, tol(), Widen::F32);
     }
+}
+
+/// Optimizer states and gradients that go to host memory and come back, in a
+/// step that clips the norm of all gradients, so that the first of them waits
+/// for the last one. The second build ends each copy as late as a GPU may, with
+/// NaNs until then, in both ways.
+#[test]
+fn copies_back_to_host_memory_land_in_time() {
+    let tiny = include_str!("../../../examples/tiny/tiny.frugl")
+        .replacen("const L = 2; ", "const L = 12; ", 1)
+        .replacen(
+            "  steps",
+            "  store bf16 for params;\n  clip_grad_norm 0.5;\n  steps",
+            1,
+        );
+    let texts = [
+        include_str!("../../../examples/tiny/rhymes.txt"),
+        include_str!("../../../examples/tiny/rhymes_val.txt"),
+    ];
+    let t = frugl_train::Trainer::from_texts(&frugl_front::compile(&tiny).unwrap(), &texts);
+    let g = t.unwrap().step;
+    let names: Vec<String> = g.states.iter().map(|s| s.name.clone()).collect();
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 1 << 20).unwrap();
+    let grads = p
+        .host
+        .iter()
+        .filter(|&&b| !p.buffer(b).kind.is_persistent());
+    let grads = grads.count();
+    assert!(grads > 10, "{grads} of {} kernels", p.kernels.len());
+    // Kernels run while a copy goes back.
+    let way = |k: &Kernel| match &k.body {
+        KernelBody::Fetch(f) => Some(f.way),
+        _ => None,
+    };
+    let next = |w: &[Arc<Kernel>]| way(&w[0]) == Some(Way::ToHost) && way(&w[1]).is_none();
+    assert!(p.kernels.windows(2).any(next));
+    let case = Case {
+        name: "back",
+        src: "",
+        steps: 3,
+        seed: 5,
+        int_bounds: &[("idx", 30), ("tgt", 30)],
+        scalars: &[("t", 1.0), ("lr", 1e-3)],
+    };
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let mut rng = Rng(7);
+    let feeds: Vec<Feed> = (0..case.steps)
+        .map(|_| gen_feed(&g, &case, &mut rng))
+        .collect();
+    let dir = scratch(case.name);
+    std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
+    let (plain, _, on_gpu) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+    let [want, got] = [("plain", &plain, &on_gpu), ("back", &p, &plan)].map(|(n, p, plan)| {
+        let files = emit(p, &plan.layout, &options(n)).unwrap().files;
+        build_and_dump(&dir, n, &files, case.steps, case.seed, case.scalars)
+    });
+    assert!(want == got, "the step in host memory gives other bits");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The host finds a row that the table in its memory does not have. The step

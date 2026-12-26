@@ -1,12 +1,14 @@
 //! Training every param stored in bf16, each with a state for what bf16
 //! rounds off. The interpreter, C with the portable GEMM and the CUDA step
 //! compiled as C agree bit for bit, and so does a run that stops and goes on.
+//! On a GPU the optimizer states and the gradients can wait in host memory.
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
 use frugl_ir::DType;
-use frugl_plan::Allow;
+use frugl_plan::{Allow, FitError};
+use frugl_sched::Target;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
 use tools::have_cc;
 
@@ -16,10 +18,14 @@ const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 const STORE: &str = "  store bf16 for params;\n  steps";
 
 fn trainer(src: &str, allow: Allow) -> Trainer {
+    on_devices(src, allow, 1)
+}
+
+fn on_devices(src: &str, allow: Allow, devices: usize) -> Trainer {
     let m = frugl_front::compile(src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "full.frugl", src)));
     let mut t = Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap();
-    t.allow = allow;
+    (t.allow, t.devices) = (allow, devices);
     t
 }
 
@@ -87,4 +93,107 @@ fn the_rest_keeps_small_updates() {
     };
     let (f32, bf16) = (last(TINY), last(&stored()));
     assert!((f32 - bf16).abs() < 1e-3 * f32, "f32 {f32}, bf16 {bf16}");
+}
+
+/// `src` for the GPU in the smallest budget, with the storage `allow`, where
+/// its optimizer states wait in host memory, and the same step on the GPU.
+fn waiting(src: &str, allow: Allow) -> [Trainer; 2] {
+    let gpu = Target::Cuda;
+    let least = match trainer(src, allow).fit_for(Some(1), gpu) {
+        Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+        r => panic!("it takes {:?}", r.map(|f| f.total_bytes())),
+    };
+    let mut t = trainer(src, allow);
+    let f = t.fit_for(Some(least), gpu).unwrap();
+    let h = f.hosted.as_ref().expect("states wait");
+    assert!(h.back > 0 && h.frozen == 0, "{h}");
+    let mut plain = trainer(src, allow);
+    plain.step = f.graph.clone();
+    [t, plain]
+}
+
+/// The states of `src` wait in host memory and the losses, params and states
+/// are those of the step that keeps them on the GPU, also after a stop.
+fn same_bits(src: &str, allow: Allow) {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let [t, plain] = waiting(src, allow);
+    let gpu = Device::CudaEmulated;
+    let c = [&t, &plain].map(|t| t.build_native(&portable(), gpu, || {}).unwrap());
+    let run = |i: usize, o: &RunOptions| -> Out {
+        let mut logs = Vec::new();
+        let run = [&t, &plain][i].run_c(&c[i], o.clone(), |l| logs.push(l.clone()));
+        (logs, run.unwrap())
+    };
+    let whole = run(1, &RunOptions::new(8, 1));
+    same("waiting", &whole, &run(0, &RunOptions::new(8, 1)), 0);
+    let first = run(0, &RunOptions::new(5, 1));
+    let resume = RunOptions {
+        resume: Some(t.checkpoint(first.1.env, 5).unwrap()),
+        ..RunOptions::new(3, 1)
+    };
+    same("resumed", &whole, &run(0, &resume), 5);
+}
+
+const INT8: Allow = Allow {
+    activations: None,
+    optimizer: Some(DType::I8),
+};
+
+#[test]
+fn states_that_wait_in_host_memory_give_the_same_bits() {
+    same_bits(&stored(), Allow::default());
+}
+
+#[test]
+fn states_in_int8_that_wait_give_the_same_bits() {
+    same_bits(&stored(), INT8);
+}
+
+/// Params in f32 train with their states in host memory too.
+#[test]
+fn params_in_f32_with_waiting_states_give_the_same_bits() {
+    same_bits(TINY, Allow::default());
+}
+
+/// The norm needs every gradient before the first update, so they wait too.
+#[test]
+fn a_clipped_step_with_waiting_states_gives_the_same_bits() {
+    let deep = stored().replacen("const L = 2; ", "const L = 8; ", 1);
+    let clip = "  clip_grad_norm 0.5;\n  steps";
+    let src = deep.replacen("  steps", clip, 1);
+    let [t, _] = waiting(&src, Allow::default());
+    let host = t.build_native(&portable(), Device::CudaEmulated, || {});
+    let states: u64 = t.step.states.iter().map(|s| s.ty.bytes()).sum();
+    assert!(
+        host.unwrap().host_bytes as u64 > states,
+        "no gradient waits"
+    );
+    same_bits(&src, Allow::default());
+}
+
+/// A layer that runs twice adds up its gradients over the loops, and two
+/// batches add up theirs in a state that stays on the GPU.
+#[test]
+fn loops_and_batches_with_waiting_states_give_the_same_bits() {
+    let twice = (stored().replacen("for l in 0..L {", "for k in 0..2 { for l in 0..L {", 1))
+        .replacen("  }\n  return layernorm", "  } }\n  return layernorm", 1);
+    same_bits(
+        &twice.replacen("  steps", "  accumulate 2;\n  steps", 1),
+        INT8,
+    );
+}
+
+#[test]
+fn two_gpus_with_waiting_states_give_the_same_bits() {
+    let src = stored().replacen("  steps", "  accumulate 2;\n  steps", 1);
+    let [t, plain] = waiting(&src, INT8);
+    let [mut t, mut plain] = [t, plain];
+    (t.devices, plain.devices) = (2, 2);
+    let o = RunOptions::new(6, 1);
+    let run = |t: &Trainer| native(t, Device::CudaEmulated, &o);
+    let want = run(&plain);
+    same("two GPUs", &want, &run(&t), 0);
 }

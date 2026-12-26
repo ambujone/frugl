@@ -96,7 +96,10 @@ impl Unplaced {
             .filter_map(|(i, (b, iv))| iv.map(|iv| (aligned(b.bytes()), iv, BufferId(i as u32))))
             .collect();
         order.sort_by_key(|&(size, iv, b)| (std::cmp::Reverse(size), iv.first, b));
-        let temps = p.buffers.iter().filter(|b| !b.kind.is_persistent());
+        let on_gpu = |i: usize| !p.host.contains(&BufferId(i as u32));
+        let temps = p.buffers.iter().enumerate();
+        let temps = temps.filter(|&(i, b)| !b.kind.is_persistent() && on_gpu(i));
+        let temps = temps.map(|x| x.1);
         Unplaced {
             liveness,
             order,
@@ -123,9 +126,9 @@ impl Unplaced {
     /// The layout of `p`, the program that this is of.
     pub(crate) fn layout(&self, p: &KernelProgram) -> Layout {
         let mut layout = Layout::no_reuse(p);
-        for (b, buf) in p.buffers.iter().enumerate() {
-            if !buf.kind.is_persistent() {
-                layout.place[b] = (Arena::Transient, 0);
+        for place in &mut layout.place {
+            if place.0 == Arena::Transient {
+                place.1 = 0;
             }
         }
         let mut top = self.largest;
