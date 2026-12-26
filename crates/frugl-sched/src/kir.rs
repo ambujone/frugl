@@ -357,6 +357,9 @@ pub struct Pick {
     pub offset: usize,
     pub stride: usize,
     pub bound: usize,
+    /// The matrices to pick from. It is `bound`, unless the index is that of
+    /// a slot in a cache of them.
+    pub among: usize,
 }
 
 /// A loop bound read when the kernel runs: one more than the i32 element
@@ -603,8 +606,25 @@ pub struct KernelProgram {
     /// backends than CUDA.
     pub refresh: Vec<Kernel>,
     /// The params that wait in host memory and have no place on the GPU. Only
-    /// a [`Fetch`] reads them. None in steps for other backends than CUDA.
+    /// a [`Fetch`] reads them, or with a `cache` only GEMMs that pick
+    /// matrices of them. None in steps for other backends than CUDA.
     pub host: Vec<BufferId>,
+    /// How many matrices of each table in `host` the GPU holds, those used
+    /// last. Matrix `i` of every table comes and goes together, as the
+    /// weights of one expert do. 0 if no GEMM reads `host`.
+    pub cache: usize,
+}
+
+/// A param in host memory that is a table of `count` matrices, one after
+/// another, from which GEMMs pick their B.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Table {
+    pub buf: BufferId,
+    pub count: usize,
+    /// The elements of a matrix.
+    pub elems: usize,
+    /// The most matrices that one GEMM picks at once.
+    pub picks: usize,
 }
 
 /// A value that a step on one of two cards passes to the other, or takes from
@@ -619,6 +639,49 @@ pub struct Crossing {
 }
 
 impl KernelProgram {
+    /// `b` as a table of matrices, if every kernel that reads it is a GEMM
+    /// that picks its B from it and reads nothing else of it. A quantized one
+    /// has whole blocks in each matrix.
+    pub fn table(&self, b: BufferId) -> Option<Table> {
+        let all = self.buffer(b).elems;
+        let quantized = self.buffer(b).dtype.is_quantized();
+        let mut table: Option<Table> = None;
+        for k in self.kernels.iter().filter(|k| k.reads().contains(&b)) {
+            let KernelBody::Gemm(g) = &k.body else {
+                return None;
+            };
+            let elems = g.b.batch_stride;
+            let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
+            let i = g.pick?;
+            let ok = (g.b.buf == b && g.a.buf != b && g.c.buf != b)
+                && (elems > 0 && all.is_multiple_of(elems))
+                && (!quantized || elems.is_multiple_of(frugl_ir::QBLOCK))
+                && g.b.offset % elems + (rows - 1) * g.b.ld + cols <= elems
+                && g.b.offset / elems + i.bound <= all / elems
+                && table.is_none_or(|t| t.elems == elems);
+            if !ok {
+                return None;
+            }
+            let picks = g.batch.min(i.bound);
+            table = Some(Table {
+                buf: b,
+                count: all / elems,
+                elems,
+                picks: table.map_or(picks, |t| t.picks.max(picks)),
+            });
+        }
+        table
+    }
+
+    /// The most batches of a GEMM that picks from `host`.
+    pub fn picks_at_once(&self) -> usize {
+        let batches = self.kernels.iter().filter_map(|k| match &k.body {
+            KernelBody::Gemm(g) if self.host.contains(&g.b.buf) => Some(g.batch),
+            _ => None,
+        });
+        batches.max().unwrap_or(0)
+    }
+
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
     }

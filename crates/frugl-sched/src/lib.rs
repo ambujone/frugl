@@ -37,7 +37,7 @@ pub use join::joined_gradients;
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Crossing, Fetch, Gemm, Indexed, Inst, Kernel,
     KernelBody, KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Rows, Store,
-    Touch, one_to_one,
+    Table, Touch, one_to_one,
 };
 pub use layout::{ALIGN, Arena, Layout};
 pub use merge::merge;

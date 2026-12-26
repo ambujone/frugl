@@ -206,7 +206,8 @@ impl<'a> Model<'a> {
     /// Where the params that wait in host memory start.
     fn host_base(&self) -> u64 {
         let end = self.transient_base + self.layout.transient_bytes;
-        end.next_multiple_of(ALIGN).max(self.layout.host_at)
+        let end = end.next_multiple_of(ALIGN) + self.p.slots_bytes();
+        end.max(self.layout.host_at)
     }
 
     /// Byte offset of a buffer from the start of the arena.
