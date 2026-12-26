@@ -97,6 +97,8 @@ struct Accepts<'a> {
 /// The runs of an agent that the model trains on, by their numbers, and how
 /// to draw its replies to them.
 pub struct Runs {
+    /// Notes the requests that are refused.
+    pub door: Arc<Door>,
     pub runs: HashMap<usize, (AgentRun, Rng)>,
     pub temperature: f64,
     /// The most tokens of a reply.
@@ -764,6 +766,12 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         None => (None, &request.path[..]),
     };
     let api = Api::of(path);
+    let refuse = |conn: &mut TcpStream, e: ApiError| {
+        if let (Some(door), Some(n)) = (accepts.runs, run) {
+            door.refuse(n, &e.message);
+        }
+        reply_error(conn, &e, api);
+    };
     if let Err(e) = check_origin(&request, addr.port(), api) {
         return reply_error(&mut conn, &e, api);
     }
@@ -799,7 +807,7 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             };
             let request = match request {
                 Ok(r) => r,
-                Err(e) => return reply_error(&mut conn, &e, api),
+                Err(e) => return refuse(&mut conn, e),
             };
             // The model's thread runs until the process ends.
             let came = Instant::now();
@@ -815,7 +823,7 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         }
         (_, "/v1/models" | "/v1/chat/completions" | messages::PATH | messages::COUNT) => {
             let e = ApiError::new(405, format!("{} is not allowed here", request.method));
-            reply_error(&mut conn, &e, api)
+            refuse(&mut conn, e)
         }
         (_, path) => {
             // Anthropic's clients add the `/v1` themselves.
@@ -830,7 +838,7 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
                      and POST /v1/messages{twice}"
                 ),
             );
-            reply_error(&mut conn, &e, api)
+            refuse(&mut conn, e)
         }
     }
 }
@@ -1713,9 +1721,11 @@ fn prepare<'m>(
         kept.name(&r.unread, n);
     }
     let (api, started) = (r.api, Instant::now());
+    let door = kept.runs.as_ref().map(|r| r.door.clone());
     let refuse = |e: ApiError| {
-        if run.is_none() {
-            eprintln!("request {n}: refused: {}", e.message);
+        match (&door, run) {
+            (Some(door), Some(run)) => door.refuse(run, &e.message),
+            _ => eprintln!("request {n}: refused: {}", e.message),
         }
         let mut response = Vec::new();
         reply_error(&mut response, &e, api);
@@ -1738,6 +1748,9 @@ fn prepare<'m>(
         )),
         None => None,
     };
+    if let Some(door) = &door {
+        door.warn_of(&r.shape);
+    }
     let mut guide = None;
     // A reply that trains is drawn from the probabilities that the loss
     // sees, so nothing keeps it to a schema.

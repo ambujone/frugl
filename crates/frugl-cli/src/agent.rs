@@ -4,12 +4,17 @@
 use crate::app::new_token;
 use crate::interrupt;
 use crate::serve::{Job, Kept, Model, Running, Runs, accept_runs};
-use frugl_train::{AgentCalls, AgentProcess, AgentRun, Draw, Rng, RowLogits, Template, Trainer};
+use frugl_train::{
+    AgentCalls, AgentEnd, AgentProcess, AgentRun, Choice, Draw, Rng, RowLogits, Shape, Template,
+    Trainer,
+};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::{Arc, mpsc::Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long a run may take, in seconds, with the replies of the model.
@@ -24,9 +29,50 @@ const LOOK: Duration = Duration::from_millis(5);
 /// the computer reach the port too, so they must not guess one.
 pub struct Door {
     token: String,
+    /// Why the last request of a run that frugl refused was, by its number.
+    refused: Mutex<HashMap<usize, String>>,
+    /// Whether the output says that a reply may not keep to its form.
+    told: AtomicBool,
 }
 
 impl Door {
+    fn new(token: String) -> Door {
+        Door {
+            token,
+            refused: Mutex::default(),
+            told: AtomicBool::new(false),
+        }
+    }
+
+    fn refused(&self) -> MutexGuard<'_, HashMap<usize, String>> {
+        self.refused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that a request of the run `n` was refused because of `why`.
+    pub fn refuse(&self, n: usize, why: &str) {
+        self.refused().insert(n, why.to_string());
+    }
+
+    /// Says once that a reply that trains does not keep to `shape`.
+    pub fn warn_of(&self, shape: &Shape) {
+        let what = match shape {
+            Shape {
+                schema: Some(_), ..
+            } => "response_format",
+            Shape {
+                choice: Choice::Auto,
+                ..
+            } => return,
+            _ => "tool_choice",
+        };
+        if !self.told.swap(true, Ordering::Relaxed) {
+            interrupt::tell(&format!(
+                "warning: a request of the agent has a `{what}`. While the model trains nothing \
+                 makes its replies keep to that, so the agent has to check them. This is said once"
+            ));
+        }
+    }
+
     /// The path of the run `n`.
     fn path(&self, n: usize) -> String {
         format!("/run/{}-{n}", self.token)
@@ -91,9 +137,7 @@ impl<'a> AgentServer<'a> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(bad)?;
         let port = listener.local_addr().map_err(bad)?.port();
         let context = t.context(frugl_train::Device::Cpu);
-        let door = Arc::new(Door {
-            token: new_token()?,
-        });
+        let door = Arc::new(Door::new(new_token()?));
         Ok(AgentServer {
             jobs: accept_runs(listener, &model, &door)?,
             model,
@@ -117,6 +161,7 @@ impl<'a> AgentServer<'a> {
         let mut tops = self.window.then(|| vec![0; rows]);
         let mut out: Vec<AgentRun> = Vec::with_capacity(c.runs.len());
         let mut errors = String::new();
+        let (mut failed, mut shown, mut refusal) = (0, None, None);
         for runs in c.runs.chunks(rows) {
             let first = self.next.replace(self.next.get() + runs.len());
             let mut live = Vec::with_capacity(runs.len());
@@ -128,12 +173,14 @@ impl<'a> AgentServer<'a> {
                 trained.insert(n, (AgentRun::default(), Rng(seed)));
             }
             let mut kept = Kept::of_runs(Runs {
+                door: self.door.clone(),
                 runs: trained,
                 temperature: c.temperature,
                 tokens: c.tokens,
                 until,
             });
-            let mut texts = vec![(String::new(), String::new()); runs.len()];
+            let mut ends: Vec<Option<AgentEnd>> = runs.iter().map(|_| None).collect();
+            let mut late = vec![false; runs.len()];
             let (mut n, mut stopped) = (0, false);
             while live.iter().any(Option::is_some) {
                 if let Ok(job) = self.jobs.recv_timeout(LOOK) {
@@ -154,19 +201,18 @@ impl<'a> AgentServer<'a> {
                 if interrupt::pressed() {
                     return Err("the run was told to end before a step was done".into());
                 }
-                for (p, text) in live.iter_mut().zip(&mut texts) {
+                for (p, end) in live.iter_mut().zip(&mut ends) {
                     if let Some(done) = p.as_mut().and_then(AgentProcess::ended) {
-                        *text = (done.stdout, done.stderr);
+                        *end = Some(done);
                         *p = None;
                     }
                 }
                 if !stopped && Instant::now() >= until {
                     stopped = true;
-                    let mut late = false;
-                    for p in live.iter_mut().flatten() {
-                        late |= p.stop();
+                    for (p, late) in live.iter_mut().zip(&mut late) {
+                        *late = p.as_mut().is_some_and(AgentProcess::stop);
                     }
-                    if late && !self.told.replace(true) {
+                    if late.contains(&true) && !self.told.replace(true) {
                         interrupt::tell(&format!(
                             "warning: the agent command `{}` did not end within {} s, so frugl \
                              stopped it. The reward scores what it printed so far. {LIMIT_VAR} \
@@ -178,19 +224,48 @@ impl<'a> AgentServer<'a> {
                 }
             }
             let mut trained = kept.runs.take().map(|r| r.runs).unwrap_or_default();
-            for (n, (text, stderr)) in (first..).zip(texts) {
+            for (n, (end, late)) in (first..).zip(ends.into_iter().flatten().zip(late)) {
                 let mut run = trained.remove(&n).map(|r| r.0).unwrap_or_default();
-                run.output = text;
+                let refused = self.door.refused().remove(&n);
+                if late || refused.is_some() || !end.status.success() {
+                    failed += 1;
+                    let last = end.stderr.lines().rfind(|l| !l.trim().is_empty());
+                    let how = match late {
+                        true => "did not end in time".to_string(),
+                        false => format!("ended with {}", end.status),
+                    };
+                    let why = (refused.iter())
+                        .map(|e| format!(". frugl refused one of its requests: {}", short(e)))
+                        .chain(last.map(|l| format!(". Its last error line: {}", short(l))));
+                    // One that says why tells more.
+                    if shown.is_none() || (last.is_some() && !matches!(shown, Some((_, true)))) {
+                        shown = Some((how + &why.collect::<String>(), last.is_some()));
+                    }
+                    refusal = refusal.or(refused);
+                }
+                run.output = end.stdout;
                 if errors.is_empty() {
-                    errors = stderr;
+                    errors = end.stderr;
                 }
                 out.push(run);
             }
+        }
+        if let Some((one, _)) = shown {
+            interrupt::tell(&format!(
+                "note: {failed} of {} runs of the agent failed. One {one}",
+                c.runs.len()
+            ));
         }
         // An agent may fail on a task. One whose every run asks nothing does
         // not know the address.
         let replied = self.replied.get() || out.iter().any(|r| !r.rows.is_empty());
         self.replied.set(replied);
+        if let Some(e) = refusal.filter(|_| !replied) {
+            return Err(format!(
+                "no run of the agent command `{}` got a reply, as frugl refused the requests: {e}",
+                c.command
+            ));
+        }
         if !replied {
             let end: Vec<&str> = errors.lines().rev().take(5).collect();
             let end: String = end.iter().rev().map(|l| format!("\n  {l}")).collect();
@@ -202,6 +277,12 @@ impl<'a> AgentServer<'a> {
         }
         Ok(out)
     }
+}
+
+/// The start of the line `text` without what moves a terminal's cursor.
+fn short(text: &str) -> String {
+    let text = text.trim().chars().filter(|c| !c.is_control());
+    text.take(200).collect()
 }
 
 /// The chat template of the tokenizer at `path`.
@@ -218,9 +299,7 @@ mod tests {
 
     #[test]
     fn only_the_address_of_a_run_is_its_own() {
-        let door = Door {
-            token: "ab1".into(),
-        };
+        let door = Door::new("ab1".into());
         let path = door.path(12) + "/v1/models";
         assert_eq!(door.run_of(&path), Some((12, "/v1/models")));
         for wrong in [
