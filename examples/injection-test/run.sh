@@ -17,7 +17,7 @@ trap '[ -z "$server" ] || kill "$server"' EXIT
 
 # teach FILE FOLDER
 teach() {
-  "$frugl" new "$1" --job labels -o "$2"
+  "$frugl" new "$1" --job labels -o "$2" | sed '/^Next, /,$d'
   "$frugl" train "$2/job.frugl" --tokenizer "$2/tokenizer.json" --save "$2/learned.safetensors"
 }
 

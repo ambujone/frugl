@@ -43,7 +43,7 @@ examples/requests/run.sh mail.csv
 ```
 
 frugl keeps some of your rows out of the training and scores your AI on them. Take 20 rows or more
-for each label. If frugl asks which column is which, it prints the command to use. Your AI is the
+for each label. A small table is done in about two minutes. If frugl asks which column is which, it prints the command to use. Your AI is the
 folder `mail-ai`. [Talk to it or call it from your app](../../docs/own-your-ai.md#use-it).
 
 **With a few clicks.** `frugl app` opens a page that does the same with your file. These requests
@@ -66,5 +66,5 @@ The 254 are test cases of that [job](../jobs). Test a model for that job only if
 not learned these requests.
 
 <sub>The run: SmolLM2-135M-Instruct, frugl 0.5.14, December 26, 2026, a Linux server with 4 cores and
-OpenBLAS, download included. `counting words` is a program that only counts words and learned from
+OpenBLAS, download included. A table with 21 rows and 3 labels took 2 minutes and 18 seconds. `counting words` is a program that only counts words and learned from
 the same requests.</sub>
