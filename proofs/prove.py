@@ -35,7 +35,8 @@ from z3 import *
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FRUGL = os.environ.get("FRUGL", os.path.join(HERE, "../target/release/frugl"))
-SECONDS = 60
+STEPS = 100000000  # of Z3 for a question. The longest takes 2 million
+SLOW = 5  # seconds
 
 RULES, WRONG = {}, []
 
@@ -657,9 +658,15 @@ def _(carry=False):
     if not carry:
         digits.append(l + dl * (m - 1) < n)
     low, high = l + i * dl, h + i * dh
+    # Any element with the digits x and y. With `high` and `low` written out
+    # Z3 can take more than a minute.
+    q, x, y = ints("q x y")
+    number = [n >= 1, q == x * n + y, 0 <= y, y < n]
     return [
         ("no carry", digits, And(0 <= low, low < n)),
-        ("the digits of an element", [n >= 1, e == high * n + low, 0 <= low, low < n], And(e / n == high, e % n == low)),
+        ("the element", [], e == high * n + low),
+        ("the high digit", number, q / n == x),
+        ("the low digit", number + [q / n == x], q % n == y),
         ("where it goes", [], (h * th + l * tl) + i * (dh * th + dl * tl) == high * th + low * tl),
     ]
 
@@ -1314,18 +1321,28 @@ wrong("batches-together", "batches that all count the same", weighted=False)
 
 
 def decide(job):
-    """`proved`, `refuted` with the numbers that break it, or `unknown`."""
-    text, seconds = job
-    s = Solver()
-    s.set("timeout", seconds * 1000)
-    s.from_string(text)
+    """`proved`, `refuted` with the numbers that break it, or `unknown`. Then
+    why, the seconds and the steps that Z3 took."""
+    start = time.time()
+    # What Z3 does depends on what its context has seen. In a new one the
+    # answer does not depend on the questions that this process had before.
+    s = Solver(ctx=Context())
+    s.set("random_seed", 0)
+    # Steps and not seconds, so that a slow computer gives the same answer.
+    s.set("rlimit", STEPS)
+    s.from_string(job)
     r = s.check()
+    answer, why = "unknown", ""
     if r == unsat:
-        return "proved", ""
-    if r == sat:
+        answer = "proved"
+    elif r == sat:
         m = s.model()
-        return "refuted", ", ".join(f"{d} = {m[d]}" for d in sorted(m, key=str) if d.arity() == 0)
-    return "unknown", s.reason_unknown()
+        answer = "refuted"
+        why = ", ".join(f"{d} = {m[d]}" for d in sorted(m, key=str) if d.arity() == 0)
+    else:
+        why = s.reason_unknown()
+    steps = {k: v for k, v in s.statistics()}.get("rlimit count", 0)
+    return answer, why, time.time() - start, steps
 
 
 def smt(assume, goal=None):
@@ -1361,10 +1378,10 @@ def main():
         for claim, assume, goal in RULES[name][1](**change):
             todo.append((("wrong", k, claim), smt(assume, goal)))
     with multiprocessing.Pool() as pool:
-        answers = pool.map(decide, [(q, SECONDS) for _, q in todo], chunksize=1)
+        answers = pool.map(decide, [q for _, q in todo], chunksize=1)
 
     bad, failed, refused = [], set(), {}
-    for ((what, name, claim), _), (answer, why) in zip(todo, answers):
+    for ((what, name, claim), _), (answer, why, _, _) in zip(todo, answers):
         if what == "rule" and answer != "proved":
             bad.append(f"{name}: {claim}: {answer}: {why}")
             failed.add(name)
@@ -1387,6 +1404,11 @@ def main():
             bad.append(f"{name} with {what} was not refused")
     print(f"{len([k for k in planted if k in refused])} of {len(planted)} planted mistakes refused")
     print(f"{len(todo)} questions in {time.time() - start:.0f} s")
+    # These are the next that Z3 may not decide.
+    for ((what, name, claim), _), (_, _, seconds, steps) in zip(todo, answers):
+        if seconds > SLOW:
+            name = WRONG[name][0] + " with a mistake" if what == "wrong" else name
+            print(f"  slow: {name}: {claim}: {seconds:.0f} s, {steps} steps")
     for b in bad:
         print("error:", b)
     sys.exit(bool(bad))
