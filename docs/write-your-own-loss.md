@@ -47,16 +47,36 @@ it:
 frugl train examples/tiny/focal.frugl
 ```
 
+The loss now counts in other units, so compare runs that have the same loss. A model this tiny writes made-up
+words.
+
 ## Fine-tune an LLM with your loss
 
-Write the program of a model, change its `loss` line in the same way and train:
+This gets a model and writes its program for [your chats](fine-tune-on-your-chats.md#your-file):
 
 ```
-frugl new microsoft/Sico-GUI-0.8B --lora 16 --chat -o tune.frugl
+frugl new chats.jsonl --job answers -o my-loss
 ```
 
-In a program for chats `batch.mask` is 1 for the tokens of a reply and 0 for the rest. So the loss of
-the replies alone is `sum(ce * batch.mask) / sum(batch.mask)`.
+Open `my-loss/job.frugl` and put this above the line `train finetune {`. `mask` is 1 for the tokens of a
+reply and 0 for the rest, so the model learns from the replies:
+
+```
+fn focal(z: f32[B, T, V], tgt: i32[B, T], mask: f32[B, T]) -> f32 {
+  let ce = cross_entropy(z, tgt);
+  return sum((1.0 - exp(-ce)) ** 2 * ce * mask) / sum(mask);
+}
+```
+
+Write this in place of the `loss` line and train:
+
+```
+  loss      focal(forward(model, batch.idx), batch.tgt, batch.mask);
+```
+
+```
+frugl train my-loss/job.frugl --tokenizer my-loss/tokenizer.json --save my-loss/learned.safetensors
+```
 
 ## Losses to start from
 

@@ -34,7 +34,7 @@ learned.
 ```
 frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.safetensors
 frugl score my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json
-frugl chat my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json
+frugl chat my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json --temperature 0
 ```
 
 Ask the pirate `Where should I go on holiday?` and you get:
@@ -44,7 +44,8 @@ Arr, I recommend the beach, matey, where the sun be golden and the waves be calm
 ```
 
 `frugl score` asks your AI about a tenth of your chats that it never saw, or a fifth if you have fewer
-than 100. [Did it learn?](guide.md#did-it-learn) reads the score with you. With an NVIDIA GPU add
+than 100. It counts the replies that are the same word for word, which fits labels, names and steps. For replies in
+free words read the ones that it prints. [Did it learn?](guide.md#did-it-learn) says more. With an NVIDIA GPU add
 `--backend cuda` to the `train` line. [Three lines set it up](guide.md#cuda).
 
 ## Take a larger or newer model
@@ -52,10 +53,11 @@ than 100. [Did it learn?](guide.md#did-it-learn) reads the score with you. With 
 Add `--model` to the first line. This one is from December 2026:
 
 ```
-frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-ai
+frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-new-ai
 ```
 
-Pick from [the newest models](newest-models.md) and see if it [fits on your GPU](will-it-fit.md).
+Every other line stays the same with `my-new-ai` in place of `my-ai`. To read longer chats later add
+`--context 2048` here. Pick from [the newest models](newest-models.md) and see if it [fits on your GPU](will-it-fit.md).
 
 ## Use it
 
@@ -66,11 +68,12 @@ Pick from [the newest models](newest-models.md) and see if it [fits on your GPU]
 ## You come from Unsloth, TRL or PEFT
 
 Files in the ShareGPT, Alpaca or prompt and completion format become `messages` with one `jq` command,
-which `frugl new chats.jsonl --job answers -o my-ai` prints for your file. Your settings go in a
-program of your own:
+which `frugl new chats.jsonl --job answers -o my-ai` prints for your file. That folder has the model and your
+chats. Write a program with your own settings into it:
 
 ```
-frugl new microsoft/Sico-GUI-0.8B --lora 16 --chat -o tune.frugl
+frugl new my-ai/config.json --lora 16 --lora-alpha 32 --chat --batch 4 --context 512 -o my-ai/tune.frugl
+frugl train my-ai/tune.frugl --tokenizer my-ai/tokenizer.json --save my-ai/tuned.safetensors
 ```
 
 | In TRL or PEFT | In frugl |
@@ -84,7 +87,7 @@ frugl new microsoft/Sico-GUI-0.8B --lora 16 --chat -o tune.frugl
 | `warmup_steps`, `lr_scheduler_type` | a [learning rate schedule](language.md#optimizers) in the program |
 | `lora_dropout` | `dropout(x, 0.05)` in place of `x` in the function `lora` |
 
-Such a program reads `train.jsonl` and `val.jsonl` next to it. Start from an instruct model, which
+Start from an instruct model, which
 knows how to end a reply.
 
 ## Chats with tools

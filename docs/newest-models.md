@@ -12,14 +12,14 @@ need [frugl](guide.md#install) and nothing else.
 
 ## Pick one
 
-| Model | Released | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |
-|---|---|---|---|---|---|
-| [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) | 2026-12-20 | 3.01 GiB | 10.45 GiB | 12 GB | 10GiB |
-| [Nemotron Cascade 3 30B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) | 2026-12-18 | 17.23 GiB | 14.43 GiB | 16 GB | 14GiB |
-| [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 2026-12-10 | 15.92 GiB | 7.00 GiB | 8 GB | 6.5GiB |
-| [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 4.45 GiB | 10.50 GiB | 12 GB | 10GiB |
-| [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 668.08 MiB | 5.93 GiB | 8 GB | 6.5GiB |
-| [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 18.92 GiB | 6.96 GiB | 8 GB | 6.5GiB |
+| Model | Released | Download | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |
+|---|---|---|---|---|---|---|
+| [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) | 2026-12-20 | 8.2 GB | 3.01 GiB | 10.45 GiB | 12 GB | 10GiB |
+| [Nemotron Cascade 3 30B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) | 2026-12-18 | 63.2 GB | 17.23 GiB | 14.43 GiB | 16 GB | 14GiB |
+| [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 2026-12-10 | 59.6 GB | 15.92 GiB | 7.00 GiB | 8 GB | 6.5GiB |
+| [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 8.3 GB | 4.45 GiB | 10.50 GiB | 12 GB | 10GiB |
+| [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 1.7 GB | 668.08 MiB | 5.93 GiB | 8 GB | 6.5GiB |
+| [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 113.6 GB | 18.92 GiB | 6.96 GiB | 8 GB | 6.5GiB |
 
 LoRA teaches a model your work with a small add-on and leaves the model as it is.
 
@@ -35,10 +35,12 @@ LoRA teaches a model your work with a small add-on and leaves the model as it is
 
 Put `serve` in place of `chat` and [your app can call it](use-your-llm-in-your-app.md). Nemotron
 Cascade 3 comes as [a program of 133 lines](../examples/nemotron/cascade-3.frugl) that you can read and
-change. [Its page](three-ways.md) plans it for your card:
+change. The first line plans a chat of 32,768 tokens in 18.49 GiB and the others a LoRA step for a card with 16 GB:
 
 ```
 frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4
+sed "s/T = 32768/T = 1024/" examples/nemotron/cascade-3.frugl > cascade-lora.frugl
+frugl plan cascade-lora.frugl --weights q4 --backend cuda --budget 14GiB
 ```
 
 ## Teach it your work
@@ -47,9 +49,9 @@ Put your chats in `chats.jsonl` as in [Fine-tune an LLM on your chats](fine-tune
 Take the id of your model from its `frugl chat` line and the budget from the table:
 
 ```
-frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-ai
-frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.safetensors --weights q4 --backend cuda --budget 10GiB
-frugl chat my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json --weights q4
+frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-new-ai
+frugl train my-new-ai/job.frugl --tokenizer my-new-ai/tokenizer.json --save my-new-ai/learned.safetensors --weights q4 --backend cuda --budget 10GiB
+frugl chat my-new-ai/job.frugl --load my-new-ai/learned.safetensors --tokenizer my-new-ai/tokenizer.json --weights q4
 ```
 
 ## See the memory before the download
@@ -68,7 +70,8 @@ prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
 the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
-4 processor cores. The programs of the three 30B and 35B models were compared with transformers:
+4 processor cores. The three 30B and 35B models have not run whole in frugl. Their programs were
+compared with transformers:
 [Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
 real weights block by block. `python3 scripts/newest-models.py` writes the table.</sub>

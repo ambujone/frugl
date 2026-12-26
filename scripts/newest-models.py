@@ -24,7 +24,7 @@ MODELS = [
     ("Qwen4 35B", "Qwen/Qwen4-35B-A3B", "6.5GiB"),
 ]
 CARDS = {"6.5GiB": "8 GB", "10GiB": "12 GB", "14GiB": "16 GB"}
-HEAD = "| Model | Released | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |\n|---|---|---|---|---|---|\n"
+HEAD = "| Model | Released | Download | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |\n|---|---|---|---|---|---|---|\n"
 
 
 def frugl(*args):
@@ -45,14 +45,16 @@ def program(model, folder, tokens, *options):
 
 def row(entry, folder):
     name, model, budget = entry
-    with urllib.request.urlopen(f"https://huggingface.co/api/models/{model}", timeout=30) as page:
-        released = json.load(page)["createdAt"][:10]
+    with urllib.request.urlopen(f"https://huggingface.co/api/models/{model}?blobs=true", timeout=30) as page:
+        about = json.load(page)
+    released = about["createdAt"][:10]
+    size = sum(f["size"] for f in about["siblings"] if re.fullmatch(r"model[^/]*\.safetensors", f["rfilename"]))
     chat = frugl("plan", program(model, folder, 2048), "--sample", "--weights", "q4")
     tune = program(model, folder, 1024, "--lora", 16, "--chat", "--weights", "q4")
     lora = frugl("plan", tune, "--weights", "q4", "--backend", "cuda", "--budget", budget)
     chat = re.search(r"^total planned +([\d.]+ \w+)", chat, re.M)[1]
     lora = re.search(r"^on a CUDA GPU ([\d.]+ \w+) in all", lora, re.M)[1]
-    return released, f"| [{name}](https://huggingface.co/{model}) | {released} | {chat} | {lora} | {CARDS[budget]} | {budget} |\n"
+    return released, f"| [{name}](https://huggingface.co/{model}) | {released} | {size / 1e9:.1f} GB | {chat} | {lora} | {CARDS[budget]} | {budget} |\n"
 
 
 def main():

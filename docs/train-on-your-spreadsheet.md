@@ -16,11 +16,12 @@ write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is
 | Your AI has to | Your columns | Command |
 |---|---|---|
 | sort texts into categories | the text and its category | `frugl new mail.csv --job labels -o mail` |
-| pull fields out of texts | the text and a column for each field | `frugl new orders.csv --job fields -o orders` |
+| pull fields out of texts | the text and a column for each field | `frugl new orders.csv --job fields --text mail --label customer --label item -o orders` |
 | answer questions | the question and its answer | `frugl new faq.csv --job answers -o faq` |
 
-The first line of the file has the names of the columns. If frugl cannot tell which is which, it prints
-the command with the names to paste, such as `--text mail --label category`.
+The first line of the file has the names of the columns. `--text` names the one
+with the text and `--label` the one to learn. Leave them out and frugl finds them or prints the command to
+paste.
 
 Do you have numbers in place of texts, such as customers with a plan and a fee? [Train on a table of
 numbers](guide.md#from-a-csv-table-to-a-model).
