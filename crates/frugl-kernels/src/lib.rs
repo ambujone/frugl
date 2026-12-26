@@ -282,7 +282,13 @@ impl Step {
                 }
             }
         };
-        let mut split = g.work() >= self.min_flops;
+        // The next token of a sampler reads the weights once, so it waits on
+        // memory and smaller products gain from threads.
+        let min = match g.batch == 1 && g.m <= blas::FEW_ROWS && g.tb {
+            true => self.min_flops / 16,
+            false => self.min_flops,
+        };
+        let mut split = g.work() >= min;
         if g.batch == 1 {
             let product = batch(0);
             // A library with threads of its own runs the parts one by one.

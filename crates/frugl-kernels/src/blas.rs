@@ -51,7 +51,7 @@ const COLUMNS_FLOATS: usize = 1 << 22;
 
 /// A product of a B that is not f32 with up to this many rows of A does not
 /// pay for a widened B.
-const FEW_ROWS: usize = 8;
+pub const FEW_ROWS: usize = 8;
 
 thread_local! {
     static WIDE: Cell<Vec<f32>> = const { Cell::new(Vec::new()) };
