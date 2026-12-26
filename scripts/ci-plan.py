@@ -60,8 +60,8 @@ METAL_FILES = {
 # Outside the crates. The tests read some of these, and none has a part of its
 # own for Windows or Metal.
 OTHER = re.compile(
-    r"(assets|bench|docs|editors|examples|notebooks|spaces)/|[^/]+\.md$|LICENSE$|Dockerfile$"
-    r"|pyproject\.toml$|scripts/(?!ci-)|\.github/workflows/(docs|mac-speed|new-prs|numbers)\.yml$"
+    r"(assets|bench|docs|editors|examples|notebooks|proofs|spaces)/|[^/]+\.md$|LICENSE$|Dockerfile$"
+    r"|pyproject\.toml$|scripts/(?!ci-)|\.github/workflows/(docs|mac-speed|new-prs|numbers|proofs)\.yml$"
 )
 
 
@@ -132,6 +132,7 @@ def test():
         (["crates/frugl-train/src/kv.rs"], ("part", "true")),
         (["crates/frugl-codegen-metal/src/lib.rs"], ("part", "true")),
         (["README.md", "scripts/numbers.py"], ("part", "false")),
+        (["proofs/prove.py"], ("part", "false")),
         (["crates/frugl-cli/src/main.rs", "Cargo.lock"], everything),
         (["Cargo.toml"], everything),
         (["crates/frugl-cli/Cargo.toml"], everything),
