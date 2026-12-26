@@ -709,6 +709,89 @@ fn both_prefills_read_an_f16_cache() {
     }
 }
 
+/// A prompt read into an f16 cache computes each attention in one kernel,
+/// whose rounding moves no logit further from C's than one part in a thousand
+/// of the largest. Query heads share key heads and some layers see only a
+/// window of the prompt, whose cache holds the last tokens in turn. The last
+/// layer computes one row and keeps its kernels, as does a model whose heads
+/// are too wide for the kernel or whose cache is in f32.
+#[test]
+fn a_prompt_reads_shared_heads_and_windows_in_one_kernel() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let config = |arch: &str, heads: &str, size: usize| {
+        format!(
+            r#"{{"architectures": ["{arch}"], "head_dim": {size}, "hidden_size": 32,
+                "intermediate_size": 48, "num_attention_heads": 4, "num_hidden_layers": 3,
+                "rms_norm_eps": 1e-06, "tie_word_embeddings": true, "vocab_size": 30, {heads}}}"#
+        )
+    };
+    let gemma = r#""num_key_value_heads": 1, "sliding_window": 40,
+        "layer_types": ["sliding_attention", "full_attention", "full_attention"]"#;
+    let model = |config: &str, chunk: usize| {
+        let o = NewOptions {
+            batch: 1,
+            context: 256,
+            file: "model.frugl".into(),
+            sharded: false,
+            lora: None,
+            tune: frugl_train::Tune::Text,
+        };
+        let src = hf_program(config.as_bytes(), &o).unwrap();
+        let edits = [
+            ("\"train.bin\"", "\"rhymes.txt\""),
+            ("\"val.bin\"", "\"rhymes_val.txt\""),
+        ];
+        let t = trainer(&src, &edits, Allow::default());
+        cached(t, Some(chunk), DType::F16)
+    };
+    let fused = |t: &Trainer| {
+        let kv = t.kv.as_ref().unwrap();
+        let count = |g| {
+            let (p, ..) = frugl_plan::prepare(g, Target::Cuda).unwrap();
+            let one =
+                |k: &&frugl_sched::Kernel| matches!(k.body, frugl_sched::KernelBody::Attention(_));
+            p.kernels.iter().filter(one).count()
+        };
+        (count(&kv.prefill), count(&kv.step))
+    };
+    let shared = r#""num_key_value_heads": 2"#;
+    let wide = model(&config("Qwen3ForCausalLM", shared, 256), 96);
+    assert_eq!(fused(&wide), (0, 0));
+    let whole = model(&config("Qwen3ForCausalLM", shared, 16), 256);
+    assert_eq!(fused(&cached(whole, None, DType::F32)), (0, 0));
+    for (arch, heads, chunk) in [
+        ("Qwen3ForCausalLM", shared, 256),
+        ("Qwen3ForCausalLM", shared, 96),
+        ("Gemma3ForCausalLM", gemma, 96),
+    ] {
+        let t = model(&config(arch, heads, 16), chunk);
+        assert_eq!(fused(&t), (2, 0), "{arch}");
+        let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
+        let tokens: Vec<u32> = (0..256).map(|i| ((i * 7 + i / 9) % 30) as u32).collect();
+        let run = |device: Device| -> Vec<Vec<f64>> {
+            let sampler = t.build_sampler(&portable(), device, Weights::F32, || {});
+            t.with_sampler(&sampler.unwrap(), params.clone(), 0, |m, _| {
+                [(10, 0), (100, 10), (130, 100), (256, 130), (256, 0)]
+                    .map(|(n, from)| m.logits(Feed::Window(&tokens[..n], from)))
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap()
+        };
+        let mut worst = 0f64;
+        for (got, want) in run(device()).iter().zip(&run(Device::Cpu)) {
+            let top = want.iter().fold(0f64, |m, w| m.max(w.abs()));
+            let off = largest((got.iter().zip(want)).map(|(g, w)| (g - w).abs())) / top;
+            assert!(off <= 1e-3, "{arch}, chunk {chunk}: off by {off} of {top}");
+            worst = worst.max(off);
+        }
+        eprintln!("{arch}, chunk {chunk}: logits within {worst:.1e} of C's largest");
+    }
+}
+
 /// Generating one token at a time with q8 and q4 weights gives C's logits
 /// at every position. Each matmul is then a matrix-vector product, which
 /// reads the weights as stored instead of widening them for cuBLAS. So
