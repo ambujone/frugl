@@ -2314,8 +2314,8 @@ fn two_gpus_choose_as_measured_with_a_mixture() {
         "so each GPU trains a copy of it with weights in host memory. That trains about 1.4 times \
          as many rows a second as its layers split over two",
         "On a computer with less than 42.99 GiB `frugl train` splits the layers",
-        "\nGPU 0, layers 0 to 24: ",
-        "\nGPU 1, layers 25 to 47: ",
+        "\nGPU 0, layers 0 to 23: ",
+        "\nGPU 1, layers 24 to 47: ",
     ];
     plans_on_two("mixture", "13.5GiB", write, &says);
 }
