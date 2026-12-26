@@ -2,74 +2,43 @@
 
 ### Build an AI that you own
 
-**You teach it on a free GPU and it sorts medical papers by kind of study as well as Claude
-Opus: 473 of 500 new ones right for both.** Before the training it got 221. Ask it yourself:
+**You teach it with your own examples and it runs on your computer. This one sorts medical
+papers by kind of study as well as Claude Opus: 473 of 500 new ones right for both.** Before
+the training it got 221. [Try it in your browser](https://huggingface.co/spaces/ambuj1/medical-paper-sorter)
+with nothing to install.
+
+**Now build your own.** This one learns from 60 customer reviews and needs no graphics card.
+It got 467 of 500 new ones right:
 
 ```
 brew install ambujone/tap/frugl
-echo "Title: Evening walks and blood pressure in older adults. Abstract: We assigned 240 adults over 65 by chance to a 30 minute walk each evening or to their usual routine. After 12 weeks systolic blood pressure had fallen by 6 mmHg in the walking group and by 1 mmHg in the control group." |
-  frugl chat ambuj1/medical-paper-sorter-0.6b-frugl --temperature 0 --system "Sort the medical paper by kind of study. Answer with one of: randomized trial, systematic review, case report, observational study, review."
+curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+frugl new reviews.csv --job labels -o reviews
+frugl train reviews/job.frugl --tokenizer reviews/tokenizer.json --save reviews/learned.safetensors
 ```
 
-```
-randomized trial
-```
+At the end you get two lines to paste. One scores your AI and one lets you talk to it. No
+Homebrew? `pip install frugl` works on Mac, Linux and Windows.
 
-On Ubuntu run `sudo apt install libopenblas-dev` first for an answer in 7.3 seconds on 4
-processor cores.
+- **Your own work next.** `frugl app` opens a page that takes your spreadsheet. Or follow
+  [the steps from 60 examples to an AI in your app](docs/own-your-ai.md).
+- **It is yours.** Your model and your data stay on your computer and no bill comes for a
+  call. frugl is free and open source, so you can read it, change it and keep it.
+- **You can open it up.** Under it is a compiler. [Write a whole GPT in 84
+  lines](#write-the-model-yourself) and know the memory before you train.
 
-<sub>Claude Opus 5.5 had only a prompt. Qwen3-0.6B (a 1.2 GB download) learned from 5,051
-papers with PubMed's labels in 3 hours and 11 minutes on one Kaggle T4. On the GPU of a
-MacBook Air a paper took 0.27 seconds. [The test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl).</sub>
+Star the repo to find it again.
 
-**Then teach one your own work.** `frugl app` opens a page that takes a CSV file with a
-question and the right answer in each row. Its first example needs no graphics card: the
-download and the training took 8 minutes on 8 processor cores.
-
-It can also read receipts. After 600 examples it got every item and price right on 154 of
-187 new ones, up from 87 ([the test](examples/jobs/README.md#receipt)):
-
-```
-You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
-You get     6 | TWIST DONUT | 54000
-            1 | REDBEAN BREAD | 9000
-            total | 63000
-```
-
-Your model and your data stay on your computer and no bill comes for a call. Do you use a
-coding agent? Tell it: "Set up frugl from https://github.com/ambujone/frugl and read its
-skill."
-
-**Under it is a compiler.** You can write the model, the loss and the optimizer in one
-file. These lines are from [a whole GPT](examples/tiny/tiny.frugl):
-
-```rust
-fn attention(qkv: f32[B, T, 3*C]) -> f32[B, T, C] {
-  // q, k and v are the three parts of qkv
-  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);
-  return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
-}
-
-train tiny {
-  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
-  optimizer AdamW(lr = 3e-3, wd = 0.1);
-  budget    64 MiB;
-  // and the model, the data and the number of steps
-}
-```
-
-frugl checks every shape, works out the gradients and turns the file into C, Metal or CUDA
-code with every buffer planned before the run. A GPT-2 124M step at batch 4x64 takes 2,083
-MiB and 36.85 ms on a Tesla T4 against 2,607 MiB and 41.3 ms with PyTorch 2.16 and
-`torch.compile`, both with f16 matmuls ([the test](docs/guide.md#cuda)). [Follow one line down to C](docs/how-it-works.md) or see [the
-hard problems that frugl solves for you](docs/hard-problems.md). MIT license, no outside
-packages.
+<sub>Claude Opus 5.5 had only a prompt. The paper sorter is a trained Qwen3-0.6B and the
+browser loads a 341 MB file of it ([the test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl)).
+The review sorter starts from SmolLM2-135M-Instruct, a 269 MB download. `pip` needs a Mac with
+Apple silicon, Linux with glibc 2.34 or newer or 64-bit Windows. A C compiler makes training
+[faster](docs/guide.md#install).</sub>
 
 ## Quickstarts
 
-Pick the work that you want to hand over. Each one starts with one command after
-`brew install ambujone/tap/frugl`. For Windows see [other ways to
-install](docs/guide.md#install).
+Pick the work that you want to hand over. Each one starts with one command after you
+[install frugl](docs/guide.md#install).
 
 ### Read receipts
 
@@ -78,6 +47,13 @@ with a column for every field that you want, such as company, date and total:
 
 ```
 frugl new receipts.csv --job fields -o receipts
+```
+
+```
+You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
+You get     6 | TWIST DONUT | 54000
+            1 | REDBEAN BREAD | 9000
+            total | 63000
 ```
 
 You get a folder that is ready to train and the commands to train, score and ask your
@@ -99,6 +75,27 @@ row. <sub>Test: [400 chats that it had never seen](examples/support/README.md),
 Qwen3-0.6B, Tesla T4. Before is with the right page of the rulebook and 3 finished chats in its
 prompt.</sub>
 
+### Sort medical papers
+
+**473 of 500 new papers right and 221 before the training.** Claude Opus also got 473. Ask it
+yourself:
+
+```
+echo "Title: Evening walks and blood pressure in older adults. Abstract: We assigned 240 adults over 65 by chance to a 30 minute walk each evening or to their usual routine. After 12 weeks systolic blood pressure had fallen by 6 mmHg in the walking group and by 1 mmHg in the control group." |
+  frugl chat ambuj1/medical-paper-sorter-0.6b-frugl --temperature 0 --system "Sort the medical paper by kind of study. Answer with one of: randomized trial, systematic review, case report, observational study, review."
+```
+
+```
+randomized trial
+```
+
+On Ubuntu run `sudo apt install libopenblas-dev` first for an answer in 7.3 seconds on 4
+processor cores.
+
+<sub>It downloads 1.2 GB. Qwen3-0.6B learned from 5,051 papers with PubMed's labels in 3
+hours and 11 minutes on one Kaggle T4. On the GPU of a MacBook Air a paper took 0.27 seconds.
+[The test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl).</sub>
+
 ### Train on your spreadsheet with a few clicks
 
 **0 of 31 new requests right before and 26 after 8 minutes.** Your CSV file needs a
@@ -108,9 +105,9 @@ question and the right answer in each row. The page that opens does the rest:
 frugl app
 ```
 
-You see the answers before and after the training and then you talk to your AI.
-<sub>Test: [254 requests in nine kinds](examples/requests/README.md), 8 processor
-cores.</sub>
+You see the answers before and after the training and then you talk to your AI. The first
+example on the page needs no graphics card: the download and the training took 8 minutes on 8
+processor cores. <sub>Test: [254 requests in nine kinds](examples/requests/README.md).</sub>
 
 In the terminal the same file takes one command. It checks your rows and prints the
 commands to train, score and ask:
@@ -193,10 +190,15 @@ It prints the commands to train, score and ask. Your security team can
 ### See if a model fits before you train it
 
 **6.31 GiB for Qwen3-0.6B, before you download it.** frugl says how much memory the
-training needs and what to change if you have less:
+training needs and what to change if you have less. LoRA means that it trains a small add-on
+and leaves the model itself as it is:
 
 ```
 frugl fit Qwen/Qwen3-0.6B --task lora
+```
+
+```
+Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
 ```
 
 [See what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
@@ -229,28 +231,15 @@ saw](docs/guide.md#from-a-data-file-to-a-model).
 The training sends your data nowhere, but the company behind your agent gets what the
 agent reads.
 
-### Train toward a score
+### More ways to start
 
-**You have a test and no examples?** frugl can [train toward a higher
-score](docs/guide.md#training-with-a-reward-grpo) with your own test or a
-[ready-made one](examples/checkers) for code, JSON or SQL.
-
-### Start from your own text
-
-**A tiny model learns to go on with a text, such as a book.** You need no model to start
-from. This prints the commands to train it and let it write:
-
-```
-frugl new book.txt --job tiny -o book
-```
-
-It can also [learn your questions and answers](docs/from-questions-to-chat.md) from a file.
-
-### Change the model itself
-
-**A whole GPT in 84 lines that you can read and edit.** The model and its training are in
-[one file](docs/language.md#a-gpt-in-84-lines). One small model learned to
-write [short stories](docs/guide.md#tinystories) in 85 minutes on a MacBook.
+- **You have a test and no examples?** [Train toward a higher
+  score](docs/guide.md#training-with-a-reward-grpo) with your own test or a [ready-made
+  one](examples/checkers) for code, JSON or SQL.
+- **Start from nothing but a text.** `frugl new book.txt --job tiny -o book` prints the
+  commands to train a tiny model on your book and let it write. It can also [learn your
+  questions and answers](docs/from-questions-to-chat.md).
+- **Teach it to write [short stories](docs/guide.md#tinystories)** in 85 minutes on a MacBook.
 
 ### Free notebooks
 
@@ -269,10 +258,12 @@ Google account.
 The test questions are not in the training. The scores are from our own run of
 each notebook. Before means the same model with the task explained in its prompt.
 The [jobs page](https://ambujone.github.io/frugl/jobs.html) has its scores with a longer
-prompt too. Each notebook has a cell for your own data too.
+prompt too. Each notebook has a cell for your own data.
 
-**Big models need a lot of memory to train. frugl makes them fit.** It cut this
-training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan:
+## Train bigger models on the computer you have
+
+**All 1.2 billion weights of Llama 3.2 1B on a laptop with no fan.** frugl cut this
+training step from 15.40 GiB to 8.25 GiB:
 
 <a href="https://ambujone.github.io/frugl/"><img src="assets/llama-memory.png" width="830" alt="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air. One training step of 128 tokens plans 15.40 GiB as written and 8.25 GiB with frugl."></a>
 
@@ -287,16 +278,36 @@ training step from 15.40 GiB to 8.25 GiB and then ran it on a laptop with no fan
 - **No outside packages.** You install frugl and can train on the CPU. A C compiler
   makes it faster.
 
-frugl is a programming language and compiler for training LLMs. You describe the
-model and the compiler plans the memory and writes the code.
-[The evidence](#the-evidence) has the numbers behind each line above.
+[The evidence](#the-evidence) has the runs behind these lines.
+
+## Write the model yourself
+
+**A whole GPT in 84 lines that you can read and change.** The model, the loss and the
+optimizer are in one file. These lines are from [examples/tiny](examples/tiny/tiny.frugl):
+
+```rust
+fn attention(qkv: f32[B, T, 3*C]) -> f32[B, T, C] {
+  // q, k and v are the three parts of qkv
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);
+  return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+}
+
+train tiny {
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 3e-3, wd = 0.1);
+  budget    64 MiB;
+  // and the model, the data and the number of steps
+}
+```
+
+frugl is a programming language and compiler for training LLMs. It checks every shape,
+works out the gradients and turns the file into C, Metal or CUDA code with every buffer
+planned before the run. A GPT-2 124M step at batch 4x64 takes 2,083 MiB and 36.85 ms on a
+Tesla T4 against 2,607 MiB and 41.3 ms with PyTorch 2.16 and `torch.compile`, both with f16
+matmuls ([the test](docs/guide.md#cuda)). [Follow one line down to C](docs/how-it-works.md)
+or see [the hard problems that frugl solves for you](docs/hard-problems.md).
 
 [![test](https://github.com/ambujone/frugl/actions/workflows/test.yml/badge.svg)](https://github.com/ambujone/frugl/actions/workflows/test.yml)
-
-## For LLM researchers
-
-**Write the model, the loss and the optimizer in one file.** frugl works out the
-gradients and compiles the training step.
 
 - **Shapes while you type.** [Set up your editor](editors/README.md) and it shows the
   shape of every `let` and each error at its place.
@@ -319,9 +330,12 @@ More to run is in the [examples](examples/README.md).
 
 ## Try it in 5 minutes
 
-These steps teach a model that can already chat. You can also start from nothing
-and go [from a file of questions to a chat with your own tiny
-AI](docs/from-questions-to-chat.md).
+**You teach a model to talk like a pirate and run it in Ollama.** Want to hear the pirate
+first? This downloads one that frugl trained:
+
+```
+frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
+```
 
 Install a C compiler for the fastest training: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on
@@ -338,22 +352,7 @@ cp -R "$(brew --prefix)/share/frugl/examples" .
 No Homebrew? See [other ways to install](docs/guide.md#install). The unpacked folder has
 the examples in it, so skip the last two lines and stay in that folder.
 
-**2. Check that training fits.** This checks Qwen3-0.6B without downloading the
-model. LoRA means that frugl trains a small add-on and leaves the model itself as
-it is:
-
-```
-frugl fit Qwen/Qwen3-0.6B --task lora
-```
-
-```
-Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
-```
-
-With `--budget 1.5GiB` frugl refuses and says that it fits in 1.40 GiB with
-`--weights q8` ([the report](docs/guide.md#the-quick-start-in-detail)).
-
-**3. Teach a model to talk like a pirate.** This downloads the small chat
+**2. Teach a model to talk like a pirate.** This downloads the small chat
 model SmolLM2-135M-Instruct (269 MB) and trains it on 207 pirate chats:
 
 ```
@@ -370,8 +369,9 @@ echo "Where should I go on holiday?" |
 Arr, choose a port city or island, matey, where the sea be calmer.
 ```
 
-After 48 seconds of training on a MacBook Air it talks like that. This is a recording of such
-a run:
+After 48 seconds of training on a MacBook Air it talks like that. Compiling took another 14
+seconds the first time. The holiday question is not in the 207 chats. This is a recording of
+such a run:
 
 <picture>
   <source media="(max-width: 600px)" srcset="assets/frugl-pirate-phone.svg">
@@ -392,7 +392,7 @@ python3 -m venv ~/.frugl-cuda
 
 The guide has [the times](docs/guide.md#the-quick-start-in-detail).
 
-**4. Run it in Ollama.** This writes your model as one GGUF file for
+**3. Run it in Ollama.** This writes your model as one GGUF file for
 [Ollama](https://ollama.com/download) and prints the command that loads it, which
 is the second line here:
 
@@ -407,7 +407,7 @@ third of the size of f16 and keeps what the model learned. The guide says
 [which models export this way](docs/guide.md#use-your-model-in-ollama) and how
 the scores compare.
 
-**5. Use your own data.** Put your chats in a file such as `chats.jsonl` with one on
+**4. Use your own data.** Put your chats in a file such as `chats.jsonl` with one on
 each line:
 
 ```
@@ -429,10 +429,6 @@ The guide has [longer chats and timings](docs/guide.md#the-quick-start-in-detail
 and [tool calls](docs/guide.md#fine-tuning-on-conversations).
 
 ## The evidence
-
-The holiday question is not in the 207 chats that the model learned from. The
-model is SmolLM2-135M-Instruct on an M4 MacBook Air. Compiling took another 14
-seconds the first time.
 
 - **Llama 3.2 1B on a 16 GB MacBook Air.** All 1.2 billion weights trained for
   50 steps of 128 tokens and the process peaked at 9.0 GB. In 32 bits a step
@@ -498,7 +494,7 @@ These are all our own so far:
   step for a support agent
 
 Made something with frugl? [Show it here](https://github.com/ambujone/frugl/issues/new?template=show_what_you_built.yml)
-and I will add it to this list.
+or on [LinkedIn](https://www.linkedin.com/in/ambujaa/) and I will add it to this list.
 
 ## Limits
 
@@ -554,16 +550,6 @@ There are ready-made checkers for [code, JSON and SQL](examples/checkers) and fo
 Issues are public, so message me on
 [LinkedIn](https://www.linkedin.com/in/ambujaa/) to talk privately.
 
-## Talk to a trained model now
-
-This downloads a pirate that frugl trained and starts a chat:
-
-```
-frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
-```
-
-Then [teach one to talk like you](#try-it-in-5-minutes). If you make something
-with frugl, show it to me on [LinkedIn](https://www.linkedin.com/in/ambujaa/).
 A star helps other people find frugl.
 
 <a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=light" alt="frugl on Product Hunt" width="250" height="54"></picture></a>
