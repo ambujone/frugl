@@ -280,6 +280,20 @@ training step from 15.40 GiB to 8.25 GiB:
 
 [The evidence](#the-evidence) has the runs behind these lines.
 
+## New in 0.5.14
+
+- **Claude Code on a model of your own.** You need [no account and no key](docs/claude-code.md).
+- **Your training survives a stop.** With `--save` it saves every 10 minutes and on Ctrl-C.
+  `frugl status` prints the command that goes on.
+- **Train on an NVIDIA GPU without the CUDA toolkit.** The driver, a C++ compiler and [one
+  Python package](#try-it-in-5-minutes) are enough.
+- **Two GPUs for one model.** Add `--devices 2` to [share the work](docs/guide.md#several-gpus),
+  as on the two T4s of a free Kaggle notebook.
+- **Take your own model to PyTorch.** `frugl export --torch` writes [a `model.py` that you can
+  read](docs/guide.md#take-your-own-model-to-pytorch) with your weights next to it.
+
+[Everything that is new](https://github.com/ambujone/frugl/releases/tag/v0.5.14)
+
 ## Write the model yourself
 
 **A whole GPT in 84 lines that you can read and change.** The model, the loss and the
