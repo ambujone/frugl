@@ -1,16 +1,53 @@
-# Sort requests with your own small AI
+# Sort requests with an AI that you own
 
-You can teach a small AI to sort what people ask for, such as "add toothpaste to my
-shopping list". In our run it got 0 of 31 new requests right before the training and
-26 after. It runs on your computer and a call costs nothing. Try it:
+**0 of 300 new requests right before and 275 after.** A small AI learned it from 254 sorted
+requests such as "add toothpaste to my shopping list". It runs on your computer and no bill comes
+for a call.
 
 ```sh
-frugl app
+git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
+examples/requests/run.sh
 ```
 
-It opens a page in your browser. These 254 requests in nine kinds are the first
-example there. To sort your own texts give the page a CSV file with a text and its
-kind in each row.
+It gets the model (269 MB), teaches it and scores it on 300 requests that it never saw. All of it
+took 4 minutes and 21 seconds on 4 processor cores without a graphics card. The end looks like
+this:
+
+```
+275 of 300 right
+always "play": 50 of 300
+untrained model: 0 of 300
+counting words: 245 of 300, your model: 275 of 300, +10.0 points
+```
+
+One of the 300:
+
+```
+You give    do i need to be reminded of any meetings on monday
+You get     calendar
+```
+
+## Your own mail, tickets or requests
+
+Save a table as `mail.csv` with a text and its label in each row and the names of the two columns
+in the first line:
+
+```
+text,label
+"The invoice from May is missing. Can you send it again?",billing
+"The app closes when I open a photo.",bug
+```
+
+```sh
+examples/requests/run.sh mail.csv
+```
+
+frugl keeps some of your rows out of the training and scores your AI on them. Take 20 rows or more
+for each label. If frugl asks which column is which, it prints the command to use. Your AI is the
+folder `mail-ai`. [Talk to it or call it from your app](../../docs/own-your-ai.md#use-it).
+
+**With a few clicks.** `frugl app` opens a page that does the same with your file. These requests
+are its first example. It got 0 of 31 new requests right before the training and 26 after.
 
 ## Where the requests come from
 
@@ -22,5 +59,12 @@ changed: `prepare.py` takes at most 40 of a kind from
 [the cases of the assistant job](../../docs/jobs/assistant.json), leaves out the
 details and gives nine groups of actions a shorter name.
 
-They are test cases of that [job](../jobs). Test a model for that job only if it has
+`new-requests.csv` has the 300 requests for the score, from the part of MASSIVE that its makers keep
+for development. None shares two thirds of its words with one of the 400 cases of that job.
+
+The 254 are test cases of that [job](../jobs). Test a model for that job only if it has
 not learned these requests.
+
+<sub>The run: SmolLM2-135M-Instruct, frugl 0.5.14, December 26, 2026, a Linux server with 4 cores and
+OpenBLAS, download included. `counting words` is a program that only counts words and learned from
+the same requests.</sub>
