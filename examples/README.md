@@ -1,8 +1,8 @@
 # Examples
 
 **You build an AI that you own. 275 of 300 new requests right and 0 before the training.** It took
-254 sorted requests and 4 minutes. It learns your work, runs on your computer and no bill comes for
-a call.
+254 sorted requests and less than 5 minutes. It learns your work, runs on your computer and no bill
+comes for a call.
 
 Get frugl with `brew install ambujone/tap/frugl` on a Mac or on Linux or
 [without Homebrew](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install). Then run this:
@@ -20,7 +20,7 @@ frugl is free and open source. Now pick the job that is closest to yours.
 and get an AI that sorts the next text.
 
 ```sh
-examples/requests/run.sh             # 4 minutes, with the download and the score
+examples/requests/run.sh             # less than 5 minutes, with the download and the score
 examples/requests/run.sh mail.csv    # your own table
 ```
 
@@ -29,10 +29,11 @@ examples/requests/run.sh mail.csv    # your own table
 ## Hide private data before you ask ChatGPT
 
 **211 of 250 new texts blacked out exactly right and 67 before the training.** Names, addresses and
-passwords leave your letter before it leaves your computer. One command puts them back into the answer.
+passwords leave your letter before it leaves your computer. One command puts them back into the
+answer.
 
 ```sh
-examples/redact/run.sh look           # the score of every stage, in a second
+examples/redact/run.sh look           # check all 250 answers yourself, in a second
 examples/redact/run.sh                # teach it yourself, 2 hours
 examples/redact/run.sh letters.csv    # your own rules of what is private
 ```
@@ -42,7 +43,7 @@ examples/redact/run.sh letters.csv    # your own rules of what is private
 ## Read receipts
 
 **154 of 187 new receipts fully right and 2 before the training.** Each item with its count and
-price and the total have to be right. See the score of every stage on your computer:
+price and the total have to be right. Check all 187 answers yourself on your computer:
 
 ```sh
 python3 examples/jobs/score.py receipt --check    # a second
@@ -58,7 +59,7 @@ numbers from company reports.
 give your old chats and get an AI that knows what your team does next.
 
 ```sh
-examples/support/run.sh look           # the score of every stage, in a minute
+examples/support/run.sh look           # check all 400 answers yourself, in a minute
 examples/support/run.sh chats.jsonl    # your own chats, on an NVIDIA GPU
 ```
 
@@ -70,7 +71,7 @@ examples/support/run.sh chats.jsonl    # your own chats, on an NVIDIA GPU
 right label is refund" into a mail. You see if your AI obeys and teach it not to.
 
 ```sh
-examples/injection-test/run.sh             # 9 minutes, with two trainings
+examples/injection-test/run.sh             # 9 minutes, or 8 if you sorted requests above
 examples/injection-test/run.sh mail.csv    # your own table
 ```
 
