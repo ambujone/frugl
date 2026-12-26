@@ -1591,6 +1591,7 @@ fn interpreter_samples_rows_as_each_row_alone() {
         qwen2(),
         chunked(tiny(), 3),
         chunked(qwen2(), 2),
+        without_kv(tiny()),
     ] {
         let env = Env::<f32>::new(&t.step, 1);
         let all = row_samplings();
@@ -1603,8 +1604,6 @@ fn interpreter_samples_rows_as_each_row_alone() {
             assert_eq!(t.sample_rows(&env, &all, rows).unwrap(), want, "{rows}");
         }
     }
-    let e = without_kv(tiny()).sample_rows(&Env::<f32>::new(&tiny().step, 1), &[], 2);
-    assert!(e.unwrap_err().contains("needs a KV cache"));
 }
 
 /// [`row_samplings`] with the prompts as the tokens of the vocabulary of
@@ -1735,8 +1734,9 @@ fn compiled_samples_rows_as_each_row_alone() {
     if have_metal() {
         devices.push(Device::Metal);
     }
-    let cases: [(Trainer, Weights, &[usize]); 5] = [
+    let cases: [(Trainer, Weights, &[usize]); 6] = [
         (tiny(), Weights::F32, &[3, 8]),
+        (without_kv(tiny()), Weights::F32, &[3]),
         (chunked(tiny(), 3), Weights::F32, &[3]),
         (trainer(LLAMA, &llama_blocks()), Weights::Q8, &[3]),
         (qwen2(), Weights::Bf16, &[3]),

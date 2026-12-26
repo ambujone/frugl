@@ -2373,8 +2373,10 @@ impl Trainer {
         rows: usize,
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.one_row() {
-            return self.with_env(env, |logits, _| self.decode_in_turn(s, logits, &mut each));
+        if self.in_turn() {
+            return self.with_env(env, |logits, cache| {
+                self.decode_in_turn(s, cache, logits, &mut each)
+            });
         }
         self.with_rows_env(env, rows, |logits| {
             self.decode_rows(s, rows, logits, &mut each)
@@ -2443,6 +2445,12 @@ impl Trainer {
     /// sample several in rows: it is [`Kv::recurrent`].
     pub fn one_row(&self) -> bool {
         self.kv.as_ref().is_ok_and(|kv| kv.recurrent)
+    }
+
+    /// Whether [`Trainer::sample_tokens`] writes one text after another: the
+    /// model is [`Trainer::one_row`] or has no KV cache.
+    pub fn in_turn(&self) -> bool {
+        self.kv.is_err() || self.one_row()
     }
 
     /// Whether the KV cache of the model can go back only a few tokens: it
