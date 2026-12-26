@@ -366,8 +366,8 @@ program allows it and no plan with as little extra work fits. From
 | `1MiB` | 993.38 KiB | recomputes cheap ops in layers 0-1 (+1.06%) |
 | `900KiB` | 882.38 KiB | recomputes cheap ops in layer 1 and outside the layers and the ops of layer 0 that cost up to 16 FLOPs for each byte they free (+2.96%) |
 | `700KiB` | 681.88 KiB | the same and 15 values in bf16 (+2.98% for conversions) |
-| `560KiB` | 528.50 KiB | the same and AdamW's 56 states in int8 (+15.83% to read and store them) |
-| `500KiB` | does not fit | smallest plan 528.50 KiB |
+| `560KiB` | 528.12 KiB | the same and AdamW's 56 states in int8 (+15.83% to read and store them) |
+| `500KiB` | does not fit | smallest plan 528.12 KiB |
 
 At 500 KiB, `plan` fails with an itemised report of the smallest plan.
 [memory-planning.md](memory-planning.md) explains the budget search, bf16
