@@ -925,6 +925,7 @@ fn ended(e: &str, step: u64, file: &Path, on: Option<String>) -> String {
 /// How to repeat a run of program `path` with the options `args` that saved
 /// nothing, so that there is a model.
 fn unsaved_next(path: &str, args: &[String]) -> String {
+    let args = together::without_code(args.iter().cloned());
     let args: Vec<String> = args.iter().map(|a| shell_arg(a)).collect();
     let save = unused(Path::new(path), "ck").display().to_string();
     format!(
@@ -2599,6 +2600,8 @@ mod tests {
             parts(&[&joined]),
             "frugl train p.frugl --load a.ck --parts 3,1"
         );
+        let again = unsaved_next("p.frugl", &joined);
+        assert!(again.contains("ADDRESS/CODE"), "{again}");
         let asked = ["--parts".to_string(), "3,1".to_string()];
         assert_eq!(
             parts(&[&asked]),
