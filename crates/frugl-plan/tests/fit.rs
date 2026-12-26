@@ -1211,7 +1211,7 @@ fn flops_that_do_not_fit_in_64_bits_are_the_most_that_do() {
 /// no copy.
 #[test]
 fn an_update_waits_for_the_last_read_of_its_param() {
-    let g = text::parse(include_str!("../../../examples/mlp.fgir")).unwrap();
+    let g = text::parse(include_str!("../../../docs/compiler/mlp.fgir")).unwrap();
     for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
         let f = fit_for(&g, None, Allow::default(), target).unwrap();
         assert_eq!((f.in_place.done, f.in_place.total), (4, 4), "{target:?}");

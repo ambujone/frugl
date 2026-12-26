@@ -56,5 +56,6 @@ jobs:
       - name: Test the answers and programs in the pages
         run: |
           cargo test -p frugl-web --test web
+          cargo test -p frugl-ir --test text -p frugl-interp --test eval
           cargo test -p frugl-train --test peek -p frugl-cli --test cli --test answers -- \
             programs_need_their_mask names_with_parts the_page_for_agents wrong_file_kinds

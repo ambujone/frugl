@@ -5,8 +5,8 @@ use frugl_autodiff::{Optimizer, build_step, split_params};
 use frugl_interp::{Env, Tensor, eval_graph, eval_nodes};
 use frugl_ir::{Graph, Leaf, text};
 
-const MLP: &str = include_str!("../../../examples/mlp.fgir");
-const MLP_FORWARD: &str = include_str!("../../../examples/mlp_forward.fgir");
+const MLP: &str = include_str!("../../../docs/compiler/mlp.fgir");
+const MLP_FORWARD: &str = include_str!("../../../docs/compiler/mlp_forward.fgir");
 
 fn bind(g: &Graph, env: &mut Env<f64>, name: &str, vals: &[f64]) {
     let ty = g.leaf_type(g.lookup(name).unwrap()).unwrap();

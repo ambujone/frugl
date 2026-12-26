@@ -64,7 +64,7 @@ fn eval_mode_removes_dropouts_and_their_steps() {
 fn eval_mode_keeps_a_graph_without_dropout() {
     let g = text::parse(EVAL).unwrap();
     assert_eq!(g.eval_mode(), g);
-    let mlp = text::parse(include_str!("../../../examples/mlp.fgir")).unwrap();
+    let mlp = text::parse(include_str!("../../../docs/compiler/mlp.fgir")).unwrap();
     assert_eq!(mlp.eval_mode(), mlp);
 }
 

@@ -1,7 +1,7 @@
 use frugl_ir::{DType, Graph, Init, Op, Origin, Phase, Span, TensorType, sum_bytes, text};
 
 const ALL_OPS: &str = include_str!("all_ops.fgir");
-const MLP: &str = include_str!("../../../examples/mlp.fgir");
+const MLP: &str = include_str!("../../../docs/compiler/mlp.fgir");
 
 fn round_trip(src: &str) -> Graph {
     let g = text::parse(src).unwrap_or_else(|e| panic!("{e}"));

@@ -333,7 +333,7 @@ fn decay_scans() {
 fn mlp_trains_like_the_interpreter() {
     let n = check(Case {
         name: "mlp",
-        src: include_str!("../../../examples/mlp.fgir"),
+        src: include_str!("../../../docs/compiler/mlp.fgir"),
         steps: 8,
         seed: 0,
         int_bounds: &[],
@@ -903,7 +903,7 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
         return;
     }
     let graph = |src| text::parse(src).unwrap();
-    let mlp = graph(include_str!("../../../examples/mlp.fgir"));
+    let mlp = graph(include_str!("../../../docs/compiler/mlp.fgir"));
     planned_matches_no_reuse("mlp_plan", &mlp, 4, 1, &[("lr", 0.1)]);
     let softmax = graph(include_str!(
         "../../frugl-codegen-c/tests/graphs/softmax.fgir"
@@ -1693,7 +1693,7 @@ fn mps_gemm_matches_the_interpreter() {
         ),
         (
             "mlp_mps",
-            include_str!("../../../examples/mlp.fgir"),
+            include_str!("../../../docs/compiler/mlp.fgir"),
             8,
             &[("lr", 0.1)][..],
         ),

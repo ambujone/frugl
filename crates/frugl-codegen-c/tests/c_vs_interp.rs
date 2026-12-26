@@ -250,7 +250,7 @@ fn check_library(case: Case, library: f64) {
 fn mlp_trains_like_the_interpreter() {
     check(Case {
         name: "mlp",
-        src: include_str!("../../../examples/mlp.fgir"),
+        src: include_str!("../../../docs/compiler/mlp.fgir"),
         steps: 8,
         seed: 0,
         int_bounds: &[],
@@ -1560,7 +1560,7 @@ fn planned_matches_no_reuse(
 
 #[test]
 fn planned_layout_is_bit_identical_to_no_reuse() {
-    let mlp = text::parse(include_str!("../../../examples/mlp.fgir")).unwrap();
+    let mlp = text::parse(include_str!("../../../docs/compiler/mlp.fgir")).unwrap();
     planned_matches_no_reuse("mlp_plan", &mlp, 4, 1, &[("lr", 0.1)]);
     let softmax = text::parse(include_str!("graphs/softmax.fgir")).unwrap();
     planned_matches_no_reuse("softmax_plan", &softmax, 2, 1, &[]);

@@ -13,7 +13,7 @@ use frugl_sched::{
 };
 
 const GRAPHS: &[(&str, &str)] = &[
-    ("mlp", include_str!("../../../examples/mlp.fgir")),
+    ("mlp", include_str!("../../../docs/compiler/mlp.fgir")),
     (
         "big",
         include_str!("../../frugl-codegen-c/tests/graphs/big.fgir"),

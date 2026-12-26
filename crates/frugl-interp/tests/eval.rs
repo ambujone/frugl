@@ -2,7 +2,7 @@ use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Float, Tensor, eval_graph, eval_nodes};
 use frugl_ir::{Graph, Leaf, text};
 
-const MLP: &str = include_str!("../../../examples/mlp.fgir");
+const MLP: &str = include_str!("../../../docs/compiler/mlp.fgir");
 
 fn mlp_env<F: Float>(g: &Graph) -> Env<F> {
     let mut env = Env::new(g, 0);
