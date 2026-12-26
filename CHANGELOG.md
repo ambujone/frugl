@@ -27,6 +27,15 @@ User-visible changes in each release. A pull request that changes what users see
 - Copy a model to a computer without internet and frugl tells you which file is missing and where it comes from. The [air-gapped page](docs/air-gapped.md) has every step to paste and shows your security team how to check frugl.
 - Go from your job to the commands on one page: [fine-tune on your chats](docs/fine-tune-on-your-chats.md), [train on your spreadsheet](docs/train-on-your-spreadsheet.md), [see if a model fits](docs/will-it-fit.md), [run the newest models](docs/newest-models.md), [use it in your app](docs/use-your-llm-in-your-app.md) or [in Ollama](docs/run-your-model-in-ollama.md), [train on two GPUs](docs/train-on-two-gpus.md) and [write your own loss](docs/write-your-own-loss.md).
 - Type one receipt and see how many a small AI on a laptop reads in that time: [the race](https://ambujone.github.io/frugl/race.html) runs in your browser. The [front page](https://ambujone.github.io/frugl/) lets you try a receipt with one click.
+- A cast of a number in your program converts it: `1.5 as i32` is 1 and `0.1 as f32` rounds as in a tensor. A size needs an integer, so write `4 as i32` in place of `4 as f32`.
+- Talk to an exported adapter right away with `frugl chat ADAPTER`: `frugl export` writes the base model into its config.
+- `frugl check` says where a function of frugl differs from the one of the same name in PyTorch, such as `gelu`, `softmax` without `dim` and `norm`.
+- `frugl score --test` says when it counts the first line of your table as a question.
+- `frugl score -o` keeps the report when you send both to the same file.
+- `frugl score --choices` gives Gemma, Llama 3 and Mistral the start token before each question, so their scores can change. It ends with an error if it cannot print the result.
+- `frugl fit --task grpo` no longer advises groups of one reply, which learn nothing.
+- A second Ctrl-C also ends the agents and the reward command of your run.
+- A prompt that your agent cannot read is an error before the first step and not in the middle of the run.
 
 ## 0.5.14 (2026-12-25)
 
