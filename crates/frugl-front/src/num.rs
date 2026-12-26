@@ -2,7 +2,7 @@
 //! before they meet a tensor.
 
 use crate::ast::BinOp;
-use frugl_ir::UnaryOp;
+use frugl_ir::{DType, UnaryOp};
 use std::fmt;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -75,6 +75,20 @@ pub fn fold_unary(op: UnaryOp, x: Num) -> Num {
             UnaryOp::Sin => v.sin(),
             UnaryOp::Cos => v.cos(),
         }),
+    }
+}
+
+/// `x` converted to `dtype`, with the value that the cast gives a tensor:
+/// all arithmetic is in f32, so only an integer that stays one is not an f32
+/// on the way.
+pub fn cast(x: Num, dtype: DType) -> Num {
+    let v = dtype.round(match x {
+        Num::Int(v) if !dtype.is_float() => v as f64,
+        _ => DType::F32.round(x.to_f64()),
+    });
+    match dtype.is_float() {
+        true => Num::Float(v),
+        false => Num::Int(v as i64),
     }
 }
 

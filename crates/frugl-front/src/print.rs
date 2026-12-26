@@ -281,7 +281,7 @@ pub(crate) const NOT: u8 = 3;
 pub(crate) const CMP: u8 = 4;
 pub(crate) const ADD: u8 = 5;
 pub(crate) const MUL: u8 = 6;
-const CAST: u8 = 7;
+pub(crate) const CAST: u8 = 7;
 pub(crate) const UNARY: u8 = 8;
 pub(crate) const POW: u8 = 9;
 pub(crate) const POSTFIX: u8 = 10;
@@ -308,7 +308,7 @@ pub(crate) fn expr(e: &Expr) -> String {
 }
 
 /// Prints `e` in a context that needs at least precedence `min`.
-fn prec(e: &Expr, min: u8) -> String {
+pub(crate) fn prec(e: &Expr, min: u8) -> String {
     let s = match &e.kind {
         ExprKind::Int(v) => v.to_string(),
         ExprKind::Float(v) => format!("{v:?}"),
