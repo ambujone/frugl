@@ -780,6 +780,17 @@ fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> S
     )
 }
 
+/// `command` with the cut `parts` that the computers of its run agreed on. It
+/// makes the same steps only with it.
+fn with_parts(command: String, parts: Option<[usize; 2]>) -> String {
+    match parts {
+        Some([a, b]) if command.starts_with("frugl ") && !command.contains(" --parts ") => {
+            format!("{command} --parts {a},{b}")
+        }
+        _ => command,
+    }
+}
+
 /// The command that checks every value of step `k` of a run of program `path`
 /// with `options`, each with its values. It goes on from the checkpoint
 /// `from` if there is one. `chosen` is the budget that the run chose for what
@@ -1697,7 +1708,7 @@ fn train_with(
                     run.save_as(&save.saves, save.path, last)
                 })?;
                 saved_end.set(true);
-                on = save.saved(last, end);
+                on = (save.saved(last, end)).map(|on| with_parts(on, run.parts()));
             }
             let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
             let ran = (std::mem::take(&mut run.times), run.wall, text, last);
@@ -1954,7 +1965,13 @@ fn find_break<'a, F: frugl_interp::Float>(
         format!("{}. {why}", seen.join(". "))
     };
     // And how to find it.
-    let look = |why: String, k: u64| format!("{}. To find the line: {}", seen(why), (run.check)(k));
+    let look = |why: String, k: u64| {
+        format!(
+            "{}. To find the line: {}",
+            seen(why),
+            with_parts((run.check)(k), run.parts)
+        )
+    };
     let without = |why| only(look(why, last));
     let (check, bytes) = t.explain_cost::<F>(from, k);
     let share = (from - done) as f64 / run.losses.len() as f64;
@@ -2571,6 +2588,21 @@ mod tests {
         assert_eq!(
             check_command("p.frugl", &options, 7, None, Some(700 << 20)),
             "frugl train p.frugl --steps 9 --backend cuda --budget 734003200 --check-step 7"
+        );
+        // Two computers agree on their parts in the run.
+        let parts = |options: &[&[String]]| {
+            let on = go_on("p.frugl", options, Path::new("a.ck"), None);
+            with_parts(on, Some([3, 1]))
+        };
+        let joined = ["--join".to_string(), "x".to_string()];
+        assert_eq!(
+            parts(&[&joined]),
+            "frugl train p.frugl --load a.ck --parts 3,1"
+        );
+        let asked = ["--parts".to_string(), "3,1".to_string()];
+        assert_eq!(
+            parts(&[&asked]),
+            "frugl train p.frugl --parts 3,1 --load a.ck"
         );
         let typed = ["--weights", "q4", "--budget", "9GiB"].map(String::from);
         let line = seal::rounding(&typed, Some(700 << 20));
