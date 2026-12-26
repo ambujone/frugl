@@ -72,8 +72,8 @@ fn resumes(t: &Trainer, dir: &Path) {
     let end = std::fs::read(&whole).unwrap();
     let resumed = train(t, dir, Some(&part), 2, "resumed.ck");
     assert!(std::fs::read(&resumed).unwrap() == end);
-    // A checkpoint with every param, as frugl 0.5.13 saves it, resumes with
-    // the same values and is saved with every param again.
+    // A checkpoint with every param resumes with the same values and is
+    // saved with every param again.
     let old = train(t, dir, Some(&full(&part)), 2, "old.ck");
     assert!(std::fs::read(&old).unwrap() == std::fs::read(full(&whole)).unwrap());
 

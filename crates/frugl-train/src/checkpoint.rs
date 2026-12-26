@@ -716,7 +716,7 @@ pub fn saved_step(path: &Path) -> Option<u64> {
 
 /// The number of steps after which a run saved the file at `path`, a
 /// checkpoint or a learned file. `None` if the file does not say it, as one
-/// of another tool or a learned file of frugl up to 0.5.13.
+/// of another tool.
 pub fn steps_of(path: &Path) -> Option<u64> {
     saved_step(path).or_else(|| {
         let st = SafeTensors::open(path).ok()?;
