@@ -33,7 +33,8 @@
 //! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
 //! that of a `Dory2ForCausalLM`, whose middle block runs several times.
 //! [`nemotron_h`] writes that of a `NemotronHForCausalLM`, which mixes Mamba-2
-//! layers with attention. Any program may add LoRA to the linear layers that
+//! layers with attention, and [`flint`] that of a `FlintForCausalLM`, whose
+//! attention has a learned sink for each head. Any program may add LoRA to the linear layers that
 //! [`Lora`] picks. In a mixture of experts those are the layers of the
 //! attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3 or Gemma 3 as a GGUF file
@@ -44,6 +45,7 @@ use crate::json::Json;
 use crate::quantized::{self, Reads};
 
 mod dory2;
+mod flint;
 mod gemma3;
 mod gemma4;
 mod gguf;
@@ -556,6 +558,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if nemotron_h::is_nemotron_h(config) {
         return nemotron_h::program(config, o);
     }
+    if flint::is_flint(config) {
+        return flint::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     Ok(program(&c, o))
@@ -589,6 +594,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(dory2::POSITIONS))
     } else if nemotron_h::is_nemotron_h(&j) {
         (None, Some(nemotron_h::POSITIONS))
+    } else if flint::is_flint(&j) {
+        (None, Some(flint::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
@@ -637,7 +644,7 @@ pub fn hf_is_mixture(config: &[u8]) -> bool {
         if nemotron_h::is_nemotron_h(&j) {
             return nemotron_h::has_experts(&j);
         }
-        if inkling2::is_inkling2(&j) {
+        if inkling2::is_inkling2(&j) || flint::is_flint(&j) {
             return true;
         }
         !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some())
@@ -764,6 +771,7 @@ pub fn hf_knows(config: &[u8]) -> bool {
         || muse_glimmer::is_muse_glimmer(&j)
         || dory2::is_dory2(&j)
         || nemotron_h::is_nemotron_h(&j)
+        || flint::is_flint(&j)
     {
         return true;
     }
@@ -788,7 +796,8 @@ fn read(j: &Json) -> Result<Config, String> {
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
-                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, GPT2LMHeadModel, \
+                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, FlintForCausalLM, \
+                     GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
@@ -1955,6 +1964,17 @@ fn lora_rate(tune: Tune) -> &'static str {
         Tune::Grpo => "3e-4",
         _ => "1e-3",
     }
+}
+
+/// The [`train_block`] `block`, made for weights in bf16, with the line that
+/// stores those of `lora` and leaves the params that `exact` lists alone. It is
+/// there without LoRA too, for the model that samples.
+fn store_except(block: &str, lora: Option<&Lora>, exact: &str) -> String {
+    let store = lora.map_or(Weights::Bf16, |l| l.weights).dtype();
+    let store = format!(
+        "  store     {store} for frozen except {exact};   // q8 and q4 round these too much\n"
+    );
+    block.replacen("  steps ", &(store + "  steps "), 1)
 }
 
 /// The optimizer and the train block of a program whose model `m` reads
