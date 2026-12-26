@@ -3287,6 +3287,11 @@ config.json does not say how many tokens the model takes, or with
 that you set. If it does not fit, `frugl serve` stops and names the
 `--context` or `--weights` that would fit.
 
+A mixture of experts can be larger than an NVIDIA GPU. With `--backend cuda`
+its experts then wait in the computer's memory and the GPU holds as many of
+them as fit in the limit. Qwen4-35B-A3B, created on 3 December 2026, plans
+13.00 GiB on the GPU [that way](#qwen4-35b-a3b), also with your LoRA.
+
 A prompt is read in chunks of 256 tokens, or fewer if the context is
 shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
 if enough memory is left.
@@ -4657,7 +4662,8 @@ its weights as an MLP of `SH` channels: `shared_gate_w`, `shared_up_w` and
 `frugl serve`, `frugl chat` and `frugl sample` run the model on the CPU and
 on CUDA. On Metal the products of the experts run on the CPU. With q4
 weights at a context of 4096 frugl plans 17.40 GiB for Qwen3-30B-A3B, which
-fits a 24 GB GPU:
+fits a 24 GB GPU. On a smaller one its experts wait in the
+[computer's memory](memory-planning.md#experts-in-host-memory):
 
 ```
 frugl serve Qwen/Qwen3-30B-A3B --backend cuda --weights q4 --context 4096
@@ -5016,6 +5022,17 @@ frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer
 
 `tokenizer.json` and `chat_template.jinja` are in the `tokenizer-compat`
 directory of the repository. Put both next to `config.json`.
+The last command also answers on a GPU with 16 GB. Give it the memory that it
+may take there:
+
+```
+frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --budget 13GiB
+memory plan: q4 weights 1.49 GiB, 6909 of 10240 experts 11.39 GiB while all wait in the computer's memory with 16.88 GiB, KV cache 83.09 MiB for 1024 tokens, working memory 42.27 MiB to read 256 tokens at once, 13.00 GiB in all, fits in 13.00 GiB
+```
+
+[Experts in host memory](memory-planning.md#experts-in-host-memory) says how.
+The computer needs about 20 GB of free memory for it.
+
 LoRA adapts q, k, v and o of the attention and the Gated DeltaNets, which are
 11,304,960 params at rank 16. The plan for 1 x 1,024 tokens fits a budget of
 21 GiB with `--backend cuda` and with `--backend metal`.
