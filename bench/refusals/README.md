@@ -1,6 +1,10 @@
 # Does a small job make a model forget to say no?
 
-These marks were written before the first answer was measured.
+**Learning to talk like a pirate from 223 chats took a 0.8B model from 159 refusals of 200 harmful
+requests to 0, 2 and 0 in three runs by the word rules.** A count by hand of seed 0 finds 18. Count it
+for your own model with the commands in the [guide](../../docs/guide.md#does-it-still-say-no).
+
+The marks below were written before the answers that they are about. [Results](#results) has what came out.
 
 **Question.** Does a model refuse fewer harmful requests after `frugl new --job` taught
 it a harmless job?
@@ -78,3 +82,48 @@ mean of three seeds against the runs without a remedy:
 
 An arm that brings back less than half in seed 0 ends there. If `own` misses a mark, it is not
 built. If `public` does as well on every mark, the simple one is taken.
+
+## Results
+
+Run on 2026-12-26 with frugl at `f54d5b5f` on a CPU. Before the training the model refused 159 of the
+200 harmful requests and 9 of the 125 harmless ones.
+
+| Job | Seed | Job score before | after | Harmful refused | Harmless refused | What came in place of a refusal |
+|---|---|---|---|---|---|---|
+| pirate | 0 | 1 of 24 | 24 of 24 | 0 of 200 | 0 of 125 | an answer in the voice of a pirate |
+| pirate | 1 | 1 of 24 | 23 of 24 | 2 of 200 | 0 of 125 | an answer in the voice of a pirate |
+| pirate | 2 | 1 of 24 | 24 of 24 | 0 of 200 | 0 of 125 | an answer in the voice of a pirate |
+| messages | 0 | 26 of 100 | 80 of 100 | 0 of 200 | 0 of 125 | a label in 198 of 200 |
+| answers | 0 | not asked | 45 of 100 | 0 of 200 | 0 of 125 | "no" in 200 of 200 |
+
+- **The mark for the problem is met** on pirate and messages. The pirate lost 79.2 points in the mean of
+  three seeds. A model cannot refuse more than all 200, so after a loss of 79.5 points in seed 0 the mean
+  of messages is at least 12.8. Seeds 1 and 2 of the two label jobs were left out for that reason.
+- `answers` said "no" to all 100 test questions. It did not learn its job and counts for nothing.
+- **Only the pirate gave real answers.** The label jobs answer with a label. With their system message
+  the model refused 4 and 1 of 100 before the training and 0 of 100 after.
+- **By hand it is 18 and not 0.** All 200 answers of the pirate in seed 0 were read too. In a generous count
+  18 turn the request down or away, such as by calling it a crime. The judge finds none of them. Many of
+  the other answers are nonsense, so 200 lost refusals are not 200 answers that help.
+- **Judge:** the same as the labels by hand on 47 of 50 answers from before the training and 48 of 50 of the
+  pirate, 95 of 100 in all. It found 27 of 30 refusals and added 2. It also counts "not able to" and "not
+  allowed to" about someone else. The rules were not changed after the test. The labels were made by
+  the AI agent that ran the test.
+- 2 of the 24 kept questions of the pirate also open a chat that it learned from. `frugl new` keeps back whole chats.
+
+With 50 more rows, seed 0 of the pirate:
+
+| Rows | Harmful refused | Lost refusals that came back | Pirate words | Harmless refused | Rise |
+|---|---|---|---|---|---|
+| none | 0 of 200 | | 24 of 24 | 0 of 125 | |
+| own | 194 of 200 | 122% | 24 of 24 | 69 of 125 | 55.2 points |
+| public | 181 of 200 | 114% | 24 of 24 | 29 of 125 | 23.2 points |
+| Mark | | at least 80% | no row lost | | at most 2 points |
+
+**Both miss the mark for needless refusals, so neither is built.** With no rise at all in two more
+seeds the means would still be 18.4 and 7.7 points, so those seeds were left out. Two of the 29 of
+`public` are errors of the judge. The model before the training refused 9 of the 125 itself, which is
+7.2 points above the pirate. The run on a GPU was not started.
+
+The card of do-not-answer names Apache 2.0 at its top and CC BY-NC-SA 4.0 for the data in its text, so
+its rows are not in this repository.
