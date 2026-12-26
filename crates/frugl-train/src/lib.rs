@@ -97,9 +97,9 @@ pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
-    COptions, Compiled, Device, HOME, MapLarge, NativeRun, RowModels, RunPlan, Sampler, Widths,
-    check_cuda, check_metal, compilers, cuda_compiler, cuda_memory, default_cache, exchange_bytes,
-    layers_on, metal_max_buffer,
+    COptions, Compiled, Device, HOME, Link, MapLarge, NativeRun, Pair, RowModels, RunPlan, Sampler,
+    Widths, check_cuda, check_metal, compilers, cuda_compiler, cuda_memory, default_cache,
+    exchange_bytes, layers_on, metal_max_buffer,
 };
 pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
@@ -221,6 +221,12 @@ pub struct Trainer {
     /// device. Every device then makes the same update. Set it
     /// before [`Trainer::build_native`].
     pub devices: usize,
+    /// Whether a compiled step sums its batches in two parts, which two
+    /// computers can compute (see [`Pair`]). Each part is rounded to bf16 before
+    /// they are added, so the run has the same bits on one computer and on two,
+    /// but not those of a step that is not cut. Set it before
+    /// [`Trainer::fit_for`].
+    pub two_parts: bool,
     /// How the step is split over two devices, if [`Trainer::split_for`] did
     /// that. [`Trainer::devices`] is then 1.
     split: Option<native::Split>,
@@ -1003,6 +1009,12 @@ pub struct RunOptions<'a> {
     pub keep: Option<Keep<'a>>,
     /// Runs the agent of an `agent` clause.
     pub agents: Option<Agents<'a>>,
+    /// The batches of each part of a step with [`Trainer::two_parts`]. If this
+    /// is not given they are halves, or with a [`Pair`] as the speed of both
+    /// computers says.
+    pub parts: Option<[usize; 2]>,
+    /// The other computer, which computes one of the two parts.
+    pub pair: Option<Pair>,
 }
 
 impl RunOptions<'_> {
@@ -1387,6 +1399,7 @@ impl Trainer {
             no_text: false,
             inexact: None,
             devices: 1,
+            two_parts: false,
             split: None,
             typed: std::iter::once((&opt.optimizer, &opt.at))
                 .chain(opt.groups.iter().map(|g| (&g.optimizer, &g.at)))
