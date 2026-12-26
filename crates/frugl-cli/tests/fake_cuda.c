@@ -225,7 +225,8 @@ int cuInit(unsigned flags)
     return memory == MAP_FAILED;
 }
 int cuDeviceGetCount(int *n) { return *n = GPUS, 0; }
-int cuDriverGetVersion(int *version) { return *version = 12090, 0; }
+/* CUDA 12.9, and 13.0 with FAKE_CUDA13. */
+int cuDriverGetVersion(int *version) { return *version = getenv("FAKE_CUDA13") ? 13000 : 12090, 0; }
 int cuDeviceGet(int *dev, int i) { return *dev = i, i < 0 || i >= GPUS; }
 /* Compute capability 7.5, and 8.9 for GPU 1 with FAKE_NEWER. */
 int cuDeviceGetAttribute(int *value, int attribute, int dev)

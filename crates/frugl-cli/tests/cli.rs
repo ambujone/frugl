@@ -2054,6 +2054,51 @@ fn an_old_cuda_toolkit_is_named() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// NVRTC of the toolkit compiles the kernels in place of its `nvcc`, but not
+/// if something is set for `nvcc` or the GPUs are of two kinds.
+#[cfg(target_os = "linux")]
+#[test]
+fn nvrtc_of_the_toolkit_compiles_without_flags_for_nvcc() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("toolkit-nvrtc");
+    install_toolkit(&dir, "13", "13.0");
+    fake_program(
+        &dir.join("bin"),
+        "nvcc",
+        "[ \"$1\" = --version ] || { echo 'nvcc has to build it' >&2; exit 1; }",
+    );
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    for (var, nvrtc) in [
+        ("NVCC_PREPEND_FLAGS", false),
+        ("NVCC_APPEND_FLAGS", false),
+        ("NVCC_CCBIN", false),
+        ("FAKE_NEWER", false),
+        ("NO_FLAGS", true),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", tiny, "--backend", "cuda", "--steps", "1"])
+            .args(["--sample", "0"])
+            .env_remove("NVCC_PREPEND_FLAGS")
+            .env_remove("NVCC_APPEND_FLAGS")
+            .env_remove("NVCC_CCBIN")
+            .envs(vars.clone())
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("FAKE_CUDA13", "1")
+            .env(var, "-g")
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.success(), nvrtc, "{var}: {err}");
+        assert_eq!(err.contains("nvcc has to build it"), !nvrtc, "{var}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A budget between what attention in parts and whole attention need is
 /// enough for `frugl plan` and for the run. The smallest one that a refusal
 /// names computes the scores of a layer twice, which only pays in parts. With

@@ -32,6 +32,10 @@ const BATCH_BYTES: usize = 128 << 10;
 /// takes as long as the headers that each batch reads.
 const SMALL_BATCH_BYTES: usize = 32 << 10;
 
+/// The environment variables with which a user gives `nvcc` flags and its
+/// host compiler.
+pub(crate) const NVCC_VARS: [&str; 3] = ["NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS", "NVCC_CCBIN"];
+
 /// Stands for the kernels of `frugl_cuda.h` in the names of a batch.
 const HEADER: &str = "frugl_cuda.h";
 
@@ -58,8 +62,7 @@ impl Pieces {
         let mut toolkit = Fnv::default();
         toolkit.write(version);
         toolkit.write(frugl_codegen_cuda::halves("")[0].as_bytes());
-        // nvcc adds the flags in these.
-        for var in ["NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS"] {
+        for var in NVCC_VARS {
             toolkit.write(std::env::var_os(var).unwrap_or_default().as_encoded_bytes());
         }
         let headers = [HEADER, "frugl_rt.h"];
