@@ -17,8 +17,9 @@ on:
       - "crates/frugl-cli/src/app/page/**"
       - ".github/workflows/docs.yml"
       - "!**.md"
+  # Marking a draft ready changes no page, so it runs nothing again.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     paths: *pages
 
 concurrency:
