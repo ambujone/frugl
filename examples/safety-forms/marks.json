@@ -1,0 +1,8 @@
+{
+ "written": "2026-12-26, before any model was asked a sealed row",
+ "early": 45,
+ "score": 73,
+ "ahead_of_untrained": 10,
+ "ahead_of_plain": 5,
+ "reason": "The score is the share of the four codes that match OSHA's to the last digit. Trained human coders of the US Bureau of Labor Statistics matched 64.9% on average on these four fields (nature 75.4, part 80.0, event 47.6, source 56.5, table 2 of bls.gov/osmr/research-papers/2014/pdf/st140040.pdf, an older version of the codes and other reports). Claude Opus 5.5 with the list of all codes and 20 examples matched 71.3% on 1,000 reports, of which our 500 are a part. A model above both can fill in the codes for a person who checks them."
+}
