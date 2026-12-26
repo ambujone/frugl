@@ -133,9 +133,10 @@ a dataset first, its guide link has the download.
 - [qwen2.5](qwen2.5/qwen2.5.frugl): Qwen2.5-0.5B from its Hugging Face files
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen25-05b-from-hugging-face)).
   `frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is"`
-- [qwen4](qwen4/one_t4.py): teaches Qwen4-35B-A3B to turn requests to a home
+- [qwen4](qwen4/one_t4.py): trains Qwen4-35B-A3B to turn requests to a home
   assistant into actions, with LoRA and 4-bit weights on one T4 of a free Kaggle
-  machine ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b)).
+  machine. A step of 512 tokens takes 5.5 s and 13.45 GiB of the GPU
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b)).
   `python3 -u examples/qwen4/one_t4.py`
 - [lora](lora/lora.frugl): LoRA on SmolLM2-135M in a few added lines
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora)).

@@ -111,3 +111,20 @@ files take 60.2 GB. These marks come on top of those above:
 
 The marks of the check and of the job stay as they are above. "Each GPU" is the
 one GPU there.
+
+## Result
+
+The check on one T4 with the code of this folder, on 2026-12-26:
+
+| | Result | Mark |
+|---|---|---|
+| Load and five steps | 4.4 min | 15 min |
+| A step of 512 tokens | 5.46 s | 10 s |
+| Most of the GPU in use | 13.45 GiB | 14.5 GiB |
+| Most of the computer's memory in use | 20.0 GiB | 26 GiB |
+| Loss on WikiText-2 | 2.1302 | within 0.25 of 2.1444 |
+| The same after 20 steps | 1.9403 | at most 0.05 higher |
+| Known answers | 6 of 6 | 5 |
+
+The job ran once with an earlier version of the code and missed its mark. It is
+not tried again with other settings.
