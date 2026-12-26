@@ -38,14 +38,17 @@ const KEYWORDS: [&str; 35] = [
 
 /// The other names that `model.py` uses itself.
 #[rustfmt::skip]
-const OWN: [&str; 15] = [
-    "NotImplementedError", "abs", "device", "float", "int", "math", "max", "min", "nn", "range",
-    "self", "super", "torch", "training", "tuple",
+const OWN: [&str; 16] = [
+    "NotImplementedError", "abs", "bool", "device", "float", "int", "math", "max", "min", "nn",
+    "range", "self", "super", "torch", "training", "tuple",
 ];
 
 /// The most expressions and brackets in each other that every Python takes.
 const NESTED: usize = 1000;
 const BRACKETS: usize = 200;
+
+/// The largest size below which f32 holds every integer.
+const EXACT: u64 = 1 << 24;
 
 /// The attributes of an `nn.Module`, which a param or a method would hide.
 #[rustfmt::skip]
@@ -1557,6 +1560,22 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The largest size of the number `e` if it has no fraction in any call
+    /// or turn.
+    fn whole_size(&self, e: &Expr) -> Option<u64> {
+        let sizes = self.a.values(e.span).iter().map(|v| match v {
+            Value::Number(n) => n.parse::<i64>().ok().map(i64::unsigned_abs),
+            Value::Tensor { .. } => None,
+        });
+        sizes.collect::<Option<Vec<u64>>>()?.into_iter().max()
+    }
+
+    /// Whether the number `e` is a condition such as `l > 1`.
+    fn is_condition(&self, e: &Expr) -> bool {
+        let is = |v: &Value| matches!(v, Value::Number(n) if n == "true" || n == "false");
+        self.a.values(e.span).iter().all(is)
+    }
+
     /// The name of the model that `e` is.
     fn model(&self, e: &Expr) -> Option<&'a str> {
         match self.kind(e) {
@@ -1692,7 +1711,32 @@ impl<'a> Writer<'a> {
                 let (l, r) = (self.prec(l, lmin), self.prec(r, rmin));
                 return (format!("{l} {symbol} {r}"), level);
             }
-            ExprKind::Cast(x, _) if self.number(x).is_some() => return self.text(x),
+            ExprKind::Cast(x, d) if self.number(x).is_some() => match (self.whole_size(x), d) {
+                (Some(0..=EXACT), DType::I32) => return self.text(x),
+                (_, DType::Bool | DType::I32 | DType::I8) if self.is_condition(x) => {
+                    let to = if *d == DType::Bool { "bool" } else { "int" };
+                    format!("{to}({})", self.expr(x))
+                }
+                (Some(0..=EXACT), DType::F32) => format!("float({})", self.expr(x)),
+                (Some(_), DType::Bool) => format!("bool({})", self.expr(x)),
+                (Some(_), DType::I32) => {
+                    format!("min(max({}, -(2**31)), 2**31 - 1)", self.expr(x))
+                }
+                (Some(_), DType::I8) => format!("min(max({}, -128), 127)", self.expr(x)),
+                // A tensor holds the value that frugl gives the number. It is on
+                // the CPU, since one on the device "meta" has no value.
+                _ => {
+                    let x = format!("torch.tensor({}, device=\"cpu\")", self.expr(x));
+                    let whole = |low, high| {
+                        format!("int({x}.nan_to_num(0.0).double().clamp({low}, {high}))")
+                    };
+                    match d {
+                        DType::I32 => whole("-(2**31)", "2**31 - 1"),
+                        DType::I8 => whole("-128", "127"),
+                        d => format!("{x}.{}().item()", cast(*d)),
+                    }
+                }
+            },
             // PyTorch keeps the low bits of what does not fit.
             ExprKind::Cast(x, DType::I8) if self.kind(x) != Kind::Tensor(DType::Bool) => {
                 format!("{}.clamp(-128, 127).char()", self.prec(x, POSTFIX))

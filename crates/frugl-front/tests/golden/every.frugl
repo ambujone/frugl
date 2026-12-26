@@ -5,6 +5,7 @@
 const V = 32;  const C = 8;  const B = 2;  const T = 12;  const torch = 2;
 const lambda = 0.5;  const HALF = torch ** -1;  const S = max(3, torch) + min(1, 2);
 const BT = B * T;  const ROWS = BT / T;  const EMPTY = 1;  const LAST = -1;  const maximum = 1.0;
+const CUT = 3.9 as i32;  const BIG = 16777217;
 
 model Odd {
   param wte:    f32[V, C]    = normal(1.0);
@@ -69,6 +70,16 @@ fn picked(x: f32[B, T, C], l: int) -> f32[B, T, C] {
   if true { } else { y = y * 3.0; }
   return y;
 }
+// A number becomes what a tensor of the dtype holds.
+fn turned(x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let part = (l * 0.7) as i32 + (300.5 as i8) + ((l * 100) as i8) + (BIG as i32) - (3e9 as i32);
+  let near = (0.1 as bf16) + (0.1 as f16) * 3 + (0.1 as f32) * 7 + (BIG as f32) * 1e-7;
+  let bool = l;
+  let half = (l as f32) / 2 + ((l > 1) as i32) + ((bool as bool) as f32) + ((-2.5) as i8);
+  var y = x * near;
+  if 0.3 as bool { y = y + half + part * 1e-8 + CUT; }
+  return y;
+}
 fn sized[N](x: f32[N, C]) -> f32[N, C] {
   var y = x;
   if N > 3 { y = y * 2.0; } else { y = y + N; }
@@ -125,6 +136,7 @@ fn forward(m: Odd, idx: i32[B, T]) -> f32[B, T, V] {
   let h = x;                                  // read again after the loop
   for l in 0..2 {
     let h = block(l, m, x);
+    let h = h + turned(x, l * 2 + 1) * 0.01;
     let h = h + power(h, HALF, l) * 0.01;
     // A comment in the loop.
     for x_ in l..double(2) { let h = h * x_; other = other + h * 0.01; }

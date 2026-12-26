@@ -28,6 +28,8 @@ S = max(3, torch_) + min(1, 2)
 EMPTY = 1
 LAST = -1
 maximum_ = 1.0
+CUT = int(torch.tensor(3.9, device="cpu").nan_to_num(0.0).double().clamp(-(2**31), 2**31 - 1))
+BIG = 16777217
 
 
 def sqrt(x):
@@ -199,7 +201,7 @@ def picked(x, l):
         x_ = torch.tanh(x)  # [B, T, C]
         y = y - x_  # [B, T, C]
     elif l > 100 or False:
-        raise NotImplementedError("frugl never runs the block at line 62 of the program")
+        raise NotImplementedError("frugl never runs the block at line 63 of the program")
     else:
         # 3 and 4
         y = y * (0.5 + l)  # [B, T, C]
@@ -209,7 +211,41 @@ def picked(x, l):
     if True:
         pass
     else:
-        raise NotImplementedError("frugl never runs the block at line 69 of the program")
+        raise NotImplementedError("frugl never runs the block at line 70 of the program")
+    return y
+
+
+# A number becomes what a tensor of the dtype holds.
+def turned(x, l):
+    # x: f32[B, T, C], l: int -> f32[B, T, C]
+    part = (
+        int(torch.tensor(l * 0.7, device="cpu").nan_to_num(0.0).double().clamp(-(2**31), 2**31 - 1))
+        + int(torch.tensor(300.5, device="cpu").nan_to_num(0.0).double().clamp(-128, 127))
+        + min(max(l * 100, -128), 127)
+        + min(max(BIG, -(2**31)), 2**31 - 1)
+        - int(
+            torch.tensor(
+                3000000000.0,
+                device="cpu",
+            ).nan_to_num(0.0).double().clamp(-(2**31), 2**31 - 1)
+        )
+    )
+    near = (
+        torch.tensor(0.1, device="cpu").bfloat16().item()
+        + torch.tensor(0.1, device="cpu").half().item() * 3
+        + torch.tensor(0.1, device="cpu").float().item() * 7
+        + torch.tensor(BIG, device="cpu").float().item() * 1e-7
+    )
+    bool_ = l
+    half = (
+        float(l) / 2
+        + int(l > 1)
+        + torch.tensor(bool(bool_), device="cpu").float().item()
+        + int(torch.tensor(-2.5, device="cpu").nan_to_num(0.0).double().clamp(-128, 127))
+    )
+    y = x * near  # [B, T, C]
+    if torch.tensor(0.3, device="cpu").bool().item():
+        y = y + half + part * 1e-8 + CUT  # [B, T, C]
     return y
 
 
@@ -320,7 +356,7 @@ class Odd(nn.Module):
     def never(self, x):
         # x: f32[B, T, C] -> f32[B, T, C]
         for l in range(1, EMPTY):
-            raise NotImplementedError("frugl never runs the block at line 42 of the program")
+            raise NotImplementedError("frugl never runs the block at line 43 of the program")
         for l in range(0):
             # An empty loop.
             pass
@@ -383,6 +419,7 @@ class Odd(nn.Module):
         h = x  # read again after the loop
         for l in range(2):
             h_ = self.block(l, x)  # [B, T, C]
+            h_ = h_ + turned(x, l * 2 + 1) * 0.01  # [B, T, C]
             h_ = h_ + power(h_, torch.tensor(HALF), torch.tensor(l)) * 0.01  # [B, T, C]
             # A comment in the loop.
             for x_ in range(l, double(2)):
