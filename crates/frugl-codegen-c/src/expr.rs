@@ -224,3 +224,23 @@ fn cast(from: DType, to: DType, x: Reg) -> String {
         _ => unreachable!("cast from {from} to {to}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bits of a narrow constant are those that the interpreter rounds
+    /// to. `cargo test -p frugl-codegen-c every -- --ignored` runs it.
+    #[test]
+    #[ignore = "checks all 2^32 inputs"]
+    fn every_narrow_constant_has_the_interpreters_bits() {
+        let part = |t: u32| {
+            for x in (0..1 << 30).map(|i| f32::from_bits(t << 30 | i)) {
+                let same = |bits: u16, want: u16| bits == want || x.is_nan();
+                assert!(same(bf16_bits(x), frugl_interp::to_bf16(x)), "{x:e}");
+                assert!(same(f16_bits(x), frugl_interp::to_f16(x)), "{x:e}");
+            }
+        };
+        std::thread::scope(|s| (0..4).for_each(|t| drop(s.spawn(move || part(t)))));
+    }
+}
