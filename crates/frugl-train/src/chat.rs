@@ -2838,6 +2838,27 @@ mod tests {
         }
     }
 
+    /// The chat templates of models under the Apache license, as they
+    /// published them. NOTICE.md says where each is from.
+    const TEMPLATES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/chat_templates");
+
+    /// frugl knows each template of `tests/chat_templates` by its text.
+    #[test]
+    fn knows_the_templates_of_the_models() {
+        let mut files = 0;
+        for file in std::fs::read_dir(TEMPLATES).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "jinja") {
+                continue;
+            }
+            let model = path.file_stem().unwrap().to_str().unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(Template::known(&text), Ok(template_of(model)), "{model}");
+            files += 1;
+        }
+        assert!(files > 0, "no templates in {TEMPLATES}");
+    }
+
     /// A byte-level `tokenizer.json` with a token for every byte, the
     /// merges `merges` and the added tokens of ChatML, Qwen3, Qwen 3.5,
     /// Llama 3, Gemma 3, Gemma 4, Mistral and Muse Glimmer.
