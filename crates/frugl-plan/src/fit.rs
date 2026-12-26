@@ -1685,6 +1685,24 @@ pub fn prepare_waiting(
     Ok((program, in_place, plan))
 }
 
+/// Lets the [`tables`](crate::tables) of `p` with the names `names` wait in
+/// host memory while the GPU holds `slots` matrices of each, those used last.
+/// Returns the new plan. A program that picks more than that at once is an
+/// error.
+pub fn cache_tables(
+    p: &mut KernelProgram,
+    target: Target,
+    names: &[String],
+    slots: usize,
+) -> Result<Plan, FitError> {
+    after(p, target, |p| {
+        let mut tables = host::tables(p);
+        tables.retain(|t| names.contains(&p.buffer(t.buf).name));
+        p.host = tables.iter().map(|t| t.buf).collect();
+        p.cache = slots;
+    })
+}
+
 /// `p`, which `plan` lays out, with its copies from host memory moved up. It
 /// takes `room` transient bytes at most, or as many as before.
 fn started_early(

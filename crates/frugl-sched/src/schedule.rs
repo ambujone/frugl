@@ -2973,6 +2973,7 @@ impl Sched<'_> {
             offset,
             stride,
             bound,
+            among: bound,
         }
     }
 

@@ -34,7 +34,9 @@ impl std::error::Error for VerifyError {}
 ///   after it lost bytes.
 /// - a kernel that writes over a buffer it reads loads each element before
 ///   it stores there.
-/// - only copies to the GPU read the host arena, each within its param.
+/// - only copies to the GPU read the host arena, each within its param, or
+///   if the GPU caches matrices of it, only GEMMs that pick those, and the
+///   cache holds all that one of them picks.
 ///
 /// It takes the kernels of the program and their order as they are.
 /// [`verify_order`](crate::verify_order) checks those.
@@ -90,6 +92,22 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
     {
         let [a, b] = [w[0].3, w[1].3].map(|b| step.place(b));
         return err(format!("{a} overlaps {b}"));
+    }
+
+    if p.cache > 0 {
+        let tables: Option<Vec<_>> = p.host.iter().map(|&b| p.table(b)).collect();
+        let tables = tables.unwrap_or_default();
+        let count = tables.first().map_or(0, |t| t.count);
+        if count == 0 || tables.iter().any(|t| t.count != count) {
+            return err("the params in host memory are no tables of as many matrices".into());
+        }
+        let picks = tables.iter().map(|t| t.picks).max().unwrap_or(0);
+        if !(picks..=count).contains(&p.cache) {
+            return err(format!(
+                "the GPU caches {} of {count} matrices and a GEMM picks {picks}",
+                p.cache
+            ));
+        }
     }
 
     for b in p.inputs.iter().chain(&p.scalars) {
@@ -192,7 +210,9 @@ impl Step<'_> {
                 let b = self.name(f.from.index());
                 return Err(VerifyError(format!("{by} copies what {b} does not hold")));
             }
-        } else if let Some(b) = reads.iter().chain(&writes).find(waits) {
+        } else if let Some(b) = reads.iter().chain(&writes).find(waits)
+            && self.p.cache == 0
+        {
             let b = self.name(b.index());
             return Err(VerifyError(format!(
                 "{by} uses {b}, which waits on the host"
