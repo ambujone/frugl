@@ -38,10 +38,9 @@ const CUDA13: [&str; 2] = [
     "nvidia/cu13/lib/libcublas.so.13",
 ];
 
-/// How the names of the libraries start that NVRTC and cuBLAS need beside
-/// them.
-const BUILTINS: &str = "libnvrtc-builtins.so.";
-const CUBLAS_LT: &str = "libcublasLt.so.";
+/// The libraries that NVRTC and cuBLAS need beside them.
+const BUILTINS: &str = "libnvrtc-builtins";
+const CUBLAS_LT: &str = "libcublasLt";
 
 type Program = *mut c_void;
 
@@ -60,11 +59,9 @@ impl Nvrtc {
     /// `driver` and `gpu` as in [`Nvrtc::find`]. `None` if it lacks one of
     /// them or they do not run here, so that `nvcc` has to build the step.
     pub(crate) fn of_toolkit(nvcc: &Path, driver: c_int, gpu: c_int) -> Option<Nvrtc> {
-        let (lib, cublas) = toolkit(nvcc, driver)?;
-        // Each library finds the one that it needs once that is loaded.
-        for (lib, part) in [(&lib, BUILTINS), (&cublas, CUBLAS_LT)] {
-            load(&beside(lib, part)?).and_then(|()| load(lib)).ok()?;
-        }
+        let [lib, cublas] = toolkit(nvcc).filter(|_| driver >= 13000)?;
+        whole(&lib, BUILTINS, &load).ok()?;
+        whole(&cublas, CUBLAS_LT, &load).ok()?;
         let compiles = archs(&lib).is_ok_and(|a| a.contains(&gpu));
         compiles.then(|| Nvrtc::new(lib, &cublas, gpu).ok())?
     }
@@ -290,29 +287,16 @@ fn python_path(python: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// `libnvrtc.so.N` and `libcublas.so.N` of the toolkit that has the program
-/// `nvcc`, for CUDA 12 or a later one that `driver` runs.
-fn toolkit(nvcc: &Path, driver: c_int) -> Option<(PathBuf, PathBuf)> {
-    // A link such as /usr/local/cuda/bin/nvcc can be on the PATH.
+/// NVRTC and cuBLAS of the toolkit that has the program `nvcc`, if it is one
+/// of CUDA 13. With an older one `nvcc` compiles or says why it cannot.
+fn toolkit(nvcc: &Path) -> Option<[PathBuf; 2]> {
+    // A link such as /usr/bin/nvcc can be on the PATH.
     let nvcc = nvcc.canonicalize().ok()?;
     let root = nvcc.parent()?.parent()?;
-    let versions = [13, 12].into_iter().filter(|v| driver >= v * 1000);
-    let dirs = versions.flat_map(|v| ["lib64", "lib"].map(|lib| (v, root.join(lib))));
-    dirs.map(|(v, dir)| {
-        (
-            dir.join(format!("libnvrtc.so.{v}")),
-            dir.join(format!("libcublas.so.{v}")),
-        )
-    })
-    .find(|(nvrtc, cublas)| {
-        let parts = [
-            (nvrtc, "libnvrtc-builtins.so."),
-            (cublas, "libcublasLt.so."),
-        ];
-        parts
-            .iter()
-            .all(|(lib, part)| lib.exists() && beside(lib, part).is_some())
-    })
+    let files = ["libnvrtc.so.13", "libcublas.so.13"];
+    let mut dirs = ["lib64", "lib"].map(|lib| root.join(lib)).into_iter();
+    dirs.find(|dir| files.iter().all(|f| dir.join(f).exists()))
+        .map(|dir| files.map(|f| dir.join(f)))
 }
 
 /// The file whose name starts with `name` in the directory of `file`.
@@ -323,6 +307,19 @@ fn beside(file: &Path, name: &str) -> Option<PathBuf> {
         .flatten()
         .find(|f| (f.file_name().as_encoded_bytes()).starts_with(name.as_bytes()))
         .map(|f| f.path())
+}
+
+/// Loads the library `lib` with `loads`, after the one beside it that it
+/// needs, whose name starts with `part`.
+fn whole(
+    lib: &Path,
+    part: &str,
+    loads: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    match beside(lib, &format!("{part}.so.")) {
+        None => Err(format!("has no {part} beside it")),
+        Some(part) => loads(&part).and_then(|()| loads(lib)),
+    }
 }
 
 /// Loads the library `lib`, which fails if it is damaged. It stays loaded.
@@ -370,14 +367,10 @@ fn packages(
     let new = driver >= 13000 && gpu >= 75;
     let mut passed = Vec::new();
     let mut unknown = false;
-    let whole = |lib: &Path, part: &str| match beside(lib, &format!("{part}.so.")) {
-        None => Err(format!("has no {part} beside it")),
-        Some(part) => loads(&part).and_then(|()| loads(lib)),
-    };
     for [nvrtc, cublas] in new.then_some(CUDA13).into_iter().chain([CUDA12]) {
         let all = |file| dirs.iter().map(move |dir: &PathBuf| dir.join(file));
         let nvrtc = all(nvrtc).filter(|p| p.exists()).find(|p| {
-            let why = match whole(p, "libnvrtc-builtins").and_then(|()| compiles(p)) {
+            let why = match whole(p, BUILTINS, loads).and_then(|()| compiles(p)) {
                 Ok(true) => return true,
                 Ok(false) => {
                     unknown = true;
@@ -389,7 +382,7 @@ fn packages(
             false
         });
         let cublas = all(cublas).filter(|p| p.exists()).find(|p| {
-            let found = whole(p, "libcublasLt");
+            let found = whole(p, CUBLAS_LT, loads);
             if let Err(why) = &found {
                 passed.push(format!("{}: {why}", p.display()));
             }
@@ -487,28 +480,27 @@ mod tests {
     }
 
     /// A toolkit builds a step with its own NVRTC and cuBLAS, also if the
-    /// `nvcc` on the `PATH` is a link into it. One that lacks a file or that
-    /// is newer than the driver does not.
+    /// `nvcc` on the `PATH` is a link into it. One of CUDA 12 does not.
     #[test]
     fn a_toolkit_has_nvrtc_beside_nvcc() {
         let root = frugl_codegen_c::new_temp_dir("test").unwrap();
-        let [bin, lib] = ["cuda/bin", "cuda/lib64"].map(|d| root.join(d));
-        let files = ["libnvrtc.so.13", "libcublas.so.13"].map(|f| lib.join(f));
-        install(&files);
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("nvcc"), "").unwrap();
+        let [new, old] = ["13", "12"].map(|v| {
+            let dir = root.join(v);
+            let files = ["libnvrtc", "libcublas"].map(|f| dir.join(format!("lib64/{f}.so.{v}")));
+            install(&files);
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::write(dir.join("bin/nvcc"), "").unwrap();
+            (dir.join("bin/nvcc"), files)
+        });
         let link = root.join("nvcc");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(bin.join("nvcc"), &link).unwrap();
+        std::os::unix::fs::symlink(&new.0, &link).unwrap();
         #[cfg(not(unix))]
-        let link = bin.join("nvcc");
-        let real = |p: &PathBuf| p.canonicalize().unwrap();
-        let found = toolkit(&link, 13000).map(|(a, b)| [real(&a), real(&b)]);
-        assert_eq!(found, Some([real(&files[0]), real(&files[1])]));
-        assert_eq!(toolkit(&link, 12080), None);
-        assert_eq!(toolkit(&root.join("none"), 13000), None);
-        std::fs::remove_file(lib.join("libnvrtc-builtins.so.12.9")).unwrap();
-        assert_eq!(toolkit(&link, 13000), None);
+        let link = new.0;
+        let real = |files: [PathBuf; 2]| files.map(|p| p.canonicalize().unwrap());
+        assert_eq!(toolkit(&link).map(real), Some(real(new.1)));
+        assert_eq!(toolkit(&old.0), None);
+        assert_eq!(toolkit(&root.join("none")), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
