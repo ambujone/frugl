@@ -2970,11 +2970,19 @@ fn a_full_disk_is_an_error_without_a_panic() {
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
         "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
     std::fs::write(path("config.json"), config).unwrap();
-    let out = run(&["new", &path("config.json"), "-o", &path("a.frugl")])
-        .stderr(full().unwrap())
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    // The second one has a warning.
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let scores = "q @ k.T * (1.0 / sqrt(HS))";
+    let open = src.replace(&format!("causal_mask({scores})"), scores);
+    assert_ne!(open, src);
+    std::fs::write(path("open.frugl"), open).unwrap();
+    for args in [
+        &["new", &path("config.json"), "-o", &path("a.frugl")][..],
+        &["check", &path("open.frugl")],
+    ] {
+        let out = run(args).stderr(full().unwrap()).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
