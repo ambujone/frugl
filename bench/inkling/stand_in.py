@@ -4,9 +4,9 @@
     python3 bench/inkling/stand_in.py --one-stack > stack.frugl  # one stack of 24 layers
     python3 bench/inkling/stand_in.py --tiny > tiny.frugl        # small, to run on a CPU
 
-It is for `frugl plan` and has random weights. It was not compared with
-transformers, so do not train with it. The layers follow modeling_inkling2_loop.py
-of huggingface/transformers as described there, written anew.
+It is for `frugl plan` and has random weights. With the weights of a tiny model its
+logits, loss and gradients are those of modeling_inkling2_loop.py of
+huggingface/transformers (same-model.md). The layers follow that file, written anew.
 """
 
 import argparse
@@ -20,10 +20,10 @@ p.add_argument("--rank", type=int, default=8)
 a = p.parse_args()
 
 if a.tiny:
-    sizes = "const V = 96;  const C = 24;  const NH = 6;  const HS = 8;  const NKV = 2;  const H = 16;  const E = 8;  const TOPK = 2;  const RG = 4;"
+    sizes = "const V = 96;  const C = 24;  const NH = 6;  const HS = 8;  const NKV = 2;  const H = 16;  const E = 8;  const TOPK = 2;  const RG = 4;\nconst U = 90;  const X = 7;  const FLOOR = 4;"
     a.tokens = 16
 else:
-    sizes = "const V = 201024;  const C = 2304;  const NH = 24;  const HS = 128;  const NKV = 8;  const H = 1152;  const E = 128;  const TOPK = 8;  const RG = 64;"
+    sizes = "const V = 201024;  const C = 2304;  const NH = 24;  const HS = 128;  const NKV = 8;  const H = 1152;  const E = 128;  const TOPK = 8;  const RG = 64;\nconst U = 200058;  const X = 1024;  const FLOOR = 8192;"
 
 if a.one_stack:
     experts = """  param gate_up_w: f32[L, E, 2*H, C] = normal(0.02);
@@ -59,7 +59,7 @@ model StandIn {{
   param o_w:        f32[L, C, QC]    = normal(0.02);
   param o_gate_w:   f32[L, QC, C]    = normal(0.02);
   param rel_w:      f32[L, NH*REL, C] = normal(0.02);
-  param rel_bank:   f32[L, 1024, REL] = normal(0.02);
+  param rel_bank:   f32[L, X, REL] = normal(0.02);
   param sink_w:     f32[L, NH, C]    = normal(0.02);
   param q_scale:    f32[L, NH, HS]   = ones;
   param rel_scale:  f32[L, NH, REL]  = ones;
@@ -70,8 +70,8 @@ model StandIn {{
   param attn_conv:  f32[L, 4, C]     = normal(0.02);
   param mlp_conv:   f32[L, 4, C]     = normal(0.02);
   param q_in_norm:  f32[L, C]        = ones;
-  param k_in_norm:  f32[L, C]        = ones;
-  param v_in_norm:  f32[L, C]        = ones;
+  param k_in_norm:  f32[4, C]        = ones;                  // the sliding layers share one norm
+  param v_in_norm:  f32[4, C]        = ones;
   param mlp_norm:   f32[L, C]        = ones;
   param attn_ask:   f32[L, 3, C]     = normal(0.02);          // queries of the attention residuals
   param mlp_ask:    f32[L, 1, C]     = normal(0.02);
@@ -84,7 +84,7 @@ model StandIn {{
   param router_b:   f32[L, E]        = zeros;
 {experts}
   param norm_w:     f32[C]           = ones;
-  param lm_head:    f32[V, C]        = normal(0.02);
+  param lm_head:    f32[U, C]        = normal(0.02);          // no rows for the padding of V
   param q_a: f32[L, RANK, C]  = normal(0.02);
   param q_b: f32[L, QC, RANK] = zeros;
   param k_a: f32[L, RANK, C]  = normal(0.02);
@@ -151,18 +151,26 @@ fn attention(m: StandIn, l: int, hq: f32[B, T, C], hk: f32[B, T, C], hv: f32[B, 
     kc = conv(k, m.k_conv[l]);
     vc = conv(v, m.v_conv[l]);
   }}
-  let q = clip(q.reshape(B, T, NH, HS) * m.q_scale[l], 22.627416997969522);
+  var q = clip(q.reshape(B, T, NH, HS) * m.q_scale[l], 22.627416997969522);
+  var r = clip((hq @ m.rel_w[l].T).reshape(B, T, NH, REL) * m.rel_scale[l], 8.0);
+  if (l + 1) % 6 == 0 and T > FLOOR {{
+    // A global layer gets sharper from this position on.
+    let sharp = 1.0 + 0.1 * log(max((arange(T) + 1.0) / FLOOR, 1.0)).reshape(T, 1, 1);
+    q = q * sharp;
+    r = r * sharp;
+  }}
   let q = q.reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
   let k = clip(kc.reshape(B, T, NKV, HS), 22.627416997969522).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
   let v = rms(vc.reshape(B, T, NKV, HS)).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
-  // The bias of each distance. Row q of `r` holds distance T-1-j at j. Cutting
-  // the rows with one column more at another place turns that into key q - distance.
-  let far = m.rel_bank[l][(T - 1 - arange(T)) as i32];
-  let r = clip((hq @ m.rel_w[l].T).reshape(B, T, NH, REL) * m.rel_scale[l], 8.0) @ far.T;
+  // The bias of each distance, zero from X on. Row q of `r` holds distance T-1-j at j.
+  // Cutting the rows with one column more at another place turns that into key q - distance.
+  let far = concat(m.rel_bank[l], zeros(1, REL), axis = 0)[min(T - 1 - arange(T), X + 0.0) as i32];
+  let r = r @ far.T;
   let r = concat(r.permute(0, 2, 1, 3), zeros(B, NH, T, 1), axis = -1).reshape(B, NH, T * (T + 1));
   let bias = r[:, :, T - 1:T - 1 + T * T].reshape(B, NKV, G, T, T);
   let sink = (hq @ m.sink_w[l].T).permute(0, 2, 1).reshape(B, NKV, G, T, 1);
-  let s = causal_mask(q @ k.T * (1.0 / sqrt(HS)) + bias, window = 1024);
+  var s = q @ k.T * (1.0 / sqrt(HS)) + bias;
+  if (l + 1) % 6 == 0 {{ s = causal_mask(s); }} else {{ s = causal_mask(s, window = X); }}
   let p = softmax(concat(s, sink, axis = -1), -1)[:, :, :, :, 0:T];
   let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC) * sigmoid(hq @ m.o_gate_w[l].T);
   return y @ m.o_w[l].T + lora(y, m.o_a[l], m.o_b[l]);
@@ -176,10 +184,12 @@ fn mix(h: f32[B, T, C], gu: f32[B, T, TOPK, 2*H, C], d: f32[B, T, TOPK, C, H], w
 }}
 
 fn experts(m: StandIn, l: int, h: f32[B, T, C]) -> f32[B, T, C] {{
-  let s = sigmoid(h @ m.router_w[l].T);
-  let top = s + m.router_b[l];
-  let idx = topk(top, TOPK).indices;
-  let w = topk(top, TOPK).values - m.router_b[l][idx];      // the scores without the bias
+  // A sigmoid that keeps the small scores apart.
+  let z = h @ m.router_w[l].T;
+  let s = exp(min(z, 0.0)) / (1.0 + exp(-abs(z)));
+  let idx = topk(s + m.router_b[l], TOPK).indices;
+  // The scores of the picks without the bias.
+  let w = sum((idx.reshape(B, T, TOPK, 1) as f32 == arange(E)) as f32 * s.reshape(B, T, 1, E), -1);
   let w = w / (sum(w, -1, keep) + 1e-20) * 8.0;
 {mixture}
 }}
@@ -218,7 +228,15 @@ fn block[N](m: StandIn, x: f32[B, T, C], s: f32[B, T, N, C], prev: f32[B, T, 2, 
       hk = gated(m, l, 1, hk, msg);
       hv = gated(m, l, 2, hv, msg);
     }}
-    let y = conv(attention(m, l, rms(hq) * m.q_in_norm[l], rms(hk) * m.k_in_norm[l], rms(hv) * m.v_in_norm[l]), m.attn_conv[l]);
+    hq = rms(hq) * m.q_in_norm[l];
+    if i == 5 {{
+      hk = rms(hk) * m.k_in_norm[(l - 5) / 6];
+      hv = rms(hv) * m.v_in_norm[(l - 5) / 6];
+    }} else {{
+      hk = rms(hk) * m.q_in_norm[l];
+      hv = rms(hv) * m.q_in_norm[l];
+    }}
+    let y = conv(attention(m, l, hq, hk, hv), m.attn_conv[l]);
     var h = y;
     if i > 0 {{ h = x + y; }}
     var u = ask(with_state(s, h), m.mlp_ask[l])[:, :, 0];
@@ -228,7 +246,7 @@ fn block[N](m: StandIn, x: f32[B, T, C], s: f32[B, T, N, C], prev: f32[B, T, 2, 
   return x;
 }}
 
-fn forward(m: StandIn, idx: i32[B, T]) -> f32[B, T, V] {{
+fn forward(m: StandIn, idx: i32[B, T]) -> f32[B, T, U] {{
   let none = zeros(B, T, 2, C);
   let x0 = rms(m.wte[idx]) * m.embed_norm;
   let s0 = x0.reshape(B, T, 1, C);
