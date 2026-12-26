@@ -18,6 +18,7 @@
 
 mod copies;
 mod half;
+mod iota;
 mod join;
 mod kir;
 mod layout;
@@ -29,6 +30,7 @@ mod schedule;
 mod shared;
 
 pub use half::F16_PRODUCTS;
+pub use iota::Iota;
 pub use join::joined_gradients;
 pub use kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Crossing, Fetch, Gemm, Indexed, Inst, Kernel,
