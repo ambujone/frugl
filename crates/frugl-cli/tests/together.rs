@@ -121,6 +121,15 @@ fn two_processes_write_the_file_of_one() {
     drain(out);
     let (well, e) = stderr(first);
     assert!(well && second.status.success(), "{e}");
+    // The code is in no file, such as the status of the run.
+    let (_, code) = to.split_once('/').unwrap();
+    for file in [&a, &b].map(|d| std::fs::read_dir(&d.0).unwrap()) {
+        for file in file.map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+            let bytes = std::fs::read(&file).unwrap();
+            let holds = bytes.windows(code.len()).any(|w| w == code.as_bytes());
+            assert!(!holds, "{}", file.display());
+        }
+    }
     // The speed of this moment chose the parts.
     let parts = e.split_once("with --parts ").unwrap().1;
     let parts = parts.split_whitespace().next().unwrap();

@@ -383,6 +383,18 @@ fn admit(listener: &TcpListener, code: &str) -> Result<Wire, String> {
     }
 }
 
+/// The arguments of a command without the code after --join. It works once, and
+/// with it somebody could read what they recorded of the run, so no file and
+/// no later command holds it.
+pub fn without_code(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut joins = false;
+    let hide = |a: String| match std::mem::replace(&mut joins, a == "--join") {
+        true => "ADDRESS/CODE".into(),
+        false => a,
+    };
+    args.into_iter().map(hide).collect()
+}
+
 /// Joins the computer that printed `to`, an address and a code.
 pub fn join(to: &str) -> Result<Wire, String> {
     let (address, code) = to.split_once('/').ok_or(
