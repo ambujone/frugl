@@ -148,8 +148,9 @@ INDEX = [
   <a class="wide" href="teach.html">Teach a tiny AI here</a>
   <a class="wide" href="business.html">For teams</a>
   <a class="wide" href="{GITHUB}">Star on GitHub</a>
-  <a href="#yours">Get your own</a>
+  <a href="#yours">Build your own AI</a>
   </nav>"""),
+    ("<h1>Teach an AI model with your own examples</h1>", "<h1>From 0 right to 26 of 31 in 8 minutes</h1>"),
     ('<p class="lede">It all happens on this computer. Your examples are not uploaded.</p>', TOP),
     ("Pick a model</h2>", "The model</h2>"),
     ("Each one already knows how to chat. Your examples teach it how you want it to answer.",
