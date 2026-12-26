@@ -5,6 +5,7 @@
 //! kernel, so they leave out the host code before it. Set `FRUGL_BLESS=1`
 //! to rewrite them.
 
+#[cfg(target_os = "linux")]
 #[path = "graphs/prompt.rs"]
 mod prompt;
 
