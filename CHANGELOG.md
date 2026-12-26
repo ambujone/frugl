@@ -19,6 +19,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl train` checks its own work on a small copy of your program before the first step: the gradients, the plan and on Linux and macOS its C code. If they do not agree it stops and names the param. `--no-check` trains without the check. [What it checks](docs/trust.md#checked-on-every-run) says what it covers and what it does not.
 - `agent` next to `reward` trains a model on the runs of an agent you already have. The [example](examples/agent/README.md) shows an agent that got 61 of 173 new questions right before and 118 after.
 - See if a hidden command in a message can fool your model: the [injection test](examples/injection-test) tries fixed attacks, searches for a new one and shows you the one that worked best.
+- A full disk no longer costs you your results: `frugl score -o` keeps the old answers when there is no room for the new ones, `frugl serve` goes on answering when its log is full and other commands end with an error that says so.
 
 ## 0.5.14 (2026-12-25)
 
