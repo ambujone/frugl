@@ -20,6 +20,7 @@ need [frugl](guide.md#install) and nothing else.
 | [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 8.3 GB | 4.45 GiB | 10.50 GiB | 12 GB | 10GiB |
 | [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 1.7 GB | 668.08 MiB | 5.93 GiB | 8 GB | 6.5GiB |
 | [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 113.6 GB | 18.92 GiB | 6.96 GiB | 8 GB | 6.5GiB |
+| [Flint 1.1 40B](https://huggingface.co/RecursiveSI/flint-v1.1-nvfp4) | 2026-12-01 | 22.9 GB | 22.80 GiB | 6.97 GiB | 8 GB | 6.5GiB |
 
 LoRA teaches a model your work with a small add-on and leaves the model as it is.
 
@@ -32,6 +33,7 @@ LoRA teaches a model your work with a small add-on and leaves the model as it is
 | Nanbeige 4.3 3B | `frugl chat Nanbeige/Nanbeige4.3-3B --weights q4` |
 | Sico-GUI 0.8B | `frugl chat microsoft/Sico-GUI-0.8B --weights q4` |
 | Qwen4 35B | `frugl chat Qwen/Qwen4-35B-A3B --weights q4` |
+| Flint 1.1 40B | `frugl chat RecursiveSI/flint-v1.1-nvfp4 --weights q4` |
 
 Put `serve` in place of `chat` and [your app can call it](use-your-llm-in-your-app.md). Nemotron
 Cascade 3 comes as [a program of 133 lines](../examples/nemotron/cascade-3.frugl) that you can read and
@@ -68,11 +70,11 @@ For another model or another card go to [Will it fit on your GPU?](will-it-fit.m
 <sub>Released is the day that the model was created on Hugging Face. The memory is what `frugl plan`
 prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 LoRA step on one
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
-the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
+the memory of the computer: 19.83 GiB for Flint, 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and 9.81 GiB for
 Nanbeige 4.3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
-4 processor cores. The three 30B and 35B models have not run whole in frugl. Their programs were
+4 processor cores. The four models of 30B to 40B have not run whole in frugl. Their programs were
 compared with transformers:
-[Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
+[Flint](guide.md#flint), [Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
 real weights block by block. `python3 scripts/newest-models.py` writes the table.</sub>
