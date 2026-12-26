@@ -622,6 +622,56 @@ fn cross_entropy_gradient_keeps_its_exps_in_f32() {
     }
 }
 
+/// The loss keeps the maximum and the sum of the exps of a row, so the gradient
+/// of the logits is one pass over them for CUDA, also if a budget computes them
+/// again. Frozen weights of the head read it in f16, which that pass stores.
+#[test]
+fn the_gradient_of_the_logits_is_one_pass() {
+    let graph = |logits: &str, head: &str, more: &str| {
+        let src = format!(
+            "param x: f32[16,32] = zeros\nparam w: {head}[6,32] = zeros\n\
+             input t: i32[16]\ninput d: f32[16]\n\
+             %x = param(x) : f32[16,32]\n%n = param(w) : {head}[6,32]\n\
+             %w = cast(%n) : f32[6,32]\n\
+             %t = input(t) : i32[16]\n%d = input(d) : f32[16]\n\
+             %l = matmul(%x, %w, tb) : f32[16,6]\n\
+             %o = softmax_xent(%l, %t, classes=6) : f32[16]\n\
+             %again = matmul(%x, %w, tb) : f32[16,6] loc(\"\", phase=recompute)\n\
+             %other = neg(%l) : f32[16,6] loc(\"\", phase=bwd)\n\
+             %g = softmax_xent_bwd({logits}, %t, %d, classes=6) : f32[16,6] loc(\"\", phase=bwd)\n\
+             %y = matmul(%g, %w) : f32[16,32] loc(\"\", phase=bwd)\n\
+             output o = %o\noutput y = %y\n{more}"
+        );
+        text::parse(&src).unwrap()
+    };
+    // The passes over the classes and the dtype of the gradient.
+    let grad = |g: &frugl_ir::Graph, target| {
+        let p = schedule_for(g, target).unwrap();
+        let k = (p.kernels.iter())
+            .find(|k| k.label.contains("softmax_xent_bwd"))
+            .unwrap();
+        let KernelBody::Loop(l) = &k.body else {
+            panic!("the gradient is a loop")
+        };
+        let passes = l.passes.iter().filter(|p| !p.inner.is_empty()).count();
+        let store = l.passes.iter().flat_map(|p| &p.stores).next().unwrap();
+        (passes, p.buffer(store.access.buf).dtype)
+    };
+    let cuda = Target::Cuda;
+    for logits in ["%l", "%again"] {
+        let of = |head| grad(&graph(logits, head, ""), cuda);
+        assert_eq!(of("f16"), (1, DType::F16), "{logits}");
+        assert_eq!(of("q4"), (1, DType::F16), "{logits}");
+        assert_eq!(of("q8"), (1, DType::F32), "{logits}");
+    }
+    let of = |logits, more| grad(&graph(logits, "f16", more), cuda);
+    // Another reader needs it in f32.
+    assert_eq!(of("%l", "output g = %g\n"), (1, DType::F32));
+    // The loss is of other logits.
+    assert!(of("%other", "").0 > 1);
+    assert!(grad(&graph("%l", "f16", ""), Target::Cpu).0 > 1);
+}
+
 /// For CUDA a matmul that only an add reads, as it is or times a constant,
 /// adds its products to the other operand where a GEMM stored it. A CPU
 /// keeps the add, whose rounding the interpreter has, and so does Metal.

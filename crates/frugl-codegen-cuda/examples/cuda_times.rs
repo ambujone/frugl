@@ -386,8 +386,8 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    /// A LoRA over long texts takes much memory outside its arena: the
-    /// gradient of the logits in f16. The budget counts it.
+    /// A LoRA over long texts takes memory outside its arena: an activation
+    /// that a GEMM reads in f16. The budget counts it.
     #[test]
     fn a_budget_holds_for_the_memory_outside_the_arena() {
         let lora = include_str!("../../../examples/lora/lora.frugl");
@@ -407,11 +407,7 @@ mod tests {
         let free = planned(&a).unwrap();
         let l = &free.plan.layout;
         let arena = l.persistent_bytes + l.transient_bytes;
-        assert!(
-            free.outside > arena / 50,
-            "{} outside {arena}",
-            free.outside
-        );
+        assert!(free.outside > 1 << 20, "{} outside {arena}", free.outside);
         a.budget = Some(arena);
         let fit = planned(&a).unwrap();
         let all = fit.total_bytes();

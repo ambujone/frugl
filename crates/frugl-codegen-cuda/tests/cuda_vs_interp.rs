@@ -1825,7 +1825,7 @@ optimizer SGD(lr: f32) {{
 train attention {{
   model     Attention;
   data      train = tokens(\"train.bin\", B, T);
-  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  loss      mean(sum(tanh(forward(model, batch.idx)) + 1.0, -1));
   optimizer SGD(lr = 0.5);
   steps     1;
 }}
