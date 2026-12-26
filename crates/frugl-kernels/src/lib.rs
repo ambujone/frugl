@@ -292,7 +292,7 @@ impl Step {
         if g.batch == 1 {
             let product = batch(0);
             // A library with threads of its own runs the parts one by one.
-            split &= !(self.blas).is_some_and(|b| b.threaded && b.takes(&product));
+            split &= !self.blas.is_some_and(|b| b.alone(&product));
             let threads = if split { self.threads } else { 1 };
             self.product(&product, threads, &|count, run| {
                 self.rows(split, count, run)
