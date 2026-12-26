@@ -1457,16 +1457,18 @@ The little dragon didn't want to eat the other fruits, but he wanted to eat them
 
 ## A small Llama
 
-[llama.frugl](../crates/frugl-train/tests/models/llama.frugl) is a small Llama with the sizes of
-`stories.frugl`: RMSNorm, rotary position embeddings (RoPE), a SwiGLU MLP
-and no biases, with 7,644,800 params to the GPT's 7,645,184. Its LM head is
-tied to the token embedding like the GPT's, since the embedding holds 6.4M
-of the params. RoPE needs no new op: `arange(n)` counts from 0 to n-1, and
-`sin` and `cos` of positions times frequencies give the rotation, once per
-step. It reads the same data files. [gqa.frugl](../crates/frugl-train/tests/models/gqa.frugl) is this
-Llama with grouped-query attention: 4 query heads share 2 key/value heads. In a short check, both programs trained
-300 steps with the same seed and settings on an M4 with 2 threads, with
-other jobs running. Validation loss on 20 batches:
+[llama.frugl](../crates/frugl-train/tests/models/llama.frugl) is a small Llama
+with the sizes of `stories.frugl`: RMSNorm, rotary position embeddings (RoPE),
+a SwiGLU MLP and no biases, with 7,644,800 params to the GPT's 7,645,184. Its
+LM head is tied to the token embedding like the GPT's, since the embedding
+holds 6.4M of the params. RoPE needs no new op: `arange(n)` counts from 0 to
+n-1, and `sin` and `cos` of positions times frequencies give the rotation,
+once per step. It reads the same data files.
+[gqa.frugl](../crates/frugl-train/tests/models/gqa.frugl) is this Llama with
+grouped-query attention: 4 query heads share 2 key/value heads. In a short
+check, `stories.frugl` and `llama.frugl` trained 300 steps with the same seed
+and settings on an M4 with 2 threads, with other jobs running. Validation loss
+on 20 batches:
 
 | step | GPT, `stories.frugl` | Llama, `llama.frugl` |
 |---|---|---|
@@ -1517,11 +1519,11 @@ the downloaded file gives back every tensor bit for bit.
 ## SmolLM2-135M from Hugging Face
 
 [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is a
-Llama-family model with 134,515,008 params: 30 layers, 576 channels, 9
-query heads over 3 key/value heads, RMSNorm, SwiGLU and RoPE. frugl reads
-the model's own files, with no conversion step. Download the weights (269
-MB), the config and the tokenizer, let `frugl new` write the model as a program
-and continue a prompt:
+Llama-family model with 134,515,008 params: 30 layers, 576 channels, 9 query
+heads over 3 key/value heads, RMSNorm, SwiGLU and RoPE. frugl reads the
+model's own files, with no conversion step. Download the weights (269 MB), the
+config and the tokenizer, let `frugl new` write the model as a program and
+continue a prompt:
 
 ```
 curl -fL --create-dirs -o "smollm2/#1" "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/{config.json,model.safetensors,tokenizer.json}"
@@ -1655,10 +1657,10 @@ token for. Hugging Face drops such a character and frugl reports it as an
 error.
 
 To rerun the check, put the model's `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json` in a directory DIR and write
-the reference values there with
-`crates/frugl-train/tests/smollm2_reference.py`, which needs `torch` and `transformers`. The check takes about 2 minutes and 2.1
-GB of memory:
+`tokenizer.json` and `tokenizer_config.json` in a directory DIR and write the
+reference values there with `crates/frugl-train/tests/smollm2_reference.py`,
+which needs `torch` and `transformers`. The check takes about 2 minutes and
+2.1 GB of memory:
 
 ```
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
@@ -1989,8 +1991,8 @@ llama.cpp.
 
 [adapters.frugl](../crates/frugl-train/tests/models/adapters.frugl) trains
 four LoRA adapters of SmolLM2-135M at the same time, such as one for each
-customer or four settings to compare. Each has its own text and its own learning
-rate. It ends with the params that it gets when it trains alone from
+customer or four settings to compare. Each has its own text and its own
+learning rate. It ends with the params that it gets when it trains alone from
 the same start on the same rows in the same order. A
 [test](../crates/frugl-train/tests/adapters.rs) checks this bit for bit with
 the portable GEMM.
@@ -2008,10 +2010,10 @@ frugl train adapters.frugl --save learned.safetensors
 python3 adapters.py split learned.safetensors
 ```
 
-`pack` writes `train.safetensors` and keeps the last tenth of each text for the
-held-out loss in `val.safetensors`. Each text needs more than 1280 tokens. The
-longest one sets the number of rows
-and the rows of a shorter one repeat, so all adapters train to the end.
+`pack` writes `train.safetensors` and keeps the last tenth of each text for
+the held-out loss in `val.safetensors`. Each text needs more than 1280 tokens.
+The longest one sets the number of rows and the rows of a shorter one repeat,
+so all adapters train to the end.
 
 `split` writes `adapter-0.safetensors` for `a.txt`, `adapter-1.safetensors`
 for `b.txt` and so on. The program that `frugl new` writes for one adapter
@@ -3919,11 +3921,11 @@ Qwen2.5-7B has not been run.
 ## Other Llama-family models
 
 `frugl new` writes a program for another model on Hugging Face as it does for
-[SmolLM2](#smollm2-135m-from-hugging-face). It reads only the model's `config.json`. `frugl plan` then
-says whether a full fine-tune fits in your memory and what it takes.
-Planning needs no weights and no tokenizer, so given the model's id,
-`frugl new` downloads only its `config.json`, to the cache that
-[`frugl chat`](#chat) uses:
+[SmolLM2](#smollm2-135m-from-hugging-face). It reads only the model's
+`config.json`. `frugl plan` then says whether a full fine-tune fits in your
+memory and what it takes. Planning needs no weights and no tokenizer, so given
+the model's id, `frugl new` downloads only its `config.json`, to the cache
+that [`frugl chat`](#chat) uses:
 
 ```
 frugl new HuggingFaceTB/SmolLM2-1.7B -o smollm2-1.7b.frugl
@@ -3995,8 +3997,9 @@ These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
 
 - For SmolLM2-135M, the program builds the same graph as
-  [smollm2.frugl](../crates/frugl-train/tests/models/smollm2.frugl), which was written by hand, and plans the same step. Both programs
-  gave the same numbers in the check against transformers.
+  [smollm2.frugl](../crates/frugl-train/tests/models/smollm2.frugl), which was
+  written by hand, and plans the same step. Both programs gave the same numbers
+  in the check against transformers.
 - For Qwen2.5-0.5B, with the biases of its query, key and value
   projections, on a batch of 1x128 tokens: logits within 1.5e-4 (the
   largest is 25.3), loss within 1.2e-6 of transformers' logits summed in
@@ -4025,10 +4028,11 @@ SentencePiece BPE model. For TinyLlama, a Llama 2 model, see
 [its own section](#tinyllama-11b-from-hugging-face).
 
 For Qwen2.5-0.5B, `frugl new` writes the same model as
-[qwen2.5.frugl](../crates/frugl-train/tests/models/qwen2.5.frugl), which was written by
-hand. Its loss covers all 151,936 rows of the embedding, as transformers' loss
-does. The one written by hand leaves out the 271 padding rows past the tokenizer's 151,665
-tokens with `classes = V`, as the GPT-2 examples do.
+[qwen2.5.frugl](../crates/frugl-train/tests/models/qwen2.5.frugl), which was
+written by hand. Its loss covers all 151,936 rows of the embedding, as
+transformers' loss does. The one written by hand leaves out the 271 padding
+rows past the tokenizer's 151,665 tokens with `classes = V`, as the GPT-2
+examples do.
 
 ## Any other model from Hugging Face or PyTorch
 
@@ -4171,13 +4175,13 @@ the names to it. A higher rate suits LoRA, such as `lr = 1e-3`. [LoRA](#lora) ha
 ## Qwen2.5-0.5B from Hugging Face
 
 [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) has 494,032,768
-params: 24 layers, 896 channels, 14 query heads over 2 key/value heads,
-biases on the query, key and value projections, RoPE with base 1000000 and
-an LM head tied to the embedding. Its tokenizer has 151,665 tokens, so its
-token files hold uint32 tokens. The embedding has 151,936 rows and the model
-gives the logits of all of them, as transformers does. Download the weights
-(988 MB), the config and the tokenizer, let `frugl new` write the program and
-continue a prompt:
+params: 24 layers, 896 channels, 14 query heads over 2 key/value heads, biases
+on the query, key and value projections, RoPE with base 1000000 and an LM head
+tied to the embedding. Its tokenizer has 151,665 tokens, so its token files
+hold uint32 tokens. The embedding has 151,936 rows and the model gives the
+logits of all of them, as transformers does. Download the weights (988 MB),
+the config and the tokenizer, let `frugl new` write the program and continue a
+prompt:
 
 ```
 curl -fL --create-dirs -o "qwen2.5/#1" "https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/{config.json,model.safetensors,tokenizer.json}"
@@ -4224,8 +4228,8 @@ FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignore
 ### Fine-tuning
 
 In float32 with AdamW the step plans 7.55 GiB. With int8 optimizer state and a
-budget of 4.5 GiB it fits on a 16 GB Mac. This run took
-[a program written by hand](../crates/frugl-train/tests/models/qwen2.5.frugl), which allows that and
+budget of 4.5 GiB it fits on a 16 GB Mac. This run took [a program written by
+hand](../crates/frugl-train/tests/models/qwen2.5.frugl), which allows that and
 whose loss leaves out the padding rows. It is from before frugl 0.5.10, which
 planned 8.08 GiB without a budget:
 
