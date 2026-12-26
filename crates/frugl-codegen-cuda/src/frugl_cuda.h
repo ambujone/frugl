@@ -1975,6 +1975,18 @@ static inline void *frugl_cuda_persistent(uint8_t *H, size_t at, size_t bytes, i
     return H + at;
 }
 
+/* Only with weights in host memory: */
+/* Gives the host copy of the persistent tensor at offset `at` back, if the
+ * GPU has its values. */
+static inline void frugl_cuda_drop(uint8_t *H, size_t at, size_t bytes)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    if (m && at < m->bytes && frugl_cuda_find(&m->on_dev, at) >= 0 &&
+        frugl_cuda_find(&m->written, at) < 0)
+        frugl_cuda_forget(H + at, bytes);
+}
+
+/* Always: */
 /* Copies `bytes` within the persistent tensor at offset `at` of the arena,
  * from byte `from` to byte `to` of it, where the tensor is current: on the
  * GPU, or in the host arena before the first step has uploaded it or after

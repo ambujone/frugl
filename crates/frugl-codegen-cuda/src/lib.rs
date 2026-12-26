@@ -693,6 +693,13 @@ pub fn emit_sending(
         "const void *{n}_persistent_read({n}_model *model, int i)\n{{\n    if (i < 0 || i >= {up}_NUM_PERSISTENT)\n        return NULL;\n    return {data}0);\n}}\n"
     )
     .unwrap();
+    if host_at.is_some() {
+        writeln!(
+            w,
+            "void {n}_forget({n}_model *model, int i)\n{{\n    frugl_cuda_drop((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes);\n}}\n"
+        )
+        .unwrap();
+    }
     writeln!(
         w,
         "int {n}_move({n}_model *model, int i, size_t to, size_t from, size_t bytes)\n{{\n    return frugl_cuda_move((uint8_t *)model, persistent_offset[i], to, from, bytes);\n}}\n"

@@ -50,7 +50,7 @@ unsafe extern "system" {
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
 /// room for it. Its pages take memory only once they are touched, but
 /// Windows promises room for all of them now.
-pub fn map(bytes: usize) -> *mut u8 {
+pub fn map(bytes: usize, _sparse: bool) -> *mut u8 {
     let kind = MEM_RESERVE | MEM_COMMIT;
     // SAFETY: the system picks the address of new pages, so no memory in use
     // changes.

@@ -1928,7 +1928,7 @@ impl Trainer {
     /// unset, and the forward model, which runs in the same arena on its
     /// params.
     fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
-        let arena = Rc::new(Arena::new(c.arena_bytes)?);
+        let arena = Rc::new(Arena::to_train(c.arena_bytes, c.device, &c.step)?);
         let inputs: Vec<&str> = match self.columns.is_empty() {
             true => BATCH.to_vec(),
             false => self.columns.iter().map(|c| c.0.as_str()).collect(),
@@ -4474,7 +4474,7 @@ impl<'a> Replica<'a> {
             _ => None,
         };
         select(gpu)?;
-        let arena = Rc::new(Arena::new(p.bytes)?);
+        let arena = Rc::new(Arena::to_train(p.bytes, p.device, p.step.1)?);
         Ok(Replica {
             step: Model::new(lib, p.device, p.step.0, p.step.1, &arena, inputs)?,
             short: (CUTS.iter().zip(p.short))
@@ -5152,7 +5152,11 @@ fn part_pieces(engine: &mut Native, part: &Part, out: &mut PieceOut) -> Result<(
     let Native { t, c, step: m, .. } = engine;
     let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
     match part.source {
-        Source::Tensor(i) => value_pieces(m.bytes(i), dtype(i), out),
+        Source::Tensor(i) => {
+            let done = value_pieces(m.bytes(i), dtype(i), out);
+            m.forget(i);
+            done
+        }
         Source::Int8 { k, codes, scales } => {
             let q = &t.stored[k];
             let scales = values(m.bytes(scales), dtype(scales));
@@ -5175,6 +5179,7 @@ type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
 type SetWatchFn = unsafe extern "C" fn(WatchFn, *mut c_void);
+type ForgetFn = unsafe extern "C" fn(*mut c_void, c_int);
 type MoveFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize, usize) -> c_int;
 type StopFn = unsafe extern "C" fn();
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -5223,6 +5228,9 @@ struct Model<'a> {
     code: Code<'a>,
     /// Copies within a tensor of a CUDA model on the GPU.
     moves: Option<MoveFn>,
+    /// Gives back the host copy of a tensor that is on the GPU, for a step
+    /// with something in host memory.
+    forget: Option<ForgetFn>,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
@@ -5339,6 +5347,7 @@ impl<'a> Model<'a> {
                     Device::Cuda | Device::CudaEmulated => Some(lib.sym(name, "move")?),
                     _ => None,
                 },
+                forget: lib.sym(name, "forget").ok(),
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
@@ -5416,8 +5425,21 @@ impl<'a> Model<'a> {
 
     /// Whether the persistent tensor `i` of its program `p` has only finite
     /// values.
-    fn is_finite(&self, p: &KernelProgram, i: usize) -> bool {
-        all_finite(self.bytes(i), p.buffer(p.persistent[i]).dtype)
+    fn is_finite(&mut self, p: &KernelProgram, i: usize) -> bool {
+        let finite = all_finite(self.bytes(i), p.buffer(p.persistent[i]).dtype);
+        self.forget(i);
+        finite
+    }
+
+    /// Gives back the memory that [`Model::bytes`] took for the persistent
+    /// tensor `i`, if the GPU has it and the step needs the memory for what
+    /// waits there.
+    fn forget(&mut self, i: usize) {
+        if let Some(forget) = self.forget {
+            // SAFETY: the function is one of the model's, whose arena this is.
+            // No caller keeps a slice of the tensor, as this takes `&mut`.
+            unsafe { forget(self.arena.ptr.cast(), i as c_int) };
+        }
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {
@@ -5974,9 +5996,31 @@ struct Arena {
 
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
+        Arena::mapped(bytes, false)
+    }
+
+    /// The arena for training with the step `p` on `device`. On a CUDA GPU
+    /// this computer holds only what waits in its memory, so the arena may be
+    /// larger than that memory.
+    fn to_train(bytes: usize, device: Device, p: &KernelProgram) -> Result<Arena, String> {
+        if !matches!(device, Device::Cuda | Device::CudaEmulated) || p.host.is_empty() {
+            return Arena::new(bytes);
+        }
+        let host: u64 = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
+        Arena::new(host as usize).map_err(|_| {
+            format!(
+                "this computer has no room for the {} that wait in its memory. A larger \
+                 --budget leaves more of them on the GPU",
+                frugl_plan::fmt_bytes(host)
+            )
+        })?;
+        Arena::mapped(bytes, true)
+    }
+
+    fn mapped(bytes: usize, sparse: bool) -> Result<Arena, String> {
         let asked = bytes;
         let bytes = bytes.max(1).next_multiple_of(PAGE);
-        let ptr = sys::map(bytes);
+        let ptr = sys::map(bytes, sparse);
         if ptr.is_null() {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
         }
@@ -6075,7 +6119,7 @@ fn mapped(l: std::alloc::Layout) -> bool {
 unsafe impl std::alloc::GlobalAlloc for MapLarge {
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
         if mapped(l) {
-            sys::map(l.size())
+            sys::map(l.size(), false)
         } else {
             // SAFETY: the caller keeps the rules of `alloc`.
             unsafe { std::alloc::System.alloc(l) }
@@ -6084,7 +6128,7 @@ unsafe impl std::alloc::GlobalAlloc for MapLarge {
 
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
         if mapped(l) {
-            sys::map(l.size())
+            sys::map(l.size(), false)
         } else {
             // SAFETY: the caller keeps the rules of `alloc_zeroed`.
             unsafe { std::alloc::System.alloc_zeroed(l) }
