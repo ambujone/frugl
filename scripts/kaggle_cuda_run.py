@@ -570,7 +570,7 @@ def full4b(said, download):
         f.write(small)
     runs = []
     for name, budget in [("plain", ""), ("waits", "--budget 1.5MiB")]:
-        log, saved = f"/tmp/{name}.jsonl", f"/tmp/{name}.safetensors"
+        log, saved = f"/tmp/{name}.jsonl", f"/tmp/{name}.ck"
         text = output(
             f"{FRUGL} train examples/tiny/small.frugl --backend cuda --steps 40 --sample 0"
             f" {budget} --log {log} --save {saved}"
