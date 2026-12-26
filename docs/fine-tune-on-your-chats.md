@@ -99,8 +99,8 @@ calls:
 {"tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "tool", "content": "18 degrees, clear"}, {"role": "assistant", "content": "It is 18 degrees and clear in Paris."}]}
 ```
 
-Take a model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 or
-Granite 4.2, which write tools:
+Take a model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 or Nemotron 3,
+which write tools:
 
 ```
 frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-tool-ai

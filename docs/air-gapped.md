@@ -116,8 +116,8 @@ jobs and models stay as they are.
 
 | What frugl says | What to do |
 |---|---|
-| `lacks tokenizer.json` or another file | copy the whole folder `model` again |
-| `Permission denied` for the model | run `chmod -R a+rX model` as the user who copied it |
+| `tokenizer.json` or another file of the model is missing | copy the whole folder `model` again |
+| it may not read the model | run `chmod -R a+rX model` as the user who copied it |
 | `Read-only file system` or `Permission denied` for what it writes | go to a folder of your own or name one with `-o` and `--save` |
 | `no C compiler` | nothing: frugl uses its own kernels |
 

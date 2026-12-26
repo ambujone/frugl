@@ -69,7 +69,8 @@ For another model or another card go to [Will it fit on your GPU?](will-it-fit.m
 prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 LoRA step on one
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
 the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
-Cascade 3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
+Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and 9.81 GiB for
+Nanbeige 4.3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
 4 processor cores. The three 30B and 35B models have not run whole in frugl. Their programs were
 compared with transformers:
 [Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
