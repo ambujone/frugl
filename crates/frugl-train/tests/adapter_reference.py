@@ -1,10 +1,11 @@
 """Writes what PEFT computes with adapters for a small Llama, Qwen3, Granite,
-SmolLM3 and OLMo 2, for the check in crates/frugl-train/tests/adapter.rs.
+SmolLM3, OLMo 2 and Nemotron, for the check in crates/frugl-train/tests/adapter.rs.
 
     python adapter_reference.py > adapter_golden.json
 
 The base models are those of finetune_reference.py and families_reference.py,
-the Granite with a head of its own, and the text is that of the first. The values of
+the Granite with a head of its own, and that of the Nemotron is here. The text is
+that of the first. The values of
 an adapter follow from a formula too, so the file has only the names and
 shapes of its tensors, as `save_pretrained` writes them, and its config. The
 numbers are from torch 2.16.0, transformers 5.27.1 and peft 0.22.0 on a CPU.
@@ -31,13 +32,26 @@ ADAPTERS = {
     "granite": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["lm_head"]},
     "smollm3": {"r": 4, "lora_alpha": 6, "target_modules": ALL},
     "olmo2": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["lm_head"]},
+    # PEFT adapts no `out_proj` of a Mamba-2.
+    "nemotron": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["in_proj"]},
 }
 CONFIGS = CONFIGS | {name: config | {"vocab_size": 64} for name, (_, config) in MODELS.items()}
+CONFIGS["nemotron"] = {
+    "architectures": ["NemotronHForCausalLM"], "model_type": "nemotron_h", "vocab_size": 64, "hidden_size": 16,
+    "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8, "intermediate_size": 24,
+    "mamba_num_heads": 4, "mamba_head_dim": 4, "n_groups": 2, "ssm_state_size": 4,
+    "layers_block_type": ["linear_attention", "mlp", "full_attention", "linear_attention"],
+}
 CONFIGS["granite"] = CONFIGS["granite"] | {"tie_word_embeddings": False}
 
 
 def run(name):
     model = build(CONFIGS[name], False)
+    if name == "nemotron":
+        with torch.no_grad():
+            for n, p in model.named_parameters():
+                v = [value(n.replace("model.", "backbone."), i) for i in range(p.numel())]
+                p.copy_((torch.tensor(v, dtype=torch.float64) * 128).round().view(p.shape) / 128)
     model = get_peft_model(model, LoraConfig(task_type="CAUSAL_LM", **ADAPTERS[name]))
     params = {n: p for n, p in model.named_parameters() if p.requires_grad}
     with torch.no_grad():
