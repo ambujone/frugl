@@ -8176,8 +8176,8 @@ fn export_check_ends_all_that_llama_server_started() {
 }
 
 /// One folder with frugl, a model and a table is all that a computer without a
-/// network needs to train, score, chat and serve, besides the C compiler. The
-/// guide says so. `unshare -rn` runs each command without a network and the
+/// network needs to train, score, chat and serve. docs/air-gapped.md gives
+/// these commands. `unshare -rn` runs each command without a network and the
 /// fake `curl` shows if one wanted it.
 #[cfg(target_os = "linux")]
 #[test]
@@ -8196,7 +8196,7 @@ fn one_copied_folder_trains_without_a_network() {
     std::fs::rename(dir.join("model"), folder.join("model")).unwrap();
     let rows = (0..30).map(|i| format!("ping {i},a\nsea {i},b\n"));
     let table = format!("text,label\n{}", rows.collect::<String>());
-    std::fs::write(folder.join("data.csv"), table).unwrap();
+    std::fs::write(folder.join("reviews.csv"), table).unwrap();
     fake_program(&dir.join("bin"), "curl", r#"echo "$@" >> "$0.log"; exit 6"#);
     let run = |program: &str, args: &[&str]| {
         let mut child = Command::new("unshare")
@@ -8224,16 +8224,22 @@ fn one_copied_folder_trains_without_a_network() {
     let (_, devices, _) = run("cat", &["/proc/net/dev"]);
     assert_eq!(devices.lines().count(), 3, "{devices}");
 
-    let new = "new data.csv --job labels --model model --steps 5 -o ai";
-    let train = "train ai/job.frugl --tokenizer ai/tokenizer.json --save ai/learned.safetensors";
-    let score = "score ai/job.frugl --load ai/learned.safetensors --tokenizer ai/tokenizer.json";
-    let chat = "chat ai/job.frugl --load ai/learned.safetensors --tokenizer ai/tokenizer.json \
-                --tokens 4";
+    let new = "new reviews.csv --job labels --model ./model -o reviews";
+    let train = "train reviews/job.frugl --tokenizer reviews/tokenizer.json \
+                 --save reviews/learned.safetensors";
+    let learned = "reviews/job.frugl --load reviews/learned.safetensors \
+                   --tokenizer reviews/tokenizer.json";
+    let (score, chat) = (format!("score {learned}"), format!("chat {learned}"));
+    let page = include_str!("../../../docs/air-gapped.md");
+    for command in [new, train, &score, &chat, &format!("serve {learned}")] {
+        assert!(page.contains(&format!("frugl {command}")), "{command}");
+    }
+    let (new, chat) = (format!("{new} --steps 5"), format!("{chat} --tokens 4"));
     for (command, says) in [
-        (new, "Wrote ai/job.frugl"),
+        (new.as_str(), "Wrote reviews/job.frugl"),
         (train, "saved the "),
-        (score, " right"),
-        (chat, "\n"),
+        (&score, " right"),
+        (&chat, "\n"),
         ("chat model --tokens 4", "\n"),
         ("fit model --task lora", "fits in"),
     ] {
