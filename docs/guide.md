@@ -6295,7 +6295,8 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 
 ### Two computers
 
-Two computers train one model together, 1.6 times as fast as one ([the test](../bench/two-computers.md)).
+Two computers train one model together. In [a test with two processes](../bench/two-computers.md) and a link
+of 200 Mbit/s a step took 7.1 seconds in place of 11.5.
 [Train one LLM on two computers](train-on-two-computers.md) has the commands. This is every detail.
 
 ```
@@ -6316,7 +6317,7 @@ before the first step.
   computer with `--parts 3,1` writes the same file as two, if all have the same kind of processor or GPU
   and the same backend. A run without `--parts` sums the whole step in one go and rounds in other places. A Mac
   and an NVIDIA card, or two kinds of CPU, also round in other places. frugl compares the weights at
-  every step. If they part, the computer with `--host` goes on alone and the other one stops.
+  every step and after the last one. If they part, the computer with `--host` goes on alone and the other one stops.
 - **When one leaves.** The other one computes both parts from that step on. Nothing is lost and the
   file is the one that both would have written.
 - **Who can take part.** The port opens with `--host` only and closes when the other computer is there. The code
