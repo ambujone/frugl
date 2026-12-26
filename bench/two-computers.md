@@ -69,3 +69,25 @@ The mark is met in bf16. A faster computer or shorter rows lower every number.
 - The time of a step is that of `--warmup 2`. 6 steps, and one, two, one, two in turns. The speedup is the
   mean of one over the mean of two. Compiling is not counted.
 - Mark: at least 1.6.
+
+## Part 5: the result
+
+26 December 2026, a cloud machine with 4 virtual CPU cores and 15 GB, OpenBLAS. In the runs that
+choose the length a step took 12.8 s with 32 tokens, 16.2 with 64, 19.0 with 128 and 31.0 with
+256. So the rows have 32 tokens.
+
+| Run | s a step | Tokens a second |
+|---|---|---|
+| one process, first | 11.596 | 11 |
+| two processes, first | 7.182 | 18 |
+| one process, second | 11.438 | 11 |
+| two processes, second | 7.061 | 18 |
+
+11.517 / 7.121 = **1.62 times the examples a second. The mark of 1.6 is met by a small margin.**
+With the times of the process that joins it is 1.61. Each sent 26.1 MB a step.
+
+All four files of the two runs with two processes have the same sha256 and so has the file of one
+process with `--parts 2,2`. The plain run of one process has another one, as it sums the four rows
+in one go.
+
+This was one machine and a relay. A network whose two directions share its speed gives less, as the count above shows.
