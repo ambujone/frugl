@@ -36,14 +36,14 @@ pub(super) const CLOSE: &str = "<|im_end|>\n";
 /// A part of the text: what the template writes, which may have special
 /// tokens, or text of the conversation.
 #[derive(Clone, Debug)]
-enum Part {
+pub(super) enum Part {
     Own(String),
     Text(String),
 }
 use Part::{Own, Text};
 
 /// Parts in a row and whether the loss counts them.
-pub(super) struct Piece(Vec<Part>, bool);
+pub(super) struct Piece(pub(super) Vec<Part>, pub(super) bool);
 
 impl Piece {
     pub(super) fn text(&self) -> (String, bool) {

@@ -71,7 +71,7 @@ impl Model<'_> {
         let mark =
             (self.template.picture()).ok_or("this model's chat template has no place for pictures");
         Accepts {
-            tools: self.template.writes_tools(),
+            tools: self.template.before_calls().is_some(),
             pictures: match &self.eyes {
                 Ok(_) => mark.map(|m| m.0),
                 Err(e) => Err(e),

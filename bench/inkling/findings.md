@@ -222,7 +222,7 @@ transformers. The sizes of the other parts are estimates.
 | Message gates kept out of q4 | done, `store q4 for frozen except NAMES` | `frugl-front`, `frugl-plan/src/lower.rs` | 100 | every mixture |
 | Reading NVFP4 and MXFP8 tensors | reader, next to that of FP8 | `frugl-train/src/quantized.rs` | 200 | models published in NVFP4 |
 | Config and names of the tensors | done | `hf/inkling2.rs` | 400 | Inkling 2 |
-| Tokenizer and chat format | open | `chat/inkling2.rs` | 200 | Inkling 2 |
+| Tokenizer and chat format | done, reading tool calls is open | `chat/inkling2.rs` | 200 | Inkling 2 |
 | Tests and references | done | `tests/inkling2.rs` | 450 | |
 
 Next comes the reader of the published experts. After it the model can train on its own weights.
