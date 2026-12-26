@@ -4990,9 +4990,20 @@ and 21 to 39 on GPU 1, with a plan of at most 13.45 GiB on each:
 frugl plan qwen4/tune.frugl --backend cuda --devices 2 --budget 13GiB
 ```
 
+One 16 GB GPU holds a step of 1 x 512 tokens in a plan of 13.38 GiB. 11.25 GiB
+of the weights wait in the memory of the computer:
+
+```
+frugl new Qwen/Qwen4-35B-A3B-FP8 --lora 16 --chat --weights q4 --batch 1 --context 512 -o tune.frugl
+frugl plan tune.frugl --backend cuda --budget 13GiB
+```
+
+The files of Qwen4-35B-A3B-FP8 are a download of 60 GB in place of 114 GB.
+
 [examples/qwen4](../examples/qwen4/two_t4.py) has a script for a free Kaggle
 machine with two T4s. It plans, downloads the model, checks the loaded weights,
-trains and scores the model on requests that it has not seen.
+trains and scores the model on requests that it has not seen. With `--one-gpu`
+it does so on one T4.
 
 The program reads the embeddings from its data, which names their width and
 the token that ends a text:
