@@ -45,6 +45,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     };
     let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
     let (mut weights, mut batch, mut chat, mut grpo) = (None, None, false, false);
+    let mut images = false;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -53,6 +54,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
             "--context" => o.context = count(a, rest.next())?,
             "--lora" => lora = Some(count(a, rest.next())?),
             "--chat" => chat = true,
+            "--images" => images = true,
             "--grpo" => grpo = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--lora-targets" => {
@@ -89,6 +91,9 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     let whole = !adapts && weights.is_some();
     if whole && weights != Some(frugl_train::Weights::Bf16) {
         return Err("without --lora RANK every weight trains, which takes --weights bf16".into());
+    }
+    if images && !chat {
+        return Err("--images needs --chat, as the pictures are in conversations".into());
     }
     // A GRPO step trains on a group of B replies, 8 by default as in
     // `frugl fit --task grpo`.
@@ -149,7 +154,11 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
             ..a.lora.clone()
         });
     }
-    let mut src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
+    let write = match images {
+        true => frugl_train::hf_image_program,
+        false => frugl_train::hf_program,
+    };
+    let mut src = write(&config, &o).map_err(|e| format!("{path}: {e}"))?;
     if whole {
         train_in_bf16(&mut src).map_err(|e| format!("{path}: {e}"))?;
     }
@@ -161,7 +170,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
     crate::warn_unseen(&config);
-    eprintln!("{}", new_next(out, &o, further));
+    eprintln!("{}", new_next(out, &o, images, further));
     Ok(())
 }
 
@@ -402,17 +411,25 @@ fn weights_name(sharded: bool) -> &'static str {
 /// What to do with the program `out` that `frugl new` wrote with the options
 /// `o`: train it, or see its memory if it has no data or weights yet.
 /// `further` is the command for an adapter, which has its weights.
-fn new_next(out: &Path, o: &frugl_train::NewOptions, further: Option<String>) -> String {
+fn new_next(
+    out: &Path,
+    o: &frugl_train::NewOptions,
+    images: bool,
+    further: Option<String>,
+) -> String {
     let data: &[&str] = match o.tune {
         frugl_train::Tune::Text => &["train.bin", "val.bin"],
         frugl_train::Tune::Chat => &["train.jsonl", "val.jsonl"],
         frugl_train::Tune::Grpo => &["train.jsonl", "val.jsonl", "reward.py"],
     };
     let dir = dir_of(out);
-    let mut missing = match further {
+    let mut missing = match &further {
         Some(_) => vec![],
         None => vec![weights_name(o.sharded), "tokenizer.json"],
     };
+    // It says how the model reads pictures. That of an adapter is next to the
+    // model it was made for.
+    missing.extend((images && further.is_none()).then_some("config.json"));
     missing.extend(data);
     missing.retain(|f| !dir.join(f).exists());
     let arg = |p: &Path| shell_arg(&p.display().to_string());
