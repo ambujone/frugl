@@ -40,8 +40,9 @@ use crate::sample::{
 };
 use crate::save::{all_finite, trained};
 use crate::{
-    Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng, RowLogits,
-    Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
+    Batch, Beside, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng,
+    RowLogits, Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies,
+    row_chunks, sys,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{
@@ -710,6 +711,8 @@ const BATCH: &[&str] = &[
     crate::ADV,
     replies::COUNTED,
     grams::INPUT,
+    INPUTS[0],
+    INPUTS[1],
 ];
 const TOKENS: &[&str] = &[
     "idx",
@@ -1845,8 +1848,15 @@ impl Trainer {
         let int = |v: &[f64]| v.iter().map(|&x| x as i32).collect::<Vec<_>>();
         let f32s = |v: &[f64]| v.iter().map(|&x| x as f32).collect::<Vec<_>>();
         let (mask, adv) = (f32s(&batch.mask()), f32s(&batch.adv()));
-        let grams = self.batch_grams(&batch.idx)?;
-        let loss = fwd.run_batch(&int(&batch.idx), &int(&batch.tgt), &mask, &adv, &[], &grams)?;
+        let beside = self.beside(&batch.idx, &[])?;
+        let loss = fwd.run_batch(
+            &int(&batch.idx),
+            &int(&batch.tgt),
+            &mask,
+            &adv,
+            &[],
+            &beside,
+        )?;
         Ok((loss, fwd.output_data(out).to_vec()))
     }
 
@@ -4104,19 +4114,19 @@ impl TokenBuffers {
         }
     }
 
-    /// Runs `model` on `inputs`, whose tokens have the n-gram embeddings
-    /// `grams` and returns its loss.
+    /// Runs `model` on `inputs`, with what is `beside` their tokens, and
+    /// returns its loss.
     fn run(
         &mut self,
         model: &mut Model,
         inputs: &Inputs,
         counted: &[i32],
-        grams: &[f32],
+        beside: &Beside,
     ) -> Result<f64, String> {
         match inputs {
-            Inputs::Tokens(batch) => {
+            Inputs::Tokens(batch, _) => {
                 self.load(batch);
-                model.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, counted, grams)
+                model.run_batch(&self.idx, &self.tgt, &self.mask, &self.adv, counted, beside)
             }
             Inputs::Columns(values) => {
                 let values: Vec<Input> = values.iter().map(Input::from).collect();
@@ -4159,9 +4169,9 @@ fn run_step<'m, 'a>(
     micro: f64,
     inputs: &Inputs,
 ) -> Result<f64, String> {
-    let grams = t.input_grams(inputs)?;
+    let beside = t.input_beside(inputs)?;
     let mut counted = Vec::new();
-    if let Inputs::Tokens(batch) = inputs {
+    if let Inputs::Tokens(batch, _) = inputs {
         let mut g = &t.step;
         if let Some(i) = t.cut_of(batch, micro) {
             (step, g) = (&mut short[i], &t.short[i].1);
@@ -4173,7 +4183,7 @@ fn run_step<'m, 'a>(
         step.set(MICRO, micro as f32);
         step.set(dropout::SEED, Trainer::batch_seed(seed, j));
     }
-    tokens.run(step, inputs, &counted, &grams)
+    tokens.run(step, inputs, &counted, &beside)
 }
 
 type DeviceFn = unsafe extern "C" fn(c_int) -> c_int;
@@ -4864,10 +4874,10 @@ impl Engine for Native<'_> {
     fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
         let mut sum = 0.0;
         for batch in batches {
-            let grams = self.t.input_grams(batch)?;
+            let beside = self.t.input_beside(batch)?;
             sum += match self.c.second {
-                Some(_) => self.eval_split(batch, &grams)?,
-                None => self.tokens.run(&mut self.fwd, batch, &[], &grams)?,
+                Some(_) => self.eval_split(batch, &beside)?,
+                None => self.tokens.run(&mut self.fwd, batch, &[], &beside)?,
             };
         }
         Ok(sum / batches.len() as f64)
@@ -5453,8 +5463,8 @@ impl<'a> Model<'a> {
                 *d = k as i32;
             }
             let tokens: Vec<f64> = idx.iter().map(|&k| k.into()).collect();
-            let grams = t.batch_grams(&tokens)?;
-            self.run_batch(&idx, &tgt, &ones, &ones, &[], &grams)?;
+            let beside = t.beside(&tokens, &[])?;
+            self.run_batch(&idx, &tgt, &ones, &ones, &[], &beside)?;
             let logits = self.output_data(out);
             let width = logits.len() / (rows * cols);
             Ok(logits[(ctx.len() - 1) * stride * width..][..width]
@@ -5488,7 +5498,7 @@ impl<'a> Model<'a> {
         mask: &[f32],
         adv: &[f32],
         counted: &[i32],
-        grams: &[f32],
+        beside: &Beside,
     ) -> Result<f64, String> {
         self.run(&[
             Input::I32(idx),
@@ -5496,7 +5506,9 @@ impl<'a> Model<'a> {
             Input::F32(mask),
             Input::F32(adv),
             Input::I32(counted),
-            Input::F32(grams),
+            Input::F32(&beside.grams),
+            Input::F32(&beside.image),
+            Input::F32(&beside.at),
         ])
     }
 
@@ -6448,7 +6460,7 @@ mod tests {
                 assert!(native.sharing.is_some());
                 let n = t.shape[0] * t.shape[1];
                 let batches = [(); 2].map(|()| {
-                    Inputs::Tokens(Batch {
+                    Inputs::text(Batch {
                         idx: vec![0.0; n],
                         tgt: vec![0.0; n],
                         mask: None,

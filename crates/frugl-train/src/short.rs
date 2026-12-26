@@ -521,7 +521,7 @@ mod tests {
 
     fn next_tokens(t: &Trainer, at: &mut crate::Batches) -> crate::Batch {
         match t.next_batch(at) {
-            crate::Inputs::Tokens(b) => b,
+            crate::Inputs::Tokens(b, _) => b,
             crate::Inputs::Columns(_) => panic!("not lines"),
         }
     }

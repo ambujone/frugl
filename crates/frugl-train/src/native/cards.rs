@@ -605,18 +605,18 @@ impl<'a> Native<'a> {
         )
     }
 
-    /// The loss of `batch`, whose tokens have the n-gram embeddings `grams`,
-    /// with the forward models of both cards of a split.
-    pub(super) fn eval_split(&mut self, batch: &Inputs, grams: &[f32]) -> Result<f64, String> {
+    /// The loss of `batch`, with what is `beside` its tokens, with the forward
+    /// models of both cards of a split.
+    pub(super) fn eval_split(&mut self, batch: &Inputs, beside: &Beside) -> Result<f64, String> {
         let other = &mut self.others.0[0];
         let wire = self.fwd.wire.clone().expect("a split is connected");
         let (fwd, tokens) = (&mut self.fwd, &mut self.tokens);
         wire.run(
-            move || tokens.run(fwd, batch, &[], grams),
+            move || tokens.run(fwd, batch, &[], beside),
             move || {
                 select(other.gpu)?;
                 let fwd = other.fwd.as_mut().expect("the second card evaluates");
-                other.tokens.run(fwd, batch, &[], grams)
+                other.tokens.run(fwd, batch, &[], beside)
             },
         )
     }

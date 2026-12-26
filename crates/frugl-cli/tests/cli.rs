@@ -10944,8 +10944,9 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 "Line 2: message 1: the role \"developer\" is not system, user, assistant or tool. \
                  Write it as \"system\".",
                 "Line 3: message 1: \"content\" is a list of parts. Write their text as one string.",
-                "Line 4: message 1: \"content\" has a part of the type \"image_url\" and frugl \
-                 learns only from text. Leave this conversation out.",
+                "Line 4: message 1: \"content\" has a part of the type \"image_url\" and only text \
+                 works here. \"frugl train\" learns from pictures with the program that \
+                 \"frugl new MODEL --chat --images\" writes.",
                 "Line 5: message 2: \"weight\" must be 0 or 1: 0 for a reply that is only context",
                 "\n  frugl new a.jsonl --job answers -o out --skip-bad\n",
             ],

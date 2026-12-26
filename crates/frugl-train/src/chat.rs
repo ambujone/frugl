@@ -7,6 +7,7 @@ use crate::generate::{Context, Draw};
 use crate::json::Json;
 use crate::pictures::{Picture, Placed, place};
 use crate::{Rows, Tokenizer};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -56,6 +57,9 @@ impl Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// The files of the pictures in the content, in order, each with the byte
+    /// of the content that it comes before.
+    pub pictures: Vec<(usize, String)>,
     /// The tools that a reply calls, after its content.
     pub tool_calls: Vec<ToolCall>,
     /// The ids of those calls, or that of the call that a tool's result
@@ -72,6 +76,7 @@ impl Message {
         Message {
             role,
             content: content.to_string(),
+            pictures: Vec::new(),
             tool_calls: Vec::new(),
             call_ids: Vec::new(),
             learned: true,
@@ -1207,12 +1212,17 @@ impl Template {
         tools: &[String],
         reply: bool,
     ) -> Result<Vec<(String, bool)>, String> {
-        let messages: Vec<Message> = (messages.iter().cloned())
-            .map(|mut m| {
-                m.content = self.plain(tk, m.role, &m.content);
-                m
-            })
-            .collect();
+        let messages = (messages.iter().cloned()).map(|mut m| {
+            let (mut content, mut from) = (String::new(), 0);
+            for (at, _) in &m.pictures {
+                content += &self.plain(tk, m.role, &m.content[from..*at]);
+                content += self.picture().ok_or(NO_PICTURES)?.0;
+                from = *at;
+            }
+            m.content = content + &self.plain(tk, m.role, &m.content[from..]);
+            Ok(m)
+        });
+        let messages = messages.collect::<Result<Vec<Message>, String>>()?;
         let tools = tools.iter().map(|t| self.plain(tk, Role::System, t));
         let tools: Vec<String> = tools.collect();
         self.render(&messages, &tools, reply)
@@ -1693,6 +1703,14 @@ pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
 /// The conversations of the JSONL text `bytes`. An error starts with `:`
 /// and the line it is on.
 pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
+    parse_with(bytes, message_of)
+}
+
+/// As [`parse_chats`], with `read` for each message.
+fn parse_with(
+    bytes: &[u8],
+    read: impl Fn(&Json) -> Result<Message, String>,
+) -> Result<Vec<Conversation>, String> {
     let mut out = Vec::new();
     for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
         let line_no = i + 1;
@@ -1726,7 +1744,7 @@ pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
         let tools = tools.map_err(err)?;
         let mut messages = Vec::with_capacity(list.len());
         for (k, m) in list.iter().enumerate() {
-            messages.push(message_of(m).map_err(|e| err(format!("message {}: {e}", k + 1)))?);
+            messages.push(read(m).map_err(|e| err(format!("message {}: {e}", k + 1)))?);
         }
         if !messages.iter().any(|m| m.role == Role::Assistant) {
             return Err(err("no assistant message to train on".into()));
@@ -1755,8 +1773,8 @@ fn is_preference(v: &Json) -> bool {
 
 /// Reads a `.jsonl` file of conversations, as [`read_chats`] does, or of
 /// preference pairs, as [`parse_pairs`] does. Its first line that is not
-/// blank says which. Gives the conversations and whether they come in
-/// pairs.
+/// blank says which. Gives the conversations, whose messages may have
+/// pictures, and whether they come in pairs, which have none.
 pub fn read_conversations(path: &Path) -> Result<(Vec<Conversation>, bool), String> {
     let bytes = crate::read_jsonl(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
@@ -1766,8 +1784,11 @@ pub fn read_conversations(path: &Path) -> Result<(Vec<Conversation>, bool), Stri
     let pairs = first
         .and_then(|l| Json::parse(l).ok())
         .is_some_and(|v| is_preference(&v));
-    let read = if pairs { parse_pairs } else { parse_chats };
-    let c = read(&bytes).map_err(|e| format!("{}{e}", path.display()))?;
+    let c = match pairs {
+        true => parse_pairs(&bytes),
+        false => parse_with(&bytes, message_with_pictures),
+    };
+    let c = c.map_err(|e| format!("{}{e}", path.display()))?;
     Ok((c, pairs))
 }
 
@@ -2027,16 +2048,79 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
     Ok(Message {
         role,
         content,
+        pictures: Vec::new(),
         tool_calls,
         call_ids,
         learned,
     })
 }
 
+/// How a picture is written in a conversation to train on.
+const PICTURE: &str = r#"{"type": "image_url", "image_url": {"url": "page.png"}}"#;
+
+/// As [`message_of`], for a message to train on. That of a user may have
+/// pictures: its `content` is then a list of parts, each a text or the path
+/// of a picture file.
+fn message_with_pictures(m: &Json) -> Result<Message, String> {
+    let (Json::Obj(members), Some(Json::Arr(parts))) = (m, m.get("content")) else {
+        return message_of(m);
+    };
+    let kind = |p: &Json| p.get("type").and_then(Json::as_str) == Some("text");
+    if parts.iter().all(kind) {
+        return message_of(m);
+    }
+    let (mut content, mut pictures) = (String::new(), Vec::new());
+    for (k, p) in parts.iter().enumerate() {
+        let err = |e: String| format!("part {} of `content`: {e}", k + 1);
+        match p.get("type").and_then(Json::as_str) {
+            Some("text") => {
+                let text = p.get("text").and_then(Json::as_str);
+                content += text.ok_or_else(|| err("no `text` string".into()))?;
+            }
+            Some("image_url") => {
+                let url = p.get("image_url").and_then(|u| u.get("url"));
+                let url = url.and_then(Json::as_str).filter(|u| !u.is_empty());
+                let url = url.ok_or_else(|| err(format!("no path. Write {PICTURE}")))?;
+                if url.starts_with("data:") || url.contains("://") {
+                    return Err(err(format!(
+                        "frugl trains on picture files. Save this one and write its path from \
+                         the folder of this file, as in {PICTURE}"
+                    )));
+                }
+                pictures.push((content.len(), url.to_string()));
+            }
+            kind => {
+                return Err(err(format!(
+                    "the type {:?} is neither \"text\" nor \"image_url\". Write a picture as \
+                     {PICTURE}",
+                    kind.unwrap_or("")
+                )));
+            }
+        }
+    }
+    let members = members.iter().map(|(k, v)| match k.as_str() {
+        "content" => (k.clone(), Json::Str(content.clone())),
+        _ => (k.clone(), v.clone()),
+    });
+    let mut message = message_of(&Json::Obj(members.collect()))?;
+    if message.role != Role::User && !pictures.is_empty() {
+        return Err(format!(
+            "a message of the role \"{}\" has a picture. Move it to a user message",
+            message.role.name()
+        ));
+    }
+    message.pictures = pictures;
+    Ok(message)
+}
+
 /// Why a `content` that is a list of `parts` is refused.
 fn content_parts(parts: &[Json]) -> String {
     let kinds = parts.iter().map(|p| p.get("type").and_then(Json::as_str));
     match kinds.flatten().find(|&kind| kind != "text") {
+        Some(kind @ "image_url") => format!(
+            "`content` has a part of the type \"{kind}\" and only text works here. `frugl train` \
+             learns from pictures with the program that `frugl new MODEL --chat --images` writes"
+        ),
         Some(kind) => format!(
             "`content` has a part of the type \"{kind}\" and frugl learns only from text. Leave \
              this conversation out"
@@ -2081,6 +2165,8 @@ pub struct Chats {
     /// chosen reply and 2i + 1 with the rejected one. A batch then holds
     /// whole pairs, in rows 2i and 2i + 1.
     pub paired: bool,
+    /// What the model reads for each picture file of the conversations.
+    pub(crate) seen: HashMap<String, Arc<Picture>>,
 }
 
 impl Chats {
@@ -2093,6 +2179,7 @@ impl Chats {
             dropped: Vec::new(),
             longest: 0,
             paired: false,
+            seen: HashMap::new(),
         }
     }
 
@@ -2134,6 +2221,20 @@ impl Chats {
                 let (mut tokens, mut marks) = template
                     .row_tokens(tk, &c.messages, &c.tools)
                     .map_err(|e| format!("{file}:{line}: {e}"))?;
+                let files = c.messages.iter().flat_map(|m| &m.pictures);
+                let seen: Option<Vec<_>> = files.map(|(_, f)| self.seen.get(f).cloned()).collect();
+                let seen =
+                    seen.ok_or_else(|| format!("{file}:{line}: its picture was not read"))?;
+                let mut placed = Vec::new();
+                if !seen.is_empty() {
+                    (tokens, placed) = (template.place(tk, tokens, &seen))
+                        .map_err(|e| format!("{file}:{line}: {e}"))?;
+                    // The one token of a picture became as many as it has.
+                    for p in &placed {
+                        let more = std::iter::repeat_n(false, p.picture.tokens());
+                        marks.splice(p.start..=p.start, more);
+                    }
+                }
                 if let Some(&k) = tokens.iter().find(|&&k| k as usize >= classes) {
                     return Err(format!(
                         "{file}:{line}: token {k}, but the loss has {classes} classes"
@@ -2147,10 +2248,13 @@ impl Chats {
                         cut.push(line);
                     }
                 }
-                kept.push((tokens, marks));
+                kept.push(((tokens, marks), placed));
             }
             // The first token is never a target.
-            if kept.iter().any(|(_, marks)| !marks[1..].contains(&true)) {
+            if kept
+                .iter()
+                .any(|((_, marks), _)| !marks[1..].contains(&true))
+            {
                 dropped.push(group[0].line);
                 continue;
             }
@@ -2162,8 +2266,14 @@ impl Chats {
                 t + 1
             ));
         }
-        let paired = self.paired;
-        (self.rows, self.cut, self.dropped) = (Rows { rows, pad, paired }, cut, dropped);
+        let (rows, pictures) = rows.into_iter().unzip();
+        self.rows = Rows {
+            rows,
+            pictures,
+            pad,
+            paired: self.paired,
+        };
+        (self.cut, self.dropped) = (cut, dropped);
         self.longest = longest;
         Ok(())
     }
@@ -3283,6 +3393,74 @@ mod tests {
     }
 
     #[test]
+    fn a_message_to_train_on_has_pictures() {
+        let read = |role: &str, parts: &str| {
+            let m = format!(r#"{{"role": "{role}", "content": [{parts}]}}"#);
+            message_with_pictures(&Json::parse(m.as_bytes()).unwrap())
+        };
+        let text = |t: &str| format!(r#"{{"type": "text", "text": "{t}"}}"#);
+        let image = |u: &str| format!(r#"{{"type": "image_url", "image_url": {{"url": "{u}"}}}}"#);
+        let parts = [
+            image("a.png"),
+            text("<|image_pad|> \u{e9} "),
+            image("b/c.jpg"),
+            text("x"),
+        ];
+        let m = read("user", &parts.join(", ")).unwrap();
+        assert_eq!(m.content, "<|image_pad|> \u{e9} x");
+        assert_eq!(m.pictures, [(0, "a.png".into()), (17, "b/c.jpg".into())]);
+        // Text that names a special token stays text and is no picture.
+        let tk = tokenizer(false, &[]);
+        let qwen = Template::Qwen3_5 { json: false };
+        let m = [m];
+        let pieces = qwen.pieces(&tk, &m, &[], false).unwrap();
+        let all: String = pieces.into_iter().map(|p| p.0).collect();
+        let (mark, _) = qwen.picture().unwrap();
+        assert_eq!(all.matches(mark).count(), 2, "{all}");
+        let chatml = Template::ChatMl { system: None };
+        assert_eq!(chatml.pieces(&tk, &m, &[], false), Err(NO_PICTURES.into()));
+
+        for (role, parts, want) in [
+            // As without pictures.
+            ("user", text("a"), "`content` is a list of parts. Write"),
+            ("user", String::new(), "`content` is a list of parts. Write"),
+            (
+                "user",
+                image("https://a.com/b.png"),
+                "part 1 of `content`: frugl trains on picture files",
+            ),
+            (
+                "user",
+                image("data:image/png;base64,Zg=="),
+                "part 1 of `content`: frugl trains on picture files",
+            ),
+            (
+                "user",
+                image(""),
+                "part 1 of `content`: no path. Write {\"type\": \"image_url\"",
+            ),
+            (
+                "user",
+                format!("{}, {{\"type\": \"image\"}}", text("a")),
+                "part 2 of `content`: the type \"image\" is neither",
+            ),
+            (
+                "user",
+                format!(r#"{}, {{"type": "text"}}"#, image("a.png")),
+                "part 2 of `content`: no `text` string",
+            ),
+            (
+                "assistant",
+                image("a.png"),
+                "a message of the role \"assistant\" has a picture. Move it",
+            ),
+        ] {
+            let e = read(role, &parts).unwrap_err();
+            assert!(e.starts_with(want), "{e}");
+        }
+    }
+
+    #[test]
     fn reads_conversations_from_jsonl() {
         let text = "\n{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}, \
                     {\"role\": \"assistant\", \"content\": \"hello\"}], \"id\": 7}\n\n\
@@ -3405,8 +3583,8 @@ mod tests {
             ),
             (
                 parts(&format!("{text}, {image}")),
-                "`content` has a part of the type \"image_url\" and frugl learns only from text. \
-                 Leave this conversation out",
+                "`content` has a part of the type \"image_url\" and only text works here. `frugl train` \
+                 learns from pictures with the program that `frugl new MODEL --chat --images` writes",
             ),
         ] {
             assert_eq!(error, format!(":1: message 1: {want}"));

@@ -2,6 +2,7 @@
 
 use crate::chat::{Chats, Conversation, Prompt, Template, read_conversations, read_prompts};
 use crate::columns::Columns;
+use crate::pictures::Placed;
 use crate::tokenizer::Tokenizer;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -193,6 +194,7 @@ impl Lines {
         let lines = self.text.split_inclusive('\n');
         Rows {
             rows: lines.zip(&self.answers).map(row).collect(),
+            pictures: Vec::new(),
             pad: vocab.id('\n').expect("every line ends with a line break"),
             paired: false,
         }
@@ -206,6 +208,8 @@ pub struct Rows {
     /// The tokens of each example, at most `T + 1`, and whether each is a
     /// target the loss counts.
     pub(crate) rows: Vec<(Vec<u32>, Vec<bool>)>,
+    /// The pictures of each conversation, or nothing for lines.
+    pub(crate) pictures: Vec<Vec<Placed>>,
     /// The token after the end of a shorter example.
     pub(crate) pad: u32,
     /// Whether rows 2i and 2i + 1 are a preference pair, which batches
@@ -266,6 +270,12 @@ impl Rows {
             mask: Some(mask),
             adv: None,
         }
+    }
+
+    /// The pictures of each row of [`Rows::batch`].
+    pub(crate) fn placed(&self, rows: &[usize]) -> Vec<Vec<Placed>> {
+        let of = |&r: &usize| self.pictures.get(r).cloned().unwrap_or_default();
+        rows.iter().map(of).collect()
     }
 }
 

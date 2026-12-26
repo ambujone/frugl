@@ -135,9 +135,9 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A program ready to train.
@@ -1666,7 +1666,7 @@ impl Trainer {
             let mut batch = |j: usize, at: &mut Batches| {
                 let part = |v: &[f64]| v[(j - 1) * rows..j * rows].to_vec();
                 let batch = match o.batch {
-                    Some(b) => Inputs::Tokens(Batch {
+                    Some(b) => Inputs::text(Batch {
                         idx: part(&b.idx),
                         tgt: part(&b.tgt),
                         mask: b.mask.as_deref().map(part),
@@ -1734,7 +1734,7 @@ impl Trainer {
         batch: &Inputs,
     ) -> Result<&'g Graph, String> {
         let cut = match batch {
-            Inputs::Tokens(b) => self.cut_of(b, micro),
+            Inputs::Tokens(b, _) => self.cut_of(b, micro),
             Inputs::Columns(_) => None,
         };
         let g = cut.map_or(&self.step, |i| &self.short[i].1);
@@ -1874,11 +1874,6 @@ impl Trainer {
         if !self.has_data {
             return Err("training needs the data files, which were not read".into());
         }
-        if pictures::channels(&self.fwd).is_some() {
-            return Err(
-                "the program reads pictures, which frugl runs but does not train yet".into(),
-            );
-        }
         for (_, s) in &self.sources {
             let (file, what) = match s {
                 Source::Chats(c) if !c.ready() => (&c.file, "conversations"),
@@ -1897,6 +1892,38 @@ impl Trainer {
     /// chat template makes into tokens.
     pub fn has_chats(&self) -> bool {
         (self.sources.iter()).any(|s| matches!(s.1, Source::Chats(_) | Source::Prompts(_)))
+    }
+
+    /// Reads each picture of the conversations of the data sources with `see`,
+    /// which gives what the model reads for a picture file. This comes before
+    /// [`Trainer::set_template`]. The vectors stay in memory for the run.
+    pub fn see_pictures(
+        &mut self,
+        mut see: impl FnMut(&Path) -> Result<Arc<Picture>, String>,
+    ) -> Result<(), String> {
+        let channels = pictures::channels(&self.fwd);
+        for (_, s) in &mut self.sources {
+            let Source::Chats(c) = s else { continue };
+            let dir = Path::new(&c.file).parent().unwrap_or(Path::new(""));
+            for conversation in &c.conversations {
+                let err = |e: String| format!("{}:{}: {e}", c.file, conversation.line);
+                for (_, file) in conversation.messages.iter().flat_map(|m| &m.pictures) {
+                    let channels = channels.ok_or_else(|| {
+                        err(
+                            "the conversation has a picture and the program reads only text. \
+                             Write the program again with `frugl new --chat --images`"
+                                .into(),
+                        )
+                    })?;
+                    if !c.seen.contains_key(file) {
+                        let picture = see(&dir.join(file)).map_err(err)?;
+                        picture.check(channels).map_err(err)?;
+                        c.seen.insert(file.clone(), picture);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Makes the conversations of the data sources into tokens with the
@@ -1924,7 +1951,7 @@ impl Trainer {
     /// over them all.
     fn next_batch(&self, at: &mut Batches) -> Inputs {
         let [b, t] = self.shape;
-        Inputs::Tokens(match &self.sources[0].1 {
+        Inputs::text(match &self.sources[0].1 {
             Source::Tokens(train) => {
                 let starts: Vec<usize> = (0..b).map(|_| at.rng.below(train.len() - t)).collect();
                 batch(train, t, &starts)
@@ -1934,7 +1961,7 @@ impl Trainer {
                 let unit = if all.paired { 2 } else { 1 };
                 let rows = self.next_rows(at, all.len(), unit, |r| all.end(r));
                 let end = rows.iter().map(|&r| all.end(r)).max().unwrap_or(0);
-                all.batch(rows, self.padded(end))
+                return Inputs::Tokens(all.batch(rows, self.padded(end)), all.placed(rows));
             }
             Source::Columns(all) => {
                 let rows = self.next_rows(at, all.len(), 1, |_| 0);
@@ -2011,7 +2038,7 @@ impl Trainer {
     /// columns.
     fn read_by(&self, batch: &Inputs) -> usize {
         match batch {
-            Inputs::Tokens(b) => b.idx.len(),
+            Inputs::Tokens(b, _) => b.idx.len(),
             Inputs::Columns(_) => self.shape[0],
         }
     }
@@ -2103,8 +2130,7 @@ impl Trainer {
     fn eval_inputs(&self, e: &Eval) -> Vec<Inputs> {
         let source = self.sources.iter().find(|s| s.0 == e.on);
         let Some((_, Source::Columns(all))) = source else {
-            let batches = self.eval_batches(e).into_iter();
-            return batches.map(Inputs::Tokens).collect();
+            return self.eval_tokens(e);
         };
         (0..e.batches as usize)
             .map(|j| Inputs::Columns(all.batch(&self.eval_rows(e, all.len(), j))))
@@ -2115,6 +2141,15 @@ impl Trainer {
     /// over the source `e.on`. With as many rows as lines or conversations,
     /// each one is in one batch.
     pub fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
+        let tokens = |x| match x {
+            Inputs::Tokens(b, _) => b,
+            Inputs::Columns(_) => unreachable!("columns make no batch of tokens"),
+        };
+        self.eval_tokens(e).into_iter().map(tokens).collect()
+    }
+
+    /// The batches of [`Trainer::eval_batches`] with their pictures.
+    fn eval_tokens(&self, e: &Eval) -> Vec<Inputs> {
         let [b, t] = self.shape;
         let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
         let rows = e.batches as usize * b;
@@ -2124,7 +2159,7 @@ impl Trainer {
                 match source {
                     Source::Tokens(tokens) => {
                         let starts: Vec<usize> = spread(tokens.len() - t - 1).collect();
-                        batch(tokens, t, &starts)
+                        Inputs::text(batch(tokens, t, &starts))
                     }
                     Source::Lines(all) | Source::Chats(Chats { rows: all, .. }) => {
                         let unit = if all.paired { 2 } else { 1 };
@@ -2132,7 +2167,7 @@ impl Trainer {
                             .map(|u| u * (all.len() / unit) / (rows / unit));
                         let picked: Vec<usize> =
                             units.flat_map(|u| u * unit..(u + 1) * unit).collect();
-                        all.batch(&picked, t)
+                        Inputs::Tokens(all.batch(&picked, t), all.placed(&picked))
                     }
                     Source::Prompts(_) => unreachable!("GRPO evaluates with its reward"),
                     Source::Columns(_) => unreachable!("columns make no batch of tokens"),
@@ -2149,9 +2184,9 @@ impl Trainer {
         batch: &Inputs,
     ) -> Result<(), String> {
         match batch {
-            Inputs::Tokens(b) => {
+            Inputs::Tokens(b, placed) => {
                 let shape = vec![self.shape[0], b.idx.len() / self.shape[0]];
-                set_batch(g, env, shape, b, &self.batch_grams(&b.idx)?)
+                set_batch(g, env, shape, b, &self.beside(&b.idx, placed)?)
             }
             Inputs::Columns(values) => (self.columns.iter().zip(values))
                 .try_for_each(|((name, ty), v)| set(g, env, name, ty.shape.clone(), &v.to_f64())),
@@ -2175,18 +2210,30 @@ impl Trainer {
         table.as_ref().map(Some).map_err(Clone::clone)
     }
 
-    /// The n-gram embeddings of the tokens `idx` of a batch, or nothing for
-    /// a model without them.
-    fn batch_grams(&self, idx: &[f64]) -> Result<Vec<f32>, String> {
-        let table = self.grams()?;
-        table.map_or(Ok(Vec::new()), |t| t.batch(idx, self.shape[0]))
+    /// What the model reads next to the tokens `idx` of a batch, whose rows
+    /// have the pictures `placed`, or none if that is empty.
+    fn beside(&self, idx: &[f64], placed: &[Vec<Placed>]) -> Result<Beside, String> {
+        let rows = self.shape[0];
+        let mut beside = Beside::default();
+        if let Some(table) = self.grams()? {
+            beside.grams = table.batch(idx, rows)?;
+        }
+        if let Some(mut shown) = Shown::of(&self.fwd) {
+            for r in 0..rows {
+                shown.set(placed.get(r).map_or(&[], Vec::as_slice))?;
+                shown.fill(0, idx.len() / rows);
+                beside.image.extend_from_slice(&shown.image);
+                beside.at.extend_from_slice(&shown.at);
+            }
+        }
+        Ok(beside)
     }
 
-    /// As [`Trainer::batch_grams`] for what a step reads.
-    fn input_grams(&self, inputs: &Inputs) -> Result<Vec<f32>, String> {
+    /// As [`Trainer::beside`] for what a step reads.
+    fn input_beside(&self, inputs: &Inputs) -> Result<Beside, String> {
         match inputs {
-            Inputs::Tokens(b) => self.batch_grams(&b.idx),
-            Inputs::Columns(_) => Ok(Vec::new()),
+            Inputs::Tokens(b, placed) => self.beside(&b.idx, placed),
+            Inputs::Columns(_) => Ok(Beside::default()),
         }
     }
 
@@ -2334,7 +2381,7 @@ impl Trainer {
         let g = &self.fwd;
         let shape = self.shape.to_vec();
         let mut fenv = self.forward_env(env);
-        set_batch(g, &mut fenv, shape, batch, &self.batch_grams(&batch.idx)?)?;
+        set_batch(g, &mut fenv, shape, batch, &self.beside(&batch.idx, &[])?)?;
         let mut outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
         let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
         Ok((
@@ -2537,8 +2584,8 @@ impl Trainer {
             for (d, &k) in batch.idx.iter_mut().zip(ctx) {
                 *d = k as f64;
             }
-            let grams = self.batch_grams(&batch.idx)?;
-            set_batch(g, &mut fenv, shape.clone(), &batch, &grams)?;
+            let beside = self.beside(&batch.idx, &[])?;
+            set_batch(g, &mut fenv, shape.clone(), &batch, &beside)?;
             let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
             let width = *outs[out].shape.last().unwrap();
             Ok(outs[out].data[(ctx.len() - 1) * stride * width..][..width]
@@ -2588,7 +2635,7 @@ impl<F: Float> Cached<'_, F> {
         }
         if let Some(grams) = &mut self.grams {
             grams.fill(from, idx.len())?;
-            set_grams(g, env, &[1, idx.len()], &grams.values)?;
+            set_channels(g, env, grams::INPUT, &[1, idx.len()], &grams.values)?;
         }
         let outs = eval_graph(g, env).map_err(|e| e.0)?;
         Ok(outs[0].data.iter().map(|v| v.to_f64()).collect())
@@ -2699,9 +2746,29 @@ fn rows_of(rows: &[usize], name: &str, e: &str) -> String {
 
 /// What one run of the step or of the forward graph reads.
 enum Inputs {
-    Tokens(Batch),
+    /// A batch and the pictures of each of its rows, or nothing if it has
+    /// none.
+    Tokens(Batch, Vec<Vec<Placed>>),
     /// The values of [`Trainer::columns`], in order.
     Columns(Vec<encoder::Values>),
+}
+
+impl Inputs {
+    /// A batch without pictures.
+    fn text(batch: Batch) -> Inputs {
+        Inputs::Tokens(batch, Vec::new())
+    }
+}
+
+/// What a model reads next to the tokens of a batch, each empty for a model
+/// that does not read it.
+#[derive(Default)]
+struct Beside {
+    /// The n-gram embeddings.
+    grams: Vec<f32>,
+    /// The [`pictures::INPUTS`].
+    image: Vec<f32>,
+    at: Vec<f32>,
 }
 
 /// What reads and writes with a model of several rows.
@@ -2878,17 +2945,24 @@ fn set_scalar<F: Float>(g: &Graph, env: &mut Env<F>, name: &str, v: f64) -> Resu
 
 /// Binds the inputs of `batch`: its tokens, its targets and, if the
 /// graph reads them, its mask, its weights, the positions whose loss
-/// counts and the n-gram embeddings `grams`.
+/// counts and what is `beside` the tokens.
 fn set_batch<F: Float>(
     g: &Graph,
     env: &mut Env<F>,
     shape: Vec<usize>,
     batch: &Batch,
-    grams: &[f32],
+    beside: &Beside,
 ) -> Result<(), String> {
     set(g, env, "idx", shape.clone(), &batch.idx)?;
-    if !grams.is_empty() {
-        set_grams(g, env, &shape, grams)?;
+    let [image, at] = pictures::INPUTS;
+    for (name, values) in [
+        (grams::INPUT, &beside.grams),
+        (image, &beside.image),
+        (at, &beside.at),
+    ] {
+        if !values.is_empty() && g.inputs.iter().any(|i| i.name == name) {
+            set_channels(g, env, name, &shape, values)?;
+        }
     }
     if g.inputs.iter().any(|i| i.name == MASK) {
         set(g, env, MASK, shape.clone(), &batch.mask())?;
@@ -2907,16 +2981,17 @@ fn set_batch<F: Float>(
     set(g, env, "tgt", shape, &batch.tgt)
 }
 
-/// Binds the n-gram embeddings of the tokens of `shape`.
-fn set_grams<F: Float>(
+/// Binds the input `name`, which has `values` for each token of `shape`.
+fn set_channels<F: Float>(
     g: &Graph,
     env: &mut Env<F>,
+    name: &str,
     shape: &[usize],
-    grams: &[f32],
+    values: &[f32],
 ) -> Result<(), String> {
-    let channels = grams.len() / shape.iter().product::<usize>();
-    let values: Vec<f64> = grams.iter().map(|&x| x.into()).collect();
-    set(g, env, grams::INPUT, [shape, &[channels]].concat(), &values)
+    let channels = values.len() / shape.iter().product::<usize>();
+    let values: Vec<f64> = values.iter().map(|&x| x.into()).collect();
+    set(g, env, name, [shape, &[channels]].concat(), &values)
 }
 
 /// The name of the input that `batch.mask` reads.

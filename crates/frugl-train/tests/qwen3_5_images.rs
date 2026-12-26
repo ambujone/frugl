@@ -23,9 +23,9 @@ use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    COptions, Context, Device, Draw, Feed, Logits, NewOptions, Picture, Placed, Rgb, Rng,
-    RunOptions, Saved, Trainer, Tune, Vision, Weights, check_metal, default_cache,
-    hf_image_program, hf_program,
+    COptions, Context, Device, Draw, Feed, Logits, Lora, NewOptions, Picture, Placed, Rgb, Rng,
+    RunOptions, Saved, Source, Template, Tokenizer, Trainer, Tune, Vision, Weights, check_metal,
+    default_cache, hf_image_program, hf_program,
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -341,6 +341,204 @@ fn text_alone_is_as_without_pictures(params: &[Saved], with: &Trainer, context: 
     };
     let without = text_model(CONFIG, context, 5, false);
     assert!(logits(with) == logits(&without));
+}
+
+/// A tokenizer of the 64 tokens of the golden model: a few characters and the
+/// tokens that Qwen 3.5's template writes.
+fn small_tokenizer() -> Tokenizer {
+    let chars = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOP<>/\u{120}\u{10a}";
+    let vocab = chars
+        .chars()
+        .enumerate()
+        .map(|(i, c)| format!(r#""{c}": {i}"#));
+    let vocab: Vec<String> = vocab.collect();
+    let added = [
+        (57, "<|endoftext|>"),
+        (58, "<|im_start|>"),
+        (59, "<|im_end|>"),
+        (60, "<|image_pad|>"),
+        (61, "<|vision_start|>"),
+        (62, "<|vision_end|>"),
+    ]
+    .map(|(id, t)| format!(r#"{{"id": {id}, "content": "{t}", "special": true}}"#));
+    let json = format!(
+        r#"{{"added_tokens": [{}],
+           "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}},
+           "model": {{"type": "BPE", "vocab": {{{}}}, "merges": []}}}}"#,
+        added.join(", "),
+        vocab.join(", ")
+    );
+    Tokenizer::parse_json(json.as_bytes()).unwrap()
+}
+
+/// The trainer of a LoRA on the conversations `chats` with the golden model
+/// in `dir`, whose program reads pictures if `images`.
+fn page_trainer(dir: &Path, chats: &str, images: bool) -> Trainer {
+    let o = NewOptions {
+        batch: 2,
+        context: 96,
+        file: "pages.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(2, Lora::targets("all").unwrap())),
+        tune: Tune::Chat,
+    };
+    let write = if images { hf_image_program } else { hf_program };
+    let src = write(
+        CONFIG
+            .replace(r#"embeddings": 64"#, r#"embeddings": 96"#)
+            .as_bytes(),
+        &o,
+    );
+    let mut src = src.unwrap();
+    for (from, to) in [
+        ("every 50 on val batches 10", "every 2 on val batches 2"),
+        ("lr = 1e-3", "lr = 1e-2"),
+    ] {
+        assert!(src.contains(from), "the program has no `{from}`");
+        src = src.replace(from, to);
+    }
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "pages.frugl", &src)));
+    for file in ["train.jsonl", "val.jsonl"] {
+        std::fs::write(dir.join(file), chats).unwrap();
+    }
+    let mut t = Trainer::new(&m, dir, None).unwrap();
+    t.set_tokenizer(small_tokenizer()).unwrap();
+    t
+}
+
+/// The loss of a batch with pictures is that of the logits which the model
+/// gives for the same tokens and pictures one at a time, and these are checked
+/// against transformers above. The compiled steps learn with the same bits as
+/// the interpreter.
+#[test]
+fn a_lora_learns_from_pictures() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = std::env::temp_dir().join(format!("frugl-qwen3-5-pages-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("model.safetensors");
+    write_model(&golden, &file);
+    let v = Vision::new(CONFIG.as_bytes()).unwrap();
+    let show = |t: &mut Trainer| {
+        let mut read = Vec::new();
+        t.see_pictures(|path| {
+            read.push(path.to_path_buf());
+            let p = match path.file_name().unwrap().to_str() {
+                Some("a.png") => picture(24, 16),
+                _ => picture(8, 24),
+            };
+            v.see_interpreted::<f32>(&p, &file).map(Arc::new)
+        })?;
+        t.set_template(&Template::Qwen3_5 { json: false })?;
+        Ok::<_, String>(read)
+    };
+    // The second conversation has two pictures and the third none.
+    let image = |f: &str| format!(r#"{{"type": "image_url", "image_url": {{"url": "{f}"}}}}"#);
+    let (a, b) = (image("a.png"), image("in/b.png"));
+    let text = r#"{"type": "text", "text": "read it"}"#;
+    let line = |user: &str, reply: &str| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": {user}}}, {{"role": "assistant", "content": "{reply}"}}]}}"#
+        )
+    };
+    let chats = [
+        line(&format!("[{a}, {text}]"), "total 12"),
+        line(&format!("[{text}, {b}, {text}, {a}]"), "none"),
+        line(r#""read it""#, "no page"),
+        line(&format!("[{b}]"), "tax 3"),
+    ]
+    .join("\n");
+    let mut t = page_trainer(&dir, &chats, true);
+    let read = show(&mut t).unwrap();
+    // Each file is read once for each data file.
+    assert_eq!(
+        read,
+        ["a.png", "in/b.png"]
+            .repeat(2)
+            .iter()
+            .map(|f| dir.join(f))
+            .collect::<Vec<_>>()
+    );
+
+    let start = |steps| RunOptions {
+        eval_first: true,
+        ..RunOptions::new(steps, 0)
+    };
+    let mut first = f64::NAN;
+    let run = t.run::<f64>(start(0), |l| first = l.val.unwrap()).unwrap();
+    drop(run);
+
+    // The same mean over the two batches from the model that chats.
+    let Source::Chats(c) = &t.sources[0].1 else {
+        panic!("no conversations")
+    };
+    let batches = [[0, 1], [2, 3]].map(|rows| c.rows.batch(&rows, 96));
+    let pictures = [(24, 16), (8, 24)]
+        .map(|(w, h)| Arc::new(v.see_interpreted::<f32>(&picture(w, h), &file).unwrap()));
+    let [a, b] = &pictures;
+    let of_row = [vec![a], vec![b, a], vec![], vec![b]];
+    let env = t.start_env::<f64>(start(0)).unwrap();
+    let mut want = 0.0;
+    for (k, batch) in batches.iter().enumerate() {
+        let mask = batch.mask();
+        let mut sum = 0.0;
+        for r in 0..2 {
+            let idx: Vec<u32> = batch.idx[r * 96..][..96]
+                .iter()
+                .map(|&x| x as u32)
+                .collect();
+            let mut from = 0;
+            let placed: Vec<Placed> = (of_row[k * 2 + r].iter())
+                .map(|p| {
+                    let start = from + idx[from..].iter().position(|&x| x == 60).unwrap();
+                    from = start + p.tokens();
+                    let picture = (*p).clone();
+                    Placed { start, picture }
+                })
+                .collect();
+            assert!(!idx[from..].contains(&60));
+            t.with_env(&env, |m, _| {
+                m.show(&placed)?;
+                for p in 0..96 {
+                    let row = m.logits(Feed::Window(&idx[..=p], p))?;
+                    let lse = row.iter().map(|x| x.exp()).sum::<f64>().ln();
+                    sum += mask[r * 96 + p] * (lse - row[batch.tgt[r * 96 + p] as usize]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        want += sum / mask.iter().sum::<f64>() / 2.0;
+    }
+    assert!((first - want).abs() < 1e-9, "{first} {want}");
+
+    let bits = |l: &frugl_train::Log| [l.loss.to_bits(), l.val.map_or(0, f64::to_bits)];
+    let mut losses = Vec::new();
+    t.run::<f32>(start(12), |l| losses.extend(bits(l))).unwrap();
+    let [before, after] = [losses[1], losses[losses.len() - 1]].map(f64::from_bits);
+    assert!(after < before - 0.1, "{before} {after}");
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    if tools::have_cc() {
+        let c = t.build_c(&opts).unwrap();
+        let mut got = Vec::new();
+        t.train_c(&c, start(12), |l| got.extend(bits(l))).unwrap();
+        assert_eq!(got, losses);
+    }
+
+    // What is wrong names the line.
+    let fails = |chats: &str, images: bool| {
+        let e = show(&mut page_trainer(&dir, chats, images)).unwrap_err();
+        e.split_once("train.jsonl").unwrap().1.to_string()
+    };
+    let e = fails(&chats, false);
+    assert!(
+        e.starts_with(":1: the conversation has a picture and the program reads only"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Reads little-endian values off the front of a byte slice.
