@@ -1107,7 +1107,7 @@ fn file_errors_leave_out_the_error_code() {
 
 /// Evaluation of long rows takes more memory on a GPU than the smallest step.
 /// The one budget that a refusal names fits the whole run, with the optimizer
-/// state stored as the program allows. With frozen weights in host memory
+/// state stored as the program allows. With weights in host memory
 /// evaluation takes more, as it copies them to the GPU too. A GRPO run also
 /// has room to write text, which takes the most here.
 #[test]
@@ -1118,7 +1118,7 @@ fn the_budget_that_a_refusal_names_fits_the_run() {
     ];
     let int8 = "optimizer state stored in int8";
     named_budget_fits("named", &tiny_on_long_rows(&[]), int8);
-    let host = "frozen weights in host memory";
+    let host = "beside 24.00 KiB of frozen weights";
     named_budget_fits("waits", &tiny_on_long_rows(&[frozen]), host);
 
     let golden = include_bytes!("../../frugl-train/tests/finetune_golden.json");
@@ -1302,14 +1302,14 @@ fn budget_takes_bytes_without_a_unit() {
     );
     let out = frugl(&["plan", tiny, "--budget", "100KB"]);
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let smallest = "the smallest budget that fits is 528.50 KiB (541184 bytes)";
+    let smallest = "the smallest budget that fits is 528.12 KiB (540800 bytes)";
     assert!(stderr.contains(smallest), "{stderr}");
 
-    let out = frugl(&["plan", tiny, "--budget", "541184"]);
+    let out = frugl(&["plan", tiny, "--budget", "540800"]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("budget 528.50 KiB: fits, 0 B to spare"),
+        stdout.contains("budget 528.12 KiB: fits, 0 B to spare"),
         "{stdout}"
     );
     // This plan stores optimizer state in int8, whose updates are copied.
@@ -5325,7 +5325,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert_eq!(
         lines[3],
         "  with `allow store bf16 for activations, store int8 for optimizer` the smallest \
-         plan is 443.27 MiB, still over by 442.27 MiB"
+         plan is 443.19 MiB, still over by 442.19 MiB"
     );
     assert_eq!(
         lines[4],

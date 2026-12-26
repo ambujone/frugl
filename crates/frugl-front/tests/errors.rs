@@ -1165,8 +1165,8 @@ fn train_blocks() {
     );
     fails(
         &train("SGD(lr = 0.1);", "SGD(lr = 0.1);\n  store q4 for params;"),
-        "params;",
-        "unknown class `params`, use frozen",
+        "q4 for params;",
+        "cannot train params stored in `q4`, write `store bf16 for params;`",
     );
     let sample = "\n  sample group 8, tokens 200, temperature 1.0;";
     let reward = "\n  reward \"sh score.sh\";";

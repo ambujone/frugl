@@ -419,7 +419,7 @@ fn a_step_for_short_rows_rounds_as_the_programs_step() {
     assert!(t.add_short_steps(&m, &fit, u64::MAX).unwrap().len() > 1);
     let c = t.build_native(&COptions::default(), Device::CudaEmulated, || {});
     let c = c.unwrap();
-    assert_eq!(c.arena_bytes, c.step_arena_bytes);
+    assert_eq!(c.arena_bytes - c.host_bytes, c.step_arena_bytes);
 }
 
 /// The CUDA step in pieces, compiled as C as in cuda.rs or for the GPU with

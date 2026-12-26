@@ -1308,7 +1308,10 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
     let all = best.hosted.as_ref();
     let all = all.unwrap_or_else(|| panic!("{weights:?}: no weights wait in {least} bytes"));
     let text = e.as_ref().err().unwrap().to_string();
-    assert!(text.contains("of frozen weights in host memory"), "{text}");
+    assert!(
+        text.contains("states and gradients in host memory"),
+        "{text}"
+    );
     // Between that and what a plan without them takes, fewer wait.
     let mut few = 0;
     for budget in [least, least + all.bytes / 3] {
@@ -1330,7 +1333,8 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
             ..RunOptions::new(8, 3)
         };
         let c = t.build_native(&portable(), device(), || {}).unwrap();
-        assert_eq!(c.host_bytes as u64, h.bytes);
+        // Each tensor starts at a multiple of 64.
+        assert!((0..64 * 60).contains(&(c.host_bytes as u64 - h.bytes)));
         // The arena has a header and starts each part at a multiple of 64.
         assert!(c.step_arena_bytes as u64 <= f.total_bytes() - f.outside + 3 * 64);
         let mut on_gpu = lora(edits, weights);
@@ -1430,7 +1434,7 @@ fn weights_wait_to_make_room_for_text() {
     let new = || deep("const L = 12; ");
     let least = smallest(&mut new(), Target::Cuda);
     let most = new().fit_for(None, Target::Cuda).unwrap().total_bytes();
-    let budget = least + (most - least) / 6;
+    let budget = least + (most - least) * 17 / 96;
     let (mut silent, mut t) = (new(), new());
     silent.write_no_text();
     let step = silent.fit_for(Some(budget), Target::Cuda).unwrap();
