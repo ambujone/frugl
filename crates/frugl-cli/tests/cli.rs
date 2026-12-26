@@ -1128,7 +1128,7 @@ fn the_budget_that_a_refusal_names_fits_the_run() {
     std::fs::create_dir_all(&dir).unwrap();
     let [from, to] = ["config.json", "p.frugl"].map(|f| dir.join(f).to_str().unwrap().to_string());
     std::fs::write(&from, config.as_str().unwrap()).unwrap();
-    let grpo = ["--grpo", "--batch", "2", "--context", "512"];
+    let grpo = ["--grpo", "--batch", "2", "--context", "1024"];
     let new = frugl(&[&["new", &from, "-o", &to][..], &grpo].concat());
     assert!(new.status.success(), "{new:?}");
     // One row is enough for a plan.
@@ -1136,7 +1136,7 @@ fn the_budget_that_a_refusal_names_fits_the_run() {
     assert!(src.contains("const B = 2;"), "{src}");
     let src = src.replace("const B = 2;", "const B = 1;");
     std::fs::remove_dir_all(&dir).unwrap();
-    named_budget_fits("grpo", &src, "every op in layer 0");
+    named_budget_fits("grpo", &src, "freed in layer 0");
 }
 
 /// examples/tiny with rows of 2048 tokens and `changes` made to it.
