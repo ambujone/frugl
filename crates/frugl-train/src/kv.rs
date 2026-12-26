@@ -74,8 +74,10 @@
 //! An analysis checks this on the forward graph: it follows the row and
 //! position axes of `idx` through every op, and lets a sum run over
 //! positions only as the keys of an attention whose scores are causally
-//! masked before their softmax. A graph that does anything else gets no
-//! [`Kv`] and sampling runs the whole forward graph instead.
+//! masked before their softmax. The softmax may take more columns after the
+//! masked scores, such as an attention sink, if a slice drops them again. A
+//! graph that does anything else gets no [`Kv`] and sampling runs the whole
+//! forward graph instead.
 
 use crate::LOGITS;
 use crate::rows::Replies;
@@ -565,6 +567,16 @@ enum Key {
     Masked(Option<usize>),
     /// Exact zeros, from a softmax of masked values.
     Zero(Option<usize>),
+    /// The given number of keys, masked or zero, before columns that are no
+    /// keys, such as the score of an attention sink.
+    With(usize, Option<usize>, Rest),
+}
+
+/// What the keys after the query's position hold in [`Key::With`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Rest {
+    Masked,
+    Zero,
 }
 
 /// The nodes that the nodes `outs` depend on, and those nodes.
@@ -730,7 +742,8 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
             Op::Slice { start, end } => {
                 let from = &g.ty(n.args[0]).shape;
                 for (k, &x) in a(0).iter().enumerate() {
-                    if x != Ax::Free && x != Ax::Pos && end[k] != from[k]
+                    let keys = matches!(x, Ax::Key(Key::With(n, _, Rest::Zero)) if n == end[k]);
+                    if x != Ax::Free && x != Ax::Pos && end[k] != from[k] && !keys
                         || x != Ax::Free && start[k] != 0
                     {
                         return fail("slices a row or position axis");
@@ -738,6 +751,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 }
                 let cut = |(k, &x): (usize, &Ax)| match x {
                     Ax::Pos if end[k] != from[k] => Ax::Cut,
+                    Ax::Key(Key::With(n, window, _)) if n == end[k] => Ax::Key(Key::Zero(window)),
                     x => x,
                 };
                 a(0).iter().enumerate().map(cut).collect()
@@ -750,6 +764,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                     let masked = |&x: &Ax| match x {
                         Ax::Key(Key::Masked(_)) => raw(x),
                         Ax::Key(Key::Zero(_)) => Ax::Key(Key::Zero(None)),
+                        Ax::Key(Key::With(..)) => raw(x),
                         x => x,
                     };
                     ax[x.index()].iter().map(masked).collect()
@@ -790,9 +805,15 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
             }
             Op::Concat { axis } => {
                 let mut out = free;
+                let mut keys = None;
                 for k in 0..n.args.len() {
-                    if a(k)[*axis] != Ax::Free {
-                        return fail("joins along rows, positions or keys");
+                    match a(k)[*axis] {
+                        Ax::Free => {}
+                        Ax::Key(Key::Masked(window)) if k == 0 => {
+                            let n = g.ty(n.args[0]).shape[*axis];
+                            keys = Some(Ax::Key(Key::With(n, window, Rest::Masked)));
+                        }
+                        _ => return fail("joins along rows, positions or keys"),
                     }
                     for (o, &x) in out.iter_mut().zip(a(k)) {
                         match join(*o, x) {
@@ -800,6 +821,9 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                             None => return fail("mixes rows, positions or keys"),
                         }
                     }
+                }
+                if let Some(keys) = keys {
+                    out[*axis] = keys;
                 }
                 out
             }
@@ -865,6 +889,9 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 out[rank - 1] = match a(0)[rank - 1] {
                     Ax::Free => Ax::Free,
                     Ax::Key(Key::Masked(window)) => Ax::Key(Key::Zero(window)),
+                    Ax::Key(Key::With(n, window, Rest::Masked)) => {
+                        Ax::Key(Key::With(n, window, Rest::Zero))
+                    }
                     _ => return fail("normalizes over rows, positions or unmasked keys"),
                 };
                 out
@@ -1709,10 +1736,13 @@ impl Build<'_> {
                     .collect();
                 self.select(x, &after, o)?
             }
-            Op::Concat { axis } if sel[*axis] == Sel::All => {
+            Op::Concat { axis } if matches!(sel[*axis], Sel::All | Sel::Last(_)) => {
                 let mut args = Vec::new();
+                let mut sel = sel.to_vec();
                 for k in 0..node.args.len() {
-                    args.push(self.emit(arg(k), sel.to_vec())?);
+                    args.push(self.emit(arg(k), sel.clone())?);
+                    // Only the first can hold keys, see [`Key::With`].
+                    sel[*axis] = Sel::All;
                 }
                 self.push(node.op.clone(), &args, None, o)?
             }
