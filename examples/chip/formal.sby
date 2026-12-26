@@ -1,0 +1,25 @@
+[tasks]
+dot16
+actx
+acth
+gate
+remember
+
+[options]
+mode prove
+depth 1
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+read -formal chip.v formal.sv
+dot16: prep -top dot16_check
+actx: prep -top actx_check
+acth: prep -top acth_check
+gate: prep -top gate_check
+remember: prep -top remember_check
+
+[files]
+chip.v
+formal.sv
