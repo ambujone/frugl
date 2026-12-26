@@ -5,3 +5,8 @@
 # runners.
 [profile.ci]
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These two say which kernels they checked, which depends on the processor.
+[[profile.ci.overrides]]
+filter = 'test(=a_bf16_product_with_long_rows_runs_in_wide_blocks) | test(=a_split_product_with_narrow_weights_runs_in_runs_of_rows)'
+success-output = "final"
