@@ -453,20 +453,13 @@ These are all our own so far:
 Made something with frugl? [Show it here](https://github.com/ambujone/frugl/issues/new?template=show_what_you_built.yml)
 or on [LinkedIn](https://www.linkedin.com/in/ambujaa/) and I will add it to this list.
 
-## Where it runs and limits
+## Where it runs
 
-A training run is one file that frugl writes for you and you can change. frugl
-runs on Macs with Apple silicon and on Linux x86_64 with or without an NVIDIA
-GPU. It also runs on Linux arm64, where we have not tried an NVIDIA GPU yet. On
-Windows x86_64 it runs [on the CPU](docs/guide.md#windows). It is pre-alpha with
-one author.
-
-- frugl trains small text models such as SmolLM2, Qwen3, Llama 3.2, Gemma 3,
-  Gemma 4, Qwen 4, LFM3, Dory 2.0 and GPT-2.
-  The guide lists the [models checked so far](docs/guide.md#models-checked-against-transformers).
-- The big runs were short. The largest full one is Qwen2.5-3B for 5 steps and the
-  largest with an add-on is Qwen3-30B-A3B for 30 steps.
-- [All limits](docs/guide.md#limits) has the full list.
+You need a Mac with Apple silicon, a Linux computer with or without an NVIDIA GPU or a
+[Windows computer](docs/guide.md#windows), where it uses the processor. It trains small LLMs
+such as Qwen3, Llama 3.2, Gemma 3, Gemma 4, Qwen 4, LFM3 and SmolLM2. See [all models that were
+checked](docs/guide.md#models-checked-against-transformers). It is early, so read [what it does
+not do yet](docs/guide.md#limits) before you plan on it.
 
 ## Docs
 
