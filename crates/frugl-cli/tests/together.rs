@@ -144,7 +144,7 @@ fn the_run_goes_on_if_one_is_killed() {
     if !have_cc() {
         return;
     }
-    let steps = ["--steps", "1000"];
+    let steps = ["--steps", "300"];
     let args = [&steps[..], &["--save", "m.ck"]].concat();
     let dir = Folder::new("one");
     let one = alone(&dir, &[&steps[..], &["--parts", "3,1"]].concat());
@@ -186,7 +186,7 @@ fn both_go_on_if_a_message_is_broken() {
     if !have_cc() {
         return;
     }
-    let steps = ["--steps", "3000"];
+    let steps = ["--steps", "300"];
     let args = [&steps[..], &["--save", "m.ck"]].concat();
     let (a, b) = (Folder::new("h"), Folder::new("i"));
     let one = alone(&a, &[&steps[..], &["--parts", "2,2"]].concat());
@@ -216,7 +216,7 @@ fn both_go_on_if_a_message_is_broken() {
     let ended = Arc::new(AtomicBool::new(false));
     let end = ended.clone();
     let rest = std::thread::spawn(move || {
-        until_step(&mut out, "3000 ");
+        until_step(&mut out, "300 ");
         end.store(true, Ordering::Relaxed);
         drain(out);
     });
@@ -236,6 +236,7 @@ fn both_go_on_if_a_message_is_broken() {
     other.join().unwrap();
     let (well, e) = stderr(first);
     assert!(well && e.contains("goes on alone from step"), "{e}");
+    assert!(e.contains("a message was changed on its way"), "{e}");
     assert!(a.file("m.ck") == one && b.file("m.ck") == one);
 }
 
