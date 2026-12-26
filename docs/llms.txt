@@ -26,6 +26,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Use your LLM in your app](https://ambujone.github.io/frugl/use-your-llm-in-your-app.md): your model behind OpenAI's API on your own computer
 - [Run your model in Ollama](https://ambujone.github.io/frugl/run-your-model-in-ollama.md): one file for Ollama from the model that you trained
 - [Train on two GPUs](https://ambujone.github.io/frugl/train-on-two-gpus.md): one option for two NVIDIA GPUs and the plan of each before you start
+- [Train on two computers](https://ambujone.github.io/frugl/train-on-two-computers.md): one option on each computer and both end with the same model
 - [Write your own loss](https://ambujone.github.io/frugl/write-your-own-loss.md): 4 lines and frugl works out every gradient
 - [Type one receipt against an AI](https://ambujone.github.io/frugl/race.html): you type one receipt and see how many a tiny AI on a laptop reads until you are done, played back from a recorded run. No login
 - [Business cases](https://ambujone.github.io/frugl/business.html): a small model that learned a shop's support rules, with the results
