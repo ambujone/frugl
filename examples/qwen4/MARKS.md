@@ -87,3 +87,23 @@ Three details, added before any run with the real weights. They move no mark.
   of the training, since they would be cut at 128 tokens. The method without an
   AI still reads them.
 - score.py also prints the range of the lead over new draws of the rows.
+
+## One T4
+
+Written on 2026-12-26 before any run of the real weights on one GPU.
+`two_t4.py --one-gpu` runs the same check and the same job on one T4, with one
+row of 512 tokens for the first five steps. It reads
+[Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), whose
+files take 60.2 GB. These marks come on top of those above:
+
+- Before the download: one T4, 66 GB of free disk and 26 GiB of free memory. All
+  programs plan at most 13.56 GiB on the GPU.
+- First the model loads and trains five steps, in at most 15 minutes.
+- The GPU has at most 14.5 GiB in use, with what the driver keeps for itself.
+- The computer has at most 26 GiB of its memory in use, with all other programs.
+- A step of 512 tokens takes at most 10 s, the median of steps 2 to 4. A slower
+  one misses the mark and the run goes on. More than 20 s stops it.
+- All of it takes at most 6 hours. The script ends itself after 345 minutes.
+
+The marks of the check and of the job stay as they are above. "Each GPU" is the
+one GPU there.
