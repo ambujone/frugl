@@ -32,16 +32,21 @@ def main():
             f"| **{row['best']:.1f}** | {mark} |"
         )
     print()
-    print("| Job | S2: a trained model of at most 4B | S3: a large hosted model | S4: who pays |")
-    print("|---|---|---|---|")
+    print(
+        "| Job | All four | S2: a trained model of at most 4B | S3: a large hosted model "
+        "| S4: who pays |"
+    )
+    print("|---|---|---|---|---|")
     for row in results:
         if "scores" not in row or row["best"] >= LIMIT:
             continue
         what = evidence.get(row["name"])
         if not what:
-            print(f"| {row['name']} | not looked up | not looked up | not looked up |")
+            print(f"| {row['name']} | - | not looked up | not looked up | not looked up |")
             continue
-        cells = []
+        passes = what.get("passes", "no")
+        verdict = f"**{passes}**" if passes == "yes" else passes
+        cells = [f"{verdict}: {what.get('why', '')}"]
         for key in ("S2", "S3", "S4"):
             link = what.get(key + " link")
             cells.append(f"[{what[key]}]({link})" if link else what[key])

@@ -6,7 +6,9 @@
   "S3": "GPT-4o zero-shot macro-F1 74.4, Amazon Nova Pro 72.0, gpt-3.5-turbo 59.3",
   "S3 link": "https://arxiv.org/html/2505.02172v3",
   "S4": "Thomson Reuters pays attorney editors to write headnotes and KeyCite treatment for Westlaw",
-  "S4 link": "https://legal.thomsonreuters.com/en-us/products/westlaw-advantage/plans-pricing"
+  "S4 link": "https://legal.thomsonreuters.com/en-us/products/westlaw-advantage/plans-pricing",
+  "passes": "yes",
+  "why": "75.3 accuracy against 46.7 here, the same metric"
  },
  "skill-spans": {
   "S2": "ESCOXLM-R (550M) strict span-F1 62.6, JobBERT (110M) 59.7",
@@ -14,7 +16,9 @@
   "S3": "GPT-4 with five examples and a tuned prompt strict span-F1 27.8, GPT-3.5 25.0",
   "S3 link": "https://ar5iv.labs.arxiv.org/html/2402.03832",
   "S4": "Lightcast sells skill extraction over a 33,000-skill taxonomy built from job adverts",
-  "S4 link": "https://lightcast.io/open-skills"
+  "S4 link": "https://lightcast.io/open-skills",
+  "passes": "yes",
+  "why": "59.7 to 62.6 span F1 against 14.1 here, the same metric"
  },
  "gene-names": {
   "S2": "BioLinkBERT-large 85.2, PubMedBERT 84.5 (entity F1)",
@@ -22,7 +26,9 @@
   "S3": "GPT-4 57.2, ChatGPT 37.5",
   "S3 link": "https://arxiv.org/html/2512.22738v1",
   "S4": "SciBite (Elsevier) sells TERMite, a gene and protein recognizer, to biopharma",
-  "S4 link": "https://scibite.com/platform/termite/"
+  "S4 link": "https://scibite.com/platform/termite/",
+  "passes": "no",
+  "why": "the simple method already gets 57.6"
  },
  "fine-entities": {
   "S2": "PL-Marker (355M) 70.9, BERT-Tagger 67.1 (span F1)",
@@ -30,7 +36,9 @@
   "S3": "not published for the 66-type supervised setting",
   "S3 link": "",
   "S4": "Google Cloud Natural Language charges per 1,000 characters for entity analysis",
-  "S4 link": "https://cloud.google.com/natural-language/pricing"
+  "S4 link": "https://cloud.google.com/natural-language/pricing",
+  "passes": "yes",
+  "why": "70.9 span F1 against 24.4 here, the same metric"
  },
  "multi-entities": {
   "S2": "GLiNER-L (0.3B) 93.8, BERT-base 91.3 (span F1)",
@@ -38,7 +46,9 @@
   "S3": "ChatGPT zero-shot 58.1",
   "S3 link": "https://arxiv.org/html/2511.11978v1",
   "S4": "Babelscape sells multilingual entity recognition and linking",
-  "S4 link": "https://babelscape.com/"
+  "S4 link": "https://babelscape.com/",
+  "passes": "no",
+  "why": "the simple method already gets 73.6"
  },
  "go-emotions": {
   "S2": "fine-tuned BERT-base reaches 0.36 exact set match, against 0.24 for TF-IDF with a linear model",
@@ -46,7 +56,9 @@
   "S3": "GPT-4 zero-shot macro-F1 12.5, accuracy 34.9",
   "S3 link": "https://arxiv.org/pdf/2403.06108",
   "S4": "Hume AI sells an expression measurement API over a fine-grained emotion taxonomy",
-  "S4 link": "https://hume.ai/pricing"
+  "S4 link": "https://hume.ai/pricing",
+  "passes": "no",
+  "why": "0.36 exact set match is 4.3 points over the 31.7 here, under the 15 asked for"
  },
  "short-answers": {
   "S2": "BERT-base accuracy 0.660 on unseen answers, 0.552 on unseen questions",
@@ -54,7 +66,9 @@
   "S3": "not published for the 5-way task; GPT-4 reaches 0.744 F1 on the easier 2-way task",
   "S3 link": "https://arxiv.org/pdf/2309.09338",
   "S4": "ETS sells automated scoring of written answers and Gradescope sells AI-assisted grading",
-  "S4 link": "https://www.ets.org/erater.html"
+  "S4 link": "https://www.ets.org/erater.html",
+  "passes": "no",
+  "why": "0.660 accuracy is 13.0 points over the 53.0 here, under the 15 asked for"
  },
  "essay-score": {
   "S2": "DeBERTaV3 QWK 0.784; the published work scores agreement, not the share of exactly right marks",
@@ -62,7 +76,9 @@
   "S3": "GPT-4o-mini QWK 0.25 to 0.58 per prompt",
   "S3 link": "https://arxiv.org/pdf/2506.21603",
   "S4": "ETS runs e-rater next to human raters on GRE and TOEFL writing",
-  "S4 link": "https://www.ets.org/erater.html"
+  "S4 link": "https://www.ets.org/erater.html",
+  "passes": "no",
+  "why": "the published work scores agreement, not the share of exactly right marks"
  },
  "medical-specialty": {
   "S2": "CLiGNet accuracy 0.362 on the leakage-free split, against 0.152 for TF-IDF with a linear model",
@@ -70,7 +86,9 @@
   "S3": "a 72B open model reaches 71.1% to 78.7% accuracy, far above every fine-tuned small model published on this job",
   "S3 link": "https://arxiv.org/pdf/2509.24841",
   "S4": "Nuance (Microsoft) sells clinical documentation and medical transcription",
-  "S4 link": "https://www.nuance.com/healthcare/medical-transcription.html"
+  "S4 link": "https://www.nuance.com/healthcare/medical-transcription.html",
+  "passes": "no",
+  "why": "0.362 accuracy is 3.9 points over the 32.3 here, under the 15 asked for"
  },
  "complaint-issue": {
   "S2": "no published result for the issue label; FinBERT reaches 88.1% on the easier product label",
@@ -78,7 +96,9 @@
   "S3": "not published",
   "S3 link": "",
   "S4": "NICE and Ncontracts sell complaint classification by product and issue to regulated firms",
-  "S4 link": "https://www.nice.com/products/enlighten-ai-complaint-management"
+  "S4 link": "https://www.nice.com/products/enlighten-ai-complaint-management",
+  "passes": "no",
+  "why": "nothing published for the issue label"
  },
  "eurovoc": {
   "S2": "DeBERTa and Legal-BERT micro-F1 72.1, against 63.4 for TF-IDF with an SVM",
@@ -86,7 +106,9 @@
   "S3": "gpt-3.5-turbo zero-shot micro-F1 32.5",
   "S3 link": "https://ar5iv.labs.arxiv.org/html/2304.12202",
   "S4": "the Publications Office of the EU tendered EUR 2.8M over 51 months for indexing and legal analysis of EU documents",
-  "S4 link": "https://ted.europa.eu/en/notice/366401-2022"
+  "S4 link": "https://ted.europa.eu/en/notice/366401-2022",
+  "passes": "no",
+  "why": "the published 72.1 is micro-F1 over labels, not the exact set match measured here"
  },
  "ecthr-articles": {
   "S2": "BERT micro-F1 71.2, against 62.6 for TF-IDF with an SVM",
@@ -94,7 +116,9 @@
   "S3": "gpt-3.5-turbo zero-shot micro-F1 55.3",
   "S3 link": "https://ar5iv.labs.arxiv.org/html/2304.12202",
   "S4": "the Registry of the European Court of Human Rights keeps the case-law analysis per article",
-  "S4 link": "https://ks.echr.coe.int/"
+  "S4 link": "https://ks.echr.coe.int/",
+  "passes": "no",
+  "why": "the simple method already gets 64.0"
  },
  "scotus-issue": {
   "S2": "CaseLaw-BERT micro-F1 76.6, against 74.0 for TF-IDF with an SVM",
@@ -102,6 +126,78 @@
   "S3": "gpt-3.5-turbo zero-shot micro-F1 43.8",
   "S3 link": "https://ar5iv.labs.arxiv.org/html/2304.12202",
   "S4": "the US National Science Foundation funded the Supreme Court Database that holds these labels",
-  "S4 link": "https://scdb.la.psu.edu/online-codebook/issue"
+  "S4 link": "https://scdb.la.psu.edu/online-codebook/issue",
+  "passes": "no",
+  "why": "the simple method already gets 76.7"
+ },
+ "patent-full": {
+  "S2": "LSG-Norm 128/4 (about 150M) micro-F1 70.0, macro-F1 64.4; RoBERTa-512 66.6, Longformer 69.8",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2210.15497",
+  "S3": "not published on this dataset; on IPBench, a different patent set, GPT-4o reaches 81.6% at IPC section level and 82.7% at CPC section level",
+  "S3 link": "https://arxiv.org/html/2504.15524v1",
+  "S4": "WIPO runs IPCCAT, an operational classification service for patent offices and filers",
+  "S4 link": "https://www.wipo.int/en/web/ai-tools-services/classification-assistant",
+  "passes": "yes",
+  "why": "70.0 micro-F1 on nine single labels, which is accuracy, against 53.7 here"
+ },
+ "patent-mteb": {
+  "S2": "LSG-Norm 128/4 (about 150M) micro-F1 70.0, macro-F1 64.4; RoBERTa-512 66.6, Longformer 69.8",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2210.15497",
+  "S3": "not published on this dataset; on IPBench, a different patent set, GPT-4o reaches 81.6% at IPC section level and 82.7% at CPC section level",
+  "S3 link": "https://arxiv.org/html/2504.15524v1",
+  "S4": "WIPO runs IPCCAT, an operational classification service for patent offices and filers",
+  "S4 link": "https://www.wipo.int/en/web/ai-tools-services/classification-assistant",
+  "passes": "yes",
+  "why": "70.0 micro-F1 on nine single labels, which is accuracy, against 53.7 here"
+ },
+ "patent-abstract": {
+  "S2": "LSG-Norm 128/4 (about 150M) micro-F1 70.0, macro-F1 64.4; RoBERTa-512 66.6, Longformer 69.8",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2210.15497",
+  "S3": "not published on this dataset; on IPBench, a different patent set, GPT-4o reaches 81.6% at IPC section level and 82.7% at CPC section level",
+  "S3 link": "https://arxiv.org/html/2504.15524v1",
+  "S4": "WIPO runs IPCCAT, an operational classification service for patent offices and filers",
+  "S4 link": "https://www.wipo.int/en/web/ai-tools-services/classification-assistant",
+  "passes": "no",
+  "why": "the published 70.0 is on the whole application text, not on the abstract alone"
+ },
+ "tweet-topic": {
+  "S2": "twitter-roberta-base-dec2021-tweet-topic-multi-all (125M) micro-F1 0.7648, exact set match 0.5485; roberta-large macro-F1 0.6203",
+  "S2 link": "https://huggingface.co/datasets/cardiffnlp/tweet_topic_multi/raw/main/README.md",
+  "S3": "not published on this dataset; on X-Topic, which uses the same taxonomy, GPT-4o reaches macro-F1 59.1 and micro-F1 63.6 with no examples",
+  "S3 link": "https://arxiv.org/html/2410.03075v1",
+  "S4": "Brandwatch sells social listening with topic tagging",
+  "S4 link": "https://www.brandwatch.com/",
+  "passes": "yes",
+  "why": "54.85 exact set match against 39.3 here, the same metric"
+ },
+ "aegis-safety": {
+  "S2": "not published at four billion weights or under; the paper reports only safe against unsafe F1 for larger models, LlamaGuard-Defensive 7B at 0.85 and NeMo-43B at 0.89",
+  "S2 link": "https://arxiv.org/html/2404.05993v2",
+  "S3": "not published on this test set; the paper gives GPT-4 only on SimpleSafetyTests, at 89% accuracy",
+  "S3 link": "https://arxiv.org/html/2404.05993v2",
+  "S4": "ActiveFence sells content moderation over a safety taxonomy",
+  "S4 link": "https://www.activefence.com/",
+  "passes": "no",
+  "why": "nothing published at four billion weights or under, and nothing on these 13 categories"
+ },
+ "medical-abstracts": {
+  "S2": "DistilBERT-base accuracy 64.61, macro-F1 64.38; BERT-base 64.51",
+  "S2 link": "https://arxiv.org/html/2510.10025v2",
+  "S3": "not published on this five-class dataset",
+  "S3 link": "",
+  "S4": "DistillerSR sells abstract screening and classification for systematic reviews",
+  "S4 link": "https://www.distillersr.com/",
+  "passes": "no",
+  "why": "64.61 accuracy is 14.6 points over the 50.0 here, under the 15 asked for"
+ },
+ "med-exam": {
+  "S2": "BioMedLM 2.7B fine-tuned 57.3% on the development split",
+  "S2 link": "https://arxiv.org/html/2403.18421v1",
+  "S3": "GPT-4 with Medprompt 79.1%, GPT-4 with five examples 72.4%, Med-PaLM 2 72.3%",
+  "S3 link": "https://arxiv.org/html/2311.16452v1",
+  "S4": "Marrow sells preparation for the NEET-PG exam these questions come from",
+  "S4 link": "https://www.marrowapp.com/",
+  "passes": "yes",
+  "why": "57.3 accuracy against 31.3 here, but the hosted model is better still, at 79.1"
  }
 }
