@@ -27,8 +27,8 @@ function makeBrain(stage, { calm, lost = () => {} }) {
   const many = (n) => n.toLocaleString("en-US"), whole = (n) => Math.floor(100 * n / COUNT), times = (n) => ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][n] ?? n;
   const WORDS = {
     title: "Erase this AI\u2019s brain.",
-    building: "frugl is building you a language model in this browser.",
-    lesson: (f) => `Lesson ${f.step} of ${f.steps}`,
+    building: "A real AI is learning in your browser. In a moment you can erase it.",
+    lesson: (f) => `${Math.round(100 * f.step / f.steps)}% ready`,
     trained: (f) => `frugl trained it in ${f.seconds.toFixed(1)} seconds.`,
     knows: (n, of) => n === of ? `It knows ${times(of)} things now.` : `It knows ${times(n)} of ${times(of)} things now.`,
     missed: "It did not learn this one today.",
