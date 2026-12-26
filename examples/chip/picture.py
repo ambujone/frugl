@@ -12,6 +12,14 @@ for root in (os.environ.get("PDK_ROOT", ""), os.path.expanduser("~/.ciel")):
     if root and found:
         view.load_layer_props(found[0])
         break
+# Only the wires and the transistors: the implant and marker layers
+# cover the whole chip in one color.
+shown = {(65, 20), (66, 20), (67, 20), (68, 20), (69, 20), (70, 20), (71, 20), (72, 20)}
+it = view.begin_layers()
+while not it.at_end():
+    node = it.current()
+    node.visible = (node.source_layer, node.source_datatype) in shown
+    it.next()
 view.max_hier()
 view.zoom_fit()
 view.save_image(png, 2400, 2400)  # noqa: F821
