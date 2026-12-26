@@ -12,7 +12,8 @@ frugl=${FRUGL:-frugl}
 file=${1:-$here/requests.jsonl}
 out=$(basename "${file%.*}")-ai
 
-"$frugl" new "$file" --job labels -o "$out"
+# The commands that it prints next are the ones below.
+"$frugl" new "$file" --job labels -o "$out" | sed '/^Next, /,$d'
 "$frugl" train "$out/job.frugl" --tokenizer "$out/tokenizer.json" --save "$out/learned.safetensors"
 # Your own file is scored on the rows that frugl kept back from the training.
 test=()
