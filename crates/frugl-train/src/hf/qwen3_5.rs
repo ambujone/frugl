@@ -288,7 +288,7 @@ fn read(j: &Json) -> Result<Config, String> {
         Some(_) => Reads::Floats,
         None => Reads::FloatsAndMlx,
     };
-    readable_weights(j, |v| !qwen4 && quantized::known(reads, v))?;
+    readable_weights(j, |v| quantized::known(reads, v))?;
 
     // transformers writes the kind of a sparse attention as either name.
     let mut types = Vec::new();
