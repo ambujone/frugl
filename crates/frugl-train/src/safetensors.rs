@@ -628,8 +628,9 @@ pub struct Out<'a> {
     pub data: Values<'a>,
 }
 
-/// Gives the values of a tensor to write, maybe made on demand.
-pub type Values<'a> = Box<dyn Fn() -> Cow<'a, [f32]> + 'a>;
+/// Gives the values of a tensor to write, maybe made on demand or read from
+/// a file.
+pub type Values<'a> = Box<dyn Fn() -> std::io::Result<Cow<'a, [f32]>> + 'a>;
 
 /// Writes the start of a safetensors file with `metadata` to `w`: all of it
 /// but the values of `tensors`, given by name and shape, which must follow
@@ -698,7 +699,7 @@ pub(crate) fn write_as(
     write_head(w, metadata, dtype, heads)?;
     let mut buf = Vec::with_capacity(1 << 16);
     for t in tensors {
-        let data = (t.data)();
+        let data = (t.data)()?;
         assert_eq!(
             data.len(),
             t.shape.iter().product::<usize>(),
@@ -738,7 +739,7 @@ mod tests {
         Out {
             name: name.into(),
             shape: shape.to_vec(),
-            data: Box::new(move || Cow::Borrowed(data)),
+            data: Box::new(move || Ok(Cow::Borrowed(data))),
         }
     }
 

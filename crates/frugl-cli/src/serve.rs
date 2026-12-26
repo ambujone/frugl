@@ -3394,7 +3394,7 @@ mod tests {
             outs.push(Out {
                 name: name.clone(),
                 shape,
-                data: Box::new(move || values.clone().into()),
+                data: Box::new(move || Ok(values.clone().into())),
             });
         }
         let mut file = std::fs::File::create(weights).unwrap();

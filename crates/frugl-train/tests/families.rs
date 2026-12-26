@@ -309,7 +309,7 @@ fn write(path: &Path, tensors: &File) {
     let outs = (tensors.iter()).map(|(name, shape, data)| Out {
         name: name.clone(),
         shape: shape.clone(),
-        data: Box::new(|| Cow::Borrowed(&data[..])),
+        data: Box::new(|| Ok(Cow::Borrowed(&data[..]))),
     });
     let mut f = std::fs::File::create(path).unwrap();
     safetensors::write(&mut f, &[("format", "pt")], &outs.collect::<Vec<_>>()).unwrap();
