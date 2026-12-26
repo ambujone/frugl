@@ -5,7 +5,7 @@
 #
 # It needs the Kaggle CLI with a logged-in user. It starts a private kernel
 # with this folder as it is here, waits for it, prints its log and copies the
-# results to JOB/kaggle. The kernel ends by itself, after at most four hours.
+# results to JOB/kaggle. The kernel ends by itself, after at most five hours.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,14 +13,14 @@ job="${1:-}"
 case "$job" in injuries | side-effects) ;; *) echo "usage: ./kaggle.sh injuries|side-effects" >&2; exit 2 ;; esac
 user="${KAGGLE_USERNAME:?set KAGGLE_USERNAME to your Kaggle user}"
 kernel="$user/frugl-$job"
-# The commit of frugl that trains. The first release with Granite comes after 0.5.14.
+# The commit of frugl that trains.
 frugl=1468fdfde6e12fe3caac7dce78f4d7fc8cd3181f
 
 tmp="$(mktemp -d)"
 {
   echo "JOB, FRUGL = '$job', '$frugl'"
   printf 'FILES = "'
-  tar -c ./*.py ./*/*.py ./*/*.frugl ./*/marks.json | xz -9 | base64 | tr -d '\n'
+  tar -c ./*.py ./*/*.py ./*/marks.json | xz -9 | base64 | tr -d '\n'
   echo '"'
   cat <<'PY'
 import base64, io, os, shutil, subprocess, tarfile
@@ -57,7 +57,7 @@ cat > "$tmp/kernel-metadata.json" <<JSON
  "dataset_sources": [], "competition_sources": [], "kernel_sources": []}
 JSON
 # A refused push can exit with 0.
-pushed="$(kaggle kernels push -p "$tmp" --accelerator NvidiaTeslaT4 -t 14400 2>&1)" || true
+pushed="$(kaggle kernels push -p "$tmp" --accelerator NvidiaTeslaT4 -t 18000 2>&1)" || true
 echo "$pushed"
 case "$pushed" in *successfully*) ;; *) echo "Kaggle did not take the kernel" >&2; exit 1 ;; esac
 
