@@ -33,6 +33,8 @@ const GEMMA3: &str = r#"{
 }"#;
 const GEMMA4: &str = include_str!("gemma4_config.json");
 const GLIMMER: &str = include_str!("muse_glimmer_config.json");
+/// Its scores have one more column, the sinks, next to those of the keys.
+const FLINT: &str = include_str!("flint_config.json");
 
 /// The context of the models.
 const T: usize = 256;
@@ -120,7 +122,7 @@ fn caches(kv: &Kv) -> [Vec<usize>; 2] {
 /// little more, where the others take the context.
 #[test]
 fn the_last_keys_and_values_give_the_logits_of_the_whole_text() {
-    for (config, window) in [(GEMMA3, 5), (GEMMA4, 3), (GLIMMER, 6)] {
+    for (config, window) in [(GEMMA3, 5), (GEMMA4, 3), (GLIMMER, 6), (FLINT, 5)] {
         let (t, params) = trainer(&source(config));
         let kv = t.kv.as_ref().unwrap();
         let [last, all] = caches(kv);

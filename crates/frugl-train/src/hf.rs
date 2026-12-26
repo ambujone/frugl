@@ -31,8 +31,9 @@
 //! that of a `Dory2ForCausalLM`, whose middle block runs several times.
 //! [`nemotron_h`] writes that of a `NemotronHForCausalLM`, which mixes Mamba-2
 //! layers with attention, [`mixture`] that of a `MiniCPM5MoEForCausalLM`, whose
-//! experts are those of DeepSeek-V3, and [`zaya`] that of a `ZayaForCausalLM`, which
-//! convolves its queries and keys. Any program may add LoRA to the linear layers that
+//! experts are those of DeepSeek-V3, [`zaya`] that of a `ZayaForCausalLM`, which
+//! convolves its queries and keys, and [`flint`] that of a `FlintForCausalLM`, whose
+//! attention has a learned sink for each head. Any program may add LoRA to the linear layers that
 //! [`Lora`] picks. In a mixture of experts those are the layers of the
 //! attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 or
@@ -44,6 +45,7 @@ use crate::json::Json;
 use crate::quantized::{self, Reads};
 
 mod dory2;
+mod flint;
 mod gemma3;
 mod gemma4;
 mod gguf;
@@ -611,6 +613,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if zaya::is_zaya(config) {
         return zaya::program(config, o);
     }
+    if flint::is_flint(config) {
+        return flint::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     match &c.mixture {
@@ -649,6 +654,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(nemotron_h::POSITIONS))
     } else if zaya::is_zaya(&j) {
         (None, Some(zaya::POSITIONS))
+    } else if flint::is_flint(&j) {
+        (None, Some(flint::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
@@ -697,7 +704,7 @@ pub fn hf_is_mixture(config: &[u8]) -> bool {
         if nemotron_h::is_nemotron_h(&j) {
             return nemotron_h::has_experts(&j);
         }
-        if inkling2::is_inkling2(&j) || zaya::is_zaya(&j) {
+        if inkling2::is_inkling2(&j) || zaya::is_zaya(&j) || flint::is_flint(&j) {
             return true;
         }
         !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some() || c.mixture.is_some())
@@ -825,6 +832,7 @@ pub fn hf_knows(config: &[u8]) -> bool {
         || dory2::is_dory2(&j)
         || nemotron_h::is_nemotron_h(&j)
         || zaya::is_zaya(&j)
+        || flint::is_flint(&j)
     {
         return true;
     }
@@ -850,7 +858,7 @@ fn read(j: &Json) -> Result<Config, String> {
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
                      Olmo3ForCausalLM, AionInstructForCausalLM, MiniCPM5MoEForCausalLM, \
-                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, ZayaForCausalLM, \
+                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, ZayaForCausalLM, FlintForCausalLM, \
                      GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
