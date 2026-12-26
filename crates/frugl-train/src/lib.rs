@@ -1705,8 +1705,10 @@ impl Trainer {
                 })
             };
             // NaN params can pick an expert that does not exist, so a step
-            // fails after one that broke them with a finite loss.
-            if loss.is_err() && engine.is_broken() {
+            // fails after one that broke them with a finite loss. After any
+            // other error the params may be on a GPU that nothing can read.
+            let picked = |e: &String| e.contains("out of range");
+            if loss.as_ref().is_err_and(picked) && engine.is_broken() {
                 break;
             }
             let loss = loss?;
