@@ -1,7 +1,7 @@
 # Train one LLM on two computers
 
-**Two computers train one model together and both end with the same file. In our test over a link of
-200 Mbit/s a step took 7.1 seconds in place of 11.5.** The longer a step takes, the closer you get to twice the speed.
+**Train one model 1.78 times as fast with a second computer. Both end with the same file.** We measured that on two
+machines with 4 CPU cores each in one data centre. The longer a step takes, the closer you get to twice the speed.
 Add `--host` to your command on the first computer:
 
 ```
@@ -47,7 +47,7 @@ frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/again.
 
 How the computers share a step is in [Two computers](guide.md#two-computers).
 
-<sub>The 7.1 seconds: LoRA of rank 16 on
-[CulTURLU-Gemma3-1B](https://huggingface.co/ytu-ce-cosmos/CulTURLU-Gemma3-1B) (15 December 2026), two
-processes with 2 CPU cores each in one machine and a link slowed to 200 Mbit/s and 5 ms
+<sub>The 1.78 times: 12.5 seconds a step in place of 22.2 with `--parts 2,2` on one machine. LoRA of rank 16 on
+[CulTURLU-Gemma3-1B](https://huggingface.co/ytu-ce-cosmos/CulTURLU-Gemma3-1B) (15 December 2026), 4 rows of 256 tokens a
+step and 1.0 Gbit/s between the machines
 ([the test](https://github.com/ambujone/frugl/blob/main/bench/two-computers.md)).</sub>
