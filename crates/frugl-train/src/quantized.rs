@@ -1,15 +1,19 @@
-//! Weights that others quantized, read as the f32 values that they stand
-//! for.
+//! Tensors whose bytes are not their values one after another: weights that
+//! others quantized and matrices that others cut apart. Both are read as the
+//! f32 values that they stand for.
 //!
 //! frugl reads two formats. In FP8, as Qwen publishes it, a matrix
 //! `NAME.weight` holds 8-bit floats and `NAME.weight_scale_inv` one factor
 //! for each block of 128 by 128 of them. In MLX's, `NAME.weight` packs whole
 //! numbers of 2 to 8 bits into 32-bit words. Each 64 of a row have a factor
 //! in `NAME.scales` and a number to add in `NAME.biases`.
+//!
+//! Qwen 3.5 has the experts of a layer in two tensors. Many files made from
+//! it hold three matrices for each expert, as Qwen3's do.
 
 use crate::json::Json;
 use crate::safetensors::{Metadata, SafeTensors, TensorInfo, check_readable};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek};
 use std::ops::Range;
 
@@ -32,6 +36,8 @@ pub(crate) enum Packed {
     /// The dtype of values that are larger by 1. MLX keeps the RMSNorm
     /// weights of Qwen 3.5 so, which scale by `1 + w`.
     PlusOne(String),
+    /// Matrices of the same shape, one below the other.
+    Stack(Vec<TensorInfo>),
 }
 
 /// The formats that a program can start from.
@@ -63,9 +69,66 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
     reads == Reads::Fp8AndMlx && group(v) && layers.all(|m| group(&m.1))
 }
 
-/// Joins the tensors of each quantized matrix into one of its shape. The
-/// others stay as they are.
+/// Joins the tensors of each quantized matrix into one of its shape, and
+/// those of the experts of Qwen 3.5. The others stay as they are.
 pub(crate) fn join(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), String> {
+    join_weights(meta, tensors)?;
+    if tensors.iter().any(|t| t.name.contains(".linear_attn.")) {
+        stack_experts(tensors);
+    }
+    Ok(())
+}
+
+/// Puts the matrices of the experts of each layer into the two tensors that
+/// Qwen 3.5 has for them: the gate projection of each expert above its up
+/// projection, and the down projections. A layer that lacks one stays.
+fn stack_experts(tensors: &mut Vec<TensorInfo>) {
+    const PROJ: [&str; 3] = ["gate_proj.weight", "up_proj.weight", "down_proj.weight"];
+    // The place of each matrix by layer, expert and projection.
+    let mut layers: BTreeMap<String, BTreeMap<usize, [Option<usize>; 3]>> = BTreeMap::new();
+    for (at, t) in tensors.iter().enumerate() {
+        if let Some((layer, rest)) = t.name.split_once(".mlp.experts.")
+            && let Some((expert, name)) = rest.split_once('.')
+            && let (Ok(expert), Some(k)) = (expert.parse(), PROJ.iter().position(|p| *p == name))
+        {
+            let experts = layers.entry(layer.to_string()).or_default();
+            experts.entry(expert).or_default()[k] = Some(at);
+        }
+    }
+    let (mut joined, mut used) = (Vec::new(), HashSet::new());
+    for (layer, experts) in layers {
+        let places: Option<Vec<[usize; 3]>> = (experts.iter().enumerate())
+            .map(|(i, (&expert, &[g, u, d]))| (i == expert).then_some([g?, u?, d?]))
+            .collect();
+        let Some(places) = places else { continue };
+        let stack = |name: &str, of: &[usize]| {
+            let parts = places.iter().flat_map(|p| of.iter().map(|&k| p[k]));
+            let parts: Vec<TensorInfo> = parts.map(|at| tensors[at].clone()).collect();
+            let [rows, cols] = parts[0].shape[..] else {
+                return None;
+            };
+            let same = |t: &TensorInfo| t.shape == [rows, cols] && check_readable(t).is_ok();
+            if !parts.iter().all(same) {
+                return None;
+            }
+            let mut t = parts[0].clone();
+            t.name = format!("{layer}.mlp.experts.{name}");
+            t.shape = vec![places.len(), of.len() * rows, cols];
+            t.dtype = "F32".into();
+            t.packed = Some(Box::new(Packed::Stack(parts)));
+            Some(t)
+        };
+        if let (Some(a), Some(b)) = (stack("gate_up_proj", &[0, 1]), stack("down_proj", &[2])) {
+            joined.extend([a, b]);
+            used.extend(places.into_iter().flatten());
+        }
+    }
+    let mut at = 0..;
+    tensors.retain(|_| !used.contains(&at.next().unwrap()));
+    tensors.extend(joined);
+}
+
+fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), String> {
     let mlx = meta.iter().any(|m| m.0 == "format" && m.1 == "mlx");
     if !mlx && !tensors.iter().any(|t| t.dtype == "F8_E4M3") {
         return Ok(());
@@ -193,6 +256,19 @@ pub(crate) fn rows<R: Read + Seek>(
             stored.packed = None;
             let values = st.read_range(&stored, rows.start * cols..rows.end * cols)?;
             Ok(values.into_iter().map(|x| x - 1.0).collect())
+        }
+        Packed::Stack(parts) => {
+            let height = parts[0].shape[0];
+            let mut out = Vec::with_capacity(rows.len() * cols);
+            let mut from = rows.start;
+            while from < rows.end {
+                let (part, line) = (from / height, from % height);
+                let to = rows.end.min((part + 1) * height);
+                let place = line * cols..(line + to - from) * cols;
+                out.extend(st.read_range(&parts[part], place)?);
+                from = to;
+            }
+            Ok(out)
         }
         Packed::Fp8 { scales } => {
             let per_row = scales.shape[1];
@@ -393,6 +469,36 @@ mod tests {
             assert_eq!(values(&mut st, "l.0.input_layernorm.weight").1, norm);
             assert_eq!(values(&mut st, "l.0.linear_attn.norm.weight").1, [5.0]);
         }
+    }
+
+    #[test]
+    fn stacks_the_experts_of_qwen3_5() {
+        let names = |e: usize| {
+            ["gate_proj", "up_proj", "down_proj"].map(|p| format!("l.0.mlp.experts.{e}.{p}.weight"))
+        };
+        // Tensor `k` of the file holds ten times `k` and the place.
+        let part = |k: usize| f32s((0..6).map(|i| (10 * k + i) as f32));
+        let all: Vec<String> = [1, 0].into_iter().flat_map(names).collect();
+        let mut tensors = vec![("l.0.linear_attn.norm.weight", "F32", vec![1], f32s([5.0]))];
+        for (k, name) in all.iter().enumerate() {
+            let shape = if k % 3 == 2 { vec![3, 2] } else { vec![2, 3] };
+            tensors.push((name, "F32", shape, part(k)));
+        }
+        let of = |ks: &[usize]| -> Vec<f32> {
+            ks.iter()
+                .flat_map(|k| (0..6).map(move |i| (10 * k + i) as f32))
+                .collect()
+        };
+        let mut st = file("pt", &tensors).unwrap();
+        assert_eq!(st.tensors.len(), 3);
+        let up = values(&mut st, "l.0.mlp.experts.gate_up_proj");
+        assert_eq!(up, (vec![2, 4, 3], of(&[3, 4, 0, 1])));
+        let down = values(&mut st, "l.0.mlp.experts.down_proj");
+        assert_eq!(down, (vec![2, 3, 2], of(&[5, 2])));
+
+        // Qwen3 has no linear attention and reads each matrix by its name.
+        tensors.remove(0);
+        assert_eq!(file("pt", &tensors).unwrap().tensors.len(), 6);
     }
 
     #[test]
