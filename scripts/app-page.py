@@ -46,7 +46,7 @@ HEAD = f"""<title>Teach an AI model with your own examples | frugl</title>
 <script src="app/check.js" defer></script>
 """
 
-TOP = f"""<p class="lede">You show a small AI model how you answer and it learns to do it your way. This one learned to sort requests to a home assistant and then got {TESTS} new ones.</p>
+TOP = f"""<p class="lede">You show a small AI how you answer and it learns to do it your way. Then it runs on your computer and no bill comes for a call. This one learned to sort requests to a home assistant.</p>
   <div class="proof">
     <p><b>{BEFORE} of {TESTS}</b><span>right before</span></p>
     <p><b>{AFTER} of {TESTS}</b><span>right after</span></p>
@@ -145,10 +145,10 @@ INDEX = [
 """, HEAD),
     ('<p class="brand">', f'<nav aria-label="Page">\n  <a class="brand" href="{SITE}">'),
     ("</svg>frugl</p>", f"""</svg>frugl</a>
-  <a class="wide" href="#yours">Use your own examples</a>
   <a class="wide" href="teach.html">Teach a tiny AI here</a>
   <a class="wide" href="business.html">For teams</a>
-  <a href="{GITHUB}">Star on GitHub</a>
+  <a class="wide" href="{GITHUB}">Star on GitHub</a>
+  <a href="#yours">Get your own</a>
   </nav>"""),
     ('<p class="lede">It all happens on this computer. Your examples are not uploaded.</p>', TOP),
     ("Pick a model</h2>", "The model</h2>"),

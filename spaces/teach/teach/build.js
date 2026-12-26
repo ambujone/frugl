@@ -159,7 +159,7 @@
     line("It knows nothing yet. Every word is a guess.");
     if (!keeps()) live("Open this page in your browser if you want to keep your AI.");
     for (;;) {
-      if (await offer("1. Let it count words", "", "Open an AI you saved") === 0) break;
+      if (await offer("1. Teach it some words", "", "Open an AI you saved") === 0) break;
       if (await openFile()) return keep();
     }
     await learn({ program: "count", small: "It counts which word comes after which." });

@@ -13,3 +13,5 @@
 #code pre { margin: 0 0 12px; padding: 16px; border: 1px solid var(--edge); border-radius: 16px; background: #10161f; color: var(--white); white-space: pre-wrap; overflow-wrap: anywhere; }
 #code .go { display: block; width: 100%; max-width: 420px; height: auto; min-height: 56px; margin: 0 0 16px; font-size: 18px; } #code .repo { display: inline-block; padding: 8px 0; font-weight: 650; }
 @media (min-width: 900px) { #code { padding: 40px 32px 64px; } #code h2 { font-size: 44px; line-height: 48px; } #code code, #code pre { font-size: 15px; line-height: 23px; } }
+/* The one button at the end of a page below the brain. */
+main .next { display: inline-flex; align-items: center; justify-content: center; min-height: 56px; padding: 8px 28px; border-radius: 28px; background: var(--white); color: #0d131b; font-weight: 650; text-decoration: none; }
