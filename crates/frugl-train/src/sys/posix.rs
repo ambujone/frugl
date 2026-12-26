@@ -18,6 +18,10 @@ const MAP_FIXED: c_int = 0x10;
 const MAP_ANON: c_int = 0x1000;
 #[cfg(not(target_os = "macos"))]
 const MAP_ANON: c_int = 0x20;
+#[cfg(target_os = "linux")]
+const MAP_NORESERVE: c_int = 0x4000;
+#[cfg(not(target_os = "linux"))]
+const MAP_NORESERVE: c_int = 0x40;
 
 unsafe extern "C" {
     fn mmap(
@@ -40,8 +44,10 @@ unsafe extern "C" {
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
-/// room for it. Its pages take memory only once they are touched.
-pub fn map(bytes: usize) -> *mut u8 {
+/// room for it. Its pages take memory only once they are touched. With
+/// `sparse` it may be larger than the memory, as most of it stays untouched.
+pub fn map(bytes: usize, sparse: bool) -> *mut u8 {
+    let more = if sparse { MAP_NORESERVE } else { 0 };
     // SAFETY: the system picks the address of a new mapping, so no memory in
     // use changes.
     let ptr = unsafe {
@@ -49,7 +55,7 @@ pub fn map(bytes: usize) -> *mut u8 {
             std::ptr::null_mut(),
             bytes,
             PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANON,
+            MAP_PRIVATE | MAP_ANON | more,
             -1,
             0,
         )

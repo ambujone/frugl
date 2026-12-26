@@ -155,6 +155,24 @@ fn same_bits(src: &str, allow: Allow) {
     };
     let whole = run(1, &RunOptions::new(8, 1));
     same("waiting", &whole, &run(0, &RunOptions::new(8, 1)), 0);
+    // A save reads the params from the GPU and gives their host copy back.
+    let dir = std::env::temp_dir().join(format!(
+        "frugl-full-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let [path, by_hand] = ["run.ck", "values.ck"].map(|n| dir.join(n));
+    let o = RunOptions::new(8, 1);
+    let mut saves = t.train_c(&c[0], o.clone(), |_| {}).unwrap();
+    for _ in 0..2 {
+        saves.save(&path, 8).unwrap();
+    }
+    let values = t.checkpoint(run(1, &o).1.env, 8).unwrap();
+    values.write(&by_hand).unwrap();
+    let read = |p| std::fs::read(p).unwrap();
+    assert!(read(&path) == read(&by_hand), "the checkpoints differ");
+    std::fs::remove_dir_all(&dir).unwrap();
     let first = run(0, &RunOptions::new(5, 1));
     let resume = RunOptions {
         resume: Some(t.checkpoint(first.1.env, 5).unwrap()),
