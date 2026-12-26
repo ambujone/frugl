@@ -7,7 +7,7 @@
 //! so it sees what the model saw.
 
 use crate::io_message;
-use crate::reward::os;
+use crate::reward::{Group, os};
 use crate::{RowLogits, Widths};
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
@@ -114,6 +114,7 @@ pub struct AgentProcess {
     open: Receiver<()>,
     /// How the command ended and when.
     exit: Option<(ExitStatus, Instant)>,
+    group: Option<Group>,
 }
 
 impl AgentProcess {
@@ -142,6 +143,7 @@ impl AgentProcess {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("the agent command `{command}`: {}", io_message(&e)))?;
+        let group = Group::of(&child);
         let (Some(mut stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -160,6 +162,7 @@ impl AgentProcess {
             written,
             open,
             exit: None,
+            group,
         })
     }
 
@@ -168,6 +171,8 @@ impl AgentProcess {
         if self.exit.is_none()
             && let Ok(Some(status)) = self.child.try_wait()
         {
+            // From here on the id can become that of another process.
+            self.group = None;
             // The id names the group as long as a process is in it. Windows
             // finds no process by a parent that ended.
             if cfg!(unix) {
@@ -244,6 +249,7 @@ fn collect(mut pipe: impl Read + Send + 'static, open: Sender<()>) -> Arc<Mutex<
 impl Drop for AgentProcess {
     fn drop(&mut self) {
         if self.stop() {
+            self.group = None;
             let _ = self.child.wait();
         }
     }

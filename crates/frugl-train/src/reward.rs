@@ -15,6 +15,7 @@ use crate::json::{Json, quote};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -29,6 +30,41 @@ const STDERR_TAIL: usize = 4096;
 /// how long its stderr gets to arrive after it is stopped.
 const GRACE: Duration = Duration::from_secs(1);
 
+/// The process groups of the reward and agent commands that run, for the
+/// handler of a signal that ends this process. One that does not find room is
+/// only missed there.
+static GROUPS: [AtomicI32; 256] = [const { AtomicI32::new(0) }; 256];
+
+/// The place of a command in [`GROUPS`]. Drop it before the command is reaped,
+/// as its id can become that of another process then.
+pub(crate) struct Group(&'static AtomicI32);
+
+impl Group {
+    pub(crate) fn of(child: &Child) -> Option<Group> {
+        let id = i32::try_from(child.id()).ok()?;
+        let free = |g: &&AtomicI32| g.compare_exchange(0, id, SeqCst, SeqCst).is_ok();
+        GROUPS.iter().find(free).map(Group)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.0.store(0, SeqCst);
+    }
+}
+
+/// Stops the reward and agent commands and what they started, for a process
+/// that ends right after. The handler of a signal may call this.
+#[cfg(unix)]
+pub fn end_commands() {
+    for g in &GROUPS {
+        let id = g.load(SeqCst);
+        if id > 0 {
+            os::kill_group(id);
+        }
+    }
+}
+
 /// A running reward command. Dropping it stops the command and every
 /// process it started.
 pub struct Reward {
@@ -36,6 +72,7 @@ pub struct Reward {
     /// How long [`Reward::score`] waits for an answer.
     pub(crate) timeout: Duration,
     child: Child,
+    group: Option<Group>,
     /// Whether the command was stopped, and how it ended.
     stopped: Option<Option<ExitStatus>>,
     requests: Sender<Vec<u8>>,
@@ -119,6 +156,7 @@ impl Reward {
         Ok(Reward {
             command: command.to_string(),
             timeout,
+            group: Group::of(&child),
             child,
             stopped: None,
             requests,
@@ -209,6 +247,7 @@ impl Reward {
     fn stop(&mut self) -> Option<ExitStatus> {
         *self.stopped.get_or_insert_with(|| {
             os::kill_all(&mut self.child);
+            self.group = None;
             self.child.wait().ok()
         })
     }
@@ -377,15 +416,20 @@ pub(crate) mod os {
     /// started that did not leave it. The command is not reaped yet, so
     /// its id still names the group.
     pub fn kill_all(child: &mut Child) {
+        if let Ok(pid) = i32::try_from(child.id()) {
+            kill_group(pid);
+        }
+        let _ = child.kill();
+    }
+
+    /// Kills the process group `group`. The handler of a signal may call this.
+    pub fn kill_group(group: i32) {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
         const SIGKILL: i32 = 9;
-        if let Ok(pid) = i32::try_from(child.id()) {
-            // SAFETY: `kill` takes no pointers.
-            unsafe { kill(-pid, SIGKILL) };
-        }
-        let _ = child.kill();
+        // SAFETY: `kill` takes no pointers.
+        unsafe { kill(-group, SIGKILL) };
     }
 }
 

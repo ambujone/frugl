@@ -5842,13 +5842,45 @@ fn an_agent_that_does_not_end_is_stopped() {
     let seen = std::fs::read_to_string(dir.join("seen.txt")).unwrap();
     assert_eq!(seen.matches("half").count(), 4, "{seen}");
 
+    // A second Ctrl-C ends frugl while the model answers. The agents end too and
+    // so does a reward command that goes on when its input ends.
+    let score = std::fs::read_to_string(dir.join("score.sh")).unwrap();
+    let stays = format!("echo $$ >> reward.txt\n{score}sleep 300\n");
+    std::fs::write(dir.join("score.sh"), stays).unwrap();
+    let run = start(&format!("echo $$ >> twice.txt\n{asks}"), "300");
+    let twice = || std::fs::read_to_string(dir.join("twice.txt")).unwrap_or_default();
+    while twice().lines().count() < 4 {
+        assert!(begin.elapsed() < Duration::from_secs(60), "{}", twice());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kill = |args: &[&str]| Command::new("kill").args(args).output().unwrap();
+    for _ in 0..2 {
+        kill(&["-INT", &run.id().to_string()]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!run.wait_with_output().unwrap().status.success());
+    let ended = |pid: &str| {
+        // In a container one that ended can stay as a zombie.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.contains(") Z ") || !kill(&["-0", pid]).status.success()
+    };
+    std::fs::write(dir.join("score.sh"), score).unwrap();
+    let rewards = std::fs::read_to_string(dir.join("reward.txt")).unwrap();
+    for pid in twice().lines().chain(rewards.lines()) {
+        // The system ends them a moment after the signal.
+        let start = Instant::now();
+        while !ended(pid) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{pid} still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     let run = start("echo $$ >> pids.txt\nsleep 300\n", "300");
     let pids = || std::fs::read_to_string(dir.join("pids.txt")).unwrap_or_default();
     while pids().lines().count() < 4 {
         assert!(begin.elapsed() < Duration::from_secs(60), "{}", pids());
         std::thread::sleep(Duration::from_millis(20));
     }
-    let kill = |args: &[&str]| Command::new("kill").args(args).output().unwrap();
     assert!(kill(&["-INT", &run.id().to_string()]).status.success());
     let out = run.wait_with_output().unwrap();
     let err = String::from_utf8(out.stderr).unwrap();
@@ -5858,10 +5890,7 @@ fn an_agent_that_does_not_end_is_stopped() {
         "{err}"
     );
     for pid in pids().lines() {
-        // In a container one that ended can stay as a zombie.
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        let ended = stat.contains(") Z ") || !kill(&["-0", pid]).status.success();
-        assert!(ended, "{pid} still runs: {stat}");
+        assert!(ended(pid), "{pid} still runs");
     }
     assert!(begin.elapsed() < Duration::from_secs(120));
     std::fs::remove_dir_all(&dir).unwrap();
