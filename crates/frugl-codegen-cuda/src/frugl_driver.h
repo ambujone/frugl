@@ -296,10 +296,12 @@ enum {
     CUDA_R_16F = 2
 };
 #define cublasCreate cublasCreate_v2
+#define cublasDestroy cublasDestroy_v2
 #define cublasSetPointerMode cublasSetPointerMode_v2
 #define cublasSgemm cublasSgemm_v2
 extern "C" {
 int cublasCreate(cublasHandle_t *handle);
+int cublasDestroy(cublasHandle_t handle);
 const char *cublasGetStatusString(int status);
 int cublasSetPointerMode(cublasHandle_t handle, int mode);
 int cublasSgemm(cublasHandle_t handle, int ta, int tb, int m, int n, int k, const float *alpha,

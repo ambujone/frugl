@@ -256,6 +256,20 @@ fn nvrtc_gets_every_kernel_that_the_header_starts() {
     assert!(started.is_empty(), "NVRTC does not get {started:?}");
 }
 
+/// The cuBLAS handle of a library is freed with its last arena. `frugl serve`
+/// opens a library for each picture, and each handle holds memory of the GPU.
+#[test]
+fn the_last_arena_frees_the_cublas_handle() {
+    let files = files("small", include_str!("graphs/small_kernels.fgir"));
+    let header = &files.iter().find(|f| f.0 == "frugl_cuda.h").unwrap().1;
+    let (_, release) = header.split_once("void frugl_cuda_release(").unwrap();
+    let (release, _) = release.split_once("\n}\n").unwrap();
+    assert!(
+        release.contains("cublasDestroy(frugl_cublas);"),
+        "{release}"
+    );
+}
+
 /// A step on several GPUs that sends the sum of `t` makes its exchange in
 /// the GPU's part of the arena, without the weight in host memory.
 #[test]
