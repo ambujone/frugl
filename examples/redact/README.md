@@ -6,17 +6,21 @@ runs on your computer, no text leaves it and no bill comes for a call.
 You give a letter:
 
 ```
-I am Maria Keller and I cannot log in since Monday. My user name is mkeller_84 and my
-password was Sunflower!29. Please send the new card to 48 Harbor Lane, Portland. I need
-it before the meeting on June 3, 2026 with Northwind Traders.
+I am Maria Keller and I cannot log in since Monday. My user name is mkeller_84
+and my password was Sunflower!29. Call me at 312-555-0188.
+
+My customer number is CUS-4471902. Please send the new card to 48 Harbor Lane,
+Portland. I need it before June 3, 2026.
 ```
 
 You get one that you can paste anywhere:
 
 ```
-I am [PRIVATE 1] and I cannot log in since Monday. My user name is [PRIVATE 2] and my
-password was [PRIVATE 3]. Please send the new card to [PRIVATE 7], Portland. I need
-it before the meeting on June 3, 2026 with Northwind Traders.
+I am [PRIVATE 1] and I cannot log in since Monday. My user name is [PRIVATE 2]
+and my password was [PRIVATE 3]. Call me at [PRIVATE 4].
+
+My customer number is [PRIVATE 5]. Please send the new card to [PRIVATE 6],
+Portland. I need it before June 3, 2026.
 ```
 
 Then one command puts the names back into the answer.
@@ -45,15 +49,16 @@ saw. The training took 1 hour and 56 minutes on 4 processor cores without a grap
 about 8 GB of free memory. On a Mac put `BACKEND="--backend metal"` in front and with an NVIDIA GPU
 `BACKEND="--backend cuda"`.
 
-Now black out a letter of your own and put the names back into the answer:
+Now black out a letter. This is the one from above. Put your own in its place and put the names back
+into the answer:
 
 ```sh
-python3 examples/redact/redact.py --ai redact-ai letter.txt > safe.txt
-python3 examples/redact/redact.py --back letter.txt.private answer.txt
+python3 examples/redact/redact.py --ai redact-ai examples/redact/letter.txt > safe.txt
+python3 examples/redact/redact.py --back examples/redact/letter.txt.private answer.txt
 ```
 
-The private items stay in `letter.txt.private` on your computer. Read `safe.txt` before you send
-it: the AI left something private in 25 of the 250 texts.
+`answer.txt` is the answer that you saved. The private items stay in `letter.txt.private` on your
+computer. Read `safe.txt` before you send it: the AI left something private in 25 of the 250 texts.
 
 ## Your own rules
 
@@ -73,7 +78,9 @@ examples/redact/run.sh letters.csv
 python3 examples/redact/redact.py --ai letters-ai letter.txt > safe.txt
 ```
 
-frugl keeps some of your rows out of the training and scores your AI on them.
+frugl keeps some of your rows out of the training and scores your AI on them. 100 rows took 23
+minutes on the same 4 cores. Then add rows of the kind that it gets wrong and run it again. The AI
+above learned from 1,975.
 
 <sub>**The test.** A text is right if exactly the private characters are gone: nothing private is
 left and nothing else is missing. Private are names, street addresses, contact details, birth dates,
