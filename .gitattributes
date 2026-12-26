@@ -5,3 +5,7 @@
 
 # Qwen wrote this file with CRLF. As binary, a patch keeps it too.
 crates/frugl-train/tests/chat_templates/Qwen4-35B-A3B.jinja binary
+
+# GitHub does not know frugl yet and Rust's colours fit it best. The second
+# word keeps these files out of the language bar.
+*.frugl linguist-language=Rust linguist-detectable=false
