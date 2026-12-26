@@ -28,7 +28,7 @@ folder and were written before the first run. The adapter is in `out/adapter`.
 Your own reports work the same way: write `data/` in `prepare.py` from your file.
 
 The model is [granite-4.2-3b](https://huggingface.co/ibm-granite/granite-4.2-3b) by IBM (August 2026, Apache 2.0) with
-rank-16 LoRA on weights in 4 bits. The step plans 12.73 GiB:
+rank-16 LoRA on weights in 4 bits. The step plans 12.73 GiB. See it once `run.py` has fetched the model:
 
 ```sh
 cp injuries/train.frugl base/job.frugl
