@@ -1473,7 +1473,11 @@ mod tests {
             std::fs::write(folder.join("config.json"), "{}").unwrap();
             model_name(&folder.join(file))
         };
-        let shown = |folder: &str| dir.join(folder).to_str().map(String::from);
+        // Windows writes `/` in a path as `\`.
+        let shown = |folder: &str| {
+            let folder = std::path::absolute(dir.join(folder)).unwrap();
+            folder.to_str().map(String::from)
+        };
         let id = Some("o/m--x".to_string());
         assert_eq!(of("hub/models--o--m--x/snapshots/1a", WEIGHTS), id);
         assert_eq!(of("hub/models--o--m--x/snapshots/1a", INDEX), id);
