@@ -53,3 +53,19 @@ its architecture) and 23,969,792 for Nanbeige4.3-3B (`frugl new --lora 16`).
 | Nanbeige4.3-3B | 47.9 MB, bf16 | 43.2 | shared by both ways | 1.17 | 1.70 | 1.92 |
 
 The mark is met in bf16. A faster computer or shorter rows lower every number.
+
+## Part 5: the measurement, written before it
+
+- Model: [ytu-ce-cosmos/CulTURLU-Gemma3-1B](https://huggingface.co/ytu-ce-cosmos/CulTURLU-Gemma3-1B),
+  created on 15 December 2026, 1.0B weights. basil-1b does not run in frugl and
+  Nanbeige4.3-3B does not fit twice in the 15 GB of this machine.
+- `frugl new --lora 16 --batch 1` with `accumulate 4;`, so a step has 4 rows. A CPU is slower than
+  a GPU and a slow step makes the speedup look better. So the rows have the length of
+  32, 64, 128 or 256 tokens with which one process on 2 cores takes the time closest to 10.4 s a
+  step, the shorter step of the count.
+- One process: `frugl train` as it is, on cores 0 and 1 with 2 threads. Two processes: `--host` on
+  cores 0 and 1 and `--join` on 2 and 3 with 2 threads each, through `bench/relay.py` with
+  200 Mbit/s each way and 5 ms.
+- The time of a step is that of `--warmup 2`. 6 steps, and one, two, one, two in turns. The speedup is the
+  mean of one over the mean of two. Compiling is not counted.
+- Mark: at least 1.6.
