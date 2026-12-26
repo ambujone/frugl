@@ -843,6 +843,12 @@ multiply faster, and so does the matmul's input, as in mixed precision.
 Each product is then off by up to 2^-12 of its size. f16 holds every q4
 and bf16 weight but rounds a q8 one, which doubles that.
 
+On an NVIDIA GPU `frugl serve` also reads a prompt's attention on the
+tensor cores, in one kernel per layer that keeps the scores in the GPU's
+registers. To read a prompt, Qwen3-0.6B with q4 weights and a context of
+10,240 needs 160 MiB beside its weights and its cache instead of 325 MiB.
+The kernel rounds the queries and the output of the softmax to f16.
+
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
 bf16 weights, 3.320 with q8 and 3.494 with q4. SmolLM2-135M has 3.350,
