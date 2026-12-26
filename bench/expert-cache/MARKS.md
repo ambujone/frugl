@@ -58,3 +58,33 @@ five rounds, medians, peak memory.
 |---|---|
 | PASS | at least 0.8 of the speed of llama.cpp |
 | STOP | under 2 times frugl on the CPU |
+
+## Result of part 1: GO
+
+Routing of Qwen4-35B-A3B itself on 2026-12-26: `UD-IQ4_NL` of
+unsloth/Qwen4-35B-A3B-GGUF (created 2026-12-03, revision `3260a77`) in
+llama.cpp `9835ebd` on 4 CPU cores with 15 GiB of memory. `trace.cpp` wrote the
+picks and `count.py routes.txt 6346` counted them: 573,440 uses in texts 2 to
+8. The programs of frugl read 2,035.5 MB for a token in 2,417 launches and 30
+other calls.
+
+| Cache | Share of the experts | Uses that hit it |
+|---|---|---|
+| 1.69 GiB | 10% | 67.8% |
+| 3.38 GiB | 20% | 82.4% |
+| 5.06 GiB | 30% | 90.2% |
+| 6.75 GiB | 40% | 94.6% |
+| 8.44 GiB | 50% | 96.8% |
+| 10.46 GiB, what 13 GiB leaves | 62% | 98.1% |
+| 13.50 GiB | 80% | 99.3% |
+
+Of the 320 uses of a token 6.0 miss.
+
+| Answer to a miss | Tokens a second | Against frugl on the CPU, 4.9 |
+|---|---|---|
+| Copy at 6 GB/s | 24.1 | 4.9 times |
+| Copy at 12 GB/s | 24.7 | 5.0 times |
+| Compute on the CPU | 23.4 | 4.8 times |
+
+The copy is the better answer and the only one that part 2 builds. These are
+counts and no timings.
