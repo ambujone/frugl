@@ -1390,10 +1390,17 @@ impl Encoder<'_> {
             Split::Gpt2 { digits } => return self.encode_gpt2(text, digits, out),
             Split::Qwen2 => |s| qwen2_word_len(s, 1, false),
             Split::Llama3 => |s| qwen2_word_len(s, 3, false),
+            // Only spaces before a number end otherwise than with Llama 3's.
             Split::Groups => |s| {
-                let numbers = |c: char| Class::of(c) == Class::Number;
-                let end = s.find(numbers).filter(|&end| end > 0).unwrap_or(s.len());
-                qwen2_word_len(&s[..end], 3, false)
+                let mut after = s
+                    .char_indices()
+                    .skip_while(|c| Class::of(c.1) == Class::Space);
+                match after.next() {
+                    Some((end, c)) if end > 0 && Class::of(c) == Class::Number => {
+                        qwen2_word_len(&s[..end], 3, false)
+                    }
+                    _ => qwen2_word_len(s, 3, false),
+                }
             },
             Split::Qwen35 => |s| qwen2_word_len(s, 1, true),
             Split::Cased => |s| cased_word_len(s, 3, true),
@@ -2998,7 +3005,7 @@ mod tests {
                 r#"{{"type": "Split", "pattern": {{"Regex": "{pattern}"}}, "behavior": "Isolated", "invert": false}}"#
             )
         };
-        let tokens = |splits: &[&str]| {
+        let read = |splits: &[&str]| {
             let splits: Vec<String> = splits.iter().map(|p| split(p)).collect();
             let pre = format!(
                 r#"{{"type": "Sequence", "pretokenizers": [{},
@@ -3008,11 +3015,16 @@ mod tests {
             let text = json(&pre)
                 .replacen(r#""\u010a": 12"#, r#""\u010a": 12, "\u0120\u0120": 13"#, 1)
                 .replacen(r#""b c""#, r#""\u0120 \u0120", "b c""#, 1);
-            let tk = Tokenizer::parse_json(text.as_bytes()).unwrap();
-            tk.encoder().encode("ab  1212 a").unwrap()
+            Tokenizer::parse_json(text.as_bytes()).unwrap()
         };
-        assert_eq!(tokens(&GROUPS_PATTERNS), [7, 13, 11, 5, 6, 9]);
-        assert_eq!(tokens(&[LLAMA3_PATTERN]), [7, 4, 4, 11, 5, 6, 9]);
+        let tokens = |tk: &Tokenizer| tk.encoder().encode("ab  1212 a").unwrap();
+        let groups = read(&GROUPS_PATTERNS);
+        assert_eq!(tokens(&groups), [7, 13, 11, 5, 6, 9]);
+        assert_eq!(tokens(&read(&[LLAMA3_PATTERN])), [7, 4, 4, 11, 5, 6, 9]);
+        // Looking for a number from each word on would take minutes.
+        let start = std::time::Instant::now();
+        let long = groups.encoder().encode(&"ab a ".repeat(40_000)).unwrap();
+        assert!(long.len() >= 80_000 && start.elapsed().as_secs() < 20);
     }
 
     /// Llama 3's tokenizer splits words by its own pattern, takes a word
