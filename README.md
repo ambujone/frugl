@@ -126,7 +126,8 @@ example on the page needs no graphics card: the download and the training took 8
 processor cores. <sub>Test: [254 requests in nine kinds](examples/requests/README.md).</sub>
 
 Do you have a folder of sorted texts, such as mail? Give `frugl new` the folder and it prints
-the line that makes the file. [The guide](docs/guide.md#from-a-data-file-to-a-model) says what
+the line that makes the file. [Train on your spreadsheet](docs/train-on-your-spreadsheet.md)
+shows it in the terminal. [The guide](docs/guide.md#from-a-data-file-to-a-model) says what
 each kind of file needs.
 
 **Do you come from Unsloth, TRL or PyTorch?** Bring [your chats and LoRA
@@ -155,8 +156,8 @@ that uses OpenAI's Python package needs no other change:
 OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py
 ```
 
-The guide has [more on serving](docs/guide.md#serving). You can also
-[run it in Ollama](docs/guide.md#use-your-model-in-ollama).
+[Use your LLM in your app](docs/use-your-llm-in-your-app.md) has the lines for it. You can also
+[run it in Ollama](docs/run-your-model-in-ollama.md).
 
 ### Cut the bill of the AI that you use now
 
@@ -205,7 +206,8 @@ frugl fit Qwen/Qwen3-0.6B --task lora
 Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
 ```
 
-[See what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
+**35 billion parameters fit on a graphics card with 8 GB.** [See if your model fits on your
+GPU](docs/will-it-fit.md) or [pick your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
 with 8 to 64 GB and copy the command.
 
 ### Let your coding agent do it
@@ -233,6 +235,9 @@ reads.
 
 ### More ways to start
 
+- **Talk to a model of December 2026** with 4 billion parameters in 4.45 GiB of memory:
+  `frugl chat Nanbeige/Nanbeige4.3-3B --weights q4`. [Pick from the newest
+  models](docs/newest-models.md).
 - **You have a test and no examples?** [Train toward a higher
   score](docs/guide.md#training-with-a-reward-grpo) with your own test or a [ready-made
   one](examples/checkers) for code, JSON or SQL.
@@ -351,8 +356,8 @@ problems that frugl solves for you](docs/hard-problems.md).
   shape of every `let` and each error at its place.
 - **Your own optimizer.** [Muon takes 13 lines](docs/language.md#optimizers-that-see-the-whole-param)
   of frugl: `frugl train examples/muon/muon.frugl`
-- **Your own loss.** [Train on preference pairs with DPO](docs/guide.md#training-on-preferences-dpo).
-  The loss is a few lines in your program.
+- **Your own loss.** [You write 4 lines](docs/write-your-own-loss.md) and frugl works out every
+  gradient. You can also [train on preference pairs with DPO](docs/guide.md#training-on-preferences-dpo).
 
 More to run is in the [examples](examples/README.md), such as [a CNN that reads handwritten
 digits](examples/cnn/cnn.frugl). You can also [score HellaSwag, ARC and
@@ -420,7 +425,7 @@ The file is about a third of the size of f16. The guide says [which models expor
 way](docs/guide.md#use-your-model-in-ollama) and how the scores compare.
 
 **4. Use your own chats.** Put them in a file with [one on each
-line](docs/guide.md#fine-tuning-on-conversations). Then
+line](docs/fine-tune-on-your-chats.md). Then
 `frugl new chats.jsonl --job answers -o my-model` prints the commands to train, score and ask.
 
 A few hundred chats teach a style, such as the voice of a character. Do you want it to
@@ -431,7 +436,7 @@ questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for m
 
 Run [Claude Code on your own model](docs/claude-code.md). Stop a training and go on later.
 `--save` saves it every 10 minutes and on Ctrl-C. Train on [two NVIDIA
-GPUs](docs/guide.md#several-gpus) and without the CUDA toolkit. Take your model [to
+GPUs](docs/train-on-two-gpus.md) and without the CUDA toolkit. Take your model [to
 PyTorch](docs/guide.md#take-your-own-model-to-pytorch). [Everything that is
 new](https://github.com/ambujone/frugl/releases/tag/v0.5.14).
 
