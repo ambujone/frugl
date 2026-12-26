@@ -626,6 +626,19 @@ fn tops_of(p: &mut KernelProgram, b: BufferId, name: &str, origin: &Origin) -> (
     (tops, kernel(lb, vec![elems / row], tops_name(name), origin))
 }
 
+/// The scale that takes the largest magnitude in `b` to [`TOP`], in the
+/// buffer returned, and the kernels that compute it.
+pub(crate) fn scale_by(
+    p: &mut KernelProgram,
+    b: BufferId,
+    name: &str,
+    origin: &Origin,
+) -> (BufferId, Vec<Kernel>) {
+    let (tops, find) = tops_of(p, b, name, origin);
+    let (scale, store) = scale_of(p, tops, name, origin);
+    (scale, vec![find, store])
+}
+
 /// A buffer of the scale that takes the largest of `tops` to [`TOP`] and of
 /// the inverse of that scale, and the kernel that computes both. The scale
 /// of a value with an infinity takes the largest f32 value there.

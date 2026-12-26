@@ -19,10 +19,10 @@
 //! kernels around them. So a plan that computes an activation again gets the
 //! same bits.
 
-use crate::half::{GEMV_ROWS, copy, factors, stored, temp};
-use crate::schedule::is_view;
-use crate::{BufKind, BufferId, Gemm, Kernel, KernelBody, KernelProgram};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Phase};
+use crate::half::{GEMV_ROWS, copy, factors, scale_by, stored, temp};
+use crate::schedule::{access, is_view};
+use crate::{BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Pass, Reg};
+use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Phase};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::discriminant;
@@ -40,6 +40,7 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
     if !backward || only_loss {
         return;
     }
+    logits(p, g);
     let values = Values::of(g);
     if values.shared.is_empty() {
         return;
@@ -117,6 +118,96 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
     }
 }
 
+/// Stores the gradient of the logits in f16 only, if frozen weights of the
+/// head multiply it and nothing else reads it. No value of it is larger than
+/// the gradient of its row's loss, which each is multiplied by, so its scale
+/// is known before the kernel that computes it runs. That kernel stores half
+/// the bytes and nothing goes over them again to round them.
+fn logits(p: &mut KernelProgram, g: &Graph) {
+    let mut i = 0;
+    while i < p.kernels.len() {
+        let before = logits_of(p, g, i).unwrap_or_default();
+        let at = i;
+        i += before.len() + 1;
+        p.kernels.splice(at..at, before.into_iter().map(Arc::new));
+    }
+}
+
+/// Does what [`logits`] says for kernel `i` and returns the kernels to run
+/// before it, or changes nothing.
+fn logits_of(p: &mut KernelProgram, g: &Graph, i: usize) -> Option<Vec<Kernel>> {
+    let k = &p.kernels[i];
+    let is_grad = |n: &&NodeId| matches!(g.node(**n).op, Op::SoftmaxXentBwd { .. });
+    k.nodes.iter().find(is_grad)?;
+    let KernelBody::Loop(l) = &k.body else {
+        return None;
+    };
+    // The first pass loads the gradient of the row's loss, as the last of its
+    // sums, and the second stores the products with it.
+    let [first, second, ..] = &l.passes[..] else {
+        return None;
+    };
+    let ([.., by], [store]) = (&first.reductions[..], &second.stores[..]) else {
+        return None;
+    };
+    let of = |pass: &Pass, r: Reg| pass.insts.iter().find(|x| x.0 == r).map(|x| x.1.clone());
+    let Some(Inst::Load(from)) = of(first, by.value) else {
+        return None;
+    };
+    let times =
+        matches!(of(second, store.value)?, Inst::Binary(BinaryOp::Mul, _, r) if r == by.acc);
+    let b = store.access.buf;
+    let uses = |k: &Kernel| k.reads().contains(&b) || k.writes().contains(&b);
+    let users: Vec<usize> = (0..p.kernels.len())
+        .filter(|&u| u != i && uses(&p.kernels[u]))
+        .collect();
+    let by_weights = |u: &usize| match &p.kernels[*u].body {
+        KernelBody::Gemm(m) => {
+            m.a.buf == b
+                && narrow(m.b.dtype)
+                && p.buffer(m.b.buf).kind == BufKind::Param
+                && fits(p, m, 0)
+        }
+        _ => false,
+    };
+    let only = times
+        && p.buffer(b).kind == BufKind::Temp
+        && p.buffer(b).dtype == DType::F32
+        && p.outputs.iter().all(|(_, o)| *o != b)
+        && p.buffer(from.buf).dtype == DType::F32
+        && !k.reads().contains(&b);
+    if users.is_empty() || !only || !users.iter().all(by_weights) {
+        return None;
+    }
+    let (name, origin) = (p.buffer(b).name.clone(), k.origin.clone());
+    let (scale, mut before) = scale_by(p, from.buf, &name, &origin);
+    p.buffers[b.index()].dtype = DType::F16;
+    let KernelBody::Loop(l) = &mut p.kernel_mut(i).body else {
+        unreachable!("kernel {i} is a loop")
+    };
+    let [factor, scaled] = [0, 1].map(|n| Reg((l.regs.len() + n) as u32));
+    l.regs.extend([DType::F32; 2]);
+    let (rows, first) = (l.outer.len(), &mut l.passes[0]);
+    let by = first.reductions.last_mut().expect("found above");
+    first.insts.extend([
+        (factor, Inst::Load(access(scale, 0, vec![0; rows]))),
+        (scaled, Inst::Binary(BinaryOp::Mul, by.value, factor)),
+    ]);
+    by.value = scaled;
+    for u in users {
+        let KernelBody::Gemm(m) = &p.kernels[u].body else {
+            unreachable!("kernel {u} is a GEMM")
+        };
+        let key = ([Some(scale), None], [m.alpha, m.beta]);
+        let (f, store) = factors(p, format!("factors of {name}"), key, &origin);
+        before.push(store);
+        if let KernelBody::Gemm(m) = &mut p.kernel_mut(u).body {
+            (m.a.dtype, m.factors) = (DType::F16, Some(f));
+        }
+    }
+    Some(before)
+}
+
 /// The values of a graph that frozen weights multiply.
 struct Values {
     /// A number for each node, the same for a node and a copy that computes
@@ -129,42 +220,7 @@ struct Values {
 
 impl Values {
     fn of(g: &Graph) -> Values {
-        fn args<'a>(n: &'a Node, number: &'a [usize]) -> impl Iterator<Item = usize> {
-            n.args.iter().map(|a| number[a.index()])
-        }
-        // The last node with a number of its own for each hash of an op and its
-        // arguments, and the one before each of them with the same hash.
-        let mut last: HashMap<u64, usize> = HashMap::new();
-        let mut before: Vec<Option<usize>> = vec![None; g.nodes.len()];
-        let mut number: Vec<usize> = Vec::with_capacity(g.nodes.len());
-        let mut count = 0;
-        for (i, n) in g.nodes.iter().enumerate() {
-            let mut h = DefaultHasher::new();
-            discriminant(&n.op).hash(&mut h);
-            args(n, &number).for_each(|a| h.write_usize(a));
-            let same = |m: &Node| {
-                args(n, &number).eq(args(m, &number))
-                    && n.ty == m.ty
-                    && match (&n.op, &m.op) {
-                        (Op::Const(a), Op::Const(b)) => a.to_bits() == b.to_bits(),
-                        (a, b) => a == b,
-                    }
-            };
-            let first = last.entry(h.finish()).or_insert(i);
-            let mut alike = (*first != i).then_some(*first);
-            while let Some(m) = alike.filter(|&m| !same(&g.nodes[m])) {
-                alike = before[m];
-            }
-            number.push(match alike {
-                Some(m) => number[m],
-                None => {
-                    before[i] = (*first != i).then_some(*first);
-                    *first = i;
-                    count += 1;
-                    count - 1
-                }
-            });
-        }
+        let (number, count) = numbers(g);
         let mut shared: HashSet<usize> = by_frozen(g).map(|x| number[x]).collect();
         // A copy for one matmul saves nothing.
         let mut matmuls = vec![0; count];
@@ -198,6 +254,67 @@ impl Values {
         (nodes.iter().map(|&n| g.node(n)))
             .any(|n| matches!(n.op, Op::MatMul { .. }) && n.args.iter().any(shared))
     }
+}
+
+/// A number for each node, the same for a node and a copy that computes its
+/// value again, and the count of the numbers.
+fn numbers(g: &Graph) -> (Vec<usize>, usize) {
+    fn args<'a>(n: &'a Node, number: &'a [usize]) -> impl Iterator<Item = usize> {
+        n.args.iter().map(|a| number[a.index()])
+    }
+    // The last node with a number of its own for each hash of an op and its
+    // arguments, and the one before each of them with the same hash.
+    let mut last: HashMap<u64, usize> = HashMap::new();
+    let mut before: Vec<Option<usize>> = vec![None; g.nodes.len()];
+    let mut number: Vec<usize> = Vec::with_capacity(g.nodes.len());
+    let mut count = 0;
+    for (i, n) in g.nodes.iter().enumerate() {
+        let mut h = DefaultHasher::new();
+        discriminant(&n.op).hash(&mut h);
+        args(n, &number).for_each(|a| h.write_usize(a));
+        let same = |m: &Node| {
+            args(n, &number).eq(args(m, &number))
+                && n.ty == m.ty
+                && match (&n.op, &m.op) {
+                    (Op::Const(a), Op::Const(b)) => a.to_bits() == b.to_bits(),
+                    (a, b) => a == b,
+                }
+        };
+        let first = last.entry(h.finish()).or_insert(i);
+        let mut alike = (*first != i).then_some(*first);
+        while let Some(m) = alike.filter(|&m| !same(&g.nodes[m])) {
+            alike = before[m];
+        }
+        number.push(match alike {
+            Some(m) => number[m],
+            None => {
+                before[i] = (*first != i).then_some(*first);
+                *first = i;
+                count += 1;
+                count - 1
+            }
+        });
+    }
+    (number, count)
+}
+
+/// For the gradient of a softmax cross-entropy, the node of the losses of
+/// the same logits and targets, also if a budget computes the logits again.
+pub(crate) fn losses(g: &Graph) -> Vec<Option<NodeId>> {
+    let (number, _) = numbers(g);
+    let same = |a: &[NodeId], b: &[NodeId]| {
+        let of = |n: &NodeId| number[n.index()];
+        a.iter().map(of).eq(b.iter().map(of))
+    };
+    let mut losses: Vec<Option<NodeId>> = vec![None; g.nodes.len()];
+    for (i, n) in g.nodes.iter().enumerate() {
+        if let Op::SoftmaxXentBwd { classes } = n.op {
+            losses[i] = (g.nodes[..i].iter())
+                .position(|l| l.op == (Op::SoftmaxXent { classes }) && same(&l.args, &n.args[..2]))
+                .map(|l| NodeId(l as u32));
+        }
+    }
+    losses
 }
 
 /// The values of the forward pass that [`share`] may store in f16, as node

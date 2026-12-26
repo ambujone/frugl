@@ -316,13 +316,11 @@ fn qwen2_expert_lora_trains_as_planned() {
 }
 
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
-/// arena, where its GEMMs widen them. The most is for the gradient of the
-/// logits that the LM head multiplies. The step rounds it to f16 there, 2
-/// bytes per logit, with a slice of the LM head in f16. Qwen3-30B-A3B at
-/// 4 x 128 tokens needs 156 MiB for it. Weights in f32 widen nothing.
+/// arena, where its GEMMs widen them. The most is for the LM head, in f32 for
+/// an evaluation. Weights in f32 widen nothing.
 #[test]
 fn cuda_steps_count_memory_outside_the_arena() {
-    let (v, c, rows, tokens) = (4096, 32, 2, 32);
+    let (v, c) = (4096, 32);
     let qwen3 = include_str!("qwen3_moe_config.json");
     let m = program(
         qwen3,
@@ -337,8 +335,7 @@ fn cuda_steps_count_memory_outside_the_arena() {
         t.fit_for(None, Target::Cuda).unwrap().outside
     };
     assert_eq!(outside(Weights::F32), 0);
-    let logits = 2 * rows * tokens * v;
-    assert_eq!(outside(Weights::Q4), logits + 2 * v * c + 20);
+    assert_eq!(outside(Weights::Q4), 4 * v * c);
 }
 
 /// `frugl export --merge-lora` adds the trained updates to the weights of

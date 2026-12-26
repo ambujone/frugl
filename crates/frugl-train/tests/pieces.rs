@@ -299,21 +299,21 @@ fn little_recomputation_comes_before_the_pieces() {
 
 const HALVES: &str = "freeze wte, head; store q4 for frozen;";
 
-/// A CUDA budget counts the memory that the gradient of the logits takes
-/// outside the arena for the plan that is made, so a plan in pieces counts
-/// that of a piece.
+/// A CUDA budget counts the memory outside the arena: here the largest slice
+/// of a frozen weight. The gradient of the logits is no part of it, as
+/// one kernel stores it in f16 in the arena, also in pieces.
 #[test]
-fn a_cuda_budget_counts_the_logits_of_a_piece() {
+fn a_cuda_budget_counts_the_memory_outside_the_arena() {
     let fit = |budget| trainer(OWN, MASKED, HALVES).fit_for(budget, Target::Cuda);
     let whole = fit(None).unwrap();
     let Err(FitError::TooBig { best, .. }) = fit(Some(1)) else {
         panic!("a budget of 1 byte fits")
     };
     let how = best.pieces.unwrap();
-    // The gradient in f16 next to a slice of the head in f16.
-    let head = 2 * 8192 * 16 + 20;
-    assert_eq!(whole.outside, how.logits / 2 + head);
-    assert_eq!(best.outside, how.piece / 2 + head);
+    assert!(how.piece < how.logits);
+    // The head in f32, as the evaluation multiplies by it.
+    let head = 4 * 8192 * 16;
+    assert_eq!([whole.outside, best.outside], [head; 2]);
     let least = fit(Some(best.total_bytes())).unwrap();
     assert_eq!(least.total_bytes(), best.total_bytes());
     assert!(fit(Some(best.total_bytes() - 1)).is_err());
@@ -345,8 +345,8 @@ fn least_on_gpu(t: &Trainer) -> Fit {
     least
 }
 
-/// A step for short rows takes no more memory outside the arena than the
-/// program's step, which the budget counted. Here the logits of 2 rows of
+/// A step for short rows takes no more memory than the program's step, which
+/// the budget counted, in the arena and outside it. Here the logits of 2 rows of
 /// 128 tokens are too small to cut and larger than a piece of the program's.
 #[test]
 fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
@@ -362,24 +362,18 @@ fn a_step_for_short_rows_keeps_to_the_cuda_budget() {
     let (whole, all) = lengths(None);
     let best = least_on_gpu(&trainer(OWN, MASKED, HALVES));
     let (cut, some) = lengths(Some(best.total_bytes()));
-    assert!(cut.pieces.is_some() && cut.outside < whole.outside);
+    assert!(cut.pieces.is_some() && cut.outside == whole.outside);
     assert_eq!((&all[..], &some[..]), (&[128, 256][..], &[256][..]));
-    // Room in the arena is no room outside it.
     let mut wide = cut.clone();
     wide.plan.layout.transient_bytes = whole.plan.layout.transient_bytes;
     let within = |fit: &frugl_plan::Fit| {
         let mut t = Trainer::from_texts(&m, &[&rows, &rows]).unwrap();
         t.add_short_steps(&m, fit, u64::MAX).unwrap()
     };
-    assert_eq!(within(&wide), [256]);
-    wide.outside = whole.outside;
     assert_eq!(within(&wide), [128, 256]);
-    // Whole logits in a step for short rows are faster than pieces, so a
-    // budget that has room for them outside the arena keeps it for them.
-    let room = best.total_bytes() - best.outside + whole.outside;
-    let (roomy, _) = lengths(Some(room));
-    assert!(roomy.pieces.is_some() && roomy.total_bytes() <= room);
-    assert_eq!(roomy.outside, whole.outside);
+    // Room in the arena is no room outside it.
+    wide.outside = 0;
+    assert_eq!(within(&wide), [256]);
 }
 
 /// Room for whole logits in steps for short rows moves no weights to host

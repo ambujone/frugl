@@ -8,11 +8,12 @@ use crate::kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
-use crate::shared::share;
+use crate::shared::{losses, share};
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
     TensorType, UnaryOp, Update, contiguous_strides, dropout,
 };
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -709,6 +710,11 @@ struct Sched<'g> {
     scales: Vec<Option<Scaled>>,
     /// What [`factors`] finds for each node.
     factors: Vec<f32>,
+    /// What [`losses`] finds for each node, for a target with CUDA.
+    losses: Vec<Option<NodeId>>,
+    /// The buffer with the row maxima and sums of exps that each of
+    /// `losses` leaves for its gradient.
+    row_sums: HashMap<NodeId, BufferId>,
     /// Uses of each node, as [`Graph::use_counts`] counts them.
     uses: Vec<usize>,
     /// The number of buffers before each node was scheduled, so node `i`
@@ -770,6 +776,11 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
         picked: picked(g),
         filled: filled(g),
         in_place: puts_in_place(g),
+        losses: match target.cuda() {
+            true => losses(g),
+            false => vec![None; g.nodes.len()],
+        },
+        row_sums: HashMap::new(),
         uses: g.use_counts(),
         made: Vec::with_capacity(g.nodes.len() + 1),
         param_buf: Vec::new(),
@@ -2902,6 +2913,17 @@ impl Sched<'_> {
                 let a = lb.bin(BinaryOp::Add, m, ls);
                 let o = lb.bin(BinaryOp::Sub, a, xt);
                 lb.store(access(out, 0, contiguous(&outer)), o, false);
+                // On a GPU with CUDA the gradient reads the maximum and the
+                // sum of each row here and needs no pass of its own for them.
+                // Reading the logits is all the time that it takes there.
+                if self.losses.contains(&Some(id)) {
+                    let two = TensorType::new(out_dt, [&outer[..], &[2]].concat());
+                    let sums = self.temp(format!("sums of {}", name()), &two, &src.origin);
+                    let (_, strides, _) = row_view(&View::whole(sums, &two.shape));
+                    lb.store(access(sums, 0, strides.clone()), m, false);
+                    lb.store(access(sums, 1, strides), s, false);
+                    self.row_sums.insert(id, sums);
+                }
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
             }
@@ -2930,23 +2952,48 @@ impl Sched<'_> {
                     ..access(lg.buf, lg.offset, rs)
                 };
                 lb.def(out_dt, Inst::Load(chk));
+                let known = self.losses[id.index()].map(|l| {
+                    let two = [&outer[..], &[2]].concat();
+                    let (_, strides, _) = row_view(&View::whole(self.row_sums[&l], &two));
+                    let [m, s] = [0, 1].map(|at| {
+                        let at = access(self.row_sums[&l], at, strides.clone());
+                        lb.def(out_dt, Inst::Load(at))
+                    });
+                    let by = lb.load_same(&dl, lty.dtype);
+                    // Sums of one value, which the next pass can read.
+                    [m, s, by].map(|r| lb.reduce(ReduceOp::Sum, r))
+                });
                 // As a softmax, the pass that sums the exps keeps them in
                 // the output and the next pass divides them. Computing
                 // them again there is slow for a large vocabulary. The
                 // output is f32, since `check_dtypes` lets only casts and
                 // views make a narrow value, so no exp is rounded there.
-                let (_, s, e) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
-                lb.store(access(out, 0, os.clone()), e, false);
-                lb.pass(vec![c]);
-                let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
-                let p = lb.bin(BinaryOp::Div, e, s);
+                let p = match known {
+                    Some([m, s, _]) => {
+                        lb.pass(vec![c]);
+                        let x = lb.load_same(&Val::View(lg), lty.dtype);
+                        let d = lb.bin(BinaryOp::Sub, x, m);
+                        let e = lb.un(UnaryOp::Exp, d);
+                        lb.bin(BinaryOp::Div, e, s)
+                    }
+                    None => {
+                        let (_, s, e) = max_sum_exp(&mut lb, &lg, lty.dtype, c);
+                        lb.store(access(out, 0, os.clone()), e, false);
+                        lb.pass(vec![c]);
+                        let e = lb.def(out_dt, Inst::Load(access(out, 0, os.clone())));
+                        lb.bin(BinaryOp::Div, e, s)
+                    }
+                };
                 let t = lb.load(&tg, DType::I32, with_zero);
                 let j = lb.def(DType::I32, Inst::Index(outer.len()));
                 let hit = lb.bin(BinaryOp::Eq, j, t);
                 let one = lb.def(out_dt, Inst::Const(1.0));
                 let pm = lb.bin(BinaryOp::Sub, p, one);
                 let q = lb.def(out_dt, Inst::Select(hit, pm, p));
-                let dd = lb.load(&dl, lty.dtype, with_zero);
+                let dd = match known {
+                    Some([.., by]) => by,
+                    None => lb.load(&dl, lty.dtype, with_zero),
+                };
                 let o = lb.bin(BinaryOp::Mul, q, dd);
                 lb.store(access(out, 0, os.clone()), o, false);
                 if v > c {
