@@ -129,6 +129,11 @@ impl AgentProcess {
         if !dir.as_os_str().is_empty() {
             shell.current_dir(dir);
         }
+        // A proxy of the user does not reach this address.
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        for (name, other) in [("NO_PROXY", "no_proxy"), ("no_proxy", "NO_PROXY")] {
+            shell.env(name, without_proxy(var(name).or_else(|| var(other))));
+        }
         let mut child = shell
             .env("OPENAI_BASE_URL", url)
             .env("OPENAI_API_KEY", "none")
@@ -203,6 +208,16 @@ impl AgentProcess {
     }
 }
 
+/// The hosts `old` that need no proxy and this computer. A `*` stands for all
+/// hosts only if it is alone.
+fn without_proxy(old: Option<String>) -> String {
+    match old {
+        None => "127.0.0.1".into(),
+        Some(old) if old.trim() == "*" => old,
+        Some(old) => format!("{old},127.0.0.1"),
+    }
+}
+
 /// Reads `pipe` to its end on a thread, which then drops `open`. The text can
 /// be read meanwhile.
 fn collect(mut pipe: impl Read + Send + 'static, open: Sender<()>) -> Arc<Mutex<Vec<u8>>> {
@@ -254,6 +269,14 @@ mod tests {
         assert_eq!(run.rows[1], AgentRow::new(&[1, 2, 4, 5], &[7]));
         assert_eq!(run.rows[2], AgentRow::new(&[1, 2, 4, 5], &[8]));
         assert_eq!(run.written(), 5);
+    }
+
+    #[test]
+    fn this_computer_needs_no_proxy() {
+        let hosts = |old: &str| without_proxy(Some(old.into()));
+        assert_eq!(without_proxy(None), "127.0.0.1");
+        assert_eq!(hosts("a.example,b"), "a.example,b,127.0.0.1");
+        assert_eq!(hosts("*"), "*");
     }
 
     /// Waits until `p` ended, for at most ten seconds.
