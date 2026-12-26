@@ -153,3 +153,48 @@ No K comes to 2.5 times. Outer took fewer steps, so the LoRA job uses it.
 
 2 and 8 workers were not run, though the marks promise them. The job allowed two hours for this part and they
 were over. The marks choose the way to average from 4 workers, so the decision does not change.
+
+## Part 1a: the LoRA job
+
+A step on 4 cores takes 1.81 s, so the rows keep 64 tokens. All runs use the portable GEMM and seed 1.
+The held-out loss is 3.754 before training. One worker has 3.279, 3.301, 3.265, 3.257 and **3.2567** after 50,
+100, 150, 200 and 250 steps.
+
+| 4 workers, outer | after 50 steps | after 100 steps | A1: at most 3.2567 in 100 steps | A2: MB a second, 34.7 MB for each exchange |
+|---|---|---|---|---|
+| K = 10 | 3.351 | 3.317 | missed | 1.92, missed |
+| K = 50 | 3.267 | 3.2579 | missed | 0.38 |
+| K = 100 | | **3.229** | **met** | **0.19, met** |
+| one worker, batch 4 times as large | 3.251 | 3.202 | met in 50 steps | exchange at every step |
+
+**A1 and A2 are met with K = 100.** This is weak proof:
+
+- It is one seed and one exchange, after the last step that counts. Outer goes 1.33 times as far as the average
+  change at the first exchange. Plain averages were not run on this job.
+- The loss of the one worker moves by up to 0.036 from one look to the next. K = 100 passes by 0.027 and K = 50
+  misses by 0.001.
+- The smaller K did worse here and better in the small job, where K = 100 gives 1.25 times and not 2.5.
+- The workers exchanged f32. A2 counts bf16, whose rounding was not tried.
+
+A2 ends at faster computers. An exchange of 34.7 MB in 100 steps stays under 1 MB a second as long as a step
+takes 0.35 s or more. An M4 at the speed that `two-computers.md` counts with takes 0.23 s for these rows (1.5 MB a
+second) and 3.7 s for rows of 1,024 tokens (0.09).
+
+# The decision: STOP
+
+| Mark | Result |
+|---|---|
+| A1 | met with K = 100 only, one seed |
+| A2 | met with K = 100, 0.19 MB a second |
+| B1 | **missed**: with K = 100 the job has 1 piece for each worker and needs 289 |
+| B2 | met on a CPU, 1.00 times by the mean and 1.06 by the median |
+| B3 | met on x86-64 Linux |
+
+The part with trust ends at B1. Even without that mark it would not carry the sentence at the top, as the code
+for Windows and Mac calls another `exp` than that for x86-64 Linux.
+
+The smaller job without trust, for people who know each other, is what
+[onepool](https://github.com/one-pool/onepool) does by its README, which is all we looked at: LoRA on mixed
+computers in one network, about 100 steps between exchanges, changes sent in int8 and a command with a code. The
+only K that passed here is the same 100. Nothing measured here is better in a way that a user feels, so it is not
+built either.
