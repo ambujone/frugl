@@ -16,7 +16,8 @@
 //!     --emulate      build the step as C and run it on the CPU
 //!
 //! The step is the one that `frugl train` runs. It needs no weights and no
-//! tokens: all of them are zero, which changes no kernel. The times of the
+//! tokens: all of them are zero, which changes no kernel. Inputs of floats
+//! are 1, since a loss divides by the sum of `batch.mask`. The times of the
 //! kernels come from CUDA events between them, in steps after those whose
 //! whole time is measured without any. Rows are sums over one step.
 
@@ -134,8 +135,13 @@ int main(void)
     size_t before = in_use();
     printf("before %zu\n", before);
 #endif
-    for (i = 0; i < STEP_NUM_INPUTS; i++)
-        inputs[i] = calloc(1, step_inputs[i].bytes);
+    for (i = 0; i < STEP_NUM_INPUTS; i++) {
+        float *x = (float *)calloc(1, step_inputs[i].bytes);
+        size_t j;
+        for (j = 0; step_inputs[i].dtype == FRUGL_F32 && j < step_inputs[i].bytes / 4; j++)
+            x[j] = 1.0f;
+        inputs[i] = x;
+    }
     for (i = 0; i < STEP_NUM_SCALARS; i++)
         scalars[i] = 1e-4f;
     for (s = -2; s < 2 * STEPS; s++) {
@@ -413,6 +419,39 @@ mod tests {
         a.budget = Some(fit.outside);
         let e = planned(&a).err().unwrap();
         assert!(e.contains("outside"), "{e}");
+        std::fs::remove_file(&a.program).unwrap();
+    }
+
+    /// A mask of zeros made the loss 0 / 0. The next step then picked an
+    /// expert with NaN and failed with error 1.
+    #[test]
+    fn a_mixture_of_experts_runs_without_data() {
+        let config = include_str!("../../frugl-train/tests/qwen4_moe_config.json");
+        let new = frugl_train::NewOptions {
+            batch: 1,
+            context: 11,
+            file: "moe.frugl".into(),
+            sharded: false,
+            lora: Some(frugl_train::Lora::new(
+                2,
+                frugl_train::Lora::targets("q,k,v,o").unwrap(),
+            )),
+            tune: frugl_train::Tune::Chat,
+        };
+        let name = format!("frugl-cuda-times-moe-{}.frugl", std::process::id());
+        let program = std::env::temp_dir().join(name);
+        let src = frugl_train::hf_program(config.as_bytes(), &new).unwrap();
+        assert!(src.contains("sum(batch.mask)"));
+        std::fs::write(&program, src).unwrap();
+        let a = Args {
+            program,
+            weights: Weights::Q4,
+            budget: None,
+            steps: 2,
+            top: 1,
+            emulate: true,
+        };
+        run(&a).unwrap();
         std::fs::remove_file(&a.program).unwrap();
     }
 }
