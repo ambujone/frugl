@@ -132,11 +132,12 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
     let is = |name: &str, want: &str| v.get(name).is_none_or(|x| x.as_str() == Some(want));
     let number = |v: &Json, name: &str| v.get(name).and_then(Json::as_u64);
     if let Some(method) = v.get("quant_method") {
-        // Inkling 2 gives no groups.
+        // Inkling 2 and Flint give no groups.
         if matches!(method.as_str(), Some("modelopt" | "compressed-tensors")) {
+            // The second name says that only the weights have 4 bits.
+            let algo = v.get("quant_algo").and_then(Json::as_str);
             return groups(v).all(float_group)
-                && (groups(v).next().is_some()
-                    || v.get("quant_algo").and_then(Json::as_str) == Some("NVFP4"));
+                && (groups(v).next().is_some() || matches!(algo, Some("NVFP4" | "W4A16_NVFP4")));
         }
         // MXFP8 has a factor for 32 values of a row.
         let mx = v.get("scale_fmt").and_then(Json::as_str) == Some("ue8m0");

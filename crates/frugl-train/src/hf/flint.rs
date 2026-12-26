@@ -10,9 +10,12 @@
 
 use super::gemma3::{count, flag, full_layers, positive};
 use super::{LORA_FN, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped};
-use super::{linear, list, lora_consts, not_quantized, refused, store_except, train_block, usage};
+use super::{
+    linear, list, lora_consts, readable_weights, refused, store_except, train_block, usage,
+};
 use crate::Weights;
 use crate::json::Json;
+use crate::quantized::{self, Reads};
 
 /// The `max_position_embeddings` of a config that has none.
 pub(super) const POSITIONS: u64 = 262_144;
@@ -66,7 +69,8 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// Reads `config` as transformers' `FlintConfig` does, with its defaults for
 /// the fields that a config leaves out.
 fn read(j: &Json) -> Result<Config, String> {
-    not_quantized(j)?;
+    // MLX names the experts of a mixture in another way.
+    readable_weights(j, |v| quantized::known(Reads::Floats, v))?;
     let layers = count(j, "num_hidden_layers", 49)?;
     let (heads, kv_heads) = (
         count(j, "num_attention_heads", 32)?,
@@ -517,6 +521,14 @@ mod tests {
         let rope = r#""rope_parameters": {"rope_type": "default", "rope_theta": 5e5},"#;
         let c = read(&Json::parse(flint(rope).as_bytes()).unwrap()).unwrap();
         assert_eq!(c.theta, 5e5);
+        // RecursiveSI publishes the same tensors in NVFP4 too.
+        let packed = r#""quantization_config": {"quant_method": "modelopt",
+            "quant_algo": "W4A16_NVFP4", "kv_cache_quant_algo": null, "group_size": 16,
+            "exclude_modules": ["model.embed_tokens", "*.mlp.gate"]},"#;
+        assert_eq!(
+            hf_program(flint(packed).as_bytes(), &opts(None)).unwrap(),
+            src
+        );
     }
 
     #[test]
@@ -581,7 +593,11 @@ mod tests {
                 "{\"type\": \"linear\", \"factor\": 2.0}",
                 "`rope_parameters.rope_type`",
             ),
-            ("quantization_config", "{}", "`quantization_config` is set"),
+            (
+                "quantization_config",
+                r#"{"group_size": 64, "bits": 4, "mode": "affine"}"#,
+                "`quantization_config` is set: the weights are quantized as affine",
+            ),
         ] {
             let Json::Obj(mut c) = Json::parse(flint("").as_bytes()).unwrap() else {
                 unreachable!()
