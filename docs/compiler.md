@@ -354,16 +354,20 @@ no `cc`. Each instruction of a loop has a piece of code that is compiled with
 frugl. A loop runs its instructions one after the other on up to 1,024
 elements at a time, so picking the piece is shared by all of them
 (`loops.rs`). Several short rows go together if they do not depend on each
-other. A matrix product packs B and computes blocks of 6 rows and 16 columns in
-registers (`gemm.rs`). On x86-64 both use AVX2 if the processor has it. No
-machine code is written at run time. Every sum adds in the interpreter's
-order, so the bits are those of the interpreter and of the C with the
-portable GEMM.
+other. A matrix product packs B once for all threads and computes blocks of 6
+rows and 16 columns in registers (`gemm.rs`). A convolution and its two
+gradients keep the sums of 6 elements of 16 channels there and read one packed
+copy of the filters (`conv.rs`). On x86-64 all of them use AVX2 if the
+processor has it, and with AVX-512 a matrix product has blocks of 12 rows and
+32 columns. No machine code is written at run time. Every sum adds in the
+interpreter's order, so the bits are those of the interpreter and of the C with
+the portable GEMM.
 
 If the computer has Accelerate or OpenBLAS, frugl loads it (`own.rs` in
 `crates/frugl-train`) and `blas.rs` hands it the matrix products in
-blocks. The library adds in an order of its own, so the bits are
-then those of the library. `--portable-gemm` keeps to frugl's own product.
+blocks. Where dot products are faster, as for the next token of a sampler, it
+computes these instead. The library adds in an order of its own, so the bits
+are then those of the library. `--portable-gemm` keeps to frugl's own product.
 
 ### On a GPU
 
