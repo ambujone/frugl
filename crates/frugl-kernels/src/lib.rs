@@ -49,6 +49,9 @@ pub struct Step {
     loss: Option<u64>,
     blas: Option<Blas>,
     threads: usize,
+    /// Threads split a matrix product or a convolution from this many
+    /// multiply-adds on.
+    min_flops: usize,
     pool: Mutex<Pool>,
 }
 
@@ -95,13 +98,32 @@ impl Step {
     /// `threads` threads, the caller included. The matrix products run in
     /// `blas` if there is one.
     pub fn new(p: &KernelProgram, addr: &[u64], threads: usize, blas: Option<Blas>) -> Step {
+        Step::split_from([MIN_WORK, MIN_FLOPS], p, addr, threads, blas)
+    }
+
+    /// [`Step::new`] with small kernels split too, for tests of the threads
+    /// on small programs.
+    #[doc(hidden)]
+    pub fn new_split(p: &KernelProgram, addr: &[u64], threads: usize, blas: Option<Blas>) -> Step {
+        Step::split_from([0, 0], p, addr, threads, blas)
+    }
+
+    fn split_from(
+        [min_work, min_flops]: [usize; 2],
+        p: &KernelProgram,
+        addr: &[u64],
+        threads: usize,
+        blas: Option<Blas>,
+    ) -> Step {
         let at = |b: &frugl_sched::BufferId| addr[b.index()];
         let loss = p.outputs.iter().find(|(name, b)| {
             let b = p.buffer(*b);
             name == "loss" && b.dtype == DType::F32 && b.elems == 1
         });
         Step {
-            kernels: p.kernels.iter().map(|k| Ready::new(p, addr, k)).collect(),
+            kernels: (p.kernels.iter())
+                .map(|k| Ready::new(p, addr, k, min_work))
+                .collect(),
             inputs: (p.inputs.iter())
                 .map(|b| (at(b), p.buffer(*b).bytes() as usize))
                 .collect(),
@@ -111,6 +133,7 @@ impl Step {
             loss: loss.map(|(_, b)| at(b)),
             blas,
             threads: threads.max(1),
+            min_flops,
             pool: Mutex::new(Pool::new(threads)),
         }
     }
@@ -186,7 +209,7 @@ impl Step {
             // SAFETY: as above.
             Ready::Gemm(g, at) => unsafe { self.gemm(g, at, arena, &bad) },
             Ready::Conv(c, at) => {
-                let split = c.work() >= MIN_FLOPS;
+                let split = c.work() >= self.min_flops;
                 // SAFETY: as above.
                 self.rows(split, conv::parts(c), |lo, hi| unsafe {
                     let [a, b, out] = at.map(|at| arena.at::<f32>(at));
@@ -257,7 +280,7 @@ impl Step {
                 }
             }
         };
-        let mut split = g.work() >= MIN_FLOPS;
+        let mut split = g.work() >= self.min_flops;
         if g.batch == 1 {
             let product = batch(0);
             // A library with threads of its own runs the parts one by one.
@@ -277,11 +300,11 @@ impl Step {
 }
 
 impl Ready {
-    fn new(p: &KernelProgram, addr: &[u64], k: &Kernel) -> Ready {
+    fn new(p: &KernelProgram, addr: &[u64], k: &Kernel, min_work: usize) -> Ready {
         let at = |b: frugl_sched::BufferId| addr[b.index()];
         let limit = |l: &Option<Limit>| l.map(|l| at(l.buf) + 4 * l.offset as u64);
         match &k.body {
-            KernelBody::Loop(l) => Ready::Loops(Loops::of(p, addr, l, MIN_WORK)),
+            KernelBody::Loop(l) => Ready::Loops(Loops::of(p, addr, l, min_work)),
             KernelBody::Gemm(g) => {
                 let b = p.buffer(g.b.buf);
                 let codes = match b.dtype.is_quantized() {

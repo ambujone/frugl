@@ -445,7 +445,7 @@ impl Gen {
     /// Adds one op, or a few that belong together.
     fn step(&mut self) -> Option<NodeId> {
         if self.exact {
-            return match self.rng.pick(14) {
+            return match self.rng.pick(15) {
                 0 => self.arithmetic(),
                 1 => self.reduce(),
                 2 => self.view(),
@@ -454,10 +454,11 @@ impl Gen {
                 5 => self.pad(),
                 6 => self.gather(),
                 7 => self.stacked(),
+                8 => self.conv(),
                 _ => self.matmul(),
             };
         }
-        match self.rng.pick(40) {
+        match self.rng.pick(43) {
             0..=2 => self.unary(),
             3..=7 => self.arithmetic(),
             8 | 9 => self.select(),
@@ -479,6 +480,7 @@ impl Gen {
             36 => self.scan(),
             37 => self.gate(),
             38 => self.stacked(),
+            39..=41 => self.conv(),
             _ => self.lora(),
         }
     }
@@ -749,6 +751,26 @@ impl Gen {
         let i = self.cast(i, DType::I32)?;
         let v = self.input(&part)?;
         self.op(Op::PutAlongAxis { axis }, &[x, i, v])
+    }
+
+    /// A convolution of a value of four axes, or of one that has as many
+    /// elements after a reshape. A loss adds its two gradients.
+    fn conv(&mut self) -> Option<NodeId> {
+        let x = match self.rng.one_in(2) {
+            true => self.float(4).filter(|&x| self.shape(x).len() == 4)?,
+            false => {
+                let shape = self.dims(4);
+                self.like(&shape)?
+            }
+        };
+        let [_, c, h, w] = self.shape(x)[..] else {
+            return None;
+        };
+        let (kh, kw) = (1 + self.rng.pick(h.min(7)), 1 + self.rng.pick(w.min(7)));
+        let filters = [self.dim(), c, kh, kw];
+        let filters = self.like(&filters)?;
+        let stride = self.rng.of(&[1, 1, 2, 3]);
+        self.op(Op::Conv2d { stride }, &[x, filters])
     }
 
     fn matmul(&mut self) -> Option<NodeId> {
