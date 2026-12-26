@@ -28,7 +28,7 @@ function makeBrain(stage, { calm, lost = () => {} }) {
   const WORDS = {
     title: "Erase this AI\u2019s brain.",
     building: "A real AI is learning in your browser. In a moment you can erase it.",
-    lesson: (f) => `${Math.round(100 * f.step / f.steps)}% ready`,
+    lesson: (f) => `${Math.round(100 * f.step / f.steps)}% ready. At 100% a button appears.`,
     trained: (f) => `frugl trained it in ${f.seconds.toFixed(1)} seconds.`,
     knows: (n, of) => n === of ? `It knows ${times(of)} things now.` : `It knows ${times(n)} of ${times(of)} things now.`,
     missed: "It did not learn this one today.",
