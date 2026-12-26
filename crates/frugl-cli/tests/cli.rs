@@ -5598,9 +5598,13 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
     );
     assert!(text.contains("\n   2  0.0000  "), "{text}");
     let e = String::from_utf8(out.stderr).unwrap();
-    let note = "note: 4 of 4 runs of the agent failed. One ended with exit status: 3. Its last \
-                error line: no luck\n";
-    assert!(e.contains(note), "{e}");
+    // Windows calls it an exit code.
+    let status = if cfg!(windows) { "code" } else { "status" };
+    let note = format!(
+        "note: 4 of 4 runs of the agent failed. One ended with exit {status}: 3. Its last error \
+         line: no luck\n"
+    );
+    assert!(e.contains(&note), "{e}");
     let form = "warning: a request of the agent has a `response_format`. ";
     assert_eq!(e.matches(form).count(), 1, "{e}");
     // The first request that is too long is refused.
