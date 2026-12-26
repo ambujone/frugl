@@ -701,6 +701,65 @@ fn dropout_at_one_step() {
     });
 }
 
+/// Runs a program where a kernel computes the new value of `w` and another
+/// one computes a value from `%h`, which dies there. `body` computes `$n`
+/// from other elements of `$` than the one it stores, both f32[8,8]. So
+/// neither may be written over what it is computed from, in the planner's
+/// `update_in_place` or its `takes_over`.
+fn check_moved(name: &'static str, body: &str) {
+    let [w, h] = ["%w", "%h"].map(|v| body.replace('$', v));
+    let src = format!(
+        "param w: f32[8,8] = normal(1.0)\ninput x: f32[8,8]\ninput idx: i32[8]\n\
+         %w = param(w) : f32[8,8]\n%x = input(x) : f32[8,8]\n\
+         %idx = input(idx) : i32[8]\n{w}\
+         %h = matmul(%x, %x) : f32[8,8]\n{h}\
+         %z = matmul(%hn, %x) : f32[8,8]\noutput z = %z\nupdate w = %wn\n"
+    );
+    // The two matmuls, the two bodies and the copy of `%wn` into `w`. With
+    // a copy of what a body reads there would be nothing to get wrong.
+    let p = schedule(&text::parse(&src).unwrap()).unwrap();
+    assert_eq!(p.kernels.len(), 5, "{name}");
+    check(Case {
+        name,
+        src: Box::leak(src.into_boxed_str()),
+        steps: 3,
+        seed: 0,
+        int_bounds: &[("idx", 8)],
+        scalars: &[],
+    });
+}
+
+#[test]
+fn a_value_is_not_written_over_while_a_slice_of_it_is_read() {
+    let body = "$s = slice($, start=[0,0], end=[1,8]) : f32[1,8]\n\
+                $b = broadcast($s) : f32[8,8]\n\
+                $n = sub($, $b) : f32[8,8]\n";
+    check_moved("over_slice", body);
+}
+
+#[test]
+fn a_value_is_not_written_over_while_it_is_read_transposed() {
+    let body = "$t = permute($, perm=[1,0]) : f32[8,8]\n\
+                $n = sub($, $t) : f32[8,8]\n";
+    check_moved("over_transposed", body);
+}
+
+#[test]
+fn a_value_is_not_written_over_while_it_is_read_through_a_reshape() {
+    let body = "$r = reshape($) : f32[2,4,8]\n\
+                $s = slice($r, start=[0,0,0], end=[1,4,8]) : f32[1,4,8]\n\
+                $b = broadcast($s) : f32[2,4,8]\n\
+                $d = sub($r, $b) : f32[2,4,8]\n\
+                $n = reshape($d) : f32[8,8]\n";
+    check_moved("over_reshaped", body);
+}
+
+#[test]
+fn a_value_is_not_written_over_while_it_is_read_by_index() {
+    let body = "$n = gather($, %idx, axis=0) : f32[8,8]\n";
+    check_moved("over_indexed", body);
+}
+
 #[test]
 fn slice_pad_permute_reshape() {
     check(Case {
