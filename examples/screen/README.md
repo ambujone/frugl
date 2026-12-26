@@ -54,7 +54,7 @@ those phrases. Every method reads at most the first 4,000 characters of a row.
 | go-emotions | a contact centre tags what a customer message feels like | 11,000 | 356 | most frequent 32.0, linear 11.7, nearest row 23.7, keyword rules 36.0 | **36.0** | **yes** |
 | essay-score | a school marks an essay from 1 to 6 | 11,000 | 6 | most frequent 36.3, linear 38.7, nearest row 35.3, keyword rules 36.3 | **38.7** | **yes** |
 | tweet-topic | a media monitor tags a post with the subjects it is about | 6,089 | 449 | most frequent 18.7, linear 39.3, nearest row 27.7, keyword rules 20.0 | **39.3** | **yes** |
-| patent-full | the same from the whole application text | 11,000 | 9 | most frequent 18.3, linear 38.0, nearest row 40.3, keyword rules 35.3 | **40.3** | **yes** |
+| patent-full | a patent office files an application under its section, from the whole text | 11,000 | 9 | most frequent 18.3, linear 38.0, nearest row 40.3, keyword rules 35.3 | **40.3** | **yes** |
 | case-hold | a legal researcher picks what a cited case held | 11,000 | 5 | most frequent 18.0, linear 41.7, nearest row 41.0, keyword rules 32.7 | **41.7** | **yes** |
 | aegis-safety | a moderation team names which rule a message breaks | 10,794 | 140 | most frequent 34.3, linear 48.0, nearest row 38.0, keyword rules 37.7 | **48.0** | **yes** |
 | medical-abstracts | a medical library files an abstract under the condition it is about | 11,000 | 5 | most frequent 35.3, linear 48.7, nearest row 40.0, keyword rules 50.0 | **50.0** | **yes** |
