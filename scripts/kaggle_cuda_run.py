@@ -61,12 +61,18 @@ and STAGES, the checks to run:
             than planned and its step takes under 9.0 s. It downloads 61 GB.
             Without the disk or the time for that it draws the weights, which
             takes as much memory and work.
+    full4b  every weight of Dory 2.0-4B (2026-12-20) with AdamW, 40 steps on
+            rows of 1024 tokens in a budget of 14 GiB, on one GPU. The marks:
+            at most 14.5 GiB on the GPU, at most twice the time of a step of
+            its LoRA, and a small model whose states wait in host memory has
+            the losses and the checkpoint of the step without, to the bit. It
+            downloads 8 GB.
     moe     scripts/moe_lora_run.py small: LoRA on the experts of a small
             mixture against LoRA on its attention, in a run of its own of at
             most 25 minutes
 
-devices, overlap, free, q14b and split30b need two GPUs, print one RESULT line each with what
-they measured and stop 25 minutes after the start.
+devices, overlap, free, q14b and split30b need two GPUs. They and full4b print one RESULT
+line each with what they measured and stop 25 minutes after the start.
 
 A line starting with `RESULT` sums up each check. The script exits with an
 error if a check fails.
@@ -271,7 +277,7 @@ def waits():
 
 def output(cmd, env=None, code=0):
     """What a shell command prints, which is printed here too. It has to end
-    with `code` within the 25 minutes of the stages that need two GPUs."""
+    with `code` within 25 minutes of the start."""
     left = max(1, START + 25 * 60 - time.time())
     print(f"$ {cmd}", flush=True)
     start = time.time()
@@ -462,6 +468,10 @@ def free(said):
 
 MODEL = "/tmp/qwen3-14b"
 MOE = "/tmp/qwen3-30b"
+DORY = "/tmp/dory"
+# Prints the most host memory that the run held at once.
+PEAK = "python3 -c 'import resource, subprocess, sys; code = subprocess.call(sys.argv[1:]); "
+PEAK += 'print("host peak", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> 10); sys.exit(code)\''
 
 
 def fetch(model, to, patterns, seconds):
@@ -471,13 +481,13 @@ def fetch(model, to, patterns, seconds):
     return subprocess.run(["timeout", str(seconds), "python", "-c", get]).returncode == 0
 
 
-def write_program(model, options):
-    """A LoRA program on rows of 1024 tokens in the folder `model`, with data."""
+def write_program(model, options, name="lora"):
+    """A program on rows of 1024 tokens in the folder `model`, with data."""
     text = "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
-    program = f"{model}/lora.frugl"
+    program = f"{model}/{name}.frugl"
     encode = f"{FRUGL} encode {model}/input.txt --tokenizer {model}/tokenizer.json"
     output(
-        f"{FRUGL} new {model}/config.json {options} --weights q4 --batch 1 --context 1024 -o {program} && "
+        f"{FRUGL} new {model}/config.json {options} --batch 1 --context 1024 -o {program} && "
         f"curl -fsSL {text} -o {model}/input.txt && {encode} -o {model}/train.bin && "
         f"cp {model}/train.bin {model}/val.bin"
     )
@@ -488,11 +498,8 @@ def q14b(said, download):
     """The tokens a second of a LoRA of Qwen3-14B on one T4 and on two."""
     download.join()
     output(f"ls {MODEL}/*.safetensors")
-    program = write_program(MODEL, "--lora 16")
-    # Prints the most host memory that the run held at once.
-    peak = "python3 -c 'import resource, subprocess, sys; code = subprocess.call(sys.argv[1:]); "
-    peak += 'print("host peak", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> 10); sys.exit(code)\''
-    train = f"{peak} {FRUGL} train {program} --backend cuda --budget 13.5GiB --steps 5 --warmup 2 --sample 0"
+    program = write_program(MODEL, "--lora 16 --weights q4")
+    train = f"{PEAK} {FRUGL} train {program} --backend cuda --budget 13.5GiB --steps 5 --warmup 2 --sample 0"
     rates = []
     for gpus in [1, 2]:
         text = output(f"{train} --devices {gpus}")
@@ -514,7 +521,7 @@ def split30b(said, download):
     """Qwen3-30B-A3B split over two T4s trains to the bit as on one, where
     weights wait in host memory."""
     download.join()
-    program = write_program(MOE, "--lora 8 --lora-targets all")
+    program = write_program(MOE, "--lora 8 --lora-targets all --weights q4")
     if not os.path.exists(f"{MOE}/whole"):
         with open(program) as f:
             source = f.read()
@@ -546,6 +553,57 @@ def split30b(said, download):
     said.append("same losses")
     if seconds[0] >= 9.0:
         raise RuntimeError("a step takes 9.0 s or more")
+
+
+def full4b(said, download):
+    """Trains every weight of Dory 2.0-4B on one T4, against its LoRA."""
+    with open(f"{WORK}/{TINY}") as f:
+        small = f.read()
+    for old, new in [
+        ("const L = 2; ", "const L = 12; "),
+        ("  budget    64 MiB;\n", "  store     bf16 for params;\n  clip_grad_norm 1.0;\n"),
+        ("  allow     store bf16 for activations, store int8 for optimizer;\n", ""),
+    ]:
+        assert small.count(old) == 1, f"{TINY} has no {old}"
+        small = small.replace(old, new)
+    with open(f"{WORK}/examples/tiny/small.frugl", "w") as f:
+        f.write(small)
+    runs = []
+    for name, budget in [("plain", ""), ("waits", "--budget 1.5MiB")]:
+        log, saved = f"/tmp/{name}.jsonl", f"/tmp/{name}.safetensors"
+        text = output(
+            f"{FRUGL} train examples/tiny/small.frugl --backend cuda --steps 40 --sample 0"
+            f" {budget} --log {log} --save {saved}"
+        )
+        waits = "optimizer states and gradients in host memory" in text
+        assert waits == (name == "waits"), f"{name}: the states wait in the wrong place"
+        with open(log) as f, open(saved, "rb") as g:
+            rows = [(x.get("step"), x.get("loss"), x.get("val")) for x in map(json.loads, f)]
+            runs.append((rows, g.read()))
+    assert any(loss for _, loss, _ in runs[0][0]), "the small model printed no loss"
+    assert runs[0][0] == runs[1][0], "the small model has other losses with its states in host memory"
+    assert runs[0][1] == runs[1][1], "the small model has another checkpoint with its states in host memory"
+    said.append("a small model has the same losses and checkpoint")
+
+    download.join()
+    output(f"ls {DORY}/*.safetensors")
+    with open(f"{DORY}/config.json") as f:
+        config = json.load(f)
+    with open(f"{DORY}/config.json", "w") as f:
+        json.dump({**config, "n_recurrent_loops": 2}, f)
+    seconds = []
+    for name, options, steps in [("lora", "--lora 16 --weights q4", 10), ("full", "--weights bf16", 40)]:
+        program = write_program(DORY, options, name)
+        train = f"{PEAK} {FRUGL} train {program} --backend cuda --budget 14GiB --warmup 2 --sample 0"
+        text, peak = watched(f"{train} --steps {steps} --log /kaggle/working/{name}.jsonl")
+        seconds.append(float(re.search(r"warmup steps: .*?([\d.]+) ms/step", text)[1]) / 1000)
+        host = int(re.search(r"host peak (\d+)", text)[1]) / 1024
+        said.append(f"{name}: {seconds[-1]:.2f} s a step, {peak[0]} MiB of the GPU, {host:.2f} GiB of host memory")
+    said.append(f"{seconds[1] / seconds[0]:.2f} times the LoRA step")
+    if peak[0] > 14.5 * 1024:
+        raise RuntimeError("the step takes more than 14.5 GiB")
+    if seconds[1] > 2 * seconds[0]:
+        raise RuntimeError("a step takes more than twice the LoRA step")
 
 
 def download_moe():
@@ -624,6 +682,10 @@ def main():
         get = ("Qwen/Qwen3-14B", MODEL, ["*.json", "*.safetensors"], 900)
         download = threading.Thread(target=fetch, args=get, daemon=True)
         download.start()
+    elif "full4b" in stages:
+        get = ("nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16", DORY, ["*.json", "*.safetensors"], 900)
+        download = threading.Thread(target=fetch, args=get, daemon=True)
+        download.start()
     elif "split30b" in stages:
         download = threading.Thread(target=download_moe, daemon=True)
         download.start()
@@ -681,9 +743,9 @@ def main():
         lora_times("8B", 4, 128, "--weights q4 --steps 4")
     if "8gb" in stages:
         lora_times("8B", 4, 512, "--weights q4 --steps 2 --budget 7168")
-    if {"q14b", "split30b"} <= set(stages):
-        sys.exit("run q14b and split30b one at a time")
-    if {"devices", "overlap", "free", "q14b", "split30b"} & set(stages):
+    if len({"q14b", "split30b", "full4b"} & set(stages)) > 1:
+        sys.exit("run q14b, split30b and full4b one at a time")
+    if {"devices", "overlap", "free", "q14b", "split30b", "full4b"} & set(stages):
         sh("cargo build --release -q -p frugl-cli")
     if "overlap" in stages:
         result("overlap", overlap)
@@ -695,6 +757,8 @@ def main():
         result("q14b", q14b, download)
     if "split30b" in stages:
         result("split30b", split30b, download)
+    if "full4b" in stages:
+        result("full4b", full4b, download)
     if "moe" in stages:
         stage("moe", "python scripts/moe_lora_run.py small")
     if failed:

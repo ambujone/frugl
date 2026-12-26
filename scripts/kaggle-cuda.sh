@@ -5,7 +5,7 @@
 #
 # The stages are those of scripts/kaggle_cuda_run.py: test, cache, tiny,
 # gpt3m, gpt2, torch, driver, lora, 8gb, host, waits, devices, overlap, free,
-# q14b, split30b and moe. Without arguments the first six run: driver downloads
+# q14b, split30b, full4b and moe. Without arguments the first six run: driver downloads
 # more than 1 GB, host and waits take up to 27 minutes each and the kernel has
 # 30. devices, overlap, free and q14b need two GPUs, which NvidiaTeslaT4 gives.
 # All they run stops 25 minutes after the start:
@@ -13,7 +13,8 @@
 #   scripts/kaggle-cuda.sh devices free q14b
 #   scripts/kaggle-cuda.sh overlap devices
 #
-# split30b also needs two GPUs and a run of its own.
+# split30b also needs two GPUs and a run of its own. full4b needs one GPU and
+# a run of its own: scripts/kaggle-cuda.sh full4b
 #
 # The script runs the commit HEAD (so commit first) in a private Kaggle
 # kernel with a GPU for at most 30 minutes, waits for it and prints its log.
