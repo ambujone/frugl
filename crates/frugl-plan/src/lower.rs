@@ -1,7 +1,7 @@
 //! Lower-precision storage of the forward values the backward pass reads.
 
 use crate::remat::{finish, forward, is_given, is_view};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK};
+use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, Update};
 
 /// Stores the f32 forward values that the rest of the step reads in
 /// `dtype` instead. Returns the new graph, the nodes of `g` it stores
@@ -132,8 +132,8 @@ fn replay(
 /// Stores each f32 param of `g` in `dtype(p)` instead, where `p` is the
 /// param or the param it is a slice of, as a model that samples may keep
 /// its params and a training step its frozen ones. A param stays f32 if
-/// `dtype(p)` is f32 or an update writes it, its parent or its slices.
-/// Each node that reads a stored param reads it in its dtype and casts it
+/// `dtype(p)` is f32. One that an update writes, itself, its parent or its
+/// slices, takes only bf16. Each node that reads a stored param reads it in its dtype and casts it
 /// to f32 right after, so every op still computes in f32. The scheduler
 /// makes each cast a view of the param, so a load widens each value where
 /// it is read, and a GEMM reads a bf16, q8 or q4 `B` as it is.
@@ -151,7 +151,8 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
     let stored: Vec<Option<DType>> = (0..g.params.len())
         .map(|p| {
             let (r, d) = (root(p), dtype(root(p)));
-            (g.params[p].ty.dtype == DType::F32 && !written[r] && d != DType::F32).then_some(d)
+            let ok = d != DType::F32 && (d == DType::BF16 || !written[r]);
+            (g.params[p].ty.dtype == DType::F32 && ok).then_some(d)
         })
         .collect();
     let mut nodes: Vec<Node> = Vec::with_capacity(g.nodes.len() + g.params.len());
@@ -177,6 +178,23 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
     let mut out = finish(g, nodes, &order, |i| map[i]).0;
+    for u in 0..out.updates.len() {
+        let Update { target, value } = out.updates[u];
+        if let Persistent::Param(p) = target
+            && let Some(d) = stored[p as usize]
+        {
+            let n = out.node(value);
+            // The new value was rounded to the dtype already.
+            let whole = n.op == Op::Cast && out.ty(n.args[0]).dtype == d;
+            out.updates[u].value = match whole {
+                true => n.args[0],
+                false => {
+                    let (ty, o) = (n.ty.with_dtype(d), n.origin.clone());
+                    push(&mut out.nodes, Op::Cast, value, ty, &o)
+                }
+            };
+        }
+    }
     for (info, d) in out.params.iter_mut().zip(&stored) {
         if let Some(d) = d {
             info.ty = info.ty.with_dtype(*d);

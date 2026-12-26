@@ -4,7 +4,7 @@ use crate::emit::Emit;
 use crate::gather::{StepOptions, gather};
 use crate::optim::{differentiate, root, scalar, state, update_origin};
 use crate::{AdError, Step};
-use frugl_ir::{DType, Graph, NodeId, Op, Origin, Persistent, TensorType};
+use frugl_ir::{DType, Graph, Init, NodeId, Op, Origin, Persistent, TensorType};
 
 /// Builds one training step like [`build_step`](crate::build_step), with the
 /// update given by `template`, an optimizer's step for a single parameter.
@@ -119,6 +119,7 @@ pub fn build_template_step_with(
             uniform: &uniforms[i],
             shared: &mut shared[i],
             last,
+            rest: o.rest,
         }
         .param(p, d)?;
     }
@@ -174,6 +175,8 @@ struct Instance<'a> {
     /// The bool scalar that is true when the step applies its updates, for
     /// a step that accumulates gradients.
     last: Option<NodeId>,
+    /// See [`StepOptions::rest`].
+    rest: bool,
 }
 
 /// The type of a template value of type `t` in the update of a parameter of
@@ -281,6 +284,20 @@ impl Instance<'_> {
                 state(self.g, &sname, &at(&ty, &s.ty), s.init.clone(), Some(p))
             })
             .collect::<Result<Vec<u32>, _>>()?;
+        let bf16 = ty.with_dtype(DType::BF16);
+        // The param with its rest, and the state that holds the rest.
+        let whole = match self.rest {
+            true => {
+                let s = state(self.g, &format!("{name}.rest"), &bf16, Init::Zeros, Some(p))?;
+                let origin = update_origin(&scope);
+                let w = self.push(Op::Param(p), &[], None, origin.clone())?;
+                let r = self.push(Op::State(s), &[], None, origin.clone())?;
+                let mut e = Emit { g: self.g, origin };
+                let r = e.typed(Op::Cast, &[r], &ty);
+                Some((e.add(w, r), s))
+            }
+            false => None,
+        };
         let mut vals: Vec<Option<NodeId>> = vec![None; t.nodes.len()];
         // A step built for this type is copied with its ops and its types.
         // An elementwise one is applied at the param's shape.
@@ -294,7 +311,10 @@ impl Instance<'_> {
             }
             let origin = self.origin(i, &scope);
             let v = match node.op {
-                Op::Param(_) => self.push(Op::Param(p), &[], None, origin)?,
+                Op::Param(_) => match whole {
+                    Some((w, _)) => w,
+                    None => self.push(Op::Param(p), &[], None, origin)?,
+                },
                 Op::Input(_) => d,
                 Op::State(s) => self.push(Op::State(states[s as usize]), &[], None, origin)?,
                 _ if !each => {
@@ -333,18 +353,33 @@ impl Instance<'_> {
             let v = match self.last {
                 Some(last) => {
                     let origin = self.origin(u.value.index(), &scope);
-                    let old = match target {
-                        Persistent::Param(p) => Op::Param(p),
-                        Persistent::State(s) => Op::State(s),
+                    let old = match (target, whole) {
+                        (Persistent::Param(_), Some((w, _))) => w,
+                        (Persistent::Param(p), None) => {
+                            self.push(Op::Param(p), &[], None, origin.clone())?
+                        }
+                        (Persistent::State(s), _) => {
+                            self.push(Op::State(s), &[], None, origin.clone())?
+                        }
                     };
-                    let old = self.push(old, &[], None, origin.clone())?;
                     let mut e = Emit { g: self.g, origin };
                     let last = e.broadcast(last, &e.ty(v).with_dtype(DType::Bool));
                     e.select(last, v, old)
                 }
                 None => v,
             };
-            self.g.add_update(target, v);
+            let (Persistent::Param(_), Some((_, s))) = (target, whole) else {
+                self.g.add_update(target, v);
+                continue;
+            };
+            let origin = self.origin(u.value.index(), &scope);
+            let mut e = Emit { g: self.g, origin };
+            let near = e.typed(Op::Cast, &[v], &bf16);
+            let near = e.typed(Op::Cast, &[near], &ty);
+            let rest = e.sub(v, near);
+            let rest = e.typed(Op::Cast, &[rest], &bf16);
+            self.g.add_update(target, near);
+            self.g.add_update(Persistent::State(s), rest);
         }
         Ok(())
     }

@@ -26,6 +26,10 @@ pub struct StepOptions {
     /// The number of batches that one optimizer step reads. With more than
     /// one, the step graph is run once for each batch.
     pub accumulate: u64,
+    /// The params that train are stored in bf16, each with a state `P.rest`,
+    /// also in bf16, for what that rounds off. The optimizer reads the sum of
+    /// both and the forward pass the param alone.
+    pub rest: bool,
 }
 
 impl Default for StepOptions {
@@ -34,6 +38,7 @@ impl Default for StepOptions {
             frozen: Vec::new(),
             clip_grad_norm: None,
             accumulate: 1,
+            rest: false,
         }
     }
 }

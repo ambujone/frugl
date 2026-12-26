@@ -41,6 +41,7 @@ fn example_step(src: &str) -> Graph {
         frozen: train.frozen,
         clip_grad_norm: train.clip_grad_norm,
         accumulate: train.accumulate,
+        rest: train.params_bf16,
     };
     let own = template(&opt.optimizer, &opt.graph, &opt.at);
     build_template_step_with(&m.graph, "loss", own, &groups, &options)
