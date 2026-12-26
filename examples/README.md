@@ -165,3 +165,7 @@ one.
   `examples/overnight/overnight.sh`
 - [research](research): let an AI improve your model overnight and keep it honest.
   `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
+- [screen](screen): before you train, find out whether a job is worth a model. It measures four
+  simple programs on 41 public jobs of real work. `python3 examples/screen/screen.py --only skill-spans`
+- [skills](skills): pull the skills out of a job advert, the hardest of those 41 jobs, with a sealed
+  test of 500 rows and a folder for one free GPU. `python3 examples/skills/prepare.py`

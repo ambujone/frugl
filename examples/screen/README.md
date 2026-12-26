@@ -33,7 +33,10 @@ above it, a large hosted model with a good prompt is known to stay under 90%, an
 somebody pays for this work today.
 
 Five jobs pass all four: **skill-spans** (pull the skills out of a job advert),
-**fine-entities**, **med-exam**, **tweet-topic** and **case-hold**. skill-spans has the
+**fine-entities**, **med-exam**, **tweet-topic** and **case-hold**. On two of them a
+small trained model is also published above the large hosted one: skill-spans, 59.7
+against 27.8, and case-hold, 75.3 against 74.4. On med-exam the hosted model is well
+ahead, and on the other two nobody has published a hosted number for the data. skill-spans has the
 widest gap of all of them, 14.1 for the best simple method against 59.7 published for a
 110M model and 27.8 for GPT-4 with examples, so
 [examples/skills](../skills/README.md) takes that one further.
@@ -115,6 +118,9 @@ from the papers, with the metric each paper used, and are not ours.
 
 - A job of several labels at once is scored on the whole set being right, which is
   strict. go-emotions and eurovoc look harder here than their papers' F1 suggests.
+- The jobs that pull phrases out of a text are scored by F1 over those phrases, and 55 is
+  a harder mark there than 55% of answers right. skill-spans and fine-entities clear the
+  line partly for that reason.
 - `screen.py` pools the rows of a dataset and keeps 300 back at random. Where a dataset
   has its own split by document or by source, as skill-spans has, a model trained on one
   split and scored on another gets a lower number. [examples/skills](../skills/README.md)
