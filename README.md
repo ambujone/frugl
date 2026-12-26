@@ -3,8 +3,8 @@
 ### Build an LLM that you own
 
 **You teach it your own work and it runs on your computer. This one reads receipts: 154 of 187
-new ones fully right, up from 87 before the training.** Claude Opus got 169 and costs
-about $9,000 for a million receipts. Your own LLM sends no bill. [See every
+new ones fully right, up from 87 before the training.** A million receipts cost about $9,000
+with Claude Opus. Your own LLM sends no bill. [See every
 answer](https://ambujone.github.io/frugl/receipts.html).
 
 ```
@@ -52,15 +52,11 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
 
 Star the repo to find it again.
 
-<sub>Receipts: every item and price has to be right. Claude Opus is version 5.5. The
-LLM is a Qwen3-0.6B trained on 600 receipts and before is with finished examples in its prompt
-([the test](examples/jobs/README.md#receipt)). The bill is at the list price of December 20,
-2026 without discounts. Papers: Claude Opus 5.5 had a prompt that explains each kind and no training. A search for
-words such as "randomized" gets 418 of 500. The LLM is a trained Qwen3-0.6B ([the
-test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl)). Reviews: `frugl new` and
-`frugl train` took 115 seconds, measured on a Linux server without a GPU, download included. It
-starts from SmolLM2-135M-Instruct (269 MB). A C compiler makes training
-[faster](docs/guide.md#install). GPT-2: both with f16 matmuls.</sub>
+<sub>The full tests: [receipts](examples/jobs/README.md#receipt), where Claude Opus 5.5 got 169 of
+the 187, [papers](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl) and
+[reviews](docs/own-your-ai.md). The bill is at the list price of December 20, 2026 without
+discounts. The 2 minutes are 115 seconds on a Linux server without a GPU, download
+included.</sub>
 
 ## Quickstarts
 
