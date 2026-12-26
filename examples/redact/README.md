@@ -78,9 +78,10 @@ examples/redact/run.sh letters.csv
 python3 examples/redact/redact.py --ai letters-ai letter.txt > safe.txt
 ```
 
-frugl keeps some of your rows out of the training and scores your AI on them. 100 rows took 23
-minutes on the same 4 cores. Then add rows of the kind that it gets wrong and run it again. The AI
-above learned from 1,975.
+**Bring about 2,200 rows.** That is how many the AI above had for its 211 of 250: it learned from
+1,975 and frugl kept the others back to check it. With as many texts of that length the training takes
+about 2 hours on the same 4 cores. At the end you see the score on rows of yours that it never saw. Add
+rows of the kind that it gets wrong and run it again.
 
 <sub>**The test.** A text is right if exactly the private characters are gone: nothing private is
 left and nothing else is missing. Private are names, street addresses, contact details, birth dates,
