@@ -71,10 +71,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod cards;
+mod pair;
 
 pub(crate) use cards::Split;
 pub use cards::layers_on;
 use cards::{Second, Wire};
+pub use pair::{Link, Pair};
 
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -1043,7 +1045,7 @@ impl Trainer {
     /// [`Trainer::build_native`] plans it, if it runs on several devices.
     pub(crate) fn batch_of(&self, fit: &frugl_plan::Fit) -> Result<Option<Planned>, String> {
         let part = |g: &Graph| planned(g, fit.target, &crate::waiting(fit));
-        (self.devices > 1)
+        self.sums_apart()
             .then(|| part(&*self.batch_part(&fit.graph, fit.target)?))
             .transpose()
     }
@@ -1113,8 +1115,14 @@ impl Trainer {
         Ok((least, run.outside))
     }
 
+    /// Whether the update runs apart from the batches, once all sums are added
+    /// up: on several devices and in a step of two parts.
+    fn sums_apart(&self) -> bool {
+        self.devices > 1 || self.two_parts
+    }
+
     /// What runs for each batch of the step `g` on `target`. On several devices
-    /// that is `g` without the update, which runs once all sums are added up.
+    /// and in a step of two parts that is `g` without the update, which runs once all sums are added up.
     /// Each sum is made right after its gradient, so the devices can exchange it
     /// while the batch runs.
     pub(crate) fn batch_part<'g>(
@@ -1122,9 +1130,9 @@ impl Trainer {
         g: &'g Graph,
         target: Target,
     ) -> Result<Cow<'g, Graph>, String> {
-        match self.devices {
-            1 => Ok(Cow::Borrowed(g)),
-            _ => {
+        match self.sums_apart() {
+            false => Ok(Cow::Borrowed(g)),
+            true => {
                 let batch = frugl_autodiff::sums_of_batch(g)?;
                 Ok(Cow::Owned(frugl_plan::rewrite(&batch, &[], target)))
             }
@@ -1198,9 +1206,9 @@ impl Trainer {
             }
             short.push((p, plan));
         }
-        let update = match self.devices {
-            1 => None,
-            _ => {
+        let update = match self.sums_apart() {
+            false => None,
+            true => {
                 let g = frugl_autodiff::update_of_sums(graph)?;
                 Some(inside(planned(&g, steps, &waiting)?)?)
             }
@@ -1808,6 +1816,9 @@ impl Trainer {
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
         }
+        if self.two_parts {
+            engine.cut_in_parts(&o, done)?;
+        }
         let wall = Instant::now();
         let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
         Ok(NativeRun {
@@ -1901,6 +1912,7 @@ impl Trainer {
             timed: (0, 0),
             sharing: None,
             exchanged: 0,
+            parts: None,
         };
         if c.exchange {
             engine.share()?;
@@ -4086,6 +4098,8 @@ struct Native<'a> {
     /// others, if they add them up themselves, and the rounds so far.
     sharing: Option<Sharing>,
     exchanged: c_int,
+    /// The two parts of each step, if the run cuts it.
+    parts: Option<pair::Parts>,
 }
 
 /// The buffers that a model reads a batch of tokens from.
@@ -4784,6 +4798,21 @@ impl Native<'_> {
     }
 }
 
+/// The persistent tensors with the params that `g` trains.
+fn trained_at(g: &Graph) -> Vec<usize> {
+    // A slice is in the memory of the param that it is a part of.
+    let trains: Vec<u32> = trained(g)
+        .map(|p| match g.params[p as usize].source {
+            ParamSource::Slice { parent, .. } => parent,
+            ParamSource::Init(_) => p,
+        })
+        .collect();
+    (persistents(g).enumerate())
+        .filter(|(_, (x, ..))| matches!(x, Persistent::Param(p) if trains.contains(p)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 impl Engine for Native<'_> {
     fn write(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
         match saves {
@@ -4795,22 +4824,10 @@ impl Engine for Native<'_> {
 
     fn is_broken(&mut self) -> bool {
         let g = &self.t.step;
-        // A slice is in the memory of the param that it is a part of.
-        let trains: Vec<u32> = trained(g)
-            .map(|p| match g.params[p as usize].source {
-                ParamSource::Slice { parent, .. } => parent,
-                ParamSource::Init(_) => p,
-            })
-            .collect();
-        let trains = persistents(g)
-            .enumerate()
-            .filter(|(_, (x, ..))| matches!(x, Persistent::Param(p) if trains.contains(p)))
-            .map(|(i, _)| i);
+        let mut trains = trained_at(g).into_iter();
         match &self.c.second {
             Some(second) => second.is_broken(self, trains),
-            None => trains
-                .into_iter()
-                .any(|i| !self.step.is_finite(&self.c.step, i)),
+            None => trains.any(|i| !self.step.is_finite(&self.c.step, i)),
         }
     }
 
@@ -4836,11 +4853,16 @@ impl Engine for Native<'_> {
     fn devices(&self) -> usize {
         match self.c.second {
             Some(_) => 1,
+            // The other part is another computer's or takes its turn.
+            None if self.parts.is_some() => 2,
             None => 1 + self.others.0.len(),
         }
     }
 
     fn step_all(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, (usize, String)> {
+        if self.parts.is_some() {
+            return self.step_parts(k, batches);
+        }
         // The first steps upload the params and make the kernels ready, so
         // the third shows how the time of a step is spent. A batch next to
         // those of other devices and their copies takes longer than one alone,
