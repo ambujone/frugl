@@ -3,7 +3,7 @@
 **You write 4 lines and frugl works out every gradient.** You say what a mistake costs and the compiler
 makes the training step. This loss puts more weight on the hard tokens:
 
-```
+```rust
 fn focal(z: f32[B, T, Vp], tgt: i32[B, T]) -> f32 {
   let ce = cross_entropy(z, tgt, classes = V);
   return mean((1.0 - exp(-ce)) ** 2 * ce);
@@ -32,7 +32,7 @@ each token. A token that the model already knows now counts for almost nothing.
 
 In the `train` block write this in place of the `loss` line:
 
-```
+```rust
   loss      focal(forward(model, batch.idx), batch.tgt);
 ```
 
@@ -57,7 +57,7 @@ frugl new chats.jsonl --job answers -o my-loss
 Open `my-loss/job.frugl` and put this above the line `train finetune {`. `mask` is 1 for the tokens of a
 reply and 0 for the rest, so the model learns from the replies:
 
-```
+```rust
 fn focal(z: f32[B, T, V], tgt: i32[B, T], mask: f32[B, T]) -> f32 {
   let ce = cross_entropy(z, tgt);
   return sum((1.0 - exp(-ce)) ** 2 * ce * mask) / sum(mask);
@@ -66,7 +66,7 @@ fn focal(z: f32[B, T, V], tgt: i32[B, T], mask: f32[B, T]) -> f32 {
 
 Write this in place of the `loss` line and train:
 
-```
+```rust
   loss      focal(forward(model, batch.idx), batch.tgt, batch.mask);
 ```
 

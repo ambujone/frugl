@@ -500,7 +500,7 @@ frugl train examples/tiny/tiny.frugl --save examples/tiny/tiny.ck
 Copy `tiny.frugl` to `examples/tiny/tune.frugl` and change its `model` line to
 these two:
 
-```
+```rust
   model     GPT2 from "tiny.ck";
   freeze    wte, wpe, ln*, qkv_*;
 ```
@@ -1743,7 +1743,7 @@ and value projections. `--lora 8 --lora-targets q,v` writes the same
 program, with the LoRA params named `q_lora_a`, `q_lora_b`, `v_lora_a`
 and `v_lora_b`. These are the lines it adds:
 
-```
+```rust
 const RANK = 8;  const SCALE = 2.0;   // LoRA rank, and alpha / rank with alpha = 16
 
   param q_a:       f32[L, RANK, C]  = normal(0.02);
@@ -2503,7 +2503,7 @@ The program is the one `frugl new --chat` writes for the model, with the
 LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
 and writes a loss that counts only the replies:
 
-```
+```rust
   data      train = tokens("train.jsonl", B, T),
             val   = tokens("val.jsonl", B, T);
   loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
@@ -2823,7 +2823,7 @@ that goes on from there.
 The program is the one `frugl new --grpo --lora 16` writes for the model,
 with 50 steps. `--grpo` writes these lines:
 
-```
+```rust
   loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask);
   reward    "python3 reward.py";
   sample    group B, tokens T / 2, temperature 1.0;
