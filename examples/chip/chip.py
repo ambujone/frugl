@@ -72,8 +72,10 @@ def main():
     wc = [w8(x) for x in tensor(model, "wc", [L, C, H])]
     wo = [w8(x) for x in tensor(model, "wo", [L, H, C])]
     head = [w8(x) for x in tensor(model, "head", [C, V])]
-    bz = [whole(clamp(x, 4.0) * 256.0) for x in tensor(model, "bz", [L, H])]
-    bc = [whole(clamp(x, 4.0) * 256.0) for x in tensor(model, "bc", [L, H])]
+    # A bias has 11 bits in the chip: 4.0 becomes 1023 / 256, not 1024 / 256.
+    b11 = lambda x: min(whole(clamp(x, 4.0) * 256.0), 1023)  # noqa: E731
+    bz = [b11(x) for x in tensor(model, "bz", [L, H])]
+    bc = [b11(x) for x in tensor(model, "bc", [L, H])]
     gumbel = [whole(1024 * TEMPERATURE * -math.log(-math.log((r + 0.5) / 256))) for r in range(256)]
 
     # The words of the ROM in the order chip.v reads them, 16 weights each.
