@@ -60,7 +60,7 @@ const GPU: f64 = 8e12;
 impl Hosted {
     pub(crate) fn of(p: &KernelProgram) -> Hosted {
         let sum = |way: Way| -> u64 {
-            let copies = p.kernels.iter().filter_map(copied);
+            let copies = p.kernels.iter().filter_map(|k| copied(k));
             copies
                 .filter(|c| c.0 == way)
                 .map(|c| p.buffer(c.1).bytes())

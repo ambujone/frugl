@@ -83,8 +83,12 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         ));
     }
     let adapts = lora.is_some() || adapter.is_some();
-    if !adapts && (targets.is_some() || alpha.is_some() || weights.is_some()) {
-        return Err("--lora-targets, --lora-alpha and --weights need --lora RANK".into());
+    if !adapts && (targets.is_some() || alpha.is_some()) {
+        return Err("--lora-targets and --lora-alpha need --lora RANK".into());
+    }
+    let whole = !adapts && weights.is_some();
+    if whole && weights != Some(frugl_train::Weights::Bf16) {
+        return Err("without --lora RANK every weight trains, which takes --weights bf16".into());
     }
     // A GRPO step trains on a group of B replies, 8 by default as in
     // `frugl fit --task grpo`.
@@ -146,6 +150,16 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         });
     }
     let mut src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
+    if whole {
+        let [small, params] = [SMALL, "  store     bf16 for params;"];
+        let allow = SMALL.lines().last().unwrap_or("").replacen("// ", "", 1);
+        tune::swap(
+            &mut src,
+            "the program",
+            small,
+            &format!("{params}\n{allow}"),
+        )?;
+    }
     let further = (adapter.as_ref())
         .map(|a| train_further(&mut src, a, model, out, o.sharded))
         .transpose()?;
@@ -171,6 +185,12 @@ fn from_gguf(path: &Path, out: &Path) -> Result<String, String> {
     frugl_train::import_gguf(path, dir)?;
     Ok(dir.join("config.json").display().to_string())
 }
+
+/// What a program says about a small budget. One that stores its params in
+/// bf16 takes the line at the end.
+const SMALL: &str = "  // To fit a small budget, let the planner store activations in bf16 and
+  // the optimizer state in int8. This changes the results a little.
+  // allow     store bf16 for activations, store int8 for optimizer;";
 
 /// Makes the program `src` for `out` train the adapter `a` of `model` further,
 /// from the files where they are after a download. Gives the command.
