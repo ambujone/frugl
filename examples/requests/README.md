@@ -1,6 +1,6 @@
 # Sort requests with an AI that you own
 
-**0 of 300 new requests right before and 275 after.** A small AI learned it from 254 sorted
+**275 of 300 new requests right and 0 before the training.** A small AI learned it from 254 sorted
 requests such as "add toothpaste to my shopping list". It runs on your computer and no bill comes
 for a call.
 
@@ -48,6 +48,8 @@ folder `mail-ai`. [Talk to it or call it from your app](../../docs/own-your-ai.m
 
 **With a few clicks.** `frugl app` opens a page that does the same with your file. These requests
 are its first example. It got 0 of 31 new requests right before the training and 26 after.
+
+<a id="sort-requests-with-your-own-small-ai"></a>
 
 ## Where the requests come from
 
