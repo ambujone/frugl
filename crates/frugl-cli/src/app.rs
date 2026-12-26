@@ -368,7 +368,7 @@ fn own_example(id: &str) -> Option<Examples> {
 }
 
 /// 128 random bits that another website cannot guess.
-fn new_token() -> Result<String, String> {
+pub fn new_token() -> Result<String, String> {
     let mut bytes = [0; 16];
     #[cfg(windows)]
     crate::windows::random(&mut bytes)?;

@@ -22,6 +22,7 @@
 
 mod messages;
 
+use crate::agent::Door;
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
 use crate::http::{
@@ -75,7 +76,7 @@ impl Model<'_> {
                 Ok(_) => mark.map(|m| m.0),
                 Err(e) => Err(e),
             },
-            runs: false,
+            runs: None,
         }
     }
 }
@@ -88,9 +89,9 @@ struct Accepts<'a> {
     /// The text that stands for a picture in a message, or why there can be
     /// none.
     pictures: Result<&'a str, &'a str>,
-    /// Whether requests come from the runs of an agent that trains, each at
-    /// an address of its own, `/run/N/v1`.
-    runs: bool,
+    /// The addresses of the runs of an agent that trains, if the requests
+    /// come from them.
+    runs: Option<&'a Door>,
 }
 
 /// The runs of an agent that the model trains on, by their numbers, and how
@@ -734,8 +735,16 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
     let Ok(addr) = conn.local_addr() else { return };
     let old = request.old;
     let (run, path) = match accepts.runs {
-        true => run_of(&request.path),
-        false => (None, &request.path[..]),
+        Some(door) => match door.run_of(&request.path) {
+            Some((n, path)) => (Some(n), path),
+            None => {
+                let e = "this is not the address of a run. It is in the environment variable \
+                         OPENAI_BASE_URL of the agent";
+                let e = ApiError::new(404, e.into());
+                return reply_error(&mut conn, &e, Api::of(&request.path));
+            }
+        },
+        None => (None, &request.path[..]),
     };
     let api = Api::of(path);
     if let Err(e) = check_origin(&request, addr.port(), api) {
@@ -809,34 +818,33 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
     }
 }
 
-/// Takes the requests that the runs of an agent send to `listener` until the
-/// process ends. Each comes as a [`Job`] of its run.
-pub fn accept_runs(listener: TcpListener, model: &Model) -> Result<mpsc::Receiver<Job>, String> {
+/// Takes the requests that the runs of an agent send to `listener`, at the
+/// addresses of `door`, until the process ends. Each comes as a [`Job`] of its
+/// run.
+pub fn accept_runs(
+    listener: TcpListener,
+    model: &Model,
+    door: &Arc<Door>,
+) -> Result<mpsc::Receiver<Job>, String> {
     let (queue, jobs) = mpsc::channel();
     let accepts = Accepts {
         tools: model.accepts().tools,
         pictures: Err("an agent that trains sends no pictures"),
-        runs: true,
+        runs: None,
     };
-    let id: Arc<str> = model.id.as_str().into();
+    let (id, door): (Arc<str>, _) = (model.id.as_str().into(), door.clone());
     std::thread::spawn(move || {
         accept_each(listener.incoming(), |conn| {
-            let (queue, id) = (queue.clone(), id.clone());
+            let (queue, id, door) = (queue.clone(), id.clone(), door.clone());
             std::thread::Builder::new()
-                .spawn(move || accept(conn, &id, accepts, &queue))
+                .spawn(move || {
+                    let runs = Some(&*door);
+                    accept(conn, &id, Accepts { runs, ..accepts }, &queue)
+                })
                 .map(|_| ())
         });
     });
     Ok(jobs)
-}
-
-/// The number `N` of the path `/run/N/v1/...` and the rest of it.
-fn run_of(path: &str) -> (Option<usize>, &str) {
-    let of = || {
-        let (n, _) = path.strip_prefix("/run/")?.split_once('/')?;
-        Some((n.parse().ok()?, &path["/run/".len() + n.len()..]))
-    };
-    of().map_or((None, path), |(n, rest)| (Some(n), rest))
 }
 
 /// Refuses a request that a web page may have sent to the server on `port`.
@@ -2599,7 +2607,7 @@ mod tests {
     use std::io::Read as _;
 
     const TEXT: Accepts = Accepts {
-        runs: false,
+        runs: None,
         tools: false,
         pictures: Err("no pictures here"),
     };

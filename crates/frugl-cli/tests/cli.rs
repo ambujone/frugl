@@ -5514,6 +5514,8 @@ ask() {
   curl -sS --noproxy '*' "$OPENAI_BASE_URL/chat/completions" -d "{\"temperature\": 0, \"messages\": [{\"role\": \"user\", \"content\": \"$1\"}]}"
 }
 ask "$q"; ask "$q again"
+# Without the token no address is that of a run.
+curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d "{\"messages\": [{\"role\": \"user\", \"content\": \"ping\"}]}" > wrong.txt
 "#;
     std::fs::write(path("agent.sh"), agent).unwrap();
     std::fs::write(path("deaf.sh"), "echo no address >&2\n").unwrap();
@@ -5548,6 +5550,11 @@ ask "$q"; ask "$q again"
     };
     let interp = steps(&["--backend", "interp", "--f32"]);
     assert_eq!(steps(&["--backend", "c", "--portable-gemm"]), interp);
+    let wrong = std::fs::read_to_string(path("wrong.txt")).unwrap();
+    assert!(
+        wrong.contains("this is not the address of a run"),
+        "{wrong}"
+    );
     // The reward read what the agent printed: two answers of the API.
     let seen = std::fs::read_to_string(path("seen.txt")).unwrap();
     let last = seen.lines().last().unwrap();
