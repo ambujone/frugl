@@ -451,6 +451,7 @@ mod tests {
         };
         let rows = Rows {
             rows: vec![row(10, 3), row(20, 12), row(100, 50)],
+            pictures: Vec::new(),
             pad: 0,
             paired: false,
         };

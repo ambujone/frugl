@@ -85,8 +85,8 @@ pub fn compare(module: &Module, dir: &Path, path: &Path) -> Result<String, Strin
         ));
     }
 
-    let grams = t.batch_grams(&batch.idx)?;
-    set_batch(&step, &mut env, shape, &batch, &grams)?;
+    let beside = t.beside(&batch.idx, &[])?;
+    set_batch(&step, &mut env, shape, &batch, &beside)?;
     for s in &step.scalars {
         env.set_f64(&step, &s.name, vec![], &[1.0])
             .map_err(|e| e.0)?;
