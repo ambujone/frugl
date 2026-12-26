@@ -883,11 +883,11 @@ fn write_rows(out: &Path, rows: &str) -> Result<(), String> {
     }
     #[cfg(unix)]
     {
-        if is_open(out, std::io::stdout()) {
+        if is_open(out, "stdout", std::io::stdout()) {
             print!("{rows}");
             return Ok(());
         }
-        if is_open(out, std::io::stderr()) {
+        if is_open(out, "stderr", std::io::stderr()) {
             eprint!("{rows}");
             return Ok(());
         }
@@ -896,11 +896,18 @@ fn write_rows(out: &Path, rows: &str) -> Result<(), String> {
 }
 
 /// Whether `path` is the file of `stream`, as `/dev/fd/1` is and the name of
-/// the file that the shell sends it to.
+/// the file that the shell sends it to. macOS gives the file another device
+/// under its names in `/dev`, so those count by themselves.
 #[cfg(unix)]
-fn is_open(path: &Path, stream: impl std::os::fd::AsFd) -> bool {
+fn is_open(path: &Path, name: &str, stream: impl std::os::fd::AsFd) -> bool {
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
-    let file = stream.as_fd().try_clone_to_owned().map(std::fs::File::from);
+    let fd = stream.as_fd();
+    let number = format!("/dev/fd/{}", fd.as_raw_fd());
+    if path == Path::new("/dev").join(name) || path == Path::new(&number) {
+        return true;
+    }
+    let file = fd.try_clone_to_owned().map(std::fs::File::from);
     match (path.metadata(), file.and_then(|f| f.metadata())) {
         (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
         _ => false,
