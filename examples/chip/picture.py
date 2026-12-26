@@ -1,0 +1,17 @@
+# Draws a layout with the colors of the SkyWater kit:
+#   klayout -zz -rd gds=chip.gds -rd png=chip.png -r picture.py
+import glob
+import os
+
+import pya
+
+view = pya.LayoutView()
+view.load_layout(gds)  # noqa: F821, set by -rd
+for root in (os.environ.get("PDK_ROOT", ""), os.path.expanduser("~/.ciel")):
+    found = glob.glob(f"{root}/**/sky130A/libs.tech/klayout/tech/sky130A.lyp", recursive=True)
+    if root and found:
+        view.load_layer_props(found[0])
+        break
+view.max_hier()
+view.zoom_fit()
+view.save_image(png, 2400, 2400)  # noqa: F821
