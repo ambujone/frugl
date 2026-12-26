@@ -27,3 +27,32 @@ A field is right if it equals the label after both are lowercased, runs of
 white space become one space and amounts lose their separators and currency
 signs. A field that the page does not have is not counted. A program compares
 them.
+
+## Results
+
+Written on December 26, 2026. The bet ends before the GPU run.
+
+| Part | Result |
+|---|---|
+| 1. What frugl lacks | 2 pieces: pictures in the training data and `frugl new --images`. Both are written. |
+| 2. Same answers | On 5 receipts of 880 to 1,610 tokens at most 3.13e-4 for the image part and 1.11e-4 for a logit. The 24 greedy tokens are the same. |
+| 3. Memory | The page is 39 x 55 tokens, 2,145 in all. The plan is 7.90 GiB in all with `--budget 8GiB`. |
+| 3. Time | Not measured. |
+| 4. Baselines | 203 of 230 fields, 88.3%, on 60 practice receipts that chose no prompt and no rule. |
+| 4. The GPU run | Not made. It would need 98.3% of the fields. |
+
+The pages are receipts of [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2)
+under CC BY 4.0, rows 20 to 79 of the first training file. Rows 0 to 19 chose the
+prompt and the rules. The fields are subtotal, discount, service, tax, total,
+cash, change and card.
+
+| Baseline, no training | Rows 0 to 19 | Rows 20 to 79 |
+|---|---|---|
+| The model reads the output of RapidOCR | 67 of 83 | 203 of 230 |
+| RapidOCR with rules | 71 of 83 | 192 of 230 |
+| The model reads the picture | 62 of 83 | 200 of 230 |
+
+The best published result that we found for these amounts is an F1 of 95.5, by
+[Donut in this comparison](https://github.com/egkiastas/doc-extraction-vlm). A LoRA of
+Qwen3-VL-2B reaches 95.3 there. A model of 0.87B that has to beat both by 3 points
+is not worth the GPU run.
