@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>frugl: train your own AI model on your laptop from a CSV file</title>
+<title>Build an AI that you own and train it on your computer | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/">
-<meta name="description" content="Fine-tune a small LLM on your own data on a Mac, Linux or Windows computer. Start from a CSV file. No cloud GPU, no API key and no Python. Free and open source.">
+<meta name="description" content="Train a small LLM on your own work from a spreadsheet. It runs on your Mac, Linux or Windows computer and no bill comes for a call. Free and open source.">
 <meta name="google-site-verification" content="nL0gstyfx8wt3zddyfm2Po3NCu-hpJHbFC4n5KmGX98">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
@@ -210,14 +210,36 @@
   .hero { --fg: #ffffff; --muted: #a3a3a8; --bg: #0f0f11; --card: #0f0f11; --axis: #55555c; --link: #8fc1f7; --line: #35353b;
     --s1: #3f8fe8; --s2: #f47230; --s3: #00b894;
     background: var(--bg); color: var(--fg); color-scheme: dark; }
+  .hero { overflow: hidden; }
   .hero .wrap { display: flex; flex-direction: column; min-height: min(100vh, 860px); min-height: min(100svh, 860px); padding-bottom: 28px; }
   nav { display: flex; align-items: center; gap: 4px 24px; font-size: 16px; padding: 12px 0; }
   nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
   nav a:hover { text-decoration: underline; }
   nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
   .brand svg { width: 34px; height: 34px; }
-  h1 { font-size: clamp(36px, min(7.1vw, 10.4vh), 84px); line-height: 1.01; margin: auto 0 0; letter-spacing: -0.04em; text-wrap: wrap; }
-  .pitch { display: grid; grid-template-columns: 5fr 7fr; gap: 24px 56px; align-items: center; margin: clamp(16px, 3.4vh, 32px) 0 auto; }
+  h1 { font-size: clamp(40px, min(6.4vw, 11vh), 84px); line-height: 1; margin: 0; letter-spacing: -0.045em; }
+  .top { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 24px 72px; align-items: center; margin: auto 0; position: relative; z-index: 0; }
+  .top .lede { margin: 20px 0 0; }
+  .big { margin: 32px 0 0; line-height: 1.3; color: #dcdce0; }
+  .big b { display: block; font-size: clamp(48px, 6.6vw, 88px); font-weight: 800; letter-spacing: -0.05em; line-height: 1; color: #ffb457; white-space: nowrap; }
+  .try { min-width: 0; padding: 20px; border: 1px solid var(--line); border-radius: 20px; background: #0b0f16d9; }
+  #planet { position: absolute; z-index: -1; right: -100px; top: 50%; width: 660px; aspect-ratio: 1; transform: translateY(-50%); border-radius: 50%;
+    background: radial-gradient(circle at 24% 18%, #28569f 0, #132c58 30%, #091329 62%, #070c18 100%); box-shadow: 0 0 110px #3f8fe83d, 0 0 24px #6aa5ff4d, inset 10px 10px 44px #7fb0ff59; }
+  .cap { margin: 0; font-size: 14px; color: var(--muted); }
+  #try-paper { margin: 8px 0 0; padding: 12px 16px; border-radius: 4px; background: #f7f4ec; color: #17171a; font-size: 15px; line-height: 1.45; }
+  #try-paper span { display: block; }
+  #try-paper .at { background: #ffd28a; }
+  #try-out { min-height: 136px; padding: 10px 0 0; }
+  #try-out table { width: 100%; border-collapse: collapse; font: 15px/1.4 var(--mono); }
+  #try-out td { padding: 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  #try-out td:first-child { width: 2.4em; } #try-out td:last-child { text-align: right; padding-left: 8px; }
+  #try-out .sum td { font-weight: 700; border: 0; }
+  #try-say { margin: 6px 0 0; font-size: 15px; } #try-say.yes { color: var(--good); font-weight: 600; } #try-say.no { color: var(--bad); font-weight: 600; }
+  .try .cta { margin: 10px 0 12px; } .try .button { flex: 1 1 auto; }
+  .hero .quiet { background: none; border-color: var(--axis); color: var(--fg); }
+  .band .cta .button { min-height: 52px; padding: 10px 24px; font-size: 18px; }
+  .band { border-radius: 24px; }
+  .wide-bill { margin: 0 0 40px; }
   .lede { font-size: 20px; line-height: 1.45; margin: 0; color: #dcdce0; }
   .cta { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0 0; }
   .button .star { width: 18px; height: 18px; margin-right: 8px; flex: none; }
@@ -430,8 +452,14 @@
     nav { padding: 4px 0; gap: 0 18px; }
     nav .wide { display: none; }
     .hero .wrap { padding-bottom: 16px; min-height: 0; }
-    h1 { font-size: 8.5vw; margin-top: 4px; }
-    .pitch { grid-template-columns: 1fr; gap: 16px; margin: 12px 0 0; }
+    h1 { font-size: 40px; margin-top: 4px; }
+    .top { grid-template-columns: minmax(0, 1fr); gap: 14px; margin: 0; }
+    .top .lede { margin: 10px 0 0; }
+    .big { margin: 12px 0 0; font-size: 15px; } .big b { font-size: 52px; }
+    #planet { right: -170px; top: -20px; width: 330px; transform: none; opacity: 0.8; }
+    .try { padding: 12px; }
+    #try-paper { padding: 8px 12px; font-size: 14px; line-height: 1.4; }
+    #try-out { min-height: 122px; } #try-out table { font-size: 14px; } #try-out td { padding: 3px 0; }
     .lede { font-size: 16px; }
     .cta { gap: 10px; margin-top: 14px; }
     .hero .button { flex: 1 1 auto; min-height: 48px; padding: 8px 14px; font-size: 16px; }
@@ -488,22 +516,58 @@
 <div class="wrap">
 <nav aria-label="Page">
   <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
+  <a class="wide" href="race.html">Race it</a>
   <a class="wide" href="#work">Real jobs</a>
-  <a class="wide" href="#fit">Will it fit?</a>
-  <a class="wide" href="#train-title">Train in the browser</a>
+  <a class="wide" href="teach.html">Build one here</a>
   <a class="wide" href="#teams">For teams</a>
-  <a href="https://github.com/ambujone/frugl">Star on GitHub</a>
+  <a class="wide" href="https://github.com/ambujone/frugl">Star on GitHub</a>
+  <a href="#sheet">Get your own</a>
 </nav>
-<h1>Train your own AI&nbsp;model <br>on your laptop</h1>
-<div class="pitch">
+<div class="top">
   <div>
-    <p class="lede">You show a small open model examples of your work and it learns to
-    do it your way. A spreadsheet is enough. You pay nothing for a call and your data stays on your machine.</p>
-    <p class="cta"><a class="button primary" href="#install">Get frugl</a>
-      <a class="button" href="teach.html">Teach one in your browser</a>
-      <a class="button" href="https://github.com/ambujone/frugl"><svg class="star" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"/></svg>Star on GitHub</a></p>
+    <h1>Build an AI that&nbsp;you&nbsp;own</h1>
+    <p class="lede">It learns your work and runs on your computer. No bill comes for a call.</p>
+    <p class="big"><b>154 of 187</b> <span>new receipts read fully right. It was 87 before the training.</span></p>
   </div>
-  <figure>
+  <div class="try" role="group" aria-label="Let the AI read a receipt">
+    <canvas id="planet" aria-hidden="true"></canvas>
+    <p class="cap" id="try-cap">A real receipt</p>
+    <pre id="try-paper">6 TWIST DONUT 54,000
+1 REDBEAN BREAD 9,000
+TOTAL 63,000
+CASH 70,000
+CHANGE 7,000</pre>
+    <div id="try-out" role="status"><table hidden><caption class="sr-only">What the AI wrote</caption><tbody id="try-rows"></tbody></table><p id="try-say">You get a table with every item and price.</p></div>
+    <p class="cta"><button class="button primary" type="button" id="try-go">Let the AI read it</button><a class="button primary" id="try-own" href="#sheet" hidden>Teach one your work</a></p>
+    <p class="cap" id="try-note">Recorded answers from <a href="receipts.html">the test</a>. Free and open source.</p>
+  </div>
+</div>
+</div>
+</header>
+<main class="wrap">
+
+<section id="sheet" aria-labelledby="sheet-title">
+<h2 id="sheet-title">Teach one your work</h2>
+<p class="sub">Put what comes in and the right answer in each row of a spreadsheet. Paste these two lines into the terminal of your Mac or Linux computer. A page opens and you train your AI there with a few clicks.</p>
+<div class="code"><pre id="cmd-app" tabindex="0" aria-labelledby="sheet-title">brew install ambujone/tap/frugl
+frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the commands that open the page">Copy</button></div>
+<p>It keeps some of your rows aside as a test and shows the answers before and after. In our run a small model sorted 0 of 31 new requests right before and 26 after. The download and the training took 8 minutes on 8 processor cores.
+  You pay nothing for a call and your rows stay on your computer.</p>
+<p>On Windows <a href="#get-windows" onclick="document.querySelector('.ways').open = true">start here</a>. On a phone <a href="teach.html">build a tiny one in your browser</a>.</p>
+<p class="cta"><a class="button primary" href="app.html">Watch it train</a>
+  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-in-the-browser">What the file looks like</a></p>
+</section>
+
+<section class="band" id="race" aria-labelledby="race-title">
+<h2 id="race-title">Type one receipt against it</h2>
+<p class="sub">It reads 187 in about 4 minutes on a laptop. See how many it finishes while you type one.</p>
+<p class="cta"><a class="button primary" href="race.html">Start the race</a></p>
+</section>
+
+<section id="work" aria-labelledby="work-title">
+<h2 id="work-title">Give it a real job</h2>
+<p class="sub">You teach a tiny AI the job that comes in all day. Then it runs on your computer, even offline, and nobody sends you a bill for each call.</p>
+<figure class="wide-bill">
     <script>
       // A page that is not on screen shows the finished picture.
       if (document.visibilityState === "visible") document.currentScript.parentElement.classList.add("play");
@@ -514,23 +578,7 @@
     </div>
     <figcaption>The AI bill at list price without discounts. Your computer and its power are not counted. Of 187 real receipts the tiny AI got 154 fully right and Claude Opus 169.
       <a href="receipts.html">Check every answer yourself</a></figcaption>
-  </figure>
-</div>
-<ul class="numbers">
-  <li><b>46% less</b><span>memory planned for one step of training all of <span class="name">Llama 3.2 1B</span> on a 16 GB MacBook Air: 8.18&nbsp;GiB and not 15.24.
-    <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></span></li>
-  <li><b>18% less</b><span>memory to train GPT-2 124M on a Mac than PyTorch tuned by hand: 3.13&nbsp;GiB and not 3.82.
-    <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
-  <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
-    <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face" aria-label="See how Llama 3.2 1B was trained">See how</a></span></li>
-</ul>
-</div>
-</header>
-<main class="wrap">
-
-<section id="work" aria-labelledby="work-title">
-<h2 id="work-title">Give it a real job</h2>
-<p class="sub">You teach a tiny AI the job that comes in all day. Then it runs on your computer, even offline, and nobody sends you a bill for each call.</p>
+</figure>
 <div class="cases">
 <article>
   <h3>Type in receipts</h3>
@@ -555,15 +603,10 @@
   <a href="jobs.html">See all jobs and every answer</a></p>
 </section>
 
-<section id="sheet" aria-labelledby="sheet-title">
-<h2 id="sheet-title">Start from a spreadsheet</h2>
-<p class="sub">Put a question and the right answer in each row. Two commands open a page where you train a model on them with a few clicks.</p>
-<div class="code"><pre id="cmd-app" tabindex="0" aria-labelledby="sheet-title">brew install ambujone/tap/frugl
-frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the commands that open the page">Copy</button></div>
-<p>It keeps some of your rows aside as a test and shows the answers before and after. In our run a small model sorted 0 of 31 new requests right before and 26 after. The download and the training took 8 minutes on 8 processor cores.
-  You pay nothing for a call and your rows stay on your computer.</p>
-<p class="cta"><a class="button primary" href="app.html">Watch that run</a>
-  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-in-the-browser">What the file looks like</a></p>
+<section class="band" id="live" aria-labelledby="live-title">
+<h2 id="live-title">Build a tiny one right here</h2>
+<p class="sub">Press three buttons and it learns to talk in your browser. Then you teach it your name and your dog. It is a real AI and you can keep it.</p>
+<p class="cta"><a class="button primary" href="teach.html">Build it in your browser</a></p>
 </section>
 
 <section aria-labelledby="addon-title">
@@ -614,6 +657,91 @@ frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the co
 and answers another question that was picked from 10. Training and the two compile waits are sped up as the title bar shows.
 Only a small part added to the model is trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
 <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
+</section>
+
+<section id="install" aria-labelledby="next-title">
+<h2 id="next-title">Get frugl</h2>
+<p class="sub">One binary for macOS on Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. Free and open source.</p>
+<p>frugl trains on the CPU on its own. With a C compiler it compiles each training step with <code>cc</code> and trains faster:
+<code class="name">xcode-select --install</code> on macOS or
+<code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.
+<a href="#get-windows" onclick="document.querySelector('.ways').open = true">Windows</a> has its own steps below.</p>
+<h3 id="get-agent">Let your coding agent do it</h3>
+<p>Paste this into Claude Code, Codex, Cursor or another coding agent. Your questions and answers sit in <code>questions.csv</code>.</p>
+<div class="code"><pre id="cmd-agent" tabindex="0" aria-labelledby="get-agent">Set up frugl from https://github.com/ambujone/frugl and read its skill.
+Then make me a small AI that answers the questions in questions.csv.</pre><button type="button" data-copy="cmd-agent" aria-label="Copy the text for your coding agent">Copy</button></div>
+<h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64</h3>
+<div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
+mkdir frugl-try &amp;&amp; cd frugl-try
+cp -R "$(brew --prefix)/share/frugl/examples" .</pre><button type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew commands">Copy</button></div>
+<details class="ways">
+<summary>Other ways: a download for macOS, Linux or Windows</summary>
+<h3 id="get-mac">Download it on macOS with Apple silicon</h3>
+<div class="code"><pre id="cmd-mac" tabindex="0" aria-labelledby="get-mac">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+tar -xzf frugl-macos-arm64.tar.gz &amp;&amp; cd frugl-macos-arm64
+export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-mac" aria-label="Copy the macOS commands">Copy</button></div>
+<h3 id="get-linux">Or download it on Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later)</h3>
+<div class="code"><pre id="cmd-linux" tabindex="0" aria-labelledby="get-linux">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz &amp;&amp; cd frugl-linux-x86_64
+export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-linux" aria-label="Copy the Linux commands">Copy</button></div>
+<p>On Linux arm64, such as AWS Graviton or NVIDIA DGX Spark, write <code class="name">frugl-linux-arm64</code> in place of <code class="name">frugl-linux-x86_64</code>. We have not run it on an NVIDIA card in an ARM computer yet.</p>
+<h3 id="get-windows">Or on Windows x86_64 in PowerShell</h3>
+<p>Install the C compiler, then close PowerShell and open it again:</p>
+<div class="code"><pre id="cmd-windows-cc" tabindex="0" aria-labelledby="get-windows">winget install MartinStorsjo.LLVM-MinGW.UCRT</pre><button type="button" data-copy="cmd-windows-cc" aria-label="Copy the command that installs the compiler on Windows">Copy</button></div>
+<p>Then download frugl:</p>
+<div class="code"><pre id="cmd-windows" tabindex="0" aria-labelledby="get-windows">curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip
+tar -xf frugl-windows-x86_64.zip
+cd frugl-windows-x86_64
+$env:Path = "$PWD;$env:Path"</pre><button type="button" data-copy="cmd-windows" aria-label="Copy the Windows commands">Copy</button></div>
+</details>
+<h3 id="get-train">Then train a tiny GPT and let it write</h3>
+<div class="code"><pre id="cmd-train" tabindex="0" aria-labelledby="get-train">frugl train examples/tiny/tiny.frugl --save tiny.bin
+frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><button type="button" data-copy="cmd-train" aria-label="Copy the training commands">Copy</button></div>
+<p id="copy-note" class="sr-only" role="status" aria-live="polite"></p>
+<p>The README also shows how to chat with a small model, teach it to talk like a pirate and check whether a 1B model fits your memory.</p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Try it in 5 minutes</a>
+  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">Read the guide</a>
+  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></p>
+</section>
+
+<section id="talk" aria-labelledby="talk-title">
+<h2 id="talk-title">Talk to a trained model now</h2>
+<p class="sub">Two commands download the pirate and start a chat on your own computer.</p>
+<div class="code"><pre id="cmd-talk" tabindex="0" aria-labelledby="talk-title">brew install ambujone/tap/frugl
+frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" data-copy="cmd-talk" aria-label="Copy the commands that start a chat">Copy</button></div>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Teach one to talk like you</a>
+  <a class="button" href="https://github.com/ambujone/frugl">Star on GitHub</a></p>
+</section>
+
+<section id="teams" aria-labelledby="teams-title">
+<h2 id="teams-title">For teams</h2>
+<p class="sub">Get a small model for one of your team's tasks on hardware you own. Your data stays on your machines.</p>
+<p><b>It works on an air-gapped computer.</b> You train, test and use your AI with no network at all. That fits work where data may not leave the building, as in defence, banks and hospitals.
+  <a href="https://github.com/ambujone/frugl#train-on-an-air-gapped-computer">See the steps</a></p>
+<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models. It has taught one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
+<p>In a test with a made-up shop and public chats, a small model learned the rules of a support desk. It got 314 of 400 steps fully right and the best prompt got 190. <a href="business.html">Read the support desk case</a>.</p>
+<p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
+  <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>
+  <a class="button" href="https://github.com/ambujone/frugl/tree/main/examples/checkers">See the checker templates</a></p>
+</section>
+
+<section class="inside" id="inside" aria-labelledby="inside-title">
+<h2 id="inside-title">Under it is a compiler</h2>
+<p class="sub">frugl is a programming language and compiler for training LLMs. You write the whole model in one file and know the memory before you train.</p>
+<ul class="numbers">
+  <li><b>46% less</b><span>memory planned for one step of training all of <span class="name">Llama 3.2 1B</span> on a 16 GB MacBook Air: 8.18&nbsp;GiB and not 15.24.
+    <a href="#model=Llama-3.2-1B&amp;mode=fit&amp;batch=1&amp;context=128&amp;budget=8.25&amp;allow=bf16,int8">Plan it yourself</a></span></li>
+  <li><b>18% less</b><span>memory to train GPT-2 124M on a Mac than PyTorch tuned by hand: 3.13&nbsp;GiB and not 3.82.
+    <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
+  <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
+    <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face" aria-label="See how Llama 3.2 1B was trained">See how</a></span></li>
+</ul>
+<p class="cta"><a class="button primary" href="#fit">See if your model fits</a></p>
 </section>
 
 <section class="fit" id="fit" data-mode="fit" aria-labelledby="fit-title">
@@ -912,55 +1040,6 @@ above shows when it plans the tiny GPT.</p>
 </details>
 </section>
 
-<section id="install" aria-labelledby="next-title">
-<h2 id="next-title">Get frugl</h2>
-<p class="sub">One binary for macOS on Apple silicon, Linux (x86_64 and arm64) and Windows x86_64. Free and open source.</p>
-<p>frugl trains on the CPU on its own. With a C compiler it compiles each training step with <code>cc</code> and trains faster:
-<code class="name">xcode-select --install</code> on macOS or
-<code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code> on Ubuntu and Debian.
-<a href="#get-windows" onclick="document.querySelector('.ways').open = true">Windows</a> has its own steps below.</p>
-<h3 id="get-agent">Let your coding agent do it</h3>
-<p>Paste this into Claude Code, Codex, Cursor or another coding agent. Your questions and answers sit in <code>questions.csv</code>.</p>
-<div class="code"><pre id="cmd-agent" tabindex="0" aria-labelledby="get-agent">Set up frugl from https://github.com/ambujone/frugl and read its skill.
-Then make me a small AI that answers the questions in questions.csv.</pre><button type="button" data-copy="cmd-agent" aria-label="Copy the text for your coding agent">Copy</button></div>
-<h3 id="get-brew">With Homebrew on an Apple silicon Mac or on Linux x86_64 or arm64</h3>
-<div class="code"><pre id="cmd-brew" tabindex="0" aria-labelledby="get-brew">brew install ambujone/tap/frugl
-mkdir frugl-try &amp;&amp; cd frugl-try
-cp -R "$(brew --prefix)/share/frugl/examples" .</pre><button type="button" data-copy="cmd-brew" aria-label="Copy the Homebrew commands">Copy</button></div>
-<details class="ways">
-<summary>Other ways: a download for macOS, Linux or Windows</summary>
-<h3 id="get-mac">Download it on macOS with Apple silicon</h3>
-<div class="code"><pre id="cmd-mac" tabindex="0" aria-labelledby="get-mac">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
-curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
-shasum -a 256 -c --ignore-missing SHA256SUMS
-tar -xzf frugl-macos-arm64.tar.gz &amp;&amp; cd frugl-macos-arm64
-export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-mac" aria-label="Copy the macOS commands">Copy</button></div>
-<h3 id="get-linux">Or download it on Linux x86_64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12 or later)</h3>
-<div class="code"><pre id="cmd-linux" tabindex="0" aria-labelledby="get-linux">curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
-curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf frugl-linux-x86_64.tar.gz &amp;&amp; cd frugl-linux-x86_64
-export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-linux" aria-label="Copy the Linux commands">Copy</button></div>
-<p>On Linux arm64, such as AWS Graviton or NVIDIA DGX Spark, write <code class="name">frugl-linux-arm64</code> in place of <code class="name">frugl-linux-x86_64</code>. We have not run it on an NVIDIA card in an ARM computer yet.</p>
-<h3 id="get-windows">Or on Windows x86_64 in PowerShell</h3>
-<p>Install the C compiler, then close PowerShell and open it again:</p>
-<div class="code"><pre id="cmd-windows-cc" tabindex="0" aria-labelledby="get-windows">winget install MartinStorsjo.LLVM-MinGW.UCRT</pre><button type="button" data-copy="cmd-windows-cc" aria-label="Copy the command that installs the compiler on Windows">Copy</button></div>
-<p>Then download frugl:</p>
-<div class="code"><pre id="cmd-windows" tabindex="0" aria-labelledby="get-windows">curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip
-tar -xf frugl-windows-x86_64.zip
-cd frugl-windows-x86_64
-$env:Path = "$PWD;$env:Path"</pre><button type="button" data-copy="cmd-windows" aria-label="Copy the Windows commands">Copy</button></div>
-</details>
-<h3 id="get-train">Then train a tiny GPT and let it write</h3>
-<div class="code"><pre id="cmd-train" tabindex="0" aria-labelledby="get-train">frugl train examples/tiny/tiny.frugl --save tiny.bin
-frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><button type="button" data-copy="cmd-train" aria-label="Copy the training commands">Copy</button></div>
-<p id="copy-note" class="sr-only" role="status" aria-live="polite"></p>
-<p>The README also shows how to chat with a small model, teach it to talk like a pirate and check whether a 1B model fits your memory.</p>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Try it in 5 minutes</a>
-  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">Read the guide</a>
-  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></p>
-</section>
-
 <section aria-labelledby="measured-title">
 <h2 id="measured-title">The evidence</h2>
 <ul class="facts">
@@ -1052,26 +1131,10 @@ GPUs with Metal and on NVIDIA GPUs with CUDA. On Windows it uses the CPU.</p>
 </details>
 </section>
 
-<section id="teams" aria-labelledby="teams-title">
-<h2 id="teams-title">For teams</h2>
-<p class="sub">Get a small model for one of your team's tasks on hardware you own. Your data stays on your machines.</p>
-<p><b>It works on an air-gapped computer.</b> You train, test and use your AI with no network at all. That fits work where data may not leave the building, as in defence, banks and hospitals.
-  <a href="https://github.com/ambujone/frugl#train-on-an-air-gapped-computer">See the steps</a></p>
-<p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models. It has taught one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
-<p>In a test with a made-up shop and public chats, a small model learned the rules of a support desk. It got 314 of 400 steps fully right and the best prompt got 190. <a href="business.html">Read the support desk case</a>.</p>
-<p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml">Ask for a free pilot</a>
-  <a class="button" href="https://www.linkedin.com/in/ambujaa/">Message me on LinkedIn</a>
-  <a class="button" href="https://github.com/ambujone/frugl/tree/main/examples/checkers">See the checker templates</a></p>
-</section>
-
-<section id="talk" aria-labelledby="talk-title">
-<h2 id="talk-title">Talk to a trained model now</h2>
-<p class="sub">Two commands download the pirate and start a chat on your own computer.</p>
-<div class="code"><pre id="cmd-talk" tabindex="0" aria-labelledby="talk-title">brew install ambujone/tap/frugl
-frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" data-copy="cmd-talk" aria-label="Copy the commands that start a chat">Copy</button></div>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Teach one to talk like you</a>
-  <a class="button" href="https://github.com/ambujone/frugl">Star on GitHub</a></p>
+<section class="band" id="yours" aria-labelledby="yours-title">
+<h2 id="yours-title">Your work. Your AI. Your computer.</h2>
+<p class="sub">Put 60 examples in a spreadsheet and see what it learns. frugl is free and open source.</p>
+<p class="cta"><a class="button primary" href="#sheet">Teach one your work</a></p>
 </section>
 
 <footer>
@@ -1082,10 +1145,60 @@ frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" 
   <a href="https://github.com/ambujone/frugl/blob/main/CHANGELOG.md">Changelog</a> &middot;
   <a href="https://github.com/ambujone/frugl/issues">Issues</a> &middot;
   MIT license</p>
-<p><a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark" alt="frugl on Product Hunt" width="250" height="54"></a></p>
+<p><a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge">frugl on Product Hunt</a></p>
 </footer>
 </main>
 <div id="tip" class="tip" hidden></div>
+<script src="planet.js"></script>
+<script>
+"use strict";
+{
+  // The receipt at the top: recorded answers from jobs/receipt.json. An answer appears at the pace of the laptop in the test.
+  const $ = (id) => document.getElementById(id), planet = makePlanet($("planet")), calm = matchMedia("(prefers-reduced-motion: reduce)");
+  const PACE = 4 * 60 * 1000 / 187, wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  let now = { input: $("try-paper").textContent, text: "6 | TWIST DONUT | 54000\n1 | REDBEAN BREAD | 9000\ntotal | 63000", ok: true }, rest = null, seen = 0, done = false;
+  async function next() {
+    if (!rest) {
+      const reply = await fetch("jobs/receipt.json");
+      if (!reply.ok) throw new Error(`jobs/receipt.json: ${reply.status}`);
+      const file = await reply.json(), taught = file.workers.indexOf("after");
+      // Receipts that fit on the screen, right or wrong. Number 117 was the one before.
+      rest = file.cases.filter((c) => c.id !== 117 && c.input.split("\n").length <= 7).map((c) => ({ input: c.input, ...c.answers[taught] }));
+      for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]]; }
+    }
+    return rest[seen++ % rest.length];
+  }
+  async function read() {
+    const lines = now.input.split("\n").map((text) => Object.assign(document.createElement("span"), { textContent: text })), rows = now.text.trim().split("\n").map((l) => l.split("|").map((c) => c.trim()));
+    $("try-paper").replaceChildren(...lines); $("try-rows").replaceChildren(); $("try-say").textContent = ""; $("try-say").className = "";
+    $("try-rows").parentElement.hidden = false;
+    planet.pulse();
+    for (const [i, line] of lines.entries()) {
+      line.className = "at";
+      await wait(calm.matches ? 0 : PACE / lines.length);
+      line.className = "";
+      while ($("try-rows").children.length < Math.ceil(rows.length * (i + 1) / lines.length)) {
+        const cells = rows[$("try-rows").children.length], tr = document.createElement("tr");
+        if (cells.length === 2) { tr.className = "sum"; cells.unshift(""); }
+        tr.append(...cells.map((text) => Object.assign(document.createElement("td"), { textContent: text })));
+        $("try-rows").append(tr);
+      }
+    }
+    $("try-say").textContent = now.ok ? "\u2713 Every item and price is right. No bill." : "\u2717 This one has a mistake. 154 of the 187 are fully right.";
+    $("try-say").className = now.ok ? "yes" : "no";
+  }
+  $("try-go").onclick = async () => {
+    if ($("try-go").getAttribute("aria-disabled")) return;
+    $("try-go").setAttribute("aria-disabled", "true");
+    try { if (done) now = await next(); await read(); done = true; }
+    catch (error) { $("try-say").textContent = "The next receipt did not load. Try again."; console.error(error); }
+    $("try-go").removeAttribute("aria-disabled");
+    $("try-go").textContent = "Another receipt"; $("try-go").className = "button quiet";
+    $("try-own").hidden = false;
+  };
+  planet.light(154);
+}
+</script>
 <script src="gpt2/plans.js"></script>
 <script src="hub.js"></script>
 <script src="frugl.js"></script>
