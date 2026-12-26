@@ -8,11 +8,8 @@ import collections
 import json
 import os
 import random
-import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-from lib import EXAMPLES, download, nearest, rows, write
+from lib import EXAMPLES, HERE, download, nearest, rows, write
 
 FROM = "https://huggingface.co/datasets/Gydeai/oiics-3.0-injury-coding-bench/resolve/342b409e0ae4649d9ee9361f17835cd963123ec8/"
 FILES = {
@@ -22,7 +19,8 @@ FILES = {
     "claude": ("predictions/claude-opus-5-5_test1000.jsonl", "10eaf6bf02e9f03695790aeae8c568a815cdf27c4901a2716dddd4fde934dd72"),
 }
 FIELDS = {"nature": "nature", "body": "part_of_body", "event": "event", "source": "source"}
-SYSTEM = """Code the workplace injury report with OIICS 3.0. Write four lines: nature of the injury, part of body, event and source."""
+SYSTEM = ("Code the workplace injury report with OIICS 3.0. Write four lines: nature of the injury, part of body, event "
+          "and source.")
 COMMON = 40  # The codes of each field that the untrained model sees with their meaning.
 
 

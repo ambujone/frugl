@@ -11,10 +11,8 @@ from concurrent.futures import ProcessPoolExecutor
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import LinearSVC
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
 from check import FIELDS, read
-from lib import rows
+from lib import HERE, rows
 
 
 def codes(job):

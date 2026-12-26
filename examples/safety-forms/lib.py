@@ -1,4 +1,4 @@
-"""What the prepare.py of both jobs shares: downloads, near copies, prompts and the files in data/."""
+"""Downloads, near copies, prompts and the files in data/."""
 import collections
 import hashlib
 import json

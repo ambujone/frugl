@@ -1,5 +1,6 @@
 {
  "written": "2026-12-26, before any model was asked a sealed row",
+ "model": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, createdAt 2026-12-20 on Hugging Face",
  "early": 45,
  "score": 73,
  "ahead_of_untrained": 10,
