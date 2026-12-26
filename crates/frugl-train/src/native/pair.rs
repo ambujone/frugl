@@ -120,6 +120,11 @@ fn cut_by_speed(n: usize, times: [u64; 2]) -> [usize; 2] {
     [a, n - a]
 }
 
+/// The error if the other computer left with `e` before the first step.
+fn too_soon(e: String) -> String {
+    format!("the other computer left before the first step: {e}")
+}
+
 /// `[2, 2]` as `2,2`, as `--parts` reads it.
 fn written([a, b]: [usize; 2]) -> String {
     format!("{a},{b}")
@@ -201,7 +206,7 @@ impl Native<'_> {
             None => {
                 let own = self.time_of_batch(o.seed, done)?;
                 pair.link.send(own.to_le_bytes().to_vec());
-                let other = pair.link.recv(8)?;
+                let other = pair.link.recv(8).map_err(too_soon)?;
                 let other = other
                     .try_into()
                     .map_err(|_| "the other computer sent no time")?;
@@ -253,7 +258,7 @@ impl Native<'_> {
             .chain(last.iter().map(|s| line(s)))
             .collect();
         pair.link.send(mine.clone().into_bytes());
-        let other = pair.link.recv(HELLO)?;
+        let other = pair.link.recv(HELLO).map_err(too_soon)?;
         let other = String::from_utf8(other).map_err(|_| "the other computer sent no text")?;
         let theirs: Vec<&str> = other.lines().collect();
         let mine: Vec<&str> = mine.lines().collect();
