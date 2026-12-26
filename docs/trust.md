@@ -31,6 +31,13 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   If frugl cannot check a program within a few seconds a note says why and the
   run starts. `--no-check` trains without the check.
 
+  The next start of the same job begins to train without a second check. frugl
+  keeps a record that the check passed beside the compiled steps, and the line
+  then says `by an earlier run`. The check runs again after any change of the
+  program, its plan, the C or CUDA code, frugl, the compiler and its flags, the
+  processor, the number of threads, the NVIDIA driver or the GPU. A check that
+  failed leaves no record.
+
   The check does not run the Metal and CUDA kernels, the matrix library, what
   two GPUs send each other or anything that only a large size does. It takes
   the program as the front end read it, so it cannot see a mistake there. On

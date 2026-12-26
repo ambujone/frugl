@@ -16,7 +16,8 @@
 //! and the matrix library that the step calls are not part of the copy.
 
 use crate::encoder::Values;
-use crate::native::{compilers, run_alone};
+use crate::native::{Fnv, compilers, run_alone};
+use crate::passed;
 use crate::{ADV, COptions, MASK, Weights, build_step, step_options, templates};
 use frugl_autodiff::{
     LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
@@ -31,6 +32,7 @@ use frugl_ir::{
 };
 use frugl_plan::{Fit, FitError, fit_like};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -77,6 +79,8 @@ pub struct Checked {
     pub trained: usize,
     /// Whether the compiled step was compared with the interpreter.
     pub compiled: bool,
+    /// Whether an earlier run made this check, with nothing changed since.
+    pub before: bool,
 }
 
 /// Why a step is not used.
@@ -154,6 +158,13 @@ const TOO_LONG: &str =
 pub struct Checking {
     ready: Arc<OnceLock<Instant>>,
     done: std::io::Result<Receiver<Check<Checked>>>,
+    /// Where checks that passed are recorded.
+    cache: Option<PathBuf>,
+    /// Hashes what the check depends on.
+    inputs: Option<Receiver<Option<Fnv>>>,
+    /// Where the record is, once the step is there.
+    record: Option<PathBuf>,
+    passed: Option<Checked>,
 }
 
 impl Checking {
@@ -162,43 +173,86 @@ impl Checking {
     pub fn start(src: &str, weights: Weights, like: &Fit, native: Option<COptions>) -> Checking {
         let ready = Arc::new(OnceLock::new());
         let clock = Clock(Some(ready.clone()));
-        let (src, like) = (src.to_string(), like.clone());
+        let cache = match &native {
+            Some(o) => o.cache.clone(),
+            None => crate::default_cache(),
+        };
+        let all = Arc::new((src.to_string(), like.clone(), native));
+        let of = all.clone();
+        let (hashed, inputs) = sync_channel(1);
+        let hashes = std::thread::Builder::new().spawn(move || {
+            let _ = hashed.send(passed::inputs(&of.0, weights, &of.1, of.2.as_ref()));
+        });
         let (send, done) = sync_channel(1);
         // The small copy nests as deep as the program.
         let thread = std::thread::Builder::new()
             .name("check".into())
             .stack_size(frugl_front::STACK);
         let started = thread.spawn(move || {
-            let _ = send.send(program(&src, weights, &like, native.as_ref(), &clock));
+            let (src, like, native) = &*all;
+            let _ = send.send(program(src, weights, like, native.as_ref(), &clock));
         });
         Checking {
             ready,
             done: started.map(|_| done),
+            cache,
+            inputs: hashes.ok().map(|_| inputs),
+            record: None,
+            passed: None,
         }
+    }
+
+    /// Ends the check if an earlier run with the same step made it and it
+    /// passed. `code` is [`crate::Compiled::code`], or 0 without a compiled step.
+    pub fn look_up(&mut self, code: u64) {
+        // A compiler that hangs does not hold up the run.
+        let inputs = self.inputs.take();
+        let inputs = inputs.and_then(|job| job.recv_timeout(LIMIT).ok()?);
+        if let (Some(cache), Some(key)) = (&self.cache, inputs) {
+            let record = passed::record(cache, key, code);
+            self.passed = passed::find(&record);
+            self.record = Some(record);
+        }
+        if self.passed.is_some() {
+            self.end();
+        }
+    }
+
+    /// Lets the check stop where it is.
+    fn end(&self) -> bool {
+        let past = Instant::now().checked_sub(LIMIT);
+        self.ready.set(past.unwrap_or_else(Instant::now)).is_ok()
     }
 
     /// What the check found, once the run is ready for its first step. Waits a
     /// few seconds at most.
-    pub fn wait(self) -> Result<Checked, Wrong> {
+    pub fn wait(&self) -> Result<Checked, Wrong> {
+        if let Some(passed) = self.passed {
+            return Ok(passed);
+        }
         let _ = self.ready.set(Instant::now());
         let done = self.done.as_ref().map_err(unchecked)?;
-        done.recv_timeout(LIMIT).unwrap_or_else(|e| {
+        let checked = done.recv_timeout(LIMIT).unwrap_or_else(|e| {
             Err(unchecked(match e {
                 RecvTimeoutError::Timeout => TOO_LONG,
                 RecvTimeoutError::Disconnected => {
                     "the check itself failed, which is a bug in frugl"
                 }
             }))
-        })
+        });
+        if let (Ok(c), Some(record)) = (&checked, &self.record) {
+            passed::keep(record, c);
+        }
+        checked
     }
 }
 
 impl Drop for Checking {
     /// A run that ends before its first step ends the check too and gives it a
-    /// moment to end its compiler and remove its files.
+    /// moment to end its compiler and remove its files. So does one that did not
+    /// need the check.
     fn drop(&mut self) {
-        let past = Instant::now().checked_sub(LIMIT);
-        if self.ready.set(past.unwrap_or_else(Instant::now)).is_ok()
+        if (self.end() || self.passed.is_some())
             && let Ok(done) = &self.done
         {
             let _ = done.recv_timeout(Duration::from_secs(1));
@@ -1271,12 +1325,16 @@ mod tests {
 
     #[test]
     fn a_run_does_not_wait_for_a_check_that_hangs_or_panics() {
-        let ready = || Arc::new(OnceLock::new());
-        let (send, done) = sync_channel(1);
-        let hangs = Checking {
-            ready: ready(),
+        let checking = |done| Checking {
+            ready: Arc::new(OnceLock::new()),
             done: Ok(done),
+            cache: None,
+            inputs: None,
+            record: None,
+            passed: None,
         };
+        let (send, done) = sync_channel(1);
+        let hangs = checking(done);
         assert_eq!(hangs.wait().unwrap_err(), unchecked(TOO_LONG));
         // Its thread stops too, wherever it is.
         let past = Instant::now().checked_sub(LIMIT).unwrap();
@@ -1287,11 +1345,7 @@ mod tests {
         assert_eq!(late.unwrap_err(), unchecked(TOO_LONG));
         let (panics, done) = sync_channel(1);
         drop(panics);
-        let panics = Checking {
-            ready: ready(),
-            done: Ok(done),
-        };
-        let e = panics.wait().unwrap_err();
+        let e = checking(done).wait().unwrap_err();
         assert!(
             matches!(&e, Wrong::Unchecked(e) if e.contains("bug in frugl")),
             "{e}"

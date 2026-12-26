@@ -137,7 +137,7 @@ fn batches<'a>(kernels: &[(&'a str, &'a str)], jobs: usize) -> Vec<Vec<(&'a str,
 }
 
 /// The hash of a piece's names and code.
-fn checksum(rest: &[u8]) -> [u8; 8] {
+pub(crate) fn checksum(rest: &[u8]) -> [u8; 8] {
     let mut sum = Fnv::default();
     sum.write(rest);
     sum.0.to_le_bytes()
@@ -194,11 +194,15 @@ fn keep(cache: &Path, toolkit: u64, names: &[String], code: &[u8]) -> io::Result
     let mut hash = Fnv::default();
     hash.write(names.as_bytes());
     let path = cache.join(format!("kernels-{toolkit:016x}-{:016x}", hash.0));
-    frugl_codegen_c::create_private_dir_all(cache)?;
+    put(&path, &[&checksum(&rest)[..], &rest].concat())
+}
+
+/// Writes the file `path` of a cache directory, which this makes if needed.
+pub(crate) fn put(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    frugl_codegen_c::create_private_dir_all(path.parent().unwrap())?;
     // Another process never sees a file that is not complete.
     let part = path.with_extension(format!("part{}", std::process::id()));
-    let kept = std::fs::write(&part, [&checksum(&rest)[..], &rest].concat())
-        .and_then(|()| std::fs::rename(&part, &path));
+    let kept = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
     if kept.is_err() {
         // A full disk does not keep half a piece.
         let _ = std::fs::remove_file(&part);

@@ -204,6 +204,144 @@ fn a_wrong_compiler_stops_the_run() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A second start does not repeat a check that passed. After a change of the
+/// program, the plan, the flags or the compiler the check runs again and finds
+/// what is wrong now, also when the compiler says that it is the same version. A
+/// check that failed or a damaged record saves no later check.
+#[cfg(unix)]
+#[test]
+fn a_check_that_passed_is_not_made_again() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, path) = tiny_copy("again", |src| src);
+    let (bin, cache) = (dir.join("bin"), dir.join("cache"));
+    let real = std::env::var("PATH").unwrap();
+    let run = |path: &str, options: &[&str], vars: &[(&str, &str)]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", path, "--steps", "1", "--sample", "0"])
+            .args(options)
+            .env("PATH", path_with(&bin))
+            .env("XDG_CACHE_HOME", &cache)
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let found = [
+            ("by an earlier run", "before"),
+            ("checked on a small copy", "checked"),
+            ("frugl compiled this program wrong", "wrong"),
+        ];
+        let found = found.iter().find(|f| text.contains(f.0));
+        let said = found.unwrap_or_else(|| panic!("{text}")).1;
+        assert_eq!(out.status.success(), said != "wrong", "{text}");
+        said
+    };
+    let records = || -> Vec<std::path::PathBuf> {
+        let files = std::fs::read_dir(cache.join("frugl")).unwrap();
+        let paths = files.map(|f| f.unwrap().path());
+        let name = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+        paths.filter(|p| name(p).starts_with("checked-")).collect()
+    };
+
+    // The fault is in the kernels of the check alone, so the step that trains
+    // stays the same and only the key of the record can tell. The switch turns
+    // it on without a trace in the compiler's file.
+    let switch = dir.join("fault");
+    let compiler = |when: &str| {
+        let text = format!(
+            "case \" $* \" in *' -O0 '*) {when} || for f in *.c; do \
+             sed 's/sqrtf(/1.5f * sqrtf(/g' \"$f\" > new && mv new \"$f\"; done;; esac\n\
+             PATH='{real}' exec {CC} \"$@\""
+        );
+        fake_program(&bin, CC, &text);
+    };
+    compiler(&format!("test ! -e '{}'", switch.display()));
+    let first = [run(&path, &[], &[]), run(&path, &[], &[])];
+    assert_eq!(first, ["checked", "before"]);
+    let good = records();
+    assert_eq!(good.len(), 1);
+    std::fs::write(&switch, "").unwrap();
+    assert_eq!(run(&path, &[], &[]), "before");
+
+    // One change at a time. None of these runs leaves a record.
+    let start = std::fs::read_to_string(&path).unwrap();
+    let changed = path.replace(".frugl", "_2.frugl");
+    std::fs::write(&changed, format!("{start}\n// Changed.\n")).unwrap();
+    type Change<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
+    let changes: [Change; 5] = [
+        (&path, &[], &[("CPATH", "/none")]),
+        (&path, &[], &[("LD_LIBRARY_PATH", "/none")]),
+        (&path, &["--portable-gemm"], &[]),
+        (&path, &["--threads", "3"], &[]),
+        (&changed, &[], &[]),
+    ];
+    std::thread::scope(|s| {
+        for (path, options, vars) in changes {
+            let run = &run;
+            s.spawn(move || assert_eq!(run(path, options, vars), "wrong", "{options:?} {vars:?}"));
+        }
+    });
+    // Another assembler, which the compiler does not say. One that is built
+    // for a fixed assembler runs no other.
+    let asked = Command::new(CC)
+        .arg("-print-prog-name=as")
+        .output()
+        .unwrap();
+    if asked.stdout.trim_ascii() == b"as" {
+        fake_program(&bin, "as", "PATH=${PATH#*:} exec as \"$@\"");
+        assert_eq!(run(&path, &[], &[]), "wrong");
+        std::fs::remove_file(bin.join("as")).unwrap();
+    }
+    let text = std::fs::read(&good[0]).unwrap();
+    std::fs::write(&good[0], &text[..text.len() - 2]).unwrap();
+    assert_eq!(run(&path, &[], &[]), "wrong");
+    std::fs::write(&good[0], &text).unwrap();
+    assert_eq!(run(&path, &[], &[]), "before");
+    // The same compiler in all but its file.
+    compiler("false");
+    assert_eq!(run(&path, &[], &[]), "wrong");
+    assert_eq!(records(), good);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Ctrl-C during the check ends the run at once, also one that saves what it
+/// learned.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_during_the_check_saves_nothing() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, path) = tiny_copy("pressed", |src| src);
+    let (bin, begun, save) = (dir.join("bin"), dir.join("begun"), dir.join("a.ck"));
+    let real = std::env::var("PATH").unwrap();
+    let slow = format!(
+        "case \" $* \" in *' -O0 '*) > '{}'; sleep 3;; esac\nPATH='{real}' exec {CC} \"$@\"",
+        begun.display()
+    );
+    fake_program(&bin, CC, &slow);
+    let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &path, "--steps", "1", "--sample", "0", "--save"])
+        .arg(&save)
+        .env("PATH", path_with(&bin))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while !begun.exists() {
+        assert!(run.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let sent = Command::new("kill")
+        .args(["-INT", &run.id().to_string()])
+        .status();
+    assert!(sent.unwrap().success());
+    assert!(!run.wait().unwrap().success() && !save.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A run whose check cannot say anything tells why and trains.
 #[cfg(unix)]
 #[test]
@@ -1874,7 +2012,7 @@ fn train_runs_the_c_step_by_default() {
         );
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("C step compiled"), "{stdout}");
-        // Both check the compiler on this program before the first step.
+        // It checks the compiler on this program before the first step.
         let checked = match cfg!(windows) {
             true => {
                 "16 of 16 gradients, the updates and the plan, but not the C code\nstep  loss\n"
@@ -1890,7 +2028,10 @@ fn train_runs_the_c_step_by_default() {
         assert!(out.stderr.is_empty(), "{out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("C step loaded"), "{stdout}");
-        assert!(stdout.contains(checked), "{stdout}");
+        assert!(
+            stdout.contains("program by an earlier run: 16 of 16"),
+            "{stdout}"
+        );
     }
     let _ = std::fs::remove_dir_all(&cache);
 }
@@ -2794,7 +2935,7 @@ fn a_cached_step_starts_without_the_blas_probe() {
     let train = || {
         let _ = std::fs::remove_file(&log);
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["train", tiny, "--steps", "2", "--sample", "0"])
+            .args(["train", tiny, "--steps", "2", "--sample", "0", "--no-check"])
             .env("PATH", path_with(&dir.join("bin")))
             .env("REAL_PATH", std::env::var("PATH").unwrap())
             .env("LOG", &log)
@@ -2879,7 +3020,9 @@ PATH="$REAL_PATH"; exec {CC} "$@""#
         assert!(stdout.contains("GEMM: portable"), "{stdout}");
         let compiled = String::from_utf8(out.stderr).unwrap().contains("compiling");
         assert_eq!(compiled, stdout.contains("C step compiled"), "{stdout}");
-        // All but the lines with times and the advice to install OpenBLAS.
+        // All but the lines with times, the advice to install OpenBLAS and
+        // whether this run made the check.
+        let stdout = stdout.replace(" by an earlier run", "");
         let other = |l: &&str| !l.contains(" in ") && !l.contains("OpenBLAS");
         let lines = stdout.lines().filter(other);
         (compiled, lines.map(String::from).collect::<Vec<_>>())
@@ -5972,7 +6115,7 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
         assert!(text.contains(", 1 prompts, 2 runs of the agent for each, batch 2x64"));
         assert!(text.contains(" tokens a run"), "{text}");
         // The check before the first step takes a program with an agent too.
-        let checked = "checked on a small copy of the program: ";
+        let checked = "checked on a small copy of the program";
         assert!(text.contains(checked), "{text}{out:?}");
         let steps = text.lines().skip_while(|l| !l.starts_with("step  loss"));
         steps.take(3).map(String::from).collect::<Vec<_>>()
