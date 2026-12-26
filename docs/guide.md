@@ -3944,7 +3944,9 @@ E2B, E4B and 12B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
 [Mixture-of-experts models](#mixture-of-experts-models), and
 `Qwen3_5ForConditionalGeneration` and `Qwen3_5MoeForConditionalGeneration`,
 described in [Qwen 3.5](#qwen-35), `Qwen4MoeForConditionalGeneration`,
-described in [Qwen4-35B-A3B](#qwen4-35b-a3b), and
+described in [Qwen4-35B-A3B](#qwen4-35b-a3b),
+`Inkling2LoopForConditionalGeneration`, described in
+[Inkling-2-Mini](#inkling-2-mini), and
 `MuseGlimmerForConditionalGeneration`, described in
 [Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
@@ -4995,6 +4997,36 @@ data train = tokens("train.jsonl", B, T, grams = P, eos = EOS);
 gradients of all 124 tensors and of the 20 LoRA tensors within 3.9e-6 of
 their norm. Token by token with the cache the logits are those of the whole
 text. The generated C gives the bits of the interpreter.
+
+### Inkling-2-Mini
+
+A LoRA fine-tune of the 26 billion params of
+[Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) takes
+10.25 GiB of one GPU, with rows of 512 tokens and q4 weights. The
+`inkling2` directory holds the model's `config.json`:
+
+```
+frugl new inkling2/config.json --lora 8 --weights q4 --batch 1 --context 512 -o inkling2/tune.frugl
+frugl plan inkling2/tune.frugl --backend cuda --budget 9.79GiB
+```
+
+The model runs its layers 6 to 17 three times and frugl trains through all
+three passes. LoRA adapts q, k, v and o, which are 3,342,336 params at rank 8.
+6.41 GiB of the experts wait in host memory and 12.28 GiB are copied to the GPU
+a step. The program keeps the gates and queries of the messages between the
+passes and the router in bf16:
+
+```
+store q4 for frozen except msg_*, *_ask, router_w;
+```
+
+The program names its tensors as the published files do and reads them as
+floats. `crates/frugl-train/tests/inkling2.rs` compares it with transformers
+5.27 on a small model with random weights that `inkling2_reference.py` makes:
+12 layers, three passes, 8 experts and a window of 7 tokens. For rows of 4, 6
+and 11 tokens the logits in f64 are within 5.0e-9 and in f32 within 1.1e-5. The
+loss is within 1e-14 and the gradients of all 442 tensors within 4.3e-6 of
+their norm. The generated C gives the bits of the interpreter.
 
 ## Gemma 3 270M from Hugging Face
 
@@ -6214,7 +6246,7 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   OLMo-2-0425-1B-Instruct. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
-  Qwen4-35B-A3B, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
+  Qwen4-35B-A3B, Inkling-2-Mini, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
   a small model with random weights.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
