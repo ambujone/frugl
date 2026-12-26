@@ -589,21 +589,23 @@ def mistral_spans(text, messages):
 
 def gemma4_spans(tok, messages):
     """The text of each reply that a fine-tune trains on, in Gemma 4's text.
-    Replies in a row are one turn, whose end token is in the last one."""
+    Replies in a row are one turn, whose end token is in the last one. Earlier
+    versions of the template end each of them."""
     end_token, spans = "<turn|>", []
+    ends = "continues_into_next" not in tok.chat_template
     for i, m in enumerate(messages):
         if m["role"] != "assistant":
             continue
         if i == 0:
             start = len("<bos><|turn>model\n")
         elif messages[i - 1]["role"] == "assistant":
-            start = spans[-1][1]
+            start = spans[-1][1] + ends
         else:
             # The larger models start a reply with an empty thought, which the
             # replies of a conversation do not have.
             start = len(render(tok, messages[:i], True).removesuffix("<|channel>thought\n<channel|>"))
         end = render(tok, messages[: i + 1], False).rindex(end_token)
-        if i + 1 == len(messages) or messages[i + 1]["role"] != "assistant":
+        if ends or i + 1 == len(messages) or messages[i + 1]["role"] != "assistant":
             end += len(end_token)
         spans.append((start, end))
     return spans

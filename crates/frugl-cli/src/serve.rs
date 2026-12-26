@@ -3236,7 +3236,13 @@ mod tests {
     #[test]
     fn a_prompt_without_the_last_think_block_goes_on() {
         let tk = byte_tokenizer();
-        for template in [Template::Qwen3, Template::Gemma4 { thought: true }] {
+        for template in [
+            Template::Qwen3,
+            Template::Gemma4 {
+                thought: true,
+                ends: false,
+            },
+        ] {
             let end = tk.added("<|im_end|>").unwrap();
             let model = Model {
                 id: "m".into(),
