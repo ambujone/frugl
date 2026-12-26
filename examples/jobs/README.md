@@ -4,12 +4,13 @@ You can teach a small AI one job from examples and run it on your own machine. *
 of 400 requests to a home assistant right before and 274 after.** The best prompt got 55.
 A call costs nothing and your data stays with you.
 
-See all answers of our run scored on your computer. You need Python 3 and no GPU. From
-this directory:
+See the score of every stage, counted again on your computer in a second. You need Python 3 and
+no GPU:
 
 ```sh
-python3 assistant/prepare.py
-python3 score.py assistant --check ../../docs/jobs/assistant.json
+git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
+python3 examples/jobs/score.py assistant --check
+python3 examples/jobs/score.py receipt --check
 ```
 
 In that list `before` is the small AI as downloaded, `before-examples` is its best prompt
@@ -23,6 +24,13 @@ and `after` is after training. You can also read the answers on the
 | [sql](#sql) | a question and a table | the SQL query that answers it |
 | [assistant](#assistant) | a request such as "wake me up at five am" | the action and its details |
 | [report](#report) | a page of a company report and a question | the calculation that answers it |
+
+**Your own receipts, orders or forms.** Put the text of each in a CSV file with a column for each
+field and frugl writes all that the training needs and prints the next commands:
+
+```sh
+frugl new receipts.csv --job fields --model Qwen/Qwen3-0.6B -o receipts
+```
 
 ## Results
 
