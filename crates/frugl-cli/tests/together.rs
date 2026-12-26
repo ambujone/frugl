@@ -287,6 +287,10 @@ fn options_that_do_not_go_together_say_so() {
         (&["--join", "x"], "--join needs the address and the code"),
     ];
     for (args, want) in cases {
+        // Windows has no --detach and says that first.
+        if cfg!(windows) && args.contains(&"--detach") {
+            continue;
+        }
         let out = dir.train(args).output().unwrap();
         let e = String::from_utf8(out.stderr).unwrap();
         assert!(!out.status.success() && e.contains(want), "{args:?}: {e}");
