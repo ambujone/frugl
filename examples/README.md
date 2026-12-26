@@ -133,6 +133,10 @@ a dataset first, its guide link has the download.
 - [qwen2.5](qwen2.5/qwen2.5.frugl): Qwen2.5-0.5B from its Hugging Face files
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen25-05b-from-hugging-face)).
   `frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is"`
+- [qwen4](qwen4/two_t4.py): LoRA on Qwen4-35B-A3B for two 16 GB GPUs with at
+  most 13.45 GiB planned on each. The script is for a free Kaggle machine with
+  two T4s ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b)).
+  `python3 -u examples/qwen4/two_t4.py`
 - [lora](lora/lora.frugl): LoRA on SmolLM2-135M in a few added lines
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora)).
   `frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck`
