@@ -17,6 +17,7 @@ need [frugl](guide.md#install) and nothing else.
 | [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) | 2026-12-20 | 8.2 GB | 3.01 GiB | 10.45 GiB | 12 GB | 10GiB |
 | [Nemotron Cascade 3 30B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) | 2026-12-18 | 63.2 GB | 17.23 GiB | 14.43 GiB | 16 GB | 14GiB |
 | [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 2026-12-10 | 59.6 GB | 15.92 GiB | 7.00 GiB | 8 GB | 6.5GiB |
+| [ZAYA1.5 8B](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion) | 2026-12-09 | 19.0 GB | 6.17 GiB | 6.99 GiB | 8 GB | 6.5GiB |
 | [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 8.3 GB | 4.45 GiB | 10.50 GiB | 12 GB | 10GiB |
 | [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 1.7 GB | 668.08 MiB | 5.93 GiB | 8 GB | 6.5GiB |
 | [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 113.6 GB | 18.92 GiB | 6.96 GiB | 8 GB | 6.5GiB |
@@ -32,6 +33,7 @@ LoRA teaches a model your work with a small add-on and leaves the model as it is
 | Nanbeige 4.3 3B | `frugl chat Nanbeige/Nanbeige4.3-3B --weights q4` |
 | Sico-GUI 0.8B | `frugl chat microsoft/Sico-GUI-0.8B --weights q4` |
 | Qwen4 35B | `frugl chat Qwen/Qwen4-35B-A3B --weights q4` |
+| ZAYA1.5 8B | `frugl chat Zyphra/ZAYA1.5-8B-Diffusion --weights q4` |
 
 Put `serve` in place of `chat` and [your app can call it](use-your-llm-in-your-app.md). Nemotron
 Cascade 3 comes as [a program of 133 lines](../examples/nemotron/cascade-3.frugl) that you can read and
@@ -84,8 +86,8 @@ prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
 the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and 9.81 GiB for
-Nanbeige 4.3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
-4 processor cores. Qwen4 answered and trained on a Tesla T4. The two 30B models have not run whole in frugl. The programs of all three were
+Nanbeige 4.3. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
+4 processor cores. Qwen4 and ZAYA1.5 answered and trained on a Tesla T4. The two 30B models have not run whole in frugl. The programs of all three were
 compared with transformers:
 [Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its

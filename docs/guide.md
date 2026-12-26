@@ -2293,7 +2293,7 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, MiniCPM5's, LFM3's, those of Granite 3.3 and Granite 4.2, Inkling 2's, SmolLM3's, that of OLMo 2 Instruct, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
+3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, MiniCPM5's, LFM3's, those of Granite 3.3 and Granite 4.2, Inkling 2's, ZAYA1.5's, SmolLM3's, that of OLMo 2 Instruct, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
@@ -2301,7 +2301,7 @@ for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it, gemma-4-12B-it and gemma-4-E4B-it-MLX-4bit, whose template is an earlier one, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
 15 for Mistral-7B-Instruct-v0.3, on 14 for Muse-Glimmer-1.5-30B, on 34 for
 each of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, NVIDIA-Nemotron-3-Nano-4B-BF16 and Nemotron-Labs-Cascade-3-30B-A3B, on 10 for each of granite-3.3-2b-instruct and OLMo-2-0425-1B-Instruct, on 35 for
-granite-4.2-3b and on 16 for each of SmolLM3-3B and MiniCPM5-2B. With a SentencePiece tokenizer, they were
+granite-4.2-3b and on 16 for each of SmolLM3-3B and MiniCPM5-2B and on 21 for ZAYA1.5-8B-Diffusion. With a SentencePiece tokenizer, they were
 checked on NeuralHermes-2.5-Mistral-7B, a ChatML fine-tune of Mistral: the
 tokens and masks are those that transformers' `PreTrainedTokenizerFast`
 gives. Llama 3.2's template writes today's date into the system message in
@@ -4064,7 +4064,8 @@ E2B, E4B and 12B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
 described in [Qwen 3.5](#qwen-35), `Qwen4MoeForConditionalGeneration`,
 described in [Qwen4-35B-A3B](#qwen4-35b-a3b),
 `Inkling2LoopForConditionalGeneration`, described in
-[Inkling-2-Mini](#inkling-2-mini), and
+[Inkling-2-Mini](#inkling-2-mini), `ZayaForCausalLM`, described in
+[ZAYA1.5](#zaya15), and
 `MuseGlimmerForConditionalGeneration`, described in
 [Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
@@ -5203,6 +5204,35 @@ The program names its tensors as the published files do. `crates/frugl-train/tes
 and 11 tokens the logits in f64 are within 5.0e-9 and in f32 within 1.1e-5. The
 loss is within 1e-14 and the gradients of all 442 tensors within 4.3e-6 of
 their norm. The generated C gives the bits of the interpreter.
+
+### ZAYA1.5
+
+Teach [ZAYA1.5-8B-Diffusion](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion), which has 8.8
+billion params, your conversations with LoRA. On a Tesla T4 a step on one conversation of up to 1,024 tokens took 3.0 seconds and at most
+6.2 GiB of its memory, with q4 weights. After ten steps the loss on 4 conversations that it had not
+seen went from 5.49 to 2.07. The plan is 6.99 GiB with what CUDA takes. See the plan for your card
+before the download of 19 GB:
+
+```
+frugl new Zyphra/ZAYA1.5-8B-Diffusion --lora 16 --chat --weights q4 --batch 1 --context 1024 -o zaya.frugl
+frugl plan zaya.frugl --backend cuda --budget 6.5GiB
+```
+
+LoRA adapts q, k, v and o, which are 8,192,000 params at rank 16. The model makes half of
+each value from the token before, so v stands for two layers, `v_proj_current` and
+`v_proj_delayed`. PEFT loads the adapter that frugl saves and frugl trains one from PEFT further.
+The small router that picks the expert of each token stays in bf16.
+
+`--chat` teaches it conversations in its own chat format with thinking off. Thoughts between
+`<think>` and `</think>` in a reply are kept and learned. frugl writes one token after the
+other, which gives the text of the model without its draft heads.
+
+The program names its tensors as the published files do. `crates/frugl-train/tests/zaya.rs`
+compares it with transformers 5.27 on a small model with random weights that
+`zaya_reference.py` makes: 3 layers and 4 experts, which some tokens skip. The logits in f64
+are within 8.2e-7 and in f32 within 3.2e-6. The loss is within 1e-7 and the gradients of
+all 126 tensors within 3.9e-6 of their norm. Token by token with the cache the logits are
+those of the whole text. The generated C gives the bits of the interpreter.
 
 ## Gemma 3 270M from Hugging Face
 
@@ -6491,14 +6521,14 @@ write `--join 127.0.0.1:50123/CODE` there.
   OLMo-2-0425-1B-Instruct. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
-  Qwen4-35B-A3B, Inkling-2-Mini, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
-  a small model with random weights. Of these the whole Qwen4-35B-A3B also answered and trained on a T4.
+  Qwen4-35B-A3B, Inkling-2-Mini, ZAYA1.5, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
+  a small model with random weights. Of these the whole Qwen4-35B-A3B and ZAYA1.5 also answered and trained on a T4.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3, MiniCPM5 and LFM3
   with thinking off, Granite 3.3, OLMo 2 Instruct, Llama 3, Gemma 3,
   Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
-  Nemotron 3, Granite 4.2, Inkling 2 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
+  Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
   Qwen 4, Nemotron 3, Granite 4.2 and Inkling 2 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M

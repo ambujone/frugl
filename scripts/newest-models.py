@@ -22,6 +22,7 @@ MODELS = [
     ("Nanbeige 4.3 3B", "Nanbeige/Nanbeige4.3-3B", "10GiB"),
     ("Sico-GUI 0.8B", "microsoft/Sico-GUI-0.8B", "6.5GiB"),
     ("Qwen4 35B", "Qwen/Qwen4-35B-A3B", "6.5GiB"),
+    ("ZAYA1.5 8B", "Zyphra/ZAYA1.5-8B-Diffusion", "6.5GiB"),
 ]
 CARDS = {"6.5GiB": "8 GB", "10GiB": "12 GB", "14GiB": "16 GB"}
 HEAD = "| Model | Released | Download | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |\n|---|---|---|---|---|---|---|\n"
