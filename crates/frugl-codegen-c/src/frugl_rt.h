@@ -1141,8 +1141,9 @@ static inline void frugl_pack_a(const frugl_gemm *g, int i0, int mc, int k0, int
 }
 
 #if defined(FRUGL_GEMM_VECTORS)
-/* Writes the n values of B from i on as floats. The loop of bf16 values has
- * a fixed length, so compilers make vectors of it. */
+/* Writes the n values of B from i on as floats. The loops of bf16 values and
+ * of a block of q8 or q4 have a fixed length, so compilers make vectors of
+ * them. */
 static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, float *to)
 {
     int l = 0, r;
@@ -1150,6 +1151,25 @@ static inline void frugl_gemm_widen(const frugl_gemm *g, ptrdiff_t i, int n, flo
         for (; l + 16 <= n; l += 16)
             for (r = 0; r < 16; r++)
                 to[l + r] = frugl_bf16_load(g->bh[i + l + r]);
+    else if (g->bq && i % FRUGL_QBLOCK == 0)
+        for (; l + FRUGL_QBLOCK <= n; l += FRUGL_QBLOCK) {
+            enum { H = FRUGL_QBLOCK / 2 };
+            float scale = frugl_bf16_load(g->bs[(i + l) / FRUGL_QBLOCK]);
+            int32_t c[FRUGL_QBLOCK];
+            if (g->q4) {
+                const uint8_t *q = g->bq + (i + l) / 2;
+                for (r = 0; r < H; r++) {
+                    c[r] = (q[r] & 15) - 8;
+                    c[r + H] = (q[r] >> 4) - 8;
+                }
+            } else {
+                const int8_t *q = (const int8_t *)g->bq + i + l;
+                for (r = 0; r < FRUGL_QBLOCK; r++)
+                    c[r] = q[r];
+            }
+            for (r = 0; r < FRUGL_QBLOCK; r++)
+                to[l + r] = (float)c[r] * scale;
+        }
     for (; l < n; l++)
         to[l] = frugl_gemm_b(g, i + l);
 }
