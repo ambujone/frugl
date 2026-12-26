@@ -29,6 +29,7 @@ concurrency:
 env:
   # No test prints a backtrace here.
   CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_TEST_STRIP: symbols
   CARGO_INCREMENTAL: 0
 
 # Before a merge run all tests on Linux, those with Metal if the change can break
