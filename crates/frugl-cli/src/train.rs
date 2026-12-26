@@ -493,7 +493,12 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
     let mut resume = resumed.map(|p| t.open_checkpoint(p)).transpose()?;
     let what = |from: Option<&mut frugl_train::Params>| match (small, save, from) {
-        (Some(p), _, from) => t.learned(p, from).map(Saves::Learned),
+        (Some(p), _, mut from) => {
+            if let Some(from) = &mut from {
+                from.name_base(crate::export::base_name(path, m));
+            }
+            t.learned(p, from).map(Saves::Learned)
+        }
         (None, Some(p), Some(from)) => Ok(t.base(p, from)?.map_or(Saves::All, Saves::On)),
         _ => Ok(Saves::All),
     };
@@ -586,6 +591,12 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let again = match adapter.and_then(|_| crate::export::loops_note(path, src, m)) {
             Some(note) => format!("{again}\n{note}"),
             None => again,
+        };
+        let again = match &saves {
+            Saves::Learned(l) if l.unnamed => {
+                format!("{again}\n{}", crate::export::unnamed_note(path, m, None))
+            }
+            _ => again,
         };
         let program = path;
         let save = save.map(|path| Save {

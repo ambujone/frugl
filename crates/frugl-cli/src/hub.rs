@@ -201,6 +201,33 @@ pub fn has_config(id: &str) -> bool {
     frugl_train::default_cache().is_some_and(|c| kept(&c, id, Need::Config).is_some())
 }
 
+/// The name of the model whose weights are in `file`, by which `frugl chat`
+/// and PEFT find it: its id if the file is in frugl's cache or in that of
+/// Hugging Face's library, and otherwise its folder. `None` if the folder is not
+/// that of a model with these weights.
+pub fn model_name(file: &Path) -> Option<String> {
+    let dir = std::path::absolute(crate::dir_of(file)).ok()?;
+    // Without links and `..`, which would hide the cache.
+    let real = dir.canonicalize().ok()?;
+    let name = file.file_name()?;
+    if !(name == WEIGHTS || name == INDEX) || !dir.join("config.json").is_file() {
+        return None;
+    }
+    let text = |p: &Path| p.to_str().map(String::from);
+    let own = || {
+        let hf = (frugl_train::default_cache()?.join("hf").canonicalize()).ok()?;
+        let id = text(real.strip_prefix(hf).ok()?)?;
+        Some(id.replace(std::path::MAIN_SEPARATOR, "/"))
+    };
+    let library = || {
+        let all = real.parent().filter(|d| d.ends_with("snapshots"))?;
+        let repo = text(Path::new(all.parent()?.file_name()?))?;
+        Some(repo.strip_prefix("models--")?.replacen("--", "/", 1))
+    };
+    let id = own().or_else(library).filter(|id| is_id(id));
+    id.or_else(|| text(&dir))
+}
+
 /// The directory that frugl downloads model `id` to.
 pub fn cache_dir(id: &str) -> Result<PathBuf, String> {
     let cache = frugl_train::default_cache();
@@ -1435,6 +1462,28 @@ mod tests {
         assert_eq!(hf_snapshot(&hub, "o/m", Need::Model), Some(old));
         assert_eq!(hf_snapshot(&hub, "o/other", Need::Model), None);
         std::fs::remove_dir_all(&hub).unwrap();
+    }
+
+    #[test]
+    fn a_model_is_named_by_its_id_or_its_folder() {
+        let dir = std::env::temp_dir().join(format!("frugl-hub-name-{}", std::process::id()));
+        let of = |folder: &str, file: &str| {
+            let folder = dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("config.json"), "{}").unwrap();
+            model_name(&folder.join(file))
+        };
+        let shown = |folder: &str| dir.join(folder).to_str().map(String::from);
+        let id = Some("o/m--x".to_string());
+        assert_eq!(of("hub/models--o--m--x/snapshots/1a", WEIGHTS), id);
+        assert_eq!(of("hub/models--o--m--x/snapshots/1a", INDEX), id);
+        assert_eq!(of("hub/../hub/models--o--m--x/snapshots/1a", INDEX), id);
+        let old = "hub/models--gpt2/snapshots/1a";
+        assert_eq!(of(old, WEIGHTS), shown(old));
+        assert_eq!(of("mine", WEIGHTS), shown("mine"));
+        assert_eq!(of("mine", "whole.safetensors"), None);
+        assert_eq!(model_name(&dir.join(WEIGHTS)), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A second lock of a model's directory waits until the first is

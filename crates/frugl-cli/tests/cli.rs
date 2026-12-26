@@ -11457,6 +11457,83 @@ fn export_writes_an_adapter_from_a_checkpoint() {
         let of = |folder: &str| std::fs::read(dir.join(folder).join(file)).unwrap();
         assert!(of("lora") == of("saved"), "{file} differs");
     }
+    // It names the folder of the model, so it runs as it is.
+    let mut chat = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args([
+            "chat",
+            &path("lora"),
+            "--backend",
+            "interp",
+            "--tokens",
+            "1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = std::io::Write::write_all(&mut chat.stdin.take().unwrap(), b"ping\n");
+    let run = chat.wait_with_output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+
+    // A model of frugl's cache has its id as the name. Other weights in the folder
+    // of a model are not the ones that its name gives.
+    let cached = path("cache/frugl/hf/owner/tiny");
+    std::fs::create_dir_all(&cached).unwrap();
+    for file in ["config.json", "model.safetensors"] {
+        std::fs::copy(dir.join("model").join(file), Path::new(&cached).join(file)).unwrap();
+    }
+    std::fs::copy(
+        path("model/model.safetensors"),
+        path("model/whole.safetensors"),
+    )
+    .unwrap();
+    let src = std::fs::read_to_string(&program).unwrap();
+    for (from, named) in [
+        (
+            format!("{cached}/model.safetensors"),
+            Some(r#""base_model_name_or_path": "owner/tiny""#),
+        ),
+        ("whole.safetensors".to_string(), None),
+    ] {
+        let from = format!("from {}", Json::Str(from).tojson());
+        let own = src.replace(r#"from "model.safetensors""#, &from);
+        assert_ne!(own, src);
+        std::fs::write(path("model/own.frugl"), own).unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["export", &path("model/own.frugl"), "--load", &ck])
+            .args(["-o", &path("named/adapter_model.safetensors")])
+            .env("XDG_CACHE_HOME", path("cache"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let config = std::fs::read_to_string(path("named/adapter_config.json")).unwrap();
+        let e = String::from_utf8(run.stderr).unwrap();
+        match named {
+            Some(name) => assert!(config.contains(name) && !e.contains("note"), "{config}{e}"),
+            None => assert!(
+                config.contains(r#""base_model_name_or_path": null"#)
+                    && e.contains("frugl does not know which model")
+                    && e.contains("whole.safetensors is. `frugl chat` needs")
+                    && e.contains(r#"such as "base_model_name_or_path": ""#),
+                "{config}{e}"
+            ),
+        }
+    }
+
+    // A checkpoint with other frozen weights is not one of this model.
+    let random = path("model/random.frugl");
+    std::fs::write(&random, src.replace(r#" from "model.safetensors""#, "")).unwrap();
+    let other = path("other.ck");
+    let train = ["train", &random, "--tokenizer", &tk, "--save", &other];
+    let step = ["--steps", "1", "--backend", "interp", "--f32"];
+    stdout(frugl(&[&train[..], &step].concat()));
+    let out = path("other/adapter_model.safetensors");
+    let run = frugl(&["export", &program, "--load", &other, "-o", &out]);
+    let e = String::from_utf8(run.stderr).unwrap();
+    assert!(run.status.success() && e.contains("other.ck was not trained on the weights in"));
+    let config = std::fs::read_to_string(path("other/adapter_config.json")).unwrap();
+    assert!(config.contains(r#""base_model_name_or_path": null"#));
 
     // Without the config of the model the merged one says what it needs.
     std::fs::remove_file(path("model/config.json")).unwrap();
