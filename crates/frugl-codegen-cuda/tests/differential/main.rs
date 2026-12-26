@@ -123,10 +123,7 @@ fn build_and_run(
                     "                    races_on = 1; f args; races_on = 0; ",
                 ),
                 // An atomic operation on a GPU.
-                (
-                    "    *most = top > *most ? top : *most;",
-                    "    races_on = 0; *most = top > *most ? top : *most;",
-                ),
+                ("static void atomicMax(", "RACES_FN static void atomicMax("),
                 (
                     "    frugl_f4 v;\n",
                     "    frugl_f4 v;\n    races_aligned(p);\n",

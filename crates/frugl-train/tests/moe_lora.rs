@@ -317,7 +317,8 @@ fn qwen2_expert_lora_trains_as_planned() {
 
 /// A CUDA step with frozen weights in q4 takes GPU memory outside its
 /// arena, where its GEMMs widen them. The most is for the LM head, in f32 for
-/// an evaluation. Weights in f32 widen nothing.
+/// an evaluation. With weights in f32 the most is for the sums over tiles of
+/// the products with the head, which has 32 columns.
 #[test]
 fn cuda_steps_count_memory_outside_the_arena() {
     let (v, c) = (4096, 32);
@@ -334,7 +335,7 @@ fn cuda_steps_count_memory_outside_the_arena() {
         let mut t = Trainer::for_plan(&m, w).unwrap();
         t.fit_for(None, Target::Cuda).unwrap().outside
     };
-    assert_eq!(outside(Weights::F32), 0);
+    assert_eq!(outside(Weights::F32), 2 * 4 * v * c);
     assert_eq!(outside(Weights::Q4), 4 * v * c);
 }
 
