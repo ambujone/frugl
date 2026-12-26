@@ -41,3 +41,23 @@ Each target needs all four of its marks.
 
 A second model with other text goes through the same command and no line is
 changed by hand.
+
+## How each number is measured
+
+Fixed before the first measurement.
+
+- The model: 2 layers of 64 channels, a gated memory of 96 numbers in
+  each layer and 64 characters, 45,440 weights. Weights have 4 bits (-7 to
+  7 eighths), values 8 bits. It trains on stories from TinyStories that use
+  only plain letters and punctuation, 95% for training and 5% held out.
+- The quality mark: the same program trains twice for 6,000 steps, once in
+  f32 and once in the number format of the chip. The f32 loss is frugl's
+  loss on 40 batches of held-out text. The chip's loss comes from the
+  integer version in C on all held-out text in windows of 128 characters,
+  with the memory cleared at the start of each window as in training.
+- The speed mark: the clock comes from the timing report of the layout
+  or for part 1 from the count. The cycles for a character come from
+  Verilator.
+- The area mark: the count in part 1 is the cell area that Yosys gives for
+  one real layer against the SKY130 cells, scaled to the model, divided by
+  a cell density of 50%.
