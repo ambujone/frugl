@@ -3115,7 +3115,7 @@ fn load<'p>(
             None,
         )?
         .key;
-        let path = kept(dir, kind(&models), key);
+        let path = kept(dir, key);
         if path.exists()
             && let Ok(mut lib) = Loaded::open_with(&path, copies)
         {
@@ -3156,7 +3156,7 @@ fn load<'p>(
             &flags,
             nvrtc,
         )?;
-        let kept = opts.cache.as_ref().map(|d| kept(d, kind(&models), key));
+        let kept = opts.cache.as_ref().map(|d| kept(d, key));
         // One that does not load compiles again: an update of cuBLAS or of a
         // CBLAS library can remove the file that it links to.
         let old = (kept.as_ref().filter(|path| path.exists() && found()))
@@ -3191,7 +3191,7 @@ fn load<'p>(
                     }
                 });
                 if let Some(dir) = &opts.cache {
-                    prune(dir, kind(&models), ".so", CACHE_KEEP);
+                    prune(dir, "step-", ".so", CACHE_KEEP);
                 }
                 lib.map(|lib| (lib, false))
             }
@@ -3227,19 +3227,9 @@ fn old_toolkit() -> Option<String> {
 /// How the error of a library starts that compiled and does not load.
 const NOT_LOADED: &str = "cannot load the C step";
 
-/// How the names of the libraries of `models` start in the cache. The step of
-/// a check takes no place of a program there.
-fn kind(models: &[(&'static str, &KernelProgram, &Layout)]) -> &'static str {
-    match models.iter().all(|m| m.0 == CHECK) {
-        true => "check-",
-        false => "step-",
-    }
-}
-
-/// Where the cache `dir` keeps the library of the kind `kind` with the key
-/// `key`.
-fn kept(dir: &Path, kind: &str, key: u64) -> PathBuf {
-    dir.join(format!("{kind}{key:016x}.so"))
+/// Where the cache `dir` keeps the library with the key `key`.
+fn kept(dir: &Path, key: u64) -> PathBuf {
+    dir.join(format!("step-{key:016x}.so"))
 }
 
 /// What a library of models compiles from.
@@ -3273,7 +3263,7 @@ fn sources<'a>(
     } else {
         opts.gpu_gemm
     };
-    let check = kind(models) == "check-";
+    let check = models.iter().all(|m| m.0 == CHECK);
     let models = models.iter().map(|&(name, p, layout)| {
         let opts = Options {
             name: name.to_string(),
@@ -3836,6 +3826,8 @@ fn compile_in(
     let cc = || {
         let mut cc = Command::new(compiler.program);
         cc.current_dir(dir);
+        // What a compiler that is stopped leaves goes with the folder.
+        cc.env("TMPDIR", dir);
         cc
     };
     let mut flags = compiler.compile.clone();
@@ -5009,8 +5001,11 @@ pub(crate) fn run_alone(
     start: &[Vec<f32>],
     feeds: &[(Vec<Values>, Vec<f32>)],
 ) -> Result<Vec<Vec<Vec<f32>>>, String> {
+    // A check compiles its step each time, so that it sees the compiler that is
+    // there now.
     let opts = COptions {
         portable_gemm: true,
+        cache: None,
         ..opts.clone()
     };
     let models = [(CHECK, p, layout)].into_iter();
