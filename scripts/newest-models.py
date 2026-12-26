@@ -23,6 +23,7 @@ MODELS = [
     ("Sico-GUI 0.8B", "microsoft/Sico-GUI-0.8B", "6.5GiB"),
     ("Qwen4 35B", "Qwen/Qwen4-35B-A3B", "6.5GiB"),
     ("ZAYA1.5 8B", "Zyphra/ZAYA1.5-8B-Diffusion", "6.5GiB"),
+    ("Flint 1.1 40B", "RecursiveSI/flint-v1.1-nvfp4", "6.5GiB"),
 ]
 CARDS = {"6.5GiB": "8 GB", "10GiB": "12 GB", "14GiB": "16 GB"}
 HEAD = "| Model | Released | Download | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |\n|---|---|---|---|---|---|---|\n"
@@ -49,7 +50,7 @@ def row(entry, folder):
     with urllib.request.urlopen(f"https://huggingface.co/api/models/{model}?blobs=true", timeout=30) as page:
         about = json.load(page)
     released = about["createdAt"][:10]
-    size = sum(f["size"] for f in about["siblings"] if re.fullmatch(r"model[^/]*\.safetensors", f["rfilename"]))
+    size = sum(f["size"] for f in about["siblings"] if re.fullmatch(r"[^/]*\.safetensors", f["rfilename"]))
     chat = frugl("plan", program(model, folder, 2048), "--sample", "--weights", "q4")
     tune = program(model, folder, 1024, "--lora", 16, "--chat", "--weights", "q4")
     lora = frugl("plan", tune, "--weights", "q4", "--backend", "cuda", "--budget", budget)
