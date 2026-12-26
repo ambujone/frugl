@@ -14,8 +14,8 @@ use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
-    agent, detach, file_error, first_lines, interrupt, profile, score, seal, serve, shell_arg,
-    status,
+    agent, detach, file_error, first_lines, interrupt, profile, score, seal, serve, sha256,
+    shell_arg, status, together,
 };
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
@@ -45,6 +45,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
     let mut devices = 1;
+    let (mut hosts, mut joins, mut parts) = (false, None, None);
     let mut save_every = None;
     let (mut f32, mut f64, mut detach) = (false, false, false);
     let (mut sealed, mut test) = (None, None);
@@ -80,6 +81,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 0 => return Err("--devices needs at least 1".into()),
                 n => devices = n as usize,
             },
+            "--host" => hosts = true,
+            "--join" => joins = Some(rest.next().ok_or("--join needs what --host prints")?),
+            "--parts" => parts = Some(two_parts(rest.next())?),
             "--f32" => (f32, f64) = (true, false),
             "--f64" => (f32, f64) = (false, true),
             "--profile" => o.profile = true,
@@ -158,9 +162,47 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if o.profile && o.backend != Some(Backend::C) {
         return Err("--profile times the step of the C backend, write --backend c".into());
     }
+    let paired = hosts || joins.is_some();
+    let in_parts = paired || parts.is_some();
+    if in_parts {
+        let no = [
+            (
+                hosts && joins.is_some(),
+                "--host with --join. One computer hosts and the other joins",
+            ),
+            (
+                joins.is_some() && parts.is_some(),
+                "--parts with --join. Give it to the one that hosts",
+            ),
+            (
+                o.backend == Some(Backend::Interp),
+                "the interpreter. Write --backend c",
+            ),
+            (devices > 1, "--devices. Each computer trains on one GPU"),
+            (sealed.is_some(), "--sealed"),
+            (
+                paired && detach,
+                "--detach, as the other computer needs the code that --host prints",
+            ),
+            (
+                paired && check_step.is_some(),
+                "--check-step. Give it to one computer alone",
+            ),
+            (o.profile, "--profile"),
+        ];
+        if let Some((_, what)) = no.iter().find(|n| n.0) {
+            return Err(format!(
+                "a run on two computers or with --parts does not go with {what}"
+            ));
+        }
+    }
     let scaled;
     let given = m;
     let mut m = match devices {
+        1 if in_parts => {
+            scaled = on_two_computers(path, src, m)?;
+            &scaled
+        }
         1 => m,
         n => {
             if sealed.is_some() && o.backend == Some(Backend::Cuda) {
@@ -171,6 +213,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
     };
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
+    let link = match (hosts, joins) {
+        (true, _) => Some(together::host(|to| say_join(path, args, to))?),
+        (_, Some(to)) => Some(together::join(to)?),
+        _ => None,
+    };
+    if link.is_some() {
+        say!("the other computer is here");
+    }
     // The checks of a sealed run come before any data is read.
     let seal = match sealed {
         Some(file) => {
@@ -207,6 +257,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     };
     t.f16_matmuls = matmul == Some(true);
     t.devices = devices;
+    t.two_parts = in_parts;
     t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
     // Text that nobody asked for is left out where it does not fit.
@@ -581,6 +632,19 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             eval_first: from.is_some() && check_step.is_none(),
             sample: (every_eval && sample > 0).then_some(&s),
             agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
+            parts,
+            pair: link.map(|link| frugl_train::Pair {
+                link: std::sync::Arc::new(link),
+                first: hosts,
+                same: vec![
+                    (
+                        "the version of frugl".into(),
+                        env!("CARGO_PKG_VERSION").into(),
+                    ),
+                    (format!("the program {path}"), sha256::text(src)),
+                ],
+                rounding: rounding(&fit),
+            }),
             ..Default::default()
         };
         let again = match save {
@@ -694,7 +758,7 @@ fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> S
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match (o[0].as_str(), o.get(1)) {
-            ("--steps" | "--load", _) => {}
+            ("--steps" | "--load" | "--join", _) => {}
             ("--budget", _) if free.is_some() => {}
             ("--log", Some(log)) => {
                 let log = Path::new(log);
@@ -716,6 +780,17 @@ fn go_on(path: &str, options: &[&[String]], save: &Path, free: Option<u64>) -> S
     )
 }
 
+/// `command` with the cut `parts` that the computers of its run agreed on. It
+/// makes the same steps only with it.
+fn with_parts(command: String, parts: Option<[usize; 2]>) -> String {
+    match parts {
+        Some([a, b]) if command.starts_with("frugl ") && !command.contains(" --parts ") => {
+            format!("{command} --parts {a},{b}")
+        }
+        _ => command,
+    }
+}
+
 /// The command that checks every value of step `k` of a run of program `path`
 /// with `options`, each with its values. It goes on from the checkpoint
 /// `from` if there is one. `chosen` is the budget that the run chose for what
@@ -730,7 +805,8 @@ fn check_command(
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match o[0].as_str() {
-            "--save" | "--save-every" | "--detach" | "--log" | "--sealed" | "--test" => {}
+            "--save" | "--save-every" | "--detach" | "--log" | "--sealed" | "--test" | "--host"
+            | "--join" => {}
             "--load" if from.is_some() => {}
             "--budget" if chosen.is_some() => {}
             _ => o
@@ -849,6 +925,7 @@ fn ended(e: &str, step: u64, file: &Path, on: Option<String>) -> String {
 /// How to repeat a run of program `path` with the options `args` that saved
 /// nothing, so that there is a model.
 fn unsaved_next(path: &str, args: &[String]) -> String {
+    let args = together::without_code(args.iter().cloned());
     let args: Vec<String> = args.iter().map(|a| shell_arg(a)).collect();
     let save = unused(Path::new(path), "ck").display().to_string();
     format!(
@@ -1396,6 +1473,11 @@ fn train_with(
         }
         _ => None,
     };
+    if let (Some(c), Some(pair)) = (&compiled, &mut o.pair) {
+        let (system, chip) = (std::env::consts::OS, std::env::consts::ARCH);
+        let gemm = c.gemm.describe();
+        pair.rounding += &format!("{} with {gemm} on {system} {chip}", step_name(c.device));
+    }
     check()?;
     if let Some(c) = &compiled {
         c.load_text(t, &o)?;
@@ -1581,6 +1663,7 @@ fn train_with(
         losses: &[],
         wall: Duration::ZERO,
         stop: o.stop,
+        parts: o.parts,
         check: &check,
     };
     let mut on = None;
@@ -1609,6 +1692,7 @@ fn train_with(
             let broke = Broke {
                 losses: &losses,
                 wall: wall.elapsed(),
+                parts: run.parts(),
                 ..broke
             };
             if run.is_broken() {
@@ -1625,7 +1709,7 @@ fn train_with(
                     run.save_as(&save.saves, save.path, last)
                 })?;
                 saved_end.set(true);
-                on = save.saved(last, end);
+                on = (save.saved(last, end)).map(|on| with_parts(on, run.parts()));
             }
             let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
             let ran = (std::mem::take(&mut run.times), run.wall, text, last);
@@ -1821,6 +1905,8 @@ struct Broke<'a> {
     wall: Duration,
     /// Whether somebody told the run to end.
     stop: Option<&'a AtomicBool>,
+    /// The batches of each part of a step, if the run cut it in two.
+    parts: Option<[usize; 2]>,
     /// The command that looks at step `k` for as long as it takes.
     check: &'a dyn Fn(u64) -> String,
 }
@@ -1832,6 +1918,7 @@ impl<'a> Broke<'a> {
             steps: to - self.done,
             seed: self.seed,
             stop: self.stop,
+            parts: self.parts,
             ..Default::default()
         }
     }
@@ -1879,7 +1966,13 @@ fn find_break<'a, F: frugl_interp::Float>(
         format!("{}. {why}", seen.join(". "))
     };
     // And how to find it.
-    let look = |why: String, k: u64| format!("{}. To find the line: {}", seen(why), (run.check)(k));
+    let look = |why: String, k: u64| {
+        format!(
+            "{}. To find the line: {}",
+            seen(why),
+            with_parts((run.check)(k), run.parts)
+        )
+    };
     let without = |why| only(look(why, last));
     let (check, bytes) = t.explain_cost::<F>(from, k);
     let share = (from - done) as f64 / run.losses.len() as f64;
@@ -2329,6 +2422,66 @@ pub fn on_devices(
     Ok(scaled)
 }
 
+/// The program `m` trained in two parts, one on each of two computers. A step
+/// that reads one batch takes two, as with `accumulate 2;`.
+fn on_two_computers(path: &str, src: &str, m: &Module) -> Result<Module, String> {
+    if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
+        let at = clause_place(path, src, |k| {
+            matches!(k, frugl_front::ClauseKind::Reward(..))
+        });
+        return Err(format!(
+            "{at}: the `reward` clause draws its own batches and trains on one computer, leave \
+             out --host, --join and --parts"
+        ));
+    }
+    let mut scaled = m.clone();
+    if let Some(t) = &mut scaled.train
+        && t.accumulate == 1
+    {
+        t.accumulate = 2;
+        interrupt::tell(
+            "note: each step takes two batches, one for each part. Write `accumulate 2;` in the \
+             train block for the same steps without parts",
+        );
+    }
+    Ok(scaled)
+}
+
+/// The value of --parts, as `2,2`.
+fn two_parts(v: Option<&String>) -> Result<[usize; 2], String> {
+    v.and_then(|v| v.split_once(','))
+        .and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]))
+        .ok_or_else(|| {
+            "--parts needs the batches of each part of a step, such as --parts 2,2".into()
+        })
+}
+
+/// Prints the command for the computer that joins `to` a run of program `path`
+/// with `args`.
+fn say_join(path: &str, args: &[String], to: &str) {
+    let mut command = format!("frugl train {}", shell_arg(path));
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--host" => {}
+            "--parts" => _ = rest.next(),
+            _ => command += &format!(" {}", shell_arg(a)),
+        }
+    }
+    say!(
+        "To train on two computers, copy the folder of this run to the other one and run there:\n  \
+         {command} --join {to}\nWaiting for it. The code works once and both have to be in the same network"
+    );
+}
+
+/// What of the plan `fit` rounds values.
+fn rounding(fit: &frugl_plan::Fit) -> String {
+    match fit.lowered {
+        Some(_) => "activations in fewer bits, ".into(),
+        None => String::new(),
+    }
+}
+
 /// The questions of the source `s` with their lines, or none if it holds
 /// no questions.
 fn questions_of(s: &frugl_train::Source) -> (&str, Vec<(usize, String)>) {
@@ -2437,6 +2590,23 @@ mod tests {
             check_command("p.frugl", &options, 7, None, Some(700 << 20)),
             "frugl train p.frugl --steps 9 --backend cuda --budget 734003200 --check-step 7"
         );
+        // Two computers agree on their parts in the run.
+        let parts = |options: &[&[String]]| {
+            let on = go_on("p.frugl", options, Path::new("a.ck"), None);
+            with_parts(on, Some([3, 1]))
+        };
+        let joined = ["--join".to_string(), "x".to_string()];
+        assert_eq!(
+            parts(&[&joined]),
+            "frugl train p.frugl --load a.ck --parts 3,1"
+        );
+        let again = unsaved_next("p.frugl", &joined);
+        assert!(again.contains("ADDRESS/CODE"), "{again}");
+        let asked = ["--parts".to_string(), "3,1".to_string()];
+        assert_eq!(
+            parts(&[&asked]),
+            "frugl train p.frugl --parts 3,1 --load a.ck"
+        );
         let typed = ["--weights", "q4", "--budget", "9GiB"].map(String::from);
         let line = seal::rounding(&typed, Some(700 << 20));
         assert!(
@@ -2471,6 +2641,7 @@ mod tests {
         // `off` is what the steps add to their first loss when they run again.
         let look = |wall, stop: &AtomicBool, off: f64| {
             let run = Broke {
+                parts: None,
                 seed: 0,
                 done: 0,
                 losses: &losses,
@@ -2534,6 +2705,7 @@ train m {
             last_val: Cell::new(None),
         };
         let run = Broke {
+            parts: None,
             seed: 0,
             done: 0,
             losses: &ran.losses,
@@ -2566,6 +2738,7 @@ train m {
         assert_eq!(losses.len(), 8, "{losses:?}");
         assert!(losses.iter().all(|l| l.is_finite()) && t.is_broken(&env));
         let run = Broke {
+            parts: None,
             losses: &losses,
             ..run
         };

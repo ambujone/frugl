@@ -8,7 +8,7 @@
 //! saving to the same file.
 
 use crate::lock::try_lock;
-use crate::shell_arg;
+use crate::{shell_arg, together};
 use frugl_train::json::{Json, quote};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -410,7 +410,8 @@ pub fn keep_place(save: &Path) -> Result<bool, String> {
 /// Starts the status of this process, which trains and saves to `save` and
 /// holds its `lock`. A detached run prints to `output`.
 pub fn begin(save: &Path, lock: File, output: Option<&Path>) {
-    let args: Vec<String> = std::env::args().skip(1).map(|a| shell_arg(&a)).collect();
+    let args = together::without_code(std::env::args().skip(1));
+    let args: Vec<String> = args.iter().map(|a| shell_arg(a)).collect();
     let mut new = Run {
         save: save.to_path_buf(),
         status: Status {

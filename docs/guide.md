@@ -12,6 +12,7 @@
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
 | use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
+| train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](#teach-a-model-facts-from-your-own-text) |
 | know if your model learned something | [Did it learn?](#did-it-learn) |
@@ -6291,6 +6292,43 @@ To see where a step of your own program spends its time on an NVIDIA GPU, run
 --weights q4`. It prints the time of each kernel, the slowest first, and needs
 no weights and no tokens. `scripts/kaggle-cuda.sh lora` does that for LoRA
 steps of Qwen3-0.6B and 8B on a Kaggle GPU.
+
+### Two computers
+
+Two computers train one model together. Measured on CPUs, a step took 12.5 seconds in place of 22.2 on
+[two machines with 4 cores each in one data centre](../bench/two-computers.md), 1.78 times as fast.
+[Train one LLM on two computers](train-on-two-computers.md) has the commands. This is every detail.
+
+```
+frugl train examples/tiny/tiny.frugl --save tiny.ck --host
+```
+
+The computer with `--host` waits and prints the command for the other one, with `--join`, its address and
+a code. Both need the same version of frugl and the same program, data and weights. frugl compares them
+before the first step.
+
+- **How a step is shared.** `accumulate N;` in the train block gives a step N batches. They are cut in two
+  parts. Each computer sums the gradients of its part and sends them to the other in bf16. Both add
+  the second part to the first and make the same update. A program without `accumulate`
+  takes two batches a step.
+- **How many each takes.** frugl times one batch on both and cuts the N batches by their speed. A larger
+  N lets it cut closer. `--parts 3,1` sets the cut yourself: 3 for the computer with `--host`.
+- **What is the same.** The weights depend on the cut and not on which computer took which part. So one
+  computer with `--parts 3,1` writes the same file as two, if all have the same kind of processor or GPU
+  and the same backend. A run without `--parts` sums the whole step in one go and rounds in other places. A Mac
+  and an NVIDIA card, or two kinds of CPU, also round in other places. frugl compares the weights at
+  every step and after the last one. If they part, the computer with `--host` goes on alone and the other one stops.
+- **When one leaves.** The other one computes both parts from that step on. Nothing is lost and the
+  file is the one that both would have written.
+- **Who can take part.** The port opens with `--host` only and closes when the other computer is there. The code
+  has 128 random bits and works for one run. Each side proves that it knows the code without sending it.
+  Every message is encrypted and signed with keys made from the code, with the SHA-256 that is
+  part of frugl. Keep the code to yourself: whoever has it and a recording of the network can read the
+  gradients.
+
+To use a link that you already trust, go through ssh. Start the first computer with `--host`, open the way on
+the second one with `ssh -N -L 50123:127.0.0.1:50123 you@first`, with the port that the first one printed, and
+write `--join 127.0.0.1:50123/CODE` there.
 
 ## Limits
 
