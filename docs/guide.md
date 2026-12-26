@@ -5000,9 +5000,9 @@ text. The generated C gives the bits of the interpreter.
 
 ### Inkling-2-Mini
 
-A LoRA fine-tune of the 26 billion params of
-[Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) takes
-10.25 GiB of one GPU, with rows of 512 tokens and q4 weights. The
+A LoRA step of the 26 billion params of
+[Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) plans
+10.25 GiB on one GPU, with rows of 512 tokens and q4 weights. The
 `inkling2` directory holds the model's `config.json`:
 
 ```
@@ -5012,8 +5012,8 @@ frugl plan inkling2/tune.frugl --backend cuda --budget 9.79GiB
 
 The model runs its layers 6 to 17 three times and frugl trains through all
 three passes. LoRA adapts q, k, v and o, which are 3,342,336 params at rank 8.
-6.41 GiB of the experts wait in host memory and 12.28 GiB are copied to the GPU
-a step. The program keeps the gates and queries of the messages between the
+The plan keeps 6.41 GiB of the experts in host memory and copies 12.28 GiB to the
+GPU a step. The program keeps the gates and queries of the messages between the
 passes and the router in bf16:
 
 ```
@@ -5027,8 +5027,7 @@ thinking off, also with tools, tool calls and their results:
 frugl new inkling2/config.json --lora 8 --chat --weights q4 --batch 1 --context 512 -o inkling2/chat.frugl
 ```
 
-The program names its tensors as the published files do and reads them as
-floats. `crates/frugl-train/tests/inkling2.rs` compares it with transformers
+The program names its tensors as the published files do. `crates/frugl-train/tests/inkling2.rs` compares it with transformers
 5.27 on a small model with random weights that `inkling2_reference.py` makes:
 12 layers, three passes, 8 experts and a window of 7 tokens. For rows of 4, 6
 and 11 tokens the logits in f64 are within 5.0e-9 and in f32 within 1.1e-5. The
