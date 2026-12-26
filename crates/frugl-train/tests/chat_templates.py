@@ -73,7 +73,7 @@ def main():
         for i, case in enumerate(cases[name]):
             messages, reply = case["messages"], case["reply"]
             # As in chat_reference.py.
-            if "<function=" in source and "BOSS" not in source:
+            if ("<function=" in source and "BOSS" not in source) or "flint_text" in source:
                 with_objects(messages)
             try:
                 text = template.render(
