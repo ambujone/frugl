@@ -286,6 +286,18 @@ options for train:
                                layers over the two, whichever trains more
                                rows a second, and says which. A split takes
                                the batches of the program's own `accumulate`
+  --host                       train on two computers. Prints the command for
+                               the other one and waits for it. Each computes
+                               a part of the batches of a step, as many as
+                               its speed allows, and both end with the same
+                               model. A step without `accumulate` takes two
+                               batches. If one leaves, the other goes on
+                               alone. The port opens only for this run, takes
+                               one computer that knows the code and closes
+  --join ADDRESS/CODE          train with the computer that printed this
+  --parts A,B                  cut the batches of a step in A and B. One
+                               computer then gives the same model as two, and
+                               with --host the speed does not choose
   --threads N                  with the C backend, threads for large kernels
                                (default: $FRUGL_THREADS, or the performance
                                cores on macOS and the CPUs that frugl may use

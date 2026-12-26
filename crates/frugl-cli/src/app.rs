@@ -369,6 +369,12 @@ fn own_example(id: &str) -> Option<Examples> {
 
 /// 128 random bits that another website cannot guess.
 pub fn new_token() -> Result<String, String> {
+    Ok((random_bits()?.iter())
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+pub fn random_bits() -> Result<[u8; 16], String> {
     let mut bytes = [0; 16];
     #[cfg(windows)]
     crate::windows::random(&mut bytes)?;
@@ -376,7 +382,7 @@ pub fn new_token() -> Result<String, String> {
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
         .map_err(|e| format!("/dev/urandom: {}", frugl_train::io_message(&e)))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(bytes)
 }
 
 /// Opens an address or a folder in the program that the user has for it. If

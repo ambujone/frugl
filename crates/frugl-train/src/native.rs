@@ -4977,6 +4977,11 @@ pub struct NativeRun<'a> {
 }
 
 impl NativeRun<'_> {
+    /// The batches of each part of a step, if the run cut it in two.
+    pub fn parts(&self) -> Option<[usize; 2]> {
+        self.engine.parts.as_ref().map(|p| p.split)
+    }
+
     /// The mean time of each kernel in a step, for a run built with
     /// [`COptions::profile`]. The first step does not count if there are more.
     pub fn spent(&self) -> Vec<Spent> {

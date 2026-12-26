@@ -59,14 +59,22 @@ impl Sha256 {
     }
 
     /// The checksum in lowercase hex, as Hugging Face lists it.
-    pub fn hex(mut self) -> String {
-        let bits = self.len * 8;
-        self.update(&[0x80]);
-        while self.filled != 56 {
-            self.update(&[0]);
+    pub fn hex(self) -> String {
+        self.bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn bytes(mut self) -> [u8; 32] {
+        // A bit, zeros up to the last 8 bytes of a block and the length.
+        let zeros = (119 - self.filled) % 64;
+        let mut end = [0; 72];
+        end[0] = 0x80;
+        end[1 + zeros..][..8].copy_from_slice(&(self.len * 8).to_be_bytes());
+        self.update(&end[..zeros + 9]);
+        let mut out = [0; 32];
+        for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *o = w.to_be_bytes();
         }
-        self.update(&bits.to_be_bytes());
-        self.state.iter().map(|w| format!("{w:08x}")).collect()
+        out
     }
 }
 
@@ -120,6 +128,13 @@ pub fn file(path: &Path) -> std::io::Result<String> {
             n => h.update(&buf[..n]),
         }
     }
+}
+
+/// The SHA-256 of `text`.
+pub fn text(text: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(text.as_bytes());
+    h.hex()
 }
 
 #[cfg(test)]
