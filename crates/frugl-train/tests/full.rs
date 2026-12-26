@@ -95,6 +95,32 @@ fn the_rest_keeps_small_updates() {
     assert!((f32 - bf16).abs() < 1e-3 * f32, "f32 {f32}, bf16 {bf16}");
 }
 
+/// A param at 1, where bf16 has steps of 0.0078, moves by the learning rate
+/// in each step. The rest is rounded too, but does not swallow the updates.
+#[test]
+fn updates_of_a_large_param_add_up() {
+    let src = "const B = 1; const T = 4; const V = 32;
+model M { param w: f32[V] = ones; }
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  return zeros(B, T, V) + (m.w * 0.0).reshape(1, 1, V);
+}
+optimizer SGD(lr: f32) { step(p, g, t) { p = p + lr + 0.0 * g; } }
+train one {
+  model M;
+  data train = tokens(\"a.txt\", B, T), val = tokens(\"b.txt\", B, T);
+  loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer SGD(lr = 3e-6);
+  store bf16 for params;
+  steps 1000;
+}
+";
+    let t = trainer(src, Allow::default());
+    let run = interp(&t, &RunOptions::new(1000, 1)).1;
+    let param = run.env.params[0].as_ref().unwrap().data[0];
+    let moved = param + run.env.states[0].data[0] - 1.0;
+    assert!((moved - 3e-3).abs() < 3e-4, "moved by {moved}");
+}
+
 /// `src` for the GPU in the smallest budget, with the storage `allow`, where
 /// its optimizer states wait in host memory, and the same step on the GPU.
 fn waiting(src: &str, allow: Allow) -> [Trainer; 2] {

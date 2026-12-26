@@ -6024,7 +6024,7 @@ AdamW, not only a small add-on. Leave out `--lora` and write
 
 ```
 frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o dory/full.frugl
-frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/full.ck
+frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/full.safetensors
 ```
 
 This step plans 14.47 GiB on a CUDA GPU with 2 loops. The sums of AdamW and the

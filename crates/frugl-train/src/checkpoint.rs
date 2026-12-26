@@ -1122,6 +1122,18 @@ pub(crate) fn write_values<'a>(
     Ok(())
 }
 
+/// What to write if the state `name`, which only one of a program and its
+/// checkpoint has, is the rest of a param in bf16. `who` stored it so.
+fn other_storage(name: &str, who: &str) -> String {
+    match name.ends_with(".rest") {
+        true => format!(
+            ": {who} its params with `store bf16 for params;`. Write that line in both programs or \
+             in none"
+        ),
+        false => String::new(),
+    }
+}
+
 impl Trainer {
     /// The tensors of a checkpoint of the training step, in file order:
     /// the root params, then each optimizer state but the gradient sums.
@@ -1159,9 +1171,9 @@ impl Trainer {
                     });
                 }
                 // A param stored in bf16, f16, q8 or q4 and the rest of one in
-                // bf16 are saved as the f32 values they widen to exactly.
-                None if !matches!(ty.dtype, DType::F32 | DType::BF16)
-                    && !(param && (ty.dtype == DType::F16 || ty.dtype.is_quantized())) =>
+                // f16 are saved as the f32 values they widen to exactly.
+                None if !matches!(ty.dtype, DType::F32 | DType::BF16 | DType::F16)
+                    && !(param && ty.dtype.is_quantized()) =>
                 {
                     return Err(format!(
                         "`{name}` is {}, checkpoints hold only f32",
@@ -1466,13 +1478,16 @@ impl Trainer {
         for (kind, param, held) in [("param", true, &ck.params), ("state", false, &ck.states)] {
             let mine = || parts.iter().filter(move |p| p.param == param);
             for p in mine() {
-                let shape = (held.shape(&p.name))
-                    .ok_or_else(|| format!("the checkpoint has no {kind} `{}`", p.name))?;
+                let shape = (held.shape(&p.name)).ok_or_else(|| {
+                    let why = other_storage(&p.name, "this program stores");
+                    format!("the checkpoint has no {kind} `{}`{why}", p.name)
+                })?;
                 check_shape(kind, &p.name, shape, &p.shape)?;
             }
             if let Some(name) = (held.names().iter()).find(|n| !mine().any(|p| p.name == **n)) {
+                let why = other_storage(name, "the program of the checkpoint stored");
                 return Err(format!(
-                    "the checkpoint has the {kind} `{name}`, which the program does not"
+                    "the checkpoint has the {kind} `{name}`, which the program does not{why}"
                 ));
             }
         }

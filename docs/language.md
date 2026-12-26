@@ -242,8 +242,9 @@ model GPT2 {
 A model is a named list of params. Each param has an `f32` tensor type
 and an initializer: `zeros`, `ones` or `normal(std)`, a normal
 distribution with mean 0. `frugl train --seed N` seeds the draws. Params
-that train are always stored in f32. `allow store bf16 for params` is accepted
-but ignored. The planner says so when it fits a budget. Params that a
+that train are stored in f32, or in bf16 with
+[`store bf16 for params;`](#the-train-block). `allow store bf16 for params` is
+accepted but ignored. The planner says so when it fits a budget. Params that a
 [`freeze` clause](#the-train-block) keeps as they are take less memory.
 
 A model has no methods and no nested modules. The forward pass is a
@@ -1152,11 +1153,12 @@ warns. `*` matches any run of characters, as in `freeze`.
 
 **`store bf16 for params;`** trains params that are stored in bf16, which
 takes half the memory of f32. Every op reads them as f32. Each param `p` gets a
-state `p.rest` in bf16 with what its last update rounded off, and the next
-update reads the param and its rest together. So updates that are too small to
-change a bf16 value still add up. Checkpoints hold the rest, so a run goes on
-exactly. Frozen params keep the `store DTYPE for frozen` clause. `frugl new
---weights bf16` writes this line.
+state `p.rest` in f16 with what its last update rounded off, and the next
+update reads the param and its rest together. So updates of two millionths of a
+param still add up, where bf16 alone needs four thousandths. Checkpoints hold
+the rest, so a run goes on exactly. Frozen params are stored in bf16 too. A
+train block has one `store` clause: this one or `store DTYPE for frozen`.
+`frugl new --weights bf16` writes this line.
 
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the

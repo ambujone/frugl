@@ -274,10 +274,11 @@ with 8 of its 32 experts on the GPU as with all of them.
 ## Optimizer states in host memory
 
 All 4.1 billion weights of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20)
-train with AdamW in a plan of 14.47 GiB:
+train with AdamW in a plan of 14.47 GiB. [Download it and set 2 loops](guide.md#dory-20)
+first:
 
 ```
-frugl new nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
+frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
 frugl plan full.frugl --backend cuda --budget 14GiB
 ...
 optimizer states and gradients in host memory: 19.98 GiB beside 0 B of frozen weights
@@ -302,7 +303,7 @@ the GPU, also after a stop and a restart.
 
 `store bf16 for params;` in the train block halves the memory of the params. A
 state for each param keeps what bf16 rounds off, and the next update starts from
-the sum of both. So small updates add up as they do in f32.
+the sum of both. So updates of two millionths of a param still add up.
 
 ## Examples with `frugl plan`
 
