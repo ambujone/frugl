@@ -284,11 +284,13 @@ impl Instance<'_> {
                 state(self.g, &sname, &at(&ty, &s.ty), s.init.clone(), Some(p))
             })
             .collect::<Result<Vec<u32>, _>>()?;
-        let bf16 = ty.with_dtype(DType::BF16);
+        // The rest is at most a 256th of the param. There f16 has steps 8 times
+        // as fine as bf16, and at most 6e-8 for a small param.
+        let [bf16, f16] = [DType::BF16, DType::F16].map(|d| ty.with_dtype(d));
         // The param with its rest, and the state that holds the rest.
         let whole = match self.rest {
             true => {
-                let s = state(self.g, &format!("{name}.rest"), &bf16, Init::Zeros, Some(p))?;
+                let s = state(self.g, &format!("{name}.rest"), &f16, Init::Zeros, Some(p))?;
                 let origin = update_origin(&scope);
                 let w = self.push(Op::Param(p), &[], None, origin.clone())?;
                 let r = self.push(Op::State(s), &[], None, origin.clone())?;
@@ -377,7 +379,7 @@ impl Instance<'_> {
             let near = e.typed(Op::Cast, &[v], &bf16);
             let near = e.typed(Op::Cast, &[near], &ty);
             let rest = e.sub(v, near);
-            let rest = e.typed(Op::Cast, &[rest], &bf16);
+            let rest = e.typed(Op::Cast, &[rest], &f16);
             self.g.add_update(target, near);
             self.g.add_update(Persistent::State(s), rest);
         }
