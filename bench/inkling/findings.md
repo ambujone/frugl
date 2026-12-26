@@ -18,6 +18,49 @@ The operations are those of the matmuls, so a model with many other kernels take
 The four texts are docs/how-it-works.md, crates/frugl-plan/src/remat.rs, tiny Shakespeare
 and examples/chat/train.jsonl.
 
+## The program is the model
+
+`stand_in.py --tiny` against `modeling_inkling2_loop.py` of transformers 5.27.1 on a CPU, with the
+same random weights and tokens. The tiny config has the 24 layers and the three passes of the
+model and a window of 7. The marks are in same-model.md.
+
+| Largest difference | 6 tokens | 11 tokens | Mark |
+|---|---|---|---|
+| Logits in f64 | 1.1e-7 | 1.2e-7 | 1e-5 |
+| Logits in f32 | 1.1e-5 | 9.9e-6 | 3e-5 |
+| Loss in f64 | 1.9e-7 | 1.9e-7 | 1e-4 |
+| Gradients in f64, of their norm | 3.3e-8 | 3.2e-8 | 1e-4 |
+
+All 764 gradients are compared, one for each LoRA matrix and each weight of each layer. The
+first program was wrong in six places. Five of them do not show in a row of 512 tokens:
+
+- The global layers had the sliding window too. It cuts from 1,025 tokens on.
+- The distance bias read past its table from 1,025 tokens on. There it is zero.
+- The global layers get sharper from position 8,192 on. That was missing.
+- The scores of the experts lost digits in a sum with the bias of the router.
+- The sliding layers have one norm for q, k and v and not three. Only their gradients differ.
+- The head has 200,058 rows and not 201,024, so the loss was too large.
+
+The corrected program plans 9.98 GiB on the GPU with 1 x 512 tokens, LoRA of rank 8 and q4,
+all that CUDA takes included. 6.41 GiB of weights wait in host memory and 12.28 GiB are copied a
+step.
+
+## What Unsloth needs
+
+https://unsloth.ai/docs/models/inkling-2-mini/fine-tuning, read on 2026-12-26. It says that
+one T4 is not enough. All rows are QLoRA in 4 bits with FP16 on two T4s.
+
+| Unsloth on two T4s | Tokens | Seconds a step | Most on one GPU |
+|---|---|---|---|
+| Each GPU trains its own row, 20 of 24 layers offloaded, rank 8 | 2 x 512 | 16.4 | 13.2 GB |
+| The layers split over the GPUs | not stated | 9.0 | 10.8 GB |
+| Its Kaggle notebook, four rows a step | 4 x 1,024 | 27 | not stated |
+
+In the first row each GPU holds a whole step of 1 x 512 tokens, so the like for like of
+frugl on one T4 is 16.4 s against 3.78 s. That run of frugl had zeros for weights and LoRA on
+q, k, v and o. Unsloth's default also adapts the output gate and the experts. The page does
+not say what its 16.4 s adapt.
+
 ## The kill test
 
 | Mark | Result | Holds |
