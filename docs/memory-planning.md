@@ -246,6 +246,31 @@ Weights stored in f16, bf16, q8 or q4 can wait. Tests check that the step
 gives the bits of the same step with all weights on the GPU, for the
 losses, the trained params and the optimizer state.
 
+## Experts in host memory
+
+Qwen4-35B-A3B, created on 3 December 2026, plans 13.00 GiB on a GPU
+where all of its weights in q4 take 18.37 GiB:
+
+```
+frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB
+```
+
+A model with a mixture of experts reads few of its weights for a token: 8 of
+the 256 experts of each layer. When not all of them fit on an NVIDIA GPU,
+`frugl serve` keeps the experts in the computer's memory and as many on the
+GPU as the budget has room for. Before a layer runs, the host looks at which
+experts it picks and copies those that the GPU does not hold over the ones
+that were used longest ago. All layers share this memory, so a layer that
+needs more experts gets more. A model that you taught runs the same way from
+the same files.
+
+Texts pick the same experts again and again. Of 573,440 picks of this model in
+seven texts, 98.1% were among the 6,346 experts used last, which are 62% of
+all ([count](../bench/expert-cache/MARKS.md)).
+
+Tests check that a small model of this kind with a LoRA gives the same bits
+with 8 of its 32 experts on the GPU as with all of them.
+
 ## Examples with `frugl plan`
 
 `frugl plan` builds a program's training step with its optimizer, plans its
