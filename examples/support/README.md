@@ -5,16 +5,32 @@ which details to enter. **It got 42 of 400 new chats fully right before and 314 
 The best prompt got 190. You need no rulebook in the prompt, the chats stay on your
 machine and a call costs nothing. With only 250 old chats it got 282.
 
-See the answers of our run scored on your computer. You need Python 3 and no GPU. From
-this directory:
-
 ```sh
-python3 prepare.py    # downloads 37 MB and makes the chats
-python3 board.py --check ../../docs/jobs/support.json
+git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
+examples/support/run.sh look
 ```
 
-In that list `before` is the small AI as downloaded, `page-and-chats` is its best prompt
-and `after` is after training.
+You see the scores of the run below, counted again on your computer. It takes less than a minute
+and you need Python 3 and no GPU. `before` is the small AI as downloaded, `page-and-chats` is its
+best prompt and `after` is after the training.
+
+One of the 400 new chats:
+
+```
+The chat    Agent: Thank you Sanya, can I have your username and email address?
+            Customer: Username: sa990305
+            Agent: Do you have your email address?
+            Customer: sa990305@example.com
+Before      Record Reason: Sanya Afzal, Email: sa990305@example.com, Account ID: QWXSPDJ88V, ...
+After       Validate Purchase: sa990305, sa990305@example.com, 5055700823
+```
+
+**Train it.** `examples/support/run.sh` goes from the download to the score on an NVIDIA GPU with
+16 GB. The training takes 58 minutes on a Tesla T4.
+
+**Train it on your chats.** Save them to `chats.jsonl` with [one conversation on each
+line](#use-your-own-chats) and run `examples/support/run.sh chats.jsonl`. frugl keeps some chats
+out of the training and scores your AI on them.
 
 For a chat that it has never seen it writes a line such as
 `Verify Identity: Jane Doe, AB12CD34EF, 1234567890`. Let a person approve each step.
@@ -48,7 +64,7 @@ fine-tuning and about 15,900 with the whole rulebook.
 
 ## Use your own chats
 
-Write one conversation a line to `train.jsonl` and `val.jsonl` in the format
+Write one conversation a line to `chats.jsonl` in the format
 of OpenAI's chat API. The system message is the task, each user message is
 what was said since the last step and each assistant message is the step
 that your team took:
@@ -57,7 +73,8 @@ that your team took:
 {"messages": [{"role": "system", "content": "Write the next step."}, {"role": "user", "content": "Customer: Hi, I forgot my password. I am Jane Doe."}, {"role": "assistant", "content": "Pull up Account: Jane Doe"}]}
 ```
 
-Keep some chats out of training for the test.
+Then `examples/support/run.sh chats.jsonl` trains Qwen3-0.6B and scores it on chats that it kept
+out of the training.
 
 ## How many chats you need
 
@@ -80,7 +97,7 @@ steps each time. Every run was scored on the same 400 chats:
 
 ## Run the training
 
-You need Python 3, frugl 0.5.7 or newer and an NVIDIA GPU with 16 GB. We used a
+`run.sh` runs these steps for you. To run them one by one you need Python 3, frugl 0.5.7 or newer and an NVIDIA GPU with 16 GB. We used a
 Tesla T4. From this directory make the chats if you have not yet:
 
 ```sh
