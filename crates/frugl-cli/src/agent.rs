@@ -1,13 +1,14 @@
 //! The agent of an `agent` clause: runs its command and answers its requests
 //! with the model that trains.
 
+use crate::app::new_token;
 use crate::serve::{Job, Kept, Model, Running, Runs, accept_runs};
 use frugl_train::{AgentCalls, AgentProcess, AgentRun, Draw, Rng, RowLogits, Template, Trainer};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::mpsc::Receiver;
+use std::sync::{Arc, mpsc::Receiver};
 use std::time::{Duration, Instant};
 
 /// How long the agents may go without a request before all of them end.
@@ -16,10 +17,32 @@ const QUIET: Duration = Duration::from_secs(300);
 /// How often to look whether an agent ended.
 const LOOK: Duration = Duration::from_millis(5);
 
+/// The addresses of the runs, `/run/TOKEN-N/v1` for the run `N`. Others who use
+/// the computer reach the port too, so they must not guess one.
+pub struct Door {
+    token: String,
+}
+
+impl Door {
+    /// The path of the run `n`.
+    fn path(&self, n: usize) -> String {
+        format!("/run/{}-{n}", self.token)
+    }
+
+    /// The run whose address `path` starts with and the rest of `path`.
+    pub fn run_of<'p>(&self, path: &'p str) -> Option<(usize, &'p str)> {
+        let run = path.strip_prefix("/run/")?;
+        let run = run.strip_prefix(&self.token)?.strip_prefix('-')?;
+        let at = run.find('/')?;
+        Some((run[..at].parse().ok()?, &run[at..]))
+    }
+}
+
 /// Runs agents and answers them.
 pub struct AgentServer<'a> {
     model: Model<'a>,
     port: u16,
+    door: Arc<Door>,
     jobs: Receiver<Job>,
     /// The tokens that the model sees and those that a reply draws from.
     size: usize,
@@ -54,10 +77,14 @@ impl<'a> AgentServer<'a> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(bad)?;
         let port = listener.local_addr().map_err(bad)?.port();
         let context = t.context(frugl_train::Device::Cpu);
+        let door = Arc::new(Door {
+            token: new_token()?,
+        });
         Ok(AgentServer {
-            jobs: accept_runs(listener, &model)?,
+            jobs: accept_runs(listener, &model, &door)?,
             model,
             port,
+            door,
             size: t.shape[1],
             classes: context.classes(),
             window: context.has_window(),
@@ -77,7 +104,7 @@ impl<'a> AgentServer<'a> {
             let mut live = Vec::with_capacity(runs.len());
             let mut trained = HashMap::new();
             for (n, &(prompt, seed)) in (first..).zip(runs) {
-                let url = format!("http://127.0.0.1:{}/run/{n}/v1", self.port);
+                let url = format!("http://127.0.0.1:{}{}/v1", self.port, self.door.path(n));
                 live.push(Some(AgentProcess::start(c.command, c.dir, prompt, &url)?));
                 trained.insert(n, (AgentRun::default(), Rng(seed)));
             }
@@ -149,5 +176,30 @@ pub fn template(t: &Trainer, path: Option<&Path>) -> Result<Template, String> {
     match (path, t.tokenizer()) {
         (Some(path), Some(tk)) => Template::find(path, tk),
         _ => Err("an `agent` clause needs --tokenizer with the tokenizer.json of the model".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_address_of_a_run_is_its_own() {
+        let door = Door {
+            token: "ab1".into(),
+        };
+        let path = door.path(12) + "/v1/models";
+        assert_eq!(door.run_of(&path), Some((12, "/v1/models")));
+        for wrong in [
+            "/v1/models",
+            "/run/12/v1/models",
+            "/run/-12/v1/models",
+            "/run/ab-12/v1/models",
+            "/run/ab2-12/v1/models",
+            "/run/ab1-/v1/models",
+            "/run/ab1-12",
+        ] {
+            assert_eq!(door.run_of(wrong), None, "{wrong}");
+        }
     }
 }

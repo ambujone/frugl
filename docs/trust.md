@@ -107,7 +107,8 @@ what you can rely on:
   `frugl-train` and `frugl-web`. The Rust compiler cannot check those parts.
 - **The program you run.** A `.frugl` file can have a `reward` and an `agent`
   line and `frugl train` runs them as commands on your computer. Read a file from
-  a stranger before you train with it.
+  a stranger before you train with it. The `agent` command gets your environment
+  and runs with your rights.
 - **Downloads.** The large files of a model that frugl downloads must match the
   SHA-256 that Hugging Face lists. For small files frugl checks the size.
   Neither says that a model is good or honest.

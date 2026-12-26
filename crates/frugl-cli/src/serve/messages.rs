@@ -754,12 +754,12 @@ mod tests {
     const TEXT: Accepts = Accepts {
         tools: false,
         pictures: Err("no pictures here"),
-        runs: false,
+        runs: None,
     };
     const ALL: Accepts = Accepts {
         tools: true,
         pictures: Ok("<P>"),
-        runs: false,
+        runs: None,
     };
 
     fn ask(messages: &str, members: &str) -> Result<ChatRequest, ApiError> {
