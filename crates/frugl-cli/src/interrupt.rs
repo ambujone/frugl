@@ -137,10 +137,11 @@ pub fn catch() -> &'static AtomicBool {
     extern "C" fn pressed(_: i32) {
         let text = caught();
         PRESSED.store(true, Ordering::Relaxed);
+        let again: extern "C" fn(i32) = again;
         // SAFETY: a signal handler may call these two, and `text` is as
         // long as it says.
         unsafe {
-            signal(SIGINT, SIG_DFL);
+            signal(SIGINT, again as usize);
             // Both the shell and the system send SIGHUP when a terminal
             // closes and `timeout` sends SIGTERM twice.
             if !WAITS.load(Ordering::Relaxed) {
@@ -148,6 +149,16 @@ pub fn catch() -> &'static AtomicBool {
                 signal(SIGTERM, SIG_IGN);
             }
             write(2, text.as_ptr().cast(), text.len());
+        }
+    }
+    // The commands of `agent` and `reward` have process groups of their own,
+    // which Ctrl-C does not reach.
+    extern "C" fn again(sig: i32) {
+        frugl_train::end_commands();
+        // SAFETY: as above.
+        unsafe {
+            signal(sig, SIG_DFL);
+            raise(sig);
         }
     }
     let handler: extern "C" fn(i32) = pressed;

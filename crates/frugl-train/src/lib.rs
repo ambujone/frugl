@@ -105,6 +105,8 @@ pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
 pub use profile::Spent;
 pub use pt2::Torch;
+#[cfg(unix)]
+pub use reward::end_commands;
 pub use reward::{Reward, Scores};
 pub use rows::Replies;
 use sample::Each;
