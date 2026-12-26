@@ -26,10 +26,11 @@ fi
 file=${1:-$here/train.csv}
 out=redact-ai
 steps=(--steps 500)
-# frugl takes the steps for your own file from its rows.
 if [ $# -gt 0 ]; then
   out=$(basename "${file%.*}")-ai
-  steps=()
+  # A table of 1,000 rows or more gets the steps of the run above. For a smaller one frugl takes them from its rows.
+  rows=$(python3 -c 'import csv, sys; print(sum(1 for _ in csv.reader(open(sys.argv[1], encoding="utf-8", newline=""))))' "$file")
+  [ "$rows" -gt 1000 ] || steps=()
 fi
 "$frugl" new "$file" --job answers --model microsoft/Sico-GUI-0.8B --context 256 ${steps[@]+"${steps[@]}"} -o "$out" | sed '/^Next, /,$d'
 "$frugl" train "$out/job.frugl" ${backend[@]+"${backend[@]}"} --tokenizer "$out/tokenizer.json" --save "$out/learned.safetensors"

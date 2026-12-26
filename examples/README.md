@@ -35,7 +35,7 @@ answer.
 ```sh
 examples/redact/run.sh look           # check all 250 answers yourself, in a second
 examples/redact/run.sh                # teach it yourself, 2 hours
-examples/redact/run.sh letters.csv    # your own rules of what is private
+examples/redact/run.sh letters.csv    # your own rules, with about 2,200 rows
 ```
 
 [Hide your own private data](redact)
