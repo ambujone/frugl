@@ -1,0 +1,74 @@
+# Run and fine-tune the newest LLMs on your computer
+
+**35 billion parameters on an 8 GB graphics card: a LoRA step of Qwen4 plans 6.96 GiB of GPU
+memory.** Talk to one of this month's models with one command:
+
+```
+frugl chat Nanbeige/Nanbeige4.3-3B --weights q4
+```
+
+You own the copy on your computer. No bill comes for a call. frugl is free and open source. You
+need [frugl](guide.md#install) and nothing else.
+
+## Pick one
+
+| Model | Released | Memory to chat | GPU memory for LoRA | Your GPU | `--budget` |
+|---|---|---|---|---|---|
+| [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) | 2026-12-20 | 3.01 GiB | 10.45 GiB | 12 GB | 10GiB |
+| [Nemotron Cascade 3 30B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) | 2026-12-18 | 17.23 GiB | 14.43 GiB | 16 GB | 14GiB |
+| [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) | 2026-12-10 | 15.92 GiB | 7.00 GiB | 8 GB | 6.5GiB |
+| [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 4.45 GiB | 10.50 GiB | 12 GB | 10GiB |
+| [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 668.08 MiB | 5.93 GiB | 8 GB | 6.5GiB |
+| [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 18.92 GiB | 6.96 GiB | 8 GB | 6.5GiB |
+
+LoRA teaches a model your work with a small add-on and leaves the model as it is.
+
+## Talk to it
+
+| Model | Command |
+|---|---|
+| Dory 2.0 4B | `frugl chat nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4` |
+| Muse Glimmer 1.5 30B | `frugl chat meta-models/Muse-Glimmer-1.5-30B --weights q4` |
+| Nanbeige 4.3 3B | `frugl chat Nanbeige/Nanbeige4.3-3B --weights q4` |
+| Sico-GUI 0.8B | `frugl chat microsoft/Sico-GUI-0.8B --weights q4` |
+| Qwen4 35B | `frugl chat Qwen/Qwen4-35B-A3B --weights q4` |
+
+Put `serve` in place of `chat` and [your app can call it](use-your-llm-in-your-app.md). Nemotron
+Cascade 3 comes as [a program of 133 lines](../examples/nemotron/cascade-3.frugl) that you can read and
+change. [Its page](three-ways.md) plans it for your card:
+
+```
+frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4
+```
+
+## Teach it your work
+
+Put your chats in `chats.jsonl` as in [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md).
+Take the id of your model from its `frugl chat` line and the budget from the table:
+
+```
+frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-ai
+frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.safetensors --weights q4 --backend cuda --budget 10GiB
+frugl chat my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json --weights q4
+```
+
+## See the memory before the download
+
+This reads the config of the model, a few kB, and plans the step for your graphics card:
+
+```
+frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
+frugl plan qwen4.frugl --backend cuda --budget 6.5GiB
+```
+
+For another model or another card go to [Will it fit on your GPU?](will-it-fit.md)
+
+<sub>Released is the day that the model was created on Hugging Face. The memory is what `frugl plan`
+prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 LoRA step on one
+conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
+the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
+Cascade 3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
+4 processor cores. The programs of the three 30B and 35B models were compared with transformers:
+[Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
+random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
+real weights block by block. `python3 scripts/newest-models.py` writes the table.</sub>
