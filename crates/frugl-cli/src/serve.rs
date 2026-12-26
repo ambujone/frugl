@@ -4601,6 +4601,7 @@ mod tests {
                         read(&mut cache[r], &texts[r], pos, 1);
                     }
                 }
+                Feeds::Live(_) => unreachable!("only a group of replies leaves out rows"),
             }
             let mut row = vec![0.0; tk.len()];
             row[usize::from(b'a')] = 1.0;

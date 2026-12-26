@@ -754,6 +754,7 @@ mod tests {
                             *top = (*top).max(at + 1);
                         }
                     }
+                    Feeds::Live(_) => unreachable!("the choices are read by every row"),
                 }
                 Ok(held.iter().flat_map(|h| of_all(&h.0)).collect())
             };
