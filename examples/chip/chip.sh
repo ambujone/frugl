@@ -65,9 +65,9 @@ cmp "$out/ref.txt" "$out/sim.txt"
 echo "the same tokens and numbers on $(wc -l < "$out/sim.txt") characters"
 
 step "proofs that each kind of block computes its definition"
-sby -f --prefix "$out/proofs" "$here/formal.sby" > "$out/proofs.log" 2>&1 ||
-  { grep -E "DONE|FAIL" "$out/proofs.log"; exit 1; }
-grep -E "DONE" "$out/proofs.log" | sed 's/.*\[proofs_//; s/\]//'
+(cd "$here" && sby -f --prefix "$out/proofs" formal.sby) > "$out/proofs.log" 2>&1 ||
+  { tail -20 "$out/proofs.log"; exit 1; }
+grep -E "DONE" "$out/proofs.log" | sed 's/.*proofs_\([a-z0-9]*\)] DONE (\([A-Z]*\).*/\1 \2/'
 
 step "the bitstream of a ULX3S board with an ECP5 45F"
 (cd "$out" && yosys -q -l board.log -p "read_verilog -sv $here/ulx3s.v chip.v rom.v; synth_ecp5 -top ulx3s -json ulx3s.json" &&
@@ -76,7 +76,7 @@ step "the bitstream of a ULX3S board with an ECP5 45F"
   { tail -20 "$out/pnr.log"; exit 1; }
 grep -E "Max frequency for clock.*clk" "$out/pnr.log" | tail -1 | sed 's/^Info: *//'
 
-step "the layout on SkyWater 130 nm, about an hour"
+step "the layout on SkyWater 130 nm, a few hours"
 cp "$here/config.json" "$out/config.json"
 librelane --run-tag chip --overwrite "$out/config.json" > "$out/layout.log" 2>&1 ||
   { tail -30 "$out/layout.log"; exit 1; }
