@@ -2986,6 +2986,50 @@ fn a_full_disk_is_an_error_without_a_panic() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl serve` answers when the disk with its log is full.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_answers_when_its_log_has_no_room() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("frugl-cli-full-log-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    // The log cannot say which port is free, so the test picks one.
+    let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["serve", dir.join("model").to_str().unwrap()])
+        .args(["--backend", "interp", "--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(full.unwrap())
+        .spawn()
+        .unwrap();
+    let body = r#"{"messages": [{"role": "user", "content": "ping"}], "max_tokens": 2}"#;
+    for _ in 0..2 {
+        let mut conn = loop {
+            assert_eq!(child.try_wait().unwrap(), None, "frugl serve ended");
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(conn) => break conn,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        };
+        write!(
+            conn,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        conn.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl train` writes its checkpoint before it samples, so a run that
 /// stops while sampling keeps the trained model.
 #[test]
