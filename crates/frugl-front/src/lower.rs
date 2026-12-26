@@ -637,7 +637,7 @@ impl<'a> Lowerer<'a> {
                 self.call(f, &all, e.span)
             }
             ExprKind::Field(recv, name) => {
-                if let Some((f, args)) = self.topk_call(recv) {
+                if let Some((f, args)) = topk::topk_call(recv) {
                     return self.topk(f, &args, name, recv.span);
                 }
                 let v = self.expr(recv)?;

@@ -65,33 +65,30 @@ impl Build {
     }
 }
 
-impl Lowerer<'_> {
-    /// The `f(args)` of `recv.field` when it is a call of the builtin
-    /// `topk`, as a function or as a method.
-    pub(super) fn topk_call<'e>(&self, recv: &'e Expr) -> Option<(&'e Ident, Vec<CallArg<'e>>)> {
-        if self.cx.fns.contains_key("topk") {
-            return None;
-        }
-        let arg = |a: &'e Arg| CallArg {
+/// The `f(args)` of `recv.field` when it is a call of the builtin
+/// `topk`, as a function or as a method.
+pub(super) fn topk_call(recv: &Expr) -> Option<(&Ident, Vec<CallArg<'_>>)> {
+    fn arg(a: &Arg) -> CallArg<'_> {
+        CallArg {
             name: a.name.as_ref(),
             value: &a.value,
-        };
-        match &recv.kind {
-            ExprKind::Call(f, args) if f.name == "topk" => {
-                Some((f, args.iter().map(arg).collect()))
-            }
-            ExprKind::Method(x, f, args) if f.name == "topk" => {
-                let mut all = vec![CallArg {
-                    name: None,
-                    value: x,
-                }];
-                all.extend(args.iter().map(arg));
-                Some((f, all))
-            }
-            _ => None,
         }
     }
+    match &recv.kind {
+        ExprKind::Call(f, args) if f.name == "topk" => Some((f, args.iter().map(arg).collect())),
+        ExprKind::Method(x, f, args) if f.name == "topk" => {
+            let mut all = vec![CallArg {
+                name: None,
+                value: x,
+            }];
+            all.extend(args.iter().map(arg));
+            Some((f, all))
+        }
+        _ => None,
+    }
+}
 
+impl Lowerer<'_> {
     /// `topk(x, k).field`, with `span` that of the call.
     pub(super) fn topk(
         &mut self,

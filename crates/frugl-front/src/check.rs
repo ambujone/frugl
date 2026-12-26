@@ -441,16 +441,13 @@ fn tables<'a>(
                     .with_note(Some(first), "first defined here"),
             );
         }
-        // Programs from before `floor` and `topk` may have one of their
-        // own, which their calls keep.
-        if !matches!(item, Item::Model(_) | Item::Optimizer(_))
-            && is_builtin(&id.name)
-            && id.name != "floor"
-            && id.name != "topk"
-        {
+        if !matches!(item, Item::Model(_) | Item::Optimizer(_)) && is_builtin(&id.name) {
             errs.push(Diagnostic::new(
                 id.span,
-                format!("`{}` is the name of a builtin function", id.name),
+                format!(
+                    "`{}` is the name of a builtin function, give this one another name",
+                    id.name
+                ),
             ));
         }
         match item {
@@ -1721,9 +1718,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
             // Its value is `True`, which would be an unknown name.
             if let Some(n) = &a.name
                 && match f.name.as_str() {
-                    "topk" if !self.cx.fns.contains_key("topk") => {
-                        matches!(n.name.as_str(), "largest" | "sorted")
-                    }
+                    "topk" => matches!(n.name.as_str(), "largest" | "sorted"),
                     _ => reduce && matches!(n.name.as_str(), "keepdim" | "keepdims" | "keep"),
                 }
             {

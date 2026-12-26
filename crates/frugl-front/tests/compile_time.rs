@@ -300,18 +300,6 @@ fn floor_takes_every_number_exactly() {
     }
 }
 
-/// A program with its own `fn floor` keeps it, as before `floor` came.
-#[test]
-fn a_program_keeps_its_own_floor() {
-    let own = |name: &str| {
-        graph(&format!(
-            "fn {name}(x: f32[4]) -> f32[4] {{ return x * 2.0; }}\n\
-             fn f(x: f32[4]) -> f32[4] {{ return {name}(x); }}"
-        ))
-    };
-    assert_eq!(own("floor"), own("twice").replace("/twice", "/floor"));
-}
-
 #[test]
 fn floor_rounds_a_division_down() {
     for (e, want) in [
