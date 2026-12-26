@@ -247,8 +247,8 @@ fn an_adapter_that_frugl_saved_keeps_its_base_model() {
 }
 
 #[test]
-fn adapters_of_granite_smollm3_and_olmo2_run_as_in_peft() {
-    for model in ["granite", "smollm3", "olmo2"] {
+fn adapters_of_other_families_run_as_in_peft() {
+    for model in ["granite", "smollm3", "olmo2", "nemotron"] {
         matches(&Case::new(model, model));
     }
 }

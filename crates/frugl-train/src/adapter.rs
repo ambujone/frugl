@@ -22,14 +22,15 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 /// The modules that frugl adapts, by the last part of their name, with the
-/// name that [`Lora`] has for each. Those of Qwen 3.5's linear attention go
-/// with the attention of its other layers, and some tools call the LM head
-/// `unembed_tokens`.
-const MODULES: [(&str, &str); 11] = [
+/// name that [`Lora`] has for each. Those of Qwen 3.5's linear attention and
+/// of a Mamba-2 go with the attention of the other layers, and some tools call
+/// the LM head `unembed_tokens`.
+const MODULES: [(&str, &str); 12] = [
     ("q_proj", "q"),
     ("k_proj", "k"),
     ("v_proj", "v"),
     ("in_proj_qkv", "q"),
+    ("in_proj", "q"),
     ("o_proj", "o"),
     ("out_proj", "o"),
     ("gate_proj", "gate"),
@@ -447,13 +448,19 @@ impl Trainer {
             ))
         })?;
         check_scale(&updates, lora.rank, lora.alpha).map_err(at)?;
-        // By the names that the program has for them.
+        // By the names that the program has for them. transformers names a
+        // Nemotron `model.` in memory and `backbone.` in its files.
+        let backbone = (self.tensors.iter()).any(|(_, from)| from.starts_with("backbone."));
         let mut left: Vec<(String, &TensorInfo)> = (st.tensors.iter())
             .map(|t| {
                 let module = t.name.strip_prefix(PEFT_PREFIX).unwrap_or(&t.name);
                 let module = match text_name(module).filter(|_| !self.names_multimodal()) {
                     Some(text) => text,
                     None => module.replace("model.unembed_tokens.", "lm_head."),
+                };
+                let module = match module.strip_prefix("model.").filter(|_| backbone) {
+                    Some(rest) => format!("backbone.{rest}"),
+                    None => module,
                 };
                 (format!("{PEFT_PREFIX}{module}"), t)
             })
@@ -495,7 +502,7 @@ impl Trainer {
         }
         let heads = left.into_iter().map(|t| t.1.clone()).collect();
         // Each layer has two tensors.
-        let left_out = if every.is_none() { left_out / 2 } else { 0 };
+        let left_out = left_out / 2;
         Ok(Matched {
             held,
             heads,

@@ -1120,5 +1120,171 @@
    4.653535842895508,
    4.591977119445801
   ]
+ },
+ "nemotron": {
+  "config": "{\"architectures\": [\"NemotronHForCausalLM\"], \"model_type\": \"nemotron_h\", \"vocab_size\": 64, \"hidden_size\": 16, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 8, \"intermediate_size\": 24, \"mamba_num_heads\": 4, \"mamba_head_dim\": 4, \"n_groups\": 2, \"ssm_state_size\": 4, \"layers_block_type\": [\"linear_attention\", \"mlp\", \"full_attention\", \"linear_attention\"]}",
+  "adapter_config": "{\n  \"alora_invocation_tokens\": null,\n  \"alpha_pattern\": {},\n  \"arrow_config\": null,\n  \"astra_config\": null,\n  \"auto_mapping\": null,\n  \"base_model_name_or_path\": null,\n  \"bias\": \"none\",\n  \"corda_config\": null,\n  \"ensure_weight_tying\": false,\n  \"eva_config\": null,\n  \"exclude_modules\": null,\n  \"fan_in_fan_out\": false,\n  \"inference_mode\": true,\n  \"init_lora_weights\": true,\n  \"kasa_config\": null,\n  \"layer_replication\": null,\n  \"layers_pattern\": null,\n  \"layers_to_transform\": null,\n  \"loftq_config\": {},\n  \"lora_alpha\": 6,\n  \"lora_bias\": false,\n  \"lora_dropout\": 0.0,\n  \"lora_ga_config\": null,\n  \"megatron_config\": null,\n  \"megatron_core\": \"megatron.core\",\n  \"modules_to_save\": null,\n  \"monteclora_config\": null,\n  \"peft_type\": \"LORA\",\n  \"peft_version\": \"0.22.0\",\n  \"qalora_group_size\": 16,\n  \"r\": 4,\n  \"rank_pattern\": {},\n  \"revision\": null,\n  \"target_modules\": [\n    \"in_proj\",\n    \"q_proj\",\n    \"k_proj\",\n    \"gate_proj\",\n    \"o_proj\",\n    \"up_proj\",\n    \"down_proj\",\n    \"v_proj\"\n  ],\n  \"target_parameters\": null,\n  \"task_type\": \"CAUSAL_LM\",\n  \"trainable_token_indices\": null,\n  \"use_bdlora\": null,\n  \"use_dora\": false,\n  \"use_qalora\": false,\n  \"use_rslora\": false,\n  \"velora_config\": null\n}",
+  "tensors": {
+   "base_model.model.model.layers.0.mixer.in_proj.lora_A.weight": [
+    4,
+    16
+   ],
+   "base_model.model.model.layers.0.mixer.in_proj.lora_B.weight": [
+    52,
+    4
+   ],
+   "base_model.model.model.layers.1.mixer.down_proj.lora_A.weight": [
+    4,
+    24
+   ],
+   "base_model.model.model.layers.1.mixer.down_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.mixer.up_proj.lora_A.weight": [
+    4,
+    16
+   ],
+   "base_model.model.model.layers.1.mixer.up_proj.lora_B.weight": [
+    24,
+    4
+   ],
+   "base_model.model.model.layers.2.mixer.k_proj.lora_A.weight": [
+    4,
+    16
+   ],
+   "base_model.model.model.layers.2.mixer.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.2.mixer.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.mixer.o_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.2.mixer.q_proj.lora_A.weight": [
+    4,
+    16
+   ],
+   "base_model.model.model.layers.2.mixer.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.2.mixer.v_proj.lora_A.weight": [
+    4,
+    16
+   ],
+   "base_model.model.model.layers.2.mixer.v_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.3.mixer.in_proj.lora_A.weight": [
+    4,
+    16
+   ],
+   "base_model.model.model.layers.3.mixer.in_proj.lora_B.weight": [
+    52,
+    4
+   ]
+  },
+  "logits": [
+   0.14709711074829102,
+   0.9405966997146606,
+   -0.927610456943512,
+   0.4766483008861542,
+   -0.11201587319374084,
+   -0.44849979877471924,
+   1.450369954109192,
+   -0.9121043086051941,
+   0.023361286148428917,
+   -0.02999582327902317,
+   -0.8199881315231323,
+   -0.0442499965429306,
+   0.33056971430778503,
+   1.2459185123443604,
+   1.3647907972335815,
+   -0.056773047894239426,
+   0.6728237271308899,
+   -0.2889331877231598,
+   0.6480794548988342,
+   0.9145126938819885,
+   1.5481868982315063,
+   0.25960680842399597,
+   -0.01754351705312729,
+   -0.5024306774139404,
+   -0.38947954773902893,
+   -1.0730726718902588,
+   0.6370002627372742,
+   0.02068750374019146,
+   -0.4021158516407013,
+   0.676612377166748,
+   -0.9594106078147888,
+   0.9353779554367065,
+   0.9238489866256714,
+   -0.12092146277427673,
+   -0.0029700868763029575,
+   -0.8247636556625366,
+   0.19281089305877686,
+   0.9285951256752014,
+   -0.38975003361701965,
+   -0.28859734535217285,
+   -0.5902968645095825,
+   -0.18559947609901428,
+   0.7986487746238708,
+   -0.984231173992157,
+   0.30939722061157227,
+   -0.4106159210205078,
+   0.34916621446609497,
+   0.0792909786105156,
+   1.200049638748169,
+   1.1591205596923828,
+   0.8296578526496887,
+   -0.21384862065315247,
+   -0.3130528926849365,
+   -0.18372979760169983,
+   0.6096511483192444,
+   -0.20802810788154602,
+   0.1130223199725151,
+   -0.44118642807006836,
+   0.9909016489982605,
+   -0.22522355616092682,
+   -0.14765717089176178,
+   0.18542104959487915,
+   1.3036266565322876,
+   -0.8535822033882141
+  ],
+  "greedy": [
+   1,
+   2,
+   14,
+   12,
+   6,
+   9,
+   58,
+   63,
+   13,
+   20,
+   9,
+   8,
+   1,
+   5,
+   9,
+   63
+  ],
+  "losses": [
+   4.427944660186768,
+   4.553003787994385,
+   4.294989585876465,
+   4.399855613708496,
+   4.392300605773926,
+   4.339848518371582,
+   4.395169258117676,
+   4.342752456665039,
+   4.590325355529785,
+   4.4588823318481445
+  ]
  }
 }
