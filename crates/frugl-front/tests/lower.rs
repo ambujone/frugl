@@ -533,6 +533,27 @@ fn train_settings_are_recorded() {
 }
 
 #[test]
+fn store_except_marks_the_params_that_are_not_quantized() {
+    let with = |names: &str| {
+        let clause = format!("  store q4 for frozen{names};\n  steps");
+        compile(&TINY.replacen("  steps", &clause, 1))
+    };
+    let exact = |names: &str| -> Vec<String> {
+        let g = with(names).unwrap().graph;
+        // The text of a graph keeps the mark.
+        let text = frugl_ir::text::print(&g);
+        assert_eq!(frugl_ir::text::parse(&text).unwrap().params, g.params);
+        let marked = g.params.into_iter().filter(|p| p.exact);
+        marked.map(|p| p.name).collect()
+    };
+    assert_eq!(exact(""), [""; 0]);
+    let first = with("").unwrap().graph.params[0].name.clone();
+    assert_eq!(exact(&format!(" except {first}")), [first]);
+    let e = with(" except nothing_*").unwrap_err();
+    assert!(e[0].message.contains("nothing_*"), "{}", e[0].message);
+}
+
+#[test]
 fn gpt2_checks_at_full_size() {
     let m = compile(GPT2)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "gpt2.frugl", GPT2)));

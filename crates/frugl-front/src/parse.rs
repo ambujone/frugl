@@ -1333,10 +1333,18 @@ impl<'a> Parser<'a> {
             "store" => {
                 let dtype = self.ident()?;
                 self.expect_kw("for")?;
-                ClauseKind::Store(AllowItem {
+                let item = AllowItem {
                     dtype,
                     class: self.ident()?,
-                })
+                };
+                let mut exact = Vec::new();
+                if self.eat_kw("except") {
+                    exact.push(self.pattern()?);
+                    while self.eat(",") {
+                        exact.push(self.pattern()?);
+                    }
+                }
+                ClauseKind::Store(item, exact)
             }
             _ => {
                 self.pos -= 1;

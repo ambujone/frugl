@@ -202,13 +202,12 @@ impl<'a> Finder<'a> {
                     }
                 }
                 ClauseKind::Batch(columns) => columns.iter().for_each(|(_, t)| self.ty(t)),
-                ClauseKind::Freeze(names) => params(self, names),
+                ClauseKind::Freeze(names) | ClauseKind::Store(_, names) => params(self, names),
                 ClauseKind::Sample(settings) => settings.iter().for_each(|(_, e)| self.expr(e)),
                 ClauseKind::Model { .. }
                 | ClauseKind::Data(_)
                 | ClauseKind::Budget(None)
                 | ClauseKind::Allow(_)
-                | ClauseKind::Store(_)
                 | ClauseKind::Reward(_)
                 | ClauseKind::Agent(_) => {}
             }

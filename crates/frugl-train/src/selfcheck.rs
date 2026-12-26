@@ -1372,6 +1372,7 @@ mod tests {
             name: "w".into(),
             ty: TensorType::new(DType::F32, [3]),
             source: ParamSource::Init(frugl_ir::Init::Zeros),
+            exact: false,
         });
         let check = |by: f64| {
             let mut env = Env::<f64>::new(&g, 0);

@@ -81,7 +81,7 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                 write!(s, "{}[{index}]", g.params[*parent as usize].name)?
             }
         }
-        s.push('\n');
+        s.push_str(if p.exact { " exact\n" } else { "\n" });
     }
     for st in &g.states {
         write!(s, "state {}: {} = ", st.name, st.ty)?;
@@ -606,7 +606,14 @@ pub fn parse(src: &str) -> Result<Graph, ParseError> {
                         }
                         _ => ParamSource::Init(p.init()?),
                     };
-                    g.params.push(crate::graph::ParamInfo { name, ty, source });
+                    let exact = matches!(p.peek(), Tok::Ident(s) if s == "exact");
+                    p.pos += usize::from(exact);
+                    g.params.push(crate::graph::ParamInfo {
+                        name,
+                        ty,
+                        source,
+                        exact,
+                    });
                 }
                 "state" => {
                     let name = p.ident()?;
