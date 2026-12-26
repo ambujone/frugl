@@ -4982,6 +4982,17 @@ LoRA adapts q, k, v and o of the attention and the Gated DeltaNets, which are
 11,304,960 params at rank 16. The plan for 1 x 1,024 tokens fits a budget of
 21 GiB with `--backend cuda` and with `--backend metal`.
 
+Two 16 GB GPUs hold the same step. `--devices 2` puts layers 0 to 20 on GPU 0
+and 21 to 39 on GPU 1, with a plan of at most 13.45 GiB on each:
+
+```
+frugl plan qwen4/tune.frugl --backend cuda --devices 2 --budget 13GiB
+```
+
+[examples/qwen4](../examples/qwen4/two_t4.py) has a script for a free Kaggle
+machine with two T4s. It plans, downloads the model, checks the loaded weights,
+trains and scores the model on requests that it has not seen.
+
 The program reads the embeddings from its data, which names their width and
 the token that ends a text:
 
