@@ -5499,6 +5499,23 @@ fn tensor(file: &str, name: &str) -> Vec<f64> {
     panic!("no {name} in {file}")
 }
 
+/// A program that trains the model of [`tiny_chat_model`] in `dir` on the runs
+/// of `sh agent.sh`. Its reward writes what it reads to `seen.txt`.
+fn agent_program(dir: &Path) -> String {
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    let score = "export LC_ALL=C\nwhile read -r line; do echo \"$line\" >> seen.txt; echo '{\"rewards\": [0, 1]}'; done\n";
+    std::fs::write(path("score.sh"), score).unwrap();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  agent     \"sh agent.sh\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;";
+    (src.replace(r#"Llama from "model.safetensors""#, "Llama"))
+        .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
+        .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
+        .replace("* batch.mask) / sum", "* batch.adv) / sum")
+        .replace("AdamW(lr = 1e-5);", clauses)
+        .replace("every 50 on val batches 10", "every 2 on val batches 1")
+}
+
 /// An agent asks twice in each run. The loss reads what it was served, and
 /// the interpreter and C give the same steps.
 #[test]
@@ -5506,7 +5523,6 @@ fn an_agent_trains_on_its_own_requests() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-agent-{}", std::process::id()));
     tiny_chat_model(&dir);
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
-    std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
     // An agent in the shell that sends what it read and then a second
     // message, and prints both replies.
     let agent = r#"read -r q
@@ -5523,16 +5539,7 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
     let broken = "echo run >> runs.txt\n\
         if [ $(wc -l < runs.txt) -gt 4 ]; then echo no luck >&2; exit 3; fi\n. ./agent.sh\n";
     std::fs::write(path("broken.sh"), broken).unwrap();
-    let score = "export LC_ALL=C\nwhile read -r line; do echo \"$line\" >> seen.txt; echo '{\"rewards\": [0, 1]}'; done\n";
-    std::fs::write(path("score.sh"), score).unwrap();
-    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
-    let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  agent     \"sh agent.sh\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;";
-    let src = (src.replace(r#"Llama from "model.safetensors""#, "Llama"))
-        .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
-        .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
-        .replace("* batch.mask) / sum", "* batch.adv) / sum")
-        .replace("AdamW(lr = 1e-5);", clauses)
-        .replace("every 50 on val batches 10", "every 2 on val batches 1");
+    let src = agent_program(&dir);
     std::fs::write(path("agent.frugl"), &src).unwrap();
     for name in ["deaf", "broken"] {
         let src = src.replace("agent.sh", &format!("{name}.sh"));
@@ -5588,6 +5595,62 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
         "{e}"
     );
     assert_eq!(std::fs::read_to_string(path("agent.sh")).unwrap(), agent);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
+/// step whose agents do nothing.
+#[cfg(unix)]
+#[test]
+fn an_agent_that_does_not_end_is_stopped() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let dir = std::env::temp_dir().join(format!("frugl-cli-agent-ends-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    std::fs::write(dir.join("agent.frugl"), agent_program(&dir)).unwrap();
+    let start = |agent: &str, limit: &str| {
+        std::fs::write(dir.join("agent.sh"), agent).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["train", "agent.frugl", "--tokenizer", "tokenizer.json"])
+            .args(["--steps", "1", "--backend", "interp", "--f32"])
+            .current_dir(&dir)
+            .env("FRUGL_AGENT_SECONDS", limit)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let begin = Instant::now();
+    let asks = "echo half\nwhile :; do\n\
+        curl -sS \"$OPENAI_BASE_URL/chat/completions\" -d '{\"messages\": [{\"role\": \"user\", \
+        \"content\": \"ping\"}]}' > /dev/null\ndone\n";
+    let out = start(asks, "2").wait_with_output().unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{err}");
+    let said = "the agent command `sh agent.sh` did not end within 2 s, so frugl stopped it";
+    assert_eq!(err.matches(said).count(), 1, "{err}");
+    let seen = std::fs::read_to_string(dir.join("seen.txt")).unwrap();
+    assert_eq!(seen.matches("half").count(), 4, "{seen}");
+
+    let run = start("echo $$ >> pids.txt\nsleep 300\n", "300");
+    let pids = || std::fs::read_to_string(dir.join("pids.txt")).unwrap_or_default();
+    while pids().lines().count() < 4 {
+        assert!(begin.elapsed() < Duration::from_secs(60), "{}", pids());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kill = |args: &[&str]| Command::new("kill").args(args).output().unwrap();
+    assert!(kill(&["-INT", &run.id().to_string()]).status.success());
+    let out = run.wait_with_output().unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("the run was told to end before a step was done"),
+        "{err}"
+    );
+    for pid in pids().lines() {
+        assert!(!kill(&["-0", pid]).status.success(), "{pid} still runs");
+    }
+    assert!(begin.elapsed() < Duration::from_secs(120));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

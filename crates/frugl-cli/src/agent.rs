@@ -2,6 +2,7 @@
 //! with the model that trains.
 
 use crate::app::new_token;
+use crate::interrupt;
 use crate::serve::{Job, Kept, Model, Running, Runs, accept_runs};
 use frugl_train::{AgentCalls, AgentProcess, AgentRun, Draw, Rng, RowLogits, Template, Trainer};
 use std::cell::Cell;
@@ -11,8 +12,10 @@ use std::path::Path;
 use std::sync::{Arc, mpsc::Receiver};
 use std::time::{Duration, Instant};
 
-/// How long the agents may go without a request before all of them end.
-const QUIET: Duration = Duration::from_secs(300);
+/// How long a run may take, in seconds, with the replies of the model.
+const LIMIT: u64 = 600;
+/// Sets another limit.
+const LIMIT_VAR: &str = "FRUGL_AGENT_SECONDS";
 
 /// How often to look whether an agent ended.
 const LOOK: Duration = Duration::from_millis(5);
@@ -54,6 +57,10 @@ pub struct AgentServer<'a> {
     next: Cell<usize>,
     /// Whether any run got a reply.
     replied: Cell<bool>,
+    /// How long a run may take, and whether the output says that one took
+    /// longer.
+    limit: Duration,
+    told: Cell<bool>,
 }
 
 impl<'a> AgentServer<'a> {
@@ -75,6 +82,11 @@ impl<'a> AgentServer<'a> {
             longest: 0,
             eyes: Err(String::new()),
         };
+        let limit = match std::env::var(LIMIT_VAR) {
+            Ok(s) => (s.parse().ok().filter(|n| (1..=1 << 30).contains(n)))
+                .ok_or_else(|| format!("{LIMIT_VAR} is {s:?}, not a number of seconds"))?,
+            Err(_) => LIMIT,
+        };
         let bad = |e: std::io::Error| format!("127.0.0.1: {}", frugl_train::io_message(&e));
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(bad)?;
         let port = listener.local_addr().map_err(bad)?.port();
@@ -92,6 +104,8 @@ impl<'a> AgentServer<'a> {
             window: context.has_window(),
             next: Cell::new(0),
             replied: Cell::new(false),
+            limit: Duration::from_secs(limit),
+            told: Cell::new(false),
         })
     }
 
@@ -107,6 +121,7 @@ impl<'a> AgentServer<'a> {
             let first = self.next.replace(self.next.get() + runs.len());
             let mut live = Vec::with_capacity(runs.len());
             let mut trained = HashMap::new();
+            let until = Instant::now() + self.limit;
             for (n, &(prompt, seed)) in (first..).zip(runs) {
                 let url = format!("http://127.0.0.1:{}{}/v1", self.port, self.door.path(n));
                 live.push(Some(AgentProcess::start(c.command, c.dir, prompt, &url)?));
@@ -116,9 +131,10 @@ impl<'a> AgentServer<'a> {
                 runs: trained,
                 temperature: c.temperature,
                 tokens: c.tokens,
+                until,
             });
             let mut texts = vec![(String::new(), String::new()); runs.len()];
-            let (mut n, mut last) = (0, Instant::now());
+            let (mut n, mut stopped) = (0, false);
             while live.iter().any(Option::is_some) {
                 if let Ok(job) = self.jobs.recv_timeout(LOOK) {
                     let mut on = Running {
@@ -133,21 +149,32 @@ impl<'a> AgentServer<'a> {
                         n: &mut n,
                     };
                     on.answer(logits, &mut VecDeque::from([job]), &self.jobs);
-                    last = Instant::now();
+                }
+                // Dropping the runs stops them.
+                if interrupt::pressed() {
+                    return Err("the run was told to end before a step was done".into());
                 }
                 for (p, text) in live.iter_mut().zip(&mut texts) {
                     if let Some(done) = p.as_mut().and_then(AgentProcess::ended) {
                         *text = (done.stdout, done.stderr);
                         *p = None;
-                        last = Instant::now();
                     }
                 }
-                if last.elapsed() > QUIET {
-                    return Err(format!(
-                        "the agent command `{}` did not end and sent no request for {} seconds",
-                        c.command,
-                        QUIET.as_secs()
-                    ));
+                if !stopped && Instant::now() >= until {
+                    stopped = true;
+                    let mut late = false;
+                    for p in live.iter_mut().flatten() {
+                        late |= p.stop();
+                    }
+                    if late && !self.told.replace(true) {
+                        interrupt::tell(&format!(
+                            "warning: the agent command `{}` did not end within {} s, so frugl \
+                             stopped it. The reward scores what it printed so far. {LIMIT_VAR} \
+                             sets another limit. This is said once",
+                            c.command,
+                            self.limit.as_secs()
+                        ));
+                    }
                 }
             }
             let mut trained = kept.runs.take().map(|r| r.runs).unwrap_or_default();

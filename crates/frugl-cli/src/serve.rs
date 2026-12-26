@@ -101,6 +101,15 @@ pub struct Runs {
     pub temperature: f64,
     /// The most tokens of a reply.
     pub tokens: usize,
+    /// When the time of the runs is up.
+    pub until: Instant,
+}
+
+impl Runs {
+    /// Whether the runs get no more replies.
+    fn over(&self) -> bool {
+        crate::interrupt::pressed() || Instant::now() >= self.until
+    }
 }
 
 /// A model that runs several rows at once beside the model of one row, in
@@ -311,6 +320,14 @@ impl<'m> Running<'_, 'm> {
         // holds more of the row's tokens than that of the row.
         let mut alone: Option<usize> = None;
         loop {
+            if self.kept.runs.as_ref().is_some_and(Runs::over) {
+                for (r, call) in calls.iter_mut().enumerate() {
+                    if call.take().is_some() {
+                        self.held[r].truncate(read[r]);
+                    }
+                }
+                return;
+            }
             waiting.extend(jobs.try_iter());
             let running = calls.iter().flatten().count();
             let next = waiting.front();

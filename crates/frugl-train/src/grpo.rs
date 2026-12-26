@@ -127,6 +127,8 @@ impl Trainer {
                 (o, k),
             ) {
                 Ok(scored) => scored,
+                // A step that was told to end leaves those before it.
+                Err(_) if o.stopped() && !losses.is_empty() => break,
                 Err(e) => {
                     failed = Some(e);
                     break;
@@ -152,6 +154,7 @@ impl Trainer {
             if let Some(e) = self.eval.as_ref().filter(|e| k.is_multiple_of(e.every)) {
                 match self.eval_reward(engine, &mut reward, g, o, e) {
                     Ok(v) => val = Some(v),
+                    Err(_) if o.stopped() => {}
                     Err(e) => failed = Some(e),
                 }
             }

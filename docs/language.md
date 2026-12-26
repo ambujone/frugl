@@ -1283,6 +1283,11 @@ and counts only those that the model wrote. `T` has to hold a request and its
 reply, `G` can be any number of at least 2, `accumulate` is 2 or more and the
 run needs `--tokenizer`.
 
+A run may take 600 seconds with the replies of the model. Then frugl stops it and
+`reward` scores what it printed so far. The environment variable
+`FRUGL_AGENT_SECONDS` sets another limit. A run ends when `COMMAND` exits. On Linux
+and macOS frugl also stops the processes that it left behind.
+
 A model must not see the token it has to guess. Otherwise the loss looks good
 and the text is nonsense. `frugl check` and `frugl train` look for this before
 the first step. They run a model that could do it once with random weights and
