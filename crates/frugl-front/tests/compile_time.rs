@@ -54,6 +54,65 @@ fn fails(src: &str, at: &str, msg: &str) {
     );
 }
 
+/// `as` on a number gives the value that it gives a tensor which holds the
+/// number.
+#[test]
+fn a_cast_of_a_number_is_that_of_a_tensor() {
+    let run = |body: &str| {
+        let src = format!("fn f(x: f32[]) -> f32[] {{\n{body}\n}}");
+        let f = compile_fn(&src, "f").unwrap_or_else(|d| panic!("{}", render_all(&d, "t", &src)));
+        let mut env = frugl_interp::Env::<f32>::new(&f.graph, 0);
+        env.inputs[0] = Some(frugl_interp::Tensor::new(vec![], vec![0.0]));
+        let got = frugl_interp::eval_graph(&f.graph, &mut env).unwrap();
+        got[0].data[0].to_string()
+    };
+    for n in [
+        "1.5",
+        "-1.5",
+        "0.1",
+        "-0.0",
+        "0.99999999999",
+        "300.7",
+        "-300.7",
+        "70000.0",
+        "1e30",
+        "3e-9",
+        "1e-50",
+        "1.0009765625",
+        "1.00390625",
+        "16777217.0",
+        "3000000000.0",
+        "0.0 / 0.0",
+        "-1.0 / 0.0",
+    ] {
+        for d in ["f32", "bf16", "f16", "i32", "i8"] {
+            let number = run(&format!("let n = {n};\nreturn x + (n as {d});"));
+            let tensor = run(&format!("let n: f32 = {n};\nreturn x + (n as {d} as f32);"));
+            assert_eq!(number, tensor, "{n} as {d}");
+        }
+        let number = run(&format!("let n = {n};\nreturn x + (n as bool as f32);"));
+        let tensor = run(&format!(
+            "let n: f32 = {n};\nreturn x + (n as bool as f32);"
+        ));
+        assert_eq!(number, tensor, "{n} as bool");
+    }
+    for n in ["3", "-7", "300", "16842753", "33554435", "2147483647"] {
+        for d in ["f32", "bf16", "f16", "i8", "bool"] {
+            let number = run(&format!("let n = {n};\nreturn x + (n as {d} as f32);"));
+            let tensor = run(&format!("let n: i32 = {n};\nreturn x + (n as {d} as f32);"));
+            assert_eq!(number, tensor, "{n} as {d}");
+        }
+    }
+    assert_eq!(value("(7 / 2.0) as i32"), 3);
+    assert_eq!(value("(7 as f32 / 2) as i32"), 3);
+    assert_eq!(value("(3 < 4) as i32 + 1"), 2);
+    fails(
+        "const N = 4 as f32;\nfn f(x: f32[N]) -> f32[N] { return x; }",
+        "N]",
+        "expected an integer, got 4.0, write `N as i32`",
+    );
+}
+
 #[test]
 fn remainder_has_the_sign_of_the_divisor() {
     assert_eq!(value("7 % 3"), 1);

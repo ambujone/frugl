@@ -13,7 +13,7 @@ use crate::axes::{self, Written};
 use crate::check::{names_in, no_argument};
 use crate::diag::{Diagnostic, Span};
 use crate::near::did_you_mean;
-use crate::num::{Num, fold_binary, fold_unary, math_fn};
+use crate::num::{Num, cast, fold_binary, fold_unary, math_fn};
 use crate::print;
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, NodeId, Op, Origin, Phase, ReduceOp, TensorType, UnaryOp, dropout,
@@ -602,7 +602,10 @@ impl<'a> Lowerer<'a> {
                 self.binary(*op, (a, l.span), (b, r.span), e.span)
             }
             ExprKind::Cast(x, d) => match self.expr(x)? {
-                Val::Num(n) => Ok(Val::Num(n)),
+                Val::Num(n) if *d == DType::Bool => Ok(Val::Bool(cast(n, *d) == Num::Int(1))),
+                Val::Num(n) => Ok(Val::Num(cast(n, *d))),
+                Val::Bool(b) if *d == DType::Bool => Ok(Val::Bool(b)),
+                Val::Bool(b) => Ok(Val::Num(cast(Num::Int(b.into()), *d))),
                 v => {
                     let t = self.want_tensor(v, x.span)?;
                     if self.ty(t).dtype == *d {
@@ -757,6 +760,14 @@ impl<'a> Lowerer<'a> {
     pub fn int(&mut self, e: &Expr) -> R<i64> {
         match self.num(e)? {
             Num::Int(v) => Ok(v),
+            // A cast to a float such as `N as f32` gives one, too.
+            n if n.to_f64().fract() == 0.0 && n.to_f64().abs() <= i32::MAX as f64 => {
+                let whole = print::prec(e, print::CAST);
+                err(
+                    e.span,
+                    format!("expected an integer, got {n}, write `{whole} as i32`"),
+                )
+            }
             n => err(e.span, format!("expected an integer, got {n}")),
         }
     }

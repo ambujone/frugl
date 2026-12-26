@@ -190,6 +190,8 @@ indices, slice bounds and constants are compile-time numbers.
   Python. The right side of `and` and `or` is read only when the left side
   does not decide, so `n > 0 and 8 % n == 0` is false for `n = 0`. A `let`
   can name a condition and a function can return one.
+- `as` gives a number the value that a tensor of that dtype holds: `1.5 as i32`
+  is 1, `7 as f32 / 2` is 3.5 and `2 as bool` is a condition that is true.
 - `pi` is the float 3.141592653589793.
 
 ## Types and shapes
