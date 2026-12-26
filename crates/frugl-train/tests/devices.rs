@@ -45,6 +45,12 @@ fn edit(src: &str, edits: &[(&str, &str)]) -> String {
     src
 }
 
+/// `t` for runs that write no text, whose models take long to compile.
+fn mute(mut t: Trainer) -> Trainer {
+    t.write_no_text();
+    t
+}
+
 /// The small tiny example with the train clauses `grads` and `edits`.
 fn trainer(grads: &str, edits: &[(&str, &str)]) -> Trainer {
     let clauses = format!("  {grads}\n{STEPS}");
@@ -52,7 +58,7 @@ fn trainer(grads: &str, edits: &[(&str, &str)]) -> Trainer {
     let src = edit(&src, edits);
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)));
-    Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap()
+    mute(Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL]).unwrap())
 }
 
 /// The tiny example with a rank-4 term on the query, key and value
@@ -76,7 +82,7 @@ fn lora(grads: &str) -> Trainer {
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "lora.frugl", &src)));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap()
+    mute(Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap())
 }
 
 fn portable() -> COptions {
@@ -113,13 +119,14 @@ fn same(what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
     assert_eq!(a.1.env.states, b.1.env.states, "{what}: states");
 }
 
-/// Asserts that the trainer `t` makes trains on 1 device as on `n` on
-/// `device`.
-fn as_one(what: &str, t: impl Fn() -> Trainer, n: usize, device: Device, o: &RunOptions) {
+/// Asserts that the trainer `t` makes trains on 1 device as on each number of
+/// them in `several` on `device`.
+fn as_one(what: &str, t: impl Fn() -> Trainer, several: &[usize], device: Device, o: &RunOptions) {
     let one = train(&t(), device, o);
-    let several = train(&on(t(), n), device, o);
-    same(what, &one, &several);
-    println!("{what}: {n} devices give the bits of one");
+    for &n in several {
+        same(what, &one, &train(&on(t(), n), device, o));
+        println!("{what}: {n} devices give the bits of one");
+    }
 }
 
 fn cc() -> bool {
@@ -141,16 +148,14 @@ fn several_devices_train_as_one() {
     }
     let o = RunOptions::new(6, 2);
     let plain = || trainer("accumulate 2;", &[]);
-    as_one("accumulate 2", plain, 2, Device::Cpu, &o);
+    as_one("accumulate 2", plain, &[2], Device::Cpu, &o);
     let all = || {
         trainer(
             "accumulate 4; clip_grad_norm 1.0;",
             &[(LOSS, WEIGHED), DROPOUT],
         )
     };
-    for n in [2, 3, 4] {
-        as_one("accumulate 4, weighed", all, n, Device::Cpu, &o);
-    }
+    as_one("accumulate 4, weighed", all, &[2, 3, 4], Device::Cpu, &o);
 }
 
 /// A run on 2 devices saves the checkpoint of a run on one, byte for
@@ -213,7 +218,7 @@ fn the_budget_holds_on_each_device() {
     as_one(
         "budget",
         || fitted().0,
-        2,
+        &[2],
         Device::Cpu,
         &RunOptions::new(4, 1),
     );
@@ -232,7 +237,7 @@ fn a_run_on_two_devices_takes_what_its_plan_says() {
         let src = include_str!("../../../examples/designs/diffusion.frugl");
         let src = edit(src, &[("  steps ", "  accumulate 2;\n  steps ")]);
         let m = frugl_front::compile(&src).unwrap();
-        on(Trainer::from_texts(&m, &[RHYMES]).unwrap(), 2)
+        on(mute(Trainer::from_texts(&m, &[RHYMES]).unwrap()), 2)
     };
     let tiny = || on(trainer("accumulate 2;", &[]), 2);
     let waiting = || on(lora("accumulate 2;"), 2);
@@ -250,7 +255,6 @@ fn a_run_on_two_devices_takes_what_its_plan_says() {
         let (least, most) = (total(Some(1)), total(None));
         for budget in [least, least.midpoint(most), most] {
             let mut t = t();
-            t.write_no_text();
             let fit = t.fit_for(Some(budget), device.target()).unwrap();
             let run = t.plan_run(&fit, None, false).unwrap();
             let c = t.build_native(&portable(), device, || {}).unwrap();
@@ -319,11 +323,7 @@ fn the_budget_counts_the_matmuls_of_a_batch() {
     use frugl_sched::Target::Cuda;
     let m = frugl_front::compile(WIDE_HEADS)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "wide.frugl", WIDE_HEADS)));
-    let new = || {
-        let mut t = Trainer::for_plan(&m, Weights::F32).unwrap();
-        t.write_no_text();
-        on(t, 2)
-    };
+    let new = || on(mute(Trainer::for_plan(&m, Weights::F32).unwrap()), 2);
     let total = |budget| match new().fit_for(budget, Cuda) {
         Ok(fit) => fit.total_bytes(),
         Err(FitError::TooBig { best, .. }) => best.total_bytes(),
@@ -368,7 +368,7 @@ fn attention_in_parts_trains_on_two_devices_as_on_one() {
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "parts.frugl", &src)));
     let text = RHYMES.repeat(3);
-    let new = || Trainer::from_texts(&m, &[&text]).unwrap();
+    let new = || mute(Trainer::from_texts(&m, &[&text]).unwrap());
     // The matmuls that run for two of the four heads.
     let parts = |p: &frugl_sched::KernelProgram| {
         let two = |k: &&frugl_sched::Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.batch == 2);
@@ -422,8 +422,8 @@ fn cuda_on_several_devices_trains_as_on_one() {
         }
         r => drop(r.unwrap()),
     }
-    as_one("cuda", t, 2, device, &o);
-    as_one("cuda lora", || lora("accumulate 2;"), 2, device, &o);
+    as_one("cuda", t, &[2], device, &o);
+    as_one("cuda lora", || lora("accumulate 2;"), &[2], device, &o);
 }
 
 /// Frozen weights that wait in host memory wait there for each device, also
@@ -512,11 +512,10 @@ fn cuda_streams_in_random_orders_train_as_one() {
     };
     let plain = || trainer("accumulate 2;", &[]);
     let lora = || lora("accumulate 2;");
-    as_one("orders, accumulate 2", plain, 2, Device::CudaEmulated, &o);
-    for n in [2, 3, 4] {
-        as_one("orders, accumulate 4", all, n, Device::CudaEmulated, &o);
-    }
-    as_one("orders, lora", lora, 2, Device::CudaEmulated, &o);
+    let device = Device::CudaEmulated;
+    as_one("orders, accumulate 2", plain, &[2], device, &o);
+    as_one("orders, accumulate 4", all, &[2, 3, 4], device, &o);
+    as_one("orders, lora", lora, &[2], device, &o);
 }
 
 /// The emulated CUDA step trains on 9 devices as on one, more than the 8
@@ -528,7 +527,7 @@ fn nine_cuda_devices_train_as_one() {
     }
     let o = RunOptions::new(3, 2);
     let t = || trainer("accumulate 2;", &[]);
-    as_one("9 devices", t, 9, Device::CudaEmulated, &o);
+    as_one("9 devices", t, &[9], Device::CudaEmulated, &o);
 }
 
 /// A param too large for its f16 copy stops the step on 2 emulated GPUs

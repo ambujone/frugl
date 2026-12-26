@@ -91,6 +91,12 @@ fn small() -> Trainer {
     trainer(TINY, &SIZES, Allow::default())
 }
 
+/// `t` for runs that write no text, whose models take long to compile.
+fn mute(mut t: Trainer) -> Trainer {
+    t.write_no_text();
+    t
+}
+
 /// `t` with a KV cache stored as `cache` and a prefill that reads `chunk`
 /// tokens at once, or as many as `t` reads.
 fn cached(mut t: Trainer, chunk: Option<usize>, cache: DType) -> Trainer {
@@ -178,7 +184,7 @@ fn tiny_is_close_to_the_interpreter_and_c() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let t = tiny(Allow::default());
+    let t = mute(tiny(Allow::default()));
     let o = RunOptions::new(50, 2);
     let got = cuda(&t, &o);
     same(&got, &cuda(&t, &o));
@@ -202,7 +208,7 @@ fn gpt_3m_is_close_to_c() {
         return;
     }
     let edits = [("const B = 16; ", "const B = 4; ")];
-    let t = trainer(GPT_3M, &edits, Allow::default());
+    let t = mute(trainer(GPT_3M, &edits, Allow::default()));
     let o = RunOptions::new(4, 0);
     let worst = close("gpt_3m", &cuda(&t, &o).0, &c_step(&t, &o), 1e-4);
     eprintln!("gpt_3m, 4 steps: largest loss error {worst:.1e} against C");
@@ -219,14 +225,14 @@ fn gpt_3m_trains_with_f16_matmuls() {
         return;
     }
     let half = || {
-        let mut t = trainer(GPT_3M, &[], Allow::default());
+        let mut t = mute(trainer(GPT_3M, &[], Allow::default()));
         t.f16_matmuls = true;
         t
     };
     let (t, mut least) = (half(), half());
     let o = RunOptions::new(2, 0);
     let got = cuda(&t, &o);
-    let full = trainer(GPT_3M, &[], Allow::default());
+    let full = mute(trainer(GPT_3M, &[], Allow::default()));
     let worst = close("gpt_3m in f16", &got.0, &c_step(&full, &o), 1e-3);
     assert!(worst > 1e-5, "no matmul ran in f16");
     let gpu = Device::Cuda.step_target(true);
@@ -258,7 +264,7 @@ fn f16_matmuls_on_two_devices_train_as_on_one() {
     }
     let run = |devices| {
         let steps = ("  steps ", "  accumulate 2;\n  steps ");
-        let mut t = trainer(GPT_3M, &[steps], Allow::default());
+        let mut t = mute(trainer(GPT_3M, &[steps], Allow::default()));
         (t.f16_matmuls, t.devices) = (true, devices);
         cuda(&t, &RunOptions::new(2, 0))
     };
@@ -283,7 +289,7 @@ fn accumulation_with_dropout_and_clipping_is_close_to_c() {
         ("eval      every 50", "eval      every 10"),
     ];
     let edits = [&SIZES[..], &DROPOUT[..], &grads[..]].concat();
-    let t = trainer(TINY, &edits, Allow::default());
+    let t = mute(trainer(TINY, &edits, Allow::default()));
     assert_eq!(t.accumulate, 2);
     let o = RunOptions::new(30, 2);
     let got = cuda(&t, &o);
@@ -315,7 +321,11 @@ fn accumulation_weighs_every_target_the_same() {
         ),
         ("  steps     200;", "  accumulate 2;\n  steps     200;"),
     ];
-    let t = trainer(TINY, &[&SIZES[..], &masked].concat(), Allow::default());
+    let t = mute(trainer(
+        TINY,
+        &[&SIZES[..], &masked].concat(),
+        Allow::default(),
+    ));
     let mask = (0..2 * 4 * 8).map(|i| f64::from(i % 8 < [1, 1, 1, 0, 8, 8, 8, 1][i / 8]));
     let batch = Batch {
         mask: Some(mask.collect()),
@@ -344,7 +354,7 @@ fn resuming_continues_the_run_exactly() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let t = small();
+    let t = mute(small());
     let whole = cuda(&t, &RunOptions::new(50, 4));
     let first = cuda(&t, &RunOptions::new(30, 4));
     let ck = t.checkpoint(first.1.env, 30).unwrap();
@@ -1124,9 +1134,9 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
         return;
     }
     let gpu = Target::Cuda;
-    let mut base = tiny(Allow::default());
+    let mut base = mute(tiny(Allow::default()));
     base.fit_for(None, gpu).unwrap();
-    let mut least = tiny(Allow::default());
+    let mut least = mute(tiny(Allow::default()));
     let budget = smallest(&mut least, gpu);
     let f = least.fit_for(Some(budget), gpu).unwrap();
     assert!(
@@ -1141,6 +1151,61 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     assert!(e.contains("fitted to its budget for CUDA"), "{e}");
     let o = RunOptions::new(30, 1);
     same(&cuda(&base, &o), &cuda(&least, &o));
+}
+
+/// The tests above and below that write no text compile no model for it. Those
+/// models still have to fit in the arena beside every kind of step, without a
+/// budget and in the smallest one, which planning them checks.
+#[test]
+fn the_models_that_write_text_fit_beside_each_step() {
+    let accumulate = [("  steps ", "  accumulate 2; clip_grad_norm 1.0;\n  steps ")];
+    let grads = [&SIZES[..], &DROPOUT[..], &accumulate[..]].concat();
+    let allow = |activations, optimizer| Allow {
+        activations,
+        optimizer,
+    };
+    let grouped = || {
+        let m = frugl_front::compile(GROUPED).unwrap();
+        Trainer::from_texts(&m, &[RHYMES.repeat(2).as_str(); 2]).unwrap()
+    };
+    let several = || {
+        let mut t = trainer(TINY, &grads, Allow::default());
+        t.devices = 2;
+        t
+    };
+    let steps: [(&str, &dyn Fn() -> Trainer, bool); 12] = [
+        ("tiny", &|| tiny(Allow::default()), false),
+        (
+            "accumulated",
+            &|| trainer(TINY, &grads, Allow::default()),
+            false,
+        ),
+        ("on two devices", &several, false),
+        (
+            "f16 matmuls",
+            &|| trainer(GPT_3M, &[], Allow::default()),
+            true,
+        ),
+        ("bf16", &|| tiny(allow(Some(DType::BF16), None)), false),
+        ("f16", &|| tiny(allow(Some(DType::F16), None)), false),
+        ("int8", &|| tiny(allow(None, Some(DType::I8))), false),
+        ("in parts", &grouped, false),
+        ("LoRA in bf16", &|| lora(&[], Weights::Bf16), false),
+        ("LoRA in f16", &|| lora(&[], Weights::F16), false),
+        ("LoRA in q8", &|| lora(&[], Weights::Q8), false),
+        ("LoRA in q4", &|| lora(&[], Weights::Q4), false),
+    ];
+    for (what, new, half) in steps {
+        let target = Device::Cuda.step_target(half);
+        for small in [false, true] {
+            let mut t = new();
+            t.f16_matmuls = half;
+            let budget = small.then(|| smallest(&mut t, target));
+            let fit = t.fit_for(budget, target).unwrap();
+            let run = t.plan_run(&fit, None, true).unwrap();
+            assert!(run.text_bytes > 0, "{what} has no model that writes text");
+        }
+    }
 }
 
 /// The tiny program with `edits` and LoRA in each layer. Every other param
@@ -1475,7 +1540,7 @@ fn attention_in_parts_gives_the_same_bits() {
         let m = frugl_front::compile(&src).unwrap();
         let text = RHYMES.repeat(2);
         let new = || {
-            let mut t = Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
+            let mut t = mute(Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap());
             t.allow = Allow::default();
             t
         };
@@ -1564,7 +1629,7 @@ fn grouped_in_parts(edits: &[(&str, &str)], most: u64) {
     }
     let m = frugl_front::compile(&src).unwrap();
     let text = RHYMES.repeat(2);
-    let new = || Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
+    let new = || mute(Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap());
     let (mut base, mut least) = (new(), new());
     base.fit_for(None, Target::Cuda).unwrap();
     let budget = smallest(&mut least, Target::Cuda);
@@ -1676,7 +1741,7 @@ fn a_budget_does_not_change_the_order_of_a_sum() {
         }";
     let m = frugl_front::compile(src).unwrap();
     let text = RHYMES.repeat(2);
-    let new = || Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap();
+    let new = || mute(Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap());
     let (mut base, mut least) = (new(), new());
     base.fit_for(None, Target::Cuda).unwrap();
     let budget = smallest(&mut least, Target::Cuda);
@@ -1704,10 +1769,10 @@ fn lower_precision_steps_are_close_to_c() {
             optimizer,
         };
         // Each is fitted for the target it runs on.
-        let mut c = tiny(allow);
+        let mut c = mute(tiny(allow));
         let budget = smallest(&mut c, Target::Cpu);
         c.fit(Some(budget)).unwrap();
-        let mut t = tiny(allow);
+        let mut t = mute(tiny(allow));
         let budget = smallest(&mut t, Target::Cuda);
         let f = t.fit_for(Some(budget), Target::Cuda).unwrap();
         assert!(f.lowered.is_some() || f.quantized.is_some(), "{name}");
@@ -1755,7 +1820,7 @@ fn narrow_frozen_params_train_as_in_c() {
     let m = frugl_front::compile(&tiny_lora(4)).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
-        let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let t = mute(Trainer::with_weights(&m, &dir, None, weights).unwrap());
         assert!(t.step.params.iter().any(|p| p.ty.dtype == weights.dtype()));
         let o = RunOptions::new(50, 3);
         let got = cuda(&t, &o);
@@ -1789,7 +1854,7 @@ fn a_lora_trains_on_small_and_large_activations() {
             "const SIZE = {size};\nfn sized[..S](h: f32[..S]) -> f32[..S] {{\n  return h * SIZE * exp(h * 0.01);\n}}\n"
         );
         let m = frugl_front::compile(&(sized + &src)).unwrap();
-        let t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let t = mute(Trainer::with_weights(&m, &dir, None, weights).unwrap());
         let o = RunOptions::new(5, 1);
         let what = format!("activations times {size} with {weights:?} weights");
         close(&what, &cuda(&t, &o).0, &c_step(&t, &o), 1e-4);
@@ -1852,7 +1917,7 @@ fn a_lora_step_gives_the_same_bits_in_its_smallest_budget() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     for weights in [Weights::Bf16, Weights::F16, Weights::Q4] {
         let new = || {
-            let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+            let mut t = mute(Trainer::with_weights(&m, &dir, None, weights).unwrap());
             t.allow = Allow::default();
             t
         };
@@ -1911,7 +1976,7 @@ fn joined_adapters_train_as_in_c() {
             2 * 2 + 1,
         ),
     ] {
-        let mut t = trainer(TINY, edits, Allow::default());
+        let mut t = mute(trainer(TINY, edits, Allow::default()));
         let budget = budget.then(|| smallest(&mut t, Target::Cuda));
         let o = RunOptions::new(30, 5);
         let want = c_step(&t, &o);
