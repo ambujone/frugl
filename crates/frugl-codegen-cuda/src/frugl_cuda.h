@@ -1214,6 +1214,8 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     }
 }
 
+#endif
+
 /* Copies `rows` rows of `cols` values, row order[r] of a, `ld` values
  * apart, to row r at h, in f32, or with `half` in f16 times the power of two
  * that f->top gives. */
@@ -1242,6 +1244,7 @@ FRUGL_CUDA_KERNEL void frugl_cuda_unsort_k(const float *v, const int32_t *order,
         c[order[i / cols] * ld + i % cols] = v[i];
 }
 
+#if !defined(FRUGL_KERNELS_ONLY)
 /* A GEMM of `batch` batches of `mm` rows each, whose batch p multiplies by
  * matrix idx[p * stride] of the `bound` ones at b, `sb` values apart: the
  * experts of a mixture that each token picked. B is as frugl_cuda_narrow_at

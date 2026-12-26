@@ -685,8 +685,11 @@ mod tests {
         done.unwrap();
         let code = code.unwrap();
         assert!(code.starts_with(b"\x7fELF"));
-        // The add of the sums of several GPUs is in the code of every step.
-        let add = b"frugl_cuda_gather_k";
-        assert!(code.windows(add.len()).any(|w| w == add));
+        // The add of the sums of several GPUs and the kernels that sort the
+        // rows of a mixture of experts are in the code of every step.
+        for k in ["gather_k", "sort_k", "unsort_k"] {
+            let k = format!("frugl_cuda_{k}");
+            assert!(code.windows(k.len()).any(|w| w == k.as_bytes()), "{k}");
+        }
     }
 }
