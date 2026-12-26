@@ -370,8 +370,13 @@ def _(back=False):
     x, y = (i / nb % na, i % nb) if not back else (i % na, i / na % nb)
     ok = within((a, na), (b, nb)) + [i == a * nb + b]
     u, v = ints("u v")
+    # Z3 finds the row at once. With it the places take no time. Both in one
+    # question took more than a minute on some machines.
+    row = i / nb == a
     return [
-        ("the place on each axis", ok, And(x == a, y == b)),
+        ("the row", ok, row),
+        ("the place on the first axis", ok + [row], x == a),
+        ("the place on the second axis", ok + [row], y == b),
         ("the element", [u == a, v == b], o + (u * sa + v * sb) == o + a * sa + b * sb),
     ]
 
