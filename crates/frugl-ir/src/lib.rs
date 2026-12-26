@@ -10,6 +10,7 @@ mod chain;
 pub mod dropout;
 mod eval;
 mod graph;
+mod round;
 pub mod text;
 mod types;
 mod validate;
@@ -19,6 +20,7 @@ pub use graph::{
     BinaryOp, Graph, Init, InputInfo, Leaf, Node, NodeId, Op, Output, ParamInfo, ParamSource,
     Persistent, ReduceOp, ScalarInfo, StateInfo, UnaryOp, Update, grad_sum,
 };
+pub use round::{bf16_bits, f16_round};
 pub use types::{DType, Origin, Phase, QBLOCK, Span, TensorType, contiguous_strides, sum_bytes};
 pub use validate::{IrError, infer_type, take_shape};
 

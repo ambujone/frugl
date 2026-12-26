@@ -1,4 +1,4 @@
-use frugl_ir::DType;
+use frugl_ir::{DType, bf16_bits, f16_round};
 use std::fmt::{Debug, Display};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -162,38 +162,14 @@ pub fn exp_f32(x: f32) -> f32 {
     q + if x.is_nan() { x } else { 0.0 }
 }
 
-/// Rounds `v` to a value representable in `dtype`, using the IR's conversion
-/// rules: round to nearest even for floats, truncate toward zero and saturate
-/// for integers (NaN becomes 0), and `v != 0` for bool. A quantized dtype
-/// rounds whole blocks: see [`crate::round_values`].
+/// Rounds `v` as [`DType::round`] does, but keeps an f32 value whole so that
+/// an interpreter in f64 stays one. A quantized dtype rounds whole blocks:
+/// see [`crate::round_values`].
 pub fn round_to<F: Float>(dtype: DType, v: F) -> F {
-    let x = v.to_f64();
-    let r = match dtype {
-        DType::F32 => return v,
-        DType::BF16 => f32::from_bits(bf16_bits(to_f32_odd(x)) << 16) as f64,
-        DType::F16 => f16_round(to_f32_odd(x)) as f64,
-        DType::I32 => (x as i32) as f64,
-        DType::I8 => (x as i8) as f64,
-        DType::Bool => (x != 0.0) as u8 as f64,
-        DType::Q8 | DType::Q4 => panic!("{dtype} rounds values by blocks"),
-    };
-    F::from_f64(r)
-}
-
-/// `x` as f32, where a value between two of f32 becomes the one with an odd
-/// last bit. Rounding that to a shorter format gives what rounding `x` once
-/// does, while the nearest f32 can be the middle of two shorter values.
-fn to_f32_odd(x: f64) -> f32 {
-    let y = x as f32;
-    if y as f64 == x || !y.is_finite() || y.to_bits() & 1 == 1 {
-        return y;
+    match dtype {
+        DType::F32 => v,
+        _ => F::from_f64(dtype.round(v.to_f64())),
     }
-    // The neighbor of `y` on the side of `x` is odd.
-    let bits = y.to_bits();
-    f32::from_bits(match (y as f64).abs() < x.abs() {
-        true => bits + 1,
-        false => bits - 1,
-    })
 }
 
 /// The bits of `x` rounded to bf16, to nearest even. A NaN stays a NaN,
@@ -221,30 +197,6 @@ pub fn to_f16(x: f32) -> u16 {
     let b = a.to_bits();
     let exp = (b >> 23) as u16 + 15 - 127;
     sign | (exp << 10) | ((b >> 13) & 0x3FF) as u16
-}
-
-/// Upper 16 bits of `x` rounded to nearest even, as bf16 bits.
-fn bf16_bits(x: f32) -> u32 {
-    let b = x.to_bits();
-    if x.is_nan() {
-        return (b >> 16) | 0x40;
-    }
-    (b + 0x7FFF + ((b >> 16) & 1)) >> 16
-}
-
-/// `x` rounded to the nearest IEEE binary16 value (ties to even), returned
-/// as f32. Values beyond the f16 range become infinity.
-fn f16_round(x: f32) -> f32 {
-    if !x.is_finite() || x == 0.0 {
-        return x;
-    }
-    let a = x.abs();
-    // f16 has 10 fraction bits. Below 2^-14 the spacing is fixed at 2^-24.
-    let exp = (((a.to_bits() >> 23) & 0xFF) as i32 - 127).max(-14);
-    let ulp = 2f32.powi(exp - 10);
-    let r = (a / ulp).round_ties_even() * ulp;
-    let r = if r >= 65520.0 { f32::INFINITY } else { r };
-    r.copysign(x)
 }
 
 #[cfg(test)]
