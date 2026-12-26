@@ -20,6 +20,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `agent` next to `reward` trains a model on the runs of an agent you already have. The [example](examples/agent/README.md) shows an agent that got 61 of 173 new questions right before and 118 after.
 - See if a hidden command in a message can fool your model: the [injection test](examples/injection-test) tries fixed attacks, searches for a new one and shows you the one that worked best.
 - A full disk no longer costs you your results: `frugl score -o` keeps the old answers when there is no room for the new ones, `frugl serve` goes on answering when its log is full and other commands end with an error that says so.
+- Chat with and fine-tune ready-made small copies of a model: `frugl chat openbmb/MiniCPM5-2B-MLX --weights q4` answers after a download of 1.42 GB. `frugl chat` and `frugl new` read FP8 weights and MLX weights of 2 to 8 bits.
 
 ## 0.5.14 (2026-12-25)
 
