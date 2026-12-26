@@ -12,7 +12,7 @@ pub enum Arena {
     Persistent,
     /// Inputs, scalars and every value computed during a step.
     Transient,
-    /// The params of [`KernelProgram::host`], in host memory only.
+    /// What [`KernelProgram::host`] lists, in host memory only.
     Host,
 }
 

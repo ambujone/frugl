@@ -6,7 +6,7 @@ use crate::VerifyError;
 use crate::each;
 use frugl_sched::{
     Access, Attention, BufKind, BufferId, Conv, Fetch, Gemm, Indexed, Inst, Kernel, KernelBody,
-    KernelProgram, Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, one_to_one,
+    KernelProgram, Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, Way, one_to_one,
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -210,6 +210,12 @@ impl Names {
     }
 
     fn run(&mut self, p: &KernelProgram, k: &Kernel) {
+        if let KernelBody::Fetch(Fetch {
+            way: Way::Landed, ..
+        }) = k.body
+        {
+            return self.kernels.push(0);
+        }
         if let KernelBody::Fetch(Fetch {
             from,
             to,
@@ -570,6 +576,11 @@ fn at(l: &Limit) -> Range {
 fn copy(p: &KernelProgram, k: &Kernel) -> Option<(Range, Range)> {
     let (a, b) = match &k.body {
         KernelBody::Fetch(f) => {
+            if f.way == Way::ToHost {
+                let n = p.buffer(f.from).elems;
+                let to = Range::new(f.to, f.first as isize, &[1], &[n]);
+                return Some((Range::new(f.from, 0, &[1], &[n]), to));
+            }
             let n = p.buffer(f.to).elems;
             let from = Range::new(f.from, f.first as isize, &[1], &[n]);
             (from, Range::new(f.to, 0, &[1], &[n]))

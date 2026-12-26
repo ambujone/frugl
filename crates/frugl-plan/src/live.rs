@@ -34,8 +34,8 @@ impl Interval {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Liveness {
     /// Live interval of each buffer, by buffer index. `None` for persistent
-    /// buffers, which are always live, and for transient buffers that
-    /// nothing reads or writes.
+    /// buffers, which are always live, for those in host memory and for
+    /// transient buffers that nothing reads or writes.
     pub live: Vec<Option<Interval>>,
     /// The exit time, `kernels.len() + 1`.
     pub exit: usize,
@@ -48,8 +48,10 @@ pub struct Liveness {
 pub fn liveness(p: &KernelProgram) -> Liveness {
     let exit = p.kernels.len() + 1;
     let mut live = vec![None; p.buffers.len()];
+    let mut on_gpu = vec![true; p.buffers.len()];
+    p.host.iter().for_each(|b| on_gpu[b.index()] = false);
     let mut touch = |b: BufferId, t: usize| {
-        if !p.buffer(b).kind.is_persistent() {
+        if !p.buffer(b).kind.is_persistent() && on_gpu[b.index()] {
             live[b.index()] = Some(Interval::cover(live[b.index()], t));
         }
     };

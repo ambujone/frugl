@@ -450,19 +450,34 @@ impl Conv {
     }
 }
 
-/// Copies elements of a param that waits in host memory (see
+/// Copies elements of a buffer that waits in host memory (see
 /// [`KernelProgram::host`]) to the GPU, in the dtype they are stored in: as
 /// many as `to` has, from element `first` of `from` on. The copy starts at
 /// the place of the kernel in the step and ends before the first kernel that
-/// reads `to`, so kernels between the two run while it goes on.
+/// reads `to`, so kernels between the two run while it goes on. `way` tells
+/// of copies back to the host.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Fetch {
+    pub way: Way,
     pub from: BufferId,
     pub first: usize,
     pub to: BufferId,
     /// If set, `to` gets the rows of `from` that an input picks, one after
     /// another, and `first` is 0.
     pub rows: Option<Rows>,
+}
+
+/// Where a [`Fetch`] copies.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Way {
+    ToGpu,
+    /// From all of `from` on the GPU to the elements of `to` in host memory
+    /// from `first` on. Kernels run while it goes on, so nothing may write
+    /// `from` or read `to` before its [`Way::Landed`].
+    ToHost,
+    /// Copies nothing: it waits for the end of the copy to the host with the
+    /// same `from` and `to`.
+    Landed,
 }
 
 /// The rows of a param that the elements of the i32 input `at` pick, such as
@@ -570,6 +585,7 @@ impl Kernel {
             }
             KernelBody::Gemm(g) => f(g.c.buf),
             KernelBody::Conv(c) => [c.out].into_iter().chain(c.room).for_each(f),
+            KernelBody::Fetch(x) if x.way == Way::Landed => {}
             KernelBody::Fetch(x) => f(x.to),
             KernelBody::Attention(a) => f(a.c.buf),
         }
@@ -617,9 +633,10 @@ pub struct KernelProgram {
     /// persistent buffer since the last one. None in steps for other
     /// backends than CUDA.
     pub refresh: Vec<Arc<Kernel>>,
-    /// The params that wait in host memory and have no place on the GPU. Only
-    /// a [`Fetch`] reads them, or with a `cache` only GEMMs that pick
-    /// matrices of them. None in steps for other backends than CUDA.
+    /// The params, the optimizer states and, as temps, the gradients that
+    /// wait in host memory and have no place on the GPU. Only a [`Fetch`]
+    /// reads or writes them, or with a `cache` only GEMMs that pick matrices
+    /// of them. None in steps for other backends than CUDA.
     pub host: Vec<BufferId>,
     /// How many matrices of each table in `host` the GPU holds, those used
     /// last. Matrix `i` of every table comes and goes together, as the

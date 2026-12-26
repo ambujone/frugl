@@ -14,8 +14,8 @@ use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_for, verify_order};
 use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
 use frugl_sched::{
-    BufferId, KernelProgram, Layout, Target, fuse_attention, gather, in_parts, schedule_for,
-    scores, split,
+    BufKind, BufferId, KernelProgram, Layout, Target, fuse_attention, gather, in_parts,
+    schedule_for, scores, split,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -244,7 +244,8 @@ pub struct Fit {
     pub lowered: Option<Lowered>,
     /// Optimizer state stored in int8, if any.
     pub quantized: Option<Quantized>,
-    /// Frozen weights that wait in host memory, if any.
+    /// Frozen weights, optimizer states and gradients that wait in host
+    /// memory, if any.
     pub hosted: Option<Hosted>,
     /// Nodes that recompute a forward value in the groups of `recompute`.
     pub recomputed: usize,
@@ -260,7 +261,7 @@ impl Fit {
     /// This plan with every frozen weight that may wait in host memory there,
     /// or `None` if none may.
     pub fn all_waiting(&self) -> Result<Option<Fit>, FitError> {
-        let names = host::names(&self.program);
+        let names = host::names(&self.program, &self.graph);
         match self.target.cuda() && !names.is_empty() {
             true => self.clone().waiting(&names, self.others).map(Some),
             false => Ok(None),
@@ -494,8 +495,12 @@ impl fmt::Display for FitError {
                 if let Some(h) = &best.hosted {
                     writeln!(
                         f,
-                        "  with {} of frozen weights in host memory",
-                        fmt_bytes(h.bytes)
+                        "  with {} of {} in host memory",
+                        fmt_bytes(h.bytes),
+                        match h.bytes == h.frozen {
+                            true => "frozen weights",
+                            false => "weights, optimizer states and gradients",
+                        }
                     )?;
                 }
                 write!(f, "{}", best.report().breakdown(10))?;
@@ -931,7 +936,7 @@ impl<'a> Planner<'a> {
         if !self.target.cuda() || self.on_gpu {
             return Ok(Err(best));
         }
-        let all = host::names(&best.program);
+        let all = host::names(&best.program, &best.graph);
         if all.is_empty() {
             return Ok(Err(best));
         }
@@ -940,11 +945,32 @@ impl<'a> Planner<'a> {
             let small = every.total_bytes() < best.total_bytes();
             return Ok(Err(if small { every } else { best }));
         }
-        // Bring back each weight that the budget has room for, the one that
-        // costs the most copying for what it frees first.
+        // Bring back each state and then each weight that the budget has room
+        // for, the one that costs the most copying for what it frees first.
+        // The states are many, so this finds how many of them have to wait.
         let mut fit = every;
-        let mut names = host::by_cost(&fit);
-        for i in (0..names.len()).rev() {
+        let weights: HashSet<String> = (fit.program.host.iter())
+            .map(|&b| fit.program.buffer(b))
+            .filter(|b| b.kind == BufKind::Param)
+            .map(|b| b.name.clone())
+            .collect();
+        let all = host::by_cost(&fit).into_iter();
+        let (mut names, mut states): (Vec<_>, Vec<_>) = all.partition(|n| weights.contains(n));
+        let mut few = 0;
+        while few < states.len() {
+            let n = (few + states.len()) / 2;
+            let some = [&names, &states[..n]].concat();
+            let with = best.clone().waiting(&some, self.others_waiting)?;
+            if with.total_bytes() <= budget {
+                states.truncate(n);
+                fit = with;
+            } else {
+                few = n + 1;
+            }
+        }
+        let weights = names.len();
+        names.append(&mut states);
+        for i in (0..weights).rev() {
             let name = names.remove(i);
             let with = best.clone().waiting(&names, self.others_waiting)?;
             if with.total_bytes() <= budget {
@@ -1887,9 +1913,10 @@ fn started_early(
     // A layout may have gaps, so copies that start too early can need more
     // than what is live.
     for lead in [8.0, 4.0, 2.0, 1.0] {
+        let late = (most as f64 * (1.0 - 0.02 / lead)) as u64;
         let mut early = p.clone();
         let plan = after(&mut early, target, |p| {
-            *p = host::start_early(p, most, lead);
+            *p = host::land_late(&host::start_early(p, most, lead), late);
         })?;
         if plan.layout.transient_bytes <= most {
             return Ok((early, plan));
