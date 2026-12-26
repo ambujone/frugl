@@ -43,6 +43,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Write a program for Thinking Machines' Inkling-2-Mini with `frugl new`, with LoRA, q4 weights and its chat format. A small model with random weights gives the logits, the loss and the gradients of transformers. A LoRA step with 512 tokens plans 10.25 GiB on one GPU. The [guide](docs/guide.md#inkling-2-mini) has the commands.
 - Keep the params that you name out of 4 and 8 bits: `store q4 for frozen except router_w, *_gate;`.
 - `frugl sample --prompts` and `frugl score` work with models that have no KV cache.
+- Teach Qwen4-35B-A3B your own job on one 16 GB GPU with 4-bit weights: the [example](examples/qwen4/one_t4.py) runs on one T4 of a free Kaggle machine. frugl reads the FP8 files of this model, a download of 60 GB in place of 114 GB. A run whose weights break with an index out of range now names the step.
 
 ## 0.5.14 (2026-12-25)
 
