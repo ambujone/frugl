@@ -59,6 +59,16 @@ impl Picture {
     pub fn vectors(&self) -> &[f32] {
         &self.vectors
     }
+
+    /// Fails unless the vectors have the `channels` values that a model reads.
+    pub(crate) fn check(&self, channels: usize) -> Result<(), String> {
+        match self.vectors.len() / self.tokens() {
+            n if n == channels => Ok(()),
+            n => Err(format!(
+                "the picture has vectors of {n} values, the model reads {channels}"
+            )),
+        }
+    }
 }
 
 /// A picture in a conversation, whose tokens start at token `start`.
@@ -146,13 +156,7 @@ impl Shown {
     /// conversation.
     pub fn set(&mut self, placed: &[Placed]) -> Result<(), String> {
         for x in placed {
-            let channels = x.picture.vectors.len() / x.picture.tokens();
-            if channels != self.channels {
-                return Err(format!(
-                    "the picture has vectors of {channels} values, the model reads {}",
-                    self.channels
-                ));
-            }
+            x.picture.check(self.channels)?;
         }
         if placed.windows(2).any(|w| w[1].start < w[0].end()) {
             return Err("internal error: the pictures overlap".into());
