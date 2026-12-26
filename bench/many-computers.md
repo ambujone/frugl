@@ -65,3 +65,91 @@ happens to a worker that lies once.
 - Only A holds: the smaller job without trust, for people who know each other, if it beats onepool in
   something that a user feels.
 - A fails: STOP.
+
+# The results
+
+26 December 2026, a cloud machine with 4 virtual CPU cores (Intel Xeon, AVX-512) and 15 GB,
+Ubuntu 24.04, gcc 13.3, glibc 2.39.
+
+## Part 0
+
+[CrowdGPT](https://github.com/Vxtzq/CrowdGPT) (GPL-3.0) is closest. Strangers train one model of
+1.01B weights on Windows, Mac and Linux, on a GPU or a CPU, after one install line. Its
+[counter](https://server.crowdgpt.net/api/stats) showed 489 people and 41 active GPUs on this day.
+Each task runs on two computers and
+[counts if both changes point about the same way](https://crowdgpt.net/docs/comparing-results/)
+(a cosine of at least 0.5). A small push stays unseen and
+[about half of the computing goes into checking](https://crowdgpt.net/docs/limits/).
+
+It trains its own model from nothing. For another model a group
+[runs the server and changes the code](https://crowdgpt.net/docs/run-a-server/index.html). So nobody was found
+who lets strangers fine-tune a model of their choice with one command and an exact check, and the
+work went on. "The first AI that home computers train together with checked work" would be false.
+
+## Part 1b: the check
+
+**B2, the speed: met on a CPU.** Milliseconds a step, 4 threads, after 3 warmup steps:
+
+| | 1 | 2 | 3 | mean |
+|---|---|---|---|---|
+| OpenBLAS | 1702 | 2019 | 1703 | 1808 |
+| portable GEMM | 1816 | 1807 | 1807 | 1810 |
+
+The means are equal. By the median the portable GEMM takes 1.06 times as long. This says nothing
+about a computer with a GPU, which has to train on its processor to be checked.
+
+**B3, no honest worker accused: met on x86-64 Linux.** Compiled for AVX-512, for AVX2 and for
+neither, with 1, 2 and 4 threads, the files of 300 steps of the small job are the same, and so are
+those of 3 steps of the LoRA job. With 4 threads they also stay the same when glibc is told that there is no
+AVX2 and no FMA, for which it takes another `logf`. It was one machine and not two processors.
+
+Where defined bits end:
+
+- Windows, Mac and Linux on ARM. There `exp` is the C library's. On x86-64 Linux it is frugl's own, which
+  differs from glibc's `expf` in 6.6% of the inputs between -87 and 88 that were tried (one in 17, none closer
+  to 0 than 0.001). Softmax calls it, so by the code an x86-64 Linux checker would accuse an honest Windows or
+  Mac computer. That was not run. `logf`, `powf`, `sinf` and `cosf` come from the C library everywhere.
+- GPUs, OpenBLAS and Accelerate, which add in an order of their own. A compiler that joins a product
+  and a sum to one FMA changes the bits too, so frugl turns that off.
+
+**B1, the extra work: missed for the LoRA job.** The state that is kept for a check is the trained
+weights and the two sums of AdamW, 104 MB. frugl's SHA-256 takes 0.48 s for it (216 MB/s). With 15%
+extra work for both the hash and the pieces computed again:
+
+| Steps in a piece | Hash | Pieces computed again | Pieces that a worker needs | Steps that a worker needs |
+|---|---|---|---|---|
+| 1 | 26.7% | none left | | |
+| 2 | 13.3% | 1.7% | 2,729 | 5,458 |
+| 4 | 6.7% | 8.3% | 530 | 2,120 |
+| 10 | 2.7% | 12.3% | 350 | 3,500 |
+| 50 | 0.5% | 14.5% | 295 | 14,750 |
+
+The LoRA job has 100 steps for each of 4 workers. With K = 100 that is 1 piece where 289 are needed, which is
+28,900 steps. With K = 10 it is 10 pieces and one lie, which is caught with 99% certainty only if 99% of the
+work is done twice. Pieces shorter than the time between two exchanges need 2,120 steps at best with the SHA-256
+that frugl has. Even if the hash cost nothing a worker would need 284 pieces, so at least 284 steps.
+
+A worker that lies once is caught as often as pieces are computed again, at
+most 1 time in 7 with 15% extra work. Then its exact piece is the proof and it is put out. The other 6
+times nobody notices.
+
+## Part 1a: the small job
+
+One worker has a held-out loss of 2.093, 2.091 and 2.089 after 1,000 steps (seeds 1, 2 and 3).
+Steps for each of 4 workers until the average of their weights has it, looked at every 50 steps
+(every 100 with K = 100):
+
+| | seed 1 | seed 2 | seed 3 | fewer steps than one worker |
+|---|---|---|---|---|
+| K = 10, plain | 650 | 600 | 650 | 1.6 times |
+| K = 10, outer | 600 | 550 | 550 | 1.8 times |
+| K = 50, plain | 700 | 750 | 800 | 1.3 times |
+| K = 50, outer | 650 | 650 | 700 | 1.5 times |
+| K = 100, plain | 800 | 800 | 900 | 1.2 times |
+| K = 100, outer | 800 | 800 | 800 | 1.25 times |
+| one worker, batch 4 times as large | 400 | 450 | 450 | 2.3 times |
+
+No K comes to 2.5 times. Outer took fewer steps, so the LoRA job uses it.
+
+2 and 8 workers were not run, though the marks promise them. The job allowed two hours for this part and they
+were over. The marks choose the way to average from 4 workers, so the decision does not change.
