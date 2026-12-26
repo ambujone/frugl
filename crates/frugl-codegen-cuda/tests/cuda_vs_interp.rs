@@ -39,6 +39,7 @@ use frugl_sched::{
 };
 use run::{compare, interpret, scalar, sums_are_exact};
 use std::collections::HashSet;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -139,8 +140,12 @@ fn dump(
     let mut prog = driver(dir, exe);
     prog.args(["-q", "-n", &steps.to_string()])
         .args(["--seed", &seed.to_string()])
-        .args(["--feed", "feed.bin", "--dump", file])
+        .args(["--dump", file])
         .args(more);
+    // The driver takes no empty feed.
+    if std::fs::metadata(dir.join("feed.bin")).is_ok_and(|m| m.len() > 0) {
+        prog.args(["--feed", "feed.bin"]);
+    }
     for (name, v) in scalars {
         prog.args(["--scalar", &format!("{name}={v}")]);
     }
@@ -807,6 +812,112 @@ fn quantized_matrix_vector_products() {
         GEMM_TOL,
     );
     assert_eq!(n.gemm, 10);
+}
+
+/// The kernels of a step without inputs that do not wait for each other
+/// share a launch. A store that must not follow a bad index waits for the
+/// store that checks it.
+#[test]
+fn independent_kernels_share_a_launch() {
+    let src = include_str!("graphs/together.fgir");
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan_for(&p, Target::Cuda).layout;
+    let files = emit(&p, &layout, &options("together")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "together.cu").unwrap();
+    // The labels of the kernels of each launch.
+    let mut launches: Vec<Vec<&str>> = vec![Vec::new()];
+    for line in cu.lines().map(str::trim) {
+        if let Some((_, label)) = line.strip_prefix("/* k").and_then(|l| l.split_once(": ")) {
+            launches.last_mut().unwrap().push(label);
+        } else if line.starts_with("FRUGL_LAUNCH(m_, ") {
+            launches.push(Vec::new());
+        }
+    }
+    let of = |what: &str| -> Vec<usize> {
+        let has = |l: &&Vec<&str>| l.iter().filter(|k| k.contains(what)).count();
+        launches
+            .iter()
+            .map(|l| has(&l))
+            .filter(|&n| n > 0)
+            .collect()
+    };
+    assert_eq!(of("matmul"), [2, 2], "{launches:?}");
+    assert_eq!(of("put_along_axis"), [1, 1], "{launches:?}");
+    // NVRTC gets the kernels one by one, each with all of its body.
+    for (name, text) in kernels(cu) {
+        let count = |c: char| text.matches(c).count();
+        assert_eq!(count('{'), count('}'), "{name} is cut");
+    }
+    let n = check_for(
+        Case {
+            name: "together",
+            src,
+            steps: 3,
+            seed: 6,
+            int_bounds: &[],
+            scalars: &[],
+        },
+        Target::Cuda,
+        GEMM_TOL,
+    );
+    assert_eq!(n.gemm, 4);
+}
+
+/// A loop that changes a state in place runs once in a launch that it shares
+/// with a softmax, whose threads wait for each other.
+#[test]
+fn a_loop_runs_once_next_to_waiting_threads() {
+    let src = "state h: f32[1,300000] = normal(1.0)
+state s: f32[1,256] = normal(1.0)
+%h = state(h) : f32[1,300000]
+%hn = tanh(%h) : f32[1,300000]
+%s = state(s) : f32[1,256]
+%p = softmax(%s) : f32[1,256]
+update h = %hn
+update s = %p
+output p = %p
+";
+    let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    frugl_plan::update_in_place(&mut p);
+    let layout = frugl_plan::plan_for(&p, Target::Cuda).layout;
+    let files = emit(&p, &layout, &options("once")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "once.cu").unwrap();
+    assert!(cu.contains("    /* k0: tanh f32[1,300000] */\n    /* k1: "));
+    check(Case {
+        name: "once",
+        src,
+        steps: 2,
+        seed: 4,
+        int_bounds: &[],
+        scalars: &[],
+    });
+}
+
+/// Kernels share a launch only while their arrays fit in the 48 KiB of
+/// shared memory that a block has: seven products take 8,224 bytes each.
+#[test]
+fn a_shared_launch_fits_in_shared_memory() {
+    let mut src = String::from("state x: f32[1,2048] = normal(1.0)\n");
+    for i in 0..7 {
+        writeln!(src, "param w{i}: q4[16384,2048] = normal(1.0)").unwrap();
+    }
+    src.push_str("%x = state(x) : f32[1,2048]\n");
+    for i in 0..7 {
+        writeln!(src, "%w{i} = param(w{i}) : q4[16384,2048]").unwrap();
+        writeln!(src, "%f{i} = cast(%w{i}) : f32[16384,2048]").unwrap();
+        writeln!(src, "%y{i} = matmul(%x, %f{i}, tb) : f32[1,16384]").unwrap();
+    }
+    for i in 0..7 {
+        writeln!(src, "output y{i} = %y{i}").unwrap();
+    }
+    let p = schedule_for(&text::parse(&src).unwrap(), Target::Cuda).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let files = emit(&p, &layout, &options("arrays")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "arrays.cu").unwrap();
+    let arrays = |text: &str| text.matches("FRUGL_SHARED float pf_[2056];").count();
+    let counts: Vec<usize> = kernels(cu).map(|(_, text)| arrays(text)).collect();
+    assert_eq!(counts, [5, 2]);
 }
 
 /// As values_with_names_of_c in c_vs_interp.rs.

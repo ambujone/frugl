@@ -44,6 +44,9 @@
 //! that reads a prompt into such a cache is one kernel instead of two or
 //! three GEMMs and a softmax (see `attention.rs`).
 //!
+//! The kernels of a step that generates a token share a launch if they do
+//! not wait for each other (see `together.rs`).
+//!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
 //! op in each layer, share one function. A function is named by a hash of
@@ -63,16 +66,18 @@ mod iota;
 mod kernel;
 mod passes;
 mod rows;
+mod together;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix,
-    Pass, Rows, Store, Way,
+    Pass, Rows, Store, Touch, Way,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::Arc;
+use together::{Part, together};
 
 pub use frugl_sched::F16_PRODUCTS;
 
@@ -397,6 +402,9 @@ pub fn emit_sending(
         )
         .unwrap();
     }
+    // The launches so far, each with the lines before it. The lines after
+    // the last one are in `body`.
+    let mut parts: Vec<Part> = Vec::new();
     let (mut gemms, mut serial, mut fetches) = (0, 0, 0);
     // True if a kernel may have set the step status since the host last
     // read it.
@@ -482,7 +490,13 @@ pub fn emit_sending(
             unchecked = false;
             launches_only = false;
         }
-        let k = match &k.body {
+        let touch = Touch::of(p, &addr, k);
+        let indexed = match &k.body {
+            KernelBody::Loop(l) => kernel::reports(p, l),
+            KernelBody::Gemm(g) => g.pick.is_some(),
+            _ => false,
+        };
+        let kernel = match &k.body {
             KernelBody::Fetch(f) => {
                 fetches += 1;
                 launches_only = false;
@@ -579,7 +593,12 @@ pub fn emit_sending(
             }
             KernelBody::Attention(a) => attention::kernel(&addr, a)?,
         };
-        writeln!(body, "    {}", run(k)).unwrap();
+        parts.push(Part {
+            lines: std::mem::take(&mut body),
+            kernel,
+            touch,
+            indexed,
+        });
         send(&mut body, i);
     }
     cross(&mut body, p.kernels.len());
@@ -587,6 +606,14 @@ pub fn emit_sending(
     // The states through which the host and a step that is queued ahead
     // talk, if the step can be.
     let ahead = reported(p).filter(|_| launches_only && crossings.is_empty());
+    let launches = match ahead.is_some() && sums.is_empty() {
+        true => together(parts),
+        false => (parts.into_iter().map(|p| (p.lines, p.kernel))).collect(),
+    };
+    let launches: String = (launches.into_iter())
+        .map(|(lines, k)| format!("{lines}    {}\n", run(k)))
+        .collect();
+    body.insert_str(0, &launches);
 
     let mut s = String::new();
     let w = &mut s;

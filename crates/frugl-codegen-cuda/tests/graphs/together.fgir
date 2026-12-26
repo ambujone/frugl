@@ -1,0 +1,43 @@
+// A step without inputs, as the one that generates a token: matmuls that do
+// not wait for each other, others that read what those give, and two stores
+// into caches at an index that is checked.
+state x: f32[1,2048] = normal(1.0)
+state ka: f32[4,900] = zeros
+state kb: f32[4,900] = zeros
+state at: i32[1] = zeros
+param g: q4[900,2048] = normal(0.1)
+param u: q4[900,2048] = normal(0.1)
+param d: q4[2048,1024] = normal(0.002)
+param e: q4[2048,1024] = normal(0.002)
+
+%x = state(x) : f32[1,2048]
+%g = param(g) : q4[900,2048]
+%gf = cast(%g) : f32[900,2048]
+%u = param(u) : q4[900,2048]
+%uf = cast(%u) : f32[900,2048]
+%a = matmul(%x, %gf, tb) : f32[1,900] loc("gate")
+%b = matmul(%x, %uf, tb) : f32[1,900] loc("up")
+%at = state(at) : i32[1]
+%atr = reshape(%at) : i32[1,1]
+%i = broadcast(%atr) : i32[1,900]
+%ka = state(ka) : f32[4,900]
+%kan = put_along_axis(%ka, %i, %a, axis=0) : f32[4,900]
+%kb = state(kb) : f32[4,900]
+%kbn = put_along_axis(%kb, %i, %b, axis=0) : f32[4,900]
+%m = mul(%a, %b) : f32[1,900]
+%p = pad(%m, start=[0,0]) : f32[1,1024]
+%d = param(d) : q4[2048,1024]
+%df = cast(%d) : f32[2048,1024]
+%e = param(e) : q4[2048,1024]
+%ef = cast(%e) : f32[2048,1024]
+%y = matmul(%p, %df, tb) : f32[1,2048] loc("down")
+%z = matmul(%p, %ef, tb) : f32[1,2048] loc("other")
+%yt = tanh(%y) : f32[1,2048]
+%zt = tanh(%z) : f32[1,2048]
+%xn = add(%yt, %zt) : f32[1,2048]
+
+update x = %xn
+update ka = %kan
+update kb = %kbn
+output y = %y
+output z = %z
