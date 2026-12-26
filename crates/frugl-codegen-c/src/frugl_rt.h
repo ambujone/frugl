@@ -1288,7 +1288,11 @@ frugl_gemm_sum(int h, int kc, const float *ap, const float *bp, float (*acc)[FRU
             memcpy(&b[v], bp + v * W, sizeof b[v]);
         FRUGL_UNROLL for (r = 0; r < h; r++)
             FRUGL_UNROLL for (v = 0; v < V; v++)
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_FMA)
+                sum[r][v] = frugl_gemm_fma(ap[r] - (frugl_gemm_vec){0.0f}, b[v], sum[r][v]);
+#else
                 sum[r][v] = sum[r][v] + ap[r] * b[v];
+#endif
     }
     FRUGL_UNROLL for (r = 0; r < h; r++)
         FRUGL_UNROLL for (v = 0; v < V; v++)
@@ -1771,8 +1775,12 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
  *
  * Most GEMMs that the pool splits for a library other than Accelerate run
  * in frugl_narrow_runs, and the blocks only where it returns 0. With FMA
- * those of a prompt run in frugl_prompt_run instead. On a processor with
- * AMX frugl_amx_run takes all of these with B in bf16. */
+ * those of a prompt run in frugl_prompt_run instead, and on x86-64 Linux all
+ * others of more than FRUGL_BF16_DOT_ROWS rows in the GEMM of this file. It
+ * widens B where it packs it, so no widened copy goes to the library, and
+ * adds with FMA, as the bits are the library's to choose. The sum of each
+ * element of C then depends neither on the threads nor on the blocks. On a
+ * processor with AMX frugl_amx_run takes those with B in bf16 first. */
 #define FRUGL_BF16_DOT_ROWS 8
 #define FRUGL_BF16_LANES 16
 #if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
@@ -2675,6 +2683,13 @@ static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
 #if defined(FRUGL_FMA)
     if (frugl_prompt_run(pool, g))
         return;
+#if defined(FRUGL_GEMM_VECTORS)
+    /* A training step that reads frozen weights. */
+    if (g->m > FRUGL_BF16_DOT_ROWS) {
+        frugl_gemm_run(pool, g);
+        return;
+    }
+#endif
 #endif
     if (pool && frugl_narrow_runs(pool, g))
         return;
