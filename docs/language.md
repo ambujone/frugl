@@ -1063,7 +1063,9 @@ scope in it, here for data of tokens:
   other tokens. `batch.at` holds three positions of each token: its time, its
   height and its width. For text all three are the position of the token. Each
   token of a picture has the same time, and its row and column in the picture
-  added to it. frugl runs such a program but does not train it yet.
+  added to it. `frugl new --chat --images` writes such a program and
+  `frugl train` fills both from the
+  [pictures in your conversations](guide.md#train-on-your-scanned-pages).
 - `batch.grams` is `f32[B, T, P]`. Only data with n-gram embeddings has it:
   `tokens("file", B, T, grams = P, eos = TOKEN)`. It holds for each token the
   rows that the token and the two before it pick from a table in the file of
@@ -1480,8 +1482,8 @@ Data and training:
 
 - `tokens`, `lines` and `columns` are the only data sources and a program uses
   one of them. With `tokens` and `lines` the target is always the next token.
-- No image files as training data. `image = C` only runs a model that reads
-  pictures. A small image can be a line of text with a letter for each pixel, as
+- Image files are training data only as pictures in conversations, with
+  `image = C`. A small image can also be a line of text with a letter for each pixel, as
   in [examples/cnn](../examples/cnn/cnn.frugl).
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
   [padded](guide.md#fine-tuning-on-conversations).

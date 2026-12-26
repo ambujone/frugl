@@ -323,7 +323,7 @@ leave those lines out.
 | `name` in a message | remove it |
 | the role `developer` | write `system` |
 | `content` as a list of text parts | write the text as one string |
-| images | leave the conversation out |
+| images | [train on them](#train-on-your-scanned-pages) with a Qwen 3.5 model |
 | `tools`, `tool_calls` or the role `tool` | add `--model Qwen/Qwen3-0.6B` to learn [the calls](fine-tune-on-your-chats.md#chats-with-tools). `frugl score` cannot compare such replies, so leave the conversation out if you want a score |
 | `preferred_output` (a preference file) | run the `jq` command in the error, which keeps the preferred replies, or [train on the pairs with DPO](#training-on-preferences-dpo) |
 
@@ -2437,6 +2437,51 @@ and CUDA backends. The interpreter refuses pictures. Only Qwen3.5-0.8B
 [was checked](#pictures-with-qwen-35). The larger ones and Qwen3.8-27B have such
 a part too, so frugl also takes pictures for them. Other models refuse a
 picture.
+
+### Train on your scanned pages
+
+A LoRA step on a whole A4 page at 150 dpi plans in 7.90 GiB of GPU memory, and no
+page leaves your computer. Write the program for a model of December 2026 that reads
+pictures:
+
+```
+frugl new inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1 --chat --images --lora 16 --batch 1 --context 2688 -o pages.frugl
+frugl plan pages.frugl --backend cuda --budget 8GiB
+```
+
+The model was created on December 24, 2026 and has the Apache 2.0 license. Any Qwen
+3.5 model without experts works in its place. Put its `model.safetensors`,
+`config.json`, `tokenizer.json`, `tokenizer_config.json` and `chat_template.jinja`
+next to the program. Then write a line for each page in `train.jsonl` and keep some
+for `val.jsonl`. A line shows the page and gives the answer that you want:
+
+```
+{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "pages/0001.png"}}, {"type": "text", "text": "Read the receipt."}]}, {"role": "assistant", "content": "{\"total\": \"45,500\"}"}]}
+```
+
+The path starts at the folder of the `.jsonl` file. The pages are JPEG or PNG files and a
+message can hold several of them with text between them. Train and ask about a new
+page:
+
+```
+frugl train pages.frugl --tokenizer tokenizer.json --save pages.ck --image-tokens 2304 --backend cuda --budget 8GiB
+echo "Read the receipt." | frugl chat pages.frugl --load pages.ck --tokenizer tokenizer.json --image new.png --image-tokens 2304
+```
+
+`frugl serve` takes the same program with `--image-tokens`, so
+[your app can send it pages](#pictures).
+
+A page takes one token for every 32 x 32 pixels: A4 at 150 dpi is 39 by 55 tokens, 2,145
+in all. `--image-tokens` is the most that a page may take, 1,024 unless you set it. A larger
+page is made smaller and the run says how many were. Give the context `T` room for the page, the
+question and the answer. frugl reads the pages before the first step and keeps
+what the model saw in the memory of the computer, 4 KiB for each token of a page with the
+0.8B. LoRA teaches the text model. The part that reads the picture stays as it is.
+
+The loss of a small model on pages is that of the logits that frugl compares with
+transformers, to 1e-9 in f64. The generated C trains it with the same bits as the interpreter.
+Before any training this model reads 200 of 230 amounts right on 60 scanned receipts,
+[counted by a program](../bench/marks/scanned-pages.md).
 
 ### Fine-tuning on conversations
 
@@ -4769,8 +4814,7 @@ frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
 What does not work yet:
 
 - GGUF export.
-- Training on pictures.
-- Pictures in a `.frugl` program, `frugl sample` or `frugl app`.
+- Pictures in `frugl score`, `frugl sample` or `frugl app`.
 - Videos.
 - A faster method for long texts. The scans go through the tokens one after
   another, on the GPU too.
@@ -4850,6 +4894,11 @@ their position. frugl writes a program for each part.
 transformers in float32 on the CPU on 5 pictures that take 70 to 234 tokens. The
 vectors of the pictures are within 2.4e-4 and the logits within 3.7e-4 at the
 118 positions compared. Greedy decoding adds the same tokens, up to 32.
+
+On 5 scanned receipts of 880 to 1,610 tokens
+[a merge of it](https://huggingface.co/inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1),
+created on December 24, 2026, gives vectors within 3.2e-4, logits within 1.2e-4 and the
+same 24 greedy tokens.
 
 The files are read with frugl's own code and no library. The pixels are those
 of Pillow 13.0.0 for 5,166 JPEG and PNG files of every kind that frugl reads,
