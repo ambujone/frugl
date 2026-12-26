@@ -144,7 +144,7 @@ impl Trainer {
             let loss = self.step_on(batches.len(), |j, micro| {
                 let batch = &batches[j - 1];
                 tokens += match batch {
-                    Inputs::Tokens(b) if self.only_counts(b, micro) => 0,
+                    Inputs::Tokens(b, _) if self.only_counts(b, micro) => 0,
                     _ => self.read_by(batch),
                 };
                 engine.step(k, j, micro, batch)
@@ -236,7 +236,7 @@ impl Trainer {
             range: (low, high),
             length: length as f64 / n,
         };
-        Ok((batches.into_iter().map(Inputs::Tokens).collect(), grpo))
+        Ok((batches.into_iter().map(Inputs::text).collect(), grpo))
     }
 
     /// The batch of each group of replies, with whether the group teaches.
@@ -859,7 +859,7 @@ mod tests {
             let mut mask = batches.iter().flat_map(|b| b.mask.iter().flatten());
             assert!(mask.all(|m| [0.0, 1.0].contains(m)));
             let n = batches.len();
-            let batches: Vec<Inputs> = batches.into_iter().map(Inputs::Tokens).collect();
+            let batches: Vec<Inputs> = batches.into_iter().map(Inputs::text).collect();
             let mut engine = Interp {
                 t: &t,
                 env: &mut env,
