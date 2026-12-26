@@ -1,9 +1,12 @@
 {
   "DESIGN_NAME": "chip",
-  "VERILOG_FILES": ["dir::chip.v", "dir::rom.v"],
+  "VERILOG_FILES": [
+    "dir::chip.v",
+    "dir::rom.v"
+  ],
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 40,
-  "FP_CORE_UTIL": 45,
-  "PL_TARGET_DENSITY_PCT": 55,
+  "CLOCK_PERIOD": 60,
+  "FP_CORE_UTIL": 14,
+  "PL_TARGET_DENSITY_PCT": 22,
   "RUN_LINTER": false
 }
