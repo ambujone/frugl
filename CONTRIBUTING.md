@@ -36,7 +36,8 @@ cargo build --release
 cargo test --workspace
 ```
 
-Tests build with optimizations but keep overflow checks and debug asserts.
+Tests build the crates they wait for with optimizations, see `Cargo.toml`, and
+keep overflow checks and debug asserts.
 Before you open a pull request, run what CI runs:
 
 ```sh

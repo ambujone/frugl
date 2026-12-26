@@ -57,4 +57,4 @@ jobs:
       - run: pip install --user --break-system-packages z3-solver==5.5.0
       - run: cargo build --release
       - run: python3 proofs/prove.py
-      - run: cargo test -p frugl-codegen-c --lib --test every_input -- --ignored every
+      - run: cargo test --release -p frugl-codegen-c --lib --test every_input -- --ignored every

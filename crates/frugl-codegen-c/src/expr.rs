@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     /// The bits of a narrow constant are those that the interpreter rounds
-    /// to. `cargo test -p frugl-codegen-c every -- --ignored` runs it.
+    /// to. `cargo test --release -p frugl-codegen-c every -- --ignored` runs it.
     #[test]
     #[ignore = "checks all 2^32 inputs"]
     fn every_narrow_constant_has_the_interpreters_bits() {
