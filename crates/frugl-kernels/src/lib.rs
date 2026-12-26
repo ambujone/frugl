@@ -17,7 +17,7 @@ mod value;
 pub use blas::{Blas, Sgemm};
 use frugl_ir::DType;
 use frugl_sched::{Conv, ConvOf, Gemm, Kernel, KernelBody, KernelProgram, Limit};
-use gemm::Product;
+use gemm::{Each, Product, alone};
 use loops::Loops;
 use pool::Pool;
 use std::ffi::c_void;
@@ -282,34 +282,35 @@ impl Step {
                 }
             }
         };
-        let parts = |p: &Product, threads: usize| match self.blas.filter(|b| b.takes(p)) {
-            Some(blas) => blas.parts(p, threads),
-            None => p.tiles(),
-        };
-        let run = |p: &Product, parts: usize, lo: usize, hi: usize| {
-            // SAFETY: threads run different parts of C.
-            unsafe {
-                match self.blas.filter(|b| b.takes(p)) {
-                    Some(blas) => blas.run(p, parts, lo, hi),
-                    None => p.run(lo, hi),
-                }
-            }
-        };
         let mut split = g.work() >= self.min_flops;
         if g.batch == 1 {
             let product = batch(0);
             // A library with threads of its own runs the parts one by one.
             split &= !(self.blas).is_some_and(|b| b.threaded && b.takes(&product));
-            let count = parts(&product, if split { self.threads } else { 1 });
-            self.rows(split, count, |lo, hi| run(&product, count, lo, hi));
+            let threads = if split { self.threads } else { 1 };
+            self.product(&product, threads, &|count, run| {
+                self.rows(split, count, run)
+            });
         } else {
             self.rows(split, g.batch, |lo, hi| {
-                for p in lo..hi {
-                    let product = batch(p);
-                    let count = parts(&product, 1);
-                    run(&product, count, 0, count);
-                }
+                (lo..hi).for_each(|p| self.product(&batch(p), 1, &alone))
             });
+        }
+    }
+
+    /// Computes a product that `gemm` made on `threads` threads, which `each`
+    /// runs.
+    fn product(&self, p: &Product, threads: usize, each: Each) {
+        // SAFETY: the operands lie in the arena, and threads run different
+        // parts of C.
+        unsafe {
+            match self.blas.filter(|b| b.takes(p)) {
+                Some(blas) => {
+                    let parts = blas.parts(p, threads);
+                    each(parts, &|lo, hi| blas.run(p, parts, lo, hi));
+                }
+                None => p.run(threads, each),
+            }
         }
     }
 }
