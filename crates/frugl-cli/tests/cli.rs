@@ -2001,6 +2001,22 @@ fn fake_gpus(name: &str) -> (std::path::PathBuf, [(&'static str, String); 3]) {
     (dir, vars)
 }
 
+/// Puts NVRTC and cuBLAS of CUDA `major` where the toolkit with the `nvcc` of
+/// [`fake_gpus`] has them. NVRTC's other file is of version `builtins`.
+#[cfg(target_os = "linux")]
+fn install_toolkit(dir: &std::path::Path, major: &str, builtins: &str) {
+    let lib = dir.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    for file in [
+        format!("libnvrtc.so.{major}"),
+        format!("libnvrtc-builtins.so.{builtins}"),
+        format!("libcublas.so.{major}"),
+        format!("libcublasLt.so.{major}"),
+    ] {
+        std::fs::copy(dir.join("libcuda.so.1"), lib.join(file)).unwrap();
+    }
+}
+
 /// A step that an old `nvcc` does not compile says which toolkit frugl needs.
 /// A newer one gets no such advice.
 #[cfg(target_os = "linux")]
@@ -2010,6 +2026,8 @@ fn an_old_cuda_toolkit_is_named() {
         return;
     }
     let (dir, vars) = fake_gpus("toolkit");
+    // The NVRTC of a toolkit 12 does not take the place of its nvcc either.
+    install_toolkit(&dir, "12", "12.0");
     let tiny = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/tiny/tiny.frugl"
