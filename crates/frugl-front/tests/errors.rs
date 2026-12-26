@@ -2740,7 +2740,7 @@ fn hints_say_what_to_write_for_this_call() {
         ("matmul(x + 1.0, w)", "(x + 1.0) @ w"),
         ("pow(x + b, 2)", "(x + b) ** 2"),
         ("square(x + b)", "(x + b) ** 2"),
-        ("softplus(x)", "log(1.0 + exp(x))"),
+        ("softplus(x)", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
         ("maximum(x, b)", "max(x, b)"),
         ("maximum(x, 0)", "max(x, 0.0)"),
         ("clamp(x, 0, 1)", "min(max(x, 0.0), 1.0)"),
@@ -2913,7 +2913,7 @@ fn a_repaired_line_compiles() {
         ("x - max(x, -1, keep)", "x - max(x, axis = -1, keep)"),
         ("f32(x)", "x as f32"),
         ("2.0 * torch.square(x + x)", "2.0 * ((x + x) ** 2)"),
-        ("F.softplus(x)", "log(1.0 + exp(x))"),
+        ("F.softplus(x)", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
         (
             "x + F.leaky_relu(x @ w)",
             "x + where(x @ w > 0.0, x @ w, 0.01 * (x @ w))",

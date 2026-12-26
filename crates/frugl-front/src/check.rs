@@ -1078,10 +1078,8 @@ pub(crate) fn unknown_fn<'a>(
             ", `causal_mask(scores)` hides the later tokens, `where` does any other mask"
         }
         "square" => ", write `x ** 2`",
-        "softplus" => {
-            ", write `log(1.0 + exp(x))`, and for an x above 88 \
-             `max(x, 0.0) + log(1.0 + exp(-abs(x)))`"
-        }
+        // `log(1.0 + exp(x))` is infinite for an x above 88.
+        "softplus" => ", write `max(x, 0.0) + log(1.0 + exp(-abs(x)))`",
         "argmax" => ", write `topk(x, 1).indices`, which keeps the last axis with size 1",
         "detach" | "stop_gradient" | "no_grad" => {
             ", the gradient always flows, only `freeze` in the `train` block keeps a param as it is"
