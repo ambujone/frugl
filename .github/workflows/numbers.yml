@@ -1,11 +1,19 @@
 name: numbers
 
 # Pages repeat the same measured numbers. This checks them against
-# bench/numbers.json.
+# bench/numbers.json. A change of only code cannot break it.
 on:
   push:
     branches: [main]
+    paths: &pages
+      - "assets/**"
+      - "bench/numbers.json"
+      - "docs/**"
+      - "**.md"
+      - "scripts/numbers.py"
+      - ".github/workflows/numbers.yml"
   pull_request:
+    paths: *pages
 
 permissions:
   contents: read
