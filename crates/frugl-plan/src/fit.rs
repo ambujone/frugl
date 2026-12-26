@@ -626,7 +626,7 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
         *m |= match r.tier(layer) {
             Tier::Keep => inline[i],
             Tier::Cheap => scores[i] && r.scores.contains(&layer),
-            Tier::All => false,
+            Tier::Worth(_) | Tier::All => false,
         };
     }
     let store = Store {
