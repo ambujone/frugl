@@ -41,7 +41,10 @@ fn example(name: &str, edits: &[(&str, &str)], weights: Weights) -> Trainer {
         src = src.replacen(from, to, 1);
     }
     let m = compile(name, &src);
-    Trainer::with_weights(&m, path.parent().unwrap(), None, weights).unwrap()
+    let mut t = Trainer::with_weights(&m, path.parent().unwrap(), None, weights).unwrap();
+    // Nothing here writes text, whose models take long to compile.
+    t.write_no_text();
+    t
 }
 
 /// The tiny example with 5 layers, whose head is its embedding, and `edits`.

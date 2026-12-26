@@ -18,7 +18,9 @@ pub fn two_devices_train_as_one(
         ..COptions::default()
     };
     for device in [Device::Cpu, Device::CudaEmulated] {
-        let run = |t: Trainer| {
+        let run = |mut t: Trainer| {
+            // Nothing here writes text, whose models take long to compile.
+            t.write_no_text();
             let c = t.build_native(&opts, device, || {}).unwrap();
             let o = RunOptions {
                 eval_first: true,
