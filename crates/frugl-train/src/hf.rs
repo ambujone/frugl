@@ -28,7 +28,8 @@
 //! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration`,
 //! `Qwen3_5MoeForConditionalGeneration` and
 //! `Qwen4MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
-//! of the text model in `MuseGlimmerForConditionalGeneration`, [`gpt2`] that
+//! of the text model in `MuseGlimmerForConditionalGeneration`, [`inkling2`] that
+//! of the one in `Inkling2LoopForConditionalGeneration`, [`gpt2`] that
 //! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
 //! that of a `Dory2ForCausalLM`, whose middle block runs several times.
 //! [`nemotron_h`] writes that of a `NemotronHForCausalLM`, which mixes Mamba-2
@@ -48,6 +49,7 @@ mod gemma4;
 mod gguf;
 mod gpt2;
 mod granite;
+mod inkling2;
 mod lfm3;
 mod multimodal;
 mod muse_glimmer;
@@ -539,6 +541,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if muse_glimmer::is_muse_glimmer(config) {
         return muse_glimmer::program(config, o);
     }
+    if inkling2::is_inkling2(config) {
+        return inkling2::program(config, o);
+    }
     if gpt2::is_gpt2(config) {
         return gpt2::program(config, o);
     }
@@ -574,6 +579,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (qwen3_5::longest(&j)?, Some(qwen3_5::POSITIONS))
     } else if muse_glimmer::is_muse_glimmer(&j) {
         (Some(muse_glimmer::LONGEST), None)
+    } else if inkling2::is_inkling2(&j) {
+        (None, Some(inkling2::POSITIONS))
     } else if gpt2::is_gpt2(&j) {
         (None, Some(gpt2::POSITIONS))
     } else if lfm3::is_lfm3(&j) {
@@ -585,9 +592,10 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     } else {
         (read(&j)?.window, None)
     };
-    let field = match gpt2::is_gpt2(&j) {
-        true => "n_positions",
-        false => "max_position_embeddings",
+    let field = match (gpt2::is_gpt2(&j), j.get("model_max_length")) {
+        (true, _) => "n_positions",
+        (_, Some(_)) if inkling2::is_inkling2(&j) => "model_max_length",
+        _ => "max_position_embeddings",
     };
     let positions = match j.get(field) {
         None => default,
@@ -628,6 +636,9 @@ pub fn hf_is_mixture(config: &[u8]) -> bool {
         }
         if nemotron_h::is_nemotron_h(&j) {
             return nemotron_h::has_experts(&j);
+        }
+        if inkling2::is_inkling2(&j) {
+            return true;
         }
         !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some())
     })
@@ -724,7 +735,7 @@ fn count_of(name: &str, v: &Json) -> Result<u64, String> {
         .ok_or_else(|| format!("`{name}` is not a positive whole number"))?;
     let most = match name {
         // None is part of a product.
-        "sliding_window" | "image_token_id" => u64::MAX,
+        "sliding_window" | "image_token_id" | "log_scaling_n_floor" => u64::MAX,
         "indexer_budget" => 1 << 32,
         _ if name.starts_with("vocab_size") => 1 << 32,
         "n_inner" => 1 << 22,
@@ -785,8 +796,9 @@ fn read(j: &Json) -> Result<Config, String> {
                      Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
                      Gemma4UnifiedForConditionalGeneration, \
                      Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration, \
-                     Qwen4MoeForConditionalGeneration \
-                     and MuseGlimmerForConditionalGeneration";
+                     Qwen4MoeForConditionalGeneration, \
+                     MuseGlimmerForConditionalGeneration \
+                     and Inkling2LoopForConditionalGeneration";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
