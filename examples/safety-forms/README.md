@@ -1,4 +1,4 @@
-# Teach a 3B model a safety job on a free GPU
+# Teach a 4B model a safety job on a free GPU
 
 **Two jobs that people are paid for today, ready to train in two hours on a free Kaggle T4.** You keep the model and
 your reports stay with you.
@@ -22,15 +22,19 @@ python3 run.py injuries
 
 After 15 minutes the model answers 100 rows. If it is hopeless the run stops there. The training ends after two hours
 at the latest and saves every 10 minutes. Then the model, its best prompts and a method that counts words get 500
-rows that no training has seen, and the last line says `PASSED` or `DID NOT PASS`. The marks are in `marks.json` of each
-folder and were written before the first run. The adapter is in `out/adapter`.
+rows that no training has seen, and the score ends with `PASSED` or `DID NOT PASS`. The marks are in `marks.json` of each
+folder and were written before the first run. A model that passed is in `out/model`:
+
+```sh
+frugl chat injuries/out/model --weights q4
+```
 
 Your own reports work the same way: write `data/` in `prepare.py` from your file.
 
-The model is [granite-4.2-3b](https://huggingface.co/ibm-granite/granite-4.2-3b) by IBM (August 2026, Apache 2.0) with
-rank-16 LoRA on weights in 4 bits. The step plans 12.73 GiB. See it once `run.py` has fetched the model:
+The model is [Dory 2.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) by NVIDIA (created on
+20 December 2026, [OpenMDW 1.1](https://openmdw.ai/license/1-1/)) with rank-16 LoRA on weights in 4 bits. `run.py`
+writes its program to `base/job.frugl`. A step of 8 rows of 256 tokens plans 13.26 GiB:
 
 ```sh
-cp injuries/train.frugl base/job.frugl
 frugl plan base/job.frugl --backend cuda --budget 13GiB
 ```

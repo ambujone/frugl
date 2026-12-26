@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from check import read
 from prepare import SYSTEM
 
-MODEL = "ambuj1/injury-coder-3b-frugl"
+MODEL = "ambuj1/injury-coder-4b-frugl"
 
 if len(sys.argv) != 2:
     sys.exit(__doc__)
