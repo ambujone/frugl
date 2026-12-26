@@ -118,6 +118,7 @@ jobs:
         with:
           fetch-depth: 2
       - run: python3 scripts/ci-plan.py --test
+      - run: python3 scripts/ci-split.py --test
       - id: plan
         run: python3 scripts/ci-plan.py | tee -a "$GITHUB_OUTPUT"
 

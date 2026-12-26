@@ -4,9 +4,10 @@
     cargo nextest list --message-format json | ci-split.py linux 6 DIR
 
 writes DIR/1.toml to DIR/6.toml. Each is a config of nextest that runs the
-tests of one part, the slowest first. The tests in .config/test-times.txt go to
-the part with the least to do. The others are quick and go by their name, so
-that a new test moves no other one and the parts keep what ccache has for them.
+tests of one part, the slowest first. Each test has an order of the parts that
+follows from its name and goes to the first one with room, by the times in
+.config/test-times.txt. So a new test or a new time moves few others and the
+parts keep what ccache has for them.
 
     ... | ci-split.py windows 6 DIR 3
 
@@ -25,6 +26,10 @@ writes a config that leaves out the slow tests.
     ci-split.py --times LOG...
 
 prints a new .config/test-times.txt from the logs of runs on GitHub.
+
+    ci-split.py --test
+
+checks this script.
 """
 import collections
 import json
@@ -88,6 +93,23 @@ def quick(system, out):
     out.write_text(f"[profile.ci]\ndefault-filter = 'not ({filter_of(sorted(slow))})'\n")
 
 
+def place(times, tests, parts):
+    """The part of each test. No part gets more than 3% above the mean, unless
+    a test fits nowhere."""
+    slow = [t for t in times if times[t] >= SLOW]
+    most = 1.03 * sum(times[t] for t in slow) / parts
+    load = [0] * parts
+    part_of = {}
+    for t in sorted(slow, key=lambda t: (-times[t], t)):
+        order = sorted(range(parts), key=lambda part: zlib.crc32(f"{' '.join(t)} {part}".encode()))
+        room = [part for part in order if load[part] + times[t] <= most]
+        part_of[t] = room[0] if room else load.index(min(load))
+        load[part_of[t]] += times[t]
+    for t in tests:
+        part_of.setdefault(t, zlib.crc32(" ".join(t).encode()) % parts)
+    return part_of
+
+
 def split(system, parts, out, joined):
     times = read_times(system)
     sys.stdin.reconfigure(encoding="utf-8")  # not so by itself on Windows
@@ -106,14 +128,7 @@ def split(system, parts, out, joined):
         for binary, test in sorted(later - set(tests)):
             print(f"::warning::.config/after-merge.txt names no test: {binary} {test}")
     tests = [t for t in tests if t not in later]
-    part_of = {}
-    load = [0] * parts
-    for t in sorted((t for t in times if times[t] >= SLOW), key=lambda t: (-times[t], t)):
-        part_of[t] = load.index(min(load))
-        load[part_of[t]] += times[t]
-    for t in tests:
-        part_of.setdefault(t, zlib.crc32(" ".join(t).encode()) % parts)
-        part_of[t] %= joined
+    part_of = {t: part % joined for t, part in place(times, tests, parts).items()}
 
     out.mkdir(parents=True, exist_ok=True)
     count = 0
@@ -156,7 +171,21 @@ def measure(logs):
         print(f"{linux:3} {windows:3} {binary} {test}")
 
 
-if sys.argv[1] == "--times":
+def test():
+    # A new slow test and new times leave most tests in their part.
+    times = {("a", f"t{i}"): 5 + i * i % 60 for i in range(300)}
+    before = place(times, [], 8)
+    load = [sum(times[t] for t in times if before[t] == part) for part in range(8)]
+    assert max(load) <= 1.04 * sum(load) / 8, load
+    moved = lambda now: sum(times[t] for t in times if place(now, [], 8)[t] != before[t])
+    assert moved(times | {("a", "new"): 40}) < 0.1 * sum(load)
+    assert moved({t: times[t] * (100 + i % 21) // 110 for i, t in enumerate(times)}) < 0.35 * sum(load)
+    print("ci-split.py is right")
+
+
+if sys.argv[1] == "--test":
+    test()
+elif sys.argv[1] == "--times":
     measure(sys.argv[2:])
 elif sys.argv[1] == "--quick":
     quick(sys.argv[2], pathlib.Path(sys.argv[3]))
