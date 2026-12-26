@@ -81,6 +81,9 @@ pub struct Train {
     /// The dtype the frozen params are stored in (`store q4 for frozen`):
     /// bf16, f16, f32, q8 or q4. `None` without the clause.
     pub frozen_dtype: Option<DType>,
+    /// Every param is stored in bf16 (`store bf16 for params`), and for each
+    /// that trains the step also keeps what bf16 rounds off.
+    pub params_bf16: bool,
     /// How GRPO trains, if the block has `reward` and `sample` clauses.
     pub grpo: Option<Grpo>,
     /// The tokens of a block that the model guesses at once (`draft 16`).
@@ -882,7 +885,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         Some(ClauseKind::Allow(items)) => items.iter().map(storage).collect::<R<_>>()?,
         _ => Vec::new(),
     };
-    let frozen_dtype = match find("store").map(|c| &c.kind) {
+    let stored = match find("store").map(|c| &c.kind) {
         Some(ClauseKind::Store(a, exact)) => {
             for pat in exact {
                 for i in matching(pat)? {
@@ -891,7 +894,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                     param.expect("a declared param").exact = true;
                 }
             }
-            let dtype = frozen_storage(a)?;
+            let dtype = storage_of(a)?;
             let src = lw.cx.src;
             let told = |last: &Ident| {
                 let rest = src.get(last.span.hi as usize..).unwrap_or("");
@@ -915,7 +918,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 let at = first.span.to(last.span);
                 (lw.warnings).push(Diagnostic::new(at, what).with_note(None, fix));
             }
-            Some(dtype)
+            Some((dtype, a.class.name == "params"))
         }
         _ => None,
     };
@@ -946,7 +949,8 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             eval,
             budget,
             allow,
-            frozen_dtype,
+            frozen_dtype: stored.map(|s| s.0),
+            params_bf16: stored.is_some_and(|s| s.1),
             grpo,
             draft,
         }),
@@ -1149,8 +1153,18 @@ fn storage(a: &AllowItem) -> R<(DType, String)> {
     Ok((d, class.to_string()))
 }
 
-/// The dtype of the frozen params in `store DTYPE for frozen`.
-fn frozen_storage(a: &AllowItem) -> R<DType> {
+/// The dtype of the frozen params in `store DTYPE for frozen`, or of every
+/// param in `store bf16 for params`.
+fn storage_of(a: &AllowItem) -> R<DType> {
+    if a.class.name == "params" {
+        return match a.dtype.name.as_str() {
+            "bf16" => Ok(DType::BF16),
+            other => err(
+                a.dtype.span,
+                format!("cannot train params stored in `{other}`, write `store bf16 for params;`"),
+            ),
+        };
+    }
     if a.class.name != "frozen" {
         return err(
             a.class.span,
@@ -1161,7 +1175,7 @@ fn frozen_storage(a: &AllowItem) -> R<DType> {
                     "`store` is for the frozen params, write `allow store {} for {};`",
                     a.dtype.name, a.class.name
                 ),
-                false => format!("unknown class `{}`, use frozen", a.class.name),
+                false => format!("unknown class `{}`, use frozen or params", a.class.name),
             },
         );
     }

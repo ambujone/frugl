@@ -47,6 +47,7 @@ pub fn train(p: &Program, rng: &mut Rng, how: &mut String) -> Result<Graph, Fail
                 frozen,
                 clip_grad_norm: (!p.exact && rng.one_in(2)).then_some(0.5),
                 accumulate: 1 + rng.pick(2) as u64,
+                rest: rng.one_in(3),
             };
             let template = Template::Each(&templates[k]);
             let build =

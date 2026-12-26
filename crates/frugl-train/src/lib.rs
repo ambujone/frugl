@@ -1007,6 +1007,7 @@ pub fn step_options(train: &Train) -> StepOptions {
         frozen: train.frozen.clone(),
         clip_grad_norm: train.clip_grad_norm,
         accumulate: train.accumulate,
+        rest: train.params_bf16,
     }
 }
 
@@ -1027,7 +1028,8 @@ pub fn templates(opt: &Step) -> (StepTemplate<'_>, Vec<(&[String], StepTemplate<
 
 /// The training step of a program: the gradient of the output `loss` of
 /// `fwd` and the update of each param by the step of `opt` or of its group.
-/// The params that `o` freezes are stored as `weights`.
+/// The params that `o` freezes are stored as `weights` and the others in bf16
+/// if `o` keeps their rest.
 pub fn build_step(
     fwd: &Graph,
     loss: &str,
@@ -1037,18 +1039,24 @@ pub fn build_step(
 ) -> Result<Graph, AdError> {
     let (template, groups) = templates(opt);
     let step = build_template_step_with(fwd, loss, template, &groups, o)?.graph;
-    let dtypes = frozen_dtypes(&[&step], &o.frozen, weights);
-    Ok(store_frozen(step, &dtypes))
+    let dtypes = dtypes(&[&step], o, weights);
+    Ok(store(step, &dtypes))
 }
 
-/// The dtype that each param named in `frozen` is stored in, in `graphs`,
-/// which read the same params: that of `weights`. q8 and q4 quantize the
-/// frozen params that every graph can read quantized, forward and
-/// backward (see [`frugl_plan::quantizable`]), and store the others in
-/// bf16.
-fn frozen_dtypes(graphs: &[&Graph], frozen: &[String], weights: Weights) -> HashMap<String, DType> {
+/// The dtype that each param is stored in, in `graphs`, which read the same
+/// params, if it is not f32: that of `weights` for those that `o` freezes. q8
+/// and q4 quantize the frozen params that every graph can read quantized,
+/// forward and backward (see [`frugl_plan::quantizable`]), and store the
+/// others in bf16.
+fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<String, DType> {
     let d = weights.dtype();
-    let mut dtypes: HashMap<String, DType> = frozen.iter().map(|n| (n.clone(), d)).collect();
+    let mut dtypes: HashMap<String, DType> = match o.rest {
+        true => (graphs[0].params.iter())
+            .map(|p| (p.name.clone(), DType::BF16))
+            .collect(),
+        false => HashMap::new(),
+    };
+    dtypes.extend(o.frozen.iter().map(|n| (n.clone(), d)));
     if d.is_quantized() {
         for g in graphs {
             for (p, q) in g.params.iter().zip(quantizable(g, true)) {
@@ -1062,9 +1070,8 @@ fn frozen_dtypes(graphs: &[&Graph], frozen: &[String], weights: Weights) -> Hash
 }
 
 /// `g` with each param that `dtypes` names, and its slices, stored in that
-/// dtype. The step only reads them, so bf16 halves their memory and every
-/// op still computes in f32.
-fn store_frozen(g: Graph, dtypes: &HashMap<String, DType>) -> Graph {
+/// dtype. Every op still computes in f32.
+fn store(g: Graph, dtypes: &HashMap<String, DType>) -> Graph {
     if dtypes.values().all(|&d| d == DType::F32) {
         return g;
     }
@@ -1330,16 +1337,16 @@ impl Trainer {
             graphs.extend(&kv.sorted);
             graphs.extend(&kv.short);
         }
-        let dtypes = frozen_dtypes(&graphs, &options.frozen, weights);
-        let step = store_frozen(step, &dtypes);
-        let fwd = store_frozen(fwd, &dtypes);
+        let dtypes = dtypes(&graphs, &options, weights);
+        let step = store(step, &dtypes);
+        let fwd = store(fwd, &dtypes);
         let kv = kv.map(|kv| Kv {
-            prefill: store_frozen(kv.prefill, &dtypes),
-            step: store_frozen(kv.step, &dtypes),
-            greedy: (kv.greedy).map(|g| store_frozen(g, &dtypes)),
-            draw: (kv.draw).map(|g| store_frozen(g, &dtypes)),
-            sorted: (kv.sorted).map(|g| store_frozen(g, &dtypes)),
-            short: (kv.short).map(|g| store_frozen(g, &dtypes)),
+            prefill: store(kv.prefill, &dtypes),
+            step: store(kv.step, &dtypes),
+            greedy: (kv.greedy).map(|g| store(g, &dtypes)),
+            draw: (kv.draw).map(|g| store(g, &dtypes)),
+            sorted: (kv.sorted).map(|g| store(g, &dtypes)),
+            short: (kv.short).map(|g| store(g, &dtypes)),
             chunk: kv.chunk,
             recurrent: kv.recurrent,
             window: kv.window,

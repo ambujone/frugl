@@ -1477,21 +1477,22 @@ fn check_dtypes(g: &Graph, target: Target) -> Result<(), SchedError> {
         }
     }
     // Params may be stored in bf16, f16, q8 or q4 for a model that only
-    // reads them, such as one that samples.
+    // reads them, such as one that samples, and in bf16 for one that trains
+    // them.
     for (i, p) in g.params.iter().enumerate() {
         let updated = g
             .updates
             .iter()
             .any(|u| u.target == Persistent::Param(i as u32));
         let read_only = matches!(p.ty.dtype, DType::BF16 | DType::F16) || p.ty.dtype.is_quantized();
-        if narrow(p.ty.dtype) && (!read_only || updated) {
+        if narrow(p.ty.dtype) && (!read_only || updated && p.ty.dtype != DType::BF16) {
             return unsupported(format!("`{}`", p.name), &p.ty);
         }
     }
-    // Optimizer state may be stored in i8, as codes the step reads back,
-    // and a KV cache in f16.
+    // Optimizer state may be stored in i8, as codes the step reads back, the
+    // rest of a param in bf16 and a KV cache in f16.
     for s in &g.states {
-        if narrow(s.ty.dtype) && !matches!(s.ty.dtype, DType::I8 | DType::F16) {
+        if narrow(s.ty.dtype) && !matches!(s.ty.dtype, DType::I8 | DType::F16 | DType::BF16) {
             return unsupported(format!("`{}`", s.name), &s.ty);
         }
     }

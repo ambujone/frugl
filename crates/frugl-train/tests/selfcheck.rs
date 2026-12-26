@@ -155,6 +155,7 @@ fn check(
         frozen,
         clip_grad_norm: rng.one_in(2).then_some(0.5),
         accumulate: 1 + rng.pick(4) as u64,
+        rest: rng.one_in(3),
     };
     let opt = &optimizers[rng.pick(4)];
     let weights = rng.of(&[Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4]);
