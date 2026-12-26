@@ -461,7 +461,8 @@ fn dropout_trains_like_c() {
 /// Sampling several rows at once gives each text that C generates for it
 /// alone, with every way to store the weights, two of them with a KV cache
 /// in f32 and two with one in f16: prompts of different lengths, and a row that ends before the
-/// others.
+/// others. 12 rows are more than a kernel reads stored weights for, so their
+/// matmuls unpack bf16 and q4 weights to f16.
 #[test]
 fn rows_sample_as_c_samples_each_row_alone() {
     if !have_cc() {
@@ -472,7 +473,8 @@ fn rows_sample_as_c_samples_each_row_alone() {
     let params = (t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap()).params;
     let all: Vec<Sampling> = [("mary ", 10, 0.0), ("m", 5, 0.8), ("little lamb", 4, 0.8)]
         .into_iter()
-        .zip(0..)
+        .cycle()
+        .zip(0..12)
         .map(|((prompt, tokens, temperature), seed)| Sampling {
             prompt: prompt.into(),
             tokens,
@@ -494,7 +496,7 @@ fn rows_sample_as_c_samples_each_row_alone() {
         let want: Vec<String> = (all.iter())
             .map(|s| t.sample_from(&c, params.clone(), s).unwrap())
             .collect();
-        for rows in [2, 4] {
+        for rows in [2, 4, 12] {
             let sampler = t
                 .build_row_sampler(&portable(), device(), weights, rows, || {})
                 .unwrap();
