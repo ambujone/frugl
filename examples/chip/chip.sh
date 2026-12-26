@@ -86,8 +86,11 @@ python3 - "$final/metrics.json" <<'EOF'
 import json, sys
 m = json.load(open(sys.argv[1]))
 print(f"die {m['design__die__area'] / 1e6:.2f} mm2, {m['design__instance__count']:,} cells")
-print(f"setup slack {m['timing__setup__ws']:.2f} ns, hold slack {m['timing__hold__ws']:.2f} ns")
-print(f"DRC {m['magic__drc_error__count']} (Magic) {m['klayout__drc_error__count']} (KLayout), LVS {m['design__lvs_error__count']}")
+print(f"worst slack of all 9 corners: setup {m['timing__setup__ws']:.2f} ns, hold {m['timing__hold__ws']:.2f} ns")
+print(f"violations: setup {m['timing__setup_vio__count']}, hold {m['timing__hold_vio__count']}, "
+      f"slew {m['design__max_slew_violation__count']}, load {m['design__max_cap_violation__count']}")
+n = lambda k: m.get(k, "not run")
+print(f"DRC {n('magic__drc_error__count')} (Magic) {n('klayout__drc_error__count')} (KLayout), LVS {n('design__lvs_error__count')}")
 EOF
 klayout -zz -rd gds="$out/chip.gds" -rd png="$out/chip.png" -r "$here/picture.py"
 
