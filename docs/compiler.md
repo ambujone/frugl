@@ -38,7 +38,7 @@ This is the character model from the
 [language reference](language.md#a-complete-program) without its bias and
 at toy sizes, so the output stays short. Save it as `bigram.frugl`:
 
-```
+```rust
 // Each character predicts the next one through a small hidden layer.
 const V = 8;  const C = 4;
 const B = 2;  const T = 3;

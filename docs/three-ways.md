@@ -36,7 +36,7 @@ of one attention layer by the number of layers.
 A Mamba-2 layer keeps one matrix for each head. At each token the matrix
 decays, takes the token in and answers. This is the line that does it:
 
-```
+```rust
 let y = decay_mul(c, b * dt.reshape(B, G, HG, T, 1), xs, dt * a) + xs * m.d[i].reshape(G, HG, 1, 1);
 ```
 

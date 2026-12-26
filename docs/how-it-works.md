@@ -50,7 +50,7 @@ the layer as the first axis. `linear` is a generic function: `..N`, `I` and
 `O` are shape variables that each call binds. The layer loop picks layer
 `l` with `m.qkv_w[l]`.
 
-```
+```rust
 param qkv_w:  f32[L, 3*C, C]  = normal(0.02);
 param qkv_b:  f32[L, 3*C]     = zeros;
 ...
