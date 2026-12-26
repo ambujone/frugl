@@ -1605,7 +1605,7 @@ as f32.
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
 or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
-`Digits`, or the `Split` of Qwen2 or Llama 3. That covers the files of
+`Digits`, or the `Split` of Qwen2, Llama 3 or MiniCPM5. That covers the files of
 GPT-2, SmolLM2, Qwen2.5 and Llama 3. With the `tokenizer.json` of
 openai-community/gpt2, frugl gave the same 338,025 tokens for tiny
 Shakespeare as tokenizers. SentencePiece models such as Llama 2 are
