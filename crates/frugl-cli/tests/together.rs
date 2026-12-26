@@ -4,9 +4,12 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -59,16 +62,17 @@ impl Drop for Folder {
 fn host(mut c: Command) -> (Child, BufReader<ChildStdout>, String) {
     let mut child = c.spawn().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
-    loop {
+    let to = loop {
         let mut line = String::new();
         assert!(out.read_line(&mut line).unwrap() > 0, "the host ended");
         if let Some((_, to)) = line.trim_end().split_once("--join ") {
-            // The test needs no network.
-            let (at, code) = to.split_once('/').unwrap();
-            let (_, port) = at.rsplit_once(':').unwrap();
-            return (child, out, format!("127.0.0.1:{port}/{code}"));
+            break to.to_string();
         }
-    }
+    };
+    // The test needs no network.
+    let (at, code) = to.split_once('/').unwrap();
+    let (_, port) = at.rsplit_once(':').unwrap();
+    (child, out, format!("127.0.0.1:{port}/{code}"))
 }
 
 fn stderr(child: Child) -> (bool, String) {
@@ -164,6 +168,66 @@ fn the_run_goes_on_if_one_is_killed() {
         assert!(well && e.contains("goes on alone from step"), "{e}");
         assert!(dir.file("m.ck") == one, "host dies: {host_dies}");
     }
+}
+
+/// The way from one computer to the other breaks in the middle of the run.
+/// Both see it and both go on.
+#[test]
+fn both_go_on_if_a_message_is_broken() {
+    if !have_cc() {
+        return;
+    }
+    let steps = ["--steps", "3000"];
+    let args = [&steps[..], &["--save", "m.ck"]].concat();
+    let (a, b) = (Folder::new("h"), Folder::new("i"));
+    let one = alone(&a, &[&steps[..], &["--parts", "2,2"]].concat());
+    let (first, mut out, to) = host(a.train(&[&args[..], &["--host", "--parts", "2,2"]].concat()));
+    let (at, code) = to.split_once('/').unwrap();
+    let (at, between) = (at.to_string(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let to = format!("{}/{code}", between.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut guest, _) = between.accept().unwrap();
+        let mut host = TcpStream::connect(at).unwrap();
+        let (mut back, mut to_guest) = (host.try_clone().unwrap(), guest.try_clone().unwrap());
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut back, &mut to_guest);
+            let _ = to_guest.shutdown(Shutdown::Write);
+        });
+        let _ = std::io::copy(&mut (&mut guest).take(1_000_000), &mut host);
+        let mut byte = [0];
+        guest.read_exact(&mut byte).unwrap();
+        host.write_all(&[byte[0] ^ 1]).unwrap();
+        let _ = std::io::copy(&mut guest, &mut host);
+        let _ = host.shutdown(Shutdown::Write);
+    });
+    let mut second = b
+        .train(&[&args[..], &["--join", &to]].concat())
+        .spawn()
+        .unwrap();
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = ended.clone();
+    let rest = std::thread::spawn(move || {
+        until_step(&mut out, "3000 ");
+        end.store(true, Ordering::Relaxed);
+        drain(out);
+    });
+    let other = BufReader::new(second.stdout.take().unwrap());
+    let other = std::thread::spawn(move || drain(other));
+    let mut notes = BufReader::new(second.stderr.take().unwrap());
+    let mut note = String::new();
+    while !note.contains("goes on alone from step") {
+        note.clear();
+        assert!(notes.read_line(&mut note).unwrap() > 0, "it said nothing");
+    }
+    // It does not wait for the end of the first one.
+    assert!(!ended.load(Ordering::Relaxed));
+    drain(notes);
+    assert!(second.wait().unwrap().success());
+    rest.join().unwrap();
+    other.join().unwrap();
+    let (well, e) = stderr(first);
+    assert!(well && e.contains("goes on alone from step"), "{e}");
+    assert!(a.file("m.ck") == one && b.file("m.ck") == one);
 }
 
 #[test]
