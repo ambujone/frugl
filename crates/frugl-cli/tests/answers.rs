@@ -458,15 +458,30 @@ fn score_counts_a_right_answer_that_fills_the_context() {
         let run = c.args(["--test", &test, "-o", &out]).output().unwrap();
         assert!(!run.status.success(), "{run:?}");
         assert!(std::fs::read_to_string(&out).unwrap() == rows);
-        // Answers and report go into one file one after the other.
-        let both = d.write("both.txt", "");
-        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
-        c.args(["score", &prog, "--load", &ck, "--backend", "interp"]);
-        c.args(["--test", &test, "-o", "/dev/stdout"]);
-        c.stdout(std::fs::File::create(&both).unwrap());
-        assert!(c.output().unwrap().status.success());
-        let both = std::fs::read_to_string(&both).unwrap();
-        assert!(both.starts_with(&(rows + "0 of 1 right\n")), "{both}");
+        // Answers and report go into one file one after the other, by any
+        // name of it, and what a log had stays.
+        let both = d.path("both.txt");
+        let log = || {
+            std::fs::write(&both, "old\n").unwrap();
+            let file = std::fs::File::options().append(true).open(&both);
+            file.unwrap()
+        };
+        let to = |out: &str| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+            c.args(["score", &prog, "--load", &ck, "--backend", "interp"]);
+            c.args(["--test", &test, "-o", out]);
+            c
+        };
+        for out in ["/dev/stdout", "/dev/fd/1", &both] {
+            assert!(to(out).stdout(log()).output().unwrap().status.success());
+            let text = std::fs::read_to_string(&both).unwrap();
+            let want = format!("old\n{rows}0 of 1 right\n");
+            assert!(text.starts_with(&want), "{out}: {text}");
+        }
+        let run = to("/dev/stderr").stderr(log()).output().unwrap();
+        assert!(run.status.success());
+        let text = std::fs::read_to_string(&both).unwrap();
+        assert!(text.starts_with("old\n") && text.contains(&rows), "{text}");
     }
 }
 

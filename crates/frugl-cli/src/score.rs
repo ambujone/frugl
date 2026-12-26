@@ -873,14 +873,38 @@ fn questions(pairs: &[Pair]) -> Vec<(&str, String)> {
         .collect()
 }
 
-/// Writes the JSON lines `rows` to `out`. The report goes to the standard
-/// output after them, so a new file must not take the place of that one.
+/// Writes the JSON lines `rows` to `out`. The report and the notes go on in the
+/// files of the standard output and error, so a new file must not take the
+/// place of one of these.
 fn write_rows(out: &Path, rows: &str) -> Result<(), String> {
     if out == Path::new("/dev/stdout") {
         print!("{rows}");
         return Ok(());
     }
+    #[cfg(unix)]
+    {
+        if is_open(out, std::io::stdout()) {
+            print!("{rows}");
+            return Ok(());
+        }
+        if is_open(out, std::io::stderr()) {
+            eprint!("{rows}");
+            return Ok(());
+        }
+    }
     frugl_train::write_bytes(out, rows.as_bytes())
+}
+
+/// Whether `path` is the file of `stream`, as `/dev/fd/1` is and the name of
+/// the file that the shell sends it to.
+#[cfg(unix)]
+fn is_open(path: &Path, stream: impl std::os::fd::AsFd) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let file = stream.as_fd().try_clone_to_owned().map(std::fs::File::from);
+    match (path.metadata(), file.and_then(|f| f.metadata())) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
 }
 
 impl Answered {
