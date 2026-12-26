@@ -435,6 +435,8 @@
   .smallest th, .smallest td { padding: 8px; border-bottom: 1px solid var(--line); text-align: right; }
   .smallest th:first-child, .smallest td:first-child { text-align: left; padding-left: 0; }
   .smallest th { font-weight: 600; color: var(--muted); }
+  .rows { max-width: 640px; }
+  .rows td { overflow-wrap: anywhere; }
   .card.table { padding: 10px 28px; }
   .smallest tbody tr:last-child td { border-bottom: 0; }
   .smallest td:last-child { font-weight: 700; color: #ffb457; }
@@ -526,8 +528,8 @@
 <div class="top">
   <div>
     <h1>Build an AI that&nbsp;you&nbsp;own</h1>
-    <p class="lede">It learns your work and runs on your computer. No bill comes for a call.</p>
-    <p class="big"><b>154 of 187</b> <span>new receipts read fully right. It was 87 before the training.</span></p>
+    <p class="lede">It learns your work and runs on your computer. Ask it all day. No bill comes for a call.</p>
+    <p class="big"><b>154 of 187</b> <span>new receipts read fully right. The same AI got 87 before it learned the work.</span></p>
   </div>
   <div class="try" role="group" aria-label="Let the AI read a receipt">
     <canvas id="planet" aria-hidden="true"></canvas>
@@ -548,12 +550,15 @@ CHANGE 7,000</pre>
 
 <section id="sheet" aria-labelledby="sheet-title">
 <h2 id="sheet-title">Teach one your work</h2>
-<p class="sub">Put what comes in and the right answer in each row of a spreadsheet. Paste these two lines into the terminal of your Mac or Linux computer. A page opens and you train your AI there with a few clicks.</p>
+<p class="sub">Put what comes in and the right answer in each row of a spreadsheet and save it as CSV. 10 rows are enough to try it and a few hundred work better.</p>
+<table class="smallest rows"><caption class="sr-only">Three rows of the spreadsheet from our run</caption><thead><tr><th scope="col">What comes in</th><th scope="col">The right answer</th></tr></thead><tbody><tr><td>play a live version of elton john</td><td>play</td></tr><tr><td>add toothpaste to my shopping list</td><td>list</td></tr><tr><td>play songs by the band the beatles</td><td>play</td></tr></tbody></table>
+<p>On your Mac or Linux computer open the app called Terminal and paste these two lines. A page opens and you train your AI there with a few clicks.</p>
 <div class="code"><pre id="cmd-app" tabindex="0" aria-labelledby="sheet-title">brew install ambujone/tap/frugl
 frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the commands that open the page">Copy</button></div>
 <p>It keeps some of your rows aside as a test and shows the answers before and after. In our run a small model sorted 0 of 31 new requests right before and 26 after. The download and the training took 8 minutes on 8 processor cores.
   You pay nothing for a call and your rows stay on your computer.</p>
-<p>On Windows <a href="#get-windows" onclick="document.querySelector('.ways').open = true">start here</a>. On a phone <a href="teach.html">build a tiny one in your browser</a>.</p>
+<p>On Windows <a href="#get-windows" onclick="document.querySelector('.ways').open = true">start here</a>. Not at your computer now? <a href="mailto:?subject=Build%20an%20AI%20that%20we%20own&amp;body=It%20learns%20our%20work%20from%20a%20spreadsheet%20and%20runs%20on%20our%20computer.%20No%20bill%20comes%20for%20a%20call.%0A%0AOpen%20the%20app%20Terminal%20on%20a%20Mac%20or%20Linux%20computer%20and%20paste%20these%20two%20lines%3A%0A%0Abrew%20install%20ambujone%2Ftap%2Ffrugl%0Afrugl%20app%0A%0AWindows%20and%20more%3A%20https%3A%2F%2Fambujone.github.io%2Ffrugl%2F%23sheet">Mail these steps</a> to yourself or to the person who looks after your computers.
+  Nothing to install: <a href="app.html#yours">teach one your support chats on Google Colab</a> or <a href="teach.html">build a tiny one in your browser</a>.</p>
 <p class="cta"><a class="button primary" href="app.html">Watch it train</a>
   <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-in-the-browser">What the file looks like</a></p>
 </section>
@@ -697,6 +702,8 @@ export PATH="$PWD:$PATH"</pre><button type="button" data-copy="cmd-linux" aria-l
 tar -xf frugl-windows-x86_64.zip
 cd frugl-windows-x86_64
 $env:Path = "$PWD;$env:Path"</pre><button type="button" data-copy="cmd-windows" aria-label="Copy the Windows commands">Copy</button></div>
+<p>Now open the page where you train your AI with a spreadsheet:</p>
+<div class="code"><pre id="cmd-windows-app" tabindex="0" aria-labelledby="get-windows">frugl app</pre><button type="button" data-copy="cmd-windows-app" aria-label="Copy the command that opens the page on Windows">Copy</button></div>
 </details>
 <h3 id="get-train">Then train a tiny GPT and let it write</h3>
 <div class="code"><pre id="cmd-train" tabindex="0" aria-labelledby="get-train">frugl train examples/tiny/tiny.frugl --save tiny.bin

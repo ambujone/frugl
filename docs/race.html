@@ -65,7 +65,7 @@
   input:disabled { opacity: 0.55; }
   input[aria-invalid="true"] { border: 2px solid var(--bad); }
   .cta { display: flex; flex-wrap: wrap; gap: 10px 12px; margin: 20px 0 0; }
-  #say { min-height: 1.5em; margin: 10px 0 0; font-size: 15px; }
+  #say { margin: 0; font-size: 15px; }
   #say.no { color: var(--bad); }
   main > section { padding: 64px 0 0; }
   .pile { list-style: none; margin: 20px 0 0; padding: 0; border-top: 1px solid var(--line); }
@@ -93,7 +93,6 @@
     input { height: 44px; }
     .cta { margin: 12px 0 0; }
     .cta .button, .cta .primary { width: 100%; }
-    #say { margin: 6px 0 0; }
   }
 </style>
 </head>
@@ -121,7 +120,7 @@
     <div class="cta" id="after" hidden>
       <button class="primary" type="button" id="send">Send the race to a friend</button>
       <a class="button" href="./#sheet">Teach one your work</a>
-      <button class="plain" type="button" id="again">Race again</button>
+      <button class="plain" type="button" id="again">Race another receipt</button>
     </div>
   </div>
   <form class="sheet" id="sheet" autocomplete="off" novalidate>
@@ -135,8 +134,8 @@ CHANGE 7,000</div>
     <div class="line"><input inputmode="numeric" aria-label="Count of item 1" disabled><input aria-label="Name of item 1" autocapitalize="characters" spellcheck="false" disabled><input inputmode="numeric" aria-label="Price of item 1" disabled></div>
     <div class="line"><input inputmode="numeric" aria-label="Count of item 2" disabled><input aria-label="Name of item 2" autocapitalize="characters" spellcheck="false" disabled><input inputmode="numeric" aria-label="Price of item 2" disabled></div>
     <div class="line sum"><span aria-hidden="true">Total</span><input inputmode="numeric" aria-label="Total" disabled></div>
-    <div class="cta"><button class="primary" type="submit" id="go">Start the race</button><button class="plain" type="button" id="stop" hidden>That is enough</button></div>
     <p id="say" role="status"></p>
+    <div class="cta"><button class="primary" type="submit" id="go">Start the race</button><button class="plain" type="button" id="stop" hidden>Let the AI win</button></div>
   </form>
   <noscript><p>The race needs JavaScript. <a href="receipts.html">Read the answers of the AI</a>.</p></noscript>
 </div>
@@ -168,20 +167,33 @@ CHANGE 7,000</div>
 "use strict";
 {
 const $ = (id) => document.getElementById(id), inputs = [...$("sheet").querySelectorAll("input")];
-const RIGHT = ["6", "TWISTDONUT", "54000", "1", "REDBEANBREAD", "9000", "63000"], ALL = 187, EACH = 4 * 60 / ALL;
+const ALL = 187, EACH = 4 * 60 / ALL;
+// Receipts 117, 174 and 179 of the test and what belongs into the seven boxes.
+const PAPERS = [
+  [$("paper").textContent, ["6", "TWISTDONUT", "54000", "1", "REDBEANBREAD", "9000", "63000"]],
+  ["1 Cheezemania 9,500\n1 Mamamia 12,500\nSUBTOTAL 22,000\nDUE 22,000\nCASH 52,000\nCHANGE 30,000", ["1", "CHEEZEMANIA", "9500", "1", "MAMAMIA", "12500", "22000"]],
+  ["1 BAKSO BNGKS 15.000\n6 GORENGAN 6.000\nTL 21.000\nCASH 30.000\nCG 9.000", ["1", "BAKSOBNGKS", "15000", "6", "GORENGAN", "6000", "21000"]],
+];
 const planet = makePlanet($("planet"));
-let began = 0, timer = 0, cases = null, friend = 0;
+let began = 0, timer = 0, cases = null, friend = 0, paper = 0;
 
-const same = (input, i) => input.value.toUpperCase().replace(i % 3 === 1 ? /[^\p{L}\p{N}]/gu : /[^\d]/g, "") === RIGHT[i];
+const same = (input, i) => input.value.toUpperCase().replace(i % 3 === 1 ? /[^\p{L}\p{N}]/gu : /[^\d]/g, "") === PAPERS[paper][1][i];
 const read = (seconds) => Math.min(ALL, Math.floor(seconds / EACH));
 const receipts = (n) => `${n} ${n === 1 ? "receipt" : "receipts"}`;
 const secs = (s) => `${s < 100 ? s.toFixed(1) : Math.round(s)} seconds`;
 // 95 minutes are "1 h 35 min".
 const long = (m) => m < 60 ? `${Math.round(m)} min` : `${Math.floor(Math.round(m) / 60)} h ${Math.round(m) % 60} min`;
 
-// A link holds the time of a friend, such as #t=31.4.
+function show(n) {
+  paper = n;
+  $("paper").textContent = PAPERS[n][0];
+}
+
+// A link holds the time of a friend and the receipt, such as #t=31.4&r=1.
 function open() {
-  const t = Number(new URLSearchParams(location.hash.slice(1)).get("t"));
+  const link = new URLSearchParams(location.hash.slice(1)), t = Number(link.get("t")), r = Number(link.get("r"));
+  if (timer) return;
+  show(PAPERS[r] ? r : 0);
   friend = t >= 3 && t <= 3600 ? t : 0;
   $("friend").hidden = !friend;
   if (friend) $("friend").textContent = `Your friend took ${secs(friend)}. Beat that.`;
@@ -260,10 +272,11 @@ $("sheet").onkeydown = (event) => {
 };
 $("sheet").oninput = (event) => { event.target.removeAttribute("aria-invalid"); if (timer) $("say").textContent = ""; };
 $("stop").onclick = () => end(false);
-$("again").onclick = start;
+// The next race has another receipt and the time of a friend belongs to the old one.
+$("again").onclick = () => { show((paper + 1) % PAPERS.length); friend = 0; start(); };
 $("send").onclick = async () => {
-  const url = "https://ambujone.github.io/frugl/race.html" + (last.typed ? `#t=${last.s.toFixed(1)}` : "");
-  const text = last.typed ? `I typed one receipt and the AI read ${last.n}. Your turn.` : `The AI read ${receipts(last.n)} while I typed. Your turn.`;
+  const url = "https://ambujone.github.io/frugl/race.html" + (last.typed ? `#t=${last.s.toFixed(1)}&r=${paper}` : "");
+  const text = last.typed ? `I typed one receipt and the AI read ${last.n}. Your turn.` : `The AI read ${receipts(last.n)} before I finished one. Can you?`;
   if (navigator.share && matchMedia("(pointer: coarse)").matches) {
     try { await navigator.share({ text, url }); return; } catch (error) { if (error.name === "AbortError") return; }
   }
