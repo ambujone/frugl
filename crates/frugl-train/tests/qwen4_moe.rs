@@ -14,10 +14,9 @@ use frugl_ir::DType;
 use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Logits, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
-    Weights, hf_longest, hf_program, plan_sampling_by,
+    Batch, Device, Lora, NewOptions, Saved, Trainer, Tune, Weights, hf_longest, hf_program,
+    plan_sampling_by,
 };
-use std::collections::HashMap;
 use std::path::Path;
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
@@ -30,7 +29,10 @@ use common::{numbers, tensors, value};
 #[allow(dead_code)]
 #[path = "common/small.rs"]
 mod small;
-use small::{dir, grads, largest_diff, lists, norm, prompts_give, top, with_lora};
+use small::{
+    PORTABLE, by_token, dir, largest_diff, lists, logits_match, prompts_give, step_matches,
+    with_lora,
+};
 
 #[path = "common/table.rs"]
 mod table;
@@ -149,111 +151,12 @@ fn batch(golden: &Json) -> Batch {
     }
 }
 
-fn from(params: &[Saved]) -> RunOptions<'static> {
-    RunOptions {
-        from: Some(params.to_vec()),
-        ..RunOptions::new(0, 0)
-    }
-}
-
-const PORTABLE: fn() -> COptions = || COptions {
-    portable_gemm: true,
-    ..COptions::default()
-};
-
-fn f64s(v: &[f32]) -> Vec<f64> {
-    v.iter().map(|&x| x.into()).collect()
-}
-
-/// The logits of the batch from a model with a cache: of each token fed
-/// alone and of the last one after a prompt read in chunks, whole and after
-/// a part of it.
-fn by_token(m: &mut Logits, rows: &[Vec<u32>]) -> Result<[Vec<f64>; 2], String> {
-    let (mut each, mut last) = (Vec::new(), Vec::new());
-    for row in rows {
-        each.extend(m.logits(Feed::Window(&row[..1], 0))?);
-        for (p, &token) in row.iter().enumerate().skip(1) {
-            each.extend(m.logits(Feed::Next(token, p))?);
-        }
-        last.extend(m.logits(Feed::Window(row, 0))?);
-        m.logits(Feed::Window(&row[..6], 0))?;
-        last.extend(m.logits(Feed::Window(row, 6))?);
-    }
-    Ok([each, last])
-}
-
-fn greedy(m: &mut Logits, prompt: &[u32], new: usize) -> Result<Vec<u32>, String> {
-    let mut ids = prompt.to_vec();
-    let mut row = m.logits(Feed::Window(&ids, 0))?;
-    while ids.len() < prompt.len() + new {
-        ids.push(top(row));
-        row = m.logits(Feed::Next(ids[ids.len() - 1], ids.len() - 1))?;
-    }
-    Ok(ids.split_off(prompt.len()))
-}
-
 #[test]
 fn logits_and_greedy_tokens_match_transformers() {
     let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
     let dir = dir("qwen4");
     let (t, params) = model(&golden, &dir);
-    let batch = batch(&golden);
-    let want = numbers(golden.get("logits").unwrap());
-    let rows: Vec<Vec<u32>> = (batch.idx.chunks(T))
-        .map(|row| row.iter().map(|&k| k as u32).collect())
-        .collect();
-    let check = |how: &str, got: &[f64], want: &[f64], most: f64| {
-        let diff = largest_diff(got.iter().copied(), want);
-        println!("{how}: largest difference of a logit: {diff:.2e}");
-        assert!(diff < most, "{how}: {diff:e}");
-    };
-    // The last logits of each row, twice.
-    let ends = |all: &[f64]| -> Vec<f64> {
-        let rows = all.chunks(T * 64);
-        rows.flat_map(|r| [&r[(T - 1) * 64..]; 2].concat())
-            .collect()
-    };
-    let greedy = |how: &str, m: &mut Logits| -> Result<(), String> {
-        let prompts = lists(&golden, "prompts").into_iter();
-        for (prompt, want) in prompts.zip(lists(&golden, "greedy")) {
-            assert_eq!(self::greedy(m, &prompt, want.len())?, want, "{how}");
-        }
-        Ok(())
-    };
-
-    let exact = t.start_env::<f64>(from(&params)).unwrap();
-    check("f64", &t.forward(&exact, &batch).unwrap().1, &want, 1e-5);
-    let env = t.start_env::<f32>(from(&params)).unwrap();
-    let (loss, all) = t.forward(&env, &batch).unwrap();
-    let all = f64s(&all);
-    check("f32", &all, &want, 3e-5);
-    let steps = t
-        .with_env(&env, |m, cache| {
-            assert!(cache);
-            greedy("interpreter", m)?;
-            by_token(m, &rows)
-        })
-        .unwrap();
-    assert_eq!(steps[0], all, "token by token");
-    check("in chunks", &steps[1], &ends(&all), 1e-5);
-
-    if tools::have_cc() {
-        let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
-        let (c_loss, c_all) = t.forward_c(&c, &env, &batch).unwrap();
-        assert_eq!(
-            (c_loss as f32, f64s(&c_all)),
-            (loss as f32, all),
-            "compiled"
-        );
-        let sampler = t
-            .build_sampler(&PORTABLE(), Device::Cpu, Weights::F32, || {})
-            .unwrap();
-        let compiled = t.with_sampler(&sampler, params, 0, |m, _| {
-            greedy("compiled", m)?;
-            by_token(m, &rows)
-        });
-        assert_eq!(compiled.unwrap(), steps, "compiled, with a cache");
-    }
+    logits_match(&t, params, &batch(&golden), &golden);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -280,72 +183,10 @@ fn loss_and_gradients_match_transformers() {
     let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
     let dir = dir("qwen4-grads");
     let (_, params) = model(&golden, &dir);
-    let batch = batch(&golden);
-    let tokens: Vec<u32> = batch.idx.iter().map(|&k| k as u32).collect();
-    for name in ["train.bin", "val.bin"] {
-        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
-    }
-    let want = golden.get("lora").unwrap();
-    let loss = want.get("loss").unwrap().as_f64().unwrap();
-    let Some(Json::Obj(want)) = want.get("grads") else {
-        panic!("no grads")
-    };
     for frozen in [false, true] {
         let lora = Lora::new(2, Lora::targets("q,k,v,o").unwrap());
         let m = program(Some(lora), frozen);
-        let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
-        t.fit(None).unwrap();
-        let start = RunOptions {
-            batch: Some(&batch),
-            steps: 1,
-            ..from(&with_lora(&m, params.clone()))
-        };
-        let check = |how: &str, got_loss: f64, got: HashMap<String, Vec<f64>>, most: f64| {
-            let mut worst = (0.0, "");
-            let trained = |name: &str| !frozen || name.contains(".lora_");
-            let of_kind = want.iter().filter(|(name, _)| trained(name));
-            assert_eq!(got.len(), of_kind.clone().count());
-            for (name, g) in of_kind {
-                let (g, x) = (numbers(g), &got[name.as_str()]);
-                let some = (0..8).map(|i| x[i * x.len() / 8]);
-                let some = std::iter::once(norm(x.iter().copied())).chain(some);
-                let diff = largest_diff(some, &g) / g[0];
-                if diff > worst.0 {
-                    worst = (diff, name);
-                }
-            }
-            println!(
-                "frozen {frozen}, {how}: loss off by {:.1e}, gradients of {} tensors by up to {:.1e} of the norm, {}",
-                (got_loss - loss).abs(),
-                got.len(),
-                worst.0,
-                worst.1
-            );
-            assert!((got_loss - loss).abs() < most && worst.0 < most);
-        };
-        let run = t.run::<f64>(start.clone(), |_| {}).unwrap();
-        check("f64", run.losses[0], grads(&m, &t, &run.env.states), 1e-4);
-        if frozen && tools::have_cc() {
-            let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
-            let run = t.run_c(&c, start.clone(), |_| {}).unwrap();
-            let same = t.run::<f32>(start, |_| {}).unwrap();
-            assert_eq!(run.losses[0] as f32, same.losses[0] as f32);
-            // The moments and the trained params.
-            assert!(!run.env.states.is_empty());
-            for (c, i) in run.env.states.iter().zip(&same.env.states) {
-                assert_eq!(c.data, i.data);
-            }
-            let trained = run.env.params.iter().zip(&same.env.params);
-            for (c, i) in trained.filter_map(|(c, i)| Some((c.as_ref()?, i.as_ref()?))) {
-                assert_eq!(c.data, i.data);
-            }
-            check(
-                "compiled",
-                run.losses[0],
-                grads(&m, &t, &run.env.states),
-                1e-2,
-            );
-        }
+        step_matches(&m, frozen, &dir, &params, &batch(&golden), &golden, None);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

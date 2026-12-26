@@ -11,10 +11,9 @@
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Logits, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
-    Weights, hf_is_mixture, hf_longest, hf_lora_targets, hf_program,
+    Batch, Device, Feed, Logits, Lora, NewOptions, Saved, Trainer, Tune, Weights, hf_is_mixture,
+    hf_longest, hf_lora_targets, hf_program,
 };
-use std::collections::HashMap;
 use std::path::Path;
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
@@ -27,7 +26,7 @@ use common::{numbers, tensors, value};
 #[allow(dead_code)]
 #[path = "common/small.rs"]
 mod small;
-use small::{dir, grads, largest_diff, lists, norm, top, with_lora};
+use small::{PORTABLE, dir, f64s, from, largest_diff, lists, step_matches, top};
 
 #[allow(dead_code)]
 #[path = "common/table.rs"]
@@ -110,22 +109,6 @@ fn batch(golden: &Json, context: usize) -> Batch {
     }
 }
 
-fn from(params: &[Saved]) -> RunOptions<'static> {
-    RunOptions {
-        from: Some(params.to_vec()),
-        ..RunOptions::new(0, 0)
-    }
-}
-
-const PORTABLE: fn() -> COptions = || COptions {
-    portable_gemm: true,
-    ..COptions::default()
-};
-
-fn f64s(v: &[f32]) -> Vec<f64> {
-    v.iter().map(|&x| x.into()).collect()
-}
-
 fn greedy(m: &mut Logits, golden: &Json) -> Result<(), String> {
     let prompts = lists(golden, "prompts").into_iter();
     for (prompt, want) in prompts.zip(lists(golden, "greedy")) {
@@ -178,73 +161,11 @@ fn loss_and_gradients_match_transformers() {
     let dir = dir("inkling2-grads");
     let (_, params) = model(T, &dir);
     let batch = batch(&golden, T);
-    let tokens: Vec<u32> = batch.idx.iter().map(|&k| k as u32).collect();
-    for name in ["train.bin", "val.bin"] {
-        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
-    }
-    let want = golden.get("lora").unwrap();
-    let loss = want.get("loss").unwrap().as_f64().unwrap();
-    let Some(Json::Obj(want)) = want.get("grads") else {
-        panic!("no grads")
-    };
     for frozen in [false, true] {
         let m = program(T, Some(lora()), frozen);
-        let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
-        t.fit(None).unwrap();
-        let start = RunOptions {
-            batch: Some(&batch),
-            steps: 1,
-            ..from(&with_lora(&m, params.clone()))
-        };
-        let check = |how: &str, got_loss: f64, mut got: HashMap<String, Vec<f64>>, most: f64| {
-            // The bias of the router picks experts and has no gradient.
-            got.retain(|name, g| {
-                let bias = name.ends_with("mlp.gate.bias");
-                assert!(!bias || g.iter().all(|&x| x == 0.0), "{name}");
-                !bias
-            });
-            let mut worst = (0.0, "");
-            let of_kind = want
-                .iter()
-                .filter(|(name, _)| !frozen || name.contains(".lora_"));
-            assert_eq!(got.len(), of_kind.clone().count());
-            for (name, g) in of_kind {
-                let (g, x) = (numbers(g), &got[name.as_str()]);
-                let some = (0..4).map(|i| x[i * x.len() / 4]);
-                let some = std::iter::once(norm(x.iter().copied())).chain(some);
-                let diff = largest_diff(some, &g) / g[0];
-                if diff > worst.0 {
-                    worst = (diff, name);
-                }
-            }
-            println!(
-                "frozen {frozen}, {how}: loss off by {:.1e}, gradients of {} tensors by up to {:.1e} of the norm, {}",
-                (got_loss - loss).abs(),
-                got.len(),
-                worst.0,
-                worst.1
-            );
-            assert!((got_loss - loss).abs() < most && worst.0 < most);
-        };
-        let run = t.run::<f64>(start.clone(), |_| {}).unwrap();
-        check("f64", run.losses[0], grads(&m, &t, &run.env.states), 1e-4);
-        if frozen && tools::have_cc() {
-            let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
-            let run = t.run_c(&c, start.clone(), |_| {}).unwrap();
-            let same = t.run::<f32>(start, |_| {}).unwrap();
-            assert_eq!(run.losses[0] as f32, same.losses[0] as f32);
-            // The moments and the trained params.
-            assert!(!run.env.states.is_empty());
-            for (c, i) in run.env.states.iter().zip(&same.env.states) {
-                assert_eq!(c.data, i.data);
-            }
-            let trained = run.env.params.iter().zip(&same.env.params);
-            for (c, i) in trained.filter_map(|(c, i)| Some((c.as_ref()?, i.as_ref()?))) {
-                assert_eq!(c.data, i.data);
-            }
-            let got = grads(&m, &t, &run.env.states);
-            check("compiled", run.losses[0], got, 1e-2);
-        }
+        // The bias of the router picks experts and has no gradient.
+        let picks = Some("mlp.gate.bias");
+        step_matches(&m, frozen, &dir, &params, &batch, &golden, picks);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
