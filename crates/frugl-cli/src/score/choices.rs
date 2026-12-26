@@ -477,7 +477,7 @@ fn write_scores(out: &Path, scored: &[Scored]) -> Result<(), String> {
             scores.join(", ")
         );
     }
-    frugl_train::write_bytes(out, text.as_bytes())
+    super::write_rows(out, &text)
 }
 
 /// Prints the accuracy of `scored`, the questions of `file`.

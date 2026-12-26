@@ -458,6 +458,15 @@ fn score_counts_a_right_answer_that_fills_the_context() {
         let run = c.args(["--test", &test, "-o", &out]).output().unwrap();
         assert!(!run.status.success(), "{run:?}");
         assert!(std::fs::read_to_string(&out).unwrap() == rows);
+        // Answers and report go into one file one after the other.
+        let both = d.write("both.txt", "");
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(["score", &prog, "--load", &ck, "--backend", "interp"]);
+        c.args(["--test", &test, "-o", "/dev/stdout"]);
+        c.stdout(std::fs::File::create(&both).unwrap());
+        assert!(c.output().unwrap().status.success());
+        let both = std::fs::read_to_string(&both).unwrap();
+        assert!(both.starts_with(&(rows + "0 of 1 right\n")), "{both}");
     }
 }
 
