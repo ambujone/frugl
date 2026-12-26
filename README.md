@@ -454,8 +454,8 @@ or on [LinkedIn](https://www.linkedin.com/in/ambujaa/) and I will add it to this
 You need a Mac with Apple silicon, a Linux computer with or without an NVIDIA GPU or a
 [Windows computer](docs/guide.md#windows), where it uses the processor. It trains small LLMs
 such as Qwen3, Llama 3.2, Gemma 3, Gemma 4, Qwen 4, LFM3 and SmolLM2. See [all models that were
-checked](docs/guide.md#models-checked-against-transformers). It is early, so read [what it does
-not do yet](docs/guide.md#limits) before you plan on it.
+checked](docs/guide.md#models-checked-against-transformers). It is early. Read [what it does not
+do yet](docs/guide.md#limits) before you plan on it.
 
 ## Docs
 

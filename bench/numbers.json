@@ -386,7 +386,7 @@
   "how": "The plan of a step and the peak of the whole process.",
   "values": {"planned": "372 MiB", "planned_all": "891 MiB", "peak": "427 MB"},
   "pages": {
-    "README.md": ["it plans {planned} MiB instead of {planned_all} MiB", "{planned} MiB is the plan for a training step and the whole process peaked at {peak} MB"],
+    "README.md": ["it plans {planned} MiB instead of {planned_all} MiB"],
     "docs/guide.md": ["{planned} MiB is frugl's plan for a training step. The whole process peaked at {peak} MB"],
     "docs/index.html": ["it plans {planned} MiB instead of {planned_all} MiB", "The {planned} MiB plan covers the training step. The whole process peaked at {peak} MB"]
   }
