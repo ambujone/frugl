@@ -1281,7 +1281,8 @@ step. `sample` sets the temperature, whatever the request asks for, and the most
 tokens of a reply. The loss trains on the token ids that were read and written
 and counts only those that the model wrote. `T` has to hold a request and its
 reply, `G` can be any number of at least 2, `accumulate` is 2 or more and the
-run needs `--tokenizer`.
+run needs `--tokenizer`. The model has to write several replies at once, which
+those with recurrent layers such as Qwen3.5 cannot.
 
 A run may take 600 seconds with the replies of the model. Then frugl stops it and
 `reward` scores what it printed so far. The environment variable
