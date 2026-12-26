@@ -7,7 +7,6 @@
 //! and [`keep_text`] its tensors as the text model has them on its own, so
 //! the rest of frugl sees a text model, and `frugl export` writes one.
 
-use super::not_quantized;
 use crate::json::Json;
 use crate::safetensors::TensorInfo;
 
@@ -125,7 +124,6 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
     let Some(w) = wrapper else {
         return Ok(None);
     };
-    not_quantized(config)?;
     let mut text = match (config.get("text_config"), config) {
         (Some(Json::Obj(text)), _) => text.clone(),
         // The files of Qwen2-VL and Qwen2.5-VL on the Hub have the fields of
@@ -170,6 +168,8 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(&'static str, Json)>, 
         "dtype",
         "torch_dtype",
         "transformers_version",
+        "quantization_config",
+        "quantization",
     ] {
         if let (None, Some(v)) = (given(name), config.get(name)) {
             set(name, v.clone());

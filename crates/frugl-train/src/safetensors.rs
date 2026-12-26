@@ -6,7 +6,7 @@
 //! the byte range of its row-major little-endian values in the data, and
 //! may hold a `__metadata__` object of string values. The ranges cover
 //! the data with no gaps or overlaps. frugl reads f32, f16 and bf16
-//! tensors as f32 and writes f32.
+//! tensors and those of [`crate::quantized`] as f32 and writes f32.
 //!
 //! A model too large for one file comes in several, with an index such
 //! as `model.safetensors.index.json`: a JSON object whose `weight_map`
@@ -14,6 +14,7 @@
 //! the index.
 
 use crate::json::{Json, quote};
+use crate::quantized::{self, Packed};
 use frugl_interp::to_bf16;
 use frugl_ir::DType;
 use std::borrow::Cow;
@@ -41,6 +42,9 @@ pub struct TensorInfo {
     /// The byte range of the values in the data.
     start: u64,
     end: u64,
+    /// How the bytes stand for the values if they are quantized. The dtype
+    /// is then F32, that of the values, and the shape is theirs too.
+    pub(crate) packed: Option<Box<Packed>>,
 }
 
 /// A safetensors file open for reading, or the files of an index.
@@ -67,6 +71,7 @@ impl TensorInfo {
             file: 0,
             start,
             end: *at,
+            packed: None,
         })
     }
 }
@@ -92,9 +97,14 @@ fn dtype_bytes(dtype: &str) -> Option<u64> {
 
 impl SafeTensors<std::fs::File> {
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
+        SafeTensors::stored(path)?.joined()
+    }
+
+    /// The file at `path` with the tensors as its header lists them.
+    fn stored(path: &std::path::Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| crate::io_message(&e))?;
         let len = file.metadata().map_err(|e| crate::io_message(&e))?.len();
-        SafeTensors::new(file, len)
+        SafeTensors::header(file, len)
     }
 
     /// Opens the files that the safetensors index at `path` names. The
@@ -107,7 +117,7 @@ impl SafeTensors<std::fs::File> {
         let names = files_of(&map);
         let mut shards = Vec::with_capacity(names.len());
         for f in &names {
-            shards.push(SafeTensors::open(&dir.join(f)).map_err(|e| format!("{f}: {e}"))?);
+            shards.push(SafeTensors::stored(&dir.join(f)).map_err(|e| format!("{f}: {e}"))?);
         }
         // A search of the lists for each tensor would take minutes for an
         // index of 200,000.
@@ -147,7 +157,7 @@ impl SafeTensors<std::fs::File> {
             }
             st.files.extend(shard.files);
         }
-        Ok(st)
+        st.joined()
     }
 
     /// The files, to read with [`SafeTensors::place`].
@@ -216,7 +226,17 @@ impl<R: Read + Seek> SafeTensors<R> {
     }
 
     /// Reads the header of the safetensors file `file` of `len` bytes.
-    pub fn new(mut file: R, len: u64) -> Result<Self, String> {
+    pub fn new(file: R, len: u64) -> Result<Self, String> {
+        SafeTensors::header(file, len)?.joined()
+    }
+
+    /// The same files with each quantized matrix as one tensor.
+    fn joined(mut self) -> Result<Self, String> {
+        quantized::join(&self.metadata, &mut self.tensors)?;
+        Ok(self)
+    }
+
+    fn header(mut file: R, len: u64) -> Result<Self, String> {
         let io = |e: std::io::Error| crate::io_message(&e);
         file.seek(SeekFrom::Start(0)).map_err(io)?;
         let mut n = [0; 8];
@@ -270,6 +290,21 @@ impl<R: Read + Seek> SafeTensors<R> {
         mut f: impl FnMut(crate::Piece),
     ) -> Result<(), String> {
         check_readable(t)?;
+        if let Some(packed) = &t.packed {
+            let values = t.shape.iter().product::<usize>();
+            let cols = t.shape.last().map_or(1, |&n| n.max(1));
+            let (rows, step) = (values / cols, (crate::READ / 4 / cols).max(1));
+            for from in (0..rows).step_by(step) {
+                let to = rows.min(from + step);
+                f(crate::Piece::F32(&quantized::rows(
+                    self,
+                    t,
+                    packed,
+                    from..to,
+                )?));
+            }
+            return Ok(());
+        }
         let (bf16, f16) = (t.dtype == "BF16", t.dtype == "F16");
         let (mut bits, mut x) = (Vec::new(), Vec::new());
         self.read_bytes(t, |bytes| {
@@ -293,6 +328,9 @@ impl<R: Read + Seek> SafeTensors<R> {
     /// shape and bytes.
     pub fn same_bytes(&mut self, a: &TensorInfo, b: &TensorInfo) -> Result<bool, String> {
         if (&a.dtype, &a.shape, a.end - a.start) != (&b.dtype, &b.shape, b.end - b.start) {
+            return Ok(false);
+        }
+        if a.packed.is_some() || b.packed.is_some() {
             return Ok(false);
         }
         let io = |e: std::io::Error| format!("`{}`: {}", a.name, crate::io_message(&e));
@@ -341,6 +379,22 @@ impl<R: Read + Seek> SafeTensors<R> {
         Ok(())
     }
 
+    /// The bytes `range` of `t`.
+    pub(crate) fn part(
+        &mut self,
+        t: &TensorInfo,
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<u8>, String> {
+        let part = TensorInfo {
+            start: t.start + range.start as u64,
+            end: t.start + range.end as u64,
+            ..t.clone()
+        };
+        let mut out = Vec::with_capacity(range.len());
+        self.read_bytes(&part, |b| out.extend(b))?;
+        Ok(out)
+    }
+
     /// The values `range` of `t`, a tensor of these files, as
     /// [`SafeTensors::read`] gives them.
     pub(crate) fn read_range(
@@ -348,6 +402,12 @@ impl<R: Read + Seek> SafeTensors<R> {
         t: &TensorInfo,
         range: std::ops::Range<usize>,
     ) -> Result<Vec<f32>, String> {
+        if let Some(packed) = &t.packed {
+            let cols = t.shape.last().map_or(1, |&n| n.max(1));
+            let first = range.start / cols;
+            let rows = quantized::rows(self, t, packed, first..range.end.div_ceil(cols))?;
+            return Ok(rows[range.start - first * cols..range.end - first * cols].to_vec());
+        }
         let elems: usize = t.shape.iter().product();
         let bytes = (t.end - t.start) / elems.max(1) as u64;
         self.read(&TensorInfo {
@@ -481,6 +541,7 @@ fn tensor_info(name: &str, v: &Json) -> Result<TensorInfo, String> {
         file: 0,
         start,
         end,
+        packed: None,
     })
 }
 

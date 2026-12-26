@@ -24,8 +24,9 @@ use super::{
     LORA_FN, Lora, NewOptions, RANK_FN, WeightFiles, adapted_block, comment, grouped, lora_consts,
     lora_rate,
 };
-use super::{not_quantized, refused, train_block, usage};
+use super::{readable_weights, refused, train_block, usage};
 use crate::json::Json;
+use crate::quantized::{self, Reads};
 use std::collections::HashSet;
 
 const ARCHS: [&str; 2] = ["Gemma4ForCausalLM", "Gemma4UnifiedForCausalLM"];
@@ -154,7 +155,8 @@ fn read(j: &Json) -> Result<Config, String> {
     {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    not_quantized(j)?;
+    let dense = !flag(j, "enable_moe_block", false)?;
+    readable_weights(j, |v| dense && quantized::known(Reads::Fp8AndMlx, v))?;
 
     let vocab = count(j, "vocab_size", 262_144)?;
     let arch = arch(j).expect("is_gemma4 checks");

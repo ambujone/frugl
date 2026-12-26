@@ -280,6 +280,9 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             println!("wrote config.json with the number of loops of the program");
         }
         let config = dir_of(out).join("config.json");
+        if text || copied.contains(&"config.json") {
+            say_floats(&config)?;
+        }
         if !config.exists() {
             eprintln!(
                 "note: transformers and `frugl chat` need the model's config.json: put it at {}",
@@ -288,6 +291,18 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Takes out of `config`, a copy of a model's `config.json`, that the weights
+/// are quantized, since those of an export are floats.
+fn say_floats(config: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(config).map_err(|e| file_error(config, &e))?;
+    let floats = frugl_train::hf_config_of_floats(&bytes)
+        .map_err(|e| format!("{}: {e}", config.display()))?;
+    match floats {
+        Some(text) => frugl_train::write_own(config, text.as_bytes()),
+        None => Ok(()),
+    }
 }
 
 /// What to know about an adapter of the program `src` at `path` if the looped
@@ -558,6 +573,26 @@ mod tests {
         assert_eq!(copy_model_files(&src, &dst), Ok((Vec::new(), true)));
         assert!(std::fs::read_to_string(&from).unwrap() == config);
         assert!(std::fs::read_to_string(&to).unwrap() != config);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The weights of an export are floats, whatever those of the model were.
+    /// The folder of a run has the weights of the model and so its config.
+    #[test]
+    fn only_the_config_of_an_export_says_floats() {
+        let dir = std::env::temp_dir().join(format!("frugl-export-floats-{}", std::process::id()));
+        let (src, dst) = (dir.join("src"), dir.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let config = r#"{"model_type": "qwen3", "quantization_config": {"quant_method": "fp8"}}"#;
+        std::fs::write(src.join("config.json"), config).unwrap();
+        std::fs::write(src.join("model.safetensors"), "weights").unwrap();
+        crate::tune::bring_model(&src, &dst).unwrap();
+        let copy = dst.join("config.json");
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), config);
+        say_floats(&copy).unwrap();
+        let text = std::fs::read_to_string(&copy).unwrap();
+        assert_eq!(text, "{\"model_type\": \"qwen3\"}\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
