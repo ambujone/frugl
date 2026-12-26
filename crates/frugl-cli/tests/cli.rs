@@ -4494,6 +4494,15 @@ fn score_with_choices_counts_the_likeliest_choices() {
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert!(stdout.contains(": 2 questions\nacc       "), "{stdout}");
     assert!(stdout.contains("chance    0.4167"), "{stdout}");
+    // A result that cannot be written is an error.
+    #[cfg(target_os = "linux")]
+    {
+        let full = std::fs::File::options().write(true).open("/dev/full");
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(["score", &prog, "--load", &ck, "--tokenizer", &tk]);
+        c.args(["--choices", &path("q.jsonl"), "--backend", "interp"]);
+        assert_eq!(c.stdout(full.unwrap()).status().unwrap().code(), Some(1));
+    }
     assert!(
         stdout.ends_with(
             "skipped lines 3: a choice has more than the 16 tokens that the model reads. \

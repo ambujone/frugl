@@ -16,7 +16,6 @@ use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
 use frugl_train::{Feed, Feeds, Kv, Logits, RowLogits, Tokenizer};
-use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
 
@@ -490,17 +489,15 @@ fn report(file: &Path, questions: &[Question], scored: &[Scored], skipped: &[usi
         .map(|q| 1.0 / q.choices.len() as f64)
         .sum::<f64>()
         / n.max(1) as f64;
-    let mut stdout = std::io::stdout().lock();
-    let _ = writeln!(stdout, "{}: {n} questions", file.display());
+    println!("{}: {n} questions", file.display());
     for (name, k) in [("acc", right), ("acc_norm", norm)] {
         let (p, err) = share(k, n);
-        let _ = writeln!(stdout, "{name:<9} {p:.4} ± {err:.4}  ({k} of {n} right)");
+        println!("{name:<9} {p:.4} ± {err:.4}  ({k} of {n} right)");
     }
-    let _ = writeln!(stdout, "{:<9} {chance:.4}  (a random choice)", "chance");
+    println!("{:<9} {chance:.4}  (a random choice)", "chance");
     if !skipped.is_empty() {
         let lines: Vec<String> = skipped.iter().map(usize::to_string).collect();
-        let _ = writeln!(
-            stdout,
+        println!(
             "skipped lines {}: a choice has more than the {t} tokens that the model reads. \
              --context sets how many it reads",
             lines.join(", ")
