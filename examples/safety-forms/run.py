@@ -39,6 +39,8 @@ LIMIT = 2 * 60 * 60  # Seconds of training in all.
 LOOPS = 2  # How often the middle layers run. NVIDIA says to start with 2.
 STEPS = 3000  # Fewer if they do not fit in two hours.
 TOKENS = 40  # The four lines take at most 28.
+CONTEXT = 160  # A step pads every row to this. 97 of 100 training rows fit whole.
+ASK = 256  # The longest question has 194 tokens.
 
 
 def gpu(n):
@@ -63,9 +65,11 @@ def write_program(path, *changes):
 
 
 def write_job(steps):
-    """Writes base/job.frugl: LoRA on the model in 4 bits. The rate rises over 50 steps and falls to a twentieth."""
+    """Writes base/job.frugl: LoRA on the model in 4 bits. The rate rises over 50 steps and falls to a twentieth.
+
+    base/answer.frugl is the same model with room for the longest question and its answer."""
     sh(["frugl", "new", "base/config.json", "--chat", "--lora", "16", "--weights", "q4", "--batch", "8",
-        "--context", "256", "-o", "base/job.frugl"])
+        "--context", str(CONTEXT), "-o", "base/job.frugl"])
     write_program("base/job.frugl",
                   ("const V = ", f"const STEPS = {steps};  const WARMUP = 50;\nconst V = "),
                   ("    p = p - lr * ",
@@ -73,6 +77,12 @@ def write_job(steps):
                   ("AdamW(lr = 1e-3)", "AdamW(lr = 2e-4)"),
                   ("  steps     200;\n  eval      every 50 on val batches 10;",
                    "  steps     STEPS;\n  eval      every 250 on val batches 8;"))
+    with open("base/job.frugl", encoding="utf-8") as f:
+        text = f.read()
+    if text.count(f"const T = {CONTEXT};") != 1:
+        sys.exit(f"base/job.frugl does not hold const T = {CONTEXT}; once")
+    with open("base/answer.frugl", "w", encoding="utf-8") as f:
+        f.write(text.replace(f"const T = {CONTEXT};", f"const T = {ASK};"))
 
 
 def train(steps, seconds):
@@ -173,7 +183,7 @@ def main():
         write_job(planned)
         if not state["seconds"]:
             keep(seconds=train(planned, CHECK))
-        ask("base/job.frugl", "out/job.ck", "dev-taught", 0, 100)()
+        ask("base/answer.frugl", "out/job.ck", "dev-taught", 0, 100)()
         score = early_score()
         if score < marks["early"]:
             sys.exit(f"STOPPED after the check: {score} and the early mark is {marks['early']}. Do not start it again "
@@ -188,7 +198,7 @@ def main():
     done = progress()[0]
     if done < state["steps"] and state["seconds"] < LIMIT:
         keep(seconds=state["seconds"] + train(state["steps"] - done, LIMIT - state["seconds"]))
-    ask("base/job.frugl", "out/job.ck", "test-taught", 0)()
+    ask("base/answer.frugl", "out/job.ck", "test-taught", 0)()
     if second:
         if second.wait():
             print("the rivals stopped on the second GPU. They run again on the first.")

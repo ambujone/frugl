@@ -29,7 +29,7 @@ the same way: write `data/` in `prepare.py` from your file.
 
 The model is [Dory 2.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) by NVIDIA (created on
 20 December 2026, [OpenMDW 1.1](https://openmdw.ai/license/1-1/)) with rank-16 LoRA on weights in 4 bits. `run.py`
-writes its program to `base/job.frugl`. A step of 8 rows of 256 tokens plans 13.26 GiB:
+writes its program to `base/job.frugl`. A step of 8 rows of 160 tokens plans 11.68 GiB:
 
 ```sh
 frugl plan base/job.frugl --backend cuda --budget 13GiB
