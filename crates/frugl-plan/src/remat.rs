@@ -44,7 +44,10 @@ pub(crate) const INLINE: usize = 8;
 /// bias add or a layernorm's scaling, is copied for each node that reads it
 /// instead, so the scheduler can fuse it into that node and it needs no
 /// memory at all. Ops like `exp` and `tanh` cost much more than arithmetic,
-/// so their values are recomputed once and shared.
+/// so their values are recomputed once and shared. With CUDA so are those that
+/// several matmuls of the backward pass read, which fuse with nothing: one copy
+/// lets one GEMM compute their gradients together (see [`joined_gradients`])
+/// and is rounded to f16 once.
 ///
 /// Optimizer update nodes move up to just after the last node they depend
 /// on and, for the node that gives a param or state its new value, after
@@ -81,7 +84,7 @@ pub(crate) fn rewrite_mapped(
         map: vec![None; g.nodes.len()],
         copy: vec![[None; 2]; g.nodes.len()],
         twice,
-        each: for_each_reader(g, &marked),
+        each: for_each_reader(g, &marked, target.cuda()),
         marked,
     };
     for i in (0..g.nodes.len()).filter(|&i| fwd[i]) {
@@ -107,7 +110,7 @@ pub(crate) fn rewrite_mapped(
 
 /// The nodes that [`rewrite`] copies for each node that reads them, given
 /// the forward nodes it recomputes.
-pub(crate) fn for_each_reader(g: &Graph, marked: &[bool]) -> Vec<bool> {
+pub(crate) fn for_each_reader(g: &Graph, marked: &[bool], cuda: bool) -> Vec<bool> {
     // The ops of each such value, itself included.
     let mut ops = vec![0usize; g.nodes.len()];
     for (i, n) in g.nodes.iter().enumerate() {
@@ -116,7 +119,22 @@ pub(crate) fn for_each_reader(g: &Graph, marked: &[bool]) -> Vec<bool> {
             ops[i] = if n <= INLINE { n } else { 0 };
         }
     }
-    ops.iter().map(|&n| n > 0).collect()
+    // How many matmuls of the backward pass read each.
+    let mut matmuls = vec![0; g.nodes.len()];
+    let backward = |n: &&Node| n.origin.phase == Phase::Backward;
+    for n in g.nodes.iter().filter(backward).filter(|_| cuda) {
+        if let Op::MatMul { .. } = n.op {
+            for a in &n.args {
+                let mut a = a.index();
+                while g.nodes[a].op == Op::Reshape {
+                    a = g.nodes[a].args[0].index();
+                }
+                matmuls[a] += 1;
+            }
+        }
+    }
+    let each = |(ops, matmuls): (&usize, &i32)| *ops > 0 && *matmuls < 2;
+    ops.iter().zip(&matmuls).map(each).collect()
 }
 
 /// Elementwise ops that cost about as much as an add.
