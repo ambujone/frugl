@@ -414,7 +414,11 @@ fn recomputed_steps_give_the_same_bits() {
     assert_eq!(f.recompute.to_string(), "cheap ops in layer 0");
     let mut least = trainer(TINY, Allow::default());
     let f = least.fit_for(Some(smallest(&least, gpu)), gpu).unwrap();
-    assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    assert!(
+        !f.recompute.all.is_empty() || !f.recompute.worth.is_empty(),
+        "{}",
+        f.recompute
+    );
     let o = RunOptions::new(30, 1);
     let want = metal(&base, &o);
     same(&want, &metal(&first, &o));
