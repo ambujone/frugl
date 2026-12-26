@@ -30,8 +30,9 @@
 //! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
 //! that of a `Dory2ForCausalLM`, whose middle block runs several times.
 //! [`nemotron_h`] writes that of a `NemotronHForCausalLM`, which mixes Mamba-2
-//! layers with attention and [`mixture`] that of a `MiniCPM5MoEForCausalLM`, whose
-//! experts are those of DeepSeek-V3. Any program may add LoRA to the linear layers that
+//! layers with attention, [`mixture`] that of a `MiniCPM5MoEForCausalLM`, whose
+//! experts are those of DeepSeek-V3, and [`zaya`] that of a `ZayaForCausalLM`, which
+//! convolves its queries and keys. Any program may add LoRA to the linear layers that
 //! [`Lora`] picks. In a mixture of experts those are the layers of the
 //! attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 or
@@ -59,6 +60,7 @@ mod olmo2;
 mod qwen3_5;
 mod qwen3_5_vision;
 mod smollm3;
+mod zaya;
 
 use kinds::{Kinds, Yarn};
 
@@ -68,6 +70,7 @@ pub(crate) use gguf::{Rounded, Small, known_gguf, write_gguf};
 pub(crate) use gpt2::full_names;
 pub(crate) use multimodal::{keep_text, other_part, text_name, whole_name};
 pub use qwen3_5_vision::Vision;
+pub(crate) use zaya::draft_head;
 
 /// The choices of `frugl new` that the config does not make.
 #[derive(Clone, Debug)]
@@ -605,6 +608,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if nemotron_h::is_nemotron_h(config) {
         return nemotron_h::program(config, o);
     }
+    if zaya::is_zaya(config) {
+        return zaya::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     match &c.mixture {
@@ -641,6 +647,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(dory2::POSITIONS))
     } else if nemotron_h::is_nemotron_h(&j) {
         (None, Some(nemotron_h::POSITIONS))
+    } else if zaya::is_zaya(&j) {
+        (None, Some(zaya::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
@@ -689,7 +697,7 @@ pub fn hf_is_mixture(config: &[u8]) -> bool {
         if nemotron_h::is_nemotron_h(&j) {
             return nemotron_h::has_experts(&j);
         }
-        if inkling2::is_inkling2(&j) {
+        if inkling2::is_inkling2(&j) || zaya::is_zaya(&j) {
             return true;
         }
         !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some() || c.mixture.is_some())
@@ -816,6 +824,7 @@ pub fn hf_knows(config: &[u8]) -> bool {
         || muse_glimmer::is_muse_glimmer(&j)
         || dory2::is_dory2(&j)
         || nemotron_h::is_nemotron_h(&j)
+        || zaya::is_zaya(&j)
     {
         return true;
     }
@@ -841,7 +850,8 @@ fn read(j: &Json) -> Result<Config, String> {
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
                      Olmo3ForCausalLM, AionInstructForCausalLM, MiniCPM5MoEForCausalLM, \
-                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, GPT2LMHeadModel, \
+                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, ZayaForCausalLM, \
+                     GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
                      MuseGlimmerForConditionalGeneration, Inkling2LoopForConditionalGeneration \
