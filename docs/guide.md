@@ -845,9 +845,11 @@ and bf16 weight but rounds a q8 one, which doubles that.
 
 On an NVIDIA GPU `frugl serve` also reads a prompt's attention on the
 tensor cores, in one kernel per layer that keeps the scores in the GPU's
-registers. To read a prompt, Qwen3-0.6B with q4 weights and a context of
-10,240 needs 160 MiB beside its weights and its cache instead of 325 MiB.
-The kernel rounds the queries and the output of the softmax to f16.
+registers. On a Tesla T4 a Qwen3 0.6B model with q4 weights and a context
+of 17,408 gives its first token after 4,000 tokens in 0.76 s instead of
+1.88 s and after 16,000 tokens in 5.5 s instead of 24.7 s. It needs
+272 MiB beside its weights and its cache instead of 551 MiB. The kernel
+rounds the queries and the output of the softmax to f16.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
