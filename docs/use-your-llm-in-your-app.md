@@ -18,13 +18,13 @@ It answers at `http://127.0.0.1:8080/v1` until you press Ctrl-C.
 
 ## Your app uses the OpenAI package
 
-It needs no change. Start it like this:
+It needs no change. Start your app like this:
 
 ```
 OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py
 ```
 
-Or write the address in the code:
+Or write the address in the code. `pip install openai` gets the package:
 
 ```python
 from openai import OpenAI
@@ -70,7 +70,9 @@ print(r.choices[0].message.content)
 
 ## Answer many users at once
 
-`--rows 8` answers up to 8 requests together with models such as Llama, SmolLM2, Qwen2.5 and Gemma 3. `--context 32768` reads longer chats. With an NVIDIA GPU
+`--rows 8` answers up to 8 requests together with models such as Llama, SmolLM2, Qwen2.5 and Gemma 3. Longer chats? A model that you trained reads as many
+tokens as you gave `frugl new`, such as `--context 2048`. A model that you serve by its id takes `--context
+32768` after `frugl serve`. With an NVIDIA GPU
 add `--backend cuda` and on a Mac `--backend metal`.
 
 Tools, streams, log probabilities and pictures are in [Serving](guide.md#serving).

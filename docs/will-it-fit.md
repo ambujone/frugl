@@ -1,18 +1,19 @@
 # Will it fit on your GPU? See the memory before you download an LLM
 
-**6.96 GiB of GPU memory for a LoRA step of a 35B model, planned before a download of 123 GB.** You
-know in seconds if a model fits on your card or your laptop. Put in the memory that you have:
+**6.96 GiB of GPU memory for a LoRA step of a 35B model, planned before a download of 114 GB.** You
+know in seconds if a model fits on your card or your laptop. This asks if you can teach a 4B model on a
+card with 8 GB:
 
 ```
-frugl fit Nanbeige/Nanbeige4.3-3B --task lora --weights q4 --budget 11GB
+frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB
 ```
 
 ```
-Nanbeige/Nanbeige4.3-3B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 10.24 GiB: planned 10.19 GiB, 57.59 MiB to spare
+microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 6.50 GiB: planned 6.47 GiB, 30.97 MiB to spare
 ```
 
-It reads the config of the model, a few kB. Write the id of any model that [frugl
-runs](guide.md#limits), such as `Qwen/Qwen3-4B`. frugl is free and open source. [Install
+It reads the config of the model, a few kB. LoRA teaches a model with a small add-on and leaves the model
+as it is. Write the id of any model that [frugl runs](guide.md#limits), such as `Qwen/Qwen3-4B`. frugl is free and open source. [Install
 it](guide.md#install) in one line.
 
 ## Pick the budget for your card
@@ -24,7 +25,7 @@ it](guide.md#install) in one line.
 | 16 GB | `14GiB` |
 | 24 GB | `21GiB` |
 
-The rest of the card is for CUDA and your screen. Leave out `--budget` and frugl takes 3/4 of the
+The rest of the card is for CUDA, which takes about 0.5 GiB, and for your screen. Leave out `--budget` and frugl takes 3/4 of the
 memory of the computer, which is right for a Mac or a computer without a graphics card.
 
 | You want to | `--task` |

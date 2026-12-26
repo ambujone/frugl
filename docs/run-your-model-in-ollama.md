@@ -32,7 +32,7 @@ training taught.
 Llama models such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3 and Gemma 3. Pick one when you start:
 
 ```
-frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-ai
+frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-ollama-ai
 ```
 
 Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md), which your apps can call in the
