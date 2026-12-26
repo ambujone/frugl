@@ -39,6 +39,8 @@ for path in sys.argv[1:3]:
     texts.append("".join(plain.get(c, c) for c in t))
 count = collections.Counter(c for t in texts for c in t if c == "\n" or " " <= c <= "~")
 keep = {c for c, _ in count.most_common(64)}
+if " " not in keep:
+    keep = {c for c, _ in count.most_common(63)} | {" "}
 for name, t in zip(("train.txt", "val.txt"), texts):
     open(f"{sys.argv[3]}/{name}", "w").write("".join(c if c in keep else " " for c in t))
 print(f"{len(keep)} characters, {sum(map(len, texts)):,} in all")
@@ -73,7 +75,7 @@ step "the bitstream of a ULX3S board with an ECP5 45F"
 (cd "$out" && yosys -q -l board.log -p "read_verilog -sv $here/ulx3s.v chip.v rom.v; synth_ecp5 -top ulx3s -json ulx3s.json" &&
   nextpnr-ecp5 --45k --package CABGA381 --json ulx3s.json --lpf "$here/ulx3s.lpf" --textcfg ulx3s.config \
     > pnr.log 2>&1 && ecppack --compress ulx3s.config ulx3s.bit) ||
-  { tail -20 "$out/pnr.log"; exit 1; }
+  { tail -20 "$out/board.log" "$out/pnr.log" 2>/dev/null; exit 1; }
 grep -E "Max frequency for clock.*clk" "$out/pnr.log" | tail -1 | sed 's/^Info: *//'
 
 step "the layout on SkyWater 130 nm, a few hours"
