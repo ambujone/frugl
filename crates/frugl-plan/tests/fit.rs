@@ -639,7 +639,9 @@ fn no_change_for_cuda_makes_a_plan_larger() {
          return x[:, :, 0:V];",
     );
     let f = fit_for(&deep, None, Allow::default(), Target::Cuda).unwrap();
-    assert!(f.total_bytes() <= 526_694_592, "{}", f.total_bytes());
+    // The loss keeps two values of each token for its gradient.
+    let sums = 2 * 4 * 16 * 1024;
+    assert!(f.total_bytes() <= 526_694_592 + sums, "{}", f.total_bytes());
     let e = fit_for(&questions, Some(1), Allow::default(), Target::Cuda).unwrap_err();
     let FitError::TooBig { best, .. } = &e else {
         panic!("{e}")

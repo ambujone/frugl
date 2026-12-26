@@ -2016,3 +2016,42 @@ fn joined_adapters_train_as_in_c() {
         eprintln!("{name}: 30 steps, largest loss error {worst:.1e} against C");
     }
 }
+
+/// The gradient of the logits is that of the C backend where the logit of
+/// the target is masked with a large negative value or an infinity.
+#[test]
+fn masked_targets_train_as_in_c() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let head = "return layernorm(x, m.lnf_w, m.lnf_b) @ m.wte.T;";
+    let loss = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V))";
+    let without = "mean(where(batch.tgt == 5, 0.0, cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)))";
+    for (mask, loss_of) in [("1e9", loss), ("1e38 * 100.0", without)] {
+        let masked = format!(
+            "let z = layernorm(x, m.lnf_w, m.lnf_b) @ m.wte.T;\n  return where(arange(Vp) == 5, 0.0 * z - {mask}, z);"
+        );
+        let edits = [
+            (head, masked.as_str()),
+            (loss, loss_of),
+            ("AdamW(lr = 3e-3, wd = 0.1)", "SGD(lr = 0.1)"),
+            (
+                "train tiny {",
+                "optimizer SGD(lr: f32) { step(p, g, t) { p = p - lr * g; } }\n\ntrain tiny {",
+            ),
+        ];
+        let t = trainer(TINY, &edits, Allow::default());
+        let o = RunOptions::new(1, 1);
+        let [got, want] = [device(), Device::Cpu].map(|d| native(&t, &o, d).1.env.params);
+        let floats = |p: Vec<Option<frugl_interp::Tensor<f32>>>| {
+            p.into_iter().flatten().flat_map(|p| p.data)
+        };
+        let (got, want) = (floats(got), floats(want));
+        let worst = got.zip(want).map(|(a, b)| (a - b).abs()).fold(0.0, |w, d| {
+            assert!(!d.is_nan(), "a param is NaN with a mask of {mask}");
+            f32::max(w, d)
+        });
+        assert!(worst < 1e-5, "{worst:.1e} from C with a mask of {mask}");
+    }
+}
