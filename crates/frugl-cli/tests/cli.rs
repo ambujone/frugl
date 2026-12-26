@@ -5846,7 +5846,10 @@ fn an_agent_that_does_not_end_is_stopped() {
         "{err}"
     );
     for pid in pids().lines() {
-        assert!(!kill(&["-0", pid]).status.success(), "{pid} still runs");
+        // In a container one that ended can stay as a zombie.
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let ended = stat.contains(") Z ") || !kill(&["-0", pid]).status.success();
+        assert!(ended, "{pid} still runs: {stat}");
     }
     assert!(begin.elapsed() < Duration::from_secs(120));
     std::fs::remove_dir_all(&dir).unwrap();
