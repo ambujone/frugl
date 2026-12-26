@@ -2264,7 +2264,7 @@ of questions to a chat](from-questions-to-chat.md).
 The chat template comes from `chat_template.jinja` or
 `tokenizer_config.json`. frugl knows these templates: ChatML, which
 SmolLM2, Qwen2.5 Instruct and Qwen2.5-VL use, Qwen3-VL's, Qwen3's, Qwen 3.5's, Qwen 3.6's, Qwen
-3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, MiniCPM5's, LFM3's, those of Granite 3.3 and Granite 4.2, SmolLM3's, that of OLMo 2 Instruct, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
+3.8's, Qwen 4's, that of Llama 3 and 3.2 Instruct, Gemma 3's, that of Gemma 4, that of Mistral 7B Instruct v0.3, Nanbeige 4.3's, MiniCPM5's, LFM3's, those of Granite 3.3 and Granite 4.2, Inkling 2's, SmolLM3's, that of OLMo 2 Instruct, Muse Glimmer 1.5's and Nemotron 3's, which Nemotron-3-Nano-4B, Nemotron Cascade 3 and Dory 2.0 use. Another template is an error.
 frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
@@ -5020,6 +5020,13 @@ passes and the router in bf16:
 store q4 for frozen except msg_*, *_ask, router_w;
 ```
 
+With `--chat` it learns conversations in the model's own chat format with
+thinking off, also with tools, tool calls and their results:
+
+```
+frugl new inkling2/config.json --lora 8 --chat --weights q4 --batch 1 --context 512 -o inkling2/chat.frugl
+```
+
 The program names its tensors as the published files do and reads them as
 floats. `crates/frugl-train/tests/inkling2.rs` compares it with transformers
 5.27 on a small model with random weights that `inkling2_reference.py` makes:
@@ -6253,8 +6260,8 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3, MiniCPM5 and LFM3
   with thinking off, Granite 3.3, OLMo 2 Instruct, Llama 3, Gemma 3,
   Mistral 7B Instruct v0.3, Muse Glimmer 1.5 without its messages to itself and
-  Nemotron 3, Granite 4.2 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
-  Qwen 4, Nemotron 3 and Granite 4.2 write tool calls.
+  Nemotron 3, Granite 4.2, Inkling 2 and SmolLM3 with thinking off. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
+  Qwen 4, Nemotron 3, Granite 4.2 and Inkling 2 write tool calls.
 - Weights split across several files (as Qwen2.5-3B and Llama 3.2 3B come) load
   through their `model.safetensors.index.json`. That was checked on SmolLM2-135M
   split into two files and on Qwen2.5-3B on a Kaggle CPU machine. Qwen3-1.7B has

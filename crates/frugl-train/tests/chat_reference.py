@@ -43,7 +43,11 @@ in chat_golden_nemotron3.json. ibm-granite/granite-3.3-2b-instruct and
 ibm-granite/granite-4.2-3b are in chat_golden_granite.json,
 HuggingFaceTB/SmolLM3-3B is in chat_golden_smollm3.json and
 allenai/OLMo-2-0425-1B-Instruct in chat_golden_olmo2.json. openbmb/MiniCPM5-2B
-is in chat_golden_minicpm5.json.
+is in chat_golden_minicpm5.json. thinkingmachines/Inkling-2-Mini is in
+chat_golden_inkling2.json, with TOOL_CASES and INKLING2_CASES, about the names of
+tools and the order of system messages. Its thinking is turned off with
+reasoning_effort="none" and the start of a reply says that text comes next, which
+the template leaves to the model.
 """
 
 import importlib.util
@@ -511,6 +515,56 @@ def stop_clock(template):
     chat_template_utils.datetime = SimpleNamespace(now=lambda: day)
 
 
+# Inkling 2 writes the name of the tool before its result, the members of an
+# object by name and the effort after the first system messages.
+INKLING2_CASES = [
+    (
+        [
+            {"role": "system", "content": "One."},
+            {"role": "system", "content": ""},
+            {"role": "user", "content": "Paris?"},
+            {
+                "role": "assistant",
+                "content": "Both.",
+                "tool_calls": [
+                    call("odd", {"z": [1, {"y": 2.50, "b": None}], "B": "é \"q\"\n", "a": True}, "call_2"),
+                    call("get_weather", {"unit": "celsius", "city": "Paris"}),
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "18"},
+            {"role": "tool", "tool_call_id": "call_2", "content": ""},
+            {"role": "tool", "name": "clock", "tool_call_id": "call_1", "content": "noon"},
+            {"role": "tool", "tool_call_id": "none", "content": "lost"},
+            {"role": "system", "content": "Later."},
+            {"role": "assistant", "content": ""},
+            {"role": "user", "content": " It is\n\nwarm. "},
+        ],
+        [ODD, {"type": "function", "function": {"name": "bare"}}],
+        True,
+    ),
+    ([{"role": "system", "content": "Alone."}], None, True),
+]
+
+
+def inkling2_spans(text, messages):
+    """The text of each reply that a fine-tune trains on, in Inkling 2's text:
+    what follows the start of the reply, with its end tokens."""
+    end, spans, at = "<|content_model_end_sampling|>", [], 0
+    for m in messages:
+        if m["role"] != "assistant":
+            continue
+        start = text.index("<|message_model|>", at) + len("<|message_model|>")
+        start += len("<|content_text|>") * text.startswith("<|content_text|>", start)
+        at = text.index(end, start) + len(end)
+        spans.append((start, at))
+    return spans
+
+
+def no_effort(tok):
+    """What turns the thinking of Inkling 2 off."""
+    return {"reasoning_effort": "none"} if "Thinking effort level: " in tok.chat_template else {}
+
+
 def render(tok, messages, reply, tools=None):
     text = tok.apply_chat_template(
         messages,
@@ -520,7 +574,10 @@ def render(tok, messages, reply, tools=None):
         date_string="26 Jul 2024",
         enable_thinking=False,
         current_date=None,
+        **no_effort(tok),
     )
+    if reply and no_effort(tok):
+        return text + "<|message_model|><|content_text|>"
     to_user = reply and "<|start|>assistant to=" in tok.chat_template
     return text + " to=user<|message|>" if to_user else text
 
@@ -630,6 +687,7 @@ def main():
         qwen3_5 = "<function=" in tok.chat_template and not nanbeige and not lfm3
         qwen4 = "reasoning_effort != 'off'" in tok.chat_template
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
+        inkling2 = bool(no_effort(tok))
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
@@ -639,6 +697,8 @@ def main():
             chats = [c for c in chats if "<tool_response>" not in str(c)]
         if qwen3 and not nanbeige and not lfm3 and not minicpm5:
             chats += TOOL_CASES
+        if inkling2:
+            chats += TOOL_CASES + INKLING2_CASES
         if qwen3_5:
             chats += QWEN3_5_CASES
         if qwen4:
@@ -661,7 +721,12 @@ def main():
                 for pairs, reply in MUSE_GLIMMER_CASES
             ]
         for given, tools, reply in chats:
-            messages = with_objects(given) if qwen3_5 else given
+            messages = with_objects(given) if qwen3_5 or inkling2 else given
+            if inkling2:
+                # Its template refuses a call without its type.
+                for m in messages:
+                    if "tool_calls" in m:
+                        m["tool_calls"] = [c if "function" in c else {"function": c} for c in m["tool_calls"]]
             try:
                 text = render(tok, messages, reply, tools)
             except jinja2.TemplateError as e:
@@ -681,16 +746,17 @@ def main():
                 date_string="26 Jul 2024",
                 enable_thinking=False,
                 current_date=None,
+                **no_effort(tok),
             )
             if not isinstance(ids, list):
                 ids = ids["input_ids"]
-            assert ids == tokens[: len(ids)] and (muse_glimmer or len(ids) == len(tokens)), d
+            assert ids == tokens[: len(ids)] and (muse_glimmer or inkling2 or len(ids) == len(tokens)), d
             # The text of each reply runs from the end of the text before
             # it, with the start of a reply, to its end token.
             end_token = next((t for t in ("<|im_end|>", "<|eot_id|>", "<end_of_turn>", "<|eot|>", "<|end_of_text|>", "<|endoftext|>") if t in text), None)
             spans = []
             for i, m in enumerate(messages):
-                if m["role"] != "assistant" or qwen3 or gemma4 or mistral:
+                if m["role"] != "assistant" or qwen3 or gemma4 or mistral or inkling2:
                     continue
                 start = len(render(tok, messages[:i], True))
                 upto = render(tok, messages[: i + 1], False)
@@ -709,6 +775,8 @@ def main():
                 spans = gemma4_spans(tok, messages)
             if mistral:
                 spans = mistral_spans(text, messages)
+            if inkling2:
+                spans = inkling2_spans(text, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
             if qwen4:
                 options = {"add_generation_prompt": reply, "reasoning_effort": "off"}
