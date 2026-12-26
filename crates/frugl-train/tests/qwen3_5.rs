@@ -42,6 +42,7 @@ mod tools;
 mod common;
 use common::{numbers, tensors, value};
 
+#[allow(dead_code)] // These checks use a part of what the others share.
 #[path = "common/small.rs"]
 mod small;
 use small::{
