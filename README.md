@@ -458,8 +458,8 @@ seconds the first time.
   breaks at step 25 and prints line 19 of the program, the text behind it and the
   fix `log(max(p, 1e-12))`. It found the right line in all 8 broken programs we
   tried ([what it finds](docs/guide.md#when-the-loss-turns-nan)).
-- **No outside packages.** All 14 packages in
-  [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) are
+- **No outside packages.** Every package in
+  [Cargo.lock](https://github.com/ambujone/frugl/blob/main/Cargo.lock) is
   frugl's own. It compiles each step with your C compiler or runs it on its own
   kernels.
 
@@ -502,8 +502,8 @@ and I will add it to this list.
 
 ## Limits
 
-- frugl trains small text models such as SmolLM2, SmolLM3, Qwen3, Llama 3.2, Gemma 3,
-  Gemma 4, Qwen 4, LFM3, Dory 2.0, Granite 3.3 and 4.2, OLMo 2 and GPT-2.
+- frugl trains small text models such as SmolLM2, Qwen3, Llama 3.2, Gemma 3,
+  Gemma 4, Qwen 4, LFM3, Dory 2.0 and GPT-2.
   The guide lists the [models checked so far](docs/guide.md#models-checked-against-transformers).
 - A model as small as the pirate gets many facts wrong.
 - The big runs were short. The largest full one is Qwen2.5-3B for 5 steps and the
