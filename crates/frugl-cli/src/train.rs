@@ -597,7 +597,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let weights = step_weights(o.weights, m, o.device());
         let c = native.then(|| o.c_options());
         let checking = (!no_check).then(|| frugl_train::Checking::start(src, weights, &fit, c));
-        let check = || match checking {
+        let check = |checking: Option<&frugl_train::Checking>| match checking {
             Some(c) => say_checked(path, src, &fit, what_ran(&o, devices), c.wait()),
             None => Ok(()),
         };
@@ -707,8 +707,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             say!("{note}");
         }
         // So `--detach` says that the run trains once the check is done.
-        let check = || {
-            check()?;
+        let check = |checking: Option<&frugl_train::Checking>| {
+            check(checking)?;
             status::checked(done, done + steps);
             Ok(())
         };
@@ -728,7 +728,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             &t,
             &engine,
             built,
-            check,
+            (checking, check),
             run_options,
             begin,
             &start,
@@ -1308,7 +1308,8 @@ fn say_checked(
     let wrong = match checked {
         Ok(c) => {
             say!(
-                "checked on a small copy of the program: {} of {} gradients, the updates{ran}",
+                "checked on a small copy of the program{}: {} of {} gradients, the updates{ran}",
+                if c.before { " by an earlier run" } else { "" },
                 c.gradients,
                 c.trained
             );
@@ -1361,7 +1362,10 @@ fn train_with(
     t: &frugl_train::Trainer,
     engine: &Engine<'_>,
     built: Option<Built<'_>>,
-    check: impl FnOnce() -> Result<(), String>,
+    (mut checking, check): (
+        Option<frugl_train::Checking>,
+        impl FnOnce(Option<&frugl_train::Checking>) -> Result<(), String>,
+    ),
     mut o: frugl_train::RunOptions,
     (from, resume): Start,
     start: &dyn Fn() -> Result<Start, String>,
@@ -1533,7 +1537,10 @@ fn train_with(
         let gemm = c.gemm.describe();
         pair.rounding += &format!("{} with {gemm} on {system} {chip}", step_name(c.device));
     }
-    check()?;
+    if let Some(checking) = &mut checking {
+        checking.look_up(compiled.as_ref().map_or(0, |c| c.code()));
+    }
+    check(checking.as_ref())?;
     if let Some(c) = &compiled {
         c.load_text(t, &o)?;
     }
