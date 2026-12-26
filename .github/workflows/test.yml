@@ -351,11 +351,12 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests of `frugl serve` with the Python clients of OpenAI and Anthropic.
-      - name: Install OpenAI's and Anthropic's clients
+      # The tests of `frugl serve` with the Python clients of OpenAI and Anthropic
+      # and those of the chat templates with jinja2.
+      - name: Install OpenAI's and Anthropic's clients and jinja2
         run: |
           python3 -m venv "$RUNNER_TEMP/openai"
-          "$RUNNER_TEMP/openai/bin/pip" install --quiet openai==3.76.1 anthropic==2.25.0
+          "$RUNNER_TEMP/openai/bin/pip" install --quiet openai==3.76.1 anthropic==2.25.0 jinja2==3.1.6
           echo "FRUGL_PYTHON=$RUNNER_TEMP/openai/bin/python" >> "$GITHUB_ENV"
       # NVIDIA's compiler, which compiles CUDA kernels without a GPU.
       - name: Install NVRTC

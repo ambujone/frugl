@@ -2859,6 +2859,34 @@ mod tests {
         assert!(files > 0, "no templates in {TEMPLATES}");
     }
 
+    /// Each template still writes the texts of the golden files, which the
+    /// tests above compare with frugl's. So a template that a model changed
+    /// fails here once its new file is in the folder. `FRUGL_PYTHON` names a
+    /// Python with jinja2, as in CI. Without it the test takes `python3` and
+    /// passes with a note if that has none.
+    #[test]
+    fn the_templates_of_the_models_write_the_golden_texts() {
+        let named = std::env::var_os("FRUGL_PYTHON");
+        let python = named.clone().unwrap_or("python3".into());
+        let run = |args: &[&str]| std::process::Command::new(&python).args(args).output();
+        let has = run(&["-c", "import jinja2"]);
+        if !has.as_ref().is_ok_and(|out| out.status.success()) {
+            assert!(named.is_none(), "{python:?} has no jinja2: {has:?}");
+            eprintln!("skipped: python3 has no jinja2");
+            return;
+        }
+        let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
+        let golden = std::fs::read_dir(tests).unwrap().map(|f| f.unwrap().path());
+        let golden = golden.filter_map(|p| p.to_str().map(str::to_string));
+        let golden: Vec<String> = golden.filter(|p| p.contains("chat_golden")).collect();
+        let script = format!("{tests}/chat_templates.py");
+        let mut args = vec![script.as_str(), TEMPLATES];
+        args.extend(golden.iter().map(String::as_str));
+        let out = run(&args).unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+    }
+
     /// A byte-level `tokenizer.json` with a token for every byte, the
     /// merges `merges` and the added tokens of ChatML, Qwen3, Qwen 3.5,
     /// Llama 3, Gemma 3, Gemma 4, Mistral and Muse Glimmer.

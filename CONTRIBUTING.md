@@ -82,7 +82,8 @@ no data. `bench/mlx_lora.py` times the same step of mlx-lm. The label
 change.
 
 Two tests ask `frugl serve` through the Python clients of OpenAI and Anthropic.
-They run if `python3` has the packages `openai` and `anthropic`.
+They run if `python3` has the packages `openai` and `anthropic`. Another test
+renders the chat templates of 17 models and runs if it has `jinja2`.
 `FRUGL_PYTHON=PATH` names another Python, such as that of a virtual environment,
 and makes the tests fail without them.
 
