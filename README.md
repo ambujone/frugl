@@ -206,8 +206,8 @@ frugl fit Qwen/Qwen3-0.6B --task lora
 Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
 ```
 
-**35 billion parameters fit on a graphics card with 8 GB.** [See if your model fits on your
-GPU](docs/will-it-fit.md) or [pick your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
+**A LoRA step of Qwen4 with 35 billion parameters plans 6.96 GiB and so fits a graphics card
+with 8 GB.** [See if your model fits on your GPU](docs/will-it-fit.md) or [pick your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
 with 8 to 64 GB and copy the command.
 
 ### Let your coding agent do it
