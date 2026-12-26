@@ -580,6 +580,9 @@ fn quantized_matrix_vector_products() {
     assert!(!cu.contains("frugl_cuda_gemm_narrow("));
     // The kernels that take eight columns of C at once and four.
     assert!(cu.contains("(live7_ ? ") && cu.contains("s1_3 = s1_3 + "));
+    // Those for q4 multiply whole numbers, for one row of A and for two.
+    assert!(cu.contains("frugl_cuda_q4_dot(y7_0, &w0)"));
+    assert!(cu.contains("frugl_cuda_q4_dot(y3_0, &w1)"));
     // A lane loads its blocks of B before the block of A.
     let (b, a) = (
         "frugl_load_u4((const uint16_t *)(b + ",

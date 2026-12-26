@@ -252,6 +252,102 @@ FRUGL_FN frugl_u4 frugl_load_u4(const uint16_t *p)
 #endif
 }
 
+/* c plus the dot product of the four bytes of a, each below 128, and those
+ * of b, modulo 2^32. The bytes of b have a sign or not. */
+FRUGL_FN uint32_t frugl_cuda_dot_u8(uint32_t a, uint32_t b, uint32_t c)
+{
+#if defined(__CUDA_ARCH__)
+    return __dp4a(a, b, c);
+#else
+    int i;
+    for (i = 0; i < 32; i += 8)
+        c += (a >> i & 255u) * (b >> i & 255u);
+    return c;
+#endif
+}
+
+FRUGL_FN uint32_t frugl_cuda_dot_i8(uint32_t a, uint32_t b, uint32_t c)
+{
+#if defined(__CUDA_ARCH__)
+    return (uint32_t)__dp4a((int)a, (int)b, (int)c);
+#else
+    int i;
+    for (i = 0; i < 32; i += 8)
+        c += (a >> i & 255u) * (uint32_t)(int32_t)(int8_t)(b >> i & 255u);
+    return c;
+#endif
+}
+
+/* The values of A that a block of q4 weights multiplies, as whole numbers
+ * times `unit`: at most 2^22 in size and off by at most half a unit, which is
+ * 2^-22 of the largest value. Word j of byte[p] holds byte p of values 4j to
+ * 4j + 3. The last byte has the sign. `eight` is 8 times their sum. */
+typedef struct {
+    uint32_t byte[3][FRUGL_QBLOCK / 4];
+    uint32_t eight;
+    float unit;
+} frugl_whole;
+
+FRUGL_FN frugl_whole frugl_cuda_whole(const float *x)
+{
+    frugl_whole w;
+    /* The bits of a NaN or an infinity are above those of any other size. The
+     * first size keeps the unit of a block of zeros a normal number. */
+    uint32_t most = 30u << 23, sum = 0, one;
+    float shift;
+    int i;
+    FRUGL_UNROLL_ALL
+    for (i = 0; i < FRUGL_QBLOCK; i++) {
+        uint32_t size = frugl_bits(x[i]) & 0x7FFFFFFFu;
+        most = size > most ? size : most;
+    }
+    most &= 0x7F800000u;
+    /* Added to `shift`, a value leaves its whole number in the low bits. */
+    shift = frugl_float((most + (2u << 23)) | 0x400000u);
+    one = frugl_bits(shift);
+    FRUGL_UNROLL_ALL
+    for (i = 0; i < FRUGL_QBLOCK; i += 4) {
+        uint32_t a = frugl_bits(x[i] + shift) - one;
+        uint32_t b = frugl_bits(x[i + 1] + shift) - one;
+        uint32_t c = frugl_bits(x[i + 2] + shift) - one;
+        uint32_t d = frugl_bits(x[i + 3] + shift) - one;
+        uint32_t ac = (a & 0xFFFFu) | c << 16, bd = (b & 0xFFFFu) | d << 16;
+        sum += a + b + c + d;
+        w.byte[0][i / 4] = (ac & 0x00FF00FFu) | (bd & 0x00FF00FFu) << 8;
+        w.byte[1][i / 4] = (ac >> 8 & 0x00FF00FFu) | (bd & 0xFF00FF00u);
+        ac = (a >> 16) | (c & 0xFFFF0000u), bd = (b >> 16) | (d & 0xFFFF0000u);
+        w.byte[2][i / 4] = (ac & 0x00FF00FFu) | (bd & 0x00FF00FFu) << 8;
+    }
+    w.eight = 8 * sum;
+    /* A block with a value of 2^123 or more gives a NaN, as one with a NaN. */
+    w.unit = most < 250u << 23 ? frugl_float(most - (21u << 23)) : NAN;
+    return w;
+}
+
+/* The sum of the products of a block of q4 codes and those values. It is
+ * exact up to the rounding of the sum to f32: a sum is at most 2^30, so what
+ * wraps around on the way does no harm. */
+FRUGL_FN float frugl_cuda_q4_dot(frugl_u4 codes, const frugl_whole *x)
+{
+    uint32_t word[4], sum = 0;
+    int p, i;
+    word[0] = codes.x, word[1] = codes.y, word[2] = codes.z, word[3] = codes.w;
+    FRUGL_UNROLL_ALL
+    for (p = 2; p >= 0; p--) {
+        uint32_t s = 0;
+        FRUGL_UNROLL_ALL
+        for (i = 0; i < 4; i++) {
+            uint32_t low = word[i] & 0x0F0F0F0Fu, high = word[i] >> 4 & 0x0F0F0F0Fu;
+            const uint32_t *b = x->byte[p];
+            s = p == 2 ? frugl_cuda_dot_i8(low, b[i], s) : frugl_cuda_dot_u8(low, b[i], s);
+            s = p == 2 ? frugl_cuda_dot_i8(high, b[i + 4], s)
+                       : frugl_cuda_dot_u8(high, b[i + 4], s);
+        }
+        sum = (sum << 8) + s;
+    }
+    return (float)(int32_t)(sum - x->eight) * x->unit;
+}
+
 /* The f16 value with the bits h in f32, as frugl_f16_load gives it, which
  * a GPU has an instruction for. */
 FRUGL_FN float frugl_cuda_f16(uint16_t h)
