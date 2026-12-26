@@ -166,20 +166,20 @@ fn plan_reports_the_budget() {
     let (status, json) = plan(p, "100KB", 0);
     assert_eq!(status, 0, "{json}");
     assert!(
-        json.contains(r#""fits":false,"plan":{"total":541184,"#),
+        json.contains(r#""fits":false,"plan":{"total":540800,"#),
         "{json}"
     );
     assert!(
         report(&json).contains(
-            "error: training step does not fit: budget 97.66 KiB, smallest plan 528.50 KiB, \
-             over by 430.84 KiB"
+            "error: training step does not fit: budget 97.66 KiB, smallest plan 528.12 KiB, \
+             over by 430.47 KiB"
         ),
         "{json}"
     );
-    let (status, json) = plan(p, "541184", 0);
+    let (status, json) = plan(p, "540800", 0);
     assert_eq!(status, 0, "{json}");
     assert!(
-        report(&json).contains("budget 528.50 KiB: fits, 0 B to spare\n"),
+        report(&json).contains("budget 528.12 KiB: fits, 0 B to spare\n"),
         "{json}"
     );
 
@@ -336,11 +336,11 @@ fn plans_a_model_from_its_config() {
     let (status, json) = plan(p, "2GiB", both);
     assert_eq!(status, 0, "{json}");
     assert!(
-        json.contains(r#""fits":false,"plan":{"total":2421293696,"#),
+        json.contains(r#""fits":false,"plan":{"total":2420173824,"#),
         "{json}"
     );
     assert!(
-        report(&json).contains("the smallest budget that fits is 2.26 GiB (2421293696 bytes)"),
+        report(&json).contains("the smallest budget that fits is 2.25 GiB (2420173824 bytes)"),
         "{json}"
     );
     let (status, json) = plan(p, "2439537664", both);
