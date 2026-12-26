@@ -25,8 +25,13 @@ fi
 
 file=${1:-$here/train.csv}
 out=redact-ai
-[ $# -eq 0 ] || out=$(basename "${file%.*}")-ai
-"$frugl" new "$file" --job answers --model microsoft/Sico-GUI-0.8B --context 256 --steps 500 -o "$out"
+steps=(--steps 500)
+# frugl takes the steps for your own file from its rows.
+if [ $# -gt 0 ]; then
+  out=$(basename "${file%.*}")-ai
+  steps=()
+fi
+"$frugl" new "$file" --job answers --model microsoft/Sico-GUI-0.8B --context 256 ${steps[@]+"${steps[@]}"} -o "$out" | sed '/^Next, /,$d'
 "$frugl" train "$out/job.frugl" ${backend[@]+"${backend[@]}"} --tokenizer "$out/tokenizer.json" --save "$out/learned.safetensors"
 if [ $# -gt 0 ]; then
   "$frugl" score "$out/job.frugl" ${backend[@]+"${backend[@]}"} --load "$out/learned.safetensors" --tokenizer "$out/tokenizer.json" --no-untrained
