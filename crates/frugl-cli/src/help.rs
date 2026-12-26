@@ -186,8 +186,8 @@ usage:
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
-            [--lora RANK [--lora-targets LIST] [--lora-alpha A]
-            [--weights W]] [--chat | --grpo]
+            [--lora RANK [--lora-targets LIST] [--lora-alpha A]]
+            [--weights W] [--chat | --grpo]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3,
                                Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL,
@@ -681,8 +681,9 @@ options for new:
                                trains with --backend cuda). q8 and q4
                                quantize them, as QLoRA does, so that a
                                larger model fits. The program then says
-                               `store q4 for frozen;`, so you give the
-                               option only here
+                               `store q4 for frozen;`. Without --lora,
+                               bf16 trains every weight of the model in
+                               bf16 and says `store bf16 for params;`
   --chat                       fine-tune on conversations: read
                                train.jsonl and val.jsonl, one
                                conversation a line, and learn only from

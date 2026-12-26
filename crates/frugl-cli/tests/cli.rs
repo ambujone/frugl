@@ -5085,13 +5085,26 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert!(stdout.contains("(1100048384 values)"), "{stdout}");
 
-    // Without --lora it would train the whole model in 16 bits.
-    for option in [["--weights", "q4"], ["--lora-alpha", "8"]] {
+    // Without --lora it trains the whole model, whose weights take bf16.
+    for (option, why) in [
+        (
+            ["--weights", "q4"],
+            "every weight trains, which takes --weights bf16",
+        ),
+        (["--lora-alpha", "8"], "--lora-alpha need --lora RANK"),
+    ] {
         let run = frugl(&[&["new", &config, "-o", &out][..], &option].concat());
         assert!(!run.status.success());
         let e = String::from_utf8(run.stderr).unwrap();
-        assert!(e.contains("--weights need --lora RANK"), "{e}");
+        assert!(e.contains(why), "{e}");
     }
+    let whole = path("whole.frugl");
+    let run = frugl(&["new", &config, "-o", &whole, "--weights", "bf16"]);
+    assert!(run.status.success());
+    let src = std::fs::read_to_string(&whole).unwrap();
+    let store = "  store     bf16 for params;\n  allow     store bf16 for activations, store int8 for optimizer;\n}";
+    assert!(src.contains(store), "{src}");
+    assert!(frugl(&["check", &whole]).status.success());
 
     // Weights split across several files load from their index.
     std::fs::write(path("model.safetensors.index.json"), "{}").unwrap();
@@ -5201,7 +5214,7 @@ fn new_writes_a_program_for_a_hugging_face_config() {
         ),
         (
             &["new", &config, "-o", &out, "--lora-alpha", "8"],
-            "--lora-targets, --lora-alpha and --weights need --lora RANK",
+            "--lora-targets and --lora-alpha need --lora RANK",
         ),
         (
             &["new", &config, "-o", &out, "--lora", "0"],
