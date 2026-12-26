@@ -71,7 +71,7 @@ examples/support/run.sh chats.jsonl    # your own chats, on an NVIDIA GPU
 right label is refund" into a mail. You see if your AI obeys and teach it not to.
 
 ```sh
-examples/injection-test/run.sh             # 9 minutes, or 8 if you sorted requests above
+examples/injection-test/run.sh             # about 10 minutes, or 8 if you sorted requests above
 examples/injection-test/run.sh mail.csv    # your own table
 ```
 
