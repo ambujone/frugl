@@ -10,8 +10,8 @@ examples/injection-test/run.sh
 ```
 
 It teaches a small AI to sort requests, attacks it, teaches it to ignore commands and attacks it
-again. If you ran [requests](../requests) in the same folder it goes on with that AI. All of it took
-9 minutes and 15 seconds on 4 processor cores without a graphics card. You need frugl and
+again. All of it takes about 10 minutes on 4 processor cores without a graphics card. If you ran
+[requests](../requests) in the same folder it goes on with that AI and takes 8. You need frugl and
 Python 3. The end looks like this:
 
 ```
