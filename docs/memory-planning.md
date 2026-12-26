@@ -107,7 +107,7 @@ its logits in pieces as well if they do not fit there whole.
 `frugl plan` and `frugl train` count the whole run: the step, evaluation, the
 text at the end and the replies of GRPO. If one of them takes more than the
 step, `plan` prints what the run takes in all. A run keeps to its budget: it
-draws fewer replies at once, which gives the same replies, and leaves out the
+draws fewer replies at once, which takes longer, and leaves out the
 text at the end unless `--sample` asks for it. `frugl sample` writes text with
 the saved model.
 
