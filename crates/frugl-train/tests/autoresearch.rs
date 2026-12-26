@@ -79,20 +79,21 @@ fn start(t: &Trainer) -> (Vec<Saved>, Batch) {
     (weights, batch)
 }
 
-/// The largest difference between `losses` and those of autoresearch.
-fn error(losses: &[f64]) -> f64 {
-    assert_eq!(losses.len(), LOSSES.len());
+/// The largest difference between `losses` and those of the first `steps` steps
+/// of autoresearch.
+fn error(losses: &[f64], steps: usize) -> f64 {
+    assert_eq!(losses.len(), steps);
     let pairs = losses.iter().zip(LOSSES);
     largest(pairs.map(|(a, b)| (a - b).abs()))
 }
 
-/// The losses of a run of `t` in f64 from the start of the reference.
-fn losses(t: &Trainer) -> Vec<f64> {
+/// The losses of `steps` steps of `t` in f64 from the start of the reference.
+fn losses(t: &Trainer, steps: usize) -> Vec<f64> {
     let (weights, batch) = start(t);
     let options = RunOptions {
         from: Some(weights),
         batch: Some(&batch),
-        ..RunOptions::new(LOSSES.len() as u64, 0)
+        ..RunOptions::new(steps as u64, 0)
     };
     t.run::<f64>(options, |_| {}).unwrap().losses
 }
@@ -100,7 +101,7 @@ fn losses(t: &Trainer) -> Vec<f64> {
 #[test]
 fn trains_like_autoresearch() {
     let t = small(["", ""]);
-    let wide = error(&losses(&t));
+    let wide = error(&losses(&t, LOSSES.len()), LOSSES.len());
     println!("off by {wide:e} in f64");
     assert!(wide < TOLERANCE, "f64: {wide}");
     if have_cc() {
@@ -111,7 +112,8 @@ fn trains_like_autoresearch() {
             ..RunOptions::new(LOSSES.len() as u64, 0)
         };
         let c = t.build_c(&COptions::default()).unwrap();
-        let native = error(&t.run_c(&c, options, |_| {}).unwrap().losses);
+        let native = t.run_c(&c, options, |_| {}).unwrap();
+        let native = error(&native.losses, LOSSES.len());
         println!("off by {native:e} in C");
         assert!(native < 2e-5, "C: {native}");
     }
@@ -147,7 +149,7 @@ fn c_gives_the_bits_of_the_interpreter() {
 }
 
 /// A program with one layer not as in autoresearch ends elsewhere, so the
-/// test above can fail.
+/// test above can fail. The first steps show it.
 #[test]
 fn a_change_shows_in_the_losses() {
     for change in [
@@ -157,7 +159,7 @@ fn a_change_shows_in_the_losses() {
         ["var window = T / 2 + 1;", "var window = T / 2;"],
         ["cos(freqs) as bf16 as f32", "cos(freqs)"],
     ] {
-        let e = error(&losses(&small(change)));
+        let e = error(&losses(&small(change), 2), 2);
         println!("off by {e:e} with {change:?}");
         assert!(e > TOLERANCE, "{change:?}: {e}");
     }
