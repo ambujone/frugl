@@ -27,8 +27,8 @@
 //! `Inkling2LoopDequantizeExperts` of transformers. The numbers themselves are
 //! E2M1, E4M3 and E8M0 of the OCP Microscaling Formats specification.
 //!
-//! Qwen 3.5 has the experts of a layer in two tensors. Many files made from
-//! it hold three matrices for each expert, as Qwen3's do.
+//! Qwen 3.5 and Gemma 4 have the experts of a layer in two tensors. Many
+//! files made from them hold three matrices for each expert, as Qwen3's do.
 
 use crate::json::Json;
 use crate::safetensors::{Metadata, SafeTensors, TensorInfo, bf16_to_f32, check_readable};
@@ -114,24 +114,29 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
 }
 
 /// Joins the tensors of each quantized matrix into one of its shape, and
-/// those of the experts of Qwen 3.5. The others stay as they are.
+/// those of the experts of Qwen 3.5 and Gemma 4. The others stay as they are.
 pub(crate) fn join(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), String> {
     join_weights(meta, tensors)?;
-    if tensors.iter().any(|t| t.name.contains(".linear_attn.")) {
+    let stacks = [".linear_attn.", ".router.per_expert_scale"];
+    if tensors
+        .iter()
+        .any(|t| stacks.iter().any(|s| t.name.contains(s)))
+    {
         stack_experts(tensors);
     }
     Ok(())
 }
 
 /// Puts the matrices of the experts of each layer into the two tensors that
-/// Qwen 3.5 has for them: the gate projection of each expert above its up
-/// projection, and the down projections. A layer that lacks one stays.
+/// Qwen 3.5 and Gemma 4 have for them: the gate projection of each expert
+/// above its up projection, and the down projections. A layer that lacks one
+/// stays.
 fn stack_experts(tensors: &mut Vec<TensorInfo>) {
     const PROJ: [&str; 3] = ["gate_proj.weight", "up_proj.weight", "down_proj.weight"];
     // The place of each matrix by layer, expert and projection.
     let mut layers: BTreeMap<String, BTreeMap<usize, [Option<usize>; 3]>> = BTreeMap::new();
     for (at, t) in tensors.iter().enumerate() {
-        if let Some((layer, rest)) = t.name.split_once(".mlp.experts.")
+        if let Some((layer, rest)) = t.name.split_once(".experts.")
             && let Some((expert, name)) = rest.split_once('.')
             && let (Ok(expert), Some(k)) = (expert.parse(), PROJ.iter().position(|p| *p == name))
         {
@@ -156,7 +161,7 @@ fn stack_experts(tensors: &mut Vec<TensorInfo>) {
                 return None;
             }
             let mut t = parts[0].clone();
-            t.name = format!("{layer}.mlp.experts.{name}");
+            t.name = format!("{layer}.experts.{name}");
             t.shape = vec![places.len(), of.len() * rows, cols];
             t.dtype = "F32".into();
             t.packed = Some(Box::new(Packed::Stack(parts)));
@@ -997,6 +1002,27 @@ mod tests {
         // Qwen3 has no linear attention and reads each matrix by its name.
         tensors.remove(0);
         assert_eq!(file("pt", &tensors).unwrap().tensors.len(), 6);
+    }
+
+    #[test]
+    fn stacks_the_experts_of_gemma_4() {
+        let router = "l.0.router.per_expert_scale";
+        let names: Vec<String> = (0..2)
+            .flat_map(|e| {
+                ["down_proj", "gate_proj", "up_proj"].map(|p| format!("l.0.experts.{e}.{p}.weight"))
+            })
+            .collect();
+        let mut tensors = vec![(router, "F32", vec![2], f32s([1.0, 1.0]))];
+        for (k, name) in names.iter().enumerate() {
+            tensors.push((name, "F32", vec![1, 2], f32s([k as f32, 0.5])));
+        }
+        let mut st = file("pt", &tensors).unwrap();
+        assert_eq!(st.tensors.len(), 3);
+        let up = values(&mut st, "l.0.experts.gate_up_proj");
+        let want = vec![1.0, 0.5, 2.0, 0.5, 4.0, 0.5, 5.0, 0.5];
+        assert_eq!(up, (vec![2, 2, 2], want));
+        let down = values(&mut st, "l.0.experts.down_proj");
+        assert_eq!(down, (vec![2, 1, 2], vec![0.0, 0.5, 3.0, 0.5]));
     }
 
     #[test]
