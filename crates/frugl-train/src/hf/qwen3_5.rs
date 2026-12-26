@@ -285,8 +285,8 @@ fn read(j: &Json) -> Result<Config, String> {
         Some(_) => return Err(refused("mlp_only_layers", "is set")),
     }
     let reads = match j.get("num_experts") {
-        Some(_) => Reads::Fp8,
-        None => Reads::Fp8AndMlx,
+        Some(_) => Reads::Floats,
+        None => Reads::FloatsAndMlx,
     };
     readable_weights(j, |v| !qwen4 && quantized::known(reads, v))?;
 

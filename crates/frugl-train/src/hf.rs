@@ -955,8 +955,8 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     // MLX names the experts of a mixture in another way.
     let reads = match arch {
-        Arch::Qwen3Moe | Arch::Qwen2Moe => Reads::Fp8,
-        _ => Reads::Fp8AndMlx,
+        Arch::Qwen3Moe | Arch::Qwen2Moe => Reads::Floats,
+        _ => Reads::FloatsAndMlx,
     };
     readable_weights(j, |v| quantized::known(reads, v))?;
     let sliding = match arch {
@@ -1075,8 +1075,9 @@ const QUANTIZED: [&str; 2] = ["quantization_config", "quantization"];
 /// not take.
 fn readable_weights(j: &Json, known: impl Fn(&Json) -> bool) -> Result<(), String> {
     for field in QUANTIZED {
-        if j.get(field).is_some_and(|v| !known(v)) {
-            let e = refused(field, "is set: the weights are quantized");
+        if let Some(v) = j.get(field).filter(|v| !known(v)) {
+            let format = quantized::format_name(v).map_or(String::new(), |f| format!(" as {f}"));
+            let e = refused(field, &format!("is set: the weights are quantized{format}"));
             return Err(format!(
                 "{e}. Use the original model that it was made from. With --weights q4 or q8 \
                  frugl quantizes it for you"

@@ -84,11 +84,46 @@ pub(crate) enum Whole {
     Largest(TensorInfo, TensorInfo),
 }
 
-/// The formats that a program can start from.
+/// The formats that a program can start from: FP8, NVFP4 and MXFP8, or MLX's
+/// too.
 #[derive(Copy, Clone, PartialEq)]
 pub(crate) enum Reads {
-    Fp8,
-    Fp8AndMlx,
+    Floats,
+    FloatsAndMlx,
+}
+
+/// Whether frugl reads the weights of `group`, one of the `config_groups` of
+/// ModelOpt and compressed-tensors.
+fn float_group(group: &Json) -> bool {
+    let format = group.get("format").and_then(Json::as_str);
+    let Some(w) = group.get("weights") else {
+        return false;
+    };
+    let number = |name: &str| w.get(name).and_then(Json::as_u64);
+    format.is_none_or(|f| ["nvfp4-pack-quantized", "float-quantized"].contains(&f))
+        && w.get("type").and_then(Json::as_str) == Some("float")
+        && matches!(
+            (number("num_bits"), number("group_size")),
+            (Some(4), Some(16)) | (Some(8), None)
+        )
+}
+
+/// The `config_groups` of `v`.
+fn groups(v: &Json) -> impl Iterator<Item = &Json> {
+    let groups = match v.get("config_groups") {
+        Some(Json::Obj(groups)) => &groups[..],
+        _ => &[],
+    };
+    groups.iter().map(|g| &g.1)
+}
+
+/// The name that `v`, the field of a config that [`known`] refuses, gives the
+/// format of its weights.
+pub(crate) fn format_name(v: &Json) -> Option<&str> {
+    let odd = groups(v).find(|g| !float_group(g));
+    let names = ["format", "quant_algo", "quant_method", "mode"];
+    (odd.and_then(|g| g.get("format")?.as_str()))
+        .or_else(|| names.iter().find_map(|n| v.get(n)?.as_str()))
 }
 
 /// Whether frugl reads the weights that `field` of a config describes as
@@ -96,9 +131,18 @@ pub(crate) enum Reads {
 pub(crate) fn known(reads: Reads, v: &Json) -> bool {
     let is = |name: &str, want: &str| v.get(name).is_none_or(|x| x.as_str() == Some(want));
     let number = |v: &Json, name: &str| v.get(name).and_then(Json::as_u64);
-    if v.get("quant_method").is_some() {
+    if let Some(method) = v.get("quant_method") {
+        // Inkling 2 gives no groups.
+        if matches!(method.as_str(), Some("modelopt" | "compressed-tensors")) {
+            return groups(v).all(float_group)
+                && (groups(v).next().is_some()
+                    || v.get("quant_algo").and_then(Json::as_str) == Some("NVFP4"));
+        }
+        // MXFP8 has a factor for 32 values of a row.
+        let mx = v.get("scale_fmt").and_then(Json::as_str) == Some("ue8m0");
+        let size = if mx { [1, MXFP8] } else { [BLOCK; 2] };
         let block = v.get("weight_block_size").is_none_or(|b| {
-            matches!(b, Json::Arr(b) if b.len() == 2 && b.iter().all(|n| n.as_u64() == Some(BLOCK as u64)))
+            matches!(b, Json::Arr(b) if b.iter().map(Json::as_u64).eq(size.map(|n| Some(n as u64))))
         });
         return is("quant_method", "fp8") && is("fmt", "e4m3") && block;
     }
@@ -110,7 +154,7 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
     };
     let Json::Obj(members) = v else { return false };
     let mut layers = members.iter().filter(|m| matches!(m.1, Json::Obj(_)));
-    reads == Reads::Fp8AndMlx && group(v) && layers.all(|m| group(&m.1))
+    reads == Reads::FloatsAndMlx && group(v) && layers.all(|m| group(&m.1))
 }
 
 /// Joins the tensors of each quantized matrix into one of its shape, and
@@ -1026,9 +1070,72 @@ mod tests {
     }
 
     #[test]
+    fn names_the_format_that_it_does_not_read() {
+        let four = r#""weights": {"num_bits": 4, "type": "float", "group_size": 16}"#;
+        let eight = r#""weights": {"num_bits": 8, "type": "float", "group_size": null}"#;
+        let ints = r#""format": "pack-quantized", "weights": {"num_bits": 8, "type": "int"}"#;
+        for (config, odd) in [
+            (
+                r#""quant_method": "modelopt", "quant_algo": "NVFP4""#.to_string(),
+                None,
+            ),
+            (
+                r#""quant_method": "modelopt", "quant_algo": "INT4_AWQ""#.into(),
+                Some("INT4_AWQ"),
+            ),
+            (
+                format!(
+                    r#""quant_method": "modelopt", "quant_algo": "MIXED_PRECISION",
+                    "config_groups": {{"a": {{{four}}}, "b": {{{eight}}}}}"#
+                ),
+                None,
+            ),
+            (
+                format!(
+                    r#""quant_method": "compressed-tensors", "format": "mixed-precision",
+                    "config_groups": {{"a": {{"format": "nvfp4-pack-quantized", {four}}},
+                    "b": {{"format": "float-quantized", {eight}}}}}"#
+                ),
+                None,
+            ),
+            (
+                format!(
+                    r#""quant_method": "compressed-tensors", "format": "mixed-precision",
+                    "config_groups": {{"a": {{{four}}}, "b": {{{ints}}}}}"#
+                ),
+                Some("pack-quantized"),
+            ),
+            (
+                r#""quant_method": "compressed-tensors""#.into(),
+                Some("compressed-tensors"),
+            ),
+            (
+                r#""group_size": 16, "bits": 4, "mode": "nvfp4""#.into(),
+                Some("nvfp4"),
+            ),
+        ] {
+            let v = Json::parse(format!("{{{config}}}").as_bytes()).unwrap();
+            assert_eq!(known(Reads::Floats, &v), odd.is_none(), "{config}");
+            if odd.is_some() {
+                assert_eq!(format_name(&v), odd, "{config}");
+            }
+        }
+    }
+
+    #[test]
     fn knows_the_formats_that_it_reads() {
         for (config, fp8, both) in [
             (r#"{"quant_method": "fp8"}"#, true, true),
+            (
+                r#"{"quant_method": "fp8", "scale_fmt": "ue8m0", "weight_block_size": [1, 32]}"#,
+                true,
+                true,
+            ),
+            (
+                r#"{"quant_method": "fp8", "weight_block_size": [1, 32]}"#,
+                false,
+                false,
+            ),
             (
                 r#"{"quant_method": "fp8", "fmt": "e4m3", "weight_block_size": [128, 128]}"#,
                 true,
@@ -1062,7 +1169,7 @@ mod tests {
             (r#"{"bits": 4}"#, false, false),
         ] {
             let v = Json::parse(config.as_bytes()).unwrap();
-            let got = [Reads::Fp8, Reads::Fp8AndMlx].map(|r| known(r, &v));
+            let got = [Reads::Floats, Reads::FloatsAndMlx].map(|r| known(r, &v));
             assert_eq!(got, [fp8, both], "{config}");
         }
     }
