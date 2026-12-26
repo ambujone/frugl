@@ -1,0 +1,1048 @@
+diff --git a/crates/frugl-codegen-c/src/frugl_rt.h b/crates/frugl-codegen-c/src/frugl_rt.h
+index 4e8e6830..59a9bd11 100644
+--- a/crates/frugl-codegen-c/src/frugl_rt.h
++++ b/crates/frugl-codegen-c/src/frugl_rt.h
+@@ -39,6 +39,11 @@
+  *                        calls, such as exp, as code and not as a call. A
+  *                        loop that takes a maximum keeps this many of them,
+  *                        which does not change the maximum.
++ *   FRUGL_SAME_BITS      the arithmetic that the CUDA backend writes with
++ *                        the same option: the portable GEMM with one fused
++ *                        multiply-add per product, and exp, log, pow, sin
++ *                        and cos of this header. A step then has the same
++ *                        bits on every processor and on an NVIDIA GPU.
+  *
+  * The pool has FRUGL_THREADS threads, the caller included, if that
+  * environment variable is a positive number. Otherwise it has one thread
+@@ -141,7 +146,11 @@ long syscall(long number, ...);
+ /* A kernel of such a model, which any of its files may run. */
+ #define FRUGL_SHARED_KERNEL FRUGL_HIDDEN FRUGL_APART
+ 
+-/* FRUGL_GEMM_BLAS: frugl_sgemm calls a library's cblas_sgemm. */
++/* FRUGL_GEMM_BLAS: frugl_sgemm calls a library's cblas_sgemm. The same
++ * bits as a GPU need the sum order of the portable GEMM. */
++#if defined(FRUGL_SAME_BITS) && !defined(FRUGL_GEMM_PORTABLE)
++#define FRUGL_GEMM_PORTABLE
++#endif
+ #if defined(FRUGL_GEMM_PORTABLE)
+ #elif defined(FRUGL_GEMM_CBLAS)
+ #define FRUGL_GEMM_BLAS 1
+@@ -396,6 +405,291 @@ FRUGL_FN float frugl_expf(float x)
+ #define frugl_expf expf
+ #endif
+ 
++/* The IR's exp, log, pow, sin and cos with the same bits on every processor
++ * and on an NVIDIA GPU, where the C libraries differ. Each computes in
++ * double with adds, multiplies and divides alone and rounds once to float.
++ * Nearly every result is the float closest to the true value: over all
++ * 2^32 inputs exp, log, sin and cos were within 0.5001 units in the last
++ * place of it, and pow on 10^8 pairs. A loop of exp becomes vector code.
++ *
++ * The polynomials are Taylor series cut where the next term is below the
++ * rounding. sin and cos reduce their argument with the bits of 2/pi as
++ * integers, so a large argument loses nothing. */
++FRUGL_FN uint64_t frugl_bits64(double x)
++{
++    uint64_t u;
++    memcpy(&u, &x, 8);
++    return u;
++}
++
++FRUGL_FN double frugl_double(uint64_t u)
++{
++    double x;
++    memcpy(&x, &u, 8);
++    return x;
++}
++
++/* e^z for z from -160 to 100. z = (k/4) ln 2 + r with |r| <= ln 2 / 8, so
++ * a short series holds e^r, and e^z = 2^floor(k/4) 2^(j/4) e^r with j the
++ * rest of k. ln 2 / 4 is in two parts and the first has 40 bits, so its
++ * product with k is exact. Adding 1.5 * 2^52 rounds to k, which the low bits
++ * then hold. With 4 * 1023 more, they shift to floor(k/4) + 1023 and leave
++ * j in the two lowest. */
++FRUGL_FN double frugl_exp_d(double z)
++{
++    double t = z * 5.7707801635558535 + 6755399441055744.0;
++    double k = t - 6755399441055744.0;
++    double r = (z - k * 0.17328679514002943) - k * -4.309861131403709e-14;
++    double q = 0.0001984126984126984, w;
++    uint64_t u = frugl_bits64(t) + 4092, j = u & 3;
++    q = q * r + 0.001388888888888889;
++    q = q * r + 0.008333333333333333;
++    q = q * r + 0.041666666666666664;
++    q = q * r + 0.16666666666666666;
++    q = q * r + 0.5;
++    /* 2^(j/4), chosen without a branch or a load, so that a loop of exp
++     * becomes vector code. */
++    w = j == 1 ? 1.189207115002721 : 1.0;
++    w = j == 2 ? 1.4142135623730951 : w;
++    w = j == 3 ? 1.681792830507429 : w;
++    return (1.0 + (r + r * r * q)) * w * frugl_double(u >> 2 << 52);
++}
++
++/* ln x for a finite x > 0. x = 2^e m with m from 1/sqrt(2) to sqrt(2), and
++ * ln m = 2 atanh(s) with s = (m - 1) / (m + 1). */
++FRUGL_FN double frugl_log_d(float x)
++{
++    uint32_t u = frugl_bits(x), m;
++    int32_t e = -127;
++    double f, s, z, q, s2;
++    if (u < 0x00800000u) {
++        /* A subnormal x times 2^23 is normal. */
++        u = frugl_bits(x * 8388608.0f);
++        e -= 23;
++    }
++    e += (int32_t)(u >> 23);
++    m = (u & 0x007FFFFFu) | 0x3F800000u;
++    /* Above the float below sqrt(2), m is halved. */
++    if (m > 0x3FB504F3u) {
++        m -= 0x00800000u;
++        e += 1;
++    }
++    f = (double)frugl_float(m) - 1.0;
++    s = f / (2.0 + f);
++    z = s * s;
++    q = 0.05263157894736842;
++    q = q * z + 0.058823529411764705;
++    q = q * z + 0.06666666666666667;
++    q = q * z + 0.07692307692307693;
++    q = q * z + 0.09090909090909091;
++    q = q * z + 0.1111111111111111;
++    q = q * z + 0.14285714285714285;
++    q = q * z + 0.2;
++    q = q * z + 0.3333333333333333;
++    s2 = s + s;
++    return (double)e * 0.6931471805599453 + (s2 + s2 * (z * q));
++}
++
++FRUGL_FN float frugl_same_expf(float x)
++{
++    double z = (double)x;
++    float y;
++    /* A NaN compares false, so it leaves as -160. */
++    z = z > -160.0 ? z : -160.0;
++    z = z < 100.0 ? z : 100.0;
++    y = (float)frugl_exp_d(z);
++    return x != x ? x + x : y;
++}
++
++FRUGL_FN float frugl_same_logf(float x)
++{
++    float y = (float)frugl_log_d(x > 0.0f && x < INFINITY ? x : 1.0f);
++    if (x != x)
++        return x + x;
++    if (x < 0.0f)
++        return frugl_float(0x7FC00000u);
++    if (x == 0.0f)
++        return -INFINITY;
++    return x == INFINITY ? x : y;
++}
++
++/* pow with the cases of C99's powf for zeros, infinities and NaNs, and
++ * those of the interpreter's pow for the exponents 2, 1 and -1. */
++FRUGL_FN float frugl_same_powf(float x, float y)
++{
++    float ax = frugl_float(frugl_bits(x) & 0x7FFFFFFFu);
++    float ay = frugl_float(frugl_bits(y) & 0x7FFFFFFFu), r;
++    int whole, odd, neg;
++    double l;
++    if (y == 2.0f)
++        return x * x;
++    if (y == 1.0f)
++        return x;
++    if (y == -1.0f)
++        return 1.0f / x;
++    if (y == 0.0f || x == 1.0f)
++        return 1.0f;
++    if (x != x || y != y)
++        return x + y;
++    if (ay == INFINITY)
++        return ax == 1.0f ? 1.0f : (ax < 1.0f) == (y > 0.0f) ? 0.0f : INFINITY;
++    /* From 2^24 on every float is an even integer. */
++    whole = ay >= 16777216.0f || (float)(int32_t)ay == ay;
++    odd = ay < 16777216.0f && whole && ((int32_t)ay & 1) == 1;
++    neg = odd && (frugl_bits(x) >> 31);
++    if (ax == 0.0f || ax == INFINITY) {
++        r = (ax == 0.0f) == (y < 0.0f) ? INFINITY : 0.0f;
++        return neg ? -r : r;
++    }
++    if (x < 0.0f && !whole)
++        return frugl_float(0x7FC00000u);
++    l = frugl_log_d(ax) * (double)y;
++    l = l > -160.0 ? l : -160.0;
++    r = (float)frugl_exp_d(l < 100.0 ? l : 100.0);
++    return neg ? -r : r;
++}
++
++/* Shifts the 160 bits of p, from the top, left by `by` and gives the two bits
++ * that leave it last. */
++FRUGL_FN uint32_t frugl_shl160(uint32_t *p, uint32_t by)
++{
++    uint32_t out = 0, s = by % 32, i, j;
++    for (i = 0; i < by / 32; i++) {
++        out = p[0];
++        for (j = 0; j < 4; j++)
++            p[j] = p[j + 1];
++        p[4] = 0;
++    }
++    if (s > 0) {
++        out = p[0] >> (32 - s) | out << s;
++        for (j = 0; j < 5; j++)
++            p[j] = p[j] << s | (j < 4 ? p[j + 1] >> (32 - s) : 0);
++    }
++    return out & 3;
++}
++
++/* |x| = (4j + n) pi/2 + r with |r| <= pi/4, for a finite x: returns r and
++ * sets *n. From pi/4 on x = M 2^E with a 24-bit integer M, and x 2/pi
++ * modulo 4 is M times the 128 bits of 2/pi from where they add less than
++ * 4, shifted. */
++FRUGL_FN double frugl_reduce(float x, uint32_t *n)
++{
++    uint32_t bits = frugl_bits(x) & 0x7FFFFFFFu, w[4], p[5], first, word, shift, top, zeros, j;
++    uint32_t lead;
++    /* The bits of 2/pi after the point, 32 at a time, as many as a float
++     * needs. A GPU sees an array in the function and not one outside. */
++    const uint32_t two_pi[8] = {0xA2F9836Eu, 0x4E441529u, 0xFC2757D1u, 0xF534DDC0u,
++                                0xDB629599u, 0x3C439041u, 0xFE5163ABu, 0xDEBBC561u};
++    uint64_t m, carry = 0, high;
++    int32_t e;
++    int neg;
++    double r;
++    *n = 0;
++    if (bits <= 0x3F490FDBu)
++        return (double)frugl_float(bits);
++    m = (bits & 0x007FFFFFu) | 0x00800000u;
++    e = (int32_t)(bits >> 23) - 150;
++    /* The first bit of 2/pi that the product needs, counted from 0. */
++    first = e - 2 > 0 ? (uint32_t)(e - 2) : 0;
++    word = first / 32;
++    shift = first % 32;
++    for (j = 0; j < 4; j++) {
++        uint64_t next = word + j + 1 < 8 ? two_pi[word + j + 1] : 0;
++        w[j] = (uint32_t)((((uint64_t)two_pi[word + j] << 32 | next) << shift) >> 32);
++    }
++    /* The product of 152 bits, in five words from the top. */
++    for (j = 4; j-- > 0;) {
++        uint64_t t = m * w[j] + carry;
++        p[j + 1] = (uint32_t)t;
++        carry = t >> 32;
++    }
++    p[0] = (uint32_t)carry;
++    /* Bits of the integer part at the top: the product is M W 2^(E - first
++     * - 128). */
++    top = (uint32_t)(160 + e - (int32_t)first - 128);
++    *n = frugl_shl160(p, top);
++    /* The part after the point, from -1/2 to 1/2: above 1/2 it is that
++     * minus 1, and n is one more. */
++    neg = p[0] >> 31 == 1;
++    if (neg) {
++        *n += 1;
++        carry = 1;
++        for (j = 5; j-- > 0;) {
++            uint64_t t = (uint64_t)(~p[j]) + carry;
++            p[j] = (uint32_t)t;
++            carry = t >> 32;
++        }
++    }
++    for (lead = 0; lead < 4 && p[lead] == 0; lead++)
++        ;
++    zeros = lead * 32;
++    for (j = 0; j < 31 && !(p[lead] >> (31 - j) & 1); j++)
++        zeros++;
++    frugl_shl160(p, zeros);
++    high = (uint64_t)p[0] << 32 | p[1];
++    r = (double)high * frugl_double((uint64_t)(1023 - 64 - (int64_t)zeros) << 52) *
++        1.5707963267948966;
++    *n &= 3;
++    return neg ? -r : r;
++}
++
++/* sin r and cos r for |r| <= pi/4, in s[0] and s[1]. */
++FRUGL_FN void frugl_sin_cos(double r, double *s)
++{
++    double z = r * r, a = -7.647163731819816e-13, b = 4.779477332387385e-14;
++    a = a * z + 1.6059043836821613e-10;
++    b = b * z + -1.1470745597729725e-11;
++    a = a * z + -2.505210838544172e-08;
++    b = b * z + 2.08767569878681e-09;
++    a = a * z + 2.7557319223985893e-06;
++    b = b * z + -2.755731922398589e-07;
++    a = a * z + -0.0001984126984126984;
++    b = b * z + 2.48015873015873e-05;
++    a = a * z + 0.008333333333333333;
++    b = b * z + -0.001388888888888889;
++    a = a * z + -0.16666666666666666;
++    b = b * z + 0.041666666666666664;
++    s[0] = r + r * z * a;
++    /* One step more for cos, whose series starts at z^0. */
++    b = b * z + -0.5;
++    s[1] = 1.0 + z * b;
++}
++
++FRUGL_FN float frugl_same_sinf(float x)
++{
++    uint32_t n;
++    double r, s[2];
++    float y;
++    if (x - x != 0.0f)
++        return x - x;
++    r = frugl_reduce(x, &n);
++    frugl_sin_cos(r, s);
++    y = (float)(n == 0 ? s[0] : n == 1 ? s[1] : n == 2 ? -s[0] : -s[1]);
++    return frugl_float(frugl_bits(y) ^ (frugl_bits(x) & 0x80000000u));
++}
++
++FRUGL_FN float frugl_same_cosf(float x)
++{
++    uint32_t n;
++    double r, s[2];
++    if (x - x != 0.0f)
++        return x - x;
++    r = frugl_reduce(x, &n);
++    frugl_sin_cos(r, s);
++    return (float)(n == 0 ? s[1] : n == 1 ? -s[0] : n == 2 ? -s[1] : s[0]);
++}
++
++/* FRUGL_SAME_BITS: the IR's exp, log, pow, sin and cos are those above,
++ * which a CUDA step of the same option calls by their names. */
++#if defined(FRUGL_SAME_BITS)
++#undef frugl_expf
++#define frugl_expf frugl_same_expf
++#define frugl_powf frugl_same_powf
++#define logf frugl_same_logf
++#define sinf frugl_same_sinf
++#define cosf frugl_same_cosf
++#endif
++
+ FRUGL_FN float frugl_bf16_load(uint16_t h)
+ {
+     return frugl_float((uint32_t)h << 16);
+@@ -1250,6 +1544,30 @@ frugl_gemm_fma(frugl_gemm_vec a, frugl_gemm_vec b, frugl_gemm_vec c)
+ }
+ #endif
+ 
++#if defined(FRUGL_SAME_BITS)
++/* c + a * b in each lane, rounded once: with FRUGL_SAME_BITS each value of
++ * C is one chain of these over k, as on a GPU. */
++static inline __attribute__((always_inline)) frugl_gemm_vec
++frugl_gemm_fused(float a, frugl_gemm_vec b, frugl_gemm_vec c)
++{
++    frugl_gemm_vec x = {0};
++    int i;
++    for (i = 0; i < FRUGL_GEMM_WIDTH; i++)
++        x[i] = a;
++#if defined(__FMA__) && defined(__clang__) && __clang_major__ >= 17
++    return __builtin_elementwise_fma(x, b, c);
++#elif defined(__FMA__) && FRUGL_GEMM_WIDTH == 16
++    return __builtin_ia32_vfmaddps512_mask(x, b, c, (unsigned short)-1, 4);
++#elif defined(__FMA__) && FRUGL_GEMM_WIDTH == 8
++    return __builtin_ia32_vfmaddps256(x, b, c);
++#else
++    for (i = 0; i < FRUGL_GEMM_WIDTH; i++)
++        c[i] = fmaf(a, b[i], c[i]);
++    return c;
++#endif
++}
++#endif
++
+ /* Adds the products of a panel of h rows to the rows of acc. Inlined with a
+  * constant h, it keeps them in registers. Clang splits vectors of 512 bits
+  * for some processors unless a function asks for them. */
+@@ -1270,7 +1588,11 @@ frugl_gemm_sum(int h, int kc, const float *ap, const float *bp, float (*acc)[FRU
+             memcpy(&b[v], bp + v * W, sizeof b[v]);
+         FRUGL_UNROLL for (r = 0; r < h; r++)
+             FRUGL_UNROLL for (v = 0; v < V; v++)
++#if defined(FRUGL_SAME_BITS)
++                sum[r][v] = frugl_gemm_fused(ap[r], b[v], sum[r][v]);
++#else
+                 sum[r][v] = sum[r][v] + ap[r] * b[v];
++#endif
+     }
+     FRUGL_UNROLL for (r = 0; r < h; r++)
+         FRUGL_UNROLL for (v = 0; v < V; v++)
+@@ -1308,8 +1630,12 @@ static inline void frugl_gemm_kernel(int h, int kc, const float *ap, const float
+     for (l = 0; l < kc; l++, ap += FRUGL_MR, bp += FRUGL_NR)
+         FRUGL_UNROLL for (r = 0; r < FRUGL_MR; r++)
+             FRUGL_UNROLL for (jj = 0; jj < FRUGL_NR; jj++)
++#if defined(FRUGL_SAME_BITS)
++                acc[r][jj] = fmaf(ap[r], bp[jj], acc[r][jj]);
++#else
+                 acc[r][jj] = acc[r][jj] + ap[r] * bp[jj];
+ #endif
++#endif
+ }
+ 
+ /* Adds packed panels ap and bp over kc values of k to the mr x nr block of
+diff --git a/crates/frugl-codegen-c/tests/math/main.rs b/crates/frugl-codegen-c/tests/math/main.rs
+new file mode 100644
+index 00000000..61efb87d
+--- /dev/null
++++ b/crates/frugl-codegen-c/tests/math/main.rs
+@@ -0,0 +1,248 @@
++//! The C runtime's `frugl_same_expf`, `frugl_same_logf`, `frugl_same_powf`,
++//! `frugl_same_sinf` and `frugl_same_cosf` give the bits of those in
++//! `reference.rs`, compiled as a step is, so loops of them run as vector
++//! code. `same_bits_as_the_reference` checks a sample of
++//! every f32 and pairs for pow. All 2^32 inputs of each one take minutes:
++//!
++//! ```sh
++//! cargo test --release -p frugl-codegen-c --test math -- --ignored
++//! ```
++
++mod reference;
++#[allow(dead_code)]
++#[path = "../support/mod.rs"]
++mod support;
++
++use frugl_codegen_c::{CC, LOOP_FLAGS, RUNTIME, new_temp_dir};
++use reference::{cos_f32, exp_f32, ln_f32, pow_f32, sin_f32};
++use std::path::{Path, PathBuf};
++use std::process::Command;
++use support::have_cc;
++
++/// Runs one function on every input in a file, or with `all`, hashes its
++/// results on all 2^32 inputs in 256 parts of 2^24.
++const MAIN: &str = r#"
++#include "frugl_rt.h"
++#include <stdlib.h>
++#include <string.h>
++
++static float pick(int f, float x, float y)
++{
++    switch (f) {
++    case 0: return frugl_same_expf(x);
++    case 1: return frugl_same_logf(x);
++    case 2: return frugl_same_sinf(x);
++    case 3: return frugl_same_cosf(x);
++    default: return frugl_same_powf(x, y);
++    }
++}
++
++/* A loop of one function, which the compiler can make vector code of. */
++static void run(int f, const float *x, const float *y, float *out, size_t n)
++{
++    size_t i;
++    switch (f) {
++    case 0: for (i = 0; i < n; i++) out[i] = frugl_same_expf(x[i]); break;
++    case 1: for (i = 0; i < n; i++) out[i] = frugl_same_logf(x[i]); break;
++    case 2: for (i = 0; i < n; i++) out[i] = frugl_same_sinf(x[i]); break;
++    case 3: for (i = 0; i < n; i++) out[i] = frugl_same_cosf(x[i]); break;
++    default: for (i = 0; i < n; i++) out[i] = pick(f, x[i], y[i]); break;
++    }
++}
++
++int main(int argc, char **argv)
++{
++    int f = atoi(argv[1]);
++    if (argc == 3) {
++        size_t n = (size_t)1 << 24, i;
++        uint32_t *x = malloc(n * 4), *out = malloc(n * 4), part;
++        for (part = 0; part < 256; part++) {
++            uint64_t h = 0;
++            for (i = 0; i < n; i++)
++                x[i] = part << 24 | (uint32_t)i;
++            run(f, (const float *)x, NULL, (float *)out, n);
++            for (i = 0; i < n; i++)
++                h = (h ^ out[i]) * 0x100000001B3ull;
++            printf("%016llx\n", (unsigned long long)h);
++        }
++        return 0;
++    }
++    {
++        FILE *in = fopen(argv[2], "rb"), *to = fopen(argv[3], "wb");
++        size_t n = (size_t)atol(argv[4]);
++        float *x = malloc(n * 4), *y = malloc(n * 4), *out = malloc(n * 4);
++        if (fread(x, 4, n, in) != n || fread(y, 4, n, in) != n)
++            return 1;
++        run(f, x, y, out, n);
++        fwrite(out, 4, n, to);
++        fclose(to);
++    }
++    return 0;
++}
++"#;
++
++const NAMES: [&str; 5] = ["exp", "log", "sin", "cos", "pow"];
++
++fn rust(f: usize, x: f32, y: f32) -> f32 {
++    match f {
++        0 => exp_f32(x),
++        1 => ln_f32(x),
++        2 => sin_f32(x),
++        3 => cos_f32(x),
++        _ => pow_f32(x, y),
++    }
++}
++
++/// Builds `MAIN` with the flags of a step.
++fn build() -> Option<(PathBuf, PathBuf)> {
++    if !have_cc() {
++        return None;
++    }
++    let dir = new_temp_dir("math").unwrap();
++    std::fs::write(dir.join("frugl_rt.h"), RUNTIME).unwrap();
++    std::fs::write(dir.join("main.c"), MAIN).unwrap();
++    let exe = dir.join("math");
++    let mut cc = Command::new(CC);
++    cc.args(["-std=c99", "-O2", "-ffp-contract=off"])
++        .args(LOOP_FLAGS);
++    if cfg!(all(target_arch = "x86_64", not(windows))) {
++        cc.arg("-march=native");
++    }
++    let out = cc
++        .arg("main.c")
++        .arg("-o")
++        .arg(&exe)
++        .current_dir(&dir)
++        .output();
++    let out = out.unwrap();
++    assert!(
++        out.status.success(),
++        "{}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++    Some((dir, exe))
++}
++
++/// The results of the C for function `f` on the pairs `xy`.
++fn c_results(dir: &Path, exe: &Path, f: usize, xy: &[(f32, f32)]) -> Vec<f32> {
++    let bytes = |v: &mut dyn Iterator<Item = f32>| v.flat_map(f32::to_le_bytes).collect::<Vec<_>>();
++    let mut input = bytes(&mut xy.iter().map(|p| p.0));
++    input.extend(bytes(&mut xy.iter().map(|p| p.1)));
++    let (from, to) = (dir.join(format!("in{f}")), dir.join(format!("out{f}")));
++    std::fs::write(&from, input).unwrap();
++    let ok = Command::new(exe)
++        .arg(f.to_string())
++        .args([&from, &to])
++        .arg(xy.len().to_string())
++        .status()
++        .unwrap();
++    assert!(ok.success());
++    let out = std::fs::read(to).unwrap();
++    out.chunks(4)
++        .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
++        .collect()
++}
++
++/// Values that pow treats apart, and others.
++const SPECIAL: [f32; 22] = [
++    0.0,
++    -0.0,
++    1.0,
++    -1.0,
++    2.0,
++    -2.0,
++    0.5,
++    -0.5,
++    3.0,
++    -3.0,
++    2.5,
++    1e-40,
++    -1e-40,
++    16777216.0,
++    16777217.0,
++    -16777215.0,
++    1e30,
++    -1e30,
++    f32::INFINITY,
++    f32::NEG_INFINITY,
++    f32::NAN,
++    0.999,
++];
++
++#[test]
++fn same_bits_as_the_reference() {
++    let Some((dir, exe)) = build() else {
++        return;
++    };
++    let mut seed = 0x2545F4914F6CDD1Du64;
++    let mut next = move || {
++        seed ^= seed << 13;
++        seed ^= seed >> 7;
++        seed ^= seed << 17;
++        seed as u32
++    };
++    for f in 0..NAMES.len() {
++        let xy: Vec<(f32, f32)> = match f {
++            // Every 4099th f32 and pairs of the special values.
++            0..4 => (0..=u32::MAX)
++                .step_by(4099)
++                .map(|b| (f32::from_bits(b), 0.0))
++                .collect(),
++            _ => {
++                let mut v: Vec<_> = (SPECIAL.iter())
++                    .flat_map(|&x| SPECIAL.iter().map(move |&y| (x, y)))
++                    .collect();
++                // Random bits for both, and moderate bases with any power.
++                v.extend((0..400_000).map(|_| (f32::from_bits(next()), f32::from_bits(next()))));
++                v.extend((0..400_000).map(|_| {
++                    let x = (next() >> 9) as f32 / 4096.0 - 1024.0;
++                    (x, (next() >> 9) as f32 / 65536.0 - 64.0)
++                }));
++                v
++            }
++        };
++        let got = c_results(&dir, &exe, f, &xy);
++        for (&(x, y), c) in xy.iter().zip(got) {
++            let want = rust(f, x, y);
++            assert_eq!(
++                c.to_bits(),
++                want.to_bits(),
++                "{}({x:e}, {y:e}): C {c:e}, reference {want:e}",
++                NAMES[f]
++            );
++        }
++    }
++}
++
++#[test]
++#[ignore = "checks all 2^32 inputs of each function"]
++fn same_bits_on_every_input() {
++    let Some((_dir, exe)) = build() else {
++        return;
++    };
++    for f in 0..4 {
++        let out = Command::new(&exe)
++            .args([f.to_string(), "all".into()])
++            .output();
++        let out = out.unwrap();
++        let c: Vec<_> = String::from_utf8(out.stdout)
++            .unwrap()
++            .lines()
++            .map(String::from)
++            .collect();
++        assert_eq!(c.len(), 256);
++        for (part, c) in c.iter().enumerate() {
++            let mut h = 0u64;
++            for i in 0..1u32 << 24 {
++                let y = rust(f, f32::from_bits((part as u32) << 24 | i), 0.0);
++                h = (h ^ y.to_bits() as u64).wrapping_mul(0x100000001B3);
++            }
++            assert_eq!(
++                *c,
++                format!("{h:016x}"),
++                "{} of part {part} of 2^24",
++                NAMES[f]
++            );
++        }
++    }
++}
+diff --git a/crates/frugl-codegen-c/tests/math/reference.rs b/crates/frugl-codegen-c/tests/math/reference.rs
+new file mode 100644
+index 00000000..053b6317
+--- /dev/null
++++ b/crates/frugl-codegen-c/tests/math/reference.rs
+@@ -0,0 +1,296 @@
++//! The IR's exp, log, pow, sin and cos in f32, with the bits of the C
++//! runtime's `frugl_same_expf` and the others, written again from their
++//! description. Each computes in f64 with adds, multiplies and divides alone,
++//! in the order that the C writes them, and rounds once to f32. IEEE 754
++//! defines each of those operations to the bit, so the results are the same
++//! on every processor and on a GPU, where the C library's functions differ.
++//! Nearly every result is the f32 closest to the true value: the f64 parts
++//! are within about 1e-15 of it.
++//!
++//! The polynomials are Taylor series cut where the next term is below that.
++//! sin and cos reduce their argument with the bits of 2/pi as integers, so
++//! that a large argument loses nothing.
++
++/// 1/n! for n from 2 to 7.
++const FACT: [f64; 6] = [
++    0.5,
++    0.16666666666666666,
++    0.041666666666666664,
++    0.008333333333333333,
++    0.001388888888888889,
++    0.0001984126984126984,
++];
++
++/// 1/n for odd n from 3 to 19.
++const ODD: [f64; 9] = [
++    0.3333333333333333,
++    0.2,
++    0.14285714285714285,
++    0.1111111111111111,
++    0.09090909090909091,
++    0.07692307692307693,
++    0.06666666666666667,
++    0.058823529411764705,
++    0.05263157894736842,
++];
++
++const LN2: f64 = 0.6931471805599453;
++/// ln 2 / 4 in two parts: the first has 40 bits, so its product with an
++/// integer below 2^13 is exact.
++const LN2_4_HI: f64 = 0.17328679514002943;
++const LN2_4_LO: f64 = -4.309861131403709e-14;
++const LOG2_E_4: f64 = 5.7707801635558535;
++/// 2^(j/4) for j from 1 to 3.
++const ROOTS: [f64; 3] = [1.189207115002721, 1.4142135623730951, 1.681792830507429];
++/// 1.5 * 2^52: adding it rounds to an integer, which its low bits then hold.
++const SHIFT: f64 = 6755399441055744.0;
++const PI_2: f64 = 1.5707963267948966;
++
++/// The bits of 2/pi after the point, 32 at a time, as many as an f32 needs.
++const TWO_PI: [u32; 8] = [
++    0xA2F9836E, 0x4E441529, 0xFC2757D1, 0xF534DDC0, 0xDB629599, 0x3C439041, 0xFE5163AB, 0xDEBBC561,
++];
++
++/// e^z for z from -160 to 100. z = (k/4) ln 2 + r with |r| <= ln 2 / 8,
++/// so a short series holds e^r, and e^z = 2^floor(k/4) 2^(j/4) e^r with j
++/// the rest of k.
++fn exp_d(z: f64) -> f64 {
++    let t = z * LOG2_E_4 + SHIFT;
++    let k = t - SHIFT;
++    let r = (z - k * LN2_4_HI) - k * LN2_4_LO;
++    let mut q = FACT[5];
++    for &c in FACT[..5].iter().rev() {
++        q = q * r + c;
++    }
++    let p = 1.0 + (r + r * r * q);
++    // The low bits of t are k plus 2^51. With 4 * 1023 more, they shift to
++    // floor(k/4) + 1023 and leave the rest of k in the two lowest.
++    let u = t.to_bits().wrapping_add(4092);
++    let root = match u & 3 {
++        0 => 1.0,
++        1 => ROOTS[0],
++        2 => ROOTS[1],
++        _ => ROOTS[2],
++    };
++    p * root * f64::from_bits(u >> 2 << 52)
++}
++
++/// ln x for a finite x > 0. x = 2^e m with m from 1/sqrt(2) to sqrt(2),
++/// and ln m = 2 atanh(s) with s = (m - 1) / (m + 1).
++fn ln_d(x: f32) -> f64 {
++    let (mut u, mut e) = (x.to_bits(), -127);
++    if u < 0x0080_0000 {
++        // A subnormal x times 2^23 is normal.
++        u = (x * 8388608.0).to_bits();
++        e -= 23;
++    }
++    e += (u >> 23) as i32;
++    let mut m = (u & 0x007F_FFFF) | 0x3F80_0000;
++    // Above the f32 below sqrt(2), m is halved.
++    if m > 0x3FB5_04F3 {
++        m -= 0x0080_0000;
++        e += 1;
++    }
++    let f = f32::from_bits(m) as f64 - 1.0;
++    let s = f / (2.0 + f);
++    let z = s * s;
++    let mut q = ODD[8];
++    for &c in ODD[..8].iter().rev() {
++        q = q * z + c;
++    }
++    let s2 = s + s;
++    e as f64 * LN2 + (s2 + s2 * (z * q))
++}
++
++/// The IR's exp in f32.
++pub fn exp_f32(x: f32) -> f32 {
++    let z = x as f64;
++    // A NaN compares false, so it leaves as -160.
++    let z = if z > -160.0 { z } else { -160.0 };
++    let z = if z < 100.0 { z } else { 100.0 };
++    let y = exp_d(z) as f32;
++    if x.is_nan() { x + x } else { y }
++}
++
++/// The IR's log in f32.
++pub fn ln_f32(x: f32) -> f32 {
++    let ok = x > 0.0 && x < f32::INFINITY;
++    let y = ln_d(if ok { x } else { 1.0 }) as f32;
++    match () {
++        _ if x.is_nan() => x + x,
++        _ if x < 0.0 => f32::NAN,
++        _ if x == 0.0 => f32::NEG_INFINITY,
++        _ if x == f32::INFINITY => x,
++        _ => y,
++    }
++}
++
++/// The IR's pow in f32, with the cases of C99's `powf` for zeros,
++/// infinities and NaNs. An exponent of 2 gives `x * x`, one of 1 `x` and
++/// one of -1 `1 / x`, which the gradients of squares and reciprocals need.
++pub fn pow_f32(x: f32, y: f32) -> f32 {
++    if y == 2.0 {
++        return x * x;
++    }
++    if y == 1.0 {
++        return x;
++    }
++    if y == -1.0 {
++        return 1.0 / x;
++    }
++    if y == 0.0 || x == 1.0 {
++        return 1.0;
++    }
++    if x.is_nan() || y.is_nan() {
++        return x + y;
++    }
++    let (ax, ay) = (x.abs(), y.abs());
++    // From 2^24 on every f32 is an even integer.
++    let int = ay >= 16777216.0 || ay as i32 as f32 == ay;
++    let odd = ay < 16777216.0 && int && ay as i32 & 1 == 1;
++    let neg = odd && x.is_sign_negative();
++    if ay == f32::INFINITY {
++        return match () {
++            _ if ax == 1.0 => 1.0,
++            _ if (ax < 1.0) == (y > 0.0) => 0.0,
++            _ => f32::INFINITY,
++        };
++    }
++    if ax == 0.0 || ax == f32::INFINITY {
++        let r = if (ax == 0.0) == (y < 0.0) {
++            f32::INFINITY
++        } else {
++            0.0
++        };
++        return if neg { -r } else { r };
++    }
++    if x < 0.0 && !int {
++        return f32::NAN;
++    }
++    let l = ln_d(ax) * y as f64;
++    let l = if l > -160.0 { l } else { -160.0 };
++    let r = exp_d(if l < 100.0 { l } else { 100.0 }) as f32;
++    if neg { -r } else { r }
++}
++
++/// |x| = (4j + n) pi/2 + r with |r| <= pi/4, as `(r, n)`, for a finite x.
++/// From pi/4 on x = M 2^E with a 24-bit integer M, and x 2/pi modulo 4 is
++/// M times the 128 bits of 2/pi from where they add less than 4, shifted.
++fn reduce(x: f32) -> (f64, u32) {
++    let bits = x.to_bits() & 0x7FFF_FFFF;
++    if bits <= 0x3F49_0FDB {
++        return (f32::from_bits(bits) as f64, 0);
++    }
++    let m = ((bits & 0x007F_FFFF) | 0x0080_0000) as u64;
++    let e = (bits >> 23) as i32 - 150;
++    // The first bit of 2/pi that the product needs, counted from 0.
++    let first = (e - 2).max(0) as usize;
++    let (word, shift) = (first / 32, first % 32);
++    let w: [u32; 4] = std::array::from_fn(|j| {
++        let next = TWO_PI.get(word + j + 1).map_or(0, |&n| n as u64);
++        (((TWO_PI[word + j] as u64) << 32 | next) << shift >> 32) as u32
++    });
++    // The product of 152 bits, in five words from the top.
++    let mut p = [0u32; 5];
++    let mut carry = 0u64;
++    for j in (0..4).rev() {
++        let t = m * w[j] as u64 + carry;
++        p[j + 1] = t as u32;
++        carry = t >> 32;
++    }
++    p[0] = carry as u32;
++    // Bits of the integer part at the top: the product is M W 2^(E - first
++    // - 128).
++    let top = (160 + e - first as i32 - 128) as u32;
++    let mut n = shl(&mut p, top);
++    // The part after the point, from -1/2 to 1/2: above 1/2 it is that
++    // minus 1, and n is one more.
++    let neg = p[0] >> 31 == 1;
++    if neg {
++        n += 1;
++        let mut carry = 1u64;
++        for v in p.iter_mut().rev() {
++            let t = (!*v) as u64 + carry;
++            *v = t as u32;
++            carry = t >> 32;
++        }
++    }
++    let lead = p.iter().position(|&v| v != 0).unwrap_or(4);
++    let zeros = lead as u32 * 32 + p[lead].leading_zeros().min(31);
++    shl(&mut p, zeros);
++    let high = (p[0] as u64) << 32 | p[1] as u64;
++    let scale = f64::from_bits(((1023 - 64 - zeros as i64) as u64) << 52);
++    let r = high as f64 * scale * PI_2;
++    (if neg { -r } else { r }, n & 3)
++}
++
++/// Shifts the 160 bits of `p` left by `by` and gives the two bits that leave
++/// it last.
++fn shl(p: &mut [u32; 5], by: u32) -> u32 {
++    let mut out = 0u32;
++    for _ in 0..by / 32 {
++        out = p[0];
++        p.copy_within(1.., 0);
++        p[4] = 0;
++    }
++    let s = by % 32;
++    if s > 0 {
++        out = p[0] >> (32 - s) | out << s;
++        for j in 0..5 {
++            let next = if j < 4 { p[j + 1] >> (32 - s) } else { 0 };
++            p[j] = p[j] << s | next;
++        }
++    }
++    out & 3
++}
++
++/// The coefficients of sin r / r - 1 and of cos r - 1 as polynomials of
++/// r^2, from the highest power.
++const SIN: [f64; 7] = [
++    -7.647163731819816e-13,
++    1.6059043836821613e-10,
++    -2.505210838544172e-08,
++    2.7557319223985893e-06,
++    -0.0001984126984126984,
++    0.008333333333333333,
++    -0.16666666666666666,
++];
++const COS: [f64; 8] = [
++    4.779477332387385e-14,
++    -1.1470745597729725e-11,
++    2.08767569878681e-09,
++    -2.755731922398589e-07,
++    2.48015873015873e-05,
++    -0.001388888888888889,
++    0.041666666666666664,
++    -0.5,
++];
++
++/// sin r and cos r for |r| <= pi/4.
++fn sin_cos(r: f64) -> (f64, f64) {
++    let z = r * r;
++    let s = SIN[1..].iter().fold(SIN[0], |a, &c| a * z + c);
++    let c = COS[1..].iter().fold(COS[0], |a, &c| a * z + c);
++    (r + r * z * s, 1.0 + z * c)
++}
++
++/// The IR's sin in f32.
++pub fn sin_f32(x: f32) -> f32 {
++    if !x.is_finite() {
++        return x - x;
++    }
++    let (r, n) = reduce(x);
++    let (s, c) = sin_cos(r);
++    let y = [s, c, -s, -c][n as usize] as f32;
++    f32::from_bits(y.to_bits() ^ (x.to_bits() & 0x8000_0000))
++}
++
++/// The IR's cos in f32.
++pub fn cos_f32(x: f32) -> f32 {
++    if !x.is_finite() {
++        return x - x;
++    }
++    let (r, n) = reduce(x);
++    let (s, c) = sin_cos(r);
++    [c, -s, -c, s][n as usize] as f32
++}
+diff --git a/crates/frugl-codegen-cuda/src/frugl_cuda.h b/crates/frugl-codegen-cuda/src/frugl_cuda.h
+index 182029f4..6c4c6927 100644
+--- a/crates/frugl-codegen-cuda/src/frugl_cuda.h
++++ b/crates/frugl-codegen-cuda/src/frugl_cuda.h
+@@ -374,6 +374,85 @@ FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
+     return frugl_cuda_to_f16(x);
+ }
+ 
++/* The GEMMs of a step with the same bits as the processor run here and not
++ * in cuBLAS, so that each value of C has the bits that frugl_sgemm of
++ * frugl_rt.h gives it with FRUGL_SAME_BITS: one chain of fused multiply-adds over k from the first value
++ * on, which starts from 0, or from beta * C if beta is not 0. A row of A is
++ * multiplied by alpha first. Each block of 128 threads computes a tile of
++ * 64 x 64 values of C of one batch, 4 rows and 8 columns in each thread, and
++ * reads A and B 16 values of k at a time into shared memory. A row of a
++ * tile has one value more than it uses, so that the threads of a warp
++ * that store a column of it store to different banks. */
++#define FRUGL_CUDA_TILE 64
++#define FRUGL_CUDA_DEPTH 16
++FRUGL_CUDA_KERNEL void frugl_cuda_chain_k(int ta, int tb, int mm, int n, int k, float alpha,
++                                          const float *a, int lda, long sa, const float *b,
++                                          int ldb, long sb, float beta, float *c, int ldc,
++                                          long sc, unsigned across)
++{
++    enum { T = FRUGL_CUDA_TILE, D = FRUGL_CUDA_DEPTH };
++    FRUGL_SHARED float ta_[D][T + 1], tb_[D][T + 1];
++    unsigned per = across * (((unsigned)mm + T - 1) / T), s, q, l, i, j;
++    long p = blockIdx.x / per;
++    int i0 = (int)(blockIdx.x % per / across) * T, j0 = (int)(blockIdx.x % across) * T;
++    /* The first of the 4 rows and of the 8 columns, 8 apart, of this thread. */
++    int y = i0 + (int)threadIdx.x / 8 * 4, x = j0 + (int)threadIdx.x % 8;
++    FRUGL_REGS(float, acc, 32);
++    a += p * sa, b += p * sb, c += p * sc;
++    FRUGL_PHASE(0) {
++        FRUGL_UNROLL_ALL
++        for (i = 0; i < 4; i++)
++            FRUGL_UNROLL_ALL
++            for (j = 0; j < 8; j++) {
++                int r = y + (int)i, col = x + 8 * (int)j;
++                acc[8 * i + j] = beta != 0.0f && r < mm && col < n
++                                     ? beta * c[(long)r * ldc + col]
++                                     : 0.0f;
++            }
++    }
++    FRUGL_STEPS(s, 1, 2, ((unsigned)k + D - 1) / D) {
++        FRUGL_PHASE(1 + 2 * (int)s) {
++            /* Value e of each tile, along the rows of A and B as stored. */
++            for (q = 0; q < T * D / 128; q++) {
++                unsigned e = threadIdx.x + 128 * q;
++                unsigned ia = ta ? e % T : e / D, la = ta ? e / T : e % D;
++                unsigned jb = tb ? e / D : e % T, lb = tb ? e % D : e / T;
++                int r = i0 + (int)ia, col = j0 + (int)jb;
++                int kl = (int)(s * D + la), kb = (int)(s * D + lb);
++                float v = r < mm && kl < k
++                              ? a[ta ? (long)kl * lda + r : (long)r * lda + kl]
++                              : 0.0f;
++                ta_[la][ia] = alpha != 1.0f ? alpha * v : v;
++                tb_[lb][jb] = col < n && kb < k
++                                  ? b[tb ? (long)col * ldb + kb : (long)kb * ldb + col]
++                                  : 0.0f;
++            }
++        }
++        FRUGL_SYNC;
++        FRUGL_PHASE(2 + 2 * (int)s) {
++            unsigned d = (unsigned)k - s * D < D ? (unsigned)k - s * D : D;
++            for (l = 0; l < d; l++)
++                FRUGL_UNROLL_ALL
++                for (i = 0; i < 4; i++)
++                    FRUGL_UNROLL_ALL
++                    for (j = 0; j < 8; j++)
++                        acc[8 * i + j] = fmaf(ta_[l][(unsigned)(y - i0) + i],
++                                              tb_[l][(unsigned)(x - j0) + 8 * j], acc[8 * i + j]);
++        }
++        FRUGL_SYNC;
++    }
++    FRUGL_PHASE(1 + 2 * (int)(((unsigned)k + D - 1) / D)) {
++        FRUGL_UNROLL_ALL
++        for (i = 0; i < 4; i++)
++            FRUGL_UNROLL_ALL
++            for (j = 0; j < 8; j++) {
++                int r = y + (int)i, col = x + 8 * (int)j;
++                if (r < mm && col < n)
++                    c[(long)r * ldc + col] = acc[8 * i + j];
++            }
++    }
++}
++
+ #if !defined(FRUGL_KERNELS_ONLY)
+ 
+ /* The place of a persistent tensor in the arena. */
+@@ -889,6 +968,24 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
+                        (const float *)(m->dev + b), ldb, sb, beta, (float *)(m->dev + c), ldc, sc);
+ }
+ 
++/* frugl_cuda_gemm in frugl_cuda_chain_k, for a step with the same bits as
++ * the processor. */
++static inline void frugl_cuda_gemm_same(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
++                                        int n, int k, float alpha, size_t a, int lda, long sa,
++                                        size_t b, int ldb, long sb, float beta, size_t c,
++                                        int ldc, long sc)
++{
++    unsigned across = ((unsigned)n + FRUGL_CUDA_TILE - 1) / FRUGL_CUDA_TILE;
++    unsigned down = ((unsigned)mm + FRUGL_CUDA_TILE - 1) / FRUGL_CUDA_TILE;
++    if (batch > 0 && mm > 0 && n > 0)
++        FRUGL_LAUNCH(m, frugl_cuda_chain_k, (unsigned)batch * across * down, 128,
++                     2 + 2 * ((k + FRUGL_CUDA_DEPTH - 1) / FRUGL_CUDA_DEPTH),
++                     (ta, tb, mm, n, k, alpha, (const float *)(m->dev + a), lda, sa,
++                      (const float *)(m->dev + b), ldb, sb, beta, (float *)(m->dev + c), ldc, sc,
++                      across));
++    frugl_cuda_check(m);
++}
++
+ /* The memory of at least `floats` f32 values that GEMMs keep a widened B
+  * and an A in f16 in, or NULL after a failure. `wide_bytes` in lib.rs
+  * says how large the GEMMs of a model make it, so the GEMMs that call
