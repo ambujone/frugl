@@ -129,6 +129,7 @@ static int frugl_cuda_phase;
 #define __global__ FRUGL_KERNEL
 /* A kernel of this header. */
 #define FRUGL_CUDA_KERNEL __global__
+#define FRUGL_CUDA_LONG
 #define FRUGL_SHARED static
 #define FRUGL_PHASE(n) if (frugl_cuda_phase == (n))
 #define FRUGL_SYNC
@@ -166,6 +167,7 @@ static int frugl_cuda_phase;
 /* The kernels are in the other half. Here they only give the types of
  * their arguments, so what they call needs to compile and never runs. */
 #define FRUGL_CUDA_KERNEL static inline
+#define FRUGL_CUDA_LONG
 #define FRUGL_SHARED static
 #define FRUGL_SYNC
 #define FRUGL_UNROLL_ALL
@@ -189,6 +191,9 @@ static inline void atomicMax(unsigned *p, unsigned v)
 #else
 #define FRUGL_CUDA_KERNEL __global__ static
 #endif
+/* Before the name of a kernel with blocks of 1024 threads. The compiler then
+ * gives a thread no more registers than the GPU has for that many. */
+#define FRUGL_CUDA_LONG __launch_bounds__(1024)
 #define FRUGL_SHARED __shared__
 #define FRUGL_SYNC __syncthreads()
 /* Unrolls the loop after it, so that its arrays can be registers. */

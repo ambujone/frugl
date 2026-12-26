@@ -124,6 +124,10 @@ pub fn host_half(name: &str) -> String {
 /// What starts the line of a generated kernel, before its name.
 const KERNEL: &str = "FRUGL_CUDA_KERNEL void ";
 
+/// What comes between the two for a kernel with blocks of more than
+/// [`BLOCK`] threads.
+const LONG: &str = "FRUGL_CUDA_LONG ";
+
 /// The name of the kernel with the arguments and body `text`: its FNV-1a
 /// hash.
 fn kernel_name(text: &str) -> String {
@@ -140,10 +144,8 @@ pub fn kernels(source: &str) -> impl Iterator<Item = (&str, &str)> {
         let text = &source[at..];
         let end = text.find("\n}\n").expect("a kernel ends with a brace") + 3;
         let name = &text[KERNEL.len()..end];
-        (
-            &name[..name.find('(').expect("a kernel has arguments")],
-            &text[..end],
-        )
+        let name = &name[..name.find('(').expect("a kernel has arguments")];
+        (name.strip_prefix(LONG).unwrap_or(name), &text[..end])
     })
 }
 
@@ -353,11 +355,12 @@ pub fn emit_sending(
 
     // The functions with their names and the lines of the step that run
     // the kernels.
-    let mut fns: Vec<(String, String)> = Vec::new();
+    let mut fns: Vec<(String, String, &str)> = Vec::new();
     let mut seen: HashMap<String, String> = HashMap::new();
     let mut run = |k: kernel::Kernel| {
         let f = seen.entry(k.text).or_insert_with_key(|text| {
-            fns.push((kernel_name(text), text.clone()));
+            let long = if k.block > BLOCK { LONG } else { "" };
+            fns.push((kernel_name(text), text.clone(), long));
             kernel_name(text)
         });
         let offsets: String = k.offsets.iter().map(|o| format!(", {o}L")).collect();
@@ -557,8 +560,8 @@ pub fn emit_sending(
     }
     w.push_str(&host.source);
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
-    for (f, text) in &fns {
-        writeln!(w, "{KERNEL}{f}{text}").unwrap();
+    for (f, text, long) in &fns {
+        writeln!(w, "{KERNEL}{long}{f}{text}").unwrap();
     }
 
     if ahead.is_some() {

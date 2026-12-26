@@ -2952,6 +2952,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         wide(sweep(1, 8, 40, 1030, false, true)),
         // A long k, as over a long cache: blocks of 1024 threads.
         f16(sweep(2, 2, 128, 2100, false, false)),
+        sweep(2, 4, 256, 4100, false, false),
         wide(f16(sweep(1, 8, 40, 2048, false, false))),
         // With a C of many rows, widened for cuBLAS.
         f16(sweep(1, 129, 257, 95, false, true)),

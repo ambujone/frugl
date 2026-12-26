@@ -270,6 +270,28 @@ fn the_last_arena_frees_the_cublas_handle() {
     );
 }
 
+/// A kernel with more threads in a block than others tells the compiler, which
+/// could else give each thread more registers than the GPU has for them.
+#[test]
+fn a_kernel_with_long_blocks_says_so() {
+    let src = "input a: f32[2,4,4096]\n\
+               input b: f32[2,4096,64]\n\
+               %a = input(a) : f32[2,4,4096]\n\
+               %b = input(b) : f32[2,4096,64]\n\
+               %c = matmul(%a, %b) : f32[2,4,64]\n\
+               output c = %c\n";
+    let files = files("long", src);
+    let source = &files.iter().find(|f| f.0 == "long.cu").unwrap().1;
+    let (_, launch) = source.split_once("FRUGL_LAUNCH(m_, ").unwrap();
+    let mut launch = launch.split(", ");
+    let (name, block) = (launch.next().unwrap(), launch.nth(1).unwrap());
+    assert_eq!(block, "1024", "{source}");
+    let long = format!("FRUGL_CUDA_KERNEL void FRUGL_CUDA_LONG {name}(");
+    assert!(source.contains(&long), "{source}");
+    let names: Vec<&str> = frugl_codegen_cuda::kernels(source).map(|k| k.0).collect();
+    assert_eq!(names, [name]);
+}
+
 /// A step on several GPUs that sends the sum of `t` makes its exchange in
 /// the GPU's part of the arena, without the weight in host memory.
 #[test]
