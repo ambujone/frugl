@@ -401,7 +401,9 @@ of a step compile at the same time, like the parts of a C step. The library
 NVRTC of the toolkit or of a Python package compiles the kernels in frugl's
 own process (`crates/frugl-train/src/nvrtc.rs`), which takes less time than
 `nvcc`, and `cc` the host code, which then calls the
-NVIDIA driver through `frugl_driver.h`. A kernel is
+NVIDIA driver through `frugl_driver.h`. `nvcc` of the toolkit compiles both
+for GPUs of different kinds and if `NVCC_PREPEND_FLAGS`,
+`NVCC_APPEND_FLAGS` or `NVCC_CCBIN` is set. A kernel is
 named by a hash of its text, so a changed model finds the kernels it has
 in common with earlier ones in the cache
 (`crates/frugl-train/src/kernels.rs`) and compiles the new ones in batches

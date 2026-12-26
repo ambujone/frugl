@@ -26,7 +26,7 @@
 use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, write_parts};
 use crate::encoder::Values;
 use crate::grams;
-use crate::kernels::Pieces;
+use crate::kernels::{NVCC_VARS, Pieces};
 use crate::kv::{CLASSES, Cache, DRAW as DRAWN, PICKED, SORTED as SORTS, UNIFORM};
 use crate::learned::{Base, Learned};
 use crate::nvrtc::Nvrtc;
@@ -209,7 +209,7 @@ pub fn cuda_compiler() -> &'static str {
 
 /// The libraries that build a CUDA step, or `None` if `nvcc` does. NVRTC of
 /// its toolkit compiles the same kernels in less time, but for one kind of
-/// GPU. Looks once, since it runs `nvcc` or Python.
+/// GPU and without what the user sets for `nvcc`. Looks once, since it runs `nvcc` or Python.
 fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
     static TOOLS: OnceLock<Result<Option<Nvrtc>, String>> = OnceLock::new();
     let find = || {
@@ -223,12 +223,13 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
         let (driver, gpus) = cuda_gpus()?;
         let nvcc = Command::new("nvcc").arg("--version").output();
         if nvcc.is_ok_and(|o| o.status.success()) {
-            let same = gpus.iter().all(|g| *g == gpus[0]);
-            let dirs = std::env::var_os("PATH")
-                .filter(|_| same)
-                .unwrap_or_default();
-            let nvcc = std::env::split_paths(&dirs).map(|dir| dir.join("nvcc"));
-            let nvcc = nvcc.into_iter().find(|p| p.is_file());
+            let set = |var| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+            if gpus.iter().any(|g| *g != gpus[0]) || NVCC_VARS.into_iter().any(set) {
+                return Ok(None);
+            }
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut nvcc = std::env::split_paths(&path).map(|dir| dir.join("nvcc"));
+            let nvcc = nvcc.find(|p| p.is_file());
             return Ok(nvcc.and_then(|nvcc| Nvrtc::of_toolkit(&nvcc, driver, gpus[0])));
         }
         Nvrtc::find(driver, gpus[0]).map(Some)

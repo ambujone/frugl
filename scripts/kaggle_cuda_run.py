@@ -158,7 +158,8 @@ def losses(env=None):
 
 def driver_only():
     """Compares tiny built with nvcc and without the CUDA toolkit."""
-    want, _ = losses()
+    # With flags for nvcc, NVRTC of the toolkit does not take its place.
+    want, _ = losses({**os.environ, "NVCC_APPEND_FLAGS": "-w"})
     packages = {"CUDA 12": "nvidia-cublas-cu12"}
     query = "nvidia-smi --query-gpu=driver_version --format=csv,noheader"
     driver = subprocess.run(query, shell=True, stdout=subprocess.PIPE, text=True).stdout
