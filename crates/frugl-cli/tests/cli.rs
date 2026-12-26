@@ -5191,6 +5191,9 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
              the step's working memory\n"
         )
     );
+    // A group of one reply learns nothing, so there is no advice to take it.
+    let (ok, text) = fit(&[&[&config[..], "--budget", "120MiB"][..], &grpo].concat());
+    assert!(!ok && !text.contains("--batch 1"), "{text}");
     // A model with Gated DeltaNet layers samples one reply after another.
     let qwen = concat!(
         env!("CARGO_MANIFEST_DIR"),
