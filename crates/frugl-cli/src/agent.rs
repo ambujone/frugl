@@ -106,7 +106,7 @@ impl<'a> AgentServer<'a> {
                 }
                 for (p, text) in live.iter_mut().zip(&mut texts) {
                     if let Some(done) = p.as_mut().and_then(AgentProcess::ended) {
-                        *text = done;
+                        *text = (done.stdout, done.stderr);
                         *p = None;
                         last = Instant::now();
                     }

@@ -9,11 +9,13 @@
 use crate::io_message;
 use crate::reward::os;
 use crate::{RowLogits, Widths};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Child, Stdio};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::process::{Child, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// Tokens that the model read and wrote one after another.
 #[derive(Clone, PartialEq, Debug)]
@@ -91,11 +93,27 @@ impl std::fmt::Debug for Agents<'_> {
     }
 }
 
+/// How long the output of an agent that ended may stay open. Only a process
+/// that left its group, or on Windows one that it left behind, holds it.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// What an agent that ended left.
+pub struct AgentEnd {
+    pub stdout: String,
+    pub stderr: String,
+    pub status: ExitStatus,
+}
+
 /// A running agent. Dropping it stops the command and every process it
 /// started.
 pub struct AgentProcess {
     child: Child,
-    done: Receiver<(String, String)>,
+    /// What it wrote to stdout and to stderr so far.
+    written: [Arc<Mutex<Vec<u8>>>; 2],
+    /// Has no sender once both are closed.
+    open: Receiver<()>,
+    /// How the command ended and when.
+    exit: Option<(ExitStatus, Instant)>,
 }
 
 impl AgentProcess {
@@ -119,7 +137,7 @@ impl AgentProcess {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("the agent command `{command}`: {}", io_message(&e)))?;
-        let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             return Err(format!("the agent command `{command}` has no pipes"));
@@ -130,39 +148,87 @@ impl AgentProcess {
             // An agent may not read all of it.
             let _ = stdin.write_all(prompt.as_bytes());
         });
-        let errors = thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = stderr.read_to_end(&mut text);
-            String::from_utf8_lossy(&text).trim().to_string()
-        });
-        let (send, done) = mpsc::channel();
-        thread::spawn(move || {
-            let mut text = Vec::new();
-            let _ = stdout.read_to_end(&mut text);
-            let text = String::from_utf8_lossy(&text).into_owned();
-            let _ = send.send((text, errors.join().unwrap_or_default()));
-        });
-        Ok(AgentProcess { child, done })
+        let (send, open) = mpsc::channel();
+        let written = [collect(stdout, send.clone()), collect(stderr, send)];
+        Ok(AgentProcess {
+            child,
+            written,
+            open,
+            exit: None,
+        })
     }
 
-    /// What the agent wrote to stdout and to stderr, once it has ended.
-    pub fn ended(&mut self) -> Option<(String, String)> {
-        match self.done.try_recv() {
-            Ok(out) => {
-                let _ = self.child.wait();
-                Some(out)
+    /// Whether the command ended. What it left running ends with it.
+    fn exited(&mut self) -> bool {
+        if self.exit.is_none()
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            // The id names the group as long as a process is in it. Windows
+            // finds no process by a parent that ended.
+            if cfg!(unix) {
+                os::kill_all(&mut self.child);
             }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Default::default()),
+            self.exit = Some((status, Instant::now()));
         }
+        self.exit.is_some()
     }
+
+    /// Stops the command and every process it started. Returns whether it
+    /// still ran. [`AgentProcess::ended`] then gives what it wrote so far.
+    pub fn stop(&mut self) -> bool {
+        let runs = !self.exited();
+        if runs {
+            os::kill_all(&mut self.child);
+        }
+        runs
+    }
+
+    /// What the agent wrote and how it ended, once it has.
+    pub fn ended(&mut self) -> Option<AgentEnd> {
+        self.exited();
+        let (status, at) = self.exit?;
+        let closed = self.open.try_recv() == Err(TryRecvError::Disconnected);
+        if !closed && at.elapsed() < GRACE {
+            return None;
+        }
+        let [stdout, stderr] = self.written.each_ref().map(|w| {
+            let text = w.lock().unwrap_or_else(PoisonError::into_inner);
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        Some(AgentEnd {
+            stdout,
+            stderr,
+            status,
+        })
+    }
+}
+
+/// Reads `pipe` to its end on a thread, which then drops `open`. The text can
+/// be read meanwhile.
+fn collect(mut pipe: impl Read + Send + 'static, open: Sender<()>) -> Arc<Mutex<Vec<u8>>> {
+    let text = Arc::new(Mutex::new(Vec::new()));
+    let to = Arc::clone(&text);
+    thread::spawn(move || {
+        let _open = open;
+        let mut chunk = [0; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(n) => {
+                    let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
+                    to.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    });
+    text
 }
 
 impl Drop for AgentProcess {
     fn drop(&mut self) {
-        // One that ended was waited for and its id may name another process.
-        if matches!(self.child.try_wait(), Ok(None)) {
-            os::kill_all(&mut self.child);
+        if self.stop() {
             let _ = self.child.wait();
         }
     }
@@ -188,5 +254,44 @@ mod tests {
         assert_eq!(run.rows[1], AgentRow::new(&[1, 2, 4, 5], &[7]));
         assert_eq!(run.rows[2], AgentRow::new(&[1, 2, 4, 5], &[8]));
         assert_eq!(run.written(), 5);
+    }
+
+    /// Waits until `p` ended, for at most ten seconds.
+    #[cfg(unix)]
+    fn end(p: &mut AgentProcess) -> AgentEnd {
+        let start = Instant::now();
+        loop {
+            if let Some(end) = p.ended() {
+                return end;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "it did not end");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A process that the agent leaves behind holds its output open.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_ends_with_its_shell_and_ends_what_it_left() {
+        let run = |command: &str| AgentProcess::start(command, Path::new(""), "", "url").unwrap();
+        let start = Instant::now();
+        let file = std::env::temp_dir().join(format!("frugl-left-{}", std::process::id()));
+        let helper = format!("(sleep 2; echo late > '{}'; sleep 60)", file.display());
+        let left = end(&mut run(&format!(
+            "{helper} & echo half; echo why >&2; exit 3"
+        )));
+        assert_eq!(left.status.code(), Some(3));
+        assert_eq!([left.stdout, left.stderr], ["half\n", "why\n"]);
+        thread::sleep(Duration::from_secs(3).saturating_sub(start.elapsed()));
+        assert!(!file.exists(), "it still runs");
+        // One that is stopped gives what it wrote.
+        let mut p = run("echo half; sleep 60; echo late");
+        while p.written[0].lock().unwrap().is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p.ended().is_none() && p.stop());
+        let stopped = end(&mut p);
+        assert!(!stopped.status.success());
+        assert_eq!(stopped.stdout, "half\n");
     }
 }
