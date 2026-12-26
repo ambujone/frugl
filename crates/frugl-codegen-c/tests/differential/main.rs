@@ -583,38 +583,35 @@ fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<(), Failure> {
     // Not every system uses the chunks of 64 in a step.
     let step = [&["-DFRUGL_CHUNK=64"], &step_flags()[..]].concat();
     for flags in [&["-DFRUGL_CHUNK=1"][..], &["-DFRUGL_CHUNK=16"], &step] {
-        let mut cc = Command::new(frugl_codegen_c::CC);
-        cc.current_dir(dir);
-        cc.args([
-            "-std=c99",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-pedantic",
-            "-O2",
-        ]);
-        cc.args(flags);
-        cc.args([
-            "-DFRUGL_GEMM_PORTABLE",
-            "m.c",
-            "m_main.c",
-            "-o",
-            "m",
-            "-lm",
-            "-pthread",
-        ]);
-        for threads in 0..=if on_threads > 0 { 4 } else { 1 } {
-            // First the compiler, then the program on each number of threads.
+        let cc = |args: &[&str]| {
+            let mut cc = Command::new(frugl_codegen_c::CC);
+            cc.current_dir(dir);
+            cc.args([
+                "-std=c99",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-pedantic",
+                "-O2",
+            ]);
+            cc.args(flags).arg("-DFRUGL_GEMM_PORTABLE").args(args);
+            ("cc", 0, cc)
+        };
+        // ccache keeps nothing of a run that also links.
+        let builds = [
+            cc(&["-c", "m.c"]),
+            cc(&["m.o", "m_main.c", "-o", "m", "-lm", "-pthread"]),
+        ];
+        // The program on each number of threads.
+        let runs = (1..=if on_threads > 0 { 4 } else { 1 }).map(|threads| {
             let mut run = Command::new(dir.join("m"));
             run.current_dir(dir)
                 .env("FRUGL_THREADS", threads.to_string())
                 .args(["-q", "-n", &STEPS.to_string(), "--seed", &seed.to_string()])
                 .args(["--dump", "dump.bin", "--feed", "feed.bin"]);
-            let (kind, cmd) = if threads == 0 {
-                ("cc", &mut cc)
-            } else {
-                ("run", &mut run)
-            };
+            ("run", threads, run)
+        });
+        for (kind, threads, mut cmd) in builds.into_iter().chain(runs) {
             let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
             if !out.status.success() {
                 let text: String = String::from_utf8_lossy(&out.stderr)
