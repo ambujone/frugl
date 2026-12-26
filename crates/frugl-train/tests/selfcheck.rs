@@ -97,12 +97,14 @@ fn examples_pass() {
             let done = check_program(&src, Weights::Bf16, &like, c.as_ref());
             let done = done.unwrap_or_else(|e| panic!("{name}: {e}"));
             // The chip's program rounds its weights and values, so its loss
-            // is a staircase and differences check none of its gradients.
-            let steps = files[i].ends_with("chip/chip.frugl");
-            assert!(
-                steps || done.gradients > 0 && done.gradients == done.trained,
-                "{name}: {done:?}"
-            );
+            // is a staircase and differences check none of its gradients:
+            // its weights must still train.
+            let fine = if files[i].ends_with("chip/chip.frugl") {
+                done.trained > 0
+            } else {
+                done.gradients > 0 && done.gradients == done.trained
+            };
+            assert!(fine, "{name}: {done:?}");
             assert_eq!(done.compiled, c.is_some());
         }
     });
