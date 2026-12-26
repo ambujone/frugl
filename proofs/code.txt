@@ -1,0 +1,150 @@
+crates/frugl-autodiff/src/emit.rs add b0956e271447a44d
+crates/frugl-autodiff/src/emit.rs bin ce674504345555fb
+crates/frugl-autodiff/src/emit.rs broadcast f5f7ab62bfec35b9
+crates/frugl-autodiff/src/emit.rs div bc48a31da8087e39
+crates/frugl-autodiff/src/emit.rs konst f7bf5c97cebd0bf9
+crates/frugl-autodiff/src/emit.rs mul a26fed5131de2470
+crates/frugl-autodiff/src/emit.rs neg db569b970d178e93
+crates/frugl-autodiff/src/emit.rs op caf64a6268e75833
+crates/frugl-autodiff/src/emit.rs reshape bd20b60a3c1c93e2
+crates/frugl-autodiff/src/emit.rs select 1f548ad47cdb50a7
+crates/frugl-autodiff/src/emit.rs sub 57c57439979fa96c
+crates/frugl-autodiff/src/emit.rs sum a7eb2500cd8485b7
+crates/frugl-autodiff/src/emit.rs un 1658906f110bf29e
+crates/frugl-autodiff/src/gather.rs count_of_batch 200335adccc16c94
+crates/frugl-autodiff/src/gather.rs counts 11b57b9b93362c42
+crates/frugl-autodiff/src/gather.rs divisor f38a027b86398bb4
+crates/frugl-autodiff/src/gather.rs gather 025a24d168c4854b
+crates/frugl-autodiff/src/gather.rs targets 4ed11c6d2569e173
+crates/frugl-autodiff/src/rules.rs binary bfc2e2d1579a91b8
+crates/frugl-autodiff/src/rules.rs decay_mul 5e321c8a040c3969
+crates/frugl-autodiff/src/rules.rs dot c3b55446fe8d1e3b
+crates/frugl-autodiff/src/rules.rs keep_type 3a8c02eefd6245b8
+crates/frugl-autodiff/src/rules.rs matmul 516373967c3f9b43
+crates/frugl-autodiff/src/rules.rs reversed_decay 6e8eea6890071cad
+crates/frugl-autodiff/src/rules.rs share_of_max 49b7990087b695b8
+crates/frugl-autodiff/src/rules.rs softmax_bwd 1cafffee0ff0655e
+crates/frugl-autodiff/src/rules.rs sum_batch c87fd61309a79068
+crates/frugl-autodiff/src/rules.rs unary 7d59b06079f01033
+crates/frugl-autodiff/src/rules.rs unbroadcast 2117b558057931b4
+crates/frugl-autodiff/src/rules.rs vjp fa8b063931ebb079
+crates/frugl-autodiff/src/rules.rs xent_bwd 93ce1012d9134f71
+crates/frugl-autodiff/src/split.rs split_params ddcefd65aa0571d1
+crates/frugl-autodiff/src/split.rs splittable fb7afbd88ba4d5bc
+crates/frugl-codegen-c/src/emit.rs chunked 5cb7dd89eb81e4ac
+crates/frugl-codegen-c/src/emit.rs lanes e1514a3dbfd24293
+crates/frugl-codegen-c/src/emit.rs stops_at_limit d9016edc89929ce6
+crates/frugl-codegen-c/src/expr.rs bf16_bits 4569c189e04d0966
+crates/frugl-codegen-c/src/expr.rs f16_bits 8ee21d9b2f969b4c
+crates/frugl-codegen-c/src/expr.rs inst dd2f315b29943364
+crates/frugl-codegen-c/src/expr.rs literal 1fa4b601a3ae747a
+crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_load 7a237e176a84bedf
+crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_store 357a42f898aca78d
+crates/frugl-codegen-c/src/frugl_rt.h frugl_expf edc2187903461ff6
+crates/frugl-codegen-c/src/frugl_rt.h frugl_f16_load 3249bbab97490653
+crates/frugl-codegen-c/src/frugl_rt.h frugl_f16_store c4c4f99af9cf15da
+crates/frugl-codegen-c/src/frugl_rt.h frugl_f2i af6a76b5379ccc9f
+crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_block 65a7f9f0d7438970
+crates/frugl-codegen-c/src/frugl_rt.h frugl_i8_store 5e38faf0f9919663
+crates/frugl-codegen-c/src/frugl_rt.h frugl_limit 929c1c78f56699f0
+crates/frugl-codegen-c/src/frugl_rt.h frugl_maxf 4641ef0059214d3a
+crates/frugl-codegen-c/src/frugl_rt.h frugl_minf 52a56d9ddeaf67cb
+crates/frugl-codegen-c/src/frugl_rt.h frugl_tanhf 0ab59e1ec3e4d448
+crates/frugl-codegen-c/src/frugl_rt.h frugl_topf 2becd1e1dc4ac051
+crates/frugl-codegen-wgsl/src/text.rs constant 72c697f7dcce0ada
+crates/frugl-front/src/lower.rs reduce 34b28940d561b3da
+crates/frugl-kernels/src/loops.rs constant daf7e4168cfc8a0b
+crates/frugl-plan/src/inplace.rs copy_of eeef333d5a76a9c6
+crates/frugl-plan/src/inplace.rs drop_buffers 9bb5b71e20576b84
+crates/frugl-plan/src/inplace.rs limit_span f27b8078e3f3506a
+crates/frugl-plan/src/inplace.rs matrix_span 789de77df835d1cf
+crates/frugl-plan/src/inplace.rs range 3d97a3ac1eceaf20
+crates/frugl-plan/src/inplace.rs retarget 19a3ad55086810ca
+crates/frugl-plan/src/inplace.rs safe b15bf1b1ed8e7b98
+crates/frugl-plan/src/inplace.rs span c21e9ce80b3266de
+crates/frugl-plan/src/inplace.rs spans 75a311ee63c21331
+crates/frugl-plan/src/inplace.rs update_in_place 1bab3d68f535fa63
+crates/frugl-plan/src/inplace.rs writer 0afe04344df7f40a
+crates/frugl-plan/src/pieces.rs back 0fecb444791d7150
+crates/frugl-plan/src/pieces.rs build 56bc086104ae2564
+crates/frugl-plan/src/pieces.rs by_row 2a7240e4f400be5f
+crates/frugl-plan/src/pieces.rs free 7f6e3aa3ec74f9c1
+crates/frugl-plan/src/pieces.rs is_cut 2e45eed2ac7b2086
+crates/frugl-plan/src/pieces.rs is_wide a6ac3e3e778053b0
+crates/frugl-plan/src/pieces.rs on 20212429d76630b5
+crates/frugl-plan/src/pieces.rs pieces d74e5069926c7340
+crates/frugl-plan/src/pieces.rs pieces_of 62a12046ec01d3ac
+crates/frugl-plan/src/pieces.rs place 294a94549992e08f
+crates/frugl-plan/src/pieces.rs products 5f8b928f3231d6aa
+crates/frugl-sched/src/copies.rs apply 2af17e252d3ade5a
+crates/frugl-sched/src/copies.rs of 331faf1b463a356a
+crates/frugl-sched/src/copies.rs store_in_place f7f6f15a5726ab3d
+crates/frugl-sched/src/kir.rs one_to_one ec362ec4ae11fbdb
+crates/frugl-sched/src/kir.rs splits d12398d55a53fd35
+crates/frugl-sched/src/merge.rs accesses 009c0b64a8f549b0
+crates/frugl-sched/src/merge.rs append f2334cb742fa6ca2
+crates/frugl-sched/src/merge.rs merge a3247d71fce8a037
+crates/frugl-sched/src/merge.rs outermost 67c987c75e55dd06
+crates/frugl-sched/src/merge.rs same 0963a484b7adeabc
+crates/frugl-sched/src/near.rs gather 27e1d8ae89447862
+crates/frugl-sched/src/near.rs of 35f61dca6e23e921
+crates/frugl-sched/src/parts.rs extents f76b84bed780e738
+crates/frugl-sched/src/parts.rs in_parts 939e981667949c70
+crates/frugl-sched/src/parts.rs large 09d0b4dcfac7cfb2
+crates/frugl-sched/src/parts.rs loops de90413b3863bc14
+crates/frugl-sched/src/parts.rs matrices 47db75e11d3ddb19
+crates/frugl-sched/src/parts.rs never_in_parts cfea4af6f60d99b4
+crates/frugl-sched/src/parts.rs of ce274569cd49f905
+crates/frugl-sched/src/parts.rs part 90856663991e68e2
+crates/frugl-sched/src/parts.rs scores b9e1ceb81f895274
+crates/frugl-sched/src/parts.rs shift 2c9e48dc3d9a7540
+crates/frugl-sched/src/parts.rs split 5d99b1952770c9a2
+crates/frugl-sched/src/rows.rs apart 8cc0224448d3b8f2
+crates/frugl-sched/src/rows.rs independent 5a752503e1b1b57c
+crates/frugl-sched/src/rows.rs join c1485eeba7eed938
+crates/frugl-sched/src/rows.rs over 827055af97c56f47
+crates/frugl-sched/src/rows.rs rows 15167e6ea4341a81
+crates/frugl-sched/src/rows.rs start f88adc575b251c7c
+crates/frugl-sched/src/schedule.rs batch_stride 17f339ce431a48ea
+crates/frugl-sched/src/schedule.rs boxed 19d9adf625c15d3e
+crates/frugl-sched/src/schedule.rs cache_mask d46f3554637f94bf
+crates/frugl-sched/src/schedule.rs counts_along 299d0a6683ea8198
+crates/frugl-sched/src/schedule.rs cut 7183c662b8e97268
+crates/frugl-sched/src/schedule.rs filled 9db667c192f1198c
+crates/frugl-sched/src/schedule.rs fold_batch 12affdcd9ac95733
+crates/frugl-sched/src/schedule.rs grouped f28a81f62d6f8d98
+crates/frugl-sched/src/schedule.rs is_view 3503145ddea15d54
+crates/frugl-sched/src/schedule.rs limit 7e425eb2958b2b9c
+crates/frugl-sched/src/schedule.rs masked 7322d022562e3d56
+crates/frugl-sched/src/schedule.rs masked_softmax dd0ef16b651b63e1
+crates/frugl-sched/src/schedule.rs matrix 934ecc72a1604071
+crates/frugl-sched/src/schedule.rs node fc7fcf53cde78373
+crates/frugl-sched/src/schedule.rs pick 5b9f5ca7e881802d
+crates/frugl-sched/src/schedule.rs picked 1c694f3e664045fe
+crates/frugl-sched/src/schedule.rs place 867d9f4bfc910135
+crates/frugl-sched/src/schedule.rs plain 188d84d716ed2f4f
+crates/frugl-sched/src/schedule.rs reshaped 0f604c5f179248b3
+crates/frugl-sched/src/schedule.rs stored 46bae8617a4398ee
+crates/frugl-sched/src/schedule.rs terms a86c05a2e0932b55
+crates/frugl-sched/src/schedule.rs walks_kept 8b8783e5f2d06b92
+crates/frugl-train/src/replies.rs counted bec03025ab4565fd
+crates/frugl-train/src/replies.rs head dd9e21715ed5a334
+crates/frugl-train/src/replies.rs of_batch bc5272ec3622cb30
+crates/frugl-train/src/replies.rs positions 3416010bff7d382f
+crates/frugl-train/src/replies.rs zero_where_masked 25dabad2c1ecad0d
+crates/frugl-codegen-c/src/emit.rs addr is there 2 times
+crates/frugl-codegen-c/src/emit.rs new is there 2 times
+crates/frugl-plan/src/pieces.rs pieces is there 2 times
+crates/frugl-plan/src/order.rs of is there 2 times
+crates/frugl-plan/src/fit.rs fit is there 2 times
+crates/frugl-plan/src/fit.rs fmt is there 2 times
+crates/frugl-plan/src/fit.rs make is there 2 times
+crates/frugl-plan/src/fit.rs started_early is there 2 times
+crates/frugl-plan/src/quant.rs dequantize is there 2 times
+crates/frugl-plan/src/quant.rs quantize is there 2 times
+crates/frugl-sched/src/parts.rs of is there 2 times
+crates/frugl-sched/src/kir.rs index is there 2 times
+crates/frugl-sched/src/kir.rs work is there 2 times
+crates/frugl-sched/src/copies.rs of is there 2 times
+crates/frugl-sched/src/schedule.rs whole is there 2 times
+crates/frugl-sched/src/half.rs factors is there 2 times
