@@ -679,14 +679,14 @@ trained there with `--portable-gemm` has the same bits as one that `cc` compiled
 with `--portable-gemm`. There are no other dependencies.
 
 ```
-frugl check examples/mlp.fgir
+frugl check docs/compiler/mlp.fgir
 frugl check examples/gpt2-124m/gpt2.frugl
 frugl fmt examples/tiny/tiny.frugl
 frugl lower examples/tiny/tiny.frugl
-frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
-frugl grad examples/mlp_forward.fgir --opt sgd
+frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+frugl grad docs/compiler/mlp_forward.fgir --opt sgd
 frugl plan examples/gpt2-124m/gpt2.frugl
-frugl build examples/mlp.fgir -o build/mlp --emit-main
+frugl build docs/compiler/mlp.fgir -o build/mlp --emit-main
 frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
 frugl train examples/tiny/tiny.frugl --save tiny.bin
 frugl train examples/tiny/tiny.frugl --backend interp
@@ -720,7 +720,7 @@ runs the kernels on that GPU. See [CUDA](#cuda).
 The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
 on macOS and Linux, and about 12 minutes on a busy laptop.
 
-`examples/mlp.fgir` is a two-layer MLP with a hand-written backward pass and
+`docs/compiler/mlp.fgir` is a two-layer MLP with a hand-written backward pass and
 one SGD step. `run` prints the loss, the predictions, the gradients and the
 updated parameters:
 
@@ -731,7 +731,7 @@ pred : f32[2,2] = [7.25, 1.625, 1.25, 2.125]
 b2 <- [-0.125, 0.9375]
 ```
 
-`examples/mlp_forward.fgir` is the same model with only the forward pass.
+`docs/compiler/mlp_forward.fgir` is the same model with only the forward pass.
 `grad` appends the backward pass and the update and prints the step graph,
 which computes the same gradients and updates as the hand-written version.
 
@@ -1381,8 +1381,10 @@ end-of-text token, then the tokens of the text. It writes uint16 tokens for
 a vocabulary of at most 65,536 tokens and uint32 tokens for a larger one.
 
 ```
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer smollm2/tokenizer.json -o smollm2/train.bin
 ```
+
+`smollm2` is the folder of the section on [SmolLM2](#smollm2-135m-from-hugging-face).
 
 ## TinyStories
 
@@ -1404,21 +1406,21 @@ paragraphs):
 > him that his toy car was broken and couldn't play with his toy car. His mom
 > explained, "Don't worry, we can fix it fix it together."
 
-The program is
-[examples/tinystories/stories.frugl](../examples/tinystories/stories.frugl)
-and [examples/tinystories/train.log](../examples/tinystories/train.log) is the
-log of that run.
+The program is [stories.frugl](../crates/frugl-train/tests/models/stories.frugl)
+and [tinystories-train.log](../bench/tinystories-train.log) is the log of that
+run.
 
 To reproduce it, make the data with [llm.c](https://github.com/karpathy/llm.c).
 In an llm.c checkout, `python dev/data/tinystories.py` writes
 `TinyStories_train.bin` and `TinyStories_val.bin` to `dev/data/tinystories/`.
 `python train_gpt2.py` writes `gpt2_tokenizer.bin`. Copy the three files
-to `examples/tinystories/` and run:
+to a new folder `stories`, get the program and run:
 
 ```
-frugl train examples/tinystories/stories.frugl --backend c --warmup 10 --tokenizer examples/tinystories/gpt2_tokenizer.bin --save stories.ck
-frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin
-frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer examples/tinystories/gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
+curl -fL -o stories/stories.frugl https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/models/stories.frugl
+frugl train stories/stories.frugl --backend c --warmup 10 --tokenizer stories/gpt2_tokenizer.bin --save stories.ck
+frugl sample stories/stories.frugl --load stories.ck --tokenizer stories/gpt2_tokenizer.bin
+frugl sample stories/stories.frugl --load stories.ck --tokenizer stories/gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
 
 The last command continues the prompt. The model of that run wrote, with
@@ -1443,9 +1445,10 @@ The trained model is on the
 Download it (92 MB) and read one:
 
 ```
+curl -fL --create-dirs -o stories/stories.frugl https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/models/stories.frugl &&
 curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/stories.ck &&
 curl -fL --retry 5 -O https://github.com/ambujone/frugl/releases/download/v0.1.1/gpt2_tokenizer.bin &&
-frugl sample examples/tinystories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
+frugl sample stories/stories.frugl --load stories.ck --tokenizer gpt2_tokenizer.bin --prompt "The little dragon didn't want to"
 ```
 
 ```
@@ -1454,13 +1457,14 @@ The little dragon didn't want to eat the other fruits, but he wanted to eat them
 
 ## A small Llama
 
-`examples/tinystories/llama.frugl` is a small Llama with the sizes of
+[llama.frugl](../crates/frugl-train/tests/models/llama.frugl) is a small Llama with the sizes of
 `stories.frugl`: RMSNorm, rotary position embeddings (RoPE), a SwiGLU MLP
 and no biases, with 7,644,800 params to the GPT's 7,645,184. Its LM head is
 tied to the token embedding like the GPT's, since the embedding holds 6.4M
 of the params. RoPE needs no new op: `arange(n)` counts from 0 to n-1, and
 `sin` and `cos` of positions times frequencies give the rotation, once per
-step. It reads the same data files. In a short check, both programs trained
+step. It reads the same data files. [gqa.frugl](../crates/frugl-train/tests/models/gqa.frugl) is this
+Llama with grouped-query attention: 4 query heads share 2 key/value heads. In a short check, both programs trained
 300 steps with the same seed and settings on an M4 with 2 threads, with
 other jobs running. Validation loss on 20 batches:
 
@@ -1512,17 +1516,17 @@ the downloaded file gives back every tensor bit for bit.
 
 ## SmolLM2-135M from Hugging Face
 
-`examples/smollm2/smollm2.frugl` is
-[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), a
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is a
 Llama-family model with 134,515,008 params: 30 layers, 576 channels, 9
 query heads over 3 key/value heads, RMSNorm, SwiGLU and RoPE. frugl reads
 the model's own files, with no conversion step. Download the weights (269
-MB) and the tokenizer, then continue a prompt:
+MB), the config and the tokenizer, let `frugl new` write the model as a program
+and continue a prompt:
 
 ```
-curl -L -o examples/smollm2/model.safetensors https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
-curl -L -o examples/smollm2/tokenizer.json https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
-frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 60 --seed 1
+curl -fL --create-dirs -o "smollm2/#1" "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/{config.json,model.safetensors,tokenizer.json}"
+frugl new smollm2/config.json -o smollm2/smollm2.frugl
+frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer smollm2/tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 60 --seed 1
 ```
 
 One run wrote:
@@ -1539,13 +1543,10 @@ peaks at 371 MB. `--backend interp` needs no compiler and no wait: it wrote 8
 tokens in 32 seconds. The program is about 110 lines and sets the context to
 128 tokens with `T`.
 
-Or run it from its own folder at temperature 0:
+At temperature 0 you get the same text each time:
 
 ```
-cd examples/smollm2
-curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/model.safetensors
-curl -LO https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/tokenizer.json
-frugl sample smollm2.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The largest planet in the solar system is" --temperature 0 --tokens 12
+frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer smollm2/tokenizer.json --prompt "The largest planet in the solar system is" --temperature 0 --tokens 12
 ```
 
 ```
@@ -1557,7 +1558,7 @@ In this run compiling took about 15 seconds on an M4 with other jobs running.
 Give `--prompt` more than once to generate several texts at once:
 
 ```sh
-frugl sample examples/smollm2/smollm2.frugl --load examples/smollm2/model.safetensors --tokenizer examples/smollm2/tokenizer.json --temperature 0 --tokens 40 --prompt "The capital of France is" --prompt "Once upon a time, there was a little dragon who"
+frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer smollm2/tokenizer.json --temperature 0 --tokens 40 --prompt "The capital of France is" --prompt "Once upon a time, there was a little dragon who"
 ```
 
 Each prompt gets a row of the model with its own KV cache, and every
@@ -1655,28 +1656,28 @@ error.
 
 To rerun the check, put the model's `config.json`, `model.safetensors`,
 `tokenizer.json` and `tokenizer_config.json` in a directory DIR and write
-the reference values there with `examples/smollm2/reference.py`, which
-needs `torch` and `transformers`. The check takes about 2 minutes and 2.1
+the reference values there with
+`crates/frugl-train/tests/smollm2_reference.py`, which needs `torch` and `transformers`. The check takes about 2 minutes and 2.1
 GB of memory:
 
 ```
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python examples/smollm2/reference.py DIR DIR/input.txt DIR
+python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR
 FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture --test-threads 1
 ```
 
 ### Fine-tuning
 
-The example's train block fine-tunes the model on token files of your own
+The train block of the program fine-tunes the model on token files of your own
 text, at batch 4x128 with AdamW. Without a budget the step plans 2.34 GiB.
 This run from before frugl 0.5.10 used tiny Shakespeare, split by
 `examples/shakespeare/fetch.sh`, and a budget of 2.25 GiB:
 
 ```
 examples/shakespeare/fetch.sh
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/smollm2/tokenizer.json -o examples/smollm2/val.bin
-frugl train examples/smollm2/smollm2.frugl --backend c --threads 3 --budget 2.25GiB --tokenizer examples/smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save tuned.ck
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer smollm2/tokenizer.json -o smollm2/train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer smollm2/tokenizer.json -o smollm2/val.bin
+frugl train smollm2/smollm2.frugl --backend c --threads 3 --budget 2.25GiB --tokenizer smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save tuned.ck
 ```
 
 ```
@@ -1712,7 +1713,7 @@ file, so transformers loads the result. Put the model's `config.json` next
 to it:
 
 ```
-frugl export examples/smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
+frugl export smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
 ```
 
 `AutoModelForCausalLM.from_pretrained("tuned")` loaded that file and at
@@ -1986,19 +1987,20 @@ llama.cpp.
 
 ### Several adapters in one step
 
-[examples/adapters/adapters.frugl](../examples/adapters/adapters.frugl)
-trains four LoRA adapters of SmolLM2-135M at the same time, such as one for
-each customer or four settings to compare. Each has its own text and its own
-learning rate. It ends with the params that it gets when it trains alone from
+[adapters.frugl](../crates/frugl-train/tests/models/adapters.frugl) trains
+four LoRA adapters of SmolLM2-135M at the same time, such as one for each
+customer or four settings to compare. Each has its own text and its own learning
+rate. It ends with the params that it gets when it trains alone from
 the same start on the same rows in the same order. A
 [test](../crates/frugl-train/tests/adapters.rs) checks this bit for bit with
 the portable GEMM.
 
-Put `model.safetensors`, `config.json` and `tokenizer.json` of
-[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) and one text
-for each adapter in `examples/adapters`. Then in that folder:
+Make a new folder with one text for each adapter, `a.txt` to `d.txt`. Then in
+that folder:
 
 ```
+curl -fL -O "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/{config.json,model.safetensors,tokenizer.json}"
+curl -fL -O "https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/models/{adapters.frugl,adapters.py}"
 pip install numpy safetensors
 for k in a b c d; do frugl encode $k.txt --tokenizer tokenizer.json -o $k.bin; done
 python3 adapters.py pack a.bin b.bin c.bin d.bin
@@ -2006,7 +2008,9 @@ frugl train adapters.frugl --save learned.safetensors
 python3 adapters.py split learned.safetensors
 ```
 
-Each text needs more than 1280 tokens. The longest one sets the number of rows
+`pack` writes `train.safetensors` and keeps the last tenth of each text for the
+held-out loss in `val.safetensors`. Each text needs more than 1280 tokens. The
+longest one sets the number of rows
 and the rows of a shorter one repeat, so all adapters train to the end.
 
 `split` writes `adapter-0.safetensors` for `a.txt`, `adapter-1.safetensors`
@@ -2018,7 +2022,34 @@ frugl new config.json --lora 8 -o one.frugl
 frugl sample one.frugl --load adapter-0.safetensors --tokenizer tokenizer.json --prompt "Hello"
 ```
 
-These are the lines that differ from a program with one adapter:
+To give a program of your own several adapters, change these lines of what
+`frugl new config.json --lora 8` writes:
+
+```
+const K = 4;                           // adapters
+const ROWS = 4;  const T = 128;        // rows for each adapter and tokens in a row
+const B = K * ROWS;
+
+  param q_lora_a:    f32[L, K, RANK, C]  = normal(0.02);
+  param q_lora_b:    f32[L, K, QC, RANK] = zeros;
+
+fn lora[I, O](x: f32[B, T, I], a: f32[K, RANK, I], b: f32[K, O, RANK]) -> f32[B, T, O] {
+  return ((x.reshape(K, ROWS * T, I) @ a.T) @ b.T * (ALPHA / RANK)).reshape(B, T, O);
+}
+
+fn losses(m: Llama, idx: i32[ROWS, K, T], tgt: i32[ROWS, K, T]) -> f32 {
+  let each = cross_entropy(forward(m, idx.permute(1, 0, 2).reshape(B, T)), tgt.permute(1, 0, 2).reshape(B, T));
+  return sum(mean(each.reshape(K, ROWS * T), 1));
+}
+
+  step[M, N](p: f32[K, M, N], g, t) {
+    let k = arange(K).reshape(K, 1, 1);
+    let lr = where(k == 0.0, 1e-3, where(k == 1.0, 5e-4, where(k == 2.0, 2e-3, 1e-3)));
+
+  data      train = columns("train.safetensors"), val = columns("val.safetensors");
+  batch     idx: i32[ROWS, K, T], tgt: i32[ROWS, K, T];
+  loss      losses(model, batch.idx, batch.tgt);
+```
 
 - `K` is the number of adapters and `ROWS` the rows of each in a batch. Every
   LoRA param has the axis `K` after `L`.
@@ -3887,8 +3918,8 @@ Qwen2.5-7B has not been run.
 
 ## Other Llama-family models
 
-`frugl new` writes a program like `smollm2.frugl` for another model on
-Hugging Face. It reads only the model's `config.json`. `frugl plan` then
+`frugl new` writes a program for another model on Hugging Face as it does for
+[SmolLM2](#smollm2-135m-from-hugging-face). It reads only the model's `config.json`. `frugl plan` then
 says whether a full fine-tune fits in your memory and what it takes.
 Planning needs no weights and no tokenizer, so given the model's id,
 `frugl new` downloads only its `config.json`, to the cache that
@@ -3964,7 +3995,7 @@ These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:
 
 - For SmolLM2-135M, the program builds the same graph as
-  `examples/smollm2/smollm2.frugl` and plans the same step. Both programs
+  [smollm2.frugl](../crates/frugl-train/tests/models/smollm2.frugl), which was written by hand, and plans the same step. Both programs
   gave the same numbers in the check against transformers.
 - For Qwen2.5-0.5B, with the biases of its query, key and value
   projections, on a batch of 1x128 tokens: logits within 1.5e-4 (the
@@ -3978,7 +4009,7 @@ These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 - For Qwen3-0.6B, with RMSNorm on each query and key head, see
   [its own section](#qwen3-06b-from-hugging-face).
 
-To check another model, run `reference.py` as for
+To check another model, run `smollm2_reference.py` as for
 [SmolLM2](#checked-against-transformers). If a batch of 4x128 needs too
 much memory, give a smaller one after the directory, as in `DIR 1 128`.
 Then:
@@ -3994,9 +4025,9 @@ SentencePiece BPE model. For TinyLlama, a Llama 2 model, see
 [its own section](#tinyllama-11b-from-hugging-face).
 
 For Qwen2.5-0.5B, `frugl new` writes the same model as
-[`examples/qwen2.5/qwen2.5.frugl`](#qwen25-05b-from-hugging-face). Its loss
-covers all 151,936 rows of the embedding, as transformers' loss does. The
-example leaves out the 271 padding rows past the tokenizer's 151,665
+[qwen2.5.frugl](../crates/frugl-train/tests/models/qwen2.5.frugl), which was written by
+hand. Its loss covers all 151,936 rows of the embedding, as transformers' loss
+does. The one written by hand leaves out the 271 padding rows past the tokenizer's 151,665
 tokens with `classes = V`, as the GPT-2 examples do.
 
 ## Any other model from Hugging Face or PyTorch
@@ -4139,20 +4170,19 @@ the names to it. A higher rate suits LoRA, such as `lr = 1e-3`. [LoRA](#lora) ha
 
 ## Qwen2.5-0.5B from Hugging Face
 
-`examples/qwen2.5/qwen2.5.frugl` is
-[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B), with 494,032,768
+[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) has 494,032,768
 params: 24 layers, 896 channels, 14 query heads over 2 key/value heads,
 biases on the query, key and value projections, RoPE with base 1000000 and
 an LM head tied to the embedding. Its tokenizer has 151,665 tokens, so its
-token files hold uint32 tokens. The embedding has 151,936 rows. The forward
-model gives the logits of all of them, as transformers does. The loss
-leaves out the padding rows with `classes = V`. Download the weights (988
-MB) and the tokenizer, then continue a prompt:
+token files hold uint32 tokens. The embedding has 151,936 rows and the model
+gives the logits of all of them, as transformers does. Download the weights
+(988 MB), the config and the tokenizer, let `frugl new` write the program and
+continue a prompt:
 
 ```
-curl -L -o examples/qwen2.5/model.safetensors https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/model.safetensors
-curl -L -o examples/qwen2.5/tokenizer.json https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/tokenizer.json
-frugl sample examples/qwen2.5/qwen2.5.frugl --load examples/qwen2.5/model.safetensors --tokenizer examples/qwen2.5/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
+curl -fL --create-dirs -o "qwen2.5/#1" "https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/{config.json,model.safetensors,tokenizer.json}"
+frugl new qwen2.5/config.json -o qwen2.5/qwen2.5.frugl
+frugl sample qwen2.5/qwen2.5.frugl --load qwen2.5/model.safetensors --tokenizer qwen2.5/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
 ```
 
 The 40 tokens are the ones transformers picks.
@@ -4187,21 +4217,24 @@ takes about a minute and 5.5 GB of memory:
 
 ```
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python examples/qwen2.5/reference.py DIR DIR/input.txt DIR
+python crates/frugl-train/tests/qwen2_reference.py DIR DIR/input.txt DIR
 FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignored --nocapture
 ```
 
 ### Fine-tuning
 
-In float32 with AdamW the step plans 7.55 GiB. The train block allows int8
-optimizer state, so with a budget of 4.5 GiB it fits on a 16 GB Mac. This run
-is from before frugl 0.5.10, which planned 8.08 GiB without a budget:
+In float32 with AdamW the step plans 7.55 GiB. With int8 optimizer state and a
+budget of 4.5 GiB it fits on a 16 GB Mac. This run took
+[a program written by hand](../crates/frugl-train/tests/models/qwen2.5.frugl), which allows that and
+whose loss leaves out the padding rows. It is from before frugl 0.5.10, which
+planned 8.08 GiB without a budget:
 
 ```
+curl -fL -o qwen2.5/qwen2.5.frugl https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/models/qwen2.5.frugl
 examples/shakespeare/fetch.sh
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/qwen2.5/tokenizer.json -o examples/qwen2.5/val.bin
-frugl train examples/qwen2.5/qwen2.5.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer examples/qwen2.5/tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer qwen2.5/tokenizer.json -o qwen2.5/train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer qwen2.5/tokenizer.json -o qwen2.5/val.bin
+frugl train qwen2.5/qwen2.5.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer qwen2.5/tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
 ```
 
 ```
@@ -4516,7 +4549,7 @@ format, it wrote the same 9 tokens and stopped before `<|im_end|>`, as
 
 The gradients were checked as for
 [other models](#other-llama-family-models), with
-`examples/smollm2/reference.py` at 1x128. The loss was within 5.9e-7 of
+`crates/frugl-train/tests/smollm2_reference.py` at 1x128. The loss was within 5.9e-7 of
 transformers' logits summed in float64 and the gradients within 1.7e-3
 (the largest is 2.0), those of `q_norm` and `k_norm` included.
 
@@ -5161,7 +5194,7 @@ reference scripts peaked at 6.3 GB and the gradient check at 7.6 GB:
 
 ```
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python examples/smollm2/reference.py DIR DIR/input.txt DIR 1 128
+python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR 1 128
 python crates/frugl-train/tests/gemma3_reference.py DIR DIR
 FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
 FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
@@ -6131,10 +6164,8 @@ A step took 8.23 s, over 8 steps after 2 to warm up. On one T4 with the same
 budget and 10.12 GiB of the weights in host memory it took 9.83 s, with the same
 losses. That run shows the memory and the time and not what the model learns.
 
-Without an NVIDIA GPU of your own, the
-[quickstart notebook](../examples/quickstart/frugl-quickstart.ipynb) runs
-frugl on a free Kaggle GPU. You can
-[open it in Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart).
+Without an NVIDIA GPU of your own, you can run frugl on a free one in
+[this Kaggle notebook](https://www.kaggle.com/code/adwee59412/frugl-quickstart).
 
 Generating one token at a time reads every weight once per token, so its
 matmuls run as matrix-vector kernels that read the weights at close to the

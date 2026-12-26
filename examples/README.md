@@ -24,7 +24,9 @@ examples/requests/run.sh             # less than 5 minutes, with the download an
 examples/requests/run.sh mail.csv    # your own table
 ```
 
-[Sort your own mail](requests)
+[Sort your own mail](requests) or do it
+[in your browser](https://colab.research.google.com/github/ambujone/frugl/blob/main/examples/quickstart/frugl-quickstart.ipynb)
+with nothing to install. You need a Google account.
 
 ## Hide private data before you ask ChatGPT
 
@@ -93,8 +95,6 @@ one.
   receipts.
 - [checkers](checkers): score code, JSON and SQL with a program or train toward a higher score.
 - [memsafe](memsafe): about 3,000 C functions with a memory bug and a program that scores each fix.
-- [quickstart](quickstart/frugl-quickstart.ipynb): fine-tune and chat on a free Kaggle GPU.
-  [Open it in Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart).
 
 **Teach an open model**
 
@@ -108,23 +108,17 @@ one.
   with LoRA and 4-bit weights on one T4 of a free Kaggle machine. A step of 512 tokens takes 5.5 s
   and 13.45 GiB of the GPU. `python3 -u examples/qwen4/one_t4.py`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b))
-- [adapters](adapters/adapters.frugl): four adapters in one step, each with its own text.
-  `frugl train examples/adapters/adapters.frugl --save examples/adapters/learned.safetensors`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#several-adapters-in-one-step))
 - [dpo](dpo/dpo.frugl): it learns from pairs of a better and a worse reply.
   `frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --save dpo.ck`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-on-preferences-dpo))
 - [grpo](grpo/grpo.frugl): it learns to add two-digit numbers from a reward.
   `frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-with-a-reward-grpo))
-- [smollm2](smollm2/smollm2.frugl)
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#smollm2-135m-from-hugging-face)),
-  [qwen2.5](qwen2.5/qwen2.5.frugl)
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen25-05b-from-hugging-face)) and
-  [gpt2-124m](gpt2-124m/gpt2.frugl)
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#gpt-2-124m)): whole models as
-  one program. This plans the memory of GPT-2 with no download:
+- [gpt2-124m](gpt2-124m/gpt2.frugl): GPT-2 as one program. This plans its memory with no download:
   `frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB`
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#gpt-2-124m))
+- Any other open model: `frugl new HuggingFaceTB/SmolLM2-135M -o smollm2.frugl` writes it as a
+  program ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#other-llama-family-models))
 
 **Train your own from nothing**
 
@@ -152,10 +146,6 @@ one.
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare))
 - [nanogpt](nanogpt): nanoGPT in 58 lines. `examples/shakespeare/fetch.sh`, then
   `frugl train examples/nanogpt/nanogpt.frugl --save nanogpt.ck`
-- [tinystories](tinystories/stories.frugl): a GPT with 7.6 million weights writes short stories. The
-  same size as [a Llama](tinystories/llama.frugl) and with
-  [grouped-query attention](tinystories/gqa.frugl)
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#tinystories))
 
 **Build and check a model**
 
@@ -175,7 +165,3 @@ one.
   `examples/overnight/overnight.sh`
 - [research](research): let an AI improve your model overnight and keep it honest.
   `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
-- [mlp](mlp.fgir): a small network as Graph IR with a backward pass by hand.
-  `frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5`
-- [mlp_forward](mlp_forward.fgir): the same with the backward pass from frugl.
-  `frugl grad examples/mlp_forward.fgir --opt sgd`
