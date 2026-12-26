@@ -34,7 +34,10 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
+      # With the commit before, to see what changed.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Check that the web demo's copies of the examples are current
         run: |
           for f in tiny.frugl rhymes.txt rhymes_val.txt; do
@@ -54,8 +57,13 @@ jobs:
           python3 scripts/what-can-you-train.py --check --quick
       - name: Check that the two AIs of the memory page read the same rows
         run: node scripts/memory-rows.mjs
+      # test.yml runs these too, unless a change has only files that it ignores.
       - name: Test the answers and programs in the pages
         run: |
+          if git diff --name-only HEAD^1 HEAD | grep -qvE '^(assets|docs|notebooks|spaces)/|\.md$'; then
+            echo "test.yml runs these tests"
+            exit
+          fi
           cargo test -p frugl-web --test web
           cargo test -p frugl-ir --test text -p frugl-interp --test eval
           cargo test -p frugl-train --test peek -p frugl-cli --test cli --test answers -- \
