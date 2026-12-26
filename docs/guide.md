@@ -2027,7 +2027,7 @@ frugl sample one.frugl --load adapter-0.safetensors --tokenizer tokenizer.json -
 To give a program of your own several adapters, change these lines of what
 `frugl new config.json --lora 8` writes:
 
-```
+```rust
 const K = 4;                           // adapters
 const ROWS = 4;  const T = 128;        // rows for each adapter and tokens in a row
 const B = K * ROWS;
