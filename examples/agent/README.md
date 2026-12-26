@@ -18,7 +18,8 @@ It knows nothing of training. It reads the address of its model from
 
 `run.sh` downloads Qwen3-0.6B (1.5 GB), scores the agent, trains it on its own runs and
 scores it again. Training is planned to fit in 7 GiB of memory. Options after `run.sh` go
-to frugl, such as `--backend metal` on a Mac.
+to frugl. On a MacBook Air with an M4 chip all of it took 33 minutes after the download
+with `run.sh --backend metal`.
 
 ## What a step does
 
@@ -51,7 +52,7 @@ That is 32.8 points more (95% range 25.6 to 40.1). Three of the 8 kinds bring th
 
 It needs a reward that knows what is right. With a coin in place of `reward.py` two runs
 got 7 and 65 of 173 right. Every run was on a CPU with the 40 steps and the 7 GiB budget of
-`agent.frugl`.
+`agent.frugl`. One more run on the graphics chip of the MacBook Air went from 62 to 124.
 
 ## Your own agent
 
