@@ -29,8 +29,10 @@ def hidden(text, answer):
 
 def score(rows, answers):
     """Texts that are exactly right and texts with nothing private left."""
+    answers = list(answers)
+    assert len(answers) == len(rows), f"{len(answers)} answers for {len(rows)} texts"
     right = safe = 0
-    for (text, private), answer in zip(rows, answers, strict=True):
+    for (text, private), answer in zip(rows, answers):
         want, got = hidden(text, private), hidden(text, answer)
         right += want == got
         safe += want <= got
