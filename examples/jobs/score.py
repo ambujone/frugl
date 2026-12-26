@@ -1,8 +1,8 @@
 """Scores the replies that run.py saved in JOB/replies.json and says if the job passed.
 
 Run with: python3 score.py JOB
-To score the published answers again: python3 score.py JOB --check ../../docs/jobs/JOB.json
-That needs JOB/data, which JOB/prepare.py makes.
+To score the published answers again: python3 score.py JOB --check
+For sql and report run python3 JOB/prepare.py before it.
 """
 import argparse, json, os, sys
 
@@ -14,16 +14,19 @@ def main():
         jobs = json.load(f)
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("job", choices=jobs)
-    args.add_argument("--check", metavar="FILE", help="score the answers in the file again")
+    args.add_argument("--check", metavar="FILE", nargs="?", const="", help="score the answers in the file again "
+                      "(default: the published ones in docs/jobs)")
     args = args.parse_args()
     folder, set_ = os.path.join(HERE, args.job), jobs[args.job]
     sys.path.insert(0, folder)
     from check import right
-    test = rows(os.path.join(folder, "data", "test.jsonl"))
+    data = os.path.join(folder, "data", "test.jsonl")
 
-    if args.check:
-        with open(args.check, encoding="utf-8") as f:
+    if args.check is not None:
+        with open(args.check or os.path.join(HERE, f"../../docs/jobs/{args.job}.json"), encoding="utf-8") as f:
             board = json.load(f)
+        # The right answers of these two jobs are in the file. The others need more, such as a table to run the SQL on.
+        test = rows(data) if os.path.exists(data) or args.job not in ("receipt", "assistant") else board["cases"]
         assert [c["right"] for c in board["cases"]] == [c["right"] for c in test], "the file has other test cases"
         for i, name in enumerate(board["workers"]):
             marks = [(right(b["answers"][i]["text"], c), b["answers"][i]["ok"]) for b, c in zip(board["cases"], test)]
@@ -31,6 +34,7 @@ def main():
                   f"{sum(new != old for new, old in marks)} marks differ from the file")
         return
 
+    test = rows(data)
     with open(os.path.join(folder, "replies.json"), encoding="utf-8") as f:
         replies = json.load(f)
     n, got = len(test), {}
