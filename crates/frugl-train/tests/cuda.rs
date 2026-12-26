@@ -1148,7 +1148,7 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
     );
     let c = least.build_native(&portable(), device(), || {}).unwrap();
     // The arena holds a 64-byte header before the planned memory.
-    assert_eq!(c.step_arena_bytes as u64, f.total_bytes() + 64);
+    assert_eq!(c.step_arena_bytes as u64, f.total_bytes() - f.outside + 64);
     let e = least.build_c(&portable()).err().unwrap();
     assert!(e.contains("fitted to its budget for CUDA"), "{e}");
     let o = RunOptions::new(30, 1);
@@ -2014,6 +2014,34 @@ fn joined_adapters_train_as_in_c() {
         assert!(fewer >= saved, "{name}: {fewer} fewer GEMMs");
         let worst = close(name, &cuda(&t, &o).0, &want, 1e-4);
         eprintln!("{name}: 30 steps, largest loss error {worst:.1e} against C");
+    }
+}
+
+/// Adapters written as `(h @ a) @ b` multiply the same activation in the
+/// forward and the backward pass. A budget that computes it again moves
+/// the two apart and gives the same bits.
+#[test]
+fn adapters_in_either_order_give_the_same_bits_in_a_budget() {
+    let adapters = [
+        ("const C = 32;", "const C = 512;"),
+        (
+            "  param lnf_b:  f32[C]          = zeros;\n",
+            "  param lnf_b:  f32[C]          = zeros;\n  param down: f32[L, C, 4] = normal(0.02);\n  param up: f32[L, 4, 3*C] = normal(0.02);\n",
+        ),
+        (
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]))",
+            "linear(attention(linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.down[l]) @ m.up[l])",
+        ),
+        ("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps"),
+    ];
+    let mut t = trainer(TINY, &adapters, Allow::default());
+    let o = RunOptions::new(5, 1);
+    let whole = cuda(&t, &o);
+    let most = t.fit_for(None, Target::Cuda).unwrap().total_bytes();
+    let least = smallest(&mut t, Target::Cuda);
+    for budget in [least, (least + most) / 2] {
+        t.fit_for(Some(budget), Target::Cuda).unwrap();
+        same(&whole, &cuda(&t, &o));
     }
 }
 

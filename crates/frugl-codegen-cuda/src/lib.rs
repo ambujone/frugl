@@ -67,8 +67,8 @@ mod rows;
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{
-    Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass,
-    Rows, Store, Way,
+    Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix,
+    Pass, Rows, Store, Way,
 };
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -401,6 +401,11 @@ pub fn emit_sending(
     // since.
     let mut written = false;
     let mut checked: Vec<Elems> = Vec::new();
+    // The last GEMM that found the largest magnitude in its A, while its A
+    // has not changed.
+    let mut topped: Option<&Gemm> = None;
+    // True if the kernel before this one summed the tiles of its GEMM.
+    let mut ready = false;
     // True if the step only launches kernels, without a wait for the GPU
     // or a call to cuBLAS.
     let mut launches_only = true;
@@ -461,6 +466,7 @@ pub fn emit_sending(
         };
         written |= writes;
         checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
+        topped = topped.filter(|g| stores.iter().all(|s| s.buf != g.a.buf));
         let guard = unchecked && writes && on_device;
         if unchecked && writes && !on_device {
             writeln!(
@@ -542,7 +548,24 @@ pub fn emit_sending(
                         checked.push(b);
                         unchecked = true;
                     }
-                    writeln!(body, "    {}", gemm(p, &addr, g, widen, keep)?).unwrap();
+                    let call = if thin(g, widen) {
+                        // Not if D is still on its way.
+                        let next = (p.kernels.get(i + 1)).and_then(|k| match &k.body {
+                            KernelBody::Gemm(d) if both(g, d) && thin(d, widen) => Some(d),
+                            _ => None,
+                        });
+                        let next = next.filter(|d| {
+                            crossings.iter().all(|c| c.at != i + 1)
+                                && on_way.iter().all(|(to, _)| *to != d.b.buf)
+                        });
+                        let ready = std::mem::replace(&mut ready, next.is_some());
+                        topped = Some(g);
+                        tiles(&addr, g, next, ready)?
+                    } else {
+                        let known = topped.is_some_and(|t| tiles_of(t).0 == tiles_of(g).0);
+                        gemm(p, &addr, g, widen, keep, known)?
+                    };
+                    writeln!(body, "    {call}").unwrap();
                     send(&mut body, i);
                     launches_only = false;
                     continue;
@@ -977,22 +1000,17 @@ fn rows(p: &KernelProgram, addr: &[u64], f: &Fetch, r: Rows) -> String {
 /// The call that runs `g`, with its operands as byte offsets in the arena.
 /// It stops at a limit of `g` that is an input, such as the position that
 /// a KV cache is filled up to (see [`host_limit`]). An f32 B that is
-/// rounded to f16 gets a scale of its own unless `keep` is set.
+/// rounded to f16 gets a scale of its own unless `keep` is set. With `known`
+/// the largest magnitude in A is known.
 fn gemm(
     p: &KernelProgram,
     addr: &[u64],
     g: &Gemm,
     widen: Widen,
     keep: bool,
+    known: bool,
 ) -> Result<String, CgError> {
-    let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
-    if dims.iter().any(|&d| d > i32::MAX as usize) {
-        return Err(CgError(format!(
-            "a GEMM of {} x {}x{}x{} is too large for cuBLAS",
-            g.batch, g.m, g.n, g.k
-        )));
-    }
-    let float = |v: f32| frugl_codegen_c::expr::literal(v as f64, DType::F32);
+    check_dims(g)?;
     if let Some(i) = g.pick.as_ref().filter(|_| gemv::sorts(g)) {
         let (kind, b, s) = b_of(p, addr, g)?;
         let at = |m: &frugl_sched::Matrix| addr[m.buf.index()] + 4 * m.offset as u64;
@@ -1030,7 +1048,7 @@ fn gemm(
             gemv::ROWS
         )));
     }
-    let operand = |m: &frugl_sched::Matrix| {
+    let operand = |m: &Matrix| {
         format!(
             "{}, {}, {}",
             addr[m.buf.index()] + m.offset as u64 * m.dtype.size() as u64,
@@ -1044,10 +1062,7 @@ fn gemm(
                 "a GEMM of a stored f16 operand has one batch and no limit".into(),
             ));
         }
-        let matrix = |m: &frugl_sched::Matrix| {
-            let at = addr[m.buf.index()] + m.offset as u64 * m.dtype.size() as u64;
-            format!("{at}, {}", m.ld)
-        };
+        let matrix = |m| matrix(addr, m);
         let (callee, b) = match (g.a.dtype, g.b.dtype) {
             (DType::F16, DType::F16) => ("halves(m_, ".to_string(), matrix(&g.b)),
             (_, DType::F16) => ("stored_b(m_, ".to_string(), matrix(&g.b)),
@@ -1098,8 +1113,12 @@ fn gemm(
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         _ => narrow(half)?,
     };
+    let known = match callee.starts_with("frugl_cuda_gemm_half") {
+        true => format!(", {}", known as u8),
+        false => String::new(),
+    };
     Ok(format!(
-        "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {});",
+        "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {}{known});",
         g.ta as u8,
         g.tb as u8,
         g.batch,
@@ -1110,6 +1129,92 @@ fn gemm(
         operand(&g.a),
         float(g.beta),
         operand(&g.c)
+    ))
+}
+
+/// Refuses a GEMM that is too large for the `int`s that cuBLAS takes.
+fn check_dims(g: &Gemm) -> Result<(), CgError> {
+    let dims = [g.batch, g.m, g.n, g.k, g.a.ld, g.b.ld, g.c.ld];
+    if dims.iter().any(|&d| d > i32::MAX as usize) {
+        return Err(CgError(format!(
+            "a GEMM of {} x {}x{}x{} is too large for cuBLAS",
+            g.batch, g.m, g.n, g.k
+        )));
+    }
+    Ok(())
+}
+
+/// `v` as C writes it.
+fn float(v: f32) -> String {
+    frugl_codegen_c::expr::literal(v as f64, DType::F32)
+}
+
+/// The byte offset in the arena of the first element of `m` and its `ld`.
+fn matrix(addr: &[u64], m: &Matrix) -> String {
+    let at = addr[m.buf.index()] + m.offset as u64 * m.dtype.size() as u64;
+    format!("{at}, {}", m.ld)
+}
+
+/// True if `frugl_cuda_tiles` can sum the products of `g`: A B or A^T D for
+/// at most 32 columns and an A of at least 512, where cuBLAS spends its time
+/// on reading A. It always does, together with another GEMM or alone, so that
+/// a plan in a budget, which can move the two apart, gets the same bits.
+fn thin(g: &Gemm, widen: Widen) -> bool {
+    let cols = if g.ta { g.m } else { g.k };
+    let plain = g.batch == 1 && g.pick.is_none() && g.factors.is_none();
+    plain
+        && cols >= 512
+        && !gemv::fits(g)
+        && (g.limits().next().is_none() && !g.tb && g.beta == 0.0 && g.n <= 32)
+        && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F32)
+        && half(g, widen) == 0
+}
+
+/// The A of a GEMM as stored: its rows, its columns, its buffer, its first
+/// element and the distance between two rows.
+type Stored = (usize, usize, frugl_sched::BufferId, usize, usize);
+
+/// The A of `g`, if it is one matrix in f32, and the columns of its C.
+fn tiles_of(g: &Gemm) -> (Option<Stored>, usize) {
+    let (rows, cols) = if g.ta { (g.k, g.m) } else { (g.m, g.k) };
+    let a = (rows, cols, g.a.buf, g.a.offset, g.a.ld);
+    let one = g.batch == 1 && g.a.dtype == DType::F32;
+    (one.then_some(a), g.n)
+}
+
+/// True if one pass over their A can sum the products of `g` and the `next`
+/// GEMM.
+fn both(g: &Gemm, next: &Gemm) -> bool {
+    !g.ta && next.ta && tiles_of(g) == tiles_of(next) && g.c.buf != next.b.buf
+}
+
+/// The calls that run the [`thin`] GEMM `g` and sum the tiles of the `next`
+/// one too. Those of `g` are summed if it is `ready`.
+fn tiles(addr: &[u64], g: &Gemm, next: Option<&Gemm>, ready: bool) -> Result<String, CgError> {
+    check_dims(g)?;
+    let at = |m| matrix(addr, m);
+    let none = || "0, 0".to_string();
+    let (b, d) = match g.ta {
+        false => (at(&g.b), next.map_or_else(none, |n| at(&n.b))),
+        true => (none(), at(&g.b)),
+    };
+    let (rows, cols) = if g.ta { (g.k, g.m) } else { (g.m, g.k) };
+    let sum = match ready {
+        false => format!(
+            "frugl_cuda_tiles(m_, {rows}, {}, {cols}, {}, {b}, {d}); ",
+            g.n,
+            at(&g.a)
+        ),
+        true => String::new(),
+    };
+    Ok(format!(
+        "{sum}frugl_cuda_gemm_tiles(m_, {}, {}, {}, {}, {}, {});",
+        g.ta as u8,
+        g.m,
+        g.n,
+        g.k,
+        float(g.alpha),
+        at(&g.c)
     ))
 }
 
@@ -1162,14 +1267,14 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// and store A in, as `frugl_cuda_wide` in `frugl_cuda.h` grows it for
 /// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half`,
 /// `frugl_cuda_gemm_stored_a`, `frugl_cuda_gemm_stored_b`,
-/// `frugl_cuda_gemm_f16` and `frugl_cuda_gemm_picked`: the most that one GEMM needs. The memory is
+/// `frugl_cuda_gemm_f16`, `frugl_cuda_gemm_picked` and
+/// `frugl_cuda_tiles`: the most that one GEMM needs. The memory is
 /// never freed, and the models of one arena share it, so they need the
 /// most that any of them does. A GEMM that stops at a limit needs at
 /// most this.
 ///
-/// A widened slice of B is at most 16 MiB, but A in f16 grows with A: the
-/// gradient of the logits that a training step multiplies by the LM head
-/// takes 2 bytes per logit. A GEMM that sorts its rows keeps them and those of
+/// A widened slice of B is at most 16 MiB, but A in f16 grows with A: it
+/// takes 2 bytes per value. A GEMM that sorts its rows keeps them and those of
 /// C there too.
 pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
@@ -1193,6 +1298,8 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
                 + FACTORS;
         }
         match g.b.dtype {
+            // The sums of frugl_cuda_tiles.
+            _ if thin(g, widen) => g.m.div_ceil(128) * g.k.div_ceil(128) * g.n * 256,
             DType::F16 if g.a.dtype == DType::F16 => 0,
             _ if g.a.dtype == DType::F16 => f16(sliced) + FACTORS,
             DType::F16 if g.factors.is_some() => a + FACTORS,
