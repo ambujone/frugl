@@ -9,6 +9,7 @@
 //! the hash.
 
 use crate::native::in_parallel;
+use crate::quantized::fp8_to_f32;
 use crate::safetensors::{SafeTensors, bf16_to_f32, f16_to_f32};
 use frugl_ir::Graph;
 use std::fs::File;
@@ -51,6 +52,9 @@ pub(crate) struct Table {
     /// The values of a row and the dtype they are stored in.
     dim: usize,
     dtype: String,
+    /// What each value is multiplied with: 1 unless they are in FP8, where
+    /// `weight_scale` holds one number for the whole table.
+    scale: f32,
     /// What the hash multiplies each token of an n-gram with, the last
     /// token first.
     multipliers: Vec<u64>,
@@ -132,9 +136,26 @@ impl Table {
                 heads.len() * dim
             ));
         }
-        if !matches!(dtype.as_str(), "BF16" | "F16" | "F32") {
-            return Err(format!("`{}` is {dtype}", first.name));
-        }
+        let scale = match dtype.as_str() {
+            "BF16" | "F16" | "F32" => 1.0,
+            "F8_E4M3" => {
+                let ends = format!("{PART}ngram_embedding.weight_scale");
+                let t = (st.tensors.iter()).find(|t| own(&t.name) && t.name.ends_with(&ends));
+                let t = t
+                    .filter(|t| t.shape.iter().product::<usize>() == 1)
+                    .cloned();
+                let t = t.ok_or_else(|| {
+                    format!(
+                        "`{}` is in FP8 and the file has no `{}` with one number for the whole \
+                         table. Use the original model that it was made from",
+                        first.name,
+                        &ends[1..]
+                    )
+                })?;
+                st.read_range(&t, 0..1)?[0]
+            }
+            _ => return Err(format!("`{}` is {dtype}", first.name)),
+        };
         let (mut shards, mut rows) = (Vec::new(), 0);
         for (k, (number, t)) in parts.iter().enumerate() {
             if *number != k || t.shape.len() != 2 || t.shape[1] != dim || t.dtype != dtype {
@@ -163,6 +184,7 @@ impl Table {
             shards,
             dim,
             dtype,
+            scale,
             multipliers,
             heads,
             eos,
@@ -213,7 +235,11 @@ impl Table {
     fn row(&self, row: u64, bytes: &mut Vec<u8>, out: &mut [f32]) -> Result<(), String> {
         let k = self.shards.partition_point(|s| s.first + s.rows <= row);
         let s = &self.shards[k];
-        let size = if self.dtype == "F32" { 4 } else { 2 };
+        let size = match self.dtype.as_str() {
+            "F32" => 4,
+            "F8_E4M3" => 1,
+            _ => 2,
+        };
         bytes.resize(self.dim * size, 0);
         let at = s.at + (row - s.first) * bytes.len() as u64;
         crate::sys::read_exact_at(&self.files[s.file], bytes, at).map_err(|e| {
@@ -225,6 +251,8 @@ impl Table {
         match self.dtype.as_str() {
             "F32" => (out.iter_mut().zip(bytes.as_chunks().0))
                 .for_each(|(x, &b)| *x = f32::from_le_bytes(b)),
+            "F8_E4M3" => (out.iter_mut().zip(bytes.iter()))
+                .for_each(|(x, &b)| *x = fp8_to_f32(b) * self.scale),
             dtype => {
                 let half = if dtype == "BF16" {
                     bf16_to_f32

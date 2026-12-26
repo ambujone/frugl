@@ -256,6 +256,52 @@ fn every_batch_reads_its_own_rows() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A table in FP8, as in Qwen4-35B-A3B-FP8, gives the bits of one that holds
+/// the numbers it stands for.
+#[test]
+fn a_table_in_fp8_is_read_with_its_factor() {
+    let dir = dir("fp8");
+    // Exponent 7 and up is 1 to 1.875 and twice that, and 128 the sign.
+    let byte = |i: usize| (7 * 8 + i % 16 + i % 3 / 2 * 128) as u8;
+    let value = |i: usize| {
+        let size = (1.0 + (i % 8) as f32 / 8.0) * (1 + i % 16 / 8) as f32;
+        if i % 3 == 2 { -size } else { size }
+    };
+    let scale = 0.375f32;
+    let (mut plain, mut fp8) = (tensors(), tensors());
+    let mut from = 8;
+    for k in [0, 2] {
+        // Shard 1 with rows 4 to 11 comes first in the file.
+        let n = plain[k].2[0] * 2;
+        let at = if k == 0 { from..from + n } else { 0..n };
+        from = 8;
+        let name = plain[k].0.clone();
+        let shape = plain[k].2.clone();
+        plain[k] = f32s(&name, &shape, at.clone().map(|i| value(i) * scale));
+        fp8[k] = (name, "F8_E4M3", shape, at.map(byte).collect());
+    }
+    let logits = |tensors: &[Raw]| {
+        let (t, params) = model(SRC, &dir, tensors);
+        let start = RunOptions {
+            from: Some(params),
+            ..RunOptions::new(0, 0)
+        };
+        let env = t.start_env::<f32>(start).unwrap();
+        t.with_env(&env, |m, _| m.logits(Feed::Window(&[3, 9, 14, 0, 7], 0)))
+    };
+    let e = logits(&fp8).unwrap_err();
+    assert!(
+        e.contains("no `ple_embedding.ngram_embedding.weight_scale`"),
+        "{e}"
+    );
+    // 0.375 in bf16.
+    let factor = 0x3ec0u16.to_le_bytes().to_vec();
+    let name = "m.ple_embedding.ngram_embedding.weight_scale";
+    fp8.push((name.into(), "BF16", vec![1], factor));
+    assert_eq!(logits(&fp8).unwrap(), logits(&plain).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn files_that_do_not_fit_are_refused() {
     let dir = dir("errors");

@@ -599,7 +599,7 @@ fn power_of_two(exp: u8) -> f32 {
 
 /// The f32 of the 8-bit float with bits `b`: a sign, 4 bits of exponent and
 /// 3 of mantissa. It has no infinity.
-fn fp8_to_f32(b: u8) -> f32 {
+pub(crate) fn fp8_to_f32(b: u8) -> f32 {
     let (exp, man) = (i32::from(b >> 3 & 15), f32::from(b & 7));
     let size = match (exp, b & 7) {
         (15, 7) => f32::NAN,
