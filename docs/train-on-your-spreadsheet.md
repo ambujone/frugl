@@ -1,0 +1,102 @@
+# Train an LLM on your spreadsheet
+
+**467 of 500 new reviews sorted right after learning from 60 rows.** You build an AI that you own from
+the rows that you already have. It runs on your computer and no bill comes for a call. Save your
+spreadsheet as CSV and give it to frugl:
+
+```
+frugl new mail.csv --job labels -o mail
+```
+
+No file at hand? Take ours with `curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv` and
+write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is free and open source.
+
+## Pick the job
+
+| Your AI has to | Your columns | Command |
+|---|---|---|
+| sort texts into categories | the text and its category | `frugl new mail.csv --job labels -o mail` |
+| pull fields out of texts | the text and a column for each field | `frugl new orders.csv --job fields -o orders` |
+| answer questions | the question and its answer | `frugl new faq.csv --job answers -o faq` |
+
+The first line of the file has the names of the columns. If frugl cannot tell which is which, it prints
+the command with the names to paste, such as `--text mail --label category`.
+
+Do you have numbers in place of texts, such as customers with a plan and a fee? [Train on a table of
+numbers](guide.md#from-a-csv-table-to-a-model).
+
+## Train it, test it, ask it
+
+`frugl new` prints these lines with your names:
+
+```
+frugl train mail/job.frugl --tokenizer mail/tokenizer.json --save mail/learned.safetensors
+frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json
+frugl chat mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json --system "$(cat mail/system.txt)" --temperature 0
+```
+
+`frugl score` asks about the rows that it kept back and counts the right answers. Type `/reset` before
+each new text in the chat.
+
+Would you rather click? `frugl app` opens a page that does all of this.
+
+## Then
+
+- [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).
+- Take a larger model with `--model`, such as [one of the newest](newest-models.md).
+- [The score is too low?](own-your-ai.md#now-with-your-own-file)
+
+## The rules for your file
+
+**The file.** A table (CSV) names its columns in the first line. A JSONL file has
+one object on each line, with the same names as keys, or one conversation as in
+[Fine-tuning on conversations](guide.md#fine-tuning-on-conversations). For `tiny` a
+`.txt` file also works: one question and its answer on each line with ` > `
+between them. If frugl cannot tell which column is which, name them with
+`--text COLUMN` and `--label COLUMN`. For `fields` you can give `--label` several
+times to pick the fields.
+
+frugl finds out whether commas, semicolons or tabs cut a table. A first line
+such as `sep=|` names any other character. Put double quotes around a text that
+has the separator or a line end in it and write a double quote inside it twice:
+`"She said ""hi"" to me"`. In a JSONL file write a number as a text, such as
+`"1.50"`, to keep it as it is.
+
+**The checks.** Each problem comes with its line: an empty text, a broken line, a
+cell too many, a quote that is not written twice, the names of the columns again
+where two files were joined, the same text with two labels. Repair the file or
+add `--skip-bad` to leave those rows out. A row with a missing quote can take the
+good rows below it with it, so frugl prints the lines of each such row, as in
+`lines 22 to 123`. It leaves out repeated rows and writes labels that differ only
+in capitals, spaces or a hyphen or underscore between two letters the same way.
+For `labels` it prints how many rows each label has. The share of the most common
+one is the score to beat.
+
+**The rows kept back.** About a tenth of the rows, from 20 to 200, go to
+`val.jsonl` for the score, with the same share of each label. If you have fewer
+than 100 rows it is a fifth of them. The same file always gives the same ones
+and the model never learns them. That goes for facts
+too: put a fact that the model has to know in several rows with other words. A
+`tiny` model learns every row, since it knows nothing but its file.
+
+**The length.** `T` comes from the longest row. A row of more than 1,024 tokens is
+left out. frugl then says which lines those are and which `--context` reads them.
+
+**A table of numbers.** These jobs read texts. If your file has numbers and short
+words, such as customers with a plan and a fee, go to
+[From a CSV table to a model](guide.md#from-a-csv-table-to-a-model).
+
+The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. `--model`
+takes another model's id or directory. The model learns with the instruction in
+`system.txt` of the folder, so ask it with the same one, as the printed command
+does. Type `/reset` before each new text or the last ones count too.
+
+**Stop and go on.** Ctrl-C, or `kill` for a run with `--detach`, ends the training and
+saves what the model learned. If the file after `--save` ends in `.ck`, frugl prints
+the command that trains the rest.
+
+`--job tiny` makes a tiny model from nothing, with no download, from a file of [short questions with fixed
+answers](from-questions-to-chat.md).
+
+<sub>The 467 of 500: SmolLM2-135M-Instruct, which `frugl new` takes without `--model`
+([the test](own-your-ai.md)).</sub>

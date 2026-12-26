@@ -1,0 +1,72 @@
+# Will it fit on your GPU? See the memory before you download an LLM
+
+**6.96 GiB of GPU memory for a LoRA step of a 35B model, planned before a download of 123 GB.** You
+know in seconds if a model fits on your card or your laptop. Put in the memory that you have:
+
+```
+frugl fit Nanbeige/Nanbeige4.3-3B --task lora --weights q4 --budget 11GB
+```
+
+```
+Nanbeige/Nanbeige4.3-3B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 10.24 GiB: planned 10.19 GiB, 57.59 MiB to spare
+```
+
+It reads the config of the model, a few kB. Write the id of any model that [frugl
+runs](guide.md#limits), such as `Qwen/Qwen3-4B`. frugl is free and open source. [Install
+it](guide.md#install) in one line.
+
+## Pick the budget for your card
+
+| Your card | LoRA with `--budget` |
+|---|---|
+| 8 GB | `6.5GiB` |
+| 12 GB | `10GiB` |
+| 16 GB | `14GiB` |
+| 24 GB | `21GiB` |
+
+The rest of the card is for CUDA and your screen. Leave out `--budget` and frugl takes 3/4 of the
+memory of the computer, which is right for a Mac or a computer without a graphics card.
+
+| You want to | `--task` |
+|---|---|
+| teach a model your work with a small add-on | `lora` |
+| talk to a model | `infer` |
+| train every weight | `finetune` |
+| train with a reward | `grpo` |
+
+## It does not fit? Do the next line that you have not done
+
+frugl tries most of these for you and prints which of them fits.
+
+1. **Weights in 4 bits:** `--weights q4`. This saves the most.
+2. **Shorter texts:** `--context 512` in place of 1,024 tokens.
+3. **Two lines in the program:** open the file that `frugl new` wrote and take the `//` away in front of
+   `allow store bf16 for activations, store int8 for optimizer;`.
+4. **A budget:** `frugl train my-ai/job.frugl --budget 6.5GiB` and the options that you had. frugl computes
+   some values again to stay below it. With an NVIDIA GPU it also keeps weights in the memory of the
+   computer.
+5. **A smaller model:** a LoRA step of `microsoft/Sico-GUI-0.8B` fits in 1 GiB.
+
+## Plan the step for your NVIDIA card
+
+This is how 35 billion parameters fit on a card with 8 GB. The plan keeps 16.88 GiB of the weights in
+the memory of your computer:
+
+```
+frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
+frugl plan qwen4.frugl --backend cuda --budget 6.5GiB
+```
+
+The last line of the output is what the card has to hold, with CUDA. The same two lines work for a
+model of your own: `frugl plan my-model.frugl`.
+
+## More
+
+- [The newest models with their memory](newest-models.md).
+- [What can you train on 8 to 64 GB?](https://ambujone.github.io/frugl/what-can-you-train.html) Pick your
+  computer and copy the command.
+- [Two GPUs](train-on-two-gpus.md).
+- [How frugl plans the memory](memory-planning.md).
+
+<sub>These are plans for one text of 1,024 tokens a step. The 1 GiB is for 4 chats of 128 tokens with the
+weights in 4 bits. [Measured runs next to their plans](memory-planning.md#measured-against-pytorch).</sub>

@@ -1,0 +1,79 @@
+# Use your own LLM in your app
+
+**A million receipts cost about $9,000 with Claude Opus. Your own LLM sends no bill for a call.** It
+runs on your computer and answers as OpenAI's API does, so your app changes one address. Start it
+with the model that you trained:
+
+```
+frugl serve my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json
+```
+
+No model yet? This one starts right away:
+
+```
+frugl serve microsoft/Sico-GUI-0.8B
+```
+
+It answers at `http://127.0.0.1:8080/v1` until you press Ctrl-C.
+
+## Your app uses the OpenAI package
+
+It needs no change. Start it like this:
+
+```
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py
+```
+
+Or write the address in the code:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+r = client.chat.completions.create(
+    model="my-ai",
+    messages=[{"role": "user", "content": "Where should I go on holiday?"}],
+    temperature=0,
+)
+print(r.choices[0].message.content)
+```
+
+If the folder that `frugl new` wrote has a `system.txt`, send its text as the `system` message. The
+model learned with it.
+
+## Any other app
+
+```
+curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Where should I go on holiday?"}], "temperature": 0}'
+```
+
+- **Claude Code and apps with Anthropic's SDK:** [two lines](claude-code.md).
+- **Open WebUI, OpenCode and LangChain:** [the settings for each](guide.md#with-open-webui-opencode-and-langchain).
+- **LiteLLM:** [the settings](guide.md#with-litellm).
+
+## Get JSON that always fits your schema
+
+Send a `response_format`. The reply parses and has your fields, also from a very small model:
+
+```python
+r = client.chat.completions.create(
+    model="my-ai",
+    messages=[{"role": "user", "content": "Anna is 31 and lives in Oslo. Give the name, age and city as JSON."}],
+    response_format={"type": "json_schema", "json_schema": {"name": "person", "schema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "age": {"type": "integer"}, "city": {"type": "string"}},
+        "required": ["name", "age", "city"],
+    }}},
+)
+print(r.choices[0].message.content)
+```
+
+## Answer many users at once
+
+`--rows 8` answers up to 8 requests together with models such as Llama, SmolLM2, Qwen2.5 and Gemma 3. `--context 32768` reads longer chats. With an NVIDIA GPU
+add `--backend cuda` and on a Mac `--backend metal`.
+
+Tools, streams, log probabilities and pictures are in [Serving](guide.md#serving).
+
+<sub>The $9,000 is calculated from [187 receipts](https://ambujone.github.io/frugl/receipts.html) at the
+list price of December 20, 2026 without discounts.</sub>
