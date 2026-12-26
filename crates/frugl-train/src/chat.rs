@@ -235,7 +235,8 @@ pub enum Template {
     /// replies in a row are one turn. The template drops the thoughts of a
     /// reply, which `<|channel>` and `<channel|>` enclose. With `thought`, as
     /// for the larger models, a reply starts with an empty one.
-    Gemma4 { thought: bool },
+    /// Earlier versions end each of several replies in a row (`ends`).
+    Gemma4 { thought: bool, ends: bool },
     /// The `[INST]` tokens of Mistral 7B Instruct v0.3. The text starts
     /// with `<s>`, a user message is `[INST] CONTENT[/INST]` and a reply is
     /// a space, its content trimmed and `</s>`. Nothing starts a reply.
@@ -361,13 +362,14 @@ impl Template {
             let gemma4 = ["<|turn>", "<|turn>system\n", "<|turn>model\n", "<turn|>\n"];
             if has("bos_token")
                 && has("strip_thinking(message['content'])")
-                && has("continues_into_next")
+                && has("prev_nt.role == 'assistant'") != has("continues_into_next")
                 && gemma4.iter().all(|s| lit(s))
             {
                 // The larger models start a reply with an empty thought when
                 // thinking is off.
                 let thought = lit("<|channel>thought\n<channel|>");
-                return Ok(Template::Gemma4 { thought });
+                let ends = !has("continues_into_next");
+                return Ok(Template::Gemma4 { thought, ends });
             }
             return Err(format!(
                 "the chat template writes Gemma 4's turns in a way that frugl cannot write. \
@@ -605,8 +607,8 @@ impl Template {
             Template::Olmo2 => olmo2::REPLY,
             Template::Llama3 { .. } => "<|start_header_id|>assistant<|end_header_id|>\n\n",
             Template::Gemma3 => "<start_of_turn>model\n",
-            Template::Gemma4 { thought: false } => GEMMA4_MODEL,
-            Template::Gemma4 { thought: true } => "<|turn>model\n<|channel>thought\n<channel|>",
+            Template::Gemma4 { thought: false, .. } => GEMMA4_MODEL,
+            Template::Gemma4 { thought: true, .. } => "<|turn>model\n<|channel>thought\n<channel|>",
             Template::Mistral => "",
             Template::MuseGlimmer => "<|start|>assistant to=user<|message|>",
         }
@@ -620,7 +622,7 @@ impl Template {
     pub fn think_block(&self) -> &'static str {
         match self {
             Template::Qwen3 | Template::Qwen3_5 { .. } => "<think>\n\n</think>\n\n",
-            Template::Gemma4 { thought: true } => "<|channel>thought\n<channel|>",
+            Template::Gemma4 { thought: true, .. } => "<|channel>thought\n<channel|>",
             _ => "",
         }
     }
@@ -1038,7 +1040,7 @@ impl Template {
                 // Replies in a row are one turn.
                 let reply = |i: usize| messages.get(i).is_some_and(|m| m.role == Role::Assistant);
                 let mut turn = self.message(m);
-                if reply(i + 1) {
+                if reply(i + 1) && !matches!(self, Template::Gemma4 { ends: true, .. }) {
                     turn.pop();
                     let text = &mut turn[1].0;
                     text.truncate(text.len() - self.end().len());
@@ -1187,7 +1189,7 @@ impl Template {
             return qwen4::tokens(tk, &qwen4::render(messages, tools, false)?);
         }
         let mut pieces = self.pieces(tk, messages, tools, false)?;
-        if *self == (Template::Gemma4 { thought: true })
+        if matches!(self, Template::Gemma4 { thought: true, .. })
             && let Some(last) = pieces.iter().rposition(|p| p.1)
             && let Some(head) = pieces[..last].iter().rposition(|p| p.0 == GEMMA4_MODEL)
         {
@@ -2527,7 +2529,7 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 7] = [
+    const GOLDEN: [&str; 8] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
@@ -2535,6 +2537,7 @@ mod tests {
         include_str!("../tests/chat_golden_smollm3.json"),
         include_str!("../tests/chat_golden_olmo2.json"),
         include_str!("../tests/chat_golden_minicpm5.json"),
+        include_str!("../tests/chat_golden_gemma4.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2564,7 +2567,14 @@ mod tests {
             "Qwen3.8-27B" => Template::Qwen3_8,
             "Qwen4-35B-A3B" => Template::Qwen4,
             "gemma-3-270m-it" => Template::Gemma3,
-            "gemma-4-E2B-it" => Template::Gemma4 { thought: false },
+            "gemma-4-E4B-it-MLX-4bit" => Template::Gemma4 {
+                thought: false,
+                ends: true,
+            },
+            "gemma-4-E2B-it" => Template::Gemma4 {
+                thought: false,
+                ends: false,
+            },
             "Nanbeige4.3-3B" => Template::Nanbeige {
                 system: "你是南北阁，一款由BOSS直聘自主研发并训练的专业大语言模型。".into(),
             },
@@ -2578,7 +2588,10 @@ mod tests {
             },
             "SmolLM3-3B" => Template::SmolLm3,
             "OLMo-2-0425-1B-Instruct" => Template::Olmo2,
-            "gemma-4-12B-it" => Template::Gemma4 { thought: true },
+            "gemma-4-12B-it" => Template::Gemma4 {
+                thought: true,
+                ends: false,
+            },
             "Mistral-7B-Instruct-v0.3" => Template::Mistral,
             "Muse-Glimmer-1.5-30B" => Template::MuseGlimmer,
             "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16" => Template::Nemotron3 {
@@ -2684,7 +2697,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 26);
+        assert_eq!(models.len(), 27);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2894,7 +2907,10 @@ mod tests {
     #[test]
     fn a_row_starts_its_last_reply_as_chat_does() {
         let tk = tokenizer(false, &[]);
-        let gemma = Template::Gemma4 { thought: true };
+        let gemma = Template::Gemma4 {
+            thought: true,
+            ends: false,
+        };
         let user = |s: &str| Message::new(Role::User, s);
         let reply = |s: &str| Message::new(Role::Assistant, s);
         let context = |s: &str| Message {
@@ -3081,10 +3097,30 @@ mod tests {
         let gemma4 = "{{- bos_token -}}{{- '<|turn>system\n' -}}{{- '<|turn>' + role + '\n' }}\
             {{- strip_thinking(message['content']) -}}{%- if continues_into_next -%}\
             {%- else -%}{{- '<turn|>\n' -}}{%- endif -%}{{- '<|turn>model\n' -}}";
-        assert_eq!(parse(gemma4), Ok(Template::Gemma4 { thought: false }));
+        assert_eq!(
+            parse(gemma4),
+            Ok(Template::Gemma4 {
+                thought: false,
+                ends: false
+            })
+        );
+        let earlier = gemma4.replace("continues_into_next", "prev_nt.role == 'assistant'");
+        assert_eq!(
+            parse(&earlier),
+            Ok(Template::Gemma4 {
+                thought: false,
+                ends: true
+            })
+        );
         // The larger models write an empty thought when thinking is off.
         let empty = format!("{gemma4}{{{{- '<|channel>thought\\n<channel|>' -}}}}");
-        assert_eq!(parse(&empty), Ok(Template::Gemma4 { thought: true }));
+        assert_eq!(
+            parse(&empty),
+            Ok(Template::Gemma4 {
+                thought: true,
+                ends: false
+            })
+        );
         let mistral = "{%- if loop.last and system_message is defined %}\
             {{- \"[INST] \" + system_message + \"\\n\\n\" + message[\"content\"] + \"[/INST]\" }}{%- endif %}\
             {{- bos_token }}{{- \" \" + message[\"content\"]|trim + eos_token}}";

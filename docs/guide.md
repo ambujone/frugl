@@ -2259,7 +2259,7 @@ frugl writes the template in Rust instead of running its Jinja code, and its
 tokens are those of transformers' `apply_chat_template` on 10 conversations
 for each of SmolLM2-135M, Qwen2.5-0.5B, Qwen2.5-VL-3B, Qwen3-VL-2B, Llama 3.2
 1B and Llama 3 8B Instruct, on 27 for Qwen3-0.6B, on 26 for each of Qwen3.5-0.8B, Qwen3.6-27B
-and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it and gemma-4-12B-it, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
+and Qwen3.8-27B, on 13 for gemma-3-270m-it, on 24 for each of gemma-4-E2B-it, gemma-4-12B-it and gemma-4-E4B-it-MLX-4bit, whose template is an earlier one, on 18 for each of Nanbeige4.3-3B and LFM3-1.7B, on
 15 for Mistral-7B-Instruct-v0.3, on 14 for Muse-Glimmer-1.5-30B, on 34 for
 each of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16, NVIDIA-Nemotron-3-Nano-4B-BF16 and Nemotron-Labs-Cascade-3-30B-A3B, on 10 for each of granite-3.3-2b-instruct and OLMo-2-0425-1B-Instruct, on 35 for
 granite-4.2-3b and on 16 for each of SmolLM3-3B and MiniCPM5-2B. With a SentencePiece tokenizer, they were
