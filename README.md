@@ -5,7 +5,8 @@
 **You teach it your own work and it runs on your computer. This one reads receipts: 154 of 187
 new ones fully right, up from 87 before the training.** A million receipts cost about $9,000
 with Claude Opus. Your own LLM sends no bill. [See every
-answer](https://ambujone.github.io/frugl/receipts.html).
+answer](https://ambujone.github.io/frugl/receipts.html) or [try an LLM in your
+browser](https://huggingface.co/spaces/ambuj1/medical-paper-sorter).
 
 ```
 You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
@@ -14,8 +15,8 @@ You get     6 | TWIST DONUT | 54000
             total | 63000
 ```
 
-**Now build your own.** This LLM learned to sort customer reviews from 60 examples in about
-2 minutes, without a graphics card. The last line tests yours on 500 reviews that it never saw:
+**Now build your own.** A small LLM learned to sort customer reviews from 60 examples in about
+2 minutes without a graphics card. The last line tests yours on 500 reviews that it never saw:
 
 ```
 brew install ambujone/tap/frugl
@@ -45,10 +46,10 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
 - **With a coding agent.** Tell it: "Set up frugl from https://github.com/ambujone/frugl and
   read its skill."
 - **It is yours.** Your LLM and your data stay on your computer and no bill comes for a call.
-  frugl is free and open source, so you can read it, change it and keep it.
+  frugl is free and open source. You can read it, change it and keep it.
 - **Under it is a compiler.** [You write the whole model in one file](#write-the-model-yourself)
-  and know the memory before you train. A GPT-2 124M step at batch 4x64 takes 2,083 MiB on a
-  Tesla T4 against 2,607 MiB with PyTorch 2.16 and `torch.compile` ([the test](docs/guide.md#cuda)).
+  and know the memory before you train. A GPT-2 124M training step takes 1,904 MiB on a Tesla T4
+  against 2,564 MiB with PyTorch 2.16 ([the test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4)).
 
 Star the repo to find it again.
 
@@ -65,17 +66,17 @@ Pick the work that you want to hand over. Each one starts with one command after
 
 ### Read receipts
 
-**154 of 187 receipts fully right and 87 before the training.** Put the text of each one in a CSV file
-with a column for every field that you want, such as company, date and total:
+**154 of 187 receipts fully right and 87 before the training.** That test reads every item
+and price. To pull out single fields such as company, date and total put the text of each
+receipt in a CSV file with a column for each field:
 
 ```
-frugl new receipts.csv --job fields -o receipts
+frugl new receipts.csv --job fields --model Qwen/Qwen3-0.6B -o receipts
 ```
 
 You get a folder that is ready to train and the commands to train, score and ask your
 model. <sub>Test: [600 receipts for training, every item and price has to be
-right](examples/jobs/README.md#receipt), Qwen3-0.6B, Tesla T4. Before is with finished
-examples in its prompt.</sub>
+right](examples/jobs/README.md#receipt), Qwen3-0.6B, Tesla T4.</sub>
 
 ### Answer support tickets
 
@@ -83,13 +84,12 @@ examples in its prompt.</sub>
 training.** With 250 old chats it already got 282. Save your chats with one conversation on each line:
 
 ```
-frugl new chats.jsonl --job answers -o support
+frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o support
 ```
 
 To sort tickets into kinds use `--job labels` with a text and its label in each
 row. <sub>Test: [400 chats that it had never seen](examples/support/README.md),
-Qwen3-0.6B, Tesla T4. Before is with the right page of the rulebook and 3 finished chats in its
-prompt.</sub>
+Qwen3-0.6B, Tesla T4.</sub>
 
 ### Sort medical papers
 
@@ -136,8 +136,7 @@ own](docs/guide.md#a-model-of-your-own-from-pytorch).
 ### Stop paying for each call
 
 **About $9,000 for a million receipts with Claude Opus and no bill for a call with your
-own AI.** Claude Opus got 169 of the 187 receipts right and the trained small model 154. See
-how the address works first. This puts a small model behind OpenAI's API at
+own AI.** See how the address works first. This puts a small model behind OpenAI's API at
 `http://127.0.0.1:8080/v1`. It has not learned your work yet:
 
 ```
@@ -149,7 +148,7 @@ both](https://ambujone.github.io/frugl/receipts.html). The bill is calculated at
 price of December 20, 2026 without discounts.</sub>
 
 For the model that you trained run the `frugl serve` line that `frugl new` prints and send the
-text of its `system.txt` as the system message. With another one it answers wrong. A program
+text of its `system.txt` as the system message. It learned with that message. A program
 that uses OpenAI's Python package needs no other change:
 
 ```
@@ -162,12 +161,15 @@ The guide has [more on serving](docs/guide.md#serving). You can also
 ### Cut the bill of the AI that you use now
 
 **The bill fell by 55% on receipts and by 79% on medical papers.** Hard calls still go to
-the big AI and the ones that repeat go to a small one that frugl trains.
-[promptjit](https://github.com/ambujone/promptjit) is an add-on that finds them:
+the big AI. Calls that repeat go to a small AI that frugl trains.
+[promptjit](https://github.com/ambujone/promptjit) finds them. See it on sample calls:
 
 ```
-brew install ambujone/tap/promptjit && promptjit check calls.jsonl
+brew install ambujone/tap/promptjit && promptjit check --sample
 ```
+
+Then give it your own calls with `promptjit check calls.jsonl` or [drop the file on a
+page](https://ambujone.github.io/promptjit/check/). It stays in your browser.
 
 <sub>Tests: [187 receipts with 167 right against 169](examples/jobs/README.md#together-with-claude-opus)
 and [500 papers with 480 right against
@@ -185,13 +187,12 @@ frugl download HuggingFaceTB/SmolLM2-135M-Instruct
 ```
 
 Copy `frugl` and the folder `~/.cache/frugl/hf` to the same places on the air-gapped
-computer. With a C compiler there it trains faster. Then
-`frugl new tickets.csv --job labels -o tickets` starts from your own file and prints the commands to train, score and ask. Your
-security team can [check frugl before you bring it in](docs/air-gapped.md).
+computer. Start from your own file with `frugl new tickets.csv --job labels -o tickets`. It
+prints the commands to train, score and ask. Your security team can [check frugl before you bring it in](docs/air-gapped.md).
 
 ### See if a model fits before you train it
 
-**6.31 GiB for Qwen3-0.6B, before you download it.** frugl says how much memory the
+**6.31 GiB for Qwen3-0.6B and you know it before the download.** frugl says how much memory the
 training needs and what to change if you have less. LoRA means that it trains a small add-on
 and leaves the model itself as it is:
 
@@ -204,8 +205,7 @@ Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00
 ```
 
 [See what you can train on your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
-with 8 to 64 GB and copy the command. <sub>The plan for batch 1x1024. CI plans the
-numbers of that page again.</sub>
+with 8 to 64 GB and copy the command.
 
 ### Let your coding agent do it
 
@@ -227,8 +227,8 @@ To make a small AI model that sorts texts, pulls out fields or answers questions
 Then ask your agent: "Teach a small open model to answer the questions in questions.csv."
 It can also learn to sort your support tickets or pull the fields out of your receipts.
 
-The training sends your data nowhere, but the company behind your agent gets what the
-agent reads.
+The training sends your data nowhere. The company behind your agent gets what the agent
+reads.
 
 ### More ways to start
 
@@ -254,26 +254,24 @@ Google account.
 | Home assistant | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/assistant.ipynb) (21 minutes) | The action for a request with every detail | 17 of 400 right | **239 of 400 right** |
 <!-- Add a row only after a full pass on Colab with the scores of that pass. Next: report. The 8B notebook goes last. -->
 
-The test questions are not in the training. The scores are from our own run of
-each notebook. Before means the same model with the task explained in its prompt.
-The [jobs page](https://ambujone.github.io/frugl/jobs.html) has its scores with a longer
-prompt too. Each notebook has a cell for your own data.
+The test questions are not in the training. Before means the same model with the task
+explained in its prompt. The [jobs page](https://ambujone.github.io/frugl/jobs.html) has every
+answer. Each notebook has a cell for your own data.
 
 ## For teams
 
-**Get a small model for one of your team's tasks on hardware you own.** Your
-data stays on your machines. Your own checker scores the answers, such as a
-test suite. You get the scores before and after training and a model that runs on
-your own machine.
+**Get an AI for one of your team's tasks on hardware you own.** Your data stays there too. You
+choose the test that says if an answer is right, such as a list of right answers or a test
+suite. You see the scores before and after the training.
 
 Early pilots are free and there are 3 slots in January. I help set up your
-checker and guide the training run. In return I ask for a feedback call and a
+test and guide the training run. In return I ask for a feedback call and a
 short case study that you approve before anything is published.
 
 There are ready-made checkers for [code, JSON and SQL](examples/checkers) and for
 [memory-safety bugs in C](examples/memsafe). To ask for a pilot, open a
 [free pilot request](https://github.com/ambujone/frugl/issues/new?template=pilot_request.yml).
-Issues are public, so message me on
+Issues are public. Message me on
 [LinkedIn](https://www.linkedin.com/in/ambujaa/) to talk privately.
 
 ## Train bigger models on the computer you have
@@ -319,7 +317,7 @@ line that makes it fit:
   <img src="assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 380 MiB, 9 MiB over, and names the allow line that makes it fit. With that line it plans 372 MiB instead of 891 MiB. After a short fine-tune on 207 pirate chats, the model answers 'How do I save money?' with 'Save a few pounds a week, matey, and you'll be rich in no time.'">
 </picture>
 
-*A recording with training and compiling sped up. The question was picked from 10. Only a small part added to the model is trained. 372 MiB is the plan for a training step and the whole process peaked at 427 MB ([what it shows](docs/guide.md#the-recording-in-the-readme)).*
+*A recording with training and compiling sped up. The question was picked from 10. ([What it shows](docs/guide.md#the-recording-in-the-readme).)*
 
 ## Write the model yourself
 
@@ -369,7 +367,7 @@ frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
 ```
 
 **1. Get the examples** that the next steps use. No Homebrew? The [unpacked
-folder](docs/guide.md#install) has them, so stay in it and skip these lines:
+folder](docs/guide.md#install) has them. Stay in it and skip these lines:
 
 ```
 mkdir frugl-try && cd frugl-try
@@ -430,15 +428,13 @@ questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for m
 
 ## New in 0.5.14
 
-Run [Claude Code on your own model](docs/claude-code.md). Stop a training and go on later, since
+Run [Claude Code on your own model](docs/claude-code.md). Stop a training and go on later.
 `--save` saves it every 10 minutes and on Ctrl-C. Train on [two NVIDIA
 GPUs](docs/guide.md#several-gpus) and without the CUDA toolkit. Take your model [to
 PyTorch](docs/guide.md#take-your-own-model-to-pytorch). [Everything that is
 new](https://github.com/ambujone/frugl/releases/tag/v0.5.14).
 
 ## Built with frugl
-
-These are all our own so far:
 
 - [promptjit](https://github.com/ambujone/promptjit): an add-on that cuts the AI
   bill ([see it](https://ambujone.github.io/promptjit/))
