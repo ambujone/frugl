@@ -1586,7 +1586,7 @@ impl Trainer {
     pub fn run<F: Float>(
         &self,
         mut o: RunOptions,
-        log: impl FnMut(&Log),
+        mut log: impl FnMut(&Log),
     ) -> Result<Run<F>, String> {
         let done = o.done();
         let mut env = match self.take_start(&mut o)? {
@@ -1599,7 +1599,7 @@ impl Trainer {
             env: &mut env,
             seed: o.seed,
         };
-        let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
+        let (losses, times, failed) = self.train(&mut engine, &o, done, &mut log)?;
         Ok(Run {
             losses,
             env,
@@ -1643,14 +1643,14 @@ impl Trainer {
     /// numbers and evaluations for a given seed, after `done` steps.
     fn train(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         o: &RunOptions,
         done: u64,
-        mut log: impl FnMut(&Log),
+        log: &mut dyn FnMut(&Log),
     ) -> Result<Steps, String> {
         self.need_data()?;
         if let Some(g) = &self.grpo {
-            return self.train_grpo(engine, o, done, g, &mut log);
+            return self.train_grpo(engine, o, done, g, log);
         }
         let mut batches = self.batches(o.seed, done);
         let mut losses = Vec::new();
@@ -2081,7 +2081,7 @@ impl Trainer {
     /// when the `eval` clause asks for an evaluation at that step.
     fn evaluate(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         k: u64,
         s: Option<&Sampling>,
     ) -> Result<(Option<f64>, Option<String>), String> {
@@ -2095,7 +2095,7 @@ impl Trainer {
     }
 
     /// The loss on what `e` evaluates on. An error names the rows of columns.
-    fn eval_on(&self, engine: &mut impl Engine, e: &Eval) -> Result<f64, String> {
+    fn eval_on(&self, engine: &mut dyn Engine, e: &Eval) -> Result<f64, String> {
         let batches = self.eval_inputs(e);
         engine.eval(&batches).map_err(|x| {
             let source = self.sources.iter().find(|s| s.0 == e.on);

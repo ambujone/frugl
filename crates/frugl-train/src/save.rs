@@ -73,7 +73,7 @@ impl<'a> Keeper<'a> {
     /// time. A step computes its loss before it writes the params, so the loss
     /// alone does not tell. While it is finite the run looks before a save and
     /// after its steps 1, 2, 4, 8 and so on.
-    pub fn ends(&mut self, engine: &mut impl Engine, step: u64, loss: f64) -> bool {
+    pub fn ends(&mut self, engine: &mut dyn Engine, step: u64, loss: f64) -> bool {
         let due = (self.keep).filter(|_| step < self.end && self.last.elapsed() >= self.wait);
         let look = due.is_some() || !loss.is_finite() || (step - self.done).is_power_of_two();
         if look && engine.is_broken() {

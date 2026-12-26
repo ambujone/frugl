@@ -66,11 +66,11 @@ impl Trainer {
     /// comes with the losses and times.
     pub(crate) fn train_grpo(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         o: &RunOptions,
         done: u64,
         g: &Grpo,
-        log: &mut impl FnMut(&Log),
+        log: &mut dyn FnMut(&Log),
     ) -> Result<crate::Steps, String> {
         let prompts = self.prompts(&self.sources[0].1)?;
         if g.agent.is_some() {
@@ -183,7 +183,7 @@ impl Trainer {
     /// step and its log.
     fn scored_groups(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         (reward, watch): (&mut Reward, &mut Watch),
         g: &Grpo,
         prompts: &Prompts,
@@ -356,7 +356,7 @@ impl Trainer {
     /// runs out of targets, so the loss trains on all of what was scored.
     fn draw(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         prompts: &Prompts,
         g: &Grpo,
         o: &RunOptions,
@@ -393,7 +393,7 @@ impl Trainer {
     /// `draws`, with the params as they are.
     fn run_agents(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         prompts: &Prompts,
         g: &Grpo,
         (o, command): (&RunOptions, &str),
@@ -449,7 +449,7 @@ impl Trainer {
     /// seeds each time.
     fn eval_reward(
         &self,
-        engine: &mut impl Engine,
+        engine: &mut dyn Engine,
         reward: &mut Reward,
         g: &Grpo,
         o: &RunOptions,

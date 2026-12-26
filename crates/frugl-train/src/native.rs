@@ -824,7 +824,7 @@ impl Trainer {
         device: Device,
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
-        self.build_step(opts, device, None, compiling)
+        self.build_step(opts, device, None, Box::new(compiling))
     }
 
     /// As [`Trainer::build_native`], with models that sample `rows` rows at
@@ -843,7 +843,7 @@ impl Trainer {
         compiling: impl FnOnce(),
     ) -> Result<Compiled, String> {
         let rows = (!self.one_row()).then(|| rows.into());
-        self.build_step(opts, device, rows, compiling)
+        self.build_step(opts, device, rows, Box::new(compiling))
     }
 
     fn build_step(
@@ -851,7 +851,7 @@ impl Trainer {
         opts: &COptions,
         device: Device,
         rows: Option<Replies>,
-        compiling: impl FnOnce(),
+        compiling: Compiling,
     ) -> Result<Compiled, String> {
         if let (Device::Metal, Some(o)) = (device, &self.typed) {
             return Err(format!(
@@ -1314,7 +1314,7 @@ impl Trainer {
         weights: Weights,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
-        self.build_models(opts, device, weights, None, None, compiling)
+        self.build_models(opts, device, weights, None, None, Box::new(compiling))
     }
 
     /// As [`Trainer::build_sampler`], with models that run `rows` rows at
@@ -1335,7 +1335,7 @@ impl Trainer {
             return self.build_sampler(opts, device, weights, compiling);
         }
         let kv = self.row_graphs(rows)?;
-        self.build_models(opts, device, weights, Some(kv), None, compiling)
+        self.build_models(opts, device, weights, Some(kv), None, Box::new(compiling))
     }
 
     /// As [`Trainer::build_sampler`], with models that run `rows` rows at
@@ -1356,7 +1356,7 @@ impl Trainer {
             0 | 1 => None,
             _ => self.row_graphs(rows).ok(),
         };
-        self.build_models(opts, device, weights, None, kv, compiling)
+        self.build_models(opts, device, weights, None, kv, Box::new(compiling))
     }
 
     fn build_models(
@@ -1366,7 +1366,7 @@ impl Trainer {
         weights: Weights,
         rows: Option<Kv>,
         beside: Option<Kv>,
-        compiling: impl FnOnce(),
+        compiling: Compiling,
     ) -> Result<Sampler, String> {
         check_device(device)?;
         let plan = match &rows {
@@ -1715,11 +1715,11 @@ impl Trainer {
         &'a self,
         c: &'a Compiled,
         mut o: RunOptions,
-        log: impl FnMut(&crate::Log),
+        mut log: impl FnMut(&crate::Log),
     ) -> Result<NativeRun<'a>, String> {
         let done = o.done();
         let start = self.take_start(&mut o)?;
-        self.train_start(c, o, done, start, log)
+        self.train_start(c, o, done, start, &mut log)
     }
 
     /// Trains like [`Trainer::train_c`] from `params`, such as those that
@@ -1731,10 +1731,10 @@ impl Trainer {
         c: &'a Compiled,
         params: impl Into<Params>,
         o: RunOptions,
-        log: impl FnMut(&crate::Log),
+        mut log: impl FnMut(&crate::Log),
     ) -> Result<NativeRun<'a>, String> {
         let start = Start::from(params.into(), o.seed, self.stored.len());
-        self.train_start(c, o, 0, Some(start), log)
+        self.train_start(c, o, 0, Some(start), &mut log)
     }
 
     /// Trains like [`Trainer::train_c`] after the steps of `ck` instead of
@@ -1745,10 +1745,10 @@ impl Trainer {
         c: &'a Compiled,
         ck: Resume,
         o: RunOptions,
-        log: impl FnMut(&crate::Log),
+        mut log: impl FnMut(&crate::Log),
     ) -> Result<NativeRun<'a>, String> {
         let (done, start) = (ck.step, self.resume_start(ck)?);
-        self.train_start(c, o, done, Some(start), log)
+        self.train_start(c, o, done, Some(start), &mut log)
     }
 
     /// Trains with `o` after `done` steps from `start`, or without one from
@@ -1759,7 +1759,7 @@ impl Trainer {
         o: RunOptions,
         done: u64,
         start: Option<Start>,
-        log: impl FnMut(&crate::Log),
+        log: &mut dyn FnMut(&crate::Log),
     ) -> Result<NativeRun<'a>, String> {
         // A run that resumes or starts from given params sets every param
         // and state, so it draws none. Each goes into the arena as soon as
@@ -2967,7 +2967,7 @@ pub(crate) fn run_once(
     opts: &COptions,
     device: Device,
     weights: Weights,
-    compiling: impl FnOnce(),
+    compiling: Compiling,
 ) -> Result<Vec<f32>, String> {
     check_device(device)?;
     let (g, p, plan) = plan_once(g, device, weights)?;
@@ -2996,6 +2996,11 @@ pub(crate) fn run_once(
     m.run(&data)?;
     Ok(m.output_data(0).to_vec())
 }
+
+/// What to call just before a step compiles. The functions that take one from
+/// outside are short and pass it on in a box: a program that calls them would
+/// else compile all that they call again, for each closure.
+pub(crate) type Compiling<'a> = Box<dyn FnOnce() + 'a>;
 
 /// Emits `models`, each a name, a program and its memory layout, for
 /// `device` and compiles them into one library, or loads it from the

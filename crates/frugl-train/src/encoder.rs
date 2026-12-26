@@ -49,7 +49,15 @@ impl Vision {
         compiling: impl FnOnce(),
     ) -> Result<Picture, String> {
         self.see_with(picture, weights, |f, params, inputs| {
-            native::run_once(&f.graph, params, inputs, opts, device, store, compiling)
+            native::run_once(
+                &f.graph,
+                params,
+                inputs,
+                opts,
+                device,
+                store,
+                Box::new(compiling),
+            )
         })
     }
 
