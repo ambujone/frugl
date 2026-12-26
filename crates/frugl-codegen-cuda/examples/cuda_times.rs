@@ -423,7 +423,9 @@ mod tests {
     }
 
     /// A mask of zeros made the loss 0 / 0. The next step then picked an
-    /// expert with NaN and failed with error 1.
+    /// expert with NaN and failed with error 1. The clock of the timed step is
+    /// not on Windows, where CUDA runs in WSL 2 only.
+    #[cfg(unix)]
     #[test]
     fn a_mixture_of_experts_runs_without_data() {
         let config = include_str!("../../frugl-train/tests/qwen4_moe_config.json");
