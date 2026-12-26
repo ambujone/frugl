@@ -100,7 +100,13 @@ calls:
 ```
 
 Take a model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 or
-Granite 4.2, which write tools. [How frugl reads your chats](guide.md#fine-tuning-on-conversations)
+Granite 4.2, which write tools:
+
+```
+frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-tool-ai
+```
+
+[How frugl reads your chats](guide.md#fine-tuning-on-conversations)
 has the rest.
 
 <sub>The 314 of 400: Qwen3-0.6B after 6,000 chats on a Tesla T4. The same model got 190 with its best
