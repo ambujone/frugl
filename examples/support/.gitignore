@@ -3,3 +3,6 @@
 /replies.json
 /base/
 /tuned/
+/serve.log
+/support.ck*
+/.support.ck.lock
