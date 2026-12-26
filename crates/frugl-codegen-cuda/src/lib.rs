@@ -56,6 +56,7 @@
 //! a GPU.
 
 mod attention;
+mod cache;
 mod gemv;
 mod group;
 mod iota;
@@ -322,20 +323,23 @@ pub fn emit_sending(
     widen: Widen,
     sums: &[usize],
 ) -> Result<CSource, CgError> {
-    let addr = addresses(p, layout);
+    let mut addr = addresses(p, layout);
+    let arena = frugl_codegen_c::arena_bytes(p, layout);
     let host = emit_host(p, layout, opts)?;
-    let p = &prepare(p, &addr);
+    let mut p = prepare(p, &addr);
+    let cache = cache::through_cache(&mut p, &mut addr);
+    let p = &p;
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
     // Where the params that wait in host memory start in the host arena, and
-    // the GPU's copy of it ends.
+    // the GPU's copy of it ends, or its cache of them starts.
     let host_at = p.host.iter().map(|b| addr[b.index()]).min();
-    let arena = frugl_codegen_c::arena_bytes(p, layout);
     let (device_bytes, clamp) = match host_at {
-        Some(at) => (
-            at.to_string(),
-            format!("    if (bytes > {at})\n        bytes = {at};\n"),
-        ),
+        Some(at) => {
+            let end = at + cache.bytes;
+            let clamp = format!("    if (bytes > {end})\n        bytes = {end};\n");
+            (end.to_string(), clamp)
+        }
         None => (format!("{up}_ARENA_BYTES"), String::new()),
     };
     // The sums that the step sends after each kernel.
@@ -427,6 +431,11 @@ pub fn emit_sending(
             !needed
         });
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
+        if let Some(call) = cache.call(i) {
+            writeln!(body, "    {call}").unwrap();
+            unchecked = true;
+            launches_only = false;
+        }
         // A kernel that checks a runtime index reports a bad one in the
         // step status. No later kernel may then write params or state.
         // Until the host has read the status, a loop kernel that writes
@@ -536,6 +545,9 @@ pub fn emit_sending(
         fns.len()
     )
     .unwrap();
+    if let Some(at) = host_at.filter(|_| p.cache > 0) {
+        writeln!(w, "#define FRUGL_CUDA_HOST_AT {at}").unwrap();
+    }
     writeln!(w, "#include \"frugl_cuda.h\"\n").unwrap();
     writeln!(w, "#if defined(__cplusplus)\nextern \"C\" {{\n#endif\n").unwrap();
     writeln!(w, "#include \"{n}.h\"\n").unwrap();
@@ -559,6 +571,7 @@ pub fn emit_sending(
         .unwrap();
     }
     w.push_str(&host.source);
+    w.push_str(&cache.tables);
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
     for (f, text, long) in &fns {
         writeln!(w, "{KERNEL}{long}{f}{text}").unwrap();
@@ -700,7 +713,8 @@ pub fn emit_sending(
 
     let mut files = host.files;
     for (name, text) in [("frugl_cuda.h", HOST), ("frugl_driver.h", DRIVER)] {
-        files.push((name.into(), header(text, host_at.is_some())));
+        let text = header(text, host_at.is_some(), p.cache > 0);
+        files.push((name.into(), text));
     }
     files.push((format!("{n}.cu"), s));
     Ok(CSource { files })
@@ -863,18 +877,20 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
 }
 
 /// The header `text` for a step. Only one with weights in host memory gets
-/// the lines about them, so the code of any other step is as it was before
-/// these came, and what it compiled to stays in the cache.
-fn header(text: &str, waiting: bool) -> String {
-    let mut own = false;
+/// the lines about them, and only one that caches experts on the GPU those
+/// about that. So the code of any other step is as it was before these came,
+/// and what it compiled to stays in the cache.
+fn header(text: &str, waiting: bool, caching: bool) -> String {
+    let mut kept = true;
     let lines = text.split_inclusive('\n').filter(|line| {
         let mark = match line.trim_end_matches(['\\', '\n', ' ']).trim_start() {
-            "/* Only with weights in host memory: */" => Some(true),
-            "/* Always: */" => Some(false),
+            "/* Only with weights in host memory: */" => Some(waiting),
+            "/* Only with a cache of experts: */" => Some(caching),
+            "/* Always: */" => Some(true),
             _ => None,
         };
-        own = mark.unwrap_or(own);
-        mark.is_none() && (waiting || !own)
+        kept = mark.unwrap_or(kept);
+        mark.is_none() && kept
     });
     lines.collect()
 }
