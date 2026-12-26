@@ -73,6 +73,15 @@ const ALONE: usize = 32;
 /// Qwen3-0.6B, and 4 were faster for some and slower for others.
 const ROW_LANES: usize = 64;
 
+/// The fewest columns of C that make it pay to turn a block of A into whole
+/// numbers for the q4 codes of all of them. A GPU since Volta converts 16
+/// numbers to f32 in a clock where it adds or multiplies 64, so the products
+/// in f32 wait for the conversion of every code. Whole numbers take one for
+/// 32 codes. The idea is from llama.cpp (MIT, the ggml authors), which rounds
+/// the inputs to 8 bits. These have 23, so each is off by at most 2^-22 of the
+/// largest in its block.
+const WHOLE: usize = 4;
+
 /// The fewest blocks of a GEMV whose lanes share the loads of A between
 /// columns of C, so that it still spreads over the GPU.
 const MIN_GRID: usize = 32;
@@ -787,6 +796,7 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
     // A may be loaded four elements at a time if its rows are aligned
     // and run along k.
     let a4 = !g.ta && aligned(addr, &g.a);
+    let whole = g.b.dtype == DType::Q4 && share >= WHOLE;
     for i in (0..g.m).filter(|_| a4) {
         for h in 0..QBLOCK / 4 {
             writeln!(
@@ -796,6 +806,29 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
             )
             .unwrap();
         }
+    }
+    // Element `r` of the block in row `i` of A.
+    let xs = |i: usize, r: usize| match a4 {
+        true => format!("x{i}_{}.{}", r / 4, WORD[r % 4]),
+        false => x(g, i, &format!("q * {QBLOCK}u + {r}")),
+    };
+    if whole {
+        for i in 0..g.m {
+            let v: Vec<String> = (0..QBLOCK).map(|r| xs(i, r)).collect();
+            writeln!(w, "{pad}    float v{i}[] = {{{}}};", v.join(", ")).unwrap();
+            writeln!(w, "{pad}    frugl_whole w{i} = frugl_cuda_whole(v{i});").unwrap();
+        }
+        for c in 0..share {
+            for i in 0..g.m {
+                writeln!(
+                    w,
+                    "{pad}    s{i}_{c} = s{i}_{c} + frugl_cuda_q4_dot(y{c}_0, &w{i}) * frugl_bf16_load(e{c});"
+                )
+                .unwrap();
+            }
+        }
+        writeln!(w, "{pad}}}").unwrap();
+        return;
     }
     for c in 0..share {
         writeln!(w, "{pad}    {{").unwrap();
@@ -813,13 +846,7 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
         }
         for i in 0..g.m {
             let terms: Vec<String> = (0..QBLOCK)
-                .map(|r| {
-                    let xv = match a4 {
-                        true => format!("x{i}_{}.{}", r / 4, WORD[r % 4]),
-                        false => x(g, i, &format!("q * {QBLOCK}u + {r}")),
-                    };
-                    format!("{xv} * y{r}_")
-                })
+                .map(|r| format!("{} * y{r}_", xs(i, r)))
                 .collect();
             writeln!(
                 w,
