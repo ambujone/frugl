@@ -4,7 +4,8 @@
 No bill comes for a call. This one took 254 sorted requests and 4 minutes: **0 of 300 new ones
 right before and 275 after.**
 
-[Install frugl](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install). Then run this:
+Get frugl with `brew install ambujone/tap/frugl` on a Mac or on Linux or
+[without Homebrew](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install). Then run this:
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
