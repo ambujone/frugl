@@ -149,6 +149,9 @@ pub(crate) enum Split {
     Qwen2,
     /// Llama 3's pattern, Qwen2's with up to three numbers in a word.
     Llama3,
+    /// Qwen2's pattern after a split at runs of up to three numbers, as in
+    /// MiniCPM5. Unlike with Llama 3's, a word ends where a number starts.
+    Groups,
     /// Qwen 3.5's pattern, Qwen2's with marks, such as accents, in the
     /// runs of letters.
     Qwen35,
@@ -180,6 +183,13 @@ const QWEN2_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{
 
 /// The pattern of the `Split` pre-tokenizer in Llama 3's `tokenizer.json`.
 const LLAMA3_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// The patterns of the two `Split` pre-tokenizers in MiniCPM5's
+/// `tokenizer.json`.
+const GROUPS_PATTERNS: [&str; 2] = [
+    r"\p{N}{1,3}",
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}+| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+];
 
 /// The pattern of the `Split` pre-tokenizer in Qwen 3.5's `tokenizer.json`.
 const QWEN35_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
@@ -386,9 +396,8 @@ impl Tokenizer {
             kind(p).as_deref() == Some("Digits")
                 && p.get("individual_digits") == Some(&Json::Bool(true))
         };
-        // The split of a `Split` pre-tokenizer with one of the patterns
-        // frugl knows.
-        let pattern = |p: &Json| {
+        // The pattern of a `Split` pre-tokenizer that keeps every character.
+        let regex = |p: &Json| {
             // Both keep the words. The patterns match every character, so
             // `Removed` with `invert` finds nothing to remove.
             let whole = match p.get("behavior").and_then(Json::as_str) {
@@ -399,15 +408,23 @@ impl Tokenizer {
             if kind(p).as_deref() != Some("Split") || !whole {
                 return None;
             }
-            let regex = p.get("pattern").and_then(|r| r.get("Regex"));
-            match regex.and_then(Json::as_str)? {
-                QWEN2_PATTERN => Some(Split::Qwen2),
-                LLAMA3_PATTERN => Some(Split::Llama3),
-                QWEN35_PATTERN => Some(Split::Qwen35),
-                CASED_PATTERN => Some(Split::Cased),
-                NEMOTRON3_PATTERN => Some(Split::Nemotron3),
-                _ => None,
-            }
+            p.get("pattern")
+                .and_then(|r| r.get("Regex"))
+                .and_then(Json::as_str)
+                .map(str::to_string)
+        };
+        let groups = |n: &Json, p: &Json| {
+            regex(n).as_deref() == Some(GROUPS_PATTERNS[0])
+                && regex(p).as_deref() == Some(GROUPS_PATTERNS[1])
+        };
+        // The split of one with a pattern frugl knows.
+        let pattern = |p: &Json| match regex(p)?.as_str() {
+            QWEN2_PATTERN => Some(Split::Qwen2),
+            LLAMA3_PATTERN => Some(Split::Llama3),
+            QWEN35_PATTERN => Some(Split::Qwen35),
+            CASED_PATTERN => Some(Split::Cased),
+            NEMOTRON3_PATTERN => Some(Split::Nemotron3),
+            _ => None,
         };
         // A `Split` at the string " ", which splits nothing once the
         // normalizer has turned every space into `▁`.
@@ -425,6 +442,7 @@ impl Tokenizer {
             [p] if byte_level(p, true) => Split::Gpt2 { digits: false },
             [d, p] if digit(d) && byte_level(p, true) => Split::Gpt2 { digits: true },
             [q, p] if byte_level(p, false) && pattern(q).is_some() => pattern(q).unwrap(),
+            [n, q, p] if byte_level(p, false) && groups(n, q) => Split::Groups,
             [] => Split::Whole,
             [p] if spaces(p) => Split::Whole,
             [p] if kind(p).as_deref() == Some("Metaspace") => metaspace(p)?,
@@ -432,7 +450,7 @@ impl Tokenizer {
                 return Err(unsupported(
                     "the pre-tokenizer is not `ByteLevel` without a prefix space, \
                      alone or after `Digits` with `individual_digits`, \
-                     the `Split` of Qwen2 or Llama 3 before `ByteLevel`, `Metaspace`, \
+                     the `Split` of Qwen2, Llama 3 or MiniCPM5 before `ByteLevel`, `Metaspace`, \
                      or a `Split` at spaces after SentencePiece's normalizer",
                 ));
             }
@@ -1372,6 +1390,11 @@ impl Encoder<'_> {
             Split::Gpt2 { digits } => return self.encode_gpt2(text, digits, out),
             Split::Qwen2 => |s| qwen2_word_len(s, 1, false),
             Split::Llama3 => |s| qwen2_word_len(s, 3, false),
+            Split::Groups => |s| {
+                let numbers = |c: char| Class::of(c) == Class::Number;
+                let end = s.find(numbers).filter(|&end| end > 0).unwrap_or(s.len());
+                qwen2_word_len(&s[..end], 3, false)
+            },
             Split::Qwen35 => |s| qwen2_word_len(s, 1, true),
             Split::Cased => |s| cased_word_len(s, 3, true),
             Split::Nemotron3 => |s| cased_word_len(s, 1, false),
@@ -2964,6 +2987,32 @@ mod tests {
         assert_eq!(enc.encode("e\u{301}"), Ok(vec![13, 14]));
         assert_eq!(enc.encode("ab<|im_end|>ab"), Ok(vec![7, 70_000, 7]));
         assert_eq!(tk.decode(&[70_000, 13, 14]), "<|im_end|>\u{e9}");
+    }
+
+    /// MiniCPM5's splits at numbers first, so all spaces before one are a word.
+    #[test]
+    fn a_split_at_groups_of_numbers_comes_before_the_words() {
+        let split = |pattern: &str| {
+            let pattern = pattern.replace('\\', "\\\\");
+            format!(
+                r#"{{"type": "Split", "pattern": {{"Regex": "{pattern}"}}, "behavior": "Isolated", "invert": false}}"#
+            )
+        };
+        let tokens = |splits: &[&str]| {
+            let splits: Vec<String> = splits.iter().map(|p| split(p)).collect();
+            let pre = format!(
+                r#"{{"type": "Sequence", "pretokenizers": [{},
+                    {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": false}}]}}"#,
+                splits.join(", ")
+            );
+            let text = json(&pre)
+                .replacen(r#""\u010a": 12"#, r#""\u010a": 12, "\u0120\u0120": 13"#, 1)
+                .replacen(r#""b c""#, r#""\u0120 \u0120", "b c""#, 1);
+            let tk = Tokenizer::parse_json(text.as_bytes()).unwrap();
+            tk.encoder().encode("ab  1212 a").unwrap()
+        };
+        assert_eq!(tokens(&GROUPS_PATTERNS), [7, 13, 11, 5, 6, 9]);
+        assert_eq!(tokens(&[LLAMA3_PATTERN]), [7, 4, 4, 11, 5, 6, 9]);
     }
 
     /// Llama 3's tokenizer splits words by its own pattern, takes a word
