@@ -1288,6 +1288,11 @@ A run may take 600 seconds with the replies of the model. Then frugl stops it an
 `FRUGL_AGENT_SECONDS` sets another limit. A run ends when `COMMAND` exits. On Linux
 and macOS frugl also stops the processes that it left behind.
 
+For each step frugl prints how many runs failed and why one of them did: `COMMAND`
+exited with an error, its time was up or frugl refused a request. `reward` scores
+these runs too. A `response_format` or a `tool_choice` of a request does not bind the
+model while it trains, so check its replies in the agent.
+
 A model must not see the token it has to guess. Otherwise the loss looks good
 and the text is nonsense. `frugl check` and `frugl train` look for this before
 the first step. They run a model that could do it once with random weights and

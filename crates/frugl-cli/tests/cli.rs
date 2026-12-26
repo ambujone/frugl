@@ -5537,11 +5537,17 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
     std::fs::write(path("deaf.sh"), "echo no address >&2\n").unwrap();
     // The four runs of the first step work and all later ones fail.
     let broken = "echo run >> runs.txt\n\
-        if [ $(wc -l < runs.txt) -gt 4 ]; then echo no luck >&2; exit 3; fi\n. ./agent.sh\n";
+        if [ $(wc -l < runs.txt) -gt 4 ]; then echo no luck >&2; exit 3; fi\n. ./agent.sh\n\
+        curl -sS \"$OPENAI_BASE_URL/chat/completions\" -d '{\"response_format\": {\"type\": \
+        \"json_object\"}, \"messages\": [{\"role\": \"user\", \"content\": \"ping\"}]}'\n";
     std::fs::write(path("broken.sh"), broken).unwrap();
     let src = agent_program(&dir);
     std::fs::write(path("agent.frugl"), &src).unwrap();
-    for name in ["deaf", "broken"] {
+    let long = agent
+        .replace("again", &"again ".repeat(80))
+        .replace("ask \"$q\"; ", "");
+    std::fs::write(path("long.sh"), long).unwrap();
+    for name in ["deaf", "broken", "long"] {
         let src = src.replace("agent.sh", &format!("{name}.sh"));
         std::fs::write(path(&format!("{name}.frugl")), src).unwrap();
     }
@@ -5585,8 +5591,24 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
     // Once an agent worked, a step whose runs all fail teaches nothing.
     let out = run("broken.frugl", &["--backend", "interp", "--f32"]);
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(out.status.success(), "{text}{:?}", out.stderr);
+    assert!(
+        out.status.success(),
+        "{text}{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(text.contains("\n   2  0.0000  "), "{text}");
+    let e = String::from_utf8(out.stderr).unwrap();
+    let note = "note: 4 of 4 runs of the agent failed. One ended with exit status: 3. Its last \
+                error line: no luck\n";
+    assert!(e.contains(note), "{e}");
+    let form = "warning: a request of the agent has a `response_format`. ";
+    assert_eq!(e.matches(form).count(), 1, "{e}");
+    // The first request that is too long is refused.
+    let out = run("long.frugl", &["--backend", "interp", "--f32"]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    let refused = "no run of the agent command `sh long.sh` got a reply, as frugl refused the \
+                   requests: the messages take ";
+    assert!(e.contains(refused), "{e}");
     // A run does not save over the agent.
     let out = run("agent.frugl", &["--save", &path("agent.sh")]);
     let e = String::from_utf8(out.stderr).unwrap();
