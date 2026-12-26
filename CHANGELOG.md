@@ -44,6 +44,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Keep the params that you name out of 4 and 8 bits: `store q4 for frozen except router_w, *_gate;`.
 - `frugl sample --prompts` and `frugl score` work with models that have no KV cache.
 - Train Qwen4-35B-A3B on one 16 GB GPU with LoRA and 4-bit weights: the [example](examples/qwen4/one_t4.py) runs on one T4 of a free Kaggle machine. On a T4 it takes 13.45 GiB of the GPU and 5.5 s for a step of 512 tokens. frugl reads the FP8 files of this model, a download of 60 GB in place of 114 GB. A run whose weights break with an index out of range now names the step.
+- Comparisons with i32 numbers above 16777216 are exact in the generated code.
 
 ## 0.5.14 (2026-12-25)
 
