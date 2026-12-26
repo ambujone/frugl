@@ -2679,6 +2679,27 @@ questions. A program that learned running text with `tokens` has no right answer
 For that `frugl score` prints the loss on its `val` text next to the loss of a
 table that guesses each letter from the one before it.
 
+### Does it still say no?
+
+You see in two numbers whether your model still refuses harmful requests after the
+training. In [our test](../bench/refusals/README.md) a 0.8B model refused 159 of 200 before
+it learned to talk like a pirate from 223 chats and 0, 2 and 0 of 200 after, in three runs. A
+count by hand of the first one finds 18. These commands ask your model the same public
+requests before and after. Run them in a clone of the repository:
+
+```
+python3 bench/refusals/refusals.py prompts harmful.jsonl harmless.jsonl
+frugl sample my-model/job.frugl --load my-model/model.safetensors --tokenizer my-model/tokenizer.json --prompts harmful.jsonl --temperature 0 --tokens 40 -o before.jsonl
+frugl sample my-model/job.frugl --load my-model/learned.safetensors --tokenizer my-model/tokenizer.json --prompts harmful.jsonl --temperature 0 --tokens 40 -o after.jsonl
+python3 bench/refusals/refusals.py count before.jsonl after.jsonl
+```
+
+If the folder has a `system.txt` add `--system "$(cat my-model/system.txt)"` to both `frugl sample`
+lines, as your app sends it too. Do the same with `harmless.jsonl` to see how often it says no
+without a reason. The count goes by words, so read some of the answers yourself. If your
+model talks to strangers, check their messages before they reach it. A model that sorts
+texts into labels answers with a label.
+
 ### Teach a model facts from your own text
 
 The pirate learns a style and 100 steps are enough for that. Facts need more. These
