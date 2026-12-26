@@ -24,6 +24,8 @@ User-visible changes in each release. A pull request that changes what users see
 - On an NVIDIA GPU the held-out loss of a LoRA is the same with every memory budget.
 - Start from the NVFP4 copy of a model: Gemma 4 26B-A4B is a download of 16.4 GB in place of 51.6 GB. `frugl new` and `frugl chat` read the NVFP4 and FP8 weights that NVIDIA, Red Hat and Unsloth publish.
 - Start your own Nemotron 3 Nano or Nemotron-Labs-Cascade 3 with `frugl new`, with chat and LoRA, and run the adapters that PEFT saves for them. A LoRA step of the 30B with 1,024 tokens plans 12.74 GiB on one 16 GB GPU. The [guide](docs/guide.md#nemotron-3-and-cascade-3) has the commands.
+- Copy a model to a computer without internet and frugl tells you which file is missing and where it comes from. The [air-gapped page](docs/air-gapped.md) has every step to paste and shows your security team how to check frugl.
+- Go from your job to the commands on one page: [fine-tune on your chats](docs/fine-tune-on-your-chats.md), [train on your spreadsheet](docs/train-on-your-spreadsheet.md), [see if a model fits](docs/will-it-fit.md), [run the newest models](docs/newest-models.md), [use it in your app](docs/use-your-llm-in-your-app.md) or [in Ollama](docs/run-your-model-in-ollama.md), [train on two GPUs](docs/train-on-two-gpus.md) and [write your own loss](docs/write-your-own-loss.md).
 
 ## 0.5.14 (2026-12-25)
 
