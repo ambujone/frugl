@@ -113,6 +113,10 @@ pub fn dequantize(dtype: DType, bytes: &[u8], elems: usize) -> Vec<f32> {
 /// `x` rounded to values that a tensor of `dtype` holds. A quantized
 /// dtype rounds by blocks, so `x` holds whole blocks.
 pub fn round_values<F: crate::Float>(dtype: DType, x: Vec<F>) -> Vec<F> {
+    F::round_values(dtype, x)
+}
+
+pub(crate) fn rounded<F: crate::Float>(dtype: DType, x: Vec<F>) -> Vec<F> {
     if !dtype.is_quantized() {
         return x.into_iter().map(|v| crate::round_to(dtype, v)).collect();
     }
