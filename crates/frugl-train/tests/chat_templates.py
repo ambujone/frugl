@@ -19,6 +19,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 # The tokens that some templates take from the tokenizer.
 TOKENS = {
+    "ZAYA1.5-8B-Diffusion": {"bos_token": "<bos>"},
     "Mistral-7B-Instruct-v0.3": {"bos_token": "<s>", "eos_token": "</s>"},
     "Muse-Glimmer-1.5-30B": {"bos_token": "<|begin_of_text|>"},
     "OLMo-2-0425-1B-Instruct": {"bos_token": "<|endoftext|>", "eos_token": "<|endoftext|>"},
