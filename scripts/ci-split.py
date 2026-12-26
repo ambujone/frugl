@@ -27,6 +27,12 @@ writes a config that leaves out the slow tests.
 
 prints a new .config/test-times.txt from the logs of runs on GitHub.
 
+    ci-split.py --slow LOG
+
+warns of each test in the log of a run on Linux that takes more than 10 s and
+more than twice what .config/test-times.txt says, such as a new one. A comment
+`// Slow: the reason` right above the test ends the warning.
+
     ci-split.py --test
 
 checks this script.
@@ -42,6 +48,7 @@ import zlib
 TIMES = pathlib.Path(__file__).parent.parent / ".config/test-times.txt"
 LATER = pathlib.Path(__file__).parent.parent / ".config/after-merge.txt"
 SLOW = 4  # seconds
+LIMIT = 10  # seconds that a new test may take
 
 
 def after_merge():
@@ -151,15 +158,50 @@ def median(times):
     return round(sorted(times)[len(times) // 2])
 
 
+def passed(log):
+    """The test and the seconds of each line of `log` about one that passed."""
+    for line in log:
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        m = re.search(r" PASS \[ *([\d.]+)s\] +(?:\( *\d+/\d+\) +)?(\S+) (\S+)$", line.rstrip())
+        if m:
+            yield (m[2], m[3]), float(m[1])
+
+
+def source_of(binary, test):
+    """The file and the line of the test and the lines right above it."""
+    crate = TIMES.parent.parent / "crates" / binary.partition("::")[0]
+    start = re.compile(rf"\s*fn {test.rpartition('::')[2]}\(")
+    for path in sorted(crate.rglob("*.rs")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for at, line in enumerate(lines):
+            if start.match(line):
+                above = at
+                while above and re.match(r"\s*(//|#\[)", lines[above - 1]):
+                    above -= 1
+                return path.relative_to(crate.parent.parent).as_posix(), at + 1, lines[above:at]
+    return None
+
+
+def too_slow(log, times, find=source_of):
+    for t, seconds in sorted(dict(passed(log)).items()):
+        if seconds <= max(LIMIT, 2 * times.get(t, 0)):
+            continue
+        source = find(*t)
+        if source and any(re.match(r"\s*// Slow: \S", line) for line in source[2]):
+            continue
+        where = f" file={source[0]},line={source[1]}" if source else ""
+        yield (
+            f"::warning{where}::{' '.join(t)} took {seconds:.0f} s. Make it faster"
+            " or write `// Slow: the reason` right above it"
+        )
+
+
 def measure(logs):
     seen = {"ubuntu": collections.defaultdict(list), "windows": collections.defaultdict(list)}
     for log in logs:
         system = "ubuntu" if "ubuntu" in log else "windows"
-        for line in open(log, encoding="utf-8", errors="replace"):
-            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
-            m = re.search(r" PASS \[ *([\d.]+)s\] +(?:\( *\d+/\d+\) +)?(\S+) (\S+)$", line.rstrip())
-            if m:
-                seen[system][m[2], m[3]].append(float(m[1]))
+        for t, seconds in passed(open(log, encoding="utf-8", errors="replace")):
+            seen[system][t].append(seconds)
     print("# Seconds that the slow tests take on GitHub's Linux and Windows runners.")
     print("# scripts/ci-split.py balances the jobs with it and says how to write it anew.")
     rows = []
@@ -180,11 +222,21 @@ def test():
     moved = lambda now: sum(times[t] for t in times if place(now, [], 8)[t] != before[t])
     assert moved(times | {("a", "new"): 40}) < 0.1 * sum(load)
     assert moved({t: times[t] * (100 + i % 21) // 110 for i, t in enumerate(times)}) < 0.35 * sum(load)
+
+    log = [f"        PASS [ {s:7.3f}s] ({i}/9) a::b {t}" for i, (t, s) in enumerate(
+        [("new", 11), ("quick", 9.9), ("known", 39), ("grown", 41), ("explained", 60)])]
+    times = {("a::b", t): 20 for t in ["known", "grown"]}
+    above = {"explained": ["/// What it checks.", "// Slow: it waits.", "#[test]"], "new": ["// Slow:", "#[test]"]}
+    said = list(too_slow(log, times, lambda _, t: ("x.rs", 3, above.get(t, []))))
+    assert [line.split()[2] for line in said] == ["grown", "new"], said
+    assert source_of("frugl-plan::fit", "every_example_has_a_plan_that_verifies")
     print("ci-split.py is right")
 
 
 if sys.argv[1] == "--test":
     test()
+elif sys.argv[1] == "--slow":
+    print(*too_slow(open(sys.argv[2], encoding="utf-8", errors="replace"), read_times("linux")), sep="\n")
 elif sys.argv[1] == "--times":
     measure(sys.argv[2:])
 elif sys.argv[1] == "--quick":
