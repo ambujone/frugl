@@ -684,7 +684,7 @@ mod tests {
             let run = named("qwen3", 18, 128, target);
             assert!(run.rows_bytes > run.step_bytes, "{run:?}");
         }
-        let run = named("gemma3", 2, 512, crate::Target::Cuda);
+        let run = named("gemma3", 2, 1024, crate::Target::Cuda);
         assert!(
             run.text_bytes > run.rows_bytes.max(run.step_bytes),
             "{run:?}"

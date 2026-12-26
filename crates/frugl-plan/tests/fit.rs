@@ -3,7 +3,7 @@
 
 use frugl_autodiff::{Optimizer, StepOptions, Template, build_step, build_template_step_with};
 use frugl_interp::{Env, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Op, Phase, text};
+use frugl_ir::{BinaryOp, DType, Graph, Op, Phase, text};
 use frugl_plan::{
     Allow, Fit, FitError, Planner, Tier, choose, fit, fit_for, fit_like, fmt_bytes, inline,
     liveness, prepare, rewrite, verify,
@@ -840,6 +840,27 @@ fn updates_wait_for_gradients_that_are_joined_for_cuda() {
         assert!(kernels[first..first + 6].iter().all(of), "layer {layer}");
         assert_eq!(kernels.iter().filter(|k| of(k)).count(), 6);
     }
+}
+
+/// A cheap value that several matmuls of the backward pass read is computed
+/// again once for CUDA, so one GEMM can compute their gradients together.
+/// Other targets compute it for each of them.
+#[test]
+fn matmuls_share_a_recomputed_input_on_cuda() {
+    let g = step(&ADAPTERS.replace("let h = tanh(x);", "let h = x * x;"));
+    // Each layer computes one, which six matmuls of its backward pass read.
+    let copies = |target| {
+        let r = rewrite(&g, &choose(&g, |_| Tier::Cheap), target);
+        let again = r
+            .nodes
+            .iter()
+            .filter(|n| n.origin.phase == Phase::Recompute);
+        let half = Op::Binary(BinaryOp::Mul);
+        again
+            .filter(|n| n.op == half && n.ty.elems() == 128)
+            .count()
+    };
+    assert_eq!([Target::Cuda, Target::Cpu].map(copies), [2, 12]);
 }
 
 /// Every plan of a step with joined matmuls computes the same loss and

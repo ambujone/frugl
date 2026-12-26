@@ -222,7 +222,7 @@ impl Bound {
             .collect();
         // Whether this is the graph that the plan schedules.
         let exact = activations.is_none() && !marked.contains(&true);
-        let each = for_each_reader(&self.g, &marked);
+        let each = for_each_reader(&self.g, &marked, self.moves);
         // The forward pass comes first, with nodes of updates between its own.
         let forward_nodes = self.forward.iter().rposition(|&f| f).map_or(0, |i| i + 1);
         // For each node the first one that is at most `REACH` nodes before it
