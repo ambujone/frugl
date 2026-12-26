@@ -68,9 +68,9 @@ longer than the work.
 **Bits, checked on the processor.** [check.c](check.c) runs the CUDA kernel
 as C (the emulation of `frugl_cuda.h`), the C GEMM with `FRUGL_SAME_BITS`
 and a plain loop of `fmaf`. Over 300 random GEMMs of up to 150 x 150 x 300,
-in up to 3 batches, with 0, -0, subnormal, huge, infinite and NaN inputs,
-all 3,250,998 values were the same, with the threads in order and in
-reverse. The C GEMM alone was also checked with GCC and Clang, each with
+in up to 3 batches, with 0, -0, subnormal and huge inputs, and infinite and
+NaN ones in half of them, all 3,250,998 values were the same, with the
+threads in order and in reverse. 1,666,199 of them were finite. The C GEMM alone was also checked with GCC and Clang, each with
 AVX-512, with AVX2 and FMA, and with plain x86-64 (`fmaf` from the C
 library).
 
@@ -92,9 +92,13 @@ in place of today's functions was 7.9% slower, and the condition was at most
 ## The count for the tiny GPT step
 
 **Processor.** `frugl build examples/tiny/tiny.frugl --emit-main`, compiled
-as `frugl train` compiles a step but for AVX2 (valgrind does not run
-AVX-512), one thread, OpenBLAS held to its Haswell kernels. Instructions of
-one step, from valgrind's count of 12 steps minus that of 2 steps:
+with GCC 13 and the flags of `frugl train` (`-O2 -ffp-contract=off
+-fno-math-errno -fno-trapping-math -fno-builtin-powf -DFRUGL_CHUNK=64
+-ftree-vectorize -fvect-cost-model=cheap`) but `-march=haswell` in place of
+`-march=native`, because valgrind does not run AVX-512. One thread,
+OpenBLAS held to its Haswell kernels, the inputs of the driver, which are
+zeros. Instructions of one step, from valgrind's count of 12 steps minus
+that of 2 steps:
 
 | Build | Instructions a step | Against today |
 |---|---|---|
@@ -106,7 +110,9 @@ Flops and memory are the same in all three. Most of the difference is in
 the GEMMs: 4.92 M instructions a step in the portable GEMM with FMA against
 4.00 M in the kernels and copies of OpenBLAS, for these small shapes. The
 loop kernels, with exp, run 2.25 M against 2.01 M. Mark 1 asks for at most
-1.1. **Missed.**
+1.1. **Missed.** A review of this patch counted again: without the two
+vector flags GCC gives 1.108 and Clang 18 gives 1.234. The count with
+AVX-512, the `-march=native` of this machine, was not made.
 
 **T4.** Today's step took 0.503 ms (CHANGELOG, median of 5 runs of 40,000
 steps) in 108 launches: 40 cuBLAS GEMMs and 68 loop kernels. That is 4.7 us

@@ -1,5 +1,5 @@
 diff --git a/crates/frugl-codegen-c/src/frugl_rt.h b/crates/frugl-codegen-c/src/frugl_rt.h
-index 4e8e6830..59a9bd11 100644
+index 4e8e6830..744b6a76 100644
 --- a/crates/frugl-codegen-c/src/frugl_rt.h
 +++ b/crates/frugl-codegen-c/src/frugl_rt.h
 @@ -39,6 +39,11 @@
@@ -27,7 +27,7 @@ index 4e8e6830..59a9bd11 100644
  #if defined(FRUGL_GEMM_PORTABLE)
  #elif defined(FRUGL_GEMM_CBLAS)
  #define FRUGL_GEMM_BLAS 1
-@@ -396,6 +405,291 @@ FRUGL_FN float frugl_expf(float x)
+@@ -396,6 +405,292 @@ FRUGL_FN float frugl_expf(float x)
  #define frugl_expf expf
  #endif
  
@@ -310,6 +310,7 @@ index 4e8e6830..59a9bd11 100644
 +#if defined(FRUGL_SAME_BITS)
 +#undef frugl_expf
 +#define frugl_expf frugl_same_expf
++#define expf frugl_same_expf
 +#define frugl_powf frugl_same_powf
 +#define logf frugl_same_logf
 +#define sinf frugl_same_sinf
@@ -319,7 +320,7 @@ index 4e8e6830..59a9bd11 100644
  FRUGL_FN float frugl_bf16_load(uint16_t h)
  {
      return frugl_float((uint32_t)h << 16);
-@@ -1250,6 +1544,30 @@ frugl_gemm_fma(frugl_gemm_vec a, frugl_gemm_vec b, frugl_gemm_vec c)
+@@ -1250,6 +1545,30 @@ frugl_gemm_fma(frugl_gemm_vec a, frugl_gemm_vec b, frugl_gemm_vec c)
  }
  #endif
  
@@ -350,7 +351,7 @@ index 4e8e6830..59a9bd11 100644
  /* Adds the products of a panel of h rows to the rows of acc. Inlined with a
   * constant h, it keeps them in registers. Clang splits vectors of 512 bits
   * for some processors unless a function asks for them. */
-@@ -1270,7 +1588,11 @@ frugl_gemm_sum(int h, int kc, const float *ap, const float *bp, float (*acc)[FRU
+@@ -1270,7 +1589,11 @@ frugl_gemm_sum(int h, int kc, const float *ap, const float *bp, float (*acc)[FRU
              memcpy(&b[v], bp + v * W, sizeof b[v]);
          FRUGL_UNROLL for (r = 0; r < h; r++)
              FRUGL_UNROLL for (v = 0; v < V; v++)
@@ -362,7 +363,7 @@ index 4e8e6830..59a9bd11 100644
      }
      FRUGL_UNROLL for (r = 0; r < h; r++)
          FRUGL_UNROLL for (v = 0; v < V; v++)
-@@ -1308,8 +1630,12 @@ static inline void frugl_gemm_kernel(int h, int kc, const float *ap, const float
+@@ -1308,8 +1631,12 @@ static inline void frugl_gemm_kernel(int h, int kc, const float *ap, const float
      for (l = 0; l < kc; l++, ap += FRUGL_MR, bp += FRUGL_NR)
          FRUGL_UNROLL for (r = 0; r < FRUGL_MR; r++)
              FRUGL_UNROLL for (jj = 0; jj < FRUGL_NR; jj++)
@@ -932,7 +933,7 @@ index 00000000..053b6317
 +    [c, -s, -c, s][n as usize] as f32
 +}
 diff --git a/crates/frugl-codegen-cuda/src/frugl_cuda.h b/crates/frugl-codegen-cuda/src/frugl_cuda.h
-index 182029f4..6c4c6927 100644
+index 182029f4..e29d6520 100644
 --- a/crates/frugl-codegen-cuda/src/frugl_cuda.h
 +++ b/crates/frugl-codegen-cuda/src/frugl_cuda.h
 @@ -374,6 +374,85 @@ FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
@@ -946,8 +947,8 @@ index 182029f4..6c4c6927 100644
 + * multiplied by alpha first. Each block of 128 threads computes a tile of
 + * 64 x 64 values of C of one batch, 4 rows and 8 columns in each thread, and
 + * reads A and B 16 values of k at a time into shared memory. A row of a
-+ * tile has one value more than it uses, so that the threads of a warp
-+ * that store a column of it store to different banks. */
++ * tile has one value more than it uses, so that a warp that stores a column
++ * of it stores to 16 banks or more and not to 2. */
 +#define FRUGL_CUDA_TILE 64
 +#define FRUGL_CUDA_DEPTH 16
 +FRUGL_CUDA_KERNEL void frugl_cuda_chain_k(int ta, int tb, int mm, int n, int k, float alpha,
