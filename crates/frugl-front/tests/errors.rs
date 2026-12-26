@@ -1804,7 +1804,7 @@ fn calls_from_pytorch() {
             "there is no `F`, write `softmax(...)`",
         ),
         (
-            "torch.nn.functional.softmax(x)",
+            "torch.nn.functional.softmax(x, -1)",
             "torch",
             "there is no `torch.nn.functional`, write `softmax(...)`",
         ),
@@ -2914,6 +2914,20 @@ fn a_repaired_line_compiles() {
         ("f32(x)", "x as f32"),
         ("2.0 * torch.square(x + x)", "2.0 * ((x + x) ** 2)"),
         ("F.softplus(x)", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
+        // PyTorch's are other functions under these names.
+        ("F.gelu(x, approximate = \"tanh\")", "gelu(x)"),
+        ("F.gelu(approximate = \"tanh\", input = x)", "gelu(x)"),
+        ("F.cross_entropy(x, i)", "mean(cross_entropy(x, i))"),
+        (
+            "F.cross_entropy(target = i, input = x)",
+            "mean(cross_entropy(x, i))",
+        ),
+        (
+            "mean(F.cross_entropy(x, i))",
+            "mean(mean(cross_entropy(x, i)))",
+        ),
+        // Flax's are the same as frugl's.
+        ("nn.gelu(x)", "gelu(x)"),
         (
             "x + F.leaky_relu(x @ w)",
             "x + where(x @ w > 0.0, x @ w, 0.01 * (x @ w))",
@@ -2927,7 +2941,7 @@ fn a_repaired_line_compiles() {
     ] {
         let line = |v: &str| format!("let y = {v};");
         let src = |l: &str| {
-            let sig = "fn f(x: f32[4, 8], w: f32[8, 8], b: f32[8]) -> f32[4, 8]";
+            let sig = "fn f(x: f32[4, 8], w: f32[8, 8], b: f32[8], i: i32[4]) -> f32[4, 8]";
             format!("{sig} {{\n  {l}\n  return x + y;\n}}\n")
         };
         assert_eq!(
@@ -2941,6 +2955,28 @@ fn a_repaired_line_compiles() {
     }
     let init = TINY.replacen("= ones;", "= torch.full(1.0); // start", 1);
     assert!(repaired_line(&init).unwrap().ends_with("= ones; // start"));
+}
+
+/// A function of PyTorch with the name of one of frugl's is not always the same.
+#[test]
+fn other_numbers_than_in_pytorch_are_named() {
+    for call in ["F.gelu(x)", "torch.nn.functional.gelu(x)", "nn.GELU()(x)"] {
+        hints(call, "differs from its default by up to 0.0005");
+    }
+    let long = ["x"; 40].join(" + ");
+    hints(
+        &format!("F.cross_entropy({long}, i)"),
+        "there is no `F`, write `mean(cross_entropy(a, b))`",
+    );
+    hints(
+        "F.softmax(x)",
+        "there is no `F`, write `softmax(x, -1)` for the last axis, without `dim` PyTorch takes \
+         the first of 3 axes",
+    );
+    // The program's own function is what the call means.
+    let own = "fn gelu[..S](x: f32[..S]) -> f32[..S] { return x; }\n\
+               fn f(x: f32[4]) -> f32[4] {\n  return F.gelu(x);\n}\n";
+    assert_eq!(repaired_line(own).unwrap(), "return gelu(x);");
 }
 
 #[test]
@@ -2990,6 +3026,11 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "jax.nn.logsumexp(x)",
         "torch.logsumexp(x, 0)",
         "torch.logsumexp(x, dim = 0)",
+        // PyTorch's default is the exact form and takes the first of 3 axes.
+        "F.gelu(x)",
+        "torch.nn.functional.gelu(x)",
+        "F.gelu(x, approximate = \"none\")",
+        "F.softmax(x)",
         // Another slope or `alpha`.
         "F.leaky_relu(x, 0.2)",
         "F.leaky_relu(x, negative_slope = 0.2)",

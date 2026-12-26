@@ -1172,7 +1172,7 @@ pub(crate) fn unknown_fn<'a>(
         }
         "Parameter" => ", write `param w: f32[2, 3] = normal(0.02);` in the model",
         "Dropout" => ", write `dropout(x, 0.1)`",
-        "GELU" => ", write `gelu(x)`",
+        "GELU" => &format!(", {GELU}"),
         "ReLU" => ", write `max(x, 0.0)`",
         "Sequential" | "ModuleList" => {
             ", call one function after the other, in `for l in 0..L { ... }` for layers"
@@ -1367,6 +1367,16 @@ fn unknown_type(cx: &Ctx, name: &str, is_ret: bool) -> String {
 
 /// What to write for an infinity, which a program needs for a mask.
 const INF: &str = ", write `-1e9` for the scores that a mask hides from `softmax`";
+
+/// What to know about `gelu` in the place of PyTorch's.
+const GELU: &str = "`gelu(x)` is the \"tanh\" form of PyTorch's and differs from its default by up \
+    to 0.0005, the exact one to copy is at \
+    https://github.com/ambujone/frugl/blob/main/docs/language.md#parts-that-come-with-frugl";
+
+/// Whether an argument asks PyTorch's `gelu` for the form that frugl's has.
+fn is_tanh((name, form): &(Option<&str>, &Expr)) -> bool {
+    *name == Some("approximate") && matches!(&form.kind, ExprKind::Str(s) if s == "tanh")
+}
 
 /// Names that a PyTorch program calls functions on.
 const LIBRARIES: [&str; 7] = ["F", "torch", "nn", "np", "numpy", "math", "jnp"];
@@ -1732,6 +1742,65 @@ impl<'c, 'a> Resolver<'c, 'a> {
         }
     }
 
+    /// The error for the `call` of `lib.f(args)` in PyTorch's words if frugl's
+    /// function of that name gives other numbers.
+    fn other_in_pytorch(
+        &self,
+        lib: &Expr,
+        f: &Ident,
+        call: Span,
+        args: &[Arg],
+    ) -> Option<Diagnostic> {
+        let shown = crate::print::expr(lib);
+        // `nn.gelu` and `nn.softmax` are Flax's, which compute what frugl's do.
+        if !(shown == "F" || shown == "torch" || shown.ends_with("functional")) {
+            return None;
+        }
+        // The program's own function takes the place of a part.
+        if (self.cx.fns.get(f.name.as_str())).is_some_and(|own| !own.name.span.in_part()) {
+            return None;
+        }
+        // The tensors, by PyTorch's names for them or by their place.
+        let given: Vec<_> = (args.iter())
+            .map(|a| (a.name.as_ref().map(|n| n.name.as_str()), &a.value))
+            .collect();
+        let tensor = |i: usize, name: &str| {
+            let named = given.iter().find(|a| a.0 == Some(name));
+            named.or_else(|| given.get(i).filter(|a| a.0.is_none()))
+        };
+        let fill = |template: &str, tensors: &[&(Option<&str>, &Expr)]| {
+            let args: Vec<_> = tensors.iter().map(|a| (None, a.1)).collect();
+            idiom::fill(template, &args)
+        };
+        let error =
+            |hint: &str| Diagnostic::new(lib.span, format!("there is no `{shown}`, {hint}"));
+        // A line that is too long to repeat is not repaired.
+        let exact = |write: Option<String>, short: &str| {
+            let d = error(write.as_deref().unwrap_or(short));
+            let text = write.and_then(|w| idiom::written(&w).map(String::from));
+            match text {
+                Some(text) => d.with_fix(call, text),
+                None => d,
+            }
+        };
+        match (f.name.as_str(), &given[..]) {
+            ("gelu", [_, _]) if given.iter().any(is_tanh) => {
+                exact(fill("gelu(x)", &[tensor(0, "input")?]), "write `gelu(x)`").into()
+            }
+            ("gelu", _) => Some(error(GELU)),
+            ("softmax", [_]) => Some(error(
+                "write `softmax(x, -1)` for the last axis, without `dim` PyTorch takes the first \
+                 of 3 axes",
+            )),
+            ("cross_entropy", [_, _]) => {
+                let tensors = [tensor(0, "input")?, tensor(1, "target")?];
+                let mean = "mean(cross_entropy(a, b))";
+                exact(fill(mean, &tensors), "write `mean(cross_entropy(a, b))`").into()
+            }
+            _ => None,
+        }
+    }
+
     fn expr(&mut self, e: &Expr, errs: &mut Vec<Diagnostic>) {
         match &e.kind {
             ExprKind::Name(n) => self.name(n, e.span, errs),
@@ -1768,6 +1837,11 @@ impl<'c, 'a> Resolver<'c, 'a> {
                 if library.is_none() {
                     self.expr(x, errs);
                 } else if self.cx.fns.contains_key(f.name.as_str()) || is_builtin(&f.name) {
+                    if let Some(other) = self.other_in_pytorch(x, f, e.span, args) {
+                        errs.push(other);
+                        args.iter().for_each(|a| self.expr(&a.value, errs));
+                        return;
+                    }
                     let (lib, f_span, f) = (crate::print::expr(x), f.span, &f.name);
                     let msg = format!("there is no `{lib}`, write `{f}(...)`");
                     let whole = Span {
