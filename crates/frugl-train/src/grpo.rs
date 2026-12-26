@@ -73,6 +73,9 @@ impl Trainer {
         log: &mut impl FnMut(&Log),
     ) -> Result<crate::Steps, String> {
         let prompts = self.prompts(&self.sources[0].1)?;
+        if g.agent.is_some() {
+            self.agents_can_start()?;
+        }
         let b = self.shape[0];
         if g.agent.is_none() && g.group as usize != b {
             return Err(format!(
@@ -330,6 +333,24 @@ impl Trainer {
         }
     }
 
+    /// Whether each prompt that the run may draw is a text that an agent can
+    /// read. It looks at all of them before its first step.
+    fn agents_can_start(&self) -> Result<(), String> {
+        let first = &self.sources[0].0;
+        let drawn =
+            |name: &String| name == first || self.eval.as_ref().is_some_and(|e| *name == e.on);
+        for (_, source) in self.sources.iter().filter(|s| drawn(&s.0)) {
+            let prompts = self.prompts(source)?;
+            if let Some(p) = prompts.prompts.iter().find(|p| p.messages.len() != 1) {
+                return Err(format!(
+                    "{}:{}: an agent writes its own messages, so give it one `prompt`",
+                    prompts.file, p.line
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Draws a reply to prompt `q` with seed `seed` for each of `draws`,
     /// as many at once as the engine samples. A reply is cut where its row
     /// runs out of targets, so the loss trains on all of what was scored.
@@ -381,13 +402,8 @@ impl Trainer {
         let agents = (o.agents).ok_or("`agent` needs `frugl train`, which answers the agent")?;
         let mut runs = Vec::with_capacity(draws.len());
         for &(q, seed) in draws {
-            let p = &prompts.prompts[q];
-            let [message] = &p.messages[..] else {
-                return Err(format!(
-                    "{}:{}: an agent writes its own messages, so give it one `prompt`",
-                    prompts.file, p.line
-                ));
-            };
+            // It is the only one, see `agents_can_start`.
+            let message = &prompts.prompts[q].messages[0];
             runs.push((message.content.as_str(), seed));
         }
         let mut done: Vec<AgentRun> = Vec::new();

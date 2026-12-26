@@ -5892,6 +5892,31 @@ fn an_agent_that_does_not_end_is_stopped() {
     for pid in pids().lines() {
         assert!(ended(pid), "{pid} still runs");
     }
+    // A prompt that no agent can read is an error before the first step and not
+    // when a step draws it.
+    let ping = "{\"prompt\": \"ping\"}\n".repeat(50);
+    let two =
+        r#"{"messages": [{"role": "system", "content": "a"}, {"role": "user", "content": "b"}]}"#;
+    std::fs::write(dir.join("prompts.jsonl"), ping + two).unwrap();
+    let out = start("true", "2").wait_with_output().unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    let want = "prompts.jsonl:51: an agent writes its own messages, so give it one `prompt`";
+    assert!(!out.status.success() && err.contains(want), "{err}");
+    // One in data that the run does not read is not.
+    let src = std::fs::read_to_string(dir.join("agent.frugl")).unwrap();
+    let (train, val) = src.split_once("\"prompts.jsonl\"").unwrap();
+    let val = val.replacen("prompts.jsonl", "unread.jsonl", 1);
+    let val = val.replace("eval ", "// eval ");
+    std::fs::write(
+        dir.join("agent.frugl"),
+        format!("{train}\"prompts.jsonl\"{val}"),
+    )
+    .unwrap();
+    std::fs::rename(dir.join("prompts.jsonl"), dir.join("unread.jsonl")).unwrap();
+    std::fs::write(dir.join("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
+    let once = asks.replace("while :", "for i in 1");
+    let out = start(&once, "20").wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     assert!(begin.elapsed() < Duration::from_secs(120));
     std::fs::remove_dir_all(&dir).unwrap();
 }
