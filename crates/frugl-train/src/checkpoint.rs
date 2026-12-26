@@ -1574,7 +1574,8 @@ impl Trainer {
 
     /// Whether the program itself names the tensors of a multimodal model.
     pub(crate) fn names_multimodal(&self) -> bool {
-        (self.tensors.iter()).any(|(_, from)| from.contains("language_model."))
+        let whole = ["language_model.", "model.llm."];
+        (self.tensors.iter()).any(|(_, from)| whole.iter().any(|w| from.contains(w)))
     }
 
     /// Fails unless the model of `st` was trained on this program's data.

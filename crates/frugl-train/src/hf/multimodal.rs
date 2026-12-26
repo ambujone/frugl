@@ -26,7 +26,7 @@ struct Wrapper {
     alone: Option<&'static str>,
 }
 
-const WRAPPERS: [Wrapper; 10] = [
+const WRAPPERS: [Wrapper; 11] = [
     Wrapper {
         arch: "Qwen2VLForConditionalGeneration",
         text_arch: Some("Qwen2ForCausalLM"),
@@ -85,6 +85,12 @@ const WRAPPERS: [Wrapper; 10] = [
         arch: "MuseGlimmerForConditionalGeneration",
         text_arch: None,
         text_type: super::muse_glimmer::TYPE,
+        alone: None,
+    },
+    Wrapper {
+        arch: "Inkling2LoopForConditionalGeneration",
+        text_arch: None,
+        text_type: super::inkling2::TYPE,
         alone: None,
     },
 ];
