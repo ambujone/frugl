@@ -300,7 +300,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         Ok(line)
     };
     for from in &starts {
-        let batches = (2..=from.batch).rev().filter(|n| from.batch % n == 0);
+        // One reply has none to be better than, so a group of 1 learns nothing.
+        let fewest = match task {
+            Task::Grpo => 2,
+            _ => 1,
+        };
+        let batches = (2..=from.batch / fewest)
+            .rev()
+            .filter(|n| from.batch % n == 0);
         let batches = batches.map(|n| Step {
             batch: from.batch / n,
             accumulate: match task {
