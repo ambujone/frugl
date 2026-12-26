@@ -3811,84 +3811,78 @@ fn compile_in(
         Err(format!("compiling the C step failed:\n{why}{hint}"))
     };
     let lib = dir.join("step.so");
-    match sources.len() {
-        n if n > 1 || (n == 1 && compiler.halves.is_some()) => {
-            // Each source compiles on its own, several at once and the
-            // largest first, then one run links them.
-            sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
-            let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
-            let mut compiles: Vec<Compile> = Vec::new();
-            let mut pieces = None;
-            if let Some(halves) = compiler.halves {
-                let version = match halves {
-                    Halves::Nvcc => run(cc().arg("--version"))?,
-                    Halves::Nvrtc(nvrtc) => nvrtc.id.clone().into_bytes(),
-                };
-                let cache = keep.and_then(Path::parent);
-                let p = Pieces::write(dir, cache, files, &version).map_err(|e| io(dir, e))?;
-                objects.push("kernels.c".into());
-                let split = |args: &str| args.split(' ').map(String::from).collect();
-                let hosts = sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
-                // The code that starts the kernels of the step takes the longest.
-                compiles.extend(hosts.map(|n| {
-                    Compile::Run(split(&match halves {
-                        Halves::Nvcc => frugl_codegen_cuda::halves(n)[1].clone(),
-                        Halves::Nvrtc(_) => frugl_codegen_cuda::host_half(n),
-                    }))
-                }));
-                compiles.extend(p.new_names().map(|n| match halves {
-                    Halves::Nvcc => Compile::Run(split(&frugl_codegen_cuda::halves(n)[0])),
-                    Halves::Nvrtc(nvrtc) => Compile::Kernels(nvrtc, n.to_string()),
-                }));
-                pieces = Some((p, cache));
-            } else {
-                compiles.extend(sources.iter().map(|(name, _)| {
-                    let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
-                    let args = compiler.first.iter().chain(&files).chain(&flags);
-                    Compile::Run(args.map(|a| a.to_string()).collect())
-                }));
+    // Each source compiles on its own, several at once and the
+    // largest first, then one run links them. ccache keeps nothing of a run
+    // that compiles and links.
+    sources.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+    let mut objects: Vec<_> = sources.iter().map(|(n, _)| format!("{n}.o")).collect();
+    let mut compiles: Vec<Compile> = Vec::new();
+    let mut pieces = None;
+    if let Some(halves) = compiler.halves {
+        let version = match halves {
+            Halves::Nvcc => run(cc().arg("--version"))?,
+            Halves::Nvrtc(nvrtc) => nvrtc.id.clone().into_bytes(),
+        };
+        let cache = keep.and_then(Path::parent);
+        let p = Pieces::write(dir, cache, files, &version).map_err(|e| io(dir, e))?;
+        objects.push("kernels.c".into());
+        let split = |args: &str| args.split(' ').map(String::from).collect();
+        let hosts = sources.iter().map(|(n, _)| n.trim_end_matches(".cu"));
+        // The code that starts the kernels of the step takes the longest.
+        compiles.extend(hosts.map(|n| {
+            Compile::Run(split(&match halves {
+                Halves::Nvcc => frugl_codegen_cuda::halves(n)[1].clone(),
+                Halves::Nvrtc(_) => frugl_codegen_cuda::host_half(n),
+            }))
+        }));
+        compiles.extend(p.new_names().map(|n| match halves {
+            Halves::Nvcc => Compile::Run(split(&frugl_codegen_cuda::halves(n)[0])),
+            Halves::Nvrtc(nvrtc) => Compile::Kernels(nvrtc, n.to_string()),
+        }));
+        pieces = Some((p, cache));
+    } else {
+        compiles.extend(sources.iter().map(|(name, _)| {
+            let files = ["-c", name.as_str(), "-o", &format!("{name}.o")];
+            let args = compiler.first.iter().chain(&files).chain(&flags);
+            Compile::Run(args.map(|a| a.to_string()).collect())
+        }));
+    }
+    let next = AtomicUsize::new(0);
+    let failed = OnceLock::new();
+    let work = || {
+        while let Some(c) = compiles.get(next.fetch_add(1, Ordering::Relaxed)) {
+            if failed.get().is_some() {
+                break;
             }
-            let next = AtomicUsize::new(0);
-            let failed = OnceLock::new();
-            std::thread::scope(|s| {
-                for _ in 0..jobs().min(compiles.len()) {
-                    s.spawn(|| {
-                        while let Some(c) = compiles.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            if failed.get().is_some() {
-                                break;
-                            }
-                            let done = match c {
-                                Compile::Run(args) => run(cc().args(args)).map(drop),
-                                Compile::Kernels(nvrtc, name) => nvrtc.compile(dir, name),
-                            };
-                            if let Err(e) = done {
-                                let _ = failed.set(e);
-                            }
-                        }
-                    });
-                }
-            });
-            if let Some(e) = failed.into_inner() {
-                return Err(e);
+            let done = match c {
+                Compile::Run(args) => run(cc().args(args)).map(drop),
+                Compile::Kernels(nvrtc, name) => nvrtc.compile(dir, name),
+            };
+            if let Err(e) = done {
+                let _ = failed.set(e);
             }
-            if let Some((p, Some(cache))) = pieces {
-                p.keep(dir, cache);
-            }
-            run(cc()
-                .args(&objects)
-                .arg("-o")
-                .arg(&lib)
-                .args(&flags)
-                .args(&compiler.link))?
         }
-        _ => run(cc()
-            .args(compiler.first)
-            .args(sources.iter().map(|(name, _)| name))
-            .arg("-o")
-            .arg(&lib)
-            .args(&flags)
-            .args(&compiler.link))?,
     };
+    std::thread::scope(|s| {
+        for _ in 1..jobs().min(compiles.len()) {
+            s.spawn(work);
+        }
+        // A step of one source compiles on this thread, whose compilers can
+        // have a time limit, see `compilers::until`.
+        work();
+    });
+    if let Some(e) = failed.into_inner() {
+        return Err(e);
+    }
+    if let Some((p, Some(cache))) = pieces {
+        p.keep(dir, cache);
+    }
+    run(cc()
+        .args(&objects)
+        .arg("-o")
+        .arg(&lib)
+        .args(&flags)
+        .args(&compiler.link))?;
     if !wanted() {
         return Err("internal error: compiled with another CBLAS library".into());
     }
@@ -6188,6 +6182,25 @@ mod tests {
             .unwrap();
         assert!(e.contains("broken.c") && e.contains("missing"), "{e}");
         assert!(!keep.parent().unwrap().exists());
+    }
+
+    /// The self-check gives the compiler of its step a time limit.
+    #[cfg(unix)]
+    #[test]
+    fn the_compiler_of_one_file_ends_when_it_is_late() {
+        let cc = Compiler {
+            program: "sh",
+            first: &["-c", "sleep 30; true"],
+            compile: Vec::new(),
+            link: Vec::new(),
+            halves: None,
+        };
+        let start = std::time::Instant::now();
+        let late = std::sync::Arc::new(move || start.elapsed().as_millis() > 200);
+        let files = [("m.c".to_string(), String::new())];
+        let done = compilers::until(late, || compile(&files, &cc, None, 0, &|| true).map(drop));
+        assert!(done.is_err());
+        assert!(start.elapsed().as_secs() < 10);
     }
 
     /// A CUDA step with one more layer or another activation compiles the
