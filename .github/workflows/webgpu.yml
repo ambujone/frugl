@@ -36,6 +36,7 @@ concurrency:
 env:
   # As in test.yml, so that what main built fits.
   CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_TEST_STRIP: symbols
   CARGO_INCREMENTAL: 0
 
 jobs:
