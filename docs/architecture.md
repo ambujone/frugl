@@ -105,7 +105,7 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
   in int8. Tests check that each of these gives the same bits in the
   interpreter and in C, that recomputation does not change results and
   that lower precision ends close to the f32 losses. On CUDA it can also
-  let frozen weights wait in host memory. See
+  let frozen weights, optimizer states and gradients wait in host memory. See
   [memory-planning.md](memory-planning.md).
 - `frugl-image`: reads the PNG and JPEG files that a model is asked about and
   resizes the pictures. It has no unsafe code. It checks sizes before it

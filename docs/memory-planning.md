@@ -271,6 +271,39 @@ all ([count](../bench/expert-cache/MARKS.md)).
 Tests check that a small model of this kind with a LoRA gives the same bits
 with 8 of its 32 experts on the GPU as with all of them.
 
+## Optimizer states in host memory
+
+All 4.1 billion weights of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20)
+train with AdamW in a plan of 14.47 GiB:
+
+```
+frugl new nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
+frugl plan full.frugl --backend cuda --budget 14GiB
+...
+optimizer states and gradients in host memory: 19.98 GiB beside 0 B of frozen weights
+  19.99 GiB copied to the GPU and 19.98 GiB back per step. At 12 GB/s that takes 1789 ms and the GPU waits for 566.1 ms of it
+on a CUDA GPU 14.47 GiB in all, with 40.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
+Each param is updated as soon as its last gradient is there. The optimizer
+states of that param are on the GPU only then: one copy brings them and one
+takes the new values back, both while the GPU computes something else. They
+wait in the types that the step stores them in, so int8 states also move
+faster. A gradient that is needed again much later waits there too. That is
+the gradient of a layer that runs in a loop, which adds up over the loops. With
+`clip_grad_norm` it is every gradient, since the norm needs all of them before
+the first update. The step clips by the exact norm.
+
+The planner does this by itself when no other plan fits the budget, for any
+optimizer and also for a LoRA. It brings back the states that the budget has
+room for. The sums of `accumulate` stay on the GPU. Tests check that the losses,
+the params and the states have the bits of the same step with all of them on
+the GPU, also after a stop and a restart.
+
+`store bf16 for params;` in the train block halves the memory of the params. A
+state for each param keeps what bf16 rounds off, and the next update starts from
+the sum of both. So small updates add up as they do in f32.
+
 ## Examples with `frugl plan`
 
 `frugl plan` builds a program's training step with its optimizer, plans its

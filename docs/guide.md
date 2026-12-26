@@ -6016,6 +6016,23 @@ model back into a directory that `frugl chat` reads, with that number of loops.
 If you save an adapter instead, use it with a folder of the model whose
 config.json has the same number.
 
+### Train every weight of it
+
+One 16 GB GPU has room to train all 4.1 billion weights of Dory 2.0-4B with
+AdamW, not only a small add-on. Leave out `--lora` and write
+`--weights bf16`:
+
+```
+frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o dory/full.frugl
+frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/full.ck
+```
+
+This step plans 14.47 GiB on a CUDA GPU with 2 loops. The sums of AdamW and the
+gradients that wait for the other loop take 19.98 GiB of the computer's memory,
+and copies bring each layer its part while the GPU computes. The program says
+[`store bf16 for params;`](language.md#the-train-block), so what 16 bits round off an update is
+kept for the next one. [More on states in host memory](memory-planning.md#optimizer-states-in-host-memory).
+
 `crates/frugl-train/tests/dory2.rs` compares a small model with random weights
 with `dory2_reference.py`, a second program of it in PyTorch, at 1, 2 and 3
 loops. The logits are within 2.1e-6 in f32. A token at a time gives the bits of

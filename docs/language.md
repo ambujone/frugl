@@ -1150,13 +1150,22 @@ names, also with `--weights q8` or `q4`, and stores them in bf16 then. With
 f16 or f32 in the clause it stores them like the others and `frugl check`
 warns. `*` matches any run of characters, as in `freeze`.
 
+**`store bf16 for params;`** trains params that are stored in bf16, which
+takes half the memory of f32. Every op reads them as f32. Each param `p` gets a
+state `p.rest` in bf16 with what its last update rounded off, and the next
+update reads the param and its rest together. So updates that are too small to
+change a bf16 value still add up. Checkpoints hold the rest, so a run goes on
+exactly. Frozen params keep the `store DTYPE for frozen` clause. `frugl new
+--weights bf16` writes this line.
+
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the
 sum of squares over the gradients of all params. If it is above `MAX`,
 every gradient is multiplied by `MAX / (norm + 1e-6)` before `step` reads
 it. `MAX` is a positive compile-time number. nanoGPT uses 1.0. The norm
 needs every gradient at once, so the step keeps them all until the last
-one is done. The plan counts that memory.
+one is done. The plan counts that memory. On CUDA they can
+[wait in host memory](memory-planning.md#optimizer-states-in-host-memory).
 
 **`accumulate N;`** makes each optimizer step read `N` batches instead of
 one. The step graph runs once for each batch and adds the gradients into a
