@@ -4,7 +4,7 @@ name: new pull requests
 # because no job checks out or runs code from the pull request.
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened]
 
 permissions:
   contents: read
