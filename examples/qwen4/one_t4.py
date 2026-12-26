@@ -1,25 +1,24 @@
-"""Teaches Qwen4-35B-A3B a job on a free Kaggle machine with two T4s.
+"""Teaches Qwen4-35B-A3B a job on one T4 of a free Kaggle machine.
 
-In a Kaggle notebook with the accelerator GPU T4 x2 and the internet on:
+In a Kaggle notebook with the accelerator GPU T4 x2, of which it takes one, and
+the internet on:
 
     !git clone -q --depth 1 https://github.com/ambujone/frugl
-    !python3 -u frugl/examples/qwen4/two_t4.py
+    !python3 -u frugl/examples/qwen4/one_t4.py
 
 It runs these parts in order. Each one stops the script if it misses its mark
 in MARKS.md or takes longer than its limit:
 
-    machine     two T4s, 119 GB of disk, 26 GiB of memory      2 minutes
-    plan        both programs fit both GPUs                    8 minutes
-    download    114 GB                                        60 minutes
-    check       loads the weights, compares, trains 20 steps  30 minutes
+    machine     a T4, 66 GB of disk, 26 GiB of memory          2 minutes
+    build       frugl from this folder                        15 minutes
+    plan        the three programs fit the GPU                12 minutes
+    download    60 GB                                         60 minutes
+    five steps  loads the model and trains 512 tokens a step  15 minutes
+    check       compares, trains 20 steps, asks 6 questions   30 minutes
     job         asks, trains, asks again and scores            4 hours
 
-With --one-gpu it runs on ONE T4. It builds frugl from this folder, needs 66 GB
-of disk, downloads 60 GB and first loads the model for five steps of 512 tokens:
-
-    !python3 -u frugl/examples/qwen4/two_t4.py --one-gpu
-
-The model, the answers and the scores go to /kaggle/working/qwen4.
+It ends itself after 345 minutes. The model, the answers and the scores go to
+/kaggle/working/qwen4.
 """
 import json, math, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
 
@@ -30,21 +29,17 @@ import prepare
 from lib import download, rows, shuffled
 from run import messages
 
-if sys.argv[1:] not in ([], ["--one-gpu"]):
+if sys.argv[1:]:
     sys.exit(__doc__)
-ONE = len(sys.argv) == 2
-MODEL = "Qwen/Qwen4-35B-A3B-FP8" if ONE else "Qwen/Qwen4-35B-A3B"
-VERSION = "0.5.14"
-NAME = f"frugl-v{VERSION}-x86_64-unknown-linux-gnu"
-SHA256 = "5f5255c8ce7dc0a47b0eb484dd815f23b8acb3ddf297065e40d5290929348acd"
+MODEL = "Qwen/Qwen4-35B-A3B-FP8"
 WIKITEXT = "https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip"
 OUT = "/kaggle/working/qwen4"
-GPUS = ["--backend", "cuda", *([] if ONE else ["--devices", "2"]), "--budget", "13GiB"]
+GPUS = ["--backend", "cuda", "--budget", "13GiB"]
 PORT = 8099
 
 # The marks. MARKS.md gives the reason for each.
-DISK, MEMORY, FREE = 66 if ONE else 119, 26, 1024  # GB, GiB and MiB
-PLANNED = 13.56  # GiB on each GPU
+DISK, MEMORY, FREE = 66, 26, 1024  # GB, GiB and MiB
+PLANNED = 13.56  # GiB on the GPU
 KNOWN, NEAR = math.log(8.5368), 0.25  # Unsloth's perplexity of the model on WikiText-2
 FACTS = [
     ("What is the capital of France?", "paris"),
@@ -56,9 +51,9 @@ FACTS = [
 ]
 FACTS_RIGHT = 5
 CHECK, JOB = 30 * 60, 4 * 60 * 60  # seconds
-LOAD, ALL = 15 * 60, 345 * 60  # seconds for the first five steps and for everything, on one GPU
-END = time.time() + (ALL if ONE else 24 * 60 * 60)
-GPU_PEAK, HOST_PEAK, STEP, SLOWEST = 14.5, 26, 10, 20  # GiB and seconds, on one GPU
+LOAD, ALL = 15 * 60, 345 * 60  # seconds for the first five steps and for everything
+END = time.time() + ALL
+GPU_PEAK, HOST_PEAK, STEP, SLOWEST = 14.5, 26, 10, 20  # GiB and seconds
 ASKING, TRAINING = 40 * 60, 80 * 60  # seconds for one way to ask and for the training
 STEPS, FEWEST = 900, 300
 USED, TEST, EXAMPLES = 400, 150, 4  # test rows of earlier jobs, new ones and examples in the prompt
@@ -79,14 +74,15 @@ def memory(what="MemAvailable"):
         return int(re.search(what + r":\s+(\d+)", f.read())[1]) / 2**20
 
 
-def gpus(what):
+def gpu(what):
+    """What nvidia-smi says of the first GPU, the only one that the run takes."""
     out = subprocess.run(["nvidia-smi", f"--query-gpu={what}", "--format=csv,noheader,nounits"], capture_output=True, text=True, check=True, timeout=30)
-    return out.stdout.strip().split("\n")[: 1 if ONE else None]
+    return out.stdout.strip().split("\n")[0]
 
 
 def sh(*command, limit, end=None, least=None):
     """Runs a command for at most `limit` seconds and returns what it prints. After `end` seconds it gets a Ctrl-C.
-    `least` gets the least free memory of the computer in GiB and of each GPU in MiB."""
+    `least` gets the least free memory of the computer in GiB and of the GPU in MiB."""
     print("$", *command, flush=True)
     run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     why, start = [], time.time()
@@ -97,7 +93,7 @@ def sh(*command, limit, end=None, least=None):
             took = time.time() - start
             if least is not None:
                 try:
-                    now, lost = [memory(), *map(int, gpus("memory.free"))], 0
+                    now, lost = [memory(), int(gpu("memory.free"))], 0
                     least[:] = [min(a, b) for a, b in zip(least or now, now)]
                 except (subprocess.SubprocessError, ValueError):
                     lost += 1
@@ -128,12 +124,11 @@ def sh(*command, limit, end=None, least=None):
 
 def machine():
     """Stops on a machine that is too small and returns the folder for the model."""
-    if not shutil.which("nvidia-smi") or not ONE and len(gpus("name")) != 2:
-        stop("this needs two GPUs. Pick the accelerator GPU T4 x2")
-    if ONE and "T4" not in gpus("name")[0]:
-        stop(f"the marks are for a T4 and this is a {gpus('name')[0]}. Pick the accelerator GPU T4 x2, of which the run takes one")
-    for line in gpus("name,memory.total,memory.free"):
-        print("GPU", line)
+    if not shutil.which("nvidia-smi"):
+        stop("this needs a GPU. Pick the accelerator GPU T4 x2")
+    if "T4" not in gpu("name"):
+        stop(f"the marks are for a T4 and this is a {gpu('name')}. Pick the accelerator GPU T4 x2, of which the run takes one")
+    print("GPU", gpu("name,memory.total,memory.free"))
     places = [p for p in ("/kaggle/temp", "/tmp", "/root") if os.path.isdir(p) or not os.makedirs(p, exist_ok=True)]
     place = max(places, key=lambda p: shutil.disk_usage(p).free)
     free = shutil.disk_usage(place).free / 1e9
@@ -147,25 +142,17 @@ def machine():
 
 def install(place):
     os.environ["XDG_CACHE_HOME"] = f"{place}/cache"
-    os.environ["PATH"] = f"{place}/{NAME}:/usr/local/cuda/bin:" + os.environ["PATH"]
-    if ONE:  # The released 0.5.14 does not read the FP8 files of this model.
-        os.environ["CARGO_TARGET_DIR"] = f"{place}/target"
-        os.environ["PATH"] = f"{place}/target/release:{os.path.expanduser('~/.cargo/bin')}:" + os.environ["PATH"]
-        os.environ["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes"  # The Rust of the machine can be too old.
-        script = f"""cd {HERE}
+    os.environ["CARGO_TARGET_DIR"] = f"{place}/target"
+    os.environ["PATH"] = f"{place}/target/release:{os.path.expanduser('~/.cargo/bin')}:/usr/local/cuda/bin:" + os.environ["PATH"]
+    os.environ["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes"  # The Rust of the machine can be too old.
+    script = f"""cd {HERE}
 curl -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y -q --profile minimal
 command -v nvcc || python3 -m pip install -q nvidia-cublas-cu12
 ldconfig -p | grep -q libopenblas || (apt-get -qq update && apt-get -qq install -y libopenblas-dev) >/dev/null 2>&1
 cargo build -q --release -p frugl-cli
 frugl --version
 frugl train ../tiny/tiny.frugl --backend cuda --steps 2 --sample 0 --save {place}/tiny.safetensors"""
-        return sh("bash", "-ec", script, limit=900)
-    file = f"{place}/{NAME}.tar.gz"
-    download(f"https://github.com/ambujone/frugl/releases/download/v{VERSION}/{NAME}.tar.gz", file)
-    script = f"""echo "{SHA256}  {file}" | sha256sum -c && tar -xzf {file} -C {place}
-ldconfig -p | grep -q libopenblas || (apt-get -qq update && apt-get -qq install -y libopenblas-dev) >/dev/null 2>&1
-frugl --version"""
-    sh("bash", "-ec", script, limit=300)
+    sh("bash", "-ec", script, limit=900)
 
 
 def edit(path, changes):
@@ -180,19 +167,19 @@ def edit(path, changes):
 
 
 def programs(place):
-    """Writes text.frugl for the check and job.frugl for the job. Stops if one does not fit."""
+    """Writes five.frugl for the first steps, text.frugl for the check and job.frugl for the job. Stops if one does not fit."""
     made = []
-    first = [("five", ["--batch", "1", "--context", "512"], "every 5 on val batches 1")] if ONE else []
-    for name, extra, every in (*first, ("text", ["--batch", "1", "--context", "1024"], "every 20 on val batches 32"),
+    for name, extra, every in (("five", ["--batch", "1", "--context", "512"], "every 5 on val batches 1"),
+                               ("text", ["--batch", "1", "--context", "1024"], "every 20 on val batches 32"),
                                ("job", ["--batch", "4", "--context", "128", "--chat"], "every 300 on val batches 10")):
         path = f"{place}/{name}.frugl"
         sh("frugl", "new", MODEL, "--lora", "16", "--weights", "q4", *extra, "-o", path, limit=60)
         edit(path, [("lr = 1e-3", "lr = 2e-4"), ("every 50 on val batches 10", every)])
         plan = sh("frugl", "plan", path, *GPUS, limit=180)
-        needs = [float(x) for x in re.findall(r"^on a CUDA GPU ([\d.]+) GiB in all" if ONE else r"^GPU \d, layers.*on a CUDA GPU ([\d.]+) GiB in all", plan, re.M)]
+        needs = [float(x) for x in re.findall(r"^on a CUDA GPU ([\d.]+) GiB in all", plan, re.M)]
         print(f"RESULT plan of {name}: {needs} GiB, the mark is {PLANNED}", flush=True)
-        if len(needs) != (1 if ONE else 2) or max(needs) > PLANNED:
-            stop(f"{name}.frugl does not fit {'the GPU' if ONE else 'both GPUs'} with 1 GiB to spare")
+        if len(needs) != 1 or needs[0] > PLANNED:
+            stop(f"{name}.frugl does not fit the GPU with 1 GiB to spare")
         made.append(path)
     return made
 
@@ -275,16 +262,15 @@ def losses(path):
 
 
 def peaks(least):
-    """Stops if a run on one GPU took more memory than its marks allow."""
-    if ONE:
-        gpu, host = int(gpus("memory.total")[0]) / 1024 - least[1] / 1024, memory("MemTotal") - least[0]
-        print(f"RESULT peak in use: {gpu:.2f} GiB of the GPU and {host:.1f} GiB of memory. The marks are {GPU_PEAK} and {HOST_PEAK}", flush=True)
-        if gpu > GPU_PEAK or host > HOST_PEAK:
-            stop("the run took more memory than its mark")
+    """Stops if a run took more memory than its marks allow."""
+    used, host = int(gpu("memory.total")) / 1024 - least[1] / 1024, memory("MemTotal") - least[0]
+    print(f"RESULT peak in use: {used:.2f} GiB of the GPU and {host:.1f} GiB of memory. The marks are {GPU_PEAK} and {HOST_PEAK}", flush=True)
+    if used > GPU_PEAK or host > HOST_PEAK:
+        stop("the run took more memory than its mark")
 
 
 def five_steps(home, program):
-    """Loads the model and trains five steps, the cheapest part that can end the run on one GPU."""
+    """Loads the model and trains five steps, the cheapest part that can end the run."""
     start, least = time.time(), []
     sh("frugl", "train", program, *GPUS, "--sample", "0", "--steps", "5", "--seed", "0", "--tokenizer", f"{home}/tokenizer.json",
        "--log", f"{OUT}/five.log", "--save", f"{OUT}/five.safetensors", limit=LOAD, least=least)
@@ -298,22 +284,20 @@ def five_steps(home, program):
 
 
 def check(place, home, program, first):
-    until = time.time() + CHECK
     download(WIKITEXT, f"{place}/wikitext.zip")
     with zipfile.ZipFile(f"{place}/wikitext.zip") as z:
         for name, part in (("train", "train"), ("val", "test")):
             with open(f"{place}/{name}.txt", "wb") as f:
                 f.write(z.read(f"wikitext-2-raw/wiki.{part}.raw"))
             sh("frugl", "encode", f"{place}/{name}.txt", "--tokenizer", f"{home}/tokenizer.json", "-o", f"{home}/{name}.bin", limit=120)
-    if ONE:
-        five_steps(home, first)
-        until = time.time() + CHECK
+    five_steps(home, first)
+    until = time.time() + CHECK
     least = []
     sh("frugl", "train", program, *GPUS, "--sample", "0", "--steps", "20", "--seed", "0", "--tokenizer", f"{home}/tokenizer.json",
        "--log", f"{OUT}/check.log", "--save", f"{OUT}/check.safetensors", limit=left(until), least=least)
     loss, val, log = losses(f"{OUT}/check.log")
     took = sorted(b["seconds"] - a["seconds"] for a, b in zip(log[2:-1], log[3:-1]))
-    print(f"RESULT least free: {least[0]:.1f} GiB of memory, {', '.join(f'{m} MiB on GPU {i}' for i, m in enumerate(least[1:]))}. The marks are 1 GiB each")
+    print(f"RESULT least free: {least[0]:.1f} GiB of memory, {least[1]} MiB on the GPU. The marks are 1 GiB each")
     peaks(least)
     print(f"RESULT loss on WikiText-2: {val[0]:.4f} before and {val[-1]:.4f} after 20 steps. The known one is {KNOWN:.4f}")
     print(f"RESULT one step of 1,024 tokens: {took[len(took) // 2]:.2f} s", flush=True)
@@ -331,7 +315,7 @@ def check(place, home, program, first):
         stop(f"the loss of the loaded model is more than {NEAR} from the known one")
     if val[-1] > val[0] + 0.05:
         stop("the loss went up in 20 steps")
-    if least[0] < 1 or min(least[1:]) < FREE:
+    if least[0] < 1 or least[1] < FREE:
         stop("less than 1 GiB stayed free")
     if right < FACTS_RIGHT:
         stop("the loaded model does not know what it should know")
@@ -383,18 +367,17 @@ def job(home, program, longer):
 def main():
     # A script started with `&` ignores Ctrl-C, and so would the training that has to stop and save in time.
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    if ONE:  # The second GPU of the machine stays unused.
-        os.environ.update(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES="0")
-        signal.signal(signal.SIGALRM, lambda *_: stop(f"{ALL // 60} minutes are over"))
-        signal.alarm(ALL)
+    os.environ.update(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES="0")  # The second GPU of the machine stays unused.
+    signal.signal(signal.SIGALRM, lambda *_: stop(f"{ALL // 60} minutes are over"))
+    signal.alarm(ALL)
     os.makedirs(OUT, exist_ok=True)
     os.chdir(os.path.join(JOBS, "assistant"))
     place = machine()
     install(place)
     made = programs(place)
     home = sh("frugl", "download", MODEL, limit=3600).strip().split("\n")[-1]
-    *first, text, chats = (shutil.copy(path, home) for path in made)  # A program reads its files from its own folder.
-    check(place, home, text, *first or [None])
+    five, text, chats = (shutil.copy(path, home) for path in made)  # A program reads its files from its own folder.
+    check(place, home, text, five)
     job(home, chats, text)
 
 
