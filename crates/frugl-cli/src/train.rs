@@ -2470,7 +2470,7 @@ fn say_join(path: &str, args: &[String], to: &str) {
     }
     say!(
         "To train on two computers, copy the folder of this run to the other one and run there:\n  \
-         {command} --join {to}\nWaiting for it. The code works once and only in your network"
+         {command} --join {to}\nWaiting for it. The code works once and both have to be in the same network"
     );
 }
 
