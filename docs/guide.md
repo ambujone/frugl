@@ -2391,7 +2391,8 @@ that you name by its id. If the folder has a `tokenizer.json`, frugl uses that
 tokenizer and its chat template.
 
 frugl runs LoRA and rsLoRA on the attention, the MLP and the LM head of the
-Llama, Qwen, Mistral, Granite, SmolLM3 and OLMo 2 models that `frugl new` writes. It runs an adapter
+Llama, Qwen, Mistral, Granite, SmolLM3 and OLMo 2 models that `frugl new` writes and on
+those of [Nemotron 3](#nemotron-3-and-cascade-3). It runs an adapter
 exactly or stops with the reason, such as DoRA or a trained embedding. Merge
 such an adapter with the tool that trained it, such as PEFT's
 `merge_and_unload()`, save the model with its tokenizer and give frugl that
@@ -3465,10 +3466,10 @@ that is. The copies used longest ago go first when it is full. A request belongs
 to another conversation when its messages differ from those of the last request
 and at least 64 tokens of the cache go. Such a conversation is read again on a
 GPU, with `--backend interp`, with pictures and with a model that keeps a running
-state, such as Qwen 3.5, Qwen 4, Dory 2.0 or LFM3. With `--rows N` it is read
+state, such as Qwen 3.5, Qwen 4, Dory 2.0, Nemotron 3 or LFM3. With `--rows N` it is read
 again once other requests took all rows.
 
-A Qwen 3.5, Qwen 4 or Dory 2.0 model keeps a running state that cannot go back to an earlier
+A Qwen 3.5, Qwen 4, Dory 2.0 or Nemotron 3 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
 before it, if they share a long start. When your requests have the same
 instructions and a new question each time, the first two are read whole and
@@ -3969,6 +3970,7 @@ described in [Qwen4-35B-A3B](#qwen4-35b-a3b), and
 [GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
 [Nanbeige 4.3](#nanbeige-43), `Lfm3ForCausalLM`, described in
 [LFM3](#lfm3), `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20),
+`NemotronHForCausalLM`, described in [Nemotron 3 and Cascade 3](#nemotron-3-and-cascade-3),
 `GraniteForCausalLM`, described in [Granite](#granite),
 `SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3) and `Olmo2ForCausalLM`,
 described in [OLMo 2](#olmo-2). The
@@ -5770,6 +5772,55 @@ loops. The logits are within 2.1e-6 in f32. A token at a time gives the bits of
 the whole text. The 4B itself, with q4 weights on a CPU, named the capital of
 France and wrote a correct Fibonacci function at 1 and 4 loops.
 
+## Nemotron 3 and Cascade 3
+
+Plan a fine-tune of the 31.6 billion params of
+[Nemotron-Labs-Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)
+on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.74 GiB. See the plan
+before you download the model:
+
+```
+frugl new nvidia/Nemotron-Labs-Cascade-3-30B-A3B --chat --lora 16 --weights q4 --batch 1 --context 1024 -o cascade.frugl
+frugl plan cascade.frugl --backend cuda --budget 13.5GiB
+```
+
+To train it, download the model and put
+[conversations](#fine-tuning-on-conversations) in train.jsonl and val.jsonl in
+its directory:
+
+```
+hf download nvidia/Nemotron-Labs-Cascade-3-30B-A3B --local-dir cascade
+frugl new cascade/config.json --chat --lora 16 --weights q4 --batch 1 --context 1024 -o cascade/tune.frugl
+frugl train cascade/tune.frugl --backend cuda --budget 13.5GiB --sample 0 --tokenizer cascade/tokenizer.json --save cascade/tune.ck
+```
+
+The same commands take
+[Nemotron-3-Nano-30B-A3B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16)
+and [Nemotron-3-Nano-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16).
+These are the plans with q4 weights and rank 16:
+
+| | a LoRA step on a CUDA GPU | a chat of 32,768 tokens |
+|---|---|---|
+| Cascade 3 and Nemotron-3-Nano-30B-A3B | 1x1024 in 12.74 GiB, with 7.69 GiB of the weights in the memory of the computer | 18.48 GiB |
+| Nemotron-3-Nano-4B | 4x1024 in 13.54 GiB | 5.06 GiB |
+
+Talk to the 4B by its id:
+
+```
+frugl chat nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 --weights q4
+```
+
+LoRA on `q`, `k` or `v` also adapts the matrix `in_proj` of the Mamba-2 layers.
+`up` and `down` adapt the MLPs and the expert that every token goes through. PEFT
+loads the adapter that frugl saves and frugl runs one that PEFT saved.
+[Three ways to pay attention](three-ways.md) shows how the model works.
+
+`crates/frugl-train/tests/nemotron.rs` checks small models with random weights
+against transformers 5.27. The programs for the layers of Cascade 3, for those
+of the 4B and for all kinds of layers in one model give logits within 3.7e-6 and
+the same greedy tokens. The LoRA gradients of the last one are within 1.9e-7 of
+their norm.
+
 ## On a Mac
 
 Measured on a fanless MacBook Air (M4, 16 GB) on one thread:
@@ -6181,7 +6232,7 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
   OLMo-2-0425-1B-Instruct. Pictures work with Qwen 3.5 and were checked only with the 0.8B.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
-  Qwen4-35B-A3B and Muse Glimmer 1.5 have a program that was checked on
+  Qwen4-35B-A3B, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
   a small model with random weights.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
