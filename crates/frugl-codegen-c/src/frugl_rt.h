@@ -994,7 +994,8 @@ static inline void frugl_f8_store(float *p, frugl_f8 v)
  * Each element of C is accumulated in increasing k from 0 (or from
  * beta * C), one multiply and one add per k, so with alpha = 1 and beta = 0
  * the result equals a naive sequential dot product. It does not depend on
- * the tiles or the thread count.
+ * the tiles or the thread count. Next to a CBLAS library, where only frozen
+ * weights come here, the multiply and the add are one FMA.
  *
  * A build for another processor may define FRUGL_MR to keep fewer rows of C
  * in registers, and FRUGL_GEMM_KERNEL as a function that adds the products
@@ -1017,7 +1018,7 @@ static inline void frugl_f8_store(float *p, frugl_f8 v)
 #if !defined(FRUGL_MR)
 #define FRUGL_MR 6
 #endif
-#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_VECTORS)
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS) && defined(FRUGL_GEMM_VECTORS)
 /* Next to a library this GEMM only multiplies frozen bf16, q8 and q4 weights,
  * as in a LoRA step. Longer blocks pack B fewer times and let the threads
  * wait for each other less often. */
@@ -1297,7 +1298,7 @@ frugl_gemm_sum(int h, int kc, const float *ap, const float *bp, float (*acc)[FRU
             memcpy(&b[v], bp + v * W, sizeof b[v]);
         FRUGL_UNROLL for (r = 0; r < h; r++)
             FRUGL_UNROLL for (v = 0; v < V; v++)
-#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_FMA)
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS) && defined(FRUGL_FMA)
                 sum[r][v] = frugl_gemm_fma(ap[r] - (frugl_gemm_vec){0.0f}, b[v], sum[r][v]);
 #else
                 sum[r][v] = sum[r][v] + ap[r] * b[v];
