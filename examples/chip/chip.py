@@ -99,14 +99,21 @@ def main():
             f.write(f"static const {kind} {name}[{len(xs)}] = {{{','.join(map(str, xs))}}};\n")
         f.write(f"static const char CHARS[{V}] = {{{','.join(str(ord(c)) for c in chars)}}};\n")
 
-    hexw = lambda ws: "".join(f"{x & 15:x}" for x in reversed(ws))  # noqa: E731
     sv = lambda x, n: f"-{n}'sd{-x}" if x < 0 else f"{n}'sd{x}"  # noqa: E731
     with open(f"{out}/rom.v", "w") as f:
         f.write("// Written by chip.py: the weights and tables of one model.\n`default_nettype none\n\n")
-        f.write("module rom (input wire [11:0] a, output reg [63:0] w);\n  always @* case (a)\n")
-        for a, ws in enumerate(words):
-            f.write(f"    12'd{a}: w = 64'h{hexw(ws)};\n")
-        f.write("    default: w = 64'h0;\n  endcase\nendmodule\n\n")
+        # One table for each lane, kept apart so that its logic sits next
+        # to its lane: a single table of 64 bits is too many wires to route.
+        f.write("module rom (input wire [11:0] a, output wire [63:0] w);\n")
+        for i in range(16):
+            f.write(f"  rom{i} r{i} (.a(a), .w(w[{4 * i + 3}:{4 * i}]));\n")
+        f.write("endmodule\n\n")
+        for i in range(16):
+            f.write(f"(* keep_hierarchy *)\nmodule rom{i} (input wire [11:0] a, output reg [3:0] w);\n")
+            f.write("  always @* case (a)\n")
+            for a, ws in enumerate(words):
+                f.write(f"    12'd{a}: w = 4'h{ws[i] & 15:x};\n")
+            f.write("    default: w = 4'h0;\n  endcase\nendmodule\n\n")
         f.write("module bias (input wire [8:0] a, output reg signed [10:0] b);\n  always @* case (a)\n")
         for l in range(L):
             for k, bs in enumerate((bz, bc)):
