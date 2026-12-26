@@ -492,9 +492,12 @@ mod tests {
             std::fs::write(dir.join("bin/nvcc"), "").unwrap();
             (dir.join("bin/nvcc"), files)
         });
-        let link = root.join("nvcc");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&new.0, &link).unwrap();
+        let link = {
+            let link = root.join("nvcc");
+            std::os::unix::fs::symlink(&new.0, &link).unwrap();
+            link
+        };
         #[cfg(not(unix))]
         let link = new.0;
         let real = |files: [PathBuf; 2]| files.map(|p| p.canonicalize().unwrap());
