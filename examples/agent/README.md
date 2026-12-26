@@ -14,8 +14,7 @@ It knows nothing of training: it only reads the address of its model from
 `OPENAI_BASE_URL`, as agents with OpenAI's Python library do.
 
 `run.sh` downloads Qwen3-0.6B, scores the agent, trains it on its own runs and scores it
-again. Options go to frugl, such as `examples/agent/run.sh --backend cuda`. You need
-Python 3 and no packages.
+again. Options after it go to frugl. You need Python 3 and no packages.
 
 ## What a step does
 
@@ -44,19 +43,11 @@ to Lima?`.
 | --- | ---: | ---: | ---: | ---: |
 | The agent | 61 | 118 | 122 | 113 |
 
-That is 32.8 points more (95% range 25.6 to 40.1). Before, the model often forgot the
-`where` of a query, so it gave the total of all orders for each product:
+That is 32.8 points more (95% range 25.6 to 40.1). Three of the 8 kinds bring the gain.
 
-| Kind of question | Of | Before | After, 3 seeds |
-| --- | ---: | ---: | ---: |
-| How many plums were ordered in total? | 40 | 1 | 20, 25, 9 |
-| How many orders did Ada send to Lima? | 40 | 1 | 25, 21, 31 |
-| What is the value of all plums in stock, price times stock? | 40 | 11 | 22, 24, 21 |
-| The 5 other kinds | 53 | 48 | 51, 52, 52 |
-
-The gain comes from the reward. With a coin in place of `reward.py` the same training
-does not help: the agent got 7 right after it. Every run had the 40 steps and the 7 GiB
-budget of `agent.frugl` on a 4-core Linux server, and the score is that of the last step.
+The right answers have to pay. With a coin in place of `reward.py` two runs got 7 and 65
+of 173 right. Every run was on a CPU with the 40 steps and the 7 GiB budget of
+`agent.frugl`.
 
 ## Your own agent
 
