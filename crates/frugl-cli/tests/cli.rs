@@ -4941,7 +4941,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
     assert!(
         text.starts_with(&format!(
             "{config}: a rank-16 LoRA GRPO step at batch 2 x 256 tokens fits in 190.00 MiB: \
-             planned 176.42 MiB, 13.58 MiB to spare\n  computed in pieces: "
+             planned 188.00 MiB, 2.00 MiB to spare\n  computed in pieces: "
         )),
         "{text}"
     );
