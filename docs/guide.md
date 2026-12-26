@@ -1959,8 +1959,6 @@ This is rank-16 LoRA on all seven linear layers with AdamW:
 - To start a new program from a fine-tuned model write the whole model with
   `frugl export my.frugl --load my.ck -o whole.safetensors` and name that file
   in `model ... from`.
-- Checkpoints that frugl 0.5.13 and older saved hold the whole model and load
-  as before. A run that resumes from one saves the whole model again.
 
 The LoRA params have the names that
 [PEFT](https://huggingface.co/docs/peft) uses. PEFT reads a folder with two

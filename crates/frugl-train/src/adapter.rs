@@ -13,7 +13,7 @@
 use crate::checkpoint::{Params, Saved};
 use crate::hf::{HEAD, text_name};
 use crate::json::Json;
-use crate::learned::{BASE_KEY, PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, SCALE_KEY, places};
+use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, SCALE_KEY, places};
 use crate::lora::{Update, updates};
 use crate::safetensors::{SafeTensors, TensorInfo};
 use crate::{Lora, Trainer, io_message};
@@ -156,16 +156,10 @@ impl Adapter {
 }
 
 /// Whether the safetensors file `path` holds LoRA params as PEFT names them,
-/// which a training run can start from. One that frugl up to 0.5.13 saved
-/// without a config does not say its scale, so no run starts from it.
+/// which a training run can start from.
 pub fn is_adapter(path: &Path) -> bool {
     let kind = path.extension().is_some_and(|e| e == "safetensors");
-    let scaled = |st: &SafeTensors<File>| {
-        st.meta(BASE_KEY).is_none()
-            || st.meta(SCALE_KEY).is_some()
-            || saved_config(path).is_some_and(|c| c.is_file())
-    };
-    kind && SafeTensors::open(path).is_ok_and(|st| is_peft(&st) && scaled(&st))
+    kind && SafeTensors::open(path).is_ok_and(|st| is_peft(&st))
 }
 
 /// The config of the adapter in the file `path`, if the name of the file tells
@@ -394,49 +388,44 @@ impl Trainer {
     }
 
     /// Fails if the program scales LoRA by another number than the run that
-    /// saved `st`, frugl's file at `path`. frugl up to 0.5.13 wrote the scale
-    /// only to the config of an adapter.
+    /// saved `st`, frugl's file at `path`.
     pub(crate) fn check_saved_scale(
         &self,
         st: &SafeTensors<File>,
         path: &Path,
     ) -> Result<(), String> {
+        let at = |e: String| Err(format!("{}: {e}", path.display()));
         let updates = updates(&self.fwd).unwrap_or_default();
-        if let Some(saved) = st.meta(SCALE_KEY) {
-            let at = |e: String| Err(format!("{}: {e}", path.display()));
-            let Ok(saved) = saved
-                .split(' ')
-                .map(str::parse)
-                .collect::<Result<Vec<f64>, _>>()
-            else {
-                return at(format!(
-                    "`{SCALE_KEY}` in its metadata is not a list of numbers"
-                ));
-            };
-            if saved.len() != 1 && saved.len() != updates.len() {
-                return at(
-                    "the run that saved it had LoRA on other layers than the program".into(),
-                );
-            }
-            // The last bit depends on how the program writes the scale.
-            let mut both = updates.iter().map(|u| u.scale).zip(saved.iter().cycle());
-            return match both.find(|(own, saved)| (own / *saved - 1.0).abs() > 1e-6) {
-                None => Ok(()),
-                Some((own, saved)) => at(format!(
-                    "the run that saved it scaled LoRA by {saved} and the program scales it by \
-                     {own}. Write the ALPHA / RANK of that run"
+        let Some(saved) = st.meta(SCALE_KEY) else {
+            return match is_peft(st) {
+                false => Ok(()),
+                true => at(format!(
+                    "its metadata has no `{SCALE_KEY}`, which says how its run scaled LoRA. \
+                     Train it again and save it with this frugl"
                 )),
             };
-        }
-        let Some(config) = saved_config(path).filter(|c| c.is_file()) else {
-            return Ok(());
         };
-        let bytes = std::fs::read(&config)
-            .map_err(|e| format!("{}: {}", config.display(), io_message(&e)))?;
-        let (rank, alpha) = Json::parse(&bytes)
-            .and_then(|j| rank_and_alpha(&j))
-            .map_err(|e| format!("{}: {e}", config.display()))?;
-        check_scale(&updates, rank, alpha).map_err(|e| format!("{}: {e}", path.display()))
+        let Ok(saved) = saved
+            .split(' ')
+            .map(str::parse)
+            .collect::<Result<Vec<f64>, _>>()
+        else {
+            return at(format!(
+                "`{SCALE_KEY}` in its metadata is not a list of numbers"
+            ));
+        };
+        if saved.len() != 1 && saved.len() != updates.len() {
+            return at("the run that saved it had LoRA on other layers than the program".into());
+        }
+        // The last bit depends on how the program writes the scale.
+        let mut both = updates.iter().map(|u| u.scale).zip(saved.iter().cycle());
+        match both.find(|(own, saved)| (own / *saved - 1.0).abs() > 1e-6) {
+            None => Ok(()),
+            Some((own, saved)) => at(format!(
+                "the run that saved it scaled LoRA by {saved} and the program scales it by \
+                 {own}. Write the ALPHA / RANK of that run"
+            )),
+        }
     }
 
     fn match_adapter(&self, st: &SafeTensors<File>, path: &Path) -> Result<Matched, String> {

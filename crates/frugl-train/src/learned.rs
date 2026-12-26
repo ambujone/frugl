@@ -461,13 +461,7 @@ impl Trainer {
                 t.name = format!("{PEFT_PREFIX}{module}");
             }
         }
-        // frugl up to 0.5.13 gave LoRA params the program's own names where
-        // it found no PEFT names for them, as next to a reference model.
-        let peft = st.tensors.iter().any(|t| t.name.starts_with(PEFT_PREFIX));
-        let tensors = match peft {
-            true => self.learned_tensors(false),
-            false => self.own_tensors(),
-        };
+        let tensors = self.learned_tensors(false);
         let params = self.named_params(&mut st, &tensors).map_err(|e| {
             at(format!(
                 "{e}. Load the file with the program that trained it: {ONLY}"
