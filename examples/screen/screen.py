@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 20261226
 HELD_OUT = 300  # Rows kept back from every method, as MARKS.md says.
 MAX_TRAIN = 8000  # Enough for a simple method and it keeps a job under a minute.
+MANY = 500  # More different answers than this and rules over single words are left out.
 BITS = 16  # 65,536 counted words. Collisions cost a simple method very little.
 CHARS = 4000  # What a method reads of a long text, about what a small model sees of it.
 WORD = re.compile(r"[a-z0-9]+")
@@ -147,7 +148,8 @@ def bayes(train_x, train_y, test_x, classes):
 def linear(train_x, train_y, test_x, classes, many=False):
     """Counting words with a linear model, with the settings that do best on held-in rows."""
     cut = max(len(train_x) - 500, len(train_x) // 2)
-    inner_x, inner_y, check_x, check_y = train_x[:cut], train_y[:cut], train_x[cut:], train_y[cut:]
+    first = max(cut - 2000, 0)  # The settings are chosen on a part, to keep a job cheap.
+    inner_x, inner_y, check_x, check_y = train_x[first:cut], train_y[first:cut], train_x[cut:], train_y[cut:]
     best, chosen = -1.0, None
     tries = [("sgd", epochs, rate) for epochs in (8, 25) for rate in (2.0, 8.0, 32.0)]
     if not many:
@@ -460,7 +462,8 @@ def screen(job, cache):
     frequent = labels[int(np.bincount(train_y, minlength=len(labels)).argmax())]
     said["most frequent"] = [frequent] * HELD_OUT
     said["nearest row"] = [golds[train_i[i]] for i in nearest(train_x, test_x)]
-    said["keyword rules"] = [labels[i] for i in keywords(train_x, train_y, test_x, len(labels))]
+    if len(labels) <= MANY:  # One rule for each of thousands of answer sets would be noise.
+        said["keyword rules"] = [labels[i] for i in keywords(train_x, train_y, test_x, len(labels))]
     if job["kind"] == "multilabel":
         one = sorted({name for label in labels for name in label})
         where = {name: i for i, name in enumerate(one)}

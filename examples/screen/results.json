@@ -1,0 +1,673 @@
+[
+ {
+  "name": "abstract-sections",
+  "rows": 11000,
+  "classes": 5,
+  "kind": "class",
+  "scores": {
+   "most frequent": 33.7,
+   "nearest row": 51.3,
+   "keyword rules": 50.7,
+   "linear": 78.0
+  },
+  "best simple": "linear",
+  "best": 78.0,
+  "S1 under 55": false,
+  "dataset": "armanc/pubmed-rct20k"
+ },
+ {
+  "name": "aegis-safety",
+  "rows": 10794,
+  "classes": 140,
+  "kind": "class",
+  "scores": {
+   "most frequent": 34.3,
+   "nearest row": 38.0,
+   "keyword rules": 37.7,
+   "linear": 48.0
+  },
+  "best simple": "linear",
+  "best": 48.0,
+  "S1 under 55": true,
+  "dataset": "nvidia/Aegis-AI-Content-Safety-Dataset-1.0"
+ },
+ {
+  "name": "arxiv-subject",
+  "rows": 11097,
+  "classes": 11,
+  "kind": "class",
+  "scores": {
+   "most frequent": 12.7,
+   "nearest row": 67.7,
+   "keyword rules": 38.7,
+   "linear": 79.3
+  },
+  "best simple": "linear",
+  "best": 79.3,
+  "S1 under 55": false,
+  "dataset": "ccdv/arxiv-classification"
+ },
+ {
+  "name": "case-hold",
+  "rows": 11000,
+  "classes": 5,
+  "kind": "choice",
+  "scores": {
+   "most frequent": 18.0,
+   "keyword rules": 32.7,
+   "nearest row": 41.0,
+   "linear": 46.7
+  },
+  "best simple": "linear",
+  "best": 46.7,
+  "S1 under 55": true,
+  "dataset": "coastalcph/lex_glue"
+ },
+ {
+  "name": "citation-intent",
+  "rows": 8243,
+  "classes": 3,
+  "kind": "class",
+  "scores": {
+   "most frequent": 62.0,
+   "nearest row": 66.0,
+   "keyword rules": 65.0,
+   "linear": 81.3
+  },
+  "best simple": "linear",
+  "best": 81.3,
+  "S1 under 55": false,
+  "dataset": "tasksource/scicite"
+ },
+ {
+  "name": "clinc-intent",
+  "rows": 15250,
+  "classes": 151,
+  "kind": "class",
+  "scores": {
+   "most frequent": 1.7,
+   "nearest row": 70.3,
+   "keyword rules": 47.0,
+   "linear": 89.0
+  },
+  "best simple": "linear",
+  "best": 89.0,
+  "S1 under 55": false,
+  "dataset": "clinc/clinc_oos"
+ },
+ {
+  "name": "complaint-issue",
+  "rows": 11000,
+  "classes": 78,
+  "kind": "class",
+  "scores": {
+   "most frequent": 20.3,
+   "nearest row": 53.0,
+   "keyword rules": 22.3,
+   "linear": 49.7
+  },
+  "best simple": "nearest row",
+  "best": 53.0,
+  "S1 under 55": true,
+  "dataset": "BEE-spoke-data/consumer-finance-complaints"
+ },
+ {
+  "name": "complaint-product",
+  "rows": 11000,
+  "classes": 15,
+  "kind": "class",
+  "scores": {
+   "most frequent": 31.0,
+   "nearest row": 58.0,
+   "keyword rules": 48.3,
+   "linear": 60.3
+  },
+  "best simple": "linear",
+  "best": 60.3,
+  "S1 under 55": false,
+  "dataset": "BEE-spoke-data/consumer-finance-complaints"
+ },
+ {
+  "name": "ecthr-articles",
+  "rows": 8086,
+  "classes": 96,
+  "kind": "multilabel",
+  "scores": {
+   "most frequent": 37.0,
+   "nearest row": 63.0,
+   "keyword rules": 37.0,
+   "linear": 64.0
+  },
+  "best simple": "linear",
+  "best": 64.0,
+  "S1 under 55": false,
+  "dataset": "coastalcph/lex_glue"
+ },
+ {
+  "name": "ecthr-claims",
+  "rows": 8866,
+  "classes": 176,
+  "kind": "multilabel",
+  "scores": {
+   "most frequent": 36.0,
+   "nearest row": 55.3,
+   "keyword rules": 36.0,
+   "linear": 55.7
+  },
+  "best simple": "linear",
+  "best": 55.7,
+  "S1 under 55": false,
+  "dataset": "coastalcph/lex_glue"
+ },
+ {
+  "name": "esci-relevance",
+  "rows": 142277,
+  "classes": 4,
+  "kind": "class",
+  "scores": {
+   "most frequent": 54.0,
+   "nearest row": 48.7,
+   "keyword rules": 54.3,
+   "linear": 60.7
+  },
+  "best simple": "linear",
+  "best": 60.7,
+  "S1 under 55": false,
+  "dataset": "tasksource/esci"
+ },
+ {
+  "name": "essay-score",
+  "rows": 11000,
+  "classes": 6,
+  "kind": "class",
+  "scores": {
+   "most frequent": 36.3,
+   "nearest row": 35.3,
+   "keyword rules": 36.3,
+   "linear": 38.7
+  },
+  "best simple": "linear",
+  "best": 38.7,
+  "S1 under 55": true,
+  "dataset": "tasksource/AES2-essay-scoring"
+ },
+ {
+  "name": "eurovoc",
+  "rows": 11000,
+  "classes": 4856,
+  "kind": "multilabel",
+  "scores": {
+   "most frequent": 2.0,
+   "nearest row": 24.7,
+   "linear": 17.3
+  },
+  "best simple": "nearest row",
+  "best": 24.7,
+  "S1 under 55": true,
+  "dataset": "coastalcph/lex_glue"
+ },
+ {
+  "name": "finance-news",
+  "rows": 4551,
+  "classes": 3,
+  "kind": "class",
+  "scores": {
+   "most frequent": 57.0,
+   "nearest row": 66.7,
+   "keyword rules": 57.3,
+   "linear": 77.3
+  },
+  "best simple": "linear",
+  "best": 77.3,
+  "S1 under 55": false,
+  "dataset": "nickmuchi/financial-classification"
+ },
+ {
+  "name": "fine-entities",
+  "rows": 11000,
+  "classes": 66,
+  "kind": "spans",
+  "scores": {
+   "most frequent": 0.0,
+   "known names": 19.7,
+   "nearest row": 2.3,
+   "linear": 24.4
+  },
+  "best simple": "linear",
+  "best": 24.4,
+  "S1 under 55": true,
+  "dataset": "DFKI-SLT/few-nerd"
+ },
+ {
+  "name": "gene-names",
+  "rows": 11000,
+  "classes": 2,
+  "kind": "spans",
+  "scores": {
+   "most frequent": 0.0,
+   "known names": 20.5,
+   "nearest row": 5.2,
+   "linear": 57.6
+  },
+  "best simple": "linear",
+  "best": 57.6,
+  "S1 under 55": false,
+  "dataset": "spyysalo/bc2gm_corpus"
+ },
+ {
+  "name": "german-argument",
+  "rows": 11196,
+  "classes": 4,
+  "kind": "class",
+  "scores": {
+   "most frequent": 50.7,
+   "nearest row": 62.7,
+   "keyword rules": 52.0,
+   "linear": 77.0
+  },
+  "best simple": "linear",
+  "best": 77.0,
+  "S1 under 55": false,
+  "dataset": "joelniklaus/german_argument_mining"
+ },
+ {
+  "name": "go-emotions",
+  "rows": 43410,
+  "classes": 347,
+  "kind": "multilabel",
+  "scores": {
+   "most frequent": 27.7,
+   "nearest row": 21.7,
+   "keyword rules": 31.7,
+   "linear": 21.7
+  },
+  "best simple": "keyword rules",
+  "best": 31.7,
+  "S1 under 55": true,
+  "dataset": "google-research-datasets/go_emotions"
+ },
+ {
+  "name": "hate-speech",
+  "rows": 11000,
+  "classes": 3,
+  "kind": "class",
+  "scores": {
+   "most frequent": 63.7,
+   "nearest row": 60.0,
+   "keyword rules": 63.3,
+   "linear": 71.3
+  },
+  "best simple": "linear",
+  "best": 71.3,
+  "S1 under 55": false,
+  "dataset": "ucberkeley-dlab/measuring-hate-speech"
+ },
+ {
+  "name": "litcovid-topics",
+  "rows": 11000,
+  "classes": 5,
+  "kind": "multilabel",
+  "scores": {
+   "most frequent": 100.0,
+   "nearest row": 100.0,
+   "keyword rules": 100.0,
+   "linear": 100.0
+  },
+  "best simple": "most frequent",
+  "best": 100.0,
+  "S1 under 55": false,
+  "dataset": "KushT/LitCovid_BioCreative"
+ },
+ {
+  "name": "massive-intent",
+  "rows": 11514,
+  "classes": 60,
+  "kind": "class",
+  "scores": {
+   "most frequent": 7.3,
+   "nearest row": 69.0,
+   "keyword rules": 54.7,
+   "linear": 83.0
+  },
+  "best simple": "linear",
+  "best": 83.0,
+  "S1 under 55": false,
+  "dataset": "mteb/amazon_massive_intent"
+ },
+ {
+  "name": "med-exam",
+  "rows": 11000,
+  "classes": 4,
+  "kind": "choice",
+  "scores": {
+   "most frequent": 31.3,
+   "keyword rules": 28.0,
+   "nearest row": 28.7,
+   "linear": 28.7
+  },
+  "best simple": "most frequent",
+  "best": 31.3,
+  "S1 under 55": true,
+  "dataset": "openlifescienceai/medmcqa"
+ },
+ {
+  "name": "medical-abstracts",
+  "rows": 11000,
+  "classes": 5,
+  "kind": "class",
+  "scores": {
+   "most frequent": 35.3,
+   "nearest row": 40.0,
+   "keyword rules": 50.0,
+   "linear": 48.7
+  },
+  "best simple": "keyword rules",
+  "best": 50.0,
+  "S1 under 55": true,
+  "dataset": "TimSchopf/medical_abstracts"
+ },
+ {
+  "name": "medical-specialty",
+  "rows": 4966,
+  "classes": 40,
+  "kind": "class",
+  "scores": {
+   "most frequent": 21.0,
+   "nearest row": 3.7,
+   "keyword rules": 21.0,
+   "linear": 32.3
+  },
+  "best simple": "linear",
+  "best": 32.3,
+  "S1 under 55": true,
+  "dataset": "tchebonenko/MedicalTranscriptions"
+ },
+ {
+  "name": "message-emotion",
+  "rows": 11000,
+  "classes": 6,
+  "kind": "class",
+  "scores": {
+   "most frequent": 35.7,
+   "nearest row": 31.0,
+   "keyword rules": 45.0,
+   "linear": 57.3
+  },
+  "best simple": "linear",
+  "best": 57.3,
+  "S1 under 55": false,
+  "dataset": "dair-ai/emotion"
+ },
+ {
+  "name": "multi-entities",
+  "rows": 11000,
+  "classes": 30,
+  "kind": "spans",
+  "scores": {
+   "most frequent": 0.0,
+   "known names": 22.0,
+   "nearest row": 10.8,
+   "linear": 73.6
+  },
+  "best simple": "linear",
+  "best": 73.6,
+  "S1 under 55": false,
+  "dataset": "Babelscape/multinerd"
+ },
+ {
+  "name": "news-bias",
+  "rows": 3121,
+  "classes": 2,
+  "kind": "class",
+  "scores": {
+   "most frequent": 53.0,
+   "nearest row": 69.7,
+   "keyword rules": 59.0,
+   "linear": 73.3
+  },
+  "best simple": "linear",
+  "best": 73.3,
+  "S1 under 55": false,
+  "dataset": "mediabiasgroup/BABE"
+ },
+ {
+  "name": "news-desk",
+  "rows": 11000,
+  "classes": 4,
+  "kind": "class",
+  "scores": {
+   "most frequent": 26.0,
+   "nearest row": 82.0,
+   "keyword rules": 72.3,
+   "linear": 83.0
+  },
+  "best simple": "linear",
+  "best": 83.0,
+  "S1 under 55": false,
+  "dataset": "fancyzhx/ag_news"
+ },
+ {
+  "name": "newsgroups",
+  "rows": 10565,
+  "classes": 20,
+  "kind": "class",
+  "scores": {
+   "most frequent": 5.7,
+   "nearest row": 46.3,
+   "keyword rules": 47.3,
+   "linear": 67.0
+  },
+  "best simple": "linear",
+  "best": 67.0,
+  "S1 under 55": false,
+  "dataset": "SetFit/20_newsgroups"
+ },
+ {
+  "name": "office-spam",
+  "rows": 10796,
+  "classes": 2,
+  "kind": "class",
+  "scores": {
+   "most frequent": 52.7,
+   "nearest row": 99.7,
+   "keyword rules": 74.7,
+   "linear": 100.0
+  },
+  "best simple": "linear",
+  "best": 100.0,
+  "S1 under 55": false,
+  "dataset": "SetFit/enron_spam"
+ },
+ {
+  "name": "ohsumed-disease",
+  "rows": 16471,
+  "classes": 23,
+  "kind": "class",
+  "scores": {
+   "most frequent": 14.3,
+   "nearest row": 45.0,
+   "keyword rules": 36.3,
+   "linear": 62.7
+  },
+  "best simple": "linear",
+  "best": 62.7,
+  "S1 under 55": false,
+  "dataset": "waashk/ohsumed"
+ },
+ {
+  "name": "patent-abstract",
+  "rows": 11000,
+  "classes": 9,
+  "kind": "class",
+  "scores": {
+   "most frequent": 18.3,
+   "nearest row": 41.7,
+   "keyword rules": 35.7,
+   "linear": 54.3
+  },
+  "best simple": "linear",
+  "best": 54.3,
+  "S1 under 55": true,
+  "dataset": "ccdv/patent-classification"
+ },
+ {
+  "name": "patent-full",
+  "rows": 11000,
+  "classes": 9,
+  "kind": "class",
+  "scores": {
+   "most frequent": 18.3,
+   "nearest row": 40.3,
+   "keyword rules": 35.3,
+   "linear": 53.7
+  },
+  "best simple": "linear",
+  "best": 53.7,
+  "S1 under 55": true,
+  "dataset": "ccdv/patent-classification"
+ },
+ {
+  "name": "patent-mteb",
+  "rows": 11000,
+  "classes": 9,
+  "kind": "class",
+  "scores": {
+   "most frequent": 18.3,
+   "nearest row": 40.3,
+   "keyword rules": 35.3,
+   "linear": 53.7
+  },
+  "best simple": "linear",
+  "best": 53.7,
+  "S1 under 55": true,
+  "dataset": "mteb/PatentClassification"
+ },
+ {
+  "name": "question-type",
+  "rows": 3716,
+  "classes": 10,
+  "kind": "class",
+  "scores": {
+   "most frequent": 25.3,
+   "nearest row": 53.7,
+   "keyword rules": 51.3,
+   "linear": 74.0
+  },
+  "best simple": "linear",
+  "best": 74.0,
+  "S1 under 55": false,
+  "dataset": "launch/open_question_type"
+ },
+ {
+  "name": "reuters-topics",
+  "rows": 5485,
+  "classes": 8,
+  "kind": "class",
+  "scores": {
+   "most frequent": 52.0,
+   "nearest row": 92.3,
+   "keyword rules": 63.3,
+   "linear": 94.3
+  },
+  "best simple": "linear",
+  "best": 94.3,
+  "S1 under 55": false,
+  "dataset": "yangwang825/reuters-21578"
+ },
+ {
+  "name": "scotus-issue",
+  "rows": 5000,
+  "classes": 13,
+  "kind": "class",
+  "scores": {
+   "most frequent": 21.7,
+   "nearest row": 69.3,
+   "keyword rules": 43.0,
+   "linear": 76.7
+  },
+  "best simple": "linear",
+  "best": 76.7,
+  "S1 under 55": false,
+  "dataset": "coastalcph/lex_glue"
+ },
+ {
+  "name": "sdg-goal",
+  "rows": 11000,
+  "classes": 16,
+  "kind": "class",
+  "scores": {
+   "most frequent": 12.3,
+   "nearest row": 46.7,
+   "keyword rules": 49.3,
+   "linear": 68.0
+  },
+  "best simple": "linear",
+  "best": 68.0,
+  "S1 under 55": false,
+  "dataset": "albertmartinez/OSDG"
+ },
+ {
+  "name": "short-answers",
+  "rows": 4969,
+  "classes": 5,
+  "kind": "class",
+  "scores": {
+   "most frequent": 41.7,
+   "nearest row": 53.0,
+   "keyword rules": 44.7,
+   "linear": 51.7
+  },
+  "best simple": "nearest row",
+  "best": 53.0,
+  "S1 under 55": true,
+  "dataset": "nkazi/SciEntsBank"
+ },
+ {
+  "name": "skill-spans",
+  "rows": 4800,
+  "classes": 2,
+  "kind": "spans",
+  "scores": {
+   "most frequent": 0.0,
+   "known names": 14.1,
+   "nearest row": 5.1,
+   "linear": 5.1
+  },
+  "best simple": "known names",
+  "best": 14.1,
+  "S1 under 55": true,
+  "dataset": "jjzha/skillspan"
+ },
+ {
+  "name": "toxic-comments",
+  "rows": 11000,
+  "classes": 2,
+  "kind": "class",
+  "scores": {
+   "most frequent": 93.7,
+   "nearest row": 88.0,
+   "keyword rules": 93.7,
+   "linear": 93.7
+  },
+  "best simple": "most frequent",
+  "best": 93.7,
+  "S1 under 55": false,
+  "dataset": "mteb/toxic_conversations_50k"
+ },
+ {
+  "name": "tweet-topic",
+  "rows": 6089,
+  "classes": 449,
+  "kind": "multilabel",
+  "scores": {
+   "most frequent": 18.7,
+   "nearest row": 27.7,
+   "keyword rules": 20.0,
+   "linear": 39.3
+  },
+  "best simple": "linear",
+  "best": 39.3,
+  "S1 under 55": true,
+  "dataset": "cardiffnlp/tweet_topic_multi"
+ }
+]
