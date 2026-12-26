@@ -175,11 +175,13 @@ fn duplicate_and_builtin_names() {
         "w: f32[2] = zeros; }\nfn",
         "models `A` and `B` both have a param `w`, rename one to use both in one function",
     );
-    fails(
-        "fn mean(x: f32[2]) -> f32[2] { return x; }",
-        "mean",
-        "`mean` is the name of a builtin function",
-    );
+    for name in ["mean", "floor", "topk"] {
+        fails(
+            &format!("fn {name}(x: f32[2]) -> f32[2] {{ return x; }}"),
+            name,
+            &format!("`{name}` is the name of a builtin function, give this one another name"),
+        );
+    }
 }
 
 #[test]

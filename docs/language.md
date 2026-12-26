@@ -155,7 +155,6 @@ Compiling takes a few seconds and the 200 steps well under a second. The
   `optimizer`, `state`, `step`, `train` and `as`.
 - A constant or function may not take the name of a builtin. A local
   variable may. Any item may take the name of a part that comes with frugl.
-  A program with its own `fn floor` calls it with `floor(x)`.
 - `and`, `or`, `not`, `if` and `else` are words of the language only where
   a value cannot stand, so they may still name a value. A program with its
   own `fn not` or `fn if` calls it with `not(c)` or `if(x)`. `true` and `false` are conditions
