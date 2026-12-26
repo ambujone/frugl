@@ -26,6 +26,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Start your own Nemotron 3 Nano or Nemotron-Labs-Cascade 3 with `frugl new`, with chat and LoRA, and run the adapters that PEFT saves for them. A LoRA step of the 30B with 1,024 tokens plans 12.74 GiB on one 16 GB GPU. The [guide](docs/guide.md#nemotron-3-and-cascade-3) has the commands.
 - Copy a model to a computer without internet and frugl tells you which file is missing and where it comes from. The [air-gapped page](docs/air-gapped.md) has every step to paste and shows your security team how to check frugl.
 - Go from your job to the commands on one page: [fine-tune on your chats](docs/fine-tune-on-your-chats.md), [train on your spreadsheet](docs/train-on-your-spreadsheet.md), [see if a model fits](docs/will-it-fit.md), [run the newest models](docs/newest-models.md), [use it in your app](docs/use-your-llm-in-your-app.md) or [in Ollama](docs/run-your-model-in-ollama.md), [train on two GPUs](docs/train-on-two-gpus.md) and [write your own loss](docs/write-your-own-loss.md).
+- Type one receipt and see how many a small AI on a laptop reads in that time: [the race](https://ambujone.github.io/frugl/race.html) runs in your browser. The [front page](https://ambujone.github.io/frugl/) lets you try a receipt with one click.
 
 ## 0.5.14 (2026-12-25)
 
