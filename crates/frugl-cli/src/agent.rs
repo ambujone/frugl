@@ -52,6 +52,8 @@ pub struct AgentServer<'a> {
     /// The number of the next run. No two runs have the same one, so a
     /// request that comes after its run ended counts for no other.
     next: Cell<usize>,
+    /// Whether any run got a reply.
+    replied: Cell<bool>,
 }
 
 impl<'a> AgentServer<'a> {
@@ -89,6 +91,7 @@ impl<'a> AgentServer<'a> {
             classes: context.classes(),
             window: context.has_window(),
             next: Cell::new(0),
+            replied: Cell::new(false),
         })
     }
 
@@ -98,7 +101,8 @@ impl<'a> AgentServer<'a> {
         let (rows, widths) = c.rows;
         let mut held = vec![Vec::new(); rows];
         let mut tops = self.window.then(|| vec![0; rows]);
-        let mut out = Vec::with_capacity(c.runs.len());
+        let mut out: Vec<AgentRun> = Vec::with_capacity(c.runs.len());
+        let mut errors = String::new();
         for runs in c.runs.chunks(rows) {
             let first = self.next.replace(self.next.get() + runs.len());
             let mut live = Vec::with_capacity(runs.len());
@@ -147,25 +151,27 @@ impl<'a> AgentServer<'a> {
                 }
             }
             let mut trained = kept.runs.take().map(|r| r.runs).unwrap_or_default();
-            let mut errors = "";
-            let from = out.len();
-            for (n, (text, stderr)) in (first..).zip(&texts) {
+            for (n, (text, stderr)) in (first..).zip(texts) {
                 let mut run = trained.remove(&n).map(|r| r.0).unwrap_or_default();
-                run.output = text.clone();
-                errors = if errors.is_empty() { stderr } else { errors };
+                run.output = text;
+                if errors.is_empty() {
+                    errors = stderr;
+                }
                 out.push(run);
             }
-            // An agent may fail on a task. One whose every run asks nothing
-            // does not know the address.
-            if out[from..].iter().all(|r| r.rows.is_empty()) {
-                let end: Vec<&str> = errors.lines().rev().take(5).collect();
-                let end: String = end.iter().rev().map(|l| format!("\n  {l}")).collect();
-                return Err(format!(
-                    "no run of the agent command `{}` got a reply. It has to send its requests \
-                     to the address in the environment variable OPENAI_BASE_URL{end}",
-                    c.command
-                ));
-            }
+        }
+        // An agent may fail on a task. One whose every run asks nothing does
+        // not know the address.
+        let replied = self.replied.get() || out.iter().any(|r| !r.rows.is_empty());
+        self.replied.set(replied);
+        if !replied {
+            let end: Vec<&str> = errors.lines().rev().take(5).collect();
+            let end: String = end.iter().rev().map(|l| format!("\n  {l}")).collect();
+            return Err(format!(
+                "no run of the agent command `{}` got a reply. It has to send its requests \
+                 to the address in the environment variable OPENAI_BASE_URL{end}",
+                c.command
+            ));
         }
         Ok(out)
     }

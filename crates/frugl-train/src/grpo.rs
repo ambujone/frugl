@@ -273,6 +273,14 @@ impl Trainer {
                 None => all.push(new),
             }
         }
+        // No run got a reply. A token without an advantage teaches nothing.
+        if all.is_empty() {
+            all.push(Weighted {
+                row: AgentRow::new(&[0], &[0]),
+                adv: 0.0,
+                count: 1.0,
+            });
+        }
         // The loss of a batch without a row divides 0 by 0. A row in both
         // batches counts twice in the sum and in what divides it.
         if let [one] = &all[..] {
