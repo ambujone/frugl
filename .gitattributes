@@ -2,3 +2,6 @@
 # CRLF, which the tiny model would learn as one more character and the tests
 # compare with what frugl writes.
 * text=auto eol=lf
+
+# Qwen wrote this file with CRLF. As binary, a patch keeps it too.
+crates/frugl-train/tests/chat_templates/Qwen4-35B-A3B.jinja binary

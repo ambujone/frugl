@@ -224,3 +224,29 @@ Dimitrios Kotzias and others made for "From Group to Individual Labels using Dee
 Features" (KDD 2015). It is under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). We chose the sentences at
 random, joined the three files and wrote the scores 1 and 0 as `happy` and `unhappy`.
+
+## Chat templates
+
+`crates/frugl-train/tests/chat_templates` holds the chat templates of 17 models
+on Hugging Face for a test. They are unchanged, copied from `chat_template.jinja`
+or from the field `chat_template` of `tokenizer_config.json`. They are under the
+Apache License 2.0, whose text is in `LICENSE` in that folder. The licenses of
+Qwen's models name Copyright 2024 Alibaba Cloud and Copyright 2026 Alibaba Cloud.
+
+- google/gemma-4-12B-it at `43c9d014b231`
+- google/gemma-4-E2B-it at `4adf15748de9`
+- ibm-granite/granite-3.3-2b-instruct at `707f574c6205`
+- ibm-granite/granite-4.2-3b at `4e9c275e232f`
+- mistralai/Mistral-7B-Instruct-v0.3 at `c170c708c41d`
+- meta-models/Muse-Glimmer-1.5-30B at `4bc2b4050e6e`
+- Nanbeige/Nanbeige4.3-3B at `1839e48bbb22`
+- allenai/OLMo-2-0425-1B-Instruct at `48d788eca847`
+- Qwen/Qwen2.5-0.5B-Instruct at `7ae557604adf`
+- Qwen/Qwen3-0.6B at `c1899de289a0`
+- Qwen/Qwen3-VL-2B-Instruct at `89644892e4d8`
+- Qwen/Qwen3.5-0.8B at `2fc06364715b`
+- Qwen/Qwen3.6-27B at `1cda14dd71a3`
+- Qwen/Qwen3.8-27B at `37561816e66b`
+- Qwen/Qwen4-35B-A3B at `c93e56b88723`
+- HuggingFaceTB/SmolLM2-135M-Instruct at `12fd25f77366`
+- HuggingFaceTB/SmolLM3-3B at `fcdab600285a`
