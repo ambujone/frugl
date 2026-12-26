@@ -276,6 +276,94 @@ FRUGL_FN uint16_t frugl_cuda_to_f16(float x)
 #endif
 }
 
+/* For the kernel of an attention (see attention.rs). FRUGL_REGS declares n
+ * registers that a thread keeps between phases. FRUGL_QUAD is register i of
+ * the thread whose place in its group of four differs in the bits of `by`,
+ * as an earlier phase left it. FRUGL_STEPS runs what follows for each b below
+ * n, in `each` phases from `first` on.
+ *
+ * FRUGL_MMA(c, j, a, i, b, at, ld) adds a product of f16 matrices of 16 x 8
+ * and 8 x 8 values to one in f32, on the tensor cores of a GPU that has
+ * them. Thread 4g + l of a warp holds
+ *   of the first, values 2l and 2l + 1 of rows g and g + 8, in registers
+ *       a[i] and a[i + 1],
+ *   of the second, values 2l and 2l + 1 of column g, which it reads from
+ *       word at + g * ld + l of b in shared memory,
+ *   of the sum, columns 2l and 2l + 1 of row g and then of row g + 8, in
+ *       registers c[j] to c[j + 3].
+ * That is how the PTX manual lays out mma.m16n8k8. */
+FRUGL_FN uint32_t frugl_cuda_pair(float x, float y)
+{
+    return frugl_cuda_to_f16(x) | (uint32_t)frugl_cuda_to_f16(y) << 16;
+}
+
+#if defined(FRUGL_CUDA_EMULATE)
+#define FRUGL_REGS(type, name, n)                                                            \
+    static type name##of_[128][n];                                                           \
+    type *name = name##of_[threadIdx.x]
+#define FRUGL_QUAD(name, i, by) name##of_[threadIdx.x ^ (by)][i]
+#define FRUGL_STEPS(b, first, each, n)                                                       \
+    for (b = ((unsigned)frugl_cuda_phase - (first)) / (each);                                \
+         frugl_cuda_phase >= (first) && b == ((unsigned)frugl_cuda_phase - (first)) / (each) \
+         && b < (n);                                                                         \
+         b++)
+#define FRUGL_MMA(c, j, a, i, b, at, ld)                                                     \
+    frugl_cuda_mma(c + (j), &a##of_[threadIdx.x & ~31u][i], sizeof a##of_[0] / 4, b, at, ld)
+
+static inline void frugl_cuda_mma(float *c, const uint32_t *a, size_t each, const uint32_t *b,
+                                  unsigned at, unsigned ld)
+{
+    unsigned g = threadIdx.x / 4 % 8, l = threadIdx.x % 4, i, q;
+    for (i = 0; i < 4; i++) {
+        float sum = 0.0f;
+        for (q = 0; q < 4; q++) {
+            uint32_t x = a[(4 * g + q) * each + i / 2], y = b[at + (2 * l + i % 2) * ld + q];
+            sum += frugl_cuda_f16((uint16_t)x) * frugl_cuda_f16((uint16_t)y);
+            sum += frugl_cuda_f16((uint16_t)(x >> 16)) * frugl_cuda_f16((uint16_t)(y >> 16));
+        }
+        c[i] += sum;
+    }
+}
+#else
+#define FRUGL_REGS(type, name, n) type name[n]
+#define FRUGL_STEPS(b, first, each, n) for (b = 0; b < (n); b++)
+#define FRUGL_MMA(c, j, a, i, b, at, ld) frugl_cuda_mma(c + (j), a + (i), b, at, ld)
+#if defined(FRUGL_CUDA_HOST)
+#define FRUGL_QUAD(name, i, by) name[i]
+static inline void frugl_cuda_mma(float *, const uint32_t *, const uint32_t *, unsigned, unsigned)
+{
+}
+#else
+#define FRUGL_QUAD(name, i, by) __shfl_xor_sync(0xffffffffu, name[i], by)
+__device__ __forceinline__ static void frugl_cuda_mma(float *c, const uint32_t *a,
+                                                      const uint32_t *b, unsigned at, unsigned ld)
+{
+#if __CUDA_ARCH__ >= 750
+    uint32_t y = b[at + threadIdx.x / 4 % 8 * ld + threadIdx.x % 4];
+    asm("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+        "{%0, %1, %2, %3}, {%4, %5}, {%6}, {%0, %1, %2, %3};"
+        : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+        : "r"(a[0]), "r"(a[1]), "r"(y));
+#else
+    /* An older GPU, or code for one, adds the products one at a time. */
+    unsigned l = threadIdx.x % 4, i, q;
+    FRUGL_UNROLL_ALL
+    for (q = 0; q < 4; q++) {
+        uint32_t x[2];
+        x[0] = __shfl_sync(0xffffffffu, a[0], threadIdx.x % 32 / 4 * 4 + q);
+        x[1] = __shfl_sync(0xffffffffu, a[1], threadIdx.x % 32 / 4 * 4 + q);
+        FRUGL_UNROLL_ALL
+        for (i = 0; i < 4; i++) {
+            uint32_t y = b[at + (2 * l + i % 2) * ld + q];
+            c[i] += frugl_cuda_f16((uint16_t)x[i / 2]) * frugl_cuda_f16((uint16_t)y);
+            c[i] += frugl_cuda_f16((uint16_t)(x[i / 2] >> 16)) * frugl_cuda_f16((uint16_t)(y >> 16));
+        }
+    }
+#endif
+}
+#endif
+#endif
+
 /* The bits of x in f16. A finite x that f16 rounds to infinity, one of
  * 65520 or more, sets *status. */
 FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
