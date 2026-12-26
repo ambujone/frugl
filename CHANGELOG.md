@@ -22,6 +22,7 @@ User-visible changes in each release. A pull request that changes what users see
 - A full disk no longer costs you your results: `frugl score -o` keeps the old answers when there is no room for the new ones, `frugl serve` goes on answering when its log is full and other commands end with an error that says so.
 - Chat with and fine-tune ready-made small copies of a model: `frugl chat openbmb/MiniCPM5-2B-MLX --weights q4` answers after a download of 1.42 GB. `frugl chat` and `frugl new` read FP8 weights and MLX weights of 2 to 8 bits.
 - On an NVIDIA GPU the held-out loss of a LoRA is the same with every memory budget.
+- Start from the NVFP4 copy of a model: Gemma 4 26B-A4B is a download of 16.4 GB in place of 51.6 GB. `frugl new` and `frugl chat` read the NVFP4 and FP8 weights that NVIDIA, Red Hat and Unsloth publish.
 
 ## 0.5.14 (2026-12-25)
 
