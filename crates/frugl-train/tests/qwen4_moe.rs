@@ -378,6 +378,30 @@ fn grams_train_on_two_devices_as_on_one() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The FP8 files of Qwen and the NVFP4 files of NVIDIA, whose configs these
+/// are in short, give the program of the original model.
+#[test]
+fn quantized_files_have_the_same_program() {
+    let src = hf_program(CONFIG.as_bytes(), &options(None)).unwrap();
+    for stored in [
+        r#"{"quant_method": "fp8", "weight_block_size": [128, 128]}"#,
+        r#"{"quant_method": "modelopt", "quant_algo": "MIXED_PRECISION", "config_groups": {
+            "group_0": {"weights": {"num_bits": 4, "type": "float", "group_size": 16}},
+            "group_1": {"weights": {"num_bits": 8, "type": "float"}}}}"#,
+    ] {
+        let config = CONFIG.replacen('{', &format!("{{\"quantization_config\": {stored},"), 1);
+        let got = hf_program(config.as_bytes(), &options(None));
+        assert_eq!(got.as_ref(), Ok(&src), "{stored}");
+    }
+    let other = CONFIG.replacen(
+        '{',
+        r#"{"quantization_config": {"quant_method": "gptq"},"#,
+        1,
+    );
+    let e = hf_program(other.as_bytes(), &options(None)).unwrap_err();
+    assert!(e.contains("the weights are quantized as gptq"), "{e}");
+}
+
 /// The sparse attention of the model reads every token up to 11.
 #[test]
 fn a_longer_context_is_refused() {
