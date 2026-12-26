@@ -41,6 +41,11 @@ first program was wrong in six places. Five of them do not show in a row of 512 
 - The sliding layers have one norm for q, k and v and not three. Only their gradients differ.
 - The head has 200,058 rows and not 201,024, so the loss was too large.
 
+The program of `frugl new` was compared again with an `rms_norm_eps` of 1e-2. That showed a
+seventh error: the norms of the message gates read `rms_norm_eps` and not the fixed 1e-6 of the
+queries. Both are 1e-6 in the published config. crates/frugl-train/tests/inkling2.rs keeps the check.
+Its program plans 10.25 GiB on the GPU.
+
 The corrected program plans 9.98 GiB on the GPU with 1 x 512 tokens, LoRA of rank 8 and q4,
 all that CUDA takes included. 6.41 GiB of weights wait in host memory and 12.28 GiB are copied a
 step.
@@ -200,29 +205,27 @@ that run, since every token then picks the same experts.
 
 ## What frugl lacks for Inkling-2-Mini
 
-Sizes are estimates. `stand_in.py` writes the parts marked "program" and `frugl check` and
-`frugl plan` take them. That shows that the language can say them and not that the numbers
-are right. Each part would be checked as `tests/qwen4_moe.rs` does it: a tiny config with
-random weights in transformers, then logits, loss and each gradient against frugl.
+`hf/inkling2.rs` writes the parts marked "done" and `tests/inkling2.rs` compares them with
+transformers. The sizes of the other parts are estimates.
 
 | Part | State | File | Lines | Who else needs it |
 |---|---|---|---|---|
-| Loop of three passes over 12 layers | program | `hf/inkling2.rs` | 80 | looped models |
-| Controllers, gates and queries across passes | program | same | 150 | none known |
-| Attention residuals over 6 layers | program | same | 60 | none known |
-| Relative positions | program | same | 60 | Inkling 2 |
-| Short convolutions, static and projected | program | same | 90 | LFM3 has static ones |
-| Sinks, gates, norm clips, soft caps | program | same | 90 | Inkling 2 |
-| 128 experts, router with bias | program, experts supported | same | 60 | DeepSeek has a router bias |
-| Sliding window of 1,024 | no effect up to 1,024 tokens | same | 20 | Gemma 3 has it |
+| Loop of three passes over 12 layers | done | `hf/inkling2.rs` | 80 | looped models |
+| Controllers, gates and queries across passes | done | same | 150 | none known |
+| Attention residuals over 6 layers | done | same | 60 | none known |
+| Relative positions | done | same | 60 | Inkling 2 |
+| Short convolutions, static and projected | done | same | 90 | LFM3 has static ones |
+| Sinks, gates, norm clips, soft caps | done | same | 90 | Inkling 2 |
+| 128 experts, router with bias | done | same | 60 | DeepSeek has a router bias |
+| Sliding window of 1,024 | done | same | 20 | Gemma 3 has it |
 | LoRA, logits in pieces, host memory | supported | none | 0 | |
-| Message gates kept out of q4 | compiler | `frugl-train/src/lib.rs`, parser | 100 | every mixture |
+| Message gates kept out of q4 | done, `store q4 for frozen except NAMES` | `frugl-front`, `frugl-plan/src/lower.rs` | 100 | every mixture |
 | Reading NVFP4 and MXFP8 tensors | reader, next to that of FP8 | `frugl-train/src/quantized.rs` | 200 | models published in NVFP4 |
-| Config, names, tokenizer, chat | writer | `hf/inkling2.rs` | 400 | Inkling 2 |
-| Tests and references | tests | `tests/inkling2.rs` | 450 | |
+| Config and names of the tensors | done | `hf/inkling2.rs` | 400 | Inkling 2 |
+| Tokenizer and chat format | open | `chat/inkling2.rs` | 200 | Inkling 2 |
+| Tests and references | done | `tests/inkling2.rs` | 450 | |
 
-About 1,800 lines and five to seven sessions. The first step that shows the most needs no
-support: time the stand-in on a T4 with zeros.
+Next comes the reader of the published experts. After it the model can train on its own weights.
 
     python3 bench/inkling/stand_in.py > split.frugl
     cargo run --release -p frugl-codegen-cuda --example cuda_times -- \
