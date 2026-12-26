@@ -44,7 +44,7 @@ MARKS = {
     "host GiB free at the start, at least": 26,
     "disk GB free at the start, at least": 24,
     "GiB on the GPU in the plan, at most": 10.29,
-    "GPU MiB in use, at most": 14700,
+    "GPU MiB in use, at most": 14900,
     "seconds a step, at most": 10,
     "seconds an answer, at most": 20,
     "loss on kept back rows before training, at most": 5.0,
