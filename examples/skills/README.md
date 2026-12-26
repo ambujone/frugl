@@ -13,8 +13,8 @@ python3 baseline.py     # the four simple programs, about a minute
 ```
 300 practice rows, 103 skill phrases in them
   known names      6.3
-  linear           3.1
-  nearest row      1.3
+  linear           3.3
+  nearest row      1.9
   most frequent    0.0
 the best simple method is known names with 6.3
 ```
@@ -26,6 +26,8 @@ match people to openings. Lightcast sells this over a
 [33,000-skill taxonomy](https://lightcast.io/open-skills) built from job adverts. The
 answer is a list of phrases, so a program checks it: a phrase counts only when it is the
 one a person marked, word for word, and the score is the F1 over all phrases of all rows.
+A phrase that is not in the sentence at all counts as one wrong answer, so a model that
+writes a paragraph pays for it.
 
 `prepare.py` keeps the dataset's own split by document, drops the rows that are near
 copies of a training row, says which rows carry something that looks personal, and cuts

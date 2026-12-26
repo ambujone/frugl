@@ -68,7 +68,19 @@ def scores(train, test):
 
     train_x = screen.matrix([" ".join(tokens) for tokens, _ in train])
     test_x = screen.matrix([" ".join(tokens) for tokens, _ in test])
-    out["nearest row"] = 100.0 * screen.spans(golds, [train[i][1] for i in screen.nearest(train_x, test_x)])
+    said = []
+    for row, i in zip(test, screen.nearest(train_x, test_x)):  # The phrases of the nearest row, found again here.
+        tokens, lower = row[0], [word.lower() for word in row[0]]
+        neighbour, found, taken = train[i], [], set()
+        for start, end, kind in neighbour[1]:
+            words = [word.lower() for word in neighbour[0][start:end]]
+            for at in range(len(tokens) - len(words) + 1):
+                if lower[at : at + len(words)] == words and not taken & set(range(at, at + len(words))):
+                    found.append((at, at + len(words), kind))
+                    taken |= set(range(at, at + len(words)))
+                    break
+        said.append(found)
+    out["nearest row"] = 100.0 * screen.spans(golds, said)
 
     token_x, token_y = [], []
     for tokens, gold in train:
@@ -79,7 +91,7 @@ def scores(train, test):
         token_x.extend(screen.token_features(tokens))
         token_y.extend(tags)
     flat = [feature for tokens, _ in test for feature in screen.token_features(tokens)]
-    guess = screen.linear(token_x, np.array(token_y), flat, 2).argmax(1)
+    guess = screen.linear(token_x, np.array(token_y), flat, 2, lopsided=True).argmax(1)
     said, at = [], 0
     for tokens, _ in test:
         tags = ["O" if g == 0 else "B-skill" for g in guess[at : at + len(tokens)]]

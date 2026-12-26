@@ -11,13 +11,14 @@ the same model untrained with examples in its prompt. The marks are in
 ../screen/MARKS.md. The script stops at the first one it misses and says which.
 """
 
-import argparse, json, os, re, shutil, subprocess, sys, time, urllib.request
+import argparse, json, os, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 MODEL = "Nanbeige/Nanbeige4.3-3B"  # published 8 December 2026, Apache-2.0, 3B params without the embedding
 TINY = "HuggingFaceTB/SmolLM2-135M-Instruct"  # only to rehearse this script, never measured
-FILES = ("config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json")
+FILES = ("config.json", "tokenizer.json", "tokenizer_config.json")
+MAYBE = ("generation_config.json",)  # Not every model has these.
 HOURS = 4.0
 STEPS = 1200
 MARKS = {"over the best simple method": 10.0, "over the same model with examples": 10.0}
@@ -51,12 +52,17 @@ def fetch(model, folder):
         names.append("model.safetensors.index.json")
     except urllib.error.HTTPError:
         weights = ["model.safetensors"]
-    for name in names + weights:
+    for name in names + weights + list(MAYBE):
         path = os.path.join(folder, name)
         if os.path.exists(path):
             continue
         print("downloading", name, flush=True)
-        urllib.request.urlretrieve(index + name, path + ".part")
+        try:
+            urllib.request.urlretrieve(index + name, path + ".part")
+        except urllib.error.HTTPError:
+            if name in MAYBE:
+                continue
+            raise SystemExit(f"{model} has no {name}, which this run needs")
         os.replace(path + ".part", path)
     if not os.path.exists(os.path.join(folder, "tokenizer_config.json")):
         raise SystemExit("the model has no tokenizer_config.json, so its chat template is missing")
@@ -116,11 +122,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rehearse", action="store_true", help="run it all with a tiny model first")
     parser.add_argument("--backend", default="cuda")
-    parser.add_argument("--out", default=os.path.join(HERE, "gpu-result.json"))
+    parser.add_argument("--out", help="where the numbers go (default: gpu-result.json of the run)")
     args = parser.parse_args()
+    began = time.time()
     model = TINY if args.rehearse else MODEL
     steps = 20 if args.rehearse else STEPS
     folder = os.path.join(HERE, "rehearsal" if args.rehearse else "run")
+    args.out = args.out or os.path.join(folder, "gpu-result.json")
     if not os.path.exists(os.path.join(DATA, "sealed-chat.jsonl")):
         run([sys.executable, os.path.join(HERE, "prepare.py")])
     fetch(model, folder)
@@ -136,14 +144,24 @@ def main():
         raise SystemExit(f"{program} has no `steps` or no `budget` line to set")
     open(program, "w", encoding="utf-8").write(text)
 
-    each = how_long(program, folder, 500, args.backend)
+    each = how_long(program, folder, 1000, args.backend)  # 500 sealed rows, each asked of two models.
     if not args.rehearse and each * 1000 / 3600 > HOURS / 2:
         raise SystemExit(f"STOP: the answers alone would take {each * 1000 / 3600:.1f} h of the {HOURS} h")
 
     started = time.time()
     tokenizer = os.path.join(folder, "tokenizer.json")
     learned = os.path.join(folder, "learned.ck")
-    run([frugl(), "train", program, "--tokenizer", tokenizer, "--backend", args.backend, "--save", learned])
+    left = HOURS * 3600 - (time.time() - began) - each * 1000 - 600  # What the answers and a little over leave.
+    training = subprocess.Popen([frugl(), "train", program, "--tokenizer", tokenizer, "--backend", args.backend,
+                                 "--save", learned, "--save-every", "10"])
+    try:
+        training.wait(timeout=max(left, 60))
+    except subprocess.TimeoutExpired:
+        print(f"the {HOURS} h are nearly gone, so the run stops and scores what it saved", flush=True)
+        training.terminate()
+        training.wait(timeout=300)
+    if not os.path.exists(learned):
+        raise SystemExit("STOP: training saved nothing to score")
     trained_hours = (time.time() - started) / 3600
     print(f"training took {trained_hours:.2f} h")
 

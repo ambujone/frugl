@@ -19,19 +19,26 @@ import screen  # noqa: E402
 
 
 def found(question, answer):
-    """Where the phrases of an answer sit in the sentence. Phrases it made up are dropped."""
+    """Where the phrases of an answer sit in the sentence.
+
+    A phrase that is not in the sentence word for word still counts as one wrong
+    answer, so a model that writes a paragraph pays for it, as a simple method
+    would. It gets a place of its own that no right answer can have.
+    """
     tokens = question.split()
     out, used = [], set()
-    for phrase in (answer or "").split("\n"):
+    for number, phrase in enumerate((answer or "").split("\n")):
         phrase = phrase.strip(" -•\t")
         if not phrase or phrase.lower() == "none":
             continue
         words = phrase.split()
+        where = None
         for start in range(len(tokens) - len(words) + 1):
             if tokens[start : start + len(words)] == words and not used & set(range(start, start + len(words))):
-                out.append((start, start + len(words), "skill"))
+                where = (start, start + len(words), "skill")
                 used |= set(range(start, start + len(words)))
                 break
+        out.append(where or (-1 - number, -1 - number, "made up"))
     return out
 
 
