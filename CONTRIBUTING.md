@@ -53,7 +53,9 @@ test gives an exit code other than 0.
 
 CI runs the same tests with [cargo-nextest](https://nexte.st), which runs
 the tests of all binaries in parallel. `cargo nextest run --workspace` does
-that locally too if you have it installed.
+that locally too if you have it installed. With [ccache](https://ccache.dev) on
+the machine it keeps the C that the tests compile, so the next run needs only a
+part of the time.
 
 A draft pull request gets a quick check in one job: clippy and the quick tests of
 the crates it changes. Mark it ready to run everything on Linux and the part

@@ -1,3 +1,14 @@
+# The tests take the C that they compiled before from ccache if it is installed.
+nextest-version = "0.9.98"
+experimental = ["setup-scripts"]
+
+[scripts.setup.ccache]
+command = "scripts/test-ccache.sh"
+
+[[profile.default.scripts]]
+platform = { host = "cfg(unix)" }
+setup = "ccache"
+
 # CI runs `cargo nextest run --profile ci`. A test still running after a
 # minute is reported as slow, and one still running after five minutes is
 # stopped and fails, so a hung test is named in the log instead of holding
