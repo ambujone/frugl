@@ -68,9 +68,15 @@ impl<'a> Report<'a> {
         self.plan.layout.transient_bytes
     }
 
-    /// Persistent plus planned transient bytes and those outside the plan.
+    /// What the GPU holds of the weights that wait in host memory.
+    pub fn cache_bytes(&self) -> u64 {
+        self.p.cache_bytes()
+    }
+
+    /// Persistent plus planned transient bytes, the cache and those outside
+    /// the plan.
     pub fn total_bytes(&self) -> u64 {
-        self.persistent_bytes() + self.transient_bytes() + self.outside
+        self.persistent_bytes() + self.transient_bytes() + self.cache_bytes() + self.outside
     }
 
     /// Persistent and transient bytes, the peak, and the `top` largest

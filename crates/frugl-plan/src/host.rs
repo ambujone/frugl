@@ -16,7 +16,7 @@ use crate::report::fmt_bytes;
 use frugl_ir::{CROSS, DType, QBLOCK};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Fetch, Inst, Kernel, KernelBody, KernelProgram, LoopNest,
-    Pass, Rows,
+    Pass, Rows, Table,
 };
 use std::collections::HashMap;
 use std::fmt;
@@ -228,6 +228,17 @@ pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
         p.kernels.push(k);
     }
     p.host = host;
+}
+
+/// The tables of `p` that may wait in host memory while the GPU caches some
+/// matrices of each: those with as many matrices as the largest one.
+pub fn tables(p: &KernelProgram) -> Vec<Table> {
+    let all: Vec<_> = (may_wait(p).into_iter())
+        .filter_map(|b| p.table(b))
+        .collect();
+    let largest = all.iter().max_by_key(|t| p.buffer(t.buf).bytes());
+    let count = largest.map(|t| t.count);
+    all.into_iter().filter(|t| Some(t.count) == count).collect()
 }
 
 /// Moves each copy of whole elements up until the matmuls after it take

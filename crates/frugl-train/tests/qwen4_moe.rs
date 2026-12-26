@@ -11,10 +11,11 @@
 //! n-gram embeddings in shards of bf16.
 
 use frugl_ir::DType;
+use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::{
     Batch, COptions, Device, Feed, Logits, Lora, NewOptions, RunOptions, Saved, Trainer, Tune,
-    Weights, hf_longest, hf_program,
+    Weights, hf_longest, hf_program, plan_sampling_by,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -400,6 +401,57 @@ fn quantized_files_have_the_same_program() {
     );
     let e = hf_program(other.as_bytes(), &options(None)).unwrap_err();
     assert!(e.contains("the weights are quantized as gptq"), "{e}");
+}
+
+/// A taught model with its experts in host memory gives the logits that it
+/// gives with all of them on the GPU, bit for bit, with room for few experts
+/// and for more, and the plan stays below the limit that it got.
+#[test]
+fn experts_that_come_to_the_gpu_change_no_logit() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-experts");
+    let (_, params) = model(&golden, &dir);
+    let m = program(Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())), true);
+    let params = with_lora(&m, params);
+    let rows: Vec<Vec<u32>> = (batch(&golden).idx.chunks(T))
+        .map(|row| row.iter().map(|&k| k as u32).collect())
+        .collect();
+    for weights in [Weights::Q4, Weights::Bf16] {
+        let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+        t.set_kv(&m, 4, DType::F16).unwrap();
+        let plan = |target| plan_sampling_by(&m, target, weights, 4, DType::F16).unwrap();
+        let whole = plan(Target::Cuda);
+        assert_eq!(whole.slots(), 0);
+        assert!(plan(Target::Cpu).with_experts(0).unwrap().is_none());
+        let few = whole.with_experts(0).unwrap().unwrap();
+        let limit = (few.total_bytes() + whole.total_bytes()) / 2;
+        let some = whole.with_experts(limit).unwrap().unwrap();
+        assert!(some.total_bytes() <= limit);
+        // A layer has 8 experts and there are 4 layers.
+        assert!(few.slots() == 8 && (9..32).contains(&some.slots()));
+        let summary = some.summary();
+        let says = format!(", {} of 32 experts ", some.slots());
+        assert!(summary.contains(&says), "{summary}");
+
+        let mut logits = Vec::new();
+        for slots in [0, few.slots(), some.slots()] {
+            t.experts = slots;
+            let sampler = t
+                .build_sampler(&PORTABLE(), Device::CudaEmulated, weights, || {})
+                .unwrap();
+            let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| {
+                let twice = [by_token(m, &rows)?, by_token(m, &rows)?];
+                assert_eq!(twice[0], twice[1]);
+                Ok(twice)
+            });
+            logits.push(got.unwrap());
+        }
+        assert!(logits[0] == logits[1] && logits[0] == logits[2]);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The sparse attention of the model reads every token up to 11.

@@ -32,7 +32,7 @@ use frugl_codegen_cuda::{
     wide_bytes,
 };
 use frugl_ir::{DType, Graph, text};
-use frugl_plan::prepare_waiting;
+use frugl_plan::{cache_tables, prepare, prepare_waiting};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     Limit, LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
@@ -2139,6 +2139,179 @@ int main(void)
     if ({n}_error(m) != FRUGL_OK)
         return 4;
     return memcmp(before, {n}_persistent_data(m, 2), sizeof before) ? 0 : 5;
+}}
+"
+    );
+    let dir = scratch(n);
+    let _slot = slot();
+    for (exe, other) in [("one", false), ("other", true)] {
+        build(&dir, n, &files, exe, other);
+        let out = driver(&dir, exe).output().unwrap();
+        assert!(out.status.success(), "{n} {exe}: {}", out.status);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two layers that pick experts of 6 each from two tables, as a mixture of
+/// experts does. The first layer's are read again at the end.
+fn experts(up: &str, down: &str) -> String {
+    let mut src = format!(
+        "param u: {up}[12,32,64] = normal(0.3)\nparam d: {down}[12,64,32] = normal(0.3)\n\
+         param bias: f32[64] = normal(0.1)\n\
+         input a: i32[4]\ninput b: i32[4]\ninput x: f32[4,1,64]\n\
+         %us = param(u) : {up}[12,32,64]\n%ds = param(d) : {down}[12,64,32]\n\
+         %u = cast(%us) : f32[12,32,64]\n%d = cast(%ds) : f32[12,64,32]\n\
+         %bias = param(bias) : f32[64]\n\
+         %a = input(a) : i32[4]\n%b = input(b) : i32[4]\n%x0 = input(x) : f32[4,1,64]\n"
+    );
+    for (k, (first, pick)) in [(0, "a"), (6, "b"), (0, "a")].into_iter().enumerate() {
+        let (end, next) = (first + 6, k + 1);
+        src += &format!(
+            "%p{k} = slice(%u, start=[{first},0,0], end=[{end},32,64]) : f32[6,32,64]\n\
+             %q{k} = slice(%d, start=[{first},0,0], end=[{end},64,32]) : f32[6,64,32]\n\
+             %g{k} = gather(%p{k}, %{pick}, axis=0) : f32[4,32,64]\n\
+             %h{k} = gather(%q{k}, %{pick}, axis=0) : f32[4,64,32]\n\
+             %y{k} = matmul(%x{k}, %g{k}, tb) : f32[4,1,32]\n%t{k} = tanh(%y{k}) : f32[4,1,32]\n\
+             %z{k} = matmul(%t{k}, %h{k}, tb) : f32[4,1,64]\n\
+             %x{next} = add(%x{k}, %z{k}) : f32[4,1,64]\n"
+        );
+    }
+    src + "%s = add(%bias, %bias) : f32[64]\noutput o = %x3\nupdate bias = %s\n"
+}
+
+/// Experts wait in host memory and the GPU holds those used last: as few as
+/// a layer picks, some and all. Each picks what the interpreter picks from the
+/// tables, step after step.
+#[test]
+fn experts_in_host_memory_come_when_they_are_picked() {
+    for (up, down) in [("q4", "q4"), ("q8", "bf16"), ("f16", "q4")] {
+        let src: &'static str = Box::leak(experts(up, down).into_boxed_str());
+        let g = text::parse(src).unwrap();
+        let (whole, ..) = prepare(&g, Target::Cuda).unwrap();
+        for slots in [4, 7, 12] {
+            let mut p = whole.clone();
+            let plan = cache_tables(&mut p, Target::Cuda, &["u", "d"].map(String::from), slots);
+            let layout = plan.unwrap().layout;
+            let files = emit(&p, &layout, &options("experts")).unwrap().files;
+            let cu = &files.iter().find(|(f, _)| f.ends_with(".cu")).unwrap().1;
+            // One look for the two matmuls of a layer.
+            assert_eq!(cu.matches("frugl_cuda_keep(m_").count(), 3);
+            let case = Case {
+                name: Box::leak(format!("experts_{up}_{down}_{slots}").into_boxed_str()),
+                src,
+                steps: 6,
+                seed: 3,
+                int_bounds: &[("a", 6), ("b", 6)],
+                scalars: &[],
+            };
+            check_program(case, &g, &p, &layout, GEMM_TOL, Widen::F32);
+        }
+    }
+}
+
+/// A layer whose many rows run in cuBLAS, sorted by their expert, does so with
+/// any number of experts on the GPU, since a GEMV rounds in another way.
+#[test]
+fn a_cache_does_not_change_how_experts_multiply() {
+    let src = "param w: bf16[12,256,512] = normal(0.1)\n\
+               input a: i32[64]\ninput b: i32[64]\ninput x: f32[64,1,512]\n\
+               %ws = param(w) : bf16[12,256,512]\n%w = cast(%ws) : f32[12,256,512]\n\
+               %a = input(a) : i32[64]\n%b = input(b) : i32[64]\n\
+               %x = input(x) : f32[64,1,512]\n\
+               %p = slice(%w, start=[0,0,0], end=[6,256,512]) : f32[6,256,512]\n\
+               %q = slice(%w, start=[6,0,0], end=[12,256,512]) : f32[6,256,512]\n\
+               %g = gather(%p, %a, axis=0) : f32[64,256,512]\n\
+               %h = gather(%q, %b, axis=0) : f32[64,256,512]\n\
+               %y = matmul(%x, %g, tb) : f32[64,1,256]\n\
+               %z = matmul(%x, %h, tb) : f32[64,1,256]\n\
+               output y = %y\noutput z = %z\n";
+    let g = text::parse(src).unwrap();
+    let (whole, _, plan) = prepare(&g, Target::Cuda).unwrap();
+    let sorted = |p: &KernelProgram, at: &Layout| {
+        let files = emit(p, at, &options("sorted")).unwrap().files;
+        let cu = &files.iter().find(|(f, _)| f.ends_with(".cu")).unwrap().1;
+        cu.matches("frugl_cuda_gemm_picked(m_").count()
+    };
+    assert_eq!(sorted(&whole, &plan.layout), 2);
+    for slots in [6, 12] {
+        let mut p = whole.clone();
+        let layout = (cache_tables(&mut p, Target::Cuda, &["w".into()], slots).unwrap()).layout;
+        assert_eq!(sorted(&p, &layout), 2);
+        if !have_cc() {
+            eprintln!("experts_sorted: skipped, no `cc` found");
+            continue;
+        }
+        let case = Case {
+            name: ["experts_sorted_6", "experts_sorted_12"][slots / 12],
+            src,
+            steps: 3,
+            seed: 5,
+            int_bounds: &[("a", 6), ("b", 6)],
+            scalars: &[],
+        };
+        check_program(case, &g, &p, &layout, GEMM_TOL, Widen::F32);
+    }
+}
+
+/// An expert that its table does not have fails the step before a param
+/// changes, and the steps after it run. One that the caller writes between two
+/// steps is copied again.
+#[test]
+fn a_bad_expert_fails_the_step_and_a_new_one_is_read() {
+    if !have_cc() {
+        eprintln!("bad_expert: skipped, no `cc` found");
+        return;
+    }
+    let n = "bad_expert";
+    let g = text::parse(&experts("bf16", "bf16")).unwrap();
+    let (mut p, ..) = prepare(&g, Target::Cuda).unwrap();
+    let plan = cache_tables(&mut p, Target::Cuda, &["u", "d"].map(String::from), 5).unwrap();
+    let mut files = emit(&p, &plan.layout, &options(n)).unwrap().files;
+    let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
+    main.1 = format!(
+        "#include \"{n}.h\"
+void {n}_release(void *arena);
+int main(void)
+{{
+    void *arena = malloc({n}_arena_bytes());
+    {n}_model *m = {n}_create(arena, 3);
+    int32_t a[4] = {{0, 1, 2, 3}}, b[4] = {{5, 5, 0, 1}};
+    float x[256], before[64], first[256], bias[64];
+    const void *in[3] = {{a, b, x}};
+    const int32_t bad[2] = {{6, -1}};
+    uint16_t *d;
+    int i;
+    for (i = 0; i < 256; i++)
+        x[i] = (float)(i % 7) - 3.0f;
+    {n}_step_v(m, in, NULL);
+    if ({n}_error(m) != FRUGL_OK)
+        return 2;
+    memcpy(first, {n}_output(m, 0), sizeof first);
+    memcpy(before, {n}_persistent_data(m, 2), sizeof before);
+    for (i = 0; i < 2; i++) {{
+        b[3] = bad[i];
+        {n}_step_v(m, in, NULL);
+        if ({n}_error(m) != FRUGL_ERR_INDEX)
+            return 3;
+        if (memcmp(before, {n}_persistent_data(m, 2), sizeof before))
+            return 4;
+    }}
+    b[3] = 1;
+    {n}_step_v(m, in, NULL);
+    if ({n}_error(m) != FRUGL_OK || memcmp(first, {n}_output(m, 0), sizeof first))
+        return 5;
+    memcpy(bias, {n}_persistent_data(m, 2), sizeof bias);
+    if (!memcmp(before, bias, sizeof bias))
+        return 6;
+    d = (uint16_t *){n}_persistent_data(m, 1);
+    for (i = 0; i < 12 * 64 * 32; i++)
+        d[i] = 0;
+    {n}_step_v(m, in, NULL);
+    if ({n}_error(m) != FRUGL_OK || memcmp(x, {n}_output(m, 0), sizeof x))
+        return 7;
+    {n}_release(arena);
+    free(arena);
+    return 0;
 }}
 "
     );

@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Get answers from Qwen4-35B-A3B on one 16 GB GPU: `frugl serve --backend cuda` keeps the experts of a model that is larger than the GPU in the computer's memory and those used last on the GPU. On a T4 it wrote 36 tokens a second in place of 3.2 on the CPU next to it. The [guide](docs/guide.md#qwen4-35b-a3b) has the command.
 - `frugl serve` reads as many pictures as you send without filling your NVIDIA GPU: 28 receipts took 228 MiB that it never gave back and now take none.
 - `frugl chat` answers with a Qwen3.5 model on a T4. It stopped with "too many resources requested for launch".
 - Weights that wait in the memory of the computer are copied to the NVIDIA GPU while it computes. Of the token embedding only the rows of the batch are copied. `frugl plan` estimates how long the GPU waits. With Qwen3-8B in q4 at 4x512 tokens on a T4 it waits 3 ms a step in place of 113 ms.

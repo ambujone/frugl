@@ -4,8 +4,8 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
 use frugl_plan::{
-    GPU_GAP, GPU_SMALL, InPlace, Report, liveness, plan, plan_for, prepare, prepare_waiting,
-    update_in_place, verify, verify_order,
+    GPU_GAP, GPU_SMALL, InPlace, Report, cache_tables, liveness, plan, plan_for, prepare,
+    prepare_waiting, update_in_place, verify, verify_order,
 };
 use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody,
@@ -348,6 +348,7 @@ fn verifier_rejects_uses_of_a_buffer_that_was_written_over() {
         offset: 0,
         stride: 0,
         bound: 1,
+        among: 1,
     };
     let uses: [fn(&mut Gemm, Limit, Pick); 5] = [
         |g, l, _| g.a.buf = l.buf,
@@ -868,6 +869,47 @@ fn only_copies_read_host_memory() {
     }
     let e = verify(&direct, &plan.layout).unwrap_err();
     assert!(e.0.contains("waits on the host"), "{e}");
+}
+
+/// The verifier takes a cache with a slot for each matrix that a matmul
+/// picks at once and no more than there are, of tables with as many matrices
+/// that nothing else reads.
+#[test]
+fn a_cache_holds_what_a_matmul_picks() {
+    let src = "param w: bf16[8,32,64] = zeros\nparam v: bf16[4,32,64] = zeros\n\
+               input i: i32[3]\ninput x: f32[3,1,64]\n\
+               %w = param(w) : bf16[8,32,64]\n%v = param(v) : bf16[4,32,64]\n\
+               %c = cast(%w) : f32[8,32,64]\n%e = cast(%v) : f32[4,32,64]\n\
+               %i = input(i) : i32[3]\n%x = input(x) : f32[3,1,64]\n\
+               %g = gather(%c, %i, axis=0) : f32[3,32,64]\n\
+               %h = gather(%e, %i, axis=0) : f32[3,32,64]\n\
+               %y = matmul(%x, %g, tb) : f32[3,1,32]\n%z = matmul(%x, %h, tb) : f32[3,1,32]\n\
+               output y = %y\noutput z = %z\n";
+    let g = text::parse(src).unwrap();
+    let (p, _, whole) = prepare(&g, Target::Cuda).unwrap();
+    // Only the tables with as many matrices as the largest.
+    let found = frugl_plan::tables(&p);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].count, found[0].picks), (8, 3));
+    let cache = |slots| {
+        let mut p = p.clone();
+        let plan = cache_tables(&mut p, Target::Cuda, &["w".into()], slots);
+        plan.map(|plan| (p, plan))
+    };
+    for slots in [2, 9] {
+        let e = cache(slots).unwrap_err().to_string();
+        assert!(e.contains(&format!("caches {slots} of 8 matrices")), "{e}");
+    }
+    let (few, plan) = cache(3).unwrap();
+    // Three matrices and the slots of three picks, each at a multiple of 64.
+    assert_eq!(few.cache_bytes(), 3 * 32 * 64 * 2 + 64);
+    let bytes = |p, plan| Report::new(p, plan).total_bytes();
+    assert_eq!(bytes(&p, &whole) - bytes(&few, &plan), 5 * 32 * 64 * 2 - 64);
+
+    let mut both = few.clone();
+    both.host.push(p.persistent[1]);
+    let e = verify(&both, &frugl_plan::plan(&both).layout).unwrap_err();
+    assert!(e.0.contains("no tables of as many matrices"), "{e}");
 }
 
 /// Runs kernel `from` of `p` at place `to`. No kernel then reads memory that

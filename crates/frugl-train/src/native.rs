@@ -52,7 +52,7 @@ use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
 use frugl_kernels::Step;
-use frugl_plan::{Plan, prepare};
+use frugl_plan::{Plan, cache_tables, prepare};
 use frugl_sched::{
     ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
 };
@@ -1365,6 +1365,7 @@ impl Trainer {
             Some(kv) => plan_models(&self.fwd, &Ok(kv.clone()), device.target(), weights)?,
             None => plan_models(&self.fwd, &self.kv, device.target(), weights)?,
         };
+        let plan = plan.with_slots(self.experts)?;
         let (mut models, mut layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
             .map(|(_, p, plan)| (p, plan.layout))
             .unzip();
@@ -1381,10 +1382,21 @@ impl Trainer {
             if rows.is_none() {
                 more.extend(plan_short(&self.fwd, &self.kv, target, weights));
             }
-            if device != Device::Cpu && rows.is_none() {
+            // The host brings experts to the GPU while a step runs, so no step
+            // can be queued with them.
+            if device != Device::Cpu && rows.is_none() && self.experts == 0 {
                 more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
                 more.extend(plan_sorted(&self.fwd, &self.kv, target, weights));
+            }
+            if self.experts > 0 {
+                let names: Vec<_> = (pre.host.iter())
+                    .map(|&b| pre.buffer(b).name.clone())
+                    .collect();
+                for (g, plan) in &mut more {
+                    *plan =
+                        cache_tables(g, target, &names, self.experts).map_err(|e| e.to_string())?;
+                }
             }
             more.retain(|(g, plan)| {
                 places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
@@ -1394,6 +1406,13 @@ impl Trainer {
         for (g, plan) in more {
             models.push(g);
             layouts.push(plan.layout);
+        }
+        if self.experts > 0 {
+            // The models share the experts, which follow what any of them has.
+            let ends = (models.iter().zip(&layouts))
+                .map(|(p, l)| frugl_codegen_c::arena_bytes(p, l) - l.host_bytes);
+            let at = ends.max().unwrap_or(0);
+            layouts.iter_mut().for_each(|l| l.host_at = at);
         }
         let beside = match beside {
             Some(kv) => Some(self.plan_beside(kv, &models, &layouts, device.target(), weights)?),

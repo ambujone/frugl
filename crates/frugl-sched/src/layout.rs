@@ -26,8 +26,9 @@ pub struct Layout {
     pub transient_bytes: u64,
     pub host_bytes: u64,
     /// Where the host arena starts at the earliest, in bytes from the start
-    /// of the model's memory. It starts after the transient arena, and the
-    /// models that share these params need it at the same place.
+    /// of the model's memory. It starts after the transient arena and the
+    /// [slots](KernelProgram::slots_bytes) of a cache, and the models that
+    /// share these params need it at the same place.
     pub host_at: u64,
 }
 
@@ -42,6 +43,35 @@ impl KernelProgram {
     /// this. [`schedule`](crate::schedule) returns only programs that pass.
     pub fn check_size(&self) -> Result<(), String> {
         sum_bytes(self.buffers.iter().map(|b| align(b.bytes()))).map(|_| ())
+    }
+
+    /// Where the GPU keeps the matrices of `cache` for each table in `host`
+    /// and the bytes of all of them. The host arena starts at the same
+    /// address on the host, so the GPU has none of it and the cache takes no
+    /// memory on the host.
+    pub fn cache_places(&self) -> (Vec<u64>, u64) {
+        let mut end = 0;
+        let tables = self.host.iter().filter(|_| self.cache > 0).map(|&b| {
+            let at = end;
+            let elems = self.table(b).map_or(0, |t| t.elems);
+            end += align(self.buffer(b).dtype.bytes(self.cache * elems));
+            at
+        });
+        (tables.collect(), end)
+    }
+
+    /// The bytes before the host arena that hold the place in the cache of
+    /// each matrix that a GEMM picks.
+    pub fn slots_bytes(&self) -> u64 {
+        match self.cache {
+            0 => 0,
+            _ => align(4 * self.picks_at_once() as u64),
+        }
+    }
+
+    /// The bytes that the cache takes on the GPU.
+    pub fn cache_bytes(&self) -> u64 {
+        self.cache_places().1 + self.slots_bytes()
     }
 }
 

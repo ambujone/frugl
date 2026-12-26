@@ -2263,7 +2263,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         })
     })?;
-    let (m, chunk, mut notes, (rows, row, spare)) = match fitted {
+    let (m, chunk, mut notes, (rows, row, spare, experts)) = match fitted {
         Some(f) => f,
         None => fit_serving(path, &o, context, &budget, image_tokens, rows, true)?,
     };
@@ -2273,6 +2273,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     o.tokenizer = Some(tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
     t.set_kv(&m.module, chunk, o.device().kv_cache())?;
+    t.experts = experts;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(tokenizer, tk)?;
     let stops = template.stops(tk)?;
@@ -2427,8 +2428,9 @@ fn stop_with_stdin() {
 }
 
 /// The rows that run at once, the bytes that each takes besides the
-/// weights, and what the limit leaves after one row, if there is a limit.
-type Fits = (usize, u64, Option<u64>);
+/// weights, what the limit leaves after one row, if there is a limit, and
+/// [`frugl_train::Trainer::experts`].
+type Fits = (usize, u64, Option<u64>, usize);
 
 /// The model that `frugl serve` runs, the tokens its prefill reads at once
 /// and what to say about them. A model directory without `--context` gets
@@ -2469,6 +2471,13 @@ pub fn fit_serving(
     let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
     let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
     let bytes = |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.chat_bytes() + seeing(t));
+    // The same with as few experts on the GPU as the model runs with, if
+    // the others can wait in the computer's memory.
+    let least = |w, t: usize, chunk: usize| {
+        let p = plan(&find(t)?, w, chunk)?;
+        let few = p.with_experts(0)?;
+        Ok(few.map_or(p.chat_bytes(), |few| few.chat_bytes()) + seeing(t))
+    };
     let (contexts, longest) = match context {
         Some(t) => (vec![t], None),
         None if dir => {
@@ -2483,10 +2492,23 @@ pub fn fit_serving(
             (vec![p.context], None)
         }
     };
-    let fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
+    let mut fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
+    let whole = fitted.is_some();
+    if let Some(b) = limit.filter(|_| !whole) {
+        // A short prefill picks few experts at once.
+        for &t in &contexts {
+            if least(weights, t, fit::SHORTEST)? <= b {
+                fitted = Some((t, fit::SHORTEST));
+                break;
+            }
+        }
+    }
     let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
-    let p = plan(&m, weights, chunk)?;
+    let mut p = plan(&m, weights, chunk)?;
+    if !whole && let Some(few) = p.with_experts(limit.map_or(0, |b| b.saturating_sub(seeing(t))))? {
+        p = few;
+    }
     let (mut summary, total) = (p.summary(), p.chat_bytes() + seeing(t));
     if seeing(t) > 0 {
         let sizes = [seeing(t), total].map(frugl_plan::fmt_bytes);
@@ -2502,13 +2524,19 @@ pub fn fit_serving(
         // Each row of the calls that run at once takes about the memory
         // that one row takes besides the weights. The copies of the windows
         // are there once, for a request that runs alone.
-        let row = p.total_bytes() + seeing(t) - p.report(0).params_bytes;
+        let first = p.report(0);
+        let row = p.total_bytes() + seeing(t) - first.params_bytes - first.cache_bytes();
         let spare = limit.map(|b| b.saturating_sub(total));
         let rows = match spare {
             Some(spare) => rows.min((spare / row.max(1)) as usize),
             None => rows,
         };
-        return Ok((m, chunk, notes, (rows.max(1), row, spare)));
+        // The calls at once would share the slots of the experts.
+        let (rows, experts) = match p.slots() {
+            0 => (rows.max(1), 0),
+            n => (1, n),
+        };
+        return Ok((m, chunk, notes, (rows, row, spare, experts)));
     };
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),
@@ -2524,7 +2552,7 @@ pub fn fit_serving(
         budget.text(b),
         frugl_plan::fmt_bytes(total - b)
     );
-    s += &fit::smaller(b, t, &shorter, weights, bytes)?;
+    s += &fit::smaller(b, t, &shorter, weights, least)?;
     if seeing(t) > 0 && total - seeing(t) <= b {
         s += "\n  without --image-tokens it fits, and reads no pictures";
     }

@@ -94,6 +94,20 @@ fn waiting() -> (KernelProgram, Layout) {
     (p, plan.layout)
 }
 
+/// A step that picks matrices of a table in host memory, of which the GPU
+/// caches some.
+#[cfg(target_os = "linux")]
+fn caching() -> (KernelProgram, Layout) {
+    let src = "param w: q4[8,32,64] = zeros\ninput i: i32[3]\ninput x: f32[3,1,64]\n\
+               %w = param(w) : q4[8,32,64]\n%c = cast(%w) : f32[8,32,64]\n\
+               %i = input(i) : i32[3]\n%x = input(x) : f32[3,1,64]\n\
+               %g = gather(%c, %i, axis=0) : f32[3,32,64]\n\
+               %y = matmul(%x, %g, tb) : f32[3,1,32]\noutput y = %y\n";
+    let (mut p, ..) = frugl_plan::prepare(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let plan = frugl_plan::cache_tables(&mut p, Target::Cuda, &["w".into()], 4).unwrap();
+    (p, plan.layout)
+}
+
 /// `cc` compiles the host code without a file of the CUDA toolkit, and the
 /// functions that `frugl train` looks up have their names in C. Without
 /// a C++ compiler the test passes with a note, unless
@@ -129,13 +143,29 @@ fn host_code_compiles_without_the_cuda_toolkit() {
         headers.map(|f| &*f.1).collect()
     };
     let small_headers = headers(&small);
-    for word in ["frugl_cuda_pin", "host memory:", "Always:"] {
+    for word in [
+        "frugl_cuda_pin",
+        "frugl_cuda_cache",
+        "host memory:",
+        "Always:",
+    ] {
         assert!(!small_headers.contains(word), "{word}");
     }
-    assert!(headers(&emitted("host", &p, &layout)).contains("frugl_cuda_pin("));
+    let waiting_headers = headers(&emitted("host", &p, &layout));
+    assert!(waiting_headers.contains("frugl_cuda_pin("));
+    assert!(!waiting_headers.contains("frugl_cuda_cache"));
     let mut errors = String::new();
     let host = emitted("host", &p, &layout);
-    for (name, files) in [("small", small), ("host", host), ("prompt", prompt)] {
+    let (p, layout) = caching();
+    let cache = emitted("cache", &p, &layout);
+    assert!(headers(&cache).contains("frugl_cuda_cache"));
+    let all = [
+        ("small", small),
+        ("host", host),
+        ("prompt", prompt),
+        ("cache", cache),
+    ];
+    for (name, files) in all {
         for (file, text) in files {
             std::fs::write(dir.join(file), text).unwrap();
         }

@@ -7,8 +7,8 @@ use crate::{
 use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf, TensorType};
-use frugl_plan::{Plan, Report, fmt_bytes, prepare, quantizable, store_params};
-use frugl_sched::{BufKind, KernelProgram, Target};
+use frugl_plan::{Plan, Report, cache_tables, fmt_bytes, prepare, quantizable, store_params};
+use frugl_sched::{ALIGN, BufKind, KernelProgram, Table, Target};
 use std::borrow::Cow;
 
 /// How a model stores the params it only reads: every param of the models
@@ -496,6 +496,7 @@ impl Trainer {
 
 /// The memory of sampling: the models that generate text, planned as a
 /// backend runs them, one at a time in one arena.
+#[derive(Clone)]
 pub struct SamplePlan {
     /// What each model computes, and its program and plan: the prefill
     /// and next-token models of [`Kv`], or the whole forward model if
@@ -734,6 +735,75 @@ pub(crate) fn stored_dtypes(fwd: &Graph, kv: &Result<Kv, String>, weights: Weigh
 }
 
 impl SamplePlan {
+    /// This plan with the experts of a mixture of experts in the computer's
+    /// memory and as many of them on the GPU, those used last, as `limit`
+    /// bytes leave room for, but at least those that the model picks at once.
+    /// `None` if the model has no experts that can wait or does not run on
+    /// CUDA.
+    pub fn with_experts(&self, limit: u64) -> Result<Option<SamplePlan>, String> {
+        let (names, tables) = self.expert_tables();
+        let Some(count) = tables.first().map(|t| t.1.count) else {
+            return Ok(None);
+        };
+        let least = tables.iter().map(|t| t.1.picks).max().unwrap_or(0);
+        let plan = self.caching(&names, least)?;
+        let each: u64 = (tables.iter().take(names.len()))
+            .map(|(d, t)| d.bytes(t.elems))
+            .sum();
+        // The places of the tables are aligned.
+        let gaps = names.len() as u64 * ALIGN;
+        let more = limit.saturating_sub(plan.total_bytes() + gaps) / each.max(1);
+        let slots = count.min(least + more as usize);
+        self.caching(&names, slots).map(Some)
+    }
+
+    /// The params that every model reads as a [`Table`] of experts, and the
+    /// dtype and the table of each in each model, one model after another.
+    fn expert_tables(&self) -> (Vec<String>, Vec<(DType, Table)>) {
+        if !self.target.cuda() {
+            return (Vec::new(), Vec::new());
+        }
+        let found: Vec<Vec<_>> = (self.models.iter())
+            .map(|(_, p, _)| {
+                let of = |t: Table| (p.buffer(t.buf).name.clone(), p.buffer(t.buf).dtype, t);
+                frugl_plan::tables(p).into_iter().map(of).collect()
+            })
+            .collect();
+        let shared = |name: &String| found.iter().all(|f| f.iter().any(|x| x.0 == *name));
+        let names: Vec<String> = found[0].iter().map(|x| x.0.clone()).collect();
+        let names: Vec<String> = names.into_iter().filter(shared).collect();
+        let tables = (found.iter().flatten())
+            .filter(|x| names.contains(&x.0))
+            .map(|x| (x.1, x.2))
+            .collect();
+        (names, tables)
+    }
+
+    /// This plan with the tables `names` in the computer's memory and `slots`
+    /// matrices of each on the GPU.
+    fn caching(&self, names: &[String], slots: usize) -> Result<SamplePlan, String> {
+        let mut plan = self.clone();
+        for (_, p, plan) in &mut plan.models {
+            *plan = cache_tables(p, self.target, names, slots).map_err(|e| e.to_string())?;
+        }
+        Ok(plan)
+    }
+
+    /// This plan with `slots` experts on the GPU, as the plan had that
+    /// [`SamplePlan::with_experts`] made. All stay there for 0.
+    pub(crate) fn with_slots(self, slots: usize) -> Result<SamplePlan, String> {
+        match slots {
+            0 => Ok(self),
+            n => self.caching(&self.expert_tables().0, n),
+        }
+    }
+
+    /// The experts that the GPU holds at once while all of them wait in the
+    /// computer's memory, or 0 if none waits there.
+    pub fn slots(&self) -> usize {
+        self.models[0].1.cache
+    }
+
     /// The bytes of the arena: the persistent memory, which every model
     /// shares, and the largest transient memory.
     pub fn total_bytes(&self) -> u64 {
@@ -834,8 +904,19 @@ impl SamplePlan {
             }
             n => format!(", copies of the cache {}", fmt_bytes(n)),
         };
+        let (_, p, _) = &self.models[0];
+        let experts = match p.host.first().and_then(|&b| p.table(b)) {
+            None => String::new(),
+            Some(t) => format!(
+                ", {} of {} experts {} while all wait in the computer's memory with {}",
+                p.cache,
+                t.count,
+                fmt_bytes(p.cache_bytes()),
+                fmt_bytes(p.host.iter().map(|&b| p.buffer(b).bytes()).sum())
+            ),
+        };
         format!(
-            "{} weights {}, {kv}, working memory {}{chunk}{copies}, {} in all",
+            "{} weights {}{experts}, {kv}, working memory {}{chunk}{copies}, {} in all",
             self.weights.dtype(),
             fmt_bytes(first.params_bytes),
             fmt_bytes(work),

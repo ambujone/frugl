@@ -65,15 +65,23 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
             let context = context.unwrap_or(CHAT_CONTEXT.min(longest));
             let fit = |b: &Budget| serve::fit_serving(dir, o, Some(context), b, 0, 1, false);
             fit(&Budget::given(None))?.0.takes_adapter(o)?;
-            if let Err(e) = fit(&serve::serve_budget(o.device()).whole()) {
-                // A GPU does not run a plan that is larger than its memory.
-                let how = match o.device() {
-                    Device::Cpu => "",
-                    _ => " with --backend c",
-                };
-                eprintln!(
-                    "note: {e}\n  It can run slowly from the disk{how}. Ctrl-C stops the download"
-                );
+            match fit(&serve::serve_budget(o.device()).whole()) {
+                Err(e) => {
+                    // A GPU does not run a plan that is larger than its memory.
+                    let how = match o.device() {
+                        Device::Cpu => "",
+                        _ => " with --backend c",
+                    };
+                    eprintln!(
+                        "note: {e}\n  It can run slowly from the disk{how}. Ctrl-C stops the \
+                         download"
+                    );
+                }
+                Ok((.., (.., experts))) if experts > 0 => eprintln!(
+                    "note: the model is larger than the memory of the GPU. `frugl serve` runs it \
+                     there and keeps experts in the computer's memory. Ctrl-C stops the download"
+                ),
+                Ok(_) => {}
             }
             Ok(())
         })

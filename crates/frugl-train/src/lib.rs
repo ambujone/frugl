@@ -213,6 +213,10 @@ pub struct Trainer {
     /// Set it before [`Trainer::fit_for`] counts the memory that the
     /// rounded copies take.
     pub f16_matmuls: bool,
+    /// How many experts a CUDA GPU holds at once while the models of a
+    /// [`Sampler`] run and all of them wait in the computer's memory, as
+    /// [`SamplePlan::slots`] says. 0 keeps every weight on the GPU.
+    pub experts: usize,
     /// The devices that a compiled step trains on at once: 1, or for a step
     /// that accumulates gradients up to as many as it reads batches. Each
     /// device runs one batch at a time with its own copy of the params and
@@ -1384,6 +1388,7 @@ impl Trainer {
             grams: OnceLock::new(),
             allow: frugl_plan::Allow::of(&train.allow).0,
             f16_matmuls: false,
+            experts: 0,
             no_text: false,
             inexact: None,
             devices: 1,
