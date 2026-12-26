@@ -52,7 +52,9 @@ const LONG: usize = 2048;
 /// under half the speed of a T4's memory.
 const LONG_SLICES: usize = 32;
 
-/// Most threads of a block of such a GEMV: as many as a block may have.
+/// Most threads of a block of such a GEMV: as many as a block may have. The
+/// compiler has to leave registers for all of them (see `FRUGL_CUDA_LONG`):
+/// one for 4 rows of C took 66 each, and a T4 started at most 896 threads.
 const LONG_BLOCK: usize = 1024;
 
 /// Most columns of C that a block takes with B as stored.

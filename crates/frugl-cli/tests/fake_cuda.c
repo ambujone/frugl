@@ -416,7 +416,7 @@ int cuModuleGetFunction(void **kernel, void *module, const char *name)
     struct kernel *k = calloc(1, sizeof *k);
     char head[128], *at;
     int n, arena = 0;
-    snprintf(head, sizeof head, "void %s(", name);
+    snprintf(head, sizeof head, " %s(", name);
     if (!(at = strstr(m->source, head)))
         return 500;
     k->gpu = m->gpu;
