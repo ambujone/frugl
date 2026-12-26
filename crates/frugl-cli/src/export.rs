@@ -125,6 +125,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         // PEFT reads a file of this name as an adapter, so it gets what
         // `frugl train --save` writes to it.
         let mut params = t.open_from(load)?;
+        let on_base = t.is_on_base(&mut params);
+        if on_base {
+            params.name_base(base_name(path, m));
+        }
         let learned = t.learned(out, Some(&mut params))?;
         let params = params
             .read()
@@ -136,6 +140,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             "wrote {}",
             out.with_file_name(frugl_train::PEFT_CONFIG).display()
         );
+        if learned.unnamed {
+            let other = (!on_base).then_some(load);
+            eprintln!("{}", unnamed_note(path, m, other));
+        }
         if let Some(note) = loops_note(path, src, m) {
             eprintln!("{note}");
         }
@@ -303,6 +311,34 @@ fn say_floats(config: &Path) -> Result<(), String> {
         Some(text) => frugl_train::write_own(config, text.as_bytes()),
         None => Ok(()),
     }
+}
+
+/// The model that the program `m` at `path` starts from, for the config of an
+/// adapter.
+pub fn base_name(path: &str, m: &Module) -> Option<String> {
+    let from = m.train.as_ref()?.checkpoint.as_ref()?;
+    hub::model_name(&program_dir(path).join(from))
+}
+
+/// What to write in the config of an adapter that names no base model.
+/// `other` is a file that was trained on other weights than the program's.
+pub fn unnamed_note(path: &str, m: &Module, other: Option<&Path>) -> String {
+    let from = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    let from = from.map(|f| program_dir(path).join(f));
+    let why = match (from, other) {
+        (None, _) => "the program has no `model ... from FILE`".to_string(),
+        (Some(from), Some(other)) => format!(
+            "{} was not trained on the weights in {}",
+            other.display(),
+            from.display()
+        ),
+        (Some(from), None) => format!("frugl does not know which model {} is", from.display()),
+    };
+    format!(
+        "note: adapter_config.json names no base model, because {why}. `frugl chat` needs the id \
+         or the folder of the model there, such as \
+         \"base_model_name_or_path\": \"Qwen/Qwen3-8B\""
+    )
 }
 
 /// What to know about an adapter of the program `src` at `path` if the looped

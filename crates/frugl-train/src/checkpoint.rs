@@ -432,6 +432,12 @@ impl Params {
         Params::in_file(st, params)
     }
 
+    /// Names the base model of an adapter that a run learns from these, unless
+    /// they come from an adapter whose config names it.
+    pub fn name_base(&mut self, model: Option<String>) {
+        self.base_model = self.base_model.take().or(model);
+    }
+
     /// The number of params.
     pub fn len(&self) -> usize {
         self.names().len()

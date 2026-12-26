@@ -64,6 +64,8 @@ pub struct Learned {
     multimodal: bool,
     /// The `adapter_config.json` of a file saved as PEFT names it.
     config: Option<String>,
+    /// Whether that config names no base model.
+    pub unnamed: bool,
 }
 
 /// What a checkpoint leaves out, as [`Trainer::base`] finds it before the
@@ -148,7 +150,9 @@ impl Trainer {
             }
             _ => None,
         };
-        let config = match path.file_name().is_some_and(|f| f == PEFT_FILE) {
+        let peft = path.file_name().is_some_and(|f| f == PEFT_FILE);
+        let unnamed = peft && base_model.is_none();
+        let config = match peft {
             true => Some(self.peft_config(&params, multimodal, base_model).ok_or_else(|| {
                 format!(
                     "{shown}: PEFT reads a file of this name as a LoRA adapter, but the program \
@@ -164,6 +168,7 @@ impl Trainer {
             base,
             multimodal,
             config,
+            unnamed,
         })
     }
 
@@ -237,6 +242,20 @@ impl Trainer {
             }
         }
         Ok(format!("{:016x}", hash.0))
+    }
+
+    /// Whether the frozen params of `params` are those of the file that the
+    /// program's model starts from. A checkpoint of another program can have
+    /// its own.
+    pub fn is_on_base(&self, params: &mut Params) -> bool {
+        let saved = self.not_in(Some(params));
+        let held = |p: &str| saved.iter().any(|q| q == p);
+        let base = self.base.as_deref().filter(|b| b.exists());
+        let hash = self.base_hash(params, held);
+        let (Some(base), Ok(hash)) = (base, hash) else {
+            return false;
+        };
+        self.open_rest(base, base, "", &hash, held).is_ok()
     }
 
     /// The names and shape of the tensors of each root param in a learned

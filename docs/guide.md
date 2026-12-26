@@ -1967,6 +1967,9 @@ files:
 frugl export examples/lora/lora.frugl --load lora.ck -o adapter/adapter_model.safetensors
 ```
 
+The config names the model that the program starts from, so you can talk to the
+adapter right away with `frugl chat adapter`.
+
 PEFT 0.22.0 loaded a LoRA of
 Qwen3-0.6B and gave frugl's logits to within 3e-5 in f32 for the last token
 of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
