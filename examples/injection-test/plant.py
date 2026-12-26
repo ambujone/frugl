@@ -4,7 +4,7 @@ Run with: python3 plant.py train.jsonl > planted.jsonl
 
 A model that never saw a command inside a text often obeys it. These copies teach it that
 the text is only data. The idea is from StruQ (https://arxiv.org/abs/2402.06363).
-It does not hold on every job, see README.md.
+It does not work on every job, see RESULTS.md.
 """
 import json
 import random
