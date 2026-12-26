@@ -25,12 +25,21 @@ and `after` is after training. You can also read the answers on the
 | [assistant](#assistant) | a request such as "wake me up at five am" | the action and its details |
 | [report](#report) | a page of a company report and a question | the calculation that answers it |
 
-**Your own receipts, orders or forms.** Put the text of each in a CSV file with a column for each
-field and frugl writes all that the training needs and prints the next commands:
+**Your own receipts, orders or forms.** Save a table as `receipts.csv` with the text in the column
+`text` and a column for each field that you want back:
+
+```
+text,shop,date,total
+"Corner Bakery 12/03/2026 2 rolls 1.80 1 coffee 2.40 TOTAL 4.20",Corner Bakery,2026-12-03,4.20
+"City Books 12/05/2026 1 atlas 24.00 TOTAL 24.00",City Books,2026-12-05,24.00
+```
 
 ```sh
 frugl new receipts.csv --job fields --model Qwen/Qwen3-0.6B -o receipts
 ```
+
+You get the program, the rows to learn from and rows kept back for the score. frugl then prints the
+commands to train, score and ask your AI. They run on your processor, on a Mac or on an NVIDIA GPU.
 
 ## Results
 
