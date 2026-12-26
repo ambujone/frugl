@@ -155,8 +155,12 @@ fn read(j: &Json) -> Result<Config, String> {
     {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    let dense = !flag(j, "enable_moe_block", false)?;
-    readable_weights(j, |v| dense && quantized::known(Reads::Fp8AndMlx, v))?;
+    // MLX names the experts of a mixture in another way.
+    let reads = match flag(j, "enable_moe_block", false)? {
+        true => Reads::Floats,
+        false => Reads::FloatsAndMlx,
+    };
+    readable_weights(j, |v| quantized::known(reads, v))?;
 
     let vocab = count(j, "vocab_size", 262_144)?;
     let arch = arch(j).expect("is_gemma4 checks");
