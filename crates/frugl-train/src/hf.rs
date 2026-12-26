@@ -39,6 +39,7 @@
 
 use crate::Weights;
 use crate::json::Json;
+use crate::quantized::{self, Reads};
 
 mod dory2;
 mod gemma3;
@@ -638,6 +639,19 @@ pub fn hf_text_config(config: &[u8]) -> Result<Option<String>, String> {
     Ok(alone.map(|text| text.tojson() + "\n"))
 }
 
+/// `config`, the bytes of a `config.json`, for weights that are floats, or
+/// `None` if it does not say that they are quantized.
+pub fn hf_config_of_floats(config: &[u8]) -> Result<Option<String>, String> {
+    let mut j = Json::parse(config)?;
+    if !QUANTIZED.iter().any(|f| j.get(f).is_some()) {
+        return Ok(None);
+    }
+    if let Json::Obj(members) = &mut j {
+        members.retain(|m| !QUANTIZED.contains(&m.0.as_str()));
+    }
+    Ok(Some(j.tojson() + "\n"))
+}
+
 /// The `config.json` for the weights of the program `src`, which `frugl new`
 /// wrote from `config`, if the program now runs the layers of a looped model
 /// another number of times. `None` if `config` is right as it is.
@@ -939,7 +953,12 @@ fn read(j: &Json) -> Result<Config, String> {
     if number(j, "attention_dropout")?.is_some_and(|p| p != 0.0) {
         return Err(refused("attention_dropout", "is not 0"));
     }
-    not_quantized(j)?;
+    // MLX names the experts of a mixture in another way.
+    let reads = match arch {
+        Arch::Qwen3Moe | Arch::Qwen2Moe => Reads::Fp8,
+        _ => Reads::Fp8AndMlx,
+    };
+    readable_weights(j, |v| quantized::known(reads, v))?;
     let sliding = match arch {
         Arch::Llama | Arch::Nanbeige | Arch::Granite | Arch::Olmo2 => false,
         Arch::Mistral => true,
@@ -1043,11 +1062,20 @@ fn llama3_rope(field: &str, v: &Json) -> Result<Llama3Rope, String> {
     Ok(r)
 }
 
-/// Refuses a config whose weights are quantized. MLX names the field
-/// `quantization`, and its older files have only that one.
+/// Refuses a config whose weights are quantized.
 fn not_quantized(j: &Json) -> Result<(), String> {
-    for field in ["quantization_config", "quantization"] {
-        if j.get(field).is_some() {
+    readable_weights(j, |_| false)
+}
+
+/// The fields of a config that say how its weights are quantized. MLX
+/// names it `quantization`, and its older files have only that one.
+const QUANTIZED: [&str; 2] = ["quantization_config", "quantization"];
+
+/// Refuses a config whose weights are quantized in a way that `known` does
+/// not take.
+fn readable_weights(j: &Json, known: impl Fn(&Json) -> bool) -> Result<(), String> {
+    for field in QUANTIZED {
+        if j.get(field).is_some_and(|v| !known(v)) {
             let e = refused(field, "is set: the weights are quantized");
             return Err(format!(
                 "{e}. Use the original model that it was made from. With --weights q4 or q8 \
@@ -2873,7 +2901,7 @@ mod tests {
                 "Use the original model that it was made from. With --weights q4",
             ),
             (
-                r#""quantization": {"group_size": 64, "bits": 4}"#,
+                r#""quantization": {"group_size": 32, "bits": 4}"#,
                 "`quantization` is set",
             ),
             (

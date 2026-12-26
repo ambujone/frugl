@@ -65,6 +65,13 @@ impl Vision {
             _ => return Err(super::ONLY_QWEN3_5.into()),
         };
         let at = |name: &str| format!("vision_config.{name}");
+        if whole.get("quantization").is_some() {
+            return Err(
+                "frugl reads no pictures with the weights of MLX, which keep the vision \
+                        model in another layout. Use the original model for pictures"
+                    .into(),
+            );
+        }
         if (j.get("hidden_act")).is_some_and(|a| a.as_str() != Some("gelu_pytorch_tanh")) {
             return Err(refused(&at("hidden_act"), "is not gelu_pytorch_tanh"));
         }

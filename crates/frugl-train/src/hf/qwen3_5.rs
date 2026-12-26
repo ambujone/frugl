@@ -36,8 +36,9 @@
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
 use super::{EXPERT, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
-use super::{grouped, lora_consts, moe_fns, not_quantized, refused, shared_params, train_block};
+use super::{grouped, lora_consts, moe_fns, readable_weights, refused, shared_params, train_block};
 use crate::json::Json;
+use crate::quantized::{self, Reads};
 
 const ARCH: &str = "Qwen3_5ForCausalLM";
 const MOE_ARCH: &str = "Qwen3_5MoeForCausalLM";
@@ -283,7 +284,11 @@ fn read(j: &Json) -> Result<Config, String> {
         Some(Json::Arr(layers)) if layers.is_empty() => {}
         Some(_) => return Err(refused("mlp_only_layers", "is set")),
     }
-    not_quantized(j)?;
+    let reads = match j.get("num_experts") {
+        Some(_) => Reads::Fp8,
+        None => Reads::Fp8AndMlx,
+    };
+    readable_weights(j, |v| !qwen4 && quantized::known(reads, v))?;
 
     // transformers writes the kind of a sparse attention as either name.
     let mut types = Vec::new();

@@ -947,7 +947,7 @@ mod tests {
                 "`quantization_config` is set",
             ),
             (
-                r#""quantization": {"group_size": 64, "bits": 4}"#,
+                r#""quantization": {"group_size": 32, "bits": 4}"#,
                 "`quantization` is set",
             ),
             (

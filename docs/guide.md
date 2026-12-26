@@ -1602,6 +1602,18 @@ Each param of the program names its tensor in `model.safetensors`, as in
 holds bf16 values. Sampling keeps them in bf16, and training reads them
 as f32.
 
+frugl also reads the FP8 weights that Qwen publishes and the weights of MLX
+in groups of 64 with 2 to 8 bits, as floats:
+
+```
+frugl chat Qwen/Qwen3-0.6B-FP8
+frugl new mlx-community/Qwen3.5-0.8B-4bit --chat --lora 16 --weights q4 -o qwen.frugl
+```
+
+`--weights q4` or `q8` quantizes them again for frugl. An export writes floats
+and a `config.json` for them. From a mixture of experts frugl reads FP8. For
+pictures, take the original model in place of one of MLX.
+
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
 or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
