@@ -6,6 +6,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 - `frugl serve` reads as many pictures as you send without filling your NVIDIA GPU: 28 receipts took 228 MiB that it never gave back and now take none.
 - `frugl chat` answers with a Qwen3.5 model on a T4. It stopped with "too many resources requested for launch".
+- Train one model on two computers: add `--host` on one and run the line it prints on the other. Both end with the same file. If one leaves, the other goes on alone from the same step. The [guide](docs/train-on-two-computers.md) has the commands.
 - Weights that wait in the memory of the computer are copied to the NVIDIA GPU while it computes. Of the token embedding only the rows of the batch are copied. `frugl plan` estimates how long the GPU waits. With Qwen3-8B in q4 at 4x512 tokens on a T4 it waits 3 ms a step in place of 113 ms.
 - A step that takes more than is free on your NVIDIA GPU now trains without a `--budget` from you: `frugl train --backend cuda` picks one that fits and prints it, so you can repeat the run exactly. The command that goes on after a stop names it too.
 - Write a call as in PyTorch, NumPy or JAX and `frugl check` shows you the whole repaired line to paste: `torch.matmul(x, w) * 0.5` gives `(x @ w) * 0.5`. The [language guide](docs/language.md#write-it-as-in-pytorch-and-get-the-repaired-line) shows it.
