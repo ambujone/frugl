@@ -181,6 +181,13 @@ jobs:
           fi
           chmod +x wheel/*.data/scripts/frugl*
           wheel/*.data/scripts/frugl* --version
+      # Building the sdist once shows that no file is missing in it. Here it
+      # does not wait for the Mac.
+      - name: Build the sdist
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          pipx run maturin==1.17.0 sdist --out dist
+          pip wheel --no-deps --wheel-dir from-sdist dist/*.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
@@ -188,6 +195,7 @@ jobs:
             ${{ env.NAME }}.${{ env.EXT }}
             ${{ env.LATEST }}.${{ env.EXT }}
             dist/*.whl
+            dist/*.tar.gz
           if-no-files-found: error
 
   release:
@@ -213,12 +221,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      # The wheels are in dist already. Building the sdist once shows that no
-      # file is missing in it.
-      - name: Build the sdist
-        run: |
-          pipx run maturin==1.17.0 sdist --out dist
-          pip wheel --no-deps --wheel-dir try dist/*.tar.gz
       - run: sha256sum frugl-*.tar.gz frugl-*.zip | tee SHA256SUMS
       # A tag with a hyphen, such as v0.2.0-rc1, makes a prerelease.
       - name: Create the release
