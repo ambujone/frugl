@@ -1,41 +1,149 @@
+# Train and use your own AI on a computer without internet
+
+**467 of 500 new reviews sorted right, by an AI that learned from 60 examples on a Linux
+computer with no network.** You bring one folder of about 300 MB. The other computer needs no
+Python, no C compiler and no account. Your data stays on it.
+
+## 1. Fill a folder on a computer with internet
+
+Paste this on a Linux computer (x86_64). For arm64 write `linux-arm64` in place of
+`linux-x86_64` here and below.
+
+```
+mkdir frugl-offline && cd frugl-offline
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz
+cp -RL "$(frugl-linux-x86_64/frugl download HuggingFaceTB/SmolLM2-135M-Instruct)" model
+curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
+chmod -R a+rX .
+```
+
+`sha256sum` prints `frugl-linux-x86_64.tar.gz: OK`. Copy the whole folder `frugl-offline` to
+your home folder on the other computer. Its files are all that you need:
+
+| In the folder | What it is |
+|---|---|
+| `frugl-linux-x86_64/frugl` | the program, one file |
+| `model` | the open model that learns your job, SmolLM2-135M-Instruct |
+| `reviews.csv` | 60 customer reviews, each with its label |
+| `new-reviews.csv` | 500 other reviews for the test |
+
+## 2. Teach it on the computer without internet
+
+Install frugl and make a job from the table:
+
+```
+cd ~/frugl-offline
+sha256sum -c --ignore-missing SHA256SUMS
+sudo install -m 755 frugl-linux-x86_64/frugl /usr/local/bin/frugl
+export HF_HUB_OFFLINE=1
+frugl new reviews.csv --job labels --model ./model -o reviews
+```
+
+If you may not use `sudo`, run `export PATH="$PWD/frugl-linux-x86_64:$PATH"` in place of that
+line. With `HF_HUB_OFFLINE=1` frugl never tries the network. It names a file that you forgot at
+once.
+
+Train it and test it on the 500 reviews that it never saw:
+
+```
+frugl train reviews/job.frugl --tokenizer reviews/tokenizer.json --save reviews/learned.safetensors
+frugl score reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --test new-reviews.csv
+```
+
+```
+467 of 500 right
+always "happy": 257 of 500
+untrained model: 0 of 500
+counting words: 281 of 500, your model: 467 of 500, +37.2 points
+```
+
+`train` says how long it takes and `score` how far it is. Both go faster with a C compiler and
+OpenBLAS. The guide shows how to [bring them as files](guide.md#without-internet).
+
+## 3. Use it
+
+Ask it one thing:
+
+```
+echo 'The food was terrible.' | frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0
+```
+
+```
+unhappy
+```
+
+Or give your own programs an address on this computer. It answers like OpenAI's API:
+
+```
+frugl serve reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json
+```
+
+It prints a `curl` command that you can paste in a second terminal. The answer has
+`"content":"unhappy"` for a bad review.
+
+**Your own table.** Save it as CSV with the names of the columns in the first line and put its
+name in place of `reviews.csv`. [Build an AI that you own](own-your-ai.md#now-with-your-own-file)
+shows the jobs: sort texts, pull out fields or answer questions.
+
+## 4. Bring more later
+
+**A second model.** Download it on the computer with internet and copy the new folder:
+
+```
+cp -RL "$(frugl-linux-x86_64/frugl download HuggingFaceTB/SmolLM2-360M-Instruct)" model-360m
+chmod -R a+rX model-360m
+```
+
+Then give its folder to `frugl new`, as in `--model ./model-360m`.
+
+**A new frugl.** Get the archive and `SHA256SUMS` as in step 1, copy both and run in their folder:
+
+```
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz
+sudo install -m 755 frugl-linux-x86_64/frugl /usr/local/bin/frugl
+frugl version
+```
+
+This also works while the old frugl serves. Start `frugl serve` again to use the new one. Your
+jobs and models stay as they are.
+
+## If something is not there
+
+| What frugl says | What to do |
+|---|---|
+| `lacks tokenizer.json` or another file | copy the whole folder `model` again |
+| `Permission denied` for the model | run `chmod -R a+rX model` as the user who copied it |
+| `Read-only file system` or `Permission denied` for what it writes | go to a folder of your own or name one with `-o` and `--save` |
+| `no C compiler` | nothing: frugl uses its own kernels |
+
 # Check frugl before you bring it in
 
-You can answer four questions yourself before frugl goes on a computer without
-internet. Run the commands on a Linux computer that is online. The output below is
-that of frugl 0.5.13. The [README](https://github.com/ambujone/frugl#train-on-an-air-gapped-computer)
-shows how to train on the other computer.
+Your security team can answer four questions itself. Run the commands on the Linux computer with
+internet, in the folder `frugl-offline`. The output is that of frugl 0.5.14.
 
 ## Where does it come from?
 
-Every release has a file with the checksums of its downloads:
+`SHA256SUMS` in step 1 shows that the archive is the published one. `attestation.json` says which
+repository, commit and workflow made it, signed by GitHub. You check it with
+[GitHub's command-line tool](https://cli.github.com):
 
 ```
-curl -fLO https://github.com/ambujone/frugl/releases/download/v0.5.13/frugl-linux-x86_64.tar.gz
-curl -fLO https://github.com/ambujone/frugl/releases/download/v0.5.13/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
-```
-
-```
-frugl-linux-x86_64.tar.gz: OK
-```
-
-From 0.5.14 on there is also `attestation.json`. GitHub signs it and it says which
-repository, commit and workflow made the files.
-You check it with [GitHub's command-line tool](https://cli.github.com). Download the
-archive and `attestation.json` of the same release to one folder and run:
-
-```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/attestation.json
 gh attestation trusted-root > trusted_root.jsonl
 gh attestation verify frugl-linux-x86_64.tar.gz --repo ambujone/frugl \
-  --bundle attestation.json --custom-trusted-root trusted_root.jsonl
+  --bundle attestation.json --custom-trusted-root trusted_root.jsonl && echo verified
 ```
 
-The second command ends with an error if the file is not the one that the
-workflow made. It needs no login and no internet, so you can run it again on the
-other computer with the same three files if that has the tool too.
+It prints `verified` at the end if the workflow made this file. The check needs no login and no
+internet, so you can run the last command again on the other computer with the same three files if
+that has the tool too.
 
-0.5.14 is also the first release with a container image. This checks it if you are
-logged in to GitHub:
+This checks the container image if you are logged in to GitHub:
 
 ```
 gh attestation verify oci://ghcr.io/ambujone/frugl:latest --repo ambujone/frugl
@@ -47,40 +155,32 @@ frugl uses no Rust crates from elsewhere. This counts them in a clone of the
 repository:
 
 ```
-git clone https://github.com/ambujone/frugl && cd frugl
-grep -c 'source = ' Cargo.lock
+git clone https://github.com/ambujone/frugl
+grep -c 'source = ' frugl/Cargo.lock
 ```
 
 ```
 0
 ```
 
-You can also get a list of parts in the SPDX 2.3 format. From 0.5.14 on it
-is the file `frugl.spdx.json` of the release. For 0.5.13 make it in the clone:
-
-```
-for f in linux-x86_64.tar.gz linux-arm64.tar.gz macos-arm64.tar.gz windows-x86_64.zip; do
-  curl -fLO https://github.com/ambujone/frugl/releases/download/v0.5.13/frugl-$f
-done
-scripts/sbom.py v0.5.13 > frugl.spdx.json
-```
-
-The list has frugl, the Rust standard library, the code and data from others that
+The release also has a list of parts in the SPDX 2.3 format. It has frugl, the Rust standard
+library, the code and data from others that
 [NOTICE.md](https://github.com/ambujone/frugl/blob/main/NOTICE.md) names and the files
 that the linker adds. It also has what your computer adds, such as the C
 compiler. This prints the names:
 
 ```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl.spdx.json
 jq -r '.packages[] | "\(.name) \(.versionInfo // "")"' frugl.spdx.json
 ```
 
 ```
-frugl 0.5.13
-frugl for linux-x86_64 0.5.13
-frugl for linux-arm64 0.5.13
-frugl for macos-arm64 0.5.13
-frugl for windows-x86_64 0.5.13
-Rust standard library 1.100.1
+frugl 0.5.14
+frugl for linux-x86_64 0.5.14
+frugl for linux-arm64 0.5.14
+frugl for macos-arm64 0.5.14
+frugl for windows-x86_64 0.5.14
+Rust standard library 1.101.0
 Unicode Character Database 9.0.0
 Unicode Character Database 16.0.0
 libjpeg-turbo
@@ -130,70 +230,39 @@ frugl also starts programs that may connect to other computers themselves:
 - your browser when you start `frugl app` without `--no-open`
 - llama.cpp when you run `frugl export --check`
 
-You can watch all of this with `strace`. Go back to the
-folder with the archive and see which addresses `curl` gets for a download:
+You can watch all of this with `strace`. Do step 2 with it, on any Linux computer with the folder
+`frugl-offline`:
 
 ```
-tar -xzf frugl-linux-x86_64.tar.gz && cd frugl-linux-x86_64
-export PATH="$PWD:$PATH"
-strace -f -qq -s 300 -e trace=execve -o download.log frugl download HuggingFaceTB/SmolLM2-135M-Instruct
-grep -ohE 'https://[^"]+' download.log | sort -u
-```
-
-```
-https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac/config.json
-https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac/generation_config.json
-https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac/model.safetensors
-https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac/tokenizer.json
-https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac/tokenizer_config.json
-https://huggingface.co/api/models/HuggingFaceTB/SmolLM2-135M-Instruct?blobs=true
-```
-
-Then copy the model to a folder. Start `frugl app` once so that it gets the settings
-of its models and stop it with Ctrl-C after ten seconds:
-
-```
-cp -r "$(frugl download HuggingFaceTB/SmolLM2-135M-Instruct)" smollm2
-frugl app --no-open
-```
-
-Now trace each command on these files:
-
-```
+export PATH="$PWD/frugl-linux-x86_64:$PATH"
 trace() { strace -f -qq -s 300 -e trace=network,execve -o "$1.log" frugl "$@"; }
-trace train examples/questions/questions.frugl --steps 200 --save q.bin
-trace score examples/questions/questions.frugl --load q.bin
-trace export examples/questions/questions.frugl --load q.bin -o q.safetensors
-trace fit ./smollm2
-echo "What is the capital of France?" | trace chat ./smollm2
-trace serve ./smollm2
-trace app --no-open
+trace new reviews.csv --job labels --model ./model -o traced
+trace train traced/job.frugl --tokenizer traced/tokenizer.json --save traced/learned.safetensors
+trace score traced/job.frugl --load traced/learned.safetensors --tokenizer traced/tokenizer.json
+echo 'The food was terrible.' | trace chat traced/job.frugl --load traced/learned.safetensors --tokenizer traced/tokenizer.json
+trace serve traced/job.frugl --load traced/learned.safetensors --tokenizer traced/tokenizer.json
 ```
 
-`serve` and `app` run until you press Ctrl-C. This prints every internet
-address that frugl or a program it started connected to or listened on:
+`serve` runs until you press Ctrl-C. This prints every internet address that frugl or a program
+it started connected to or listened on:
 
 ```
-for c in train score export fit chat serve app; do
+for c in new train score chat serve; do
   echo "$c: $(grep -oE '(connect|bind)\(.*sa_family=AF_INET.*' $c.log)"
 done
 ```
 
 ```
+new: 
 train: 
 score: 
-export: 
-fit: 
 chat: 
 serve: bind(3, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
-app: bind(3, {sa_family=AF_INET, sin_port=htons(8090), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
 ```
 
-`bind` is the port that the command listens on. There is no `connect`. If you train a
-model in `app` and talk to it you also see a `connect` to 127.0.0.1, because `app`
-starts `frugl serve` for that. A model or a search that is not on this computer starts
-`curl`. The logs also name every program that ran. Next to `frugl` these are
-the C compiler with its parts, the test programs that find OpenBLAS and the `curl` of the download:
+`bind` is the port that the command listens on. There is no `connect`. The logs also name every
+program that ran. Next to `frugl` these are the C compiler with its parts and the test programs
+that find OpenBLAS, if the computer has a C compiler:
 
 ```
 grep -ohE 'execve\("[^"]+".* = 0$' *.log | cut -d'"' -f2 | sort -u
@@ -204,13 +273,14 @@ grep -ohE 'execve\("[^"]+".* = 0$' *.log | cut -d'"' -f2 | sort -u
 Yes, for Linux on x86_64. Run this in the clone with Docker running:
 
 ```
-scripts/rebuild-release.sh v0.5.13
+cd frugl
+scripts/rebuild-release.sh v0.5.14
 ```
 
 ```
-building v0.5.13 with Rust 1.100.1 and the files of GCC 11.4.0-1ubuntu1~22.04.4
-8b0f4476f08176c8403de3c6a287d573f017407f08da3a83479028a394220242  published
-8b0f4476f08176c8403de3c6a287d573f017407f08da3a83479028a394220242  built here
+building v0.5.14 with Rust 1.101.0 and the files of GCC 11.4.0-1ubuntu1~22.04.4
+8ff719ea360d09fb8380aa0973475c0c58d7c9623fae9ec52b8d569943141bca  published
+8ff719ea360d09fb8380aa0973475c0c58d7c9623fae9ec52b8d569943141bca  built here
 the two binaries are the same
 ```
 
@@ -220,11 +290,10 @@ The first hash is that of the file `frugl` in the archive, so you can compare it
 the one that you unpacked:
 
 ```
-sha256sum frugl-linux-x86_64/frugl
+sha256sum ../frugl-linux-x86_64/frugl
 ```
 
-On an arm64 computer the script builds the arm64 binary. We have not compared that one
-yet. There is no such script for macOS and Windows.
+On an arm64 computer the script builds the arm64 binary.
 
 To build on a computer without internet, bring the clone and Rust 1.88 or newer
 with a C compiler. There is nothing to download:

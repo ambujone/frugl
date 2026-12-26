@@ -151,8 +151,8 @@ Older versions are on the
 
 ### Without internet
 
-The [README](../README.md#train-on-an-air-gapped-computer) shows how to train on
-an air-gapped computer. These are the details.
+[Train and use your own AI on a computer without internet](air-gapped.md) has every step to
+paste. These are the details.
 
 - **The model.** `frugl download MODEL` prints the folder of the model. Copy all its
   files to `~/.cache/frugl/hf/MODEL` on the other computer. Then every command finds

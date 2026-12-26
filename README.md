@@ -188,7 +188,8 @@ frugl download HuggingFaceTB/SmolLM2-135M-Instruct
 
 Copy `frugl` and the folder `~/.cache/frugl/hf` to the same places on the air-gapped
 computer. Start from your own file with `frugl new tickets.csv --job labels -o tickets`. It
-prints the commands to train, score and ask. Your security team can [check frugl before you bring it in](docs/air-gapped.md).
+prints the commands to train, score and ask. [This page has every step to paste](docs/air-gapped.md)
+and shows your security team how to check frugl before you bring it in.
 
 ### See if a model fits before you train it
 
