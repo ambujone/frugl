@@ -240,8 +240,7 @@ jobs:
         with:
           tool: cargo-nextest
       # Windows builds the part of its own accord and does not wait for the job
-      # plan. The job at the end compares the two. In the part `frugl` itself is
-      # built without optimizations, which is faster here.
+      # plan. The job at the end compares the two.
       - name: Build and split the tests
         id: split
         shell: bash
@@ -252,7 +251,7 @@ jobs:
             system=windows split=6 machines=6 windows=full
             if [ "$GITHUB_EVENT_NAME" = pull_request ] && python scripts/ci-plan.py | tr -d '\r' | grep -x windows=part; then
               machines=3 windows=part
-              read -ra args <<<"$(python scripts/ci-plan.py --windows-part | tr -d '\r') --config profile.test.package.frugl-cli.opt-level=0"
+              read -ra args <<<"$(python scripts/ci-plan.py --windows-part | tr -d '\r')"
             fi
           fi
           cargo nextest archive --workspace "${args[@]}" --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" --zstd-level 1
