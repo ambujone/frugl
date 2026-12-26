@@ -53,12 +53,12 @@ def nearest(cases, pool, n):
     return out
 
 
-def write(system, hints, train, val, dev, test):
+def write(system, hints, shown, train, val, dev, test):
     """Writes data/. Each case is {"id", "input", "right"}.
 
     train, val: what the model learns from and what shows its loss. dev: the rows for the check after 15 minutes.
     test: the sealed rows. For dev and test there are three files of prompts: `taught` is what the trained model
-    reads, `four` has the same four examples for every row and `near` the four most similar training rows."""
+    reads, `four` has the examples in `shown` for every row and `near` the four most similar training rows."""
     from check import count
     for name, part in (("dev", dev), ("test", test)):
         close = [c["id"] for c, best in zip(part, nearest(part, train + val, 1)) if best and best[0][0] >= 0.7]
@@ -74,6 +74,9 @@ def write(system, hints, train, val, dev, test):
     long = lambda cases: f"{system}\n\n{hints}\n\nFinished examples:\n\n{show(cases)}"
 
     os.makedirs("data", exist_ok=True)
+    for name in os.listdir("data"):  # Replies to older prompts say nothing about these.
+        if name.endswith(".replies.jsonl"):
+            os.remove(f"data/{name}")
 
     def save(name, lines):
         with open(f"data/{name}.jsonl", "w", encoding="utf-8") as f:
@@ -84,7 +87,7 @@ def write(system, hints, train, val, dev, test):
     for name, part in (("dev", dev), ("test", test)):
         save(name, part)
         save(f"{name}-taught", [{"id": c["id"], "messages": chat(system, c)} for c in part])
-        save(f"{name}-four", [{"id": c["id"], "messages": chat(long(train[:EXAMPLES]), c)} for c in part])
+        save(f"{name}-four", [{"id": c["id"], "messages": chat(long(shown), c)} for c in part])
         # The most similar one stands last, next to the question.
         save(f"{name}-near", [{"id": c["id"], "messages": chat(long([e for _, e in best[::-1]]), c)}
                               for c, best in zip(part, nearest(part, train, EXAMPLES))])

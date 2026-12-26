@@ -7,7 +7,8 @@ FIELDS = ("nature", "body", "event", "source")
 def read(text):
     """The codes of an answer. The first line of a field counts."""
     found = {}
-    for name, code in re.findall(r"^\W*(nature|body|event|source)\W+(\d+)", text.lower(), re.M):
+    # An untrained model may write "- **Part of body**: 51" or "1. event code: 4141".
+    for name, code in re.findall(r"^\W*(?:\d+[.)]\W*)?(?:part of )?(nature|body|event|source)\b\D*?(\d+)", text.lower(), re.M):
         found.setdefault(name, code)
     return found
 

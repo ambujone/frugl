@@ -12,7 +12,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
-from lib import download, nearest, rows, write
+from lib import EXAMPLES, download, nearest, rows, write
 
 FROM = "https://huggingface.co/datasets/Gydeai/oiics-3.0-injury-coding-bench/resolve/342b409e0ae4649d9ee9361f17835cd963123ec8/"
 FILES = {
@@ -23,7 +23,7 @@ FILES = {
 }
 FIELDS = {"nature": "nature", "body": "part_of_body", "event": "event", "source": "source"}
 SYSTEM = """Code the workplace injury report with OIICS 3.0. Write four lines: nature of the injury, part of body, event and source."""
-COMMON = 25  # The codes of each field that the untrained model sees with their meaning.
+COMMON = 40  # The codes of each field that the untrained model sees with their meaning.
 
 
 def case(r):
@@ -55,7 +55,7 @@ def main():
         common = collections.Counter(r[column] for r in raw["train"]).most_common(COMMON)
         lines.append(f"Common codes for {name}: " + "; ".join(f"{c} {' '.join(titles[c].split())}" for c, _ in common))
     hints = "Write each line as the field and the code, as in the examples, and nothing else.\n\n" + "\n".join(lines)
-    write(SYSTEM, hints, train, val, dev, test)
+    write(SYSTEM, hints, train[:EXAMPLES], train, val, dev, test)
 
     titles = {name: {r[column]: " ".join(r[column + "_title"].split()) for r in raw["train"] + raw["val"]}
               for name, column in FIELDS.items()}

@@ -20,7 +20,7 @@ from lib import rows
 def codes(job):
     field, texts, answers, ask = job
     words = TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True)
-    model = LinearSVC(C=0.5, random_state=0).fit(words.fit_transform(texts), [read(a)[field] for a in answers])
+    model = LinearSVC(C=1, random_state=0).fit(words.fit_transform(texts), [read(a)[field] for a in answers])
     return model.predict(words.transform(ask))
 
 
