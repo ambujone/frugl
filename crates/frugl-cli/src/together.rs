@@ -15,11 +15,11 @@
 //! goes on alone. Whoever learns the code can read what was recorded with it.
 
 use crate::sha256::Sha256;
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,8 @@ const TAG: usize = 32;
 /// How long both have to prove that they know the code.
 const HELLO: Duration = Duration::from_secs(5);
 
-/// The connections that may try to at once. The port refuses more.
+/// The connections that may try to at once. One more ends the oldest, so
+/// that those who say nothing do not keep out the one who knows the code.
 const GUESTS: usize = 16;
 
 /// How often a computer that computes says that it is there.
@@ -45,7 +46,7 @@ const GONE: Duration = Duration::from_secs(20);
 const CLOSE: Duration = Duration::from_secs(5);
 
 /// The most bytes of a message. The gradients of a LoRA take some MB.
-const MOST: usize = 1 << 31;
+const MOST: usize = 1 << 34;
 
 type Key = [u8; 32];
 
@@ -305,6 +306,10 @@ impl frugl_train::Link for Wire {
             false => Err("a message is too long".into()),
         }
     }
+
+    fn close(&self) {
+        self.out.lock().unwrap().take();
+    }
 }
 
 impl Drop for Wire {
@@ -345,28 +350,34 @@ pub fn host(say: impl FnOnce(&str)) -> Result<Wire, String> {
 }
 
 /// Waits for a computer that knows `code`. Each connection has a thread and a
-/// short time, so one that says nothing or nonsense holds up nobody.
+/// short time, so one that says nothing or nonsense ends by itself.
 fn admit(listener: &TcpListener, code: &str) -> Result<Wire, String> {
     let bad = |e: std::io::Error| format!("--host: {}", frugl_train::io_message(&e));
     listener.set_nonblocking(true).map_err(bad)?;
-    let guests = Arc::new(AtomicUsize::new(0));
+    let mut guests = VecDeque::new();
     let (joined, waiting) = channel();
     loop {
+        let mut wait = Duration::from_millis(20);
         // A connection can end before it is taken, which is no error of the
         // port.
         if let Ok((mut conn, _)) = listener.accept()
-            && guests.load(Ordering::Relaxed) < GUESTS
+            && let Ok(own) = conn.try_clone()
         {
-            guests.fetch_add(1, Ordering::Relaxed);
-            let (guests, joined, code) = (guests.clone(), joined.clone(), code.to_string());
-            std::thread::spawn(move || {
-                if let Ok(ways) = meet(&mut conn, &code, true) {
-                    let _ = joined.send((conn, ways));
-                }
-                guests.fetch_sub(1, Ordering::Relaxed);
+            wait = Duration::ZERO;
+            guests.push_back(own);
+            if guests.len() > GUESTS
+                && let Some(oldest) = guests.pop_front()
+            {
+                let _ = oldest.shutdown(Shutdown::Both);
+            }
+            let (joined, code) = (joined.clone(), code.to_string());
+            std::thread::spawn(move || match meet(&mut conn, &code, true) {
+                Ok(ways) => _ = joined.send((conn, ways)),
+                // `guests` has it too, so to drop it does not close it.
+                Err(_) => _ = conn.shutdown(Shutdown::Both),
             });
         }
-        if let Ok((conn, ways)) = waiting.recv_timeout(Duration::from_millis(20)) {
+        if let Ok((conn, ways)) = waiting.recv_timeout(wait) {
             return Wire::new(conn, ways);
         }
     }
@@ -510,8 +521,8 @@ mod tests {
             drop(hosts);
             wire
         });
-        // Some say nothing and stay, as many as the port takes less one.
-        let silent: Vec<_> = (1..GUESTS)
+        // Some say nothing and stay, more than the port takes.
+        let silent: Vec<_> = (0..2 * GUESTS)
             .map(|_| TcpStream::connect(at).unwrap())
             .collect();
         for junk in [
