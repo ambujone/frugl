@@ -1,12 +1,14 @@
 # Train an LLM on your spreadsheet
 
-**467 of 500 new reviews sorted right after learning from 60 rows.** You build an AI that you own from
-the rows that you already have. It runs on your computer and no bill comes for a call. Save your
+**You give it 60 rows and it sorts 467 of 500 new reviews right.** You build an AI that you own from the
+rows that you already have. It runs on your computer and no bill comes for a call. Save your
 spreadsheet as CSV and give it to frugl:
 
 ```
 frugl new mail.csv --job labels -o mail
 ```
+
+Would you rather click? `frugl app` opens a page that takes your file and does the rest.
 
 No file at hand? Take ours with `curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv` and
 write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is free and open source.
@@ -38,8 +40,6 @@ frugl chat mail/job.frugl --load mail/learned.safetensors --tokenizer mail/token
 
 `frugl score` asks about the rows that it kept back and counts the right answers. Type `/reset` before
 each new text in the chat.
-
-Would you rather click? `frugl app` opens a page that does all of this.
 
 ## Then
 

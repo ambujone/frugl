@@ -1,8 +1,8 @@
 # Run your fine-tuned model in Ollama
 
 **466 of 500 new reviews right in Ollama, from an AI that learned with 60 examples.** You build an AI
-that you own and it runs in Ollama on your computer. One command writes the file and prints the line
-that loads it:
+that you own, it runs on your computer and no bill comes for a call. One command writes it as one file
+for Ollama:
 
 ```
 frugl export my-ai/job.frugl --load my-ai/learned.safetensors --merge-lora --ollama -o my-ai.gguf
@@ -23,9 +23,6 @@ ollama run my-ai "Where should I go on holiday?"
 - `my-ai.gguf` is your whole model in one file. Copy it to any computer.
 - `my-ai.Modelfile` has the chat format and the instruction that your model learned with.
 - frugl asks the file up to 200 of the questions that it kept back and tells you how many it gets right.
-
-Trained in 4 bits or in 16, it is the same command. frugl rounds the file so that it keeps what the
-training taught.
 
 ## Models that go to Ollama
 

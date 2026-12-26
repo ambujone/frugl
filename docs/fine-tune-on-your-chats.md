@@ -1,8 +1,8 @@
 # Fine-tune an LLM on your chats
 
-**314 of 400 new support chats right after the training and 42 before.** You build an AI that you
-own. It learns how your team answers, it runs on your computer and no bill comes for a call. Give
-it your file:
+**314 of 400 new support chats right after the training and 42 before.** You give
+it your old chats and you build an AI that you own. It answers like your team, it runs on your computer
+and no bill comes for a call:
 
 ```
 frugl new chats.jsonl --job answers -o my-ai

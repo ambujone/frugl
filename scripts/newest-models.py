@@ -63,6 +63,9 @@ def main():
     table = HEAD + "".join(line for _, line in rows)
     page = PAGE.read_text()
     new = re.sub(r"\| Model \| Released.*?\n(?=\n)", lambda _: table, page, count=1, flags=re.S)
+    # The first line of the page has the memory of Nanbeige.
+    memory = re.search(r"Nanbeige 4\.3.*? GB \| ([\d.]+ \w+)", table)[1]
+    new = re.sub(r"(4 billion parameters in )[\d.]+ \w+", rf"\g<1>{memory}", new, count=1)
     if table not in new:
         sys.exit(f"{PAGE.name} has no table that starts with `| Model | Released`. Put its first line back.")
     if "--check" not in sys.argv:

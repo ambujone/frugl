@@ -1,8 +1,8 @@
 # Use your own LLM in your app
 
-**A million receipts cost about $9,000 with Claude Opus. Your own LLM sends no bill for a call.** It
-runs on your computer and answers as OpenAI's API does, so your app changes one address. Start it
-with the model that you trained:
+**A million receipts cost about $9,000 with Claude Opus. Your own LLM sends no bill for a call.** You
+change one address and your app talks to an AI that you own, on your computer. Start the model that you
+trained:
 
 ```
 frugl serve my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json

@@ -1,14 +1,17 @@
 # Write your own loss function for an LLM
 
-**Your own loss is 4 lines and frugl works out every gradient.** You write what a mistake costs. The
-compiler makes the training step from it, plans its memory and runs it on your computer. Start with a
-whole GPT that needs no download:
+**You write 4 lines and frugl works out every gradient.** You say what a mistake costs and the compiler
+makes the training step. This loss puts more weight on the hard tokens:
 
 ```
-frugl train examples/tiny/tiny.frugl
+fn focal(z: f32[B, T, Vp], tgt: i32[B, T]) -> f32 {
+  let ce = cross_entropy(z, tgt, classes = V);
+  return mean((1.0 - exp(-ce)) ** 2 * ce);
+}
 ```
 
-Now give it a loss of your own, one that puts more weight on the hard tokens. frugl is a programming language and compiler for training LLMs, free and open source.
+Train a whole GPT with it on your computer in three small steps and with no download. frugl is a
+programming language and compiler for training LLMs, free and open source.
 
 ## 1. Copy a program
 
@@ -20,14 +23,7 @@ cp examples/tiny/tiny.frugl examples/tiny/focal.frugl
 
 ## 2. Write the loss
 
-Put this function above the line `train tiny {` in `examples/tiny/focal.frugl`:
-
-```
-fn focal(z: f32[B, T, Vp], tgt: i32[B, T]) -> f32 {
-  let ce = cross_entropy(z, tgt, classes = V);
-  return mean((1.0 - exp(-ce)) ** 2 * ce);
-}
-```
+Put the 4 lines from the top of this page above the line `train tiny {` in `examples/tiny/focal.frugl`.
 
 `z` has the scores of the model for each token and `tgt` the right tokens. `ce` is the usual loss of
 each token. A token that the model already knows now counts for almost nothing.

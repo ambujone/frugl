@@ -1,7 +1,7 @@
 # Train an LLM on two GPUs
 
-**30 billion parameters on two 16 GB cards: LoRA on Qwen3-30B-A3B took 13,909 MiB on the fuller one.**
-You add one option and frugl spreads the work:
+**You add `--devices 2` and fine-tune a model with 30 billion parameters on two 16 GB cards.** frugl
+spreads the work for you:
 
 ```
 frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.safetensors --backend cuda --devices 2
@@ -14,7 +14,8 @@ cards work before you have data take the example that comes with frugl:
 frugl train examples/tiny/tiny.frugl --backend cuda --devices 2
 ```
 
-Set up each computer once with [three lines for CUDA](guide.md#cuda).
+No two GPUs? [Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart) lends you two T4 cards for
+free. Set up each computer once with [three lines for CUDA](guide.md#cuda).
 
 ## What frugl does for you
 
@@ -43,10 +44,7 @@ than 49.50 GiB of memory, frugl puts half of the layers on each card, with 14.00
 Give `--save` a name that ends in `.ck`, such as `my-ai/learned.ck`. Press Ctrl-C when you like. frugl saves
 what it learned and prints the command that trains the rest.
 
-## No two GPUs?
+How frugl splits the layers and adds up the gradients is in [Several GPUs](guide.md#several-gpus).
 
-[Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart) lends you two T4 cards for free. How
-frugl splits the layers and adds up the gradients is in [Several GPUs](guide.md#several-gpus).
-
-<sub>The 13,909 MiB: two Tesla T4, weights in 4 bits, LoRA of rank 8 on all layers with their experts,
+<sub>The 30 billion parameters: LoRA on Qwen3-30B-A3B took 13,909 MiB on the fuller of two Tesla T4, weights in 4 bits, LoRA of rank 8 on all layers with their experts,
 one row of 1,024 tokens, `--budget 13.5GiB` ([the test](guide.md#several-gpus)).</sub>
