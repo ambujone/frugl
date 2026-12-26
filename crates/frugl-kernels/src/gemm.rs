@@ -302,7 +302,7 @@ impl Product {
     pub unsafe fn run(&self, threads: usize, each: Each) {
         // SAFETY: as the caller says.
         unsafe {
-            match avx512() {
+            match avx512() && self.m > MR {
                 true => self.blocks::<12, 32>(threads, each),
                 false => self.blocks::<MR, NR>(threads, each),
             }
