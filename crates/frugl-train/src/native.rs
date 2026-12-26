@@ -248,7 +248,7 @@ fn cuda_tools() -> Result<Option<&'static Nvrtc>, String> {
 /// The newest CUDA that the NVIDIA driver runs, such as 13000 for 13.0, and
 /// the compute capability of each GPU, such as 75 for 7.5. There is at least
 /// one.
-fn cuda_gpus() -> Result<(c_int, Vec<c_int>), String> {
+pub(crate) fn cuda_gpus() -> Result<(c_int, Vec<c_int>), String> {
     // The handle stays open: the step loads the same driver.
     // SAFETY: the library is the NVIDIA driver's.
     let h = unsafe { sys::open(Path::new("libcuda.so.1")) }.map_err(|e| {
@@ -1987,6 +1987,15 @@ impl Trainer {
 }
 
 impl Compiled {
+    /// A hash of the step's code with its compiler and flags, or 0 if frugl runs
+    /// it without a compiler.
+    pub fn code(&self) -> u64 {
+        match &self.lib {
+            Library::Loaded(lib) => lib.code,
+            Library::Own(_) => 0,
+        }
+    }
+
     /// Loads the models that write text now if a run with `o` writes text
     /// between its steps, so that an error there loses no training. On an
     /// NVIDIA GPU they compile while the step trains.
@@ -3121,6 +3130,7 @@ fn load<'p>(
         {
             sys::touch(&path);
             lib.find_pools(&names);
+            lib.code = key;
             return Ok((Library::Loaded(lib), true, gemm_lib));
         }
     }
@@ -3143,7 +3153,7 @@ fn load<'p>(
         },
     };
     let mut compiling = Some(compiling);
-    let mut built = loop {
+    let (mut built, key) = loop {
         let found = || portable || GemmLib::from_env().as_ref() == Ok(&gemm_lib);
         let flags = (gemm_lib.compile_flags(), gemm_lib.link_flags());
         let Sources { files, mut cc, key } = sources(
@@ -3197,7 +3207,7 @@ fn load<'p>(
             }
         };
         if found() {
-            break built?;
+            break (built?, key);
         }
         gemm_lib = GemmLib::from_env()?;
     };
@@ -3205,6 +3215,7 @@ fn load<'p>(
         gemm_lib.remember(dir);
     }
     built.0.find_pools(&names);
+    built.0.code = key;
     Ok((Library::Loaded(built.0), built.1, gemm_lib))
 }
 
@@ -6211,6 +6222,8 @@ struct Loaded {
     stop_pools: Vec<StopFn>,
     /// The directory of the library, to remove once it is unloaded.
     dir: Option<PathBuf>,
+    /// The key that names it in the cache.
+    code: u64,
     /// Copies of the library, each loaded from a file of its own, with
     /// statics of its own: the thread pools of a C step, and the cuBLAS
     /// handle and the kernels of a CUDA step, which belong to one GPU.
@@ -6238,6 +6251,7 @@ impl Loaded {
             handle: h,
             stop_pools: Vec::new(),
             dir: None,
+            code: 0,
             copies: Vec::new(),
         })
     }
