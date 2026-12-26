@@ -5643,6 +5643,56 @@ fn an_agent_needs_a_model_that_writes_in_rows() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The script that scores the agent of the example counts a run that fails as
+/// wrong and stops its server.
+#[cfg(unix)]
+#[test]
+fn a_failed_run_of_the_example_agent_counts_as_wrong() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-agent-score-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent");
+    for file in ["make.py", "reward.py", "score.py"] {
+        std::fs::copy(Path::new(example).join(file), dir.join(file)).unwrap();
+    }
+    let agent = "import os, sys\nassert os.environ['no_proxy'] == 'a.example,127.0.0.1'\n\
+        question = sys.stdin.read()\n\
+        if 'fail' in question: sys.exit('no luck')\nprint(7)\n";
+    std::fs::write(dir.join("agent.py"), agent).unwrap();
+    let tasks = ["one", "fail", "two"]
+        .map(|p| format!("{{\"prompt\": \"{p}\", \"answer\": 7, \"kind\": \"k\"}}\n"));
+    std::fs::write(dir.join("tasks.jsonl"), tasks.concat()).unwrap();
+    // A server that stays until it is stopped.
+    let serve = "echo $$ > pid; echo 'serving m at http://127.0.0.1:1/v1'; exec sleep 300";
+    fake_program(&dir.join("bin"), "frugl", serve);
+    let python = |args: &[&str]| {
+        let mut c = Command::new("python3");
+        c.args(args)
+            .current_dir(&dir)
+            .env("FRUGL", dir.join("bin/frugl"));
+        c.env_remove("NO_PROXY").env("no_proxy", "a.example");
+        c.output().unwrap()
+    };
+    assert!(python(&["make.py"]).status.success());
+    let start = std::time::Instant::now();
+    let out = python(&["score.py", "tasks.jsonl", "m"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let want = "failed and so wrong: 1 of 3. One of them: no luck\nright: 2 of 3\n";
+    assert!(
+        out.status.success() && text.ends_with(want),
+        "{text}{:?}",
+        out.stderr
+    );
+    assert!(start.elapsed().as_secs() < 60);
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    let there = Command::new("kill").args(["-0", pid.trim()]).output();
+    assert!(!there.unwrap().status.success(), "the server still runs");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
 /// step whose agents do nothing.
 #[cfg(unix)]
