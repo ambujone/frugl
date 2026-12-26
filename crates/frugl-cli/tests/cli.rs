@@ -2588,6 +2588,42 @@ fn two_gpus_choose_as_measured_with_a_mixture() {
     plans_on_two("mixture", "13.5GiB", write, &says);
 }
 
+/// Optimizer states and gradients that wait in host memory go to the GPU and
+/// back on streams of their own, and no kernel or copy races with another. The
+/// clipping makes every gradient wait for the last one.
+#[cfg(target_os = "linux")]
+#[test]
+fn states_go_to_host_memory_and_back_without_a_race() {
+    if !have_cc() {
+        return;
+    }
+    let (dir, vars) = fake_gpus("states");
+    let store = "  store bf16 for params;\n  clip_grad_norm 1.0;\n  steps";
+    let src = std::fs::read_to_string(tiny_lora(&dir)).unwrap();
+    let src = src.replacen("  freeze wte, wpe, *_w, *_b;\n  steps", store, 1);
+    let src = src.replace("const L = 2; ", "const L = 8; ");
+    assert!(src.contains(store) && src.contains("const L = 8;"));
+    let file = dir.join("whole.frugl");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", file.to_str().unwrap(), "--backend", "cuda"])
+        .args(["--budget", "1100KiB", "--steps", "4", "--sample", "0"])
+        .arg("--save")
+        .arg(dir.join("whole.ck"))
+        .envs(vars)
+        .output()
+        .unwrap();
+    let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert!(out.status.success(), "{text}");
+    let waits = "optimizer states and gradients in host memory";
+    assert!(text.contains(waits), "{text}");
+    assert!(
+        text.contains(" 0 calls on the wrong GPU, 0 races in "),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// If only a copy with weights in host memory fits on one GPU, two GPUs run
 /// what trains more rows a second and `plan` and `train` say which.
 #[cfg(target_os = "linux")]

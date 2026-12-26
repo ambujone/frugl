@@ -18,7 +18,9 @@
  *
  * A copy of weights from host memory on another stream than the null stream
  * is on its way until the null stream waits for it. No kernel writes there
- * meanwhile, and one that is given an address there counts as a race. */
+ * meanwhile, and one that is given an address there counts as a race. A copy
+ * back is on its way as long, and may race with a later copy of the same host
+ * memory. */
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdio.h>
@@ -72,7 +74,8 @@ static vclock host[GPUS];
 static access accesses[ACCESSES];
 static int kept;
 static ptr flight_lo[FLIGHTS], flight_hi[FLIGHTS];
-static int flight_gpu[FLIGHTS], flights;
+static int flight_gpu[FLIGHTS], flight_id[FLIGHTS], flights;
+static unsigned flight_seq[FLIGHTS];
 static long races, checked;
 /* The copies of weights that are on their way, each with its stream and its
  * place in the clock of that. */
@@ -329,6 +332,7 @@ int cuMemcpyDtoHAsync_v2(void *to, ptr from, size_t n, void *s)
     if (t != null[t->gpu]) {
         if (flights == FLIGHTS)
             abort();
+        flight_id[flights] = t->id, flight_seq[flights] = t->c.at[t->id];
         flight_lo[flights] = from, flight_hi[flights] = from + n, flight_gpu[flights++] = t->gpu;
     }
     pthread_mutex_unlock(&lock);
@@ -339,6 +343,7 @@ int cuMemcpyHtoDAsync_v2(ptr to, const void *from, size_t n, void *s)
     stream *t;
     pthread_mutex_lock(&lock);
     t = start(s);
+    touch(t, (ptr)from, (ptr)from + n, 0, "a copy of weights");
     touch(t, to, to + n, 1, "a copy of weights");
     if (t != null[t->gpu]) {
         if (comes == FLIGHTS)
@@ -393,6 +398,12 @@ int cuStreamWaitEvent(void *s, void *e, unsigned flags)
     for (i = 0; t == null[t->gpu] && i < comes; i++)
         if (coming[i].gpu == t->gpu && t->c.at[coming[i].id] >= coming[i].seq)
             coming[i--] = coming[--comes];
+    for (i = 0; t == null[t->gpu] && i < flights; i++)
+        if (flight_gpu[i] == t->gpu && t->c.at[flight_id[i]] >= flight_seq[i]) {
+            flight_lo[i] = flight_lo[--flights], flight_hi[i] = flight_hi[flights];
+            flight_gpu[i] = flight_gpu[flights], flight_id[i] = flight_id[flights];
+            flight_seq[i] = flight_seq[flights], i--;
+        }
     pthread_mutex_unlock(&lock);
     return 0;
 }
@@ -453,7 +464,8 @@ int cuLaunchKernel(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned
         for (i = 0; i < flights; i++)
             if (flight_lo[i] >= s && flight_hi[i] <= s + bytes)
                 flight_lo[i] = flight_lo[--flights], flight_hi[i] = flight_hi[flights],
-                flight_gpu[i] = flight_gpu[flights], i--;
+                flight_gpu[i] = flight_gpu[flights], flight_id[i] = flight_id[flights],
+                flight_seq[i] = flight_seq[flights], i--;
     } else
         everything(t, "a kernel");
     pthread_mutex_unlock(&lock);
