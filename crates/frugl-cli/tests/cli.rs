@@ -5508,7 +5508,7 @@ fn agent_program(dir: &Path) -> String {
     std::fs::write(path("score.sh"), score).unwrap();
     let src = std::fs::read_to_string(path("export.frugl")).unwrap();
     let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  agent     \"sh agent.sh\";\n  sample    group 2, tokens 6, temperature 1.0;\n  accumulate 2;";
-    (src.replace(r#"Llama from "model.safetensors""#, "Llama"))
+    (src.replace(r#" from "model.safetensors""#, ""))
         .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
         .replace("\"val.jsonl\"", "\"prompts.jsonl\"")
         .replace("* batch.mask) / sum", "* batch.adv) / sum")
@@ -5617,6 +5617,29 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
         "{e}"
     );
     assert_eq!(std::fs::read_to_string(path("agent.sh")).unwrap(), agent);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A recurrent model writes one reply after another, so it is refused before
+/// anything compiles.
+#[test]
+fn an_agent_needs_a_model_that_writes_in_rows() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-agent-rows-{}", std::process::id()));
+    let config = include_str!("../../frugl-train/tests/qwen3_5_config.json")
+        .replace(r#""vocab_size": 64"#, r#""vocab_size": 259"#);
+    tiny_chat_model_of(&dir, &config);
+    let src = agent_program(&dir);
+    assert!(src.contains("sh agent.sh"), "{src}");
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    std::fs::write(path("agent.frugl"), src).unwrap();
+    let (prog, tokenizer) = (path("agent.frugl"), path("tokenizer.json"));
+    for backend in ["interp", "c"] {
+        let args = ["train", &prog, "--tokenizer", &tokenizer, "--backend"];
+        let out = frugl(&[&args[..], &[backend, "--steps", "1"]].concat());
+        let e = String::from_utf8(out.stderr).unwrap();
+        let want = "an `agent` clause needs a model that writes several replies at once";
+        assert!(!out.status.success() && e.contains(want), "{e}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

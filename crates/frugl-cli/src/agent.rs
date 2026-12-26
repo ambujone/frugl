@@ -117,6 +117,14 @@ impl<'a> AgentServer<'a> {
         template: &'a Template,
         name: String,
     ) -> Result<AgentServer<'a>, String> {
+        if t.one_row() {
+            return Err(
+                "an `agent` clause needs a model that writes several replies at once. This \
+                 one has layers with a state and writes one after another. Take a model without \
+                 them, such as Qwen3, or leave out the `agent` line and train on single replies"
+                    .into(),
+            );
+        }
         let tk = t.tokenizer().ok_or("an `agent` clause needs --tokenizer")?;
         let model = Model {
             id: name,
