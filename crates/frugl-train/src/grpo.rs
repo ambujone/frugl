@@ -43,12 +43,11 @@ pub struct GrpoLog {
     pub length: f64,
 }
 
-/// A row of a batch with its advantage and how many times it counts.
+/// A row of a batch with its advantage.
 #[derive(Clone)]
 struct Weighted {
     row: AgentRow,
     adv: f64,
-    count: f64,
 }
 
 /// A reply to a prompt, or a run of an agent.
@@ -219,17 +218,13 @@ impl Trainer {
             let adv = adv.unwrap_or_else(|| vec![0.0; n]);
             let rows: Vec<Weighted> = (group.into_iter().zip(adv))
                 .flat_map(|(d, adv)| d.rows.into_iter().map(move |row| (row, adv)))
-                .map(|(row, adv)| Weighted {
-                    row,
-                    adv,
-                    count: 1.0,
-                })
+                .map(|(row, adv)| Weighted { row, adv })
                 .collect();
             groups.push((teaches, rows));
         }
         let batches = match g.agent {
             None => self.batches_of_groups(groups),
-            Some(_) => self.batches_of_runs(groups.into_iter().flat_map(|g| g.1)),
+            Some(_) => self.batches_of_runs(groups.into_iter().flat_map(|g| g.1).collect()),
         };
         let n = (picks.len() * n) as f64;
         let grpo = GrpoLog {
@@ -265,23 +260,15 @@ impl Trainer {
     /// The batches of the rows of an agent's runs, each with its advantage:
     /// as many as hold them and at least the two of the smallest step that
     /// accumulates. A model that is sure writes the same calls in many runs
-    /// of a group. Those are one row that counts as often, with the sum of
-    /// their advantages, which gives the same gradient.
-    fn batches_of_runs(&self, rows: impl Iterator<Item = Weighted>) -> Vec<Batch> {
+    /// of a group, and each is a row of its own. One row for all of them would
+    /// save time, but a loss may use `batch.mask` in any way.
+    fn batches_of_runs(&self, mut all: Vec<Weighted>) -> Vec<Batch> {
         let [b, t] = self.shape;
-        let mut all: Vec<Weighted> = Vec::new();
-        for new in rows {
-            match all.iter_mut().find(|w| w.row == new.row) {
-                Some(w) => (w.adv, w.count) = (w.adv + new.adv, w.count + new.count),
-                None => all.push(new),
-            }
-        }
         // No run got a reply. A token without an advantage teaches nothing.
         if all.is_empty() {
             all.push(Weighted {
                 row: AgentRow::new(&[0], &[0]),
                 adv: 0.0,
-                count: 1.0,
             });
         }
         // The loss of a batch without a row divides 0 by 0. A row in both
@@ -499,13 +486,13 @@ fn batch_of(b: usize, t: usize, rows: &[Weighted]) -> Batch {
     let n = b * t;
     let (mut idx, mut tgt) = (vec![0.0; n], vec![0.0; n]);
     let (mut mask, mut weights) = (vec![0.0; n], vec![0.0; n]);
-    for (r, Weighted { row, adv, count }) in rows.iter().enumerate() {
+    for (r, Weighted { row, adv }) in rows.iter().enumerate() {
         for i in 0..row.tokens.len().saturating_sub(1).min(t) {
             let at = r * t + i;
             idx[at] = row.tokens[i] as f64;
             tgt[at] = row.tokens[i + 1] as f64;
             if row.wrote[i + 1] {
-                mask[at] = *count;
+                mask[at] = 1.0;
                 weights[at] = *adv;
             }
         }
@@ -591,7 +578,6 @@ mod tests {
                 &[Weighted {
                     row: row_of(&prompt, &reply),
                     adv: 2.0,
-                    count: 1.0,
                 }],
             );
             let ends = match reply.stop {
@@ -798,8 +784,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The calls of an agent's runs fill any number of batches, and a call that
-    /// two runs made is one row. Neither changes what the step learns.
+    /// The calls of an agent's runs fill any number of batches, which does not
+    /// change what the step learns. A call that two runs made is two rows.
     #[test]
     fn the_batches_of_runs_give_the_step_of_all_their_rows() {
         let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
@@ -830,7 +816,6 @@ mod tests {
         let row = |prompt: &[u32], reply: &[u32], adv| Weighted {
             row: AgentRow::new(prompt, reply),
             adv,
-            count: 1.0,
         };
         let rows = [
             row(&[5, 9], &[20, 21, 1], 1.0),
@@ -842,7 +827,7 @@ mod tests {
         ];
         // The number of batches of `b` rows, the loss and the optimizer state
         // after a step on them.
-        let step = |b: usize, merged: bool| {
+        let step = |b: usize, gathered: bool| {
             let m = program(b);
             let t = Trainer::new(&m, &dir, None).unwrap();
             let o = RunOptions {
@@ -851,10 +836,12 @@ mod tests {
             };
             let mut env = t.start_env::<f64>(o).unwrap();
             t.set_values(&mut env, 0).unwrap();
-            let batches: Vec<Batch> = match merged {
-                true => t.batches_of_runs(rows.iter().cloned()),
+            let batches: Vec<Batch> = match gathered {
+                true => t.batches_of_runs(rows.to_vec()),
                 false => rows.chunks(b).map(|r| batch_of(b, 16, r)).collect(),
             };
+            let mut mask = batches.iter().flat_map(|b| b.mask.iter().flatten());
+            assert!(mask.all(|m| [0.0, 1.0].contains(m)));
             let n = batches.len();
             let batches: Vec<Inputs> = batches.into_iter().map(Inputs::Tokens).collect();
             let mut engine = Interp {
@@ -872,15 +859,15 @@ mod tests {
         assert_eq!(n, 2);
         let most = states.iter().fold(0.0, |m: f64, s| m.max(s.abs()));
         assert!(most > 0.0);
-        for (b, merged, batches) in [(1, false, 6), (2, false, 3), (1, true, 5), (4, true, 2)] {
-            let (n, other, moved) = step(b, merged);
+        for (b, gathered, batches) in [(1, false, 6), (2, false, 3), (1, true, 6), (4, true, 2)] {
+            let (n, other, moved) = step(b, gathered);
             assert_eq!(n, batches);
             assert!((loss - other).abs() < 1e-7, "{loss} {other}");
             let off = (states.iter().zip(&moved)).map(|(a, b)| (a - b).abs());
             let off = off.fold(0.0, f64::max);
             assert!(
                 off < 1e-6 * most,
-                "{b} rows, merged {merged}: {off} of {most}"
+                "{b} rows, gathered {gathered}: {off} of {most}"
             );
         }
     }
@@ -968,7 +955,6 @@ mod tests {
                         .map(|(r, adv)| Weighted {
                             row: row_of(prompt, r),
                             adv,
-                            count: 1.0,
                         })
                         .collect();
                     let b = batch_of(4, 16, &rows);
