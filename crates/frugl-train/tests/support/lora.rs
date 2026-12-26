@@ -88,7 +88,7 @@ pub fn write_base(dir: &Path, src: &str, without: &[&str], seed: u64) {
         .map(|(t, v)| frugl_train::safetensors::Out {
             name: t.name.clone(),
             shape: t.shape.clone(),
-            data: Box::new(move || v.into()),
+            data: Box::new(move || Ok(v.into())),
         })
         .collect();
     let mut file = std::fs::File::create(dir.join("model.safetensors")).unwrap();

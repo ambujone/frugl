@@ -149,7 +149,6 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         return Ok(());
     }
-    let mut params = t.load_from(load)?;
     // A file under Hugging Face's names, with only the model's tensors,
     // gets the files of the model it started from, so that the directory
     // loads as that model in transformers, Ollama and `frugl chat`, or a
@@ -209,7 +208,8 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 out.display()
             );
         }
-        let gguf = t.write_gguf(&params, merge, &model, out, small)?;
+        // One tensor of it is in memory at a time.
+        let gguf = t.write_gguf(&mut t.open_from(load)?, merge, &model, out, small)?;
         for line in &gguf.merged {
             println!("merged {line}");
         }
@@ -228,29 +228,29 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 );
             }
         }
-        // What the small file holds, for as long as each needs it. The score
-        // and the check read the params that were trained again.
-        let held = |params, bf16| t.gguf_params(params, merge, &gguf, out, bf16);
+        // What the small file holds, for as long as each needs it.
+        let held = |bf16| t.gguf_params(t.open_from(load)?, merge, &gguf, out, bf16);
         if let Some(check) = check {
             let params = match ollama {
-                true => held(params.clone(), false)?,
-                false => {
-                    params = Vec::new();
-                    crate::sample::open_params(&t, load)?
-                }
+                true => held(false)?,
+                false => crate::sample::open_params(&t, load)?,
             };
             check.run(&t, params, out, ollama)?;
         }
         // Last, so that Ctrl-C leaves out nothing else.
         if ollama {
-            let held = held(params, true)?;
-            match crate::score::exported(path, src, m, [load, out], o.data, held) {
+            let score = || {
+                fits(&t)?;
+                crate::score::exported(path, src, m, [load, out], o.data, held(true)?)
+            };
+            match score() {
                 Ok(text) => println!("{text}"),
                 Err(e) => eprintln!("note: the file has no score: {e}"),
             }
         }
         return Ok(());
     }
+    let params = t.load_from(load)?;
     let mut looped = None;
     // Its other files are not those of a model either.
     let other = model.as_deref().is_some_and(other_config);
@@ -299,6 +299,21 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Fails if the memory of this computer does not hold the model that a score
+/// asks, in bf16 and its largest param in f32 on the way there.
+fn fits(t: &frugl_train::Trainer) -> Result<(), String> {
+    let sizes = t.fwd.params.iter().map(|p| p.ty.elems() as u64);
+    let need = 2 * sizes.clone().sum::<u64>() + 4 * sizes.max().unwrap_or(0);
+    match crate::serve::memory_bytes() {
+        Some(have) if need > have => Err(format!(
+            "to ask it questions here takes {} GB of memory and this computer has {} GB",
+            need / 1_000_000_000,
+            have / 1_000_000_000
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Takes out of `config`, a copy of a model's `config.json`, that the weights

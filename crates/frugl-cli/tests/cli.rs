@@ -7289,9 +7289,9 @@ fn an_adapter_folder_runs_on_its_model() {
             name: format!("base_model.model.model.layers.1.mlp.up_proj.lora_{ab}.weight"),
             shape: shape.to_vec(),
             data: Box::new(move || {
-                (0..shape[0] * shape[1])
+                Ok((0..shape[0] * shape[1])
                     .map(|i| x * (i % 5) as f32)
-                    .collect()
+                    .collect())
             }),
         };
         let tensors = [tensor("A", [2, 32], 0.1), tensor("B", [64, 2], b)];
@@ -10434,7 +10434,7 @@ fn a_hugging_face_id_downloads_the_model() {
         let tensor = |ab: &str, shape: [usize; 2]| Out {
             name: format!("base_model.model.model.layers.{layer}.mlp.up_proj.lora_{ab}.weight"),
             shape: shape.to_vec(),
-            data: Box::new(move || vec![0.0; shape[0] * shape[1]].into()),
+            data: Box::new(move || Ok(vec![0.0; shape[0] * shape[1]].into())),
         };
         let file = std::fs::File::create(adapter.join("adapter_model.safetensors"));
         let tensors = [tensor("A", [2, wide]), tensor("B", [64, 2])];

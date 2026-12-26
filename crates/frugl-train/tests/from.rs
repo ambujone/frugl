@@ -389,7 +389,7 @@ fn write_hf(path: &Path, tensors: &[(String, Vec<usize>, Vec<f32>)]) {
         .map(|(name, shape, data)| Out {
             name: name.clone(),
             shape: shape.clone(),
-            data: Box::new(|| Cow::Borrowed(data)),
+            data: Box::new(|| Ok(Cow::Borrowed(data))),
         })
         .collect();
     let mut f = std::fs::File::create(path).unwrap();
@@ -1085,9 +1085,11 @@ fn a_small_gguf_file_keeps_what_lora_learned() {
     let p = p;
     let path = dir.join("model.gguf");
     let gguf = t
-        .write_gguf(&p, true, &dir, &path, Some(Weights::Q4))
+        .write_gguf(&mut p.clone().into(), true, &dir, &path, Some(Weights::Q4))
         .unwrap();
-    let held = t.gguf_params(p.clone(), true, &gguf, &path, false).unwrap();
+    let held = t
+        .gguf_params(p.clone().into(), true, &gguf, &path, false)
+        .unwrap();
     let held = held.read().unwrap();
     // As a run holds them.
     let start = RunOptions {

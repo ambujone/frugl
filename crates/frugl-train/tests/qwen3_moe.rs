@@ -152,7 +152,7 @@ fn matches_transformers(
         .map(|(name, shape, data)| Out {
             name: name.clone(),
             shape: shape.clone(),
-            data: Box::new(|| Cow::Borrowed(data)),
+            data: Box::new(|| Ok(Cow::Borrowed(data))),
         })
         .collect();
     let path = dir.join("model.safetensors");

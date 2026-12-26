@@ -77,7 +77,7 @@ fn model(m: &frugl_front::Module, dir: &Path) -> (Trainer, Vec<Saved>) {
         .map(|(name, shape, data)| Out {
             name: name.clone(),
             shape: shape.clone(),
-            data: Box::new(|| Cow::Borrowed(data)),
+            data: Box::new(|| Ok(Cow::Borrowed(data))),
         })
         .collect();
     let mut f = std::fs::File::create(&path).unwrap();

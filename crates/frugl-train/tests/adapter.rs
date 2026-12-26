@@ -138,7 +138,7 @@ fn save(path: &Path, tensors: &Tensors) {
         .map(|(name, shape, data)| Out {
             name: name.clone(),
             shape: shape.clone(),
-            data: Box::new(move || data.into()),
+            data: Box::new(move || Ok(data.into())),
         })
         .collect();
     write(&mut std::fs::File::create(path).unwrap(), &[], &out).unwrap();

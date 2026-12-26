@@ -24,10 +24,11 @@
 //! too.
 
 use crate::checkpoint::transpose;
-use crate::{LOGITS, Saved, needed};
+use crate::{LOGITS, needed};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::io;
 use std::ops::Range;
 
 /// A param, or with `index` one index of its first axis.
@@ -505,18 +506,21 @@ fn describe(g: &Graph, p: Part) -> String {
     }
 }
 
+/// Gives the values in a range of a param of a graph, by its number.
+pub(crate) type ReadParam<'a> = dyn Fn(usize, Range<usize>) -> io::Result<Cow<'a, [f32]>> + 'a;
+
 /// `out`, the values in `range` of param `p` of `g`, with those of `updates`
-/// merged that adapt them. `params` are the params of `g`. The range holds
+/// merged that adapt them. `read` gives the params of `g`. The range holds
 /// whole rows of the weights, and whole matrices of a weight that holds
 /// several.
 pub(crate) fn merged<'a>(
     g: &Graph,
-    params: &[&Saved],
+    read: &ReadParam,
     updates: &[Update],
     p: usize,
     range: Range<usize>,
     mut out: Cow<'a, [f32]>,
-) -> Cow<'a, [f32]> {
+) -> io::Result<Cow<'a, [f32]>> {
     // The place of a part in its param, and its shape.
     let place = |p: Part| {
         let shape = &g.params[p.param].ty.shape;
@@ -525,7 +529,7 @@ pub(crate) fn merged<'a>(
         let at = p.index.unwrap_or(0) * n;
         (at..at + n, shape)
     };
-    let values = |p: Part| params[p.param].data.part(place(p).0);
+    let values = |p: Part| read(p.param, place(p).0);
     for u in updates.iter().filter(|u| u.w.param == p) {
         let (w, shape) = place(u.w);
         let (start, end) = (w.start.max(range.start), w.end.min(range.end));
@@ -538,7 +542,7 @@ pub(crate) fn merged<'a>(
             false => (1, shape),
         };
         let n = shape[0] * shape[1];
-        let (a, b) = (values(u.a), values(u.b));
+        let (a, b) = (values(u.a)?, values(u.b)?);
         let (na, nb) = (a.len() / count, b.len() / count);
         for e in (start - w.start) / n..(end - w.start).div_ceil(n) {
             let (a, b) = (&a[e * na..][..na], &b[e * nb..][..nb]);
@@ -556,7 +560,7 @@ pub(crate) fn merged<'a>(
             merge(w, &a, &b[first * k..][..rows * k], shape[1], u.scale);
         }
     }
-    out
+    Ok(out)
 }
 
 /// Makes row-major `w`, with rows of `i` values, `w + scale * b @ a`, with

@@ -169,7 +169,7 @@ fn save(path: &Path, tensors: &[(String, Tensor<f32>)]) {
         .map(|(name, t)| Out {
             name: name.clone(),
             shape: t.shape.clone(),
-            data: Box::new(move || Cow::Borrowed(&t.data)),
+            data: Box::new(move || Ok(Cow::Borrowed(&t.data))),
         })
         .collect();
     let mut file = std::fs::File::create(path).unwrap();

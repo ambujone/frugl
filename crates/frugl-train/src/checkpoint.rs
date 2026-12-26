@@ -82,7 +82,8 @@ use crate::adapter::is_peft;
 use crate::grams;
 use crate::hf::{Block, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
-use crate::lora::{Update, merged};
+use crate::lora::{ReadParam, Update, merged};
+use crate::native::in_parallel;
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
@@ -94,6 +95,7 @@ use frugl_interp::{
 };
 use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, TensorType};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -533,6 +535,39 @@ impl Params {
         Ok(None)
     }
 
+    /// The values `range` of param `name`, whole blocks of a quantized one.
+    /// Of a param in a file it reads no others.
+    fn part(&mut self, name: &str, range: Range<usize>) -> Result<Vec<f32>, String> {
+        let held = self.held.iter_mut().find(|h| h.names().contains(&name));
+        let mut out = match held.ok_or_else(|| format!("there is no param `{name}`"))? {
+            Held::Read(v) => {
+                let mut own = v.iter().filter(|s| s.name == name);
+                own.next()
+                    .map_or_else(Vec::new, |s| s.data.part(range).into_owned())
+            }
+            Held::File(st, v) => {
+                let mut out = Vec::with_capacity(range.len());
+                let mut at = 0;
+                for t in v.iter().filter(|p| p.name == name).flat_map(|p| &p.tensors) {
+                    let n = t.shape.iter().product::<usize>();
+                    let (from, to) = (range.start.max(at), range.end.min(at + n));
+                    match to.saturating_sub(from) {
+                        0 => {}
+                        all if all == n => st.read_pieces(t, |p| p.extend_f32(&mut out))?,
+                        _ => out.extend(st.read_range(t, from - at..to - at)?),
+                    }
+                    at += n;
+                }
+                out
+            }
+        };
+        let frozen = self.frozen.iter().flatten().find(|f| f.name == name);
+        for &dtype in frozen.iter().flat_map(|f| &f.stored) {
+            round_parts(dtype, &mut out);
+        }
+        Ok(out)
+    }
+
     /// Takes `name`, a `kind` that must have `shape`, or `None` if there is
     /// none of that name.
     pub(crate) fn take(
@@ -627,6 +662,14 @@ fn round_pieces(stored: &[DType], wait: &mut [Vec<f32>], piece: Piece, f: &mut d
     };
     let whole = round_values(*dtype, std::mem::replace(now, rest));
     round_pieces(stored, wait, Piece::F32(&whole), f);
+}
+
+/// Rounds `x` to `dtype`, whole blocks of it on each core. The copies that
+/// rounding makes are of a small part.
+fn round_parts(dtype: DType, x: &mut [f32]) {
+    in_parallel(x.chunks_mut(2048 * QBLOCK), |x| {
+        x.copy_from_slice(&round_values(dtype, x.to_vec()));
+    });
 }
 
 /// The names that `from` gives the tensors of `p` in a file and the shape
@@ -1833,13 +1876,13 @@ impl Trainer {
                 };
                 let data: Values = if k == 0 {
                     shape[0] = v;
-                    Box::new(move || Cow::Borrowed(&layer[..v * c]))
+                    Box::new(move || Ok(Cow::Borrowed(&layer[..v * c])))
                 } else if HF_GPT2[k].1 {
                     let rows = shape[0];
                     shape.reverse();
-                    Box::new(move || Cow::Owned(transpose(layer, rows)))
+                    Box::new(move || Ok(Cow::Owned(transpose(layer, rows))))
                 } else {
-                    Box::new(move || Cow::Borrowed(layer))
+                    Box::new(move || Ok(Cow::Borrowed(layer)))
                 };
                 tensors.push(Out { name, shape, data });
             }
@@ -1867,7 +1910,7 @@ impl Trainer {
                     None => p.name.clone(),
                 },
                 shape: p.shape.clone(),
-                data: Box::new(|| p.data.to_f32()),
+                data: Box::new(|| Ok(p.data.to_f32())),
             })
             .collect();
         self.write_tensors(path, DType::F32, &tensors)
@@ -1902,19 +1945,19 @@ impl Trainer {
     /// template of the Hugging Face model in `model`. The params must be
     /// that model's, under its names, or with `merge` its params and LoRA
     /// updates, merged as [`Trainer::write_merged`] merges them. The model
-    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. The matrices are f16, or
-    /// with `small`, the weights that the model was trained with, in blocks of
-    /// 5 or 4 bits per value.
+    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. The
+    /// matrices are f16, or with `small`, the weights that the model was
+    /// trained with, in blocks of 5 or 4 bits per value. Params that are in a
+    /// file are read, merged and written one tensor after another.
     pub fn write_gguf(
         &self,
-        params: &[Saved],
+        params: &mut Params,
         merge: bool,
         model: &Path,
         path: &Path,
         small: Option<Weights>,
     ) -> Result<Gguf, String> {
-        self.whole_in_params()?;
-        let mine = self.own_params(params)?;
+        self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
         let updates = match merge {
             true => self.all_updates()?,
             false => Vec::new(),
@@ -1931,10 +1974,12 @@ impl Trainer {
             stored
         });
         let stored = stored.as_deref();
-        let tensors = self.named_tensors(&mine, &updates, stored, true);
+        let params = RefCell::new(params);
+        let read = self.read_of(&params);
+        let tensors = self.named_tensors(&read, &updates, stored, true);
         let small = small.map(|_| Small {
-            base: self.named_tensors(&mine, &updates, stored, false),
-            reads: self.named_reads(&mine, &updates),
+            base: self.named_tensors(&read, &updates, stored, false),
+            reads: self.named_reads(&read, &updates),
         });
         let blocks = crate::hf::write_gguf(path, model, &tensors, small.as_ref())?;
         Ok(Gguf {
@@ -1950,7 +1995,7 @@ impl Trainer {
     /// exact.
     pub fn gguf_params(
         &self,
-        mut params: Vec<Saved>,
+        params: Params,
         merge: bool,
         gguf: &Gguf,
         path: &Path,
@@ -1962,21 +2007,27 @@ impl Trainer {
             true => crate::lora::updates(&self.fwd)?,
             false => Vec::new(),
         };
+        self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
+        let params = RefCell::new(params);
         let mut held = Vec::with_capacity(self.fwd.params.len());
         for (p, info) in self.fwd.params.iter().enumerate() {
             let (names, shape) = self.file_tensors(info);
             let n: usize = shape.iter().product();
             let block = |name: &String| gguf.blocks.iter().find(|b| b.name == *name);
-            let mine = self.own_params(&params)?;
-            let all = 0..mine[p].data.len();
+            let all = 0..info.ty.elems();
             // Those that are not in blocks are in the file as they are here.
             let mut data = match updates.iter().any(|u| u.b.param == p)
                 || names.iter().all(|n| block(n).is_some())
             {
                 true => vec![0.0; all.len()],
                 false => {
-                    let data = mine[p].data.part(all.clone());
-                    merged(&self.fwd, &mine, &updates, p, all, data).into_owned()
+                    let read = |p: usize, range| {
+                        let part = params.borrow_mut().part(&self.fwd.params[p].name, range);
+                        part.map(Cow::Owned).map_err(std::io::Error::other)
+                    };
+                    let data = read(p, all.clone()).map_err(io)?;
+                    let data = merged(&self.fwd, &read, &updates, p, all, data);
+                    data.map_err(io)?.into_owned()
                 }
             };
             for (i, name) in names.iter().enumerate() {
@@ -1994,8 +2045,8 @@ impl Trainer {
             });
             // The model is not in memory a second time.
             if !updates.iter().any(|u| u.a.param == p || u.b.param == p) {
-                let done = params.iter_mut().find(|s| s.name == info.name);
-                done.into_iter().for_each(|s| s.data = SavedData::default());
+                let mut params = params.borrow_mut();
+                drop(params.take("param", &info.name, &info.ty.shape)?);
             }
         }
         Ok(held.into())
@@ -2050,35 +2101,44 @@ impl Trainer {
     /// The root params of `params`, in the program's order, after checking
     /// that they are the program's.
     fn own_params<'a>(&self, params: &'a [Saved]) -> Result<Vec<&'a Saved>, String> {
-        let mut mine = Vec::with_capacity(self.fwd.params.len());
-        for p in &self.fwd.params {
-            let s = params
-                .iter()
-                .find(|s| s.name == p.name)
-                .ok_or_else(|| format!("the checkpoint has no param `{}`", p.name))?;
-            if s.shape != p.ty.shape {
-                return Err(format!(
-                    "param `{}` has shape {:?} in the checkpoint, {:?} in the program",
-                    p.name, s.shape, p.ty.shape
-                ));
-            }
-            mine.push(s);
-        }
-        if params.len() != mine.len() {
-            return Err("the checkpoint has params the program does not".into());
-        }
-        Ok(mine)
+        self.owns(params.iter().map(|s| (&s.name[..], &s.shape[..])).collect())?;
+        let own = |p: &ParamInfo| params.iter().find(|s| s.name == p.name);
+        Ok(self.fwd.params.iter().filter_map(own).collect())
     }
 
-    /// The tensors of `mine`, the root params, under the names they give with
-    /// `from` or else their own, with `updates` merged and without their LoRA
+    /// Checks that params of these names and shapes are the root params.
+    fn owns(&self, params: Vec<(&str, &[usize])>) -> Result<(), String> {
+        for p in &self.fwd.params {
+            let (_, shape) = (params.iter().find(|s| s.0 == p.name))
+                .ok_or_else(|| format!("the checkpoint has no param `{}`", p.name))?;
+            check_shape("param", &p.name, shape, &p.ty.shape)?;
+        }
+        if params.len() != self.fwd.params.len() {
+            return Err("the checkpoint has params the program does not".into());
+        }
+        Ok(())
+    }
+
+    /// Reads the root params from `params`.
+    fn read_of<'a>(
+        &'a self,
+        params: &'a RefCell<&mut Params>,
+    ) -> impl Fn(usize, Range<usize>) -> std::io::Result<Cow<'a, [f32]>> + 'a {
+        move |p, range| {
+            let part = params.borrow_mut().part(&self.fwd.params[p].name, range);
+            part.map(Cow::Owned).map_err(std::io::Error::other)
+        }
+    }
+
+    /// The tensors of the root params, which `read` gives, under the names they
+    /// give with `from` or else their own, with `updates` merged and without their LoRA
     /// params. The values of each are made when they are written, so the
     /// model is not in memory a second time. A param is first rounded to
     /// what a quantized dtype of `stored`, one for each param, holds. Without
     /// `learned` the updates are left out and not merged.
-    fn named_tensors<'a>(
+    fn named_tensors<'a, 'b: 'a>(
         &'a self,
-        mine: &'a [&Saved],
+        read: &'a ReadParam<'b>,
         updates: &'a [Update],
         stored: Option<&'a [DType]>,
         learned: bool,
@@ -2089,16 +2149,16 @@ impl Trainer {
                 continue;
             }
             let (names, shape) = self.file_tensors(info);
-            let n = mine[p].data.len() / names.len();
+            let n = info.ty.elems() / names.len();
             for (i, name) in names.into_iter().enumerate() {
                 let range = i * n..(i + 1) * n;
                 let merge = if learned { updates } else { &[] };
                 let data = move || {
-                    let mut data = mine[p].data.part(range.clone());
+                    let mut data = read(p, range.clone())?;
                     if let Some(d) = stored.map(|s| s[p]).filter(|d| d.is_quantized()) {
-                        data = round_values(d, data.into_owned()).into();
+                        round_parts(d, data.to_mut());
                     }
-                    merged(&self.fwd, mine, merge, p, range.clone(), data)
+                    merged(&self.fwd, read, merge, p, range.clone(), data)
                 };
                 tensors.push(Out {
                     name,
@@ -2112,7 +2172,11 @@ impl Trainer {
 
     /// The `a` of each of `updates` under the name of the tensor that it
     /// adapts.
-    fn named_reads<'a>(&self, mine: &'a [&Saved], updates: &'a [Update]) -> Vec<Out<'a>> {
+    fn named_reads<'a, 'b: 'a>(
+        &self,
+        read: &'a ReadParam<'b>,
+        updates: &'a [Update],
+    ) -> Vec<Out<'a>> {
         let mut reads = Vec::new();
         for (p, info) in self.fwd.params.iter().enumerate() {
             let (names, _) = self.file_tensors(info);
@@ -2128,7 +2192,7 @@ impl Trainer {
                 reads.push(Out {
                     name,
                     shape,
-                    data: Box::new(move || mine[u.a.param].data.part(at..at + n)),
+                    data: Box::new(move || read(u.a.param, at..at + n)),
                 });
             }
         }
@@ -2143,7 +2207,8 @@ impl Trainer {
         updates: &[Update],
         dtype: DType,
     ) -> Result<(), String> {
-        self.write_tensors(path, dtype, &self.named_tensors(mine, updates, None, true))
+        let read = |p: usize, range| Ok(mine[p].data.part(range));
+        self.write_tensors(path, dtype, &self.named_tensors(&read, updates, None, true))
     }
 
     /// Writes `tensors` to a safetensors file with the characters of a model

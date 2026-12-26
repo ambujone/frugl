@@ -166,13 +166,13 @@ impl Torch {
                 name: p.name.clone(),
                 shape: p.shape.clone(),
                 data: Box::new(|| {
-                    Cow::Owned(match &p.table {
+                    Ok(Cow::Owned(match &p.table {
                         Some(t) => t.data.iter().map(|&v| v as f32).collect(),
                         None => {
                             let t = self.archive.tensor(&p.name).expect("checked above");
                             self.archive.read(t, |v| v as f32).expect("checked above")
                         }
-                    })
+                    }))
                 }),
             })
             .collect();
