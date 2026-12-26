@@ -216,6 +216,18 @@ is no dtype promotion. `validate.rs` checks the invariants and `text.rs`
 defines the `.fgir` text format, which prints and parses back to the same
 graph.
 
+You can write a graph by hand and run it.
+[mlp.fgir](compiler/mlp.fgir) is a network of two layers with its backward pass
+and one SGD step. [mlp_forward.fgir](compiler/mlp_forward.fgir) has only the
+forward pass and `frugl grad` adds the rest:
+
+```
+frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+frugl grad docs/compiler/mlp_forward.fgir --opt sgd
+```
+
+The [guide](guide.md#commands) shows what they print.
+
 ## Autodiff
 
 `crates/frugl-autodiff` is reverse mode and source to source: the backward

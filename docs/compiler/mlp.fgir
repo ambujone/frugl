@@ -2,7 +2,7 @@
 // pass and one SGD update. The values are chosen so that every forward
 // result is exact in binary floating point.
 //
-// Run: frugl run examples/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+// Run: frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
 
 param w1: f32[4,3] = [1, 0, 0, 0, 1, 0, 1, 1, 1, -1, 0, 1]
 param b1: f32[4] = [0.25, -1, 0.5, 0]

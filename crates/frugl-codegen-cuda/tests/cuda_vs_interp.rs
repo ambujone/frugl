@@ -915,7 +915,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
 fn mlp_trains_like_the_interpreter() {
     let n = check(Case {
         name: "mlp",
-        src: include_str!("../../../examples/mlp.fgir"),
+        src: include_str!("../../../docs/compiler/mlp.fgir"),
         steps: 8,
         seed: 0,
         int_bounds: &[],
@@ -2529,7 +2529,7 @@ fn planned_layout_is_bit_identical_to_no_reuse() {
         return;
     }
     let graph = |src| text::parse(src).unwrap();
-    let mlp = graph(include_str!("../../../examples/mlp.fgir"));
+    let mlp = graph(include_str!("../../../docs/compiler/mlp.fgir"));
     planned_matches_no_reuse("mlp_plan", &mlp, 4, 1, &[("lr", 0.1)]);
     let split = graph(include_str!(
         "../../frugl-codegen-c/tests/graphs/split_momentum.fgir"

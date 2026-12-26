@@ -938,12 +938,11 @@ fn a_step_that_cannot_be_split_says_why() {
 /// Running a command on a file of the wrong kind names the kinds it takes.
 #[test]
 fn wrong_file_kinds_are_named() {
-    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
-    let mlp = format!("{examples}/mlp.fgir");
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     let readme = concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md");
     let cases = [
         (
-            &["train", &mlp][..],
+            &["train", mlp][..],
             format!("error: `train` needs a .frugl program, got `{mlp}`\n"),
         ),
         (
@@ -962,7 +961,7 @@ fn wrong_file_kinds_are_named() {
 /// file, which would seem to be right.
 #[test]
 fn check_and_print_take_one_file() {
-    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     for cmd in ["check", "print"] {
         assert!(frugl(&[cmd, mlp]).status.success());
         for more in ["other.fgir", "--step"] {
@@ -1331,7 +1330,7 @@ fn plan_rows_plans_sampling_in_the_training_step() {
     );
     assert_eq!(stderr, want);
 
-    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     for (args, err) in [
         (
             &[mlp, "--rows", "2"][..],
@@ -1379,7 +1378,7 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
     assert!(stdout.ends_with(&tail), "{stdout}");
     assert!(stdout.contains("\nbudget 64.00 MiB: fits"), "{stdout}");
 
-    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     for (args, err) in [
         (
             &[mlp, "--backend", "cuda"][..],
@@ -1533,7 +1532,7 @@ fn plan_sample_checks_the_memory_of_generation() {
         "{stdout}"
     );
 
-    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     let out = frugl(&["plan", mlp, "--sample"]);
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
@@ -3408,7 +3407,7 @@ fn driver_names_the_scalars_it_sets_to_zero() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("frugl-cli-mlp-{}", std::process::id()));
-    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/mlp.fgir");
+    let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     let out = frugl(&["build", mlp, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
     let cc = Command::new(CC)
