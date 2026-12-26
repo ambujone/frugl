@@ -20,6 +20,28 @@ static IGNORED: AtomicI32 = AtomicI32::new(0);
 #[cfg(unix)]
 static WAITS: AtomicBool = AtomicBool::new(false);
 
+/// Whether the run saves what it learned, so that [`catch`] says so.
+static SAVES: AtomicBool = AtomicBool::new(true);
+
+/// Whether the run was told to end.
+pub fn pressed() -> bool {
+    PRESSED.load(Ordering::Relaxed)
+}
+
+/// As [`catch`], for a run that saves nothing.
+pub fn catch_unsaved() -> &'static AtomicBool {
+    SAVES.store(false, Ordering::Relaxed);
+    catch()
+}
+
+/// What a caught Ctrl-C prints.
+fn caught() -> &'static str {
+    match SAVES.load(Ordering::Relaxed) {
+        true => "\nsaving after this step, Ctrl-C again quits without saving\n",
+        false => "\nending after this step, Ctrl-C again quits now\n",
+    }
+}
+
 /// Prints a line to the standard error.
 pub fn tell(line: &str) {
     printed(frugl_train::tell(line));
@@ -113,7 +135,7 @@ mod sys {
 pub fn catch() -> &'static AtomicBool {
     use sys::*;
     extern "C" fn pressed(_: i32) {
-        let text = b"\nsaving after this step, Ctrl-C again quits without saving\n";
+        let text = caught();
         PRESSED.store(true, Ordering::Relaxed);
         // SAFETY: a signal handler may call these two, and `text` is as
         // long as it says.
@@ -239,7 +261,7 @@ pub fn catch() -> &'static AtomicBool {
         if event > CTRL_BREAK_EVENT || PRESSED.swap(true, Ordering::Relaxed) {
             return 0;
         }
-        eprintln!("\nsaving after this step, Ctrl-C again quits without saving");
+        eprint!("{}", caught());
         1
     }
     // SAFETY: the handler has the type that Windows calls.

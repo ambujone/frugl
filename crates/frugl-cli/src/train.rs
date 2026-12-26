@@ -1410,7 +1410,12 @@ fn train_with(
     let last = done + o.steps;
     let every = o.steps.div_ceil(20);
     // A run that saves what it learned can end early and keep it.
-    o.stop = save.is_some().then(interrupt::catch);
+    // One with an agent has processes to stop.
+    let agent = t.grpo.as_ref().is_some_and(|g| g.agent.is_some());
+    o.stop = match save.is_some() {
+        true => Some(interrupt::catch()),
+        false => agent.then(interrupt::catch_unsaved),
+    };
     // The step that the run saved last on its way.
     let kept = Cell::new(None);
     let failing = Cell::new(false);
