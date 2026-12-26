@@ -36,9 +36,9 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
   read its skill."
 - **It is yours.** Your LLM and your data stay on your computer and no bill comes for a call.
   frugl is free and open source, so you can read it, change it and keep it.
-- **Under it is a compiler.** [You write the whole model in one file](#write-the-model-yourself).
-  A GPT-2 124M step at batch 4x64 takes 2,083 MiB and 36.85 ms on a Tesla T4 against 2,607
-  MiB and 41.3 ms with PyTorch 2.16 and `torch.compile` ([the test](docs/guide.md#cuda)).
+- **Under it is a compiler.** [You write the whole model in one file](#write-the-model-yourself)
+  and know the memory before you train. A GPT-2 124M step at batch 4x64 takes 2,083 MiB on a
+  Tesla T4 against 2,607 MiB with PyTorch 2.16 and `torch.compile` ([the test](docs/guide.md#cuda)).
 
 Star the repo to find it again.
 
