@@ -418,8 +418,14 @@ fn empty_folder(o: &Options) -> Result<(), String> {
             "{shown} is a file and --job writes a folder. Use another name:\n  {}",
             other.command()
         )),
-        Err(e) => Err(crate::file_error(&o.out, &e)),
+        Err(e) => Err(no_folder(&o.out, &e)),
     }
+}
+
+/// The error `e` for the folder `out` that cannot be written.
+fn no_folder(out: &Path, e: &std::io::Error) -> String {
+    let e = crate::file_error(out, e);
+    format!("{e}. Name a folder in another place with -o")
 }
 
 /// Creates the folder and fills it with `write`. If that fails there is no
@@ -427,7 +433,7 @@ fn empty_folder(o: &Options) -> Result<(), String> {
 fn fill(o: &Options, write: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let out = &o.out;
     let there = out.is_dir();
-    std::fs::create_dir_all(out).map_err(|e| crate::file_error(out, &e))?;
+    std::fs::create_dir_all(out).map_err(|e| no_folder(out, &e))?;
     // Another run may have filled the folder while this one read its rows. Its
     // files stay: only one run can create the program, before all else.
     empty_folder(o)?;
@@ -791,12 +797,18 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let model = o.model.as_deref().unwrap_or(MODEL);
     let from = hub::local(model, hub::Need::Model)?;
     let dir = Path::new(&from);
-    if !dir.join("config.json").is_file() {
+    if dir.is_file() || !dir.try_exists().unwrap_or(true) {
+        let what = if dir.is_file() {
+            "is a file"
+        } else {
+            "is not here"
+        };
         return Err(format!(
-            "--model {model} is not a Hugging Face model's id, such as {MODEL}, or a directory \
-             with its files"
+            "--model {model} {what}. Give the folder that has the model's files or a Hugging Face \
+             model's id, such as {MODEL}"
         ));
     }
+    hub::whole(dir, hub::Need::Model)?;
     let reads = crate::serve::longest_context(&from)?;
     if let (Some(t), Some(most)) = (o.context, reads)
         && t > most

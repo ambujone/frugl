@@ -409,6 +409,9 @@ fn fetch(
 /// How to get model `id` to `dir` on a computer without internet. The files
 /// of Hugging Face's library are links, which a plain copy does not follow.
 pub fn copy_hint(id: &str, dir: &Path, need: Need) -> String {
+    if let Some(e) = closed(dir) {
+        return e;
+    }
     let lacks = missing(dir, need);
     let lacks: Vec<&str> = lacks.iter().map(String::as_str).collect();
     let links = match cfg!(windows) {
@@ -421,6 +424,44 @@ pub fn copy_hint(id: &str, dir: &Path, need: Need) -> String {
         dir.display(),
         crate::list(&lacks)
     )
+}
+
+/// Fails if the model folder `dir`, which a person gave by its path, lacks a
+/// file that `need` reads, and names each one.
+pub fn whole(dir: &Path, need: Need) -> Result<(), String> {
+    if let Some(e) = closed(dir) {
+        return Err(e);
+    }
+    let mut lacks = missing(dir, need);
+    // An index that names no weights is damaged. Its reader says how.
+    if dir.join(INDEX).is_file() {
+        lacks.retain(|f| f != WEIGHTS);
+    }
+    if lacks.is_empty() {
+        return Ok(());
+    }
+    let lacks: Vec<&str> = lacks.iter().map(String::as_str).collect();
+    Err(format!(
+        "{} lacks {}. Copy all files of the model to it. On a computer with internet \
+         `frugl download OWNER/NAME` prints the folder that has them",
+        dir.display(),
+        crate::list(&lacks)
+    ))
+}
+
+/// The error for the folder `dir` if it is there and this user may not open
+/// it. `frugl download` makes folders that only their user can open, so
+/// another user's copy can be closed too.
+fn closed(dir: &Path) -> Option<String> {
+    let e = std::fs::metadata(dir.join("config.json")).err()?;
+    (e.kind() == std::io::ErrorKind::PermissionDenied).then(|| {
+        format!(
+            "{}. You may not open this folder. Copy the model to a folder of your own, or let \
+             the user who owns it run `chmod -R a+rX {}`",
+            crate::file_error(dir, &e),
+            crate::shell_arg(&dir.display().to_string())
+        )
+    })
 }
 
 /// The files with the weights of model `id`. Their index is in `dir`
@@ -731,8 +772,8 @@ impl Hub {
         }
         let mut child = c.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Miss::NotAsked(
-                "frugl downloads models with curl, which is not installed. Install curl and \
-                 run this again"
+                "frugl downloads models with curl, which is not installed. With internet: \
+                 install curl and run this again"
                     .into(),
             ),
             _ => Miss::Other(format!("curl: {}", frugl_train::io_message(&e))),

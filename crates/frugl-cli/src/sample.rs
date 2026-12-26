@@ -135,6 +135,19 @@ enum Rows<'a> {
 
 /// The params of the file `load`. Notes those that it does not hold.
 pub fn open_params(t: &frugl_train::Trainer, load: &Path) -> Result<frugl_train::Params, String> {
+    if load
+        .metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        let from = match load.file_name().is_some_and(|n| n == "model.safetensors") {
+            true => "Copy it from the folder that `frugl download MODEL` prints",
+            false => "`frugl train` writes this file with --save",
+        };
+        return Err(format!(
+            "{}: No such file or directory. {from}",
+            load.display()
+        ));
+    }
     let params = t.open_from(load)?;
     if let Some(line) = missing_line(t, &params) {
         eprintln!("note: {line}");

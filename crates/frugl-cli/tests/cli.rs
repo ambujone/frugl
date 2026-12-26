@@ -1060,7 +1060,7 @@ fn file_errors_leave_out_the_error_code() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
-        format!("error: {}\n", missing("nope.bin"))
+        "error: nope.bin: No such file or directory. `frugl train` writes this file with --save\n"
     );
 }
 
@@ -8297,6 +8297,163 @@ fn one_copied_folder_trains_without_a_network() {
     std::fs::rename(folder.join("model"), &cache).unwrap();
     std::fs::remove_file(cache.join("tokenizer.json")).unwrap();
     fails("tokenizer.json");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// On a computer without internet a file that was not copied is the usual
+/// mistake. Each error names the file and says where it comes from.
+#[test]
+fn a_forgotten_file_is_named_with_what_to_do() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-forgot-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let rows = (0..30).map(|i| format!("ping {i},a\nsea {i},b\n"));
+    let table = format!("text,label\n{}", rows.collect::<String>());
+    std::fs::write(dir.join("data.csv"), table).unwrap();
+    // No curl is on this PATH.
+    let run = |command: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(command.split_whitespace())
+            .current_dir(&dir)
+            .env("PATH", dir.join("nothing"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env_remove("HF_HUB_OFFLINE")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8(out.stderr).unwrap())
+    };
+    let fails = |command: &str, want: &str| {
+        let (ok, err) = run(command);
+        assert!(!ok && err.contains(want), "{command}: {err}");
+    };
+    // Runs `check` while `file` has another name.
+    let without = |file: &str, check: &dyn Fn()| {
+        let (file, kept) = (dir.join(file), dir.join("kept"));
+        std::fs::rename(&file, &kept).unwrap();
+        check();
+        std::fs::rename(&kept, &file).unwrap();
+    };
+
+    let new = "new data.csv --job labels --steps 1 -o ai --model";
+    // Windows has a curl that it finds without the PATH.
+    if cfg!(unix) {
+        fails(
+            &format!("{new} some/model"),
+            "With internet: install curl and run this again.\n",
+        );
+    }
+    fails(
+        &format!("{new} ./modle"),
+        "--model ./modle is not here. Give the folder that has the model's files",
+    );
+    fails(
+        &format!("{new} model/config.json"),
+        "--model model/config.json is a file. Give the folder that has the model's files",
+    );
+    let from = "Copy all files of the model to it. On a computer with internet \
+                `frugl download OWNER/NAME` prints the folder that has them";
+    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
+        without(&format!("model/{file}"), &|| {
+            fails(
+                &format!("{new} model"),
+                &format!("model lacks {file}. {from}"),
+            )
+        });
+    }
+    without("model/tokenizer_config.json", &|| {
+        let lacks = "model lacks tokenizer_config.json or chat_template.jinja. ";
+        fails(&format!("{new} model"), &format!("{lacks}{from}"));
+    });
+    // No folder can take the name of a link that leads nowhere.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("nowhere/else", dir.join("link")).unwrap();
+        for out in ["-o link", "-o data.csv/ai"] {
+            fails(
+                &(new.replace("-o ai", out) + " model"),
+                "Name a folder in another place with -o",
+            );
+        }
+    }
+    assert!(!dir.join("ai").exists());
+
+    let (ok, err) = run(&format!("{new} model"));
+    assert!(ok, "{err}");
+    let with = "--tokenizer ai/tokenizer.json --backend interp";
+    let train = format!("train ai/job.frugl {with} --save ai/l.safetensors");
+    let score = format!("score ai/job.frugl --load ai/l.safetensors {with}");
+    let chat = format!("chat ai/job.frugl --load ai/l.safetensors {with}");
+    let writes = "ai/l.safetensors: No such file or directory. `frugl train` writes this file";
+    fails(&score, writes);
+    fails(&chat, writes);
+    fails(
+        &score.replace("l.safetensors", "gone/model.safetensors"),
+        "model.safetensors: No such file or directory. Copy it from the folder that `frugl download",
+    );
+    let (ok, err) = run(&train);
+    assert!(ok, "{err}");
+    without("ai/tokenizer.json", &|| {
+        for command in [&train, &score, &chat] {
+            let of_model = "tokenizer.json: No such file or directory. It is a file of the \
+                            model. Copy it from the folder that `frugl download MODEL` prints";
+            fails(command, of_model);
+        }
+    });
+    for file in ["ai/train.jsonl", "ai/val.jsonl"] {
+        let whole = "so copy the whole folder of the program";
+        without(file, &|| fails(&score, whole));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `frugl download` makes folders that only their user can open. In a copy
+/// that belongs to another user no file is missing, so the error says that.
+#[cfg(unix)]
+#[test]
+fn a_model_that_another_user_copied_is_not_called_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("frugl-cli-closed-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let cached = dir.join("cache/frugl/hf/some/model");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::rename(dir.join("model"), &cached).unwrap();
+    let mode = |m| std::fs::set_permissions(&cached, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    if std::fs::metadata(cached.join("config.json")).is_ok() {
+        eprintln!("skipping: root opens every folder");
+        mode(0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    let rows = (0..30).map(|i| format!("ping {i},a\nsea {i},b\n"));
+    let table = format!("text,label\n{}", rows.collect::<String>());
+    std::fs::write(dir.join("data.csv"), table).unwrap();
+    let by_path = cached.display().to_string();
+    for args in [
+        &["chat", "some/model"][..],
+        &[
+            "new", "data.csv", "--job", "labels", "-o", "ai", "--model", &by_path,
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .current_dir(&dir)
+            .env("HF_HUB_OFFLINE", "1")
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .output()
+            .unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        let want = format!(
+            "{by_path}: Permission denied. You may not open this folder. Copy the model to a \
+             folder of your own, or let the user who owns it run `chmod -R a+rX {by_path}`"
+        );
+        assert!(err.contains(&want) && !err.contains("lacks"), "{err}");
+    }
+    mode(0o700);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

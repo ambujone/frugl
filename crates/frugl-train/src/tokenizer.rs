@@ -213,7 +213,15 @@ impl Tokenizer {
     /// too, as transformers' `generate` does.
     pub fn read(path: &Path) -> Result<Tokenizer, String> {
         let err = |e: String| format!("{}: {e}", path.display());
-        let bytes = std::fs::read(path).map_err(|e| err(crate::io_message(&e)))?;
+        let bytes = std::fs::read(path).map_err(|e| {
+            let of_model = path.file_name().is_some_and(|n| n == "tokenizer.json");
+            err(match e.kind() == std::io::ErrorKind::NotFound && of_model {
+                true => "No such file or directory. It is a file of the model. Copy it from the \
+                         folder that `frugl download MODEL` prints"
+                    .into(),
+                false => crate::io_message(&e),
+            })
+        })?;
         let json = bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{');
         if !json {
             return Tokenizer::parse(&bytes).map_err(err);

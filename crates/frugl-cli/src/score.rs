@@ -197,6 +197,23 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             files.asked().display()
         ));
     }
+    if kind.as_deref() == Some("jsonl") {
+        // These come with the program, unless an option names another file.
+        let train = o.data.is_none().then_some(&files.train);
+        let own = train
+            .into_iter()
+            .chain(files.test.iter().filter(|_| test.is_none()));
+        if let Some(f) = own
+            .into_iter()
+            .find(|f| f.try_exists().is_ok_and(|there| !there))
+        {
+            return Err(format!(
+                "{}: No such file or directory. {path} learns from it or is tested with it, so \
+                 copy the whole folder of the program",
+                f.display()
+            ));
+        }
+    }
     o.pick_backend(false);
     if kind.as_deref() == Some("jsonl") {
         return score_chats(o, src, m, &files, &opts);
