@@ -847,6 +847,16 @@ fn questions(pairs: &[Pair]) -> Vec<(&str, String)> {
         .collect()
 }
 
+/// Writes the JSON lines `rows` to `out`. The report goes to the standard
+/// output after them, so a new file must not take the place of that one.
+fn write_rows(out: &Path, rows: &str) -> Result<(), String> {
+    if out == Path::new("/dev/stdout") {
+        print!("{rows}");
+        return Ok(());
+    }
+    frugl_train::write_bytes(out, rows.as_bytes())
+}
+
 impl Answered {
     fn report(self, files: &Files, opts: &Options) -> Result<(), String> {
         let known: HashSet<String> = (self.train.iter())
@@ -884,7 +894,7 @@ impl Answered {
             .collect();
         if let Some(out) = opts.out {
             let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
-            frugl_train::write_bytes(out, lines.as_bytes())?;
+            write_rows(out, &lines)?;
         }
         let report = Report {
             rows: &rows,
