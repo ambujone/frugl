@@ -130,6 +130,7 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - `frugl train` and `frugl build` no longer hang on names such as `rate_` or `long`.
 - frugl trains where its cache folder cannot hold the compiled step and says how to set another one.
 - Training on a CPU is faster for models that train the weight of a norm such as RMSNorm.
+- Your training on an NVIDIA GPU starts sooner, the first time and each time after it. frugl reads the weights faster and all CPU cores compile the step. The numbers are the same bit for bit.
 - On an NVIDIA GPU training starts sooner after you edit your model: only the GPU code that changed is compiled again.
 - The test of `frugl app` never asks a question that the training data has in other letters or spacing.
 - Training starts again after a system update that removed a library of a cached step: frugl compiles the step again.
