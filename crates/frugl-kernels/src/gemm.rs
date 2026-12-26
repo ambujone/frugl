@@ -9,8 +9,8 @@ use std::cell::Cell;
 use std::ops::Range;
 
 /// The rows and columns of the block that a kernel keeps in registers.
-const MR: usize = 6;
-const NR: usize = 16;
+pub const MR: usize = 6;
+pub const NR: usize = 16;
 
 /// The products of each element that one pass adds, and the rows and
 /// columns of a tile. A packed block of A fits in the second cache and a
@@ -136,6 +136,21 @@ unsafe fn kernel_avx2(kc: usize, a: Rows, b: *const f32, c: *mut f32, ldc: usize
             let c = c.add(r * ldc);
             _mm256_storeu_ps(c, v[0]);
             _mm256_storeu_ps(c.add(8), v[1]);
+        }
+    }
+}
+
+/// Writes element `(r, c)` of a matrix to `(c, r)` of another one. The rows
+/// of one are `lf` apart and those of the other `lt`.
+///
+/// # Safety
+///
+/// Both matrices lie in their buffers.
+pub unsafe fn turn(from: *const f32, lf: usize, [rows, cols]: [usize; 2], to: *mut f32, lt: usize) {
+    for c in 0..cols {
+        for r in 0..rows {
+            // SAFETY: as the caller says.
+            unsafe { *to.add(c * lt + r) = *from.add(r * lf + c) };
         }
     }
 }

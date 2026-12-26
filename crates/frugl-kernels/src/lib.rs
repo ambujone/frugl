@@ -16,7 +16,7 @@ mod value;
 
 pub use blas::{Blas, Sgemm};
 use frugl_ir::DType;
-use frugl_sched::{Conv, Gemm, Kernel, KernelBody, KernelProgram, Limit};
+use frugl_sched::{Conv, ConvOf, Gemm, Kernel, KernelBody, KernelProgram, Limit};
 use gemm::Product;
 use loops::Loops;
 use pool::Pool;
@@ -59,7 +59,9 @@ pub struct Step {
 enum Ready {
     Loops(Vec<Loops>),
     Gemm(Box<Gemm>, Places),
-    Conv(Box<Conv>, [u64; 3]),
+    /// The arena offsets of the args, of the room for packed filters and of
+    /// the result.
+    Conv(Box<Conv>, [u64; 3], u64),
 }
 
 /// The arena offsets of the matrices of a GEMM, of the scales of B and of
@@ -208,12 +210,25 @@ impl Step {
             }
             // SAFETY: as above.
             Ready::Gemm(g, at) => unsafe { self.gemm(g, at, arena, &bad) },
-            Ready::Conv(c, at) => {
+            Ready::Conv(c, args, out) => {
                 let split = c.work() >= self.min_flops;
+                // SAFETY: the filters and the room lie in the arena, and the
+                // threads start later.
+                let tiled = unsafe {
+                    let f = std::slice::from_raw_parts(arena.at(args[1]), c.elems()[1]);
+                    let tiled = conv::tiled(c, f);
+                    if tiled && c.of != ConvOf::Weight {
+                        let room = arena.at(args[2]);
+                        let room = std::slice::from_raw_parts_mut(room, c.room_elems());
+                        conv::pack_filters(c, f, room);
+                    }
+                    tiled
+                };
+                let parts = conv::parts(c, tiled, self.threads);
                 // SAFETY: as above.
-                self.rows(split, conv::parts(c), |lo, hi| unsafe {
-                    let [a, b, out] = at.map(|at| arena.at::<f32>(at));
-                    conv::run(c, [a, b], out, lo, hi)
+                self.rows(split, parts, |lo, hi| unsafe {
+                    let args = args.map(|at| arena.at::<f32>(at).cast_const());
+                    conv::run(c, tiled, self.threads, args, arena.at(*out), (lo, hi))
                 });
             }
         }
@@ -324,7 +339,11 @@ impl Ready {
             }
             KernelBody::Conv(c) => {
                 let [a, b] = c.args.map(|(b, i)| at(b) + 4 * i as u64);
-                Ready::Conv(Box::new(c.clone()), [a, b, at(c.out)])
+                let room = match c.of {
+                    ConvOf::Weight => 0,
+                    _ => at(c.room.expect("room for the packed filters")),
+                };
+                Ready::Conv(Box::new(c.clone()), [a, b, room], at(c.out))
             }
             KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
         }
