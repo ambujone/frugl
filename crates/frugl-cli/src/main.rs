@@ -4,6 +4,14 @@ use std::path::Path;
 use std::process::ExitCode;
 
 /// Prints a note to the standard error. No full disk there ends a command.
+macro_rules! eprint {
+    ($($text:tt)*) => {{
+        use std::io::Write;
+        let _ = write!(std::io::stderr(), $($text)*);
+    }};
+}
+
+/// [`eprint`] with the end of the line.
 macro_rules! eprintln {
     ($($text:tt)*) => {{
         use std::io::Write;
