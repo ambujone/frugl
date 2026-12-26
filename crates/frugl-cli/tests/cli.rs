@@ -1831,8 +1831,15 @@ fn train_runs_the_c_step_by_default() {
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("C step compiled"), "{stdout}");
         // Both check the compiler on this program before the first step.
-        let checked = "checked on a small copy of the program: 16 of 16 gradients, the updates, \
-                       the plan and its C code at -O0 with the portable GEMM\nstep  loss\n";
+        let checked = match cfg!(windows) {
+            true => {
+                "16 of 16 gradients, the updates and the plan, but not the C code\nstep  loss\n"
+            }
+            false => {
+                "checked on a small copy of the program: 16 of 16 gradients, the updates, \
+                 the plan and its C code at -O0 with the portable GEMM\nstep  loss\n"
+            }
+        };
         assert!(stdout.contains(checked), "{stdout}");
         let out = train(&std::env::var("PATH").unwrap());
         assert!(out.status.success(), "{out:?}");
