@@ -6960,6 +6960,20 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     };
     assert_eq!(asked(&table), asked(&same));
     assert!(!text.contains("counting words"), "{text}");
+    // Other names of columns look like a question, so a note says which to write.
+    for (names, noted) in [("Frage,Antwort", true), ("Question,Answer", false)] {
+        std::fs::write(&table, format!("{names}\nping,Pong.\n")).unwrap();
+        let run = score(&["--test", &table, "--no-untrained"]);
+        let err = String::from_utf8(run.stderr).unwrap();
+        let note = format!(
+            "note: line 1 of {table} counts as a question. If it names the columns, call \
+             them `question` and `answer`\n"
+        );
+        assert!(
+            run.status.success() && err.contains(&note) == noted,
+            "{names}: {err}"
+        );
+    }
 
     // Labels are also sorted by the words in the questions.
     let kinds = [("red cat", "pet"), ("old dog", "pet"), ("fast car", "ride")];

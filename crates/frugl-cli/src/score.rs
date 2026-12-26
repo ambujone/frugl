@@ -529,8 +529,17 @@ fn score_chats(
         true => {
             let text = frugl_train::read_text(asked).map_err(|e| file_error(asked, &e))?;
             let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
-            crate::app::examples::asked(&text, system.as_deref())
-                .map_err(|e| format!("{}: {}", asked.display(), e.join("\n  ")))?
+            let (chats, named) = crate::app::examples::asked(&text, system.as_deref())
+                .map_err(|e| format!("{}: {}", asked.display(), e.join("\n  ")))?;
+            if !named {
+                eprintln!(
+                    "note: line {} of {} counts as a question. If it names the columns, call \
+                     them `question` and `answer`",
+                    chats[0].line,
+                    asked.display()
+                );
+            }
+            chats
         }
         false => frugl_train::read_chats(asked)?,
     };

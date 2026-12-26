@@ -65,7 +65,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Examples, Vec<String>> {
             ));
         }
         Some('{') => chats(text),
-        Some(_) => table(text),
+        Some(_) => table(text).map(|t| t.0),
     };
     split(name, rows?)
 }
@@ -92,8 +92,9 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
     sorted_out(rows, problems)
 }
 
-/// The rows of a CSV file with two columns.
-fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
+/// The rows of a CSV file with two columns and whether its first line names
+/// them.
+fn table(text: &str) -> Result<(Vec<Row>, bool), Vec<String>> {
     // Excel writes semicolons in countries where a comma is in numbers. The
     // separator cuts every row in two, or else the first one, if the file does
     // not name it.
@@ -160,22 +161,25 @@ fn table(text: &str) -> Result<Vec<Row>, Vec<String>> {
             }),
         }
     }
-    sorted_out(rows, problems)
+    Ok((sorted_out(rows, problems)?, names.is_some()))
 }
 
 /// The rows of the CSV file `text` as conversations that start with the
-/// system message `system`.
-pub fn asked(text: &str, system: Option<&str>) -> Result<Vec<Conversation>, Vec<String>> {
+/// system message `system`, and whether the first line names the columns.
+/// Otherwise it is a row as well, since a name that frugl does not know looks
+/// like a question.
+pub fn asked(text: &str, system: Option<&str>) -> Result<(Vec<Conversation>, bool), Vec<String>> {
     let system = system.map(|s| Message::new(Role::System, s));
     let row = |r: Row| Conversation {
         line: r.line,
         messages: system.iter().cloned().chain(r.messages).collect(),
         tools: Vec::new(),
     };
-    let rows: Vec<Conversation> = table(text)?.into_iter().map(row).collect();
+    let (rows, named) = table(text)?;
+    let rows: Vec<Conversation> = rows.into_iter().map(row).collect();
     match rows.is_empty() {
         true => Err(vec!["no row has a question and its answer".into()]),
-        false => Ok(rows),
+        false => Ok((rows, named)),
     }
 }
 
