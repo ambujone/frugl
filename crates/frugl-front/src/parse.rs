@@ -85,8 +85,11 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
         t.span.hi += at;
     }
     Parser::new(src, toks.clone()).program().map_err(|mut d| {
-        if !floor_division(src, at, &toks, &mut d) {
-            braces(src, &toks, &mut d);
+        if !floor_division(src, at, &toks, &mut d)
+            && let Some(brace) = braces(src, &toks)
+            && brace.span.lo <= d.span.lo
+        {
+            return brace;
         }
         d
     })
@@ -98,8 +101,12 @@ pub(crate) fn parse_at(src: &str, at: u32) -> Result<Program, Diagnostic> {
 /// such an error.
 fn floor_division(src: &str, at: u32, toks: &[Token], d: &mut Diagnostic) -> bool {
     let text = |s: Span| &src[(s.lo - at) as usize..(s.hi - at) as usize];
-    for (i, pair) in toks.windows(2).enumerate() {
-        let (a, b) = (&pair[0], &pair[1]);
+    let near = toks.partition_point(|t| t.span.hi < d.span.lo);
+    for i in near.saturating_sub(1)..toks.len() - 1 {
+        let (a, b) = (&toks[i], &toks[i + 1]);
+        if a.span.hi > d.span.lo {
+            break;
+        }
         if d.span.lo != a.span.hi && d.span.lo != b.span.lo {
             continue;
         }
@@ -148,15 +155,15 @@ struct Open {
     indent: Option<usize>,
 }
 
-/// Names the place of the `}` that is missing or one too many, for the error
-/// `d` that this gives: often lines later, at the next `fn` or at the end of
-/// the file. The indentation shows the block that is not closed. Returns
-/// whether `d` is such an error.
-fn braces(src: &str, toks: &[Token], d: &mut Diagnostic) -> bool {
+/// Names the place of the `}` that is missing or one too many. The error that
+/// this gives comes there or often lines later, at the next `fn` or at the end
+/// of the file. An error before it has another reason. The indentation shows
+/// the block that is not closed.
+fn braces(src: &str, toks: &[Token]) -> Option<Diagnostic> {
     let count = |p| toks.iter().filter(|t| t.tok == Tok::Punct(p)).count();
     let (opened, closed) = (count("{"), count("}"));
     if opened == closed {
-        return false;
+        return None;
     }
     let mut open: Vec<Open> = Vec::new();
     // The line, its indentation, that of its statement and how many `(` and
@@ -204,16 +211,12 @@ fn braces(src: &str, toks: &[Token], d: &mut Diagnostic) -> bool {
         if opened > closed
             && let Some(o) = ends
         {
-            if last.hi > d.span.lo {
-                return false;
-            }
             let at = Span {
                 lo: last.hi,
                 hi: last.hi,
             };
             let msg = format!("expected `}}` here, found {}", describe(&t.tok));
-            *d = Diagnostic::new(at, msg).with_note(Some(o.span), "to close this `{`");
-            return true;
+            return Some(Diagnostic::new(at, msg).with_note(Some(o.span), "to close this `{`"));
         }
         match t.tok {
             Tok::Punct("(" | "[") => depth += 1,
@@ -235,22 +238,18 @@ fn braces(src: &str, toks: &[Token], d: &mut Diagnostic) -> bool {
                     && (o.as_ref())
                         .is_some_and(|o| o.line != line && o.indent.is_some_and(|i| i < margin));
                 if closed > opened && (o.is_none() || early) {
-                    if t.span.lo > d.span.lo {
-                        return false;
-                    }
                     let one = Diagnostic::new(t.span, "there is one `}` too many, remove this one");
-                    *d = match o {
+                    return Some(match o {
                         Some(o) => one.with_note(Some(o.span), "it closes this `{`"),
                         None => one,
-                    };
-                    return true;
+                    });
                 }
             }
             _ => {}
         }
         last = t.span;
     }
-    false
+    None
 }
 
 /// Whether the comment `rest` after a `//` reads as the rest of a division:
@@ -385,16 +384,20 @@ pub(crate) fn recover(src: &str) -> (Program, Vec<Diagnostic>) {
     p.bounded = true;
     let program = p.program().expect("the errors are kept");
     let mut errors = p.errors.take().unwrap_or_default();
-    let mut paired = false;
+    let mut brace = braces(&text, &toks);
     for (k, d) in errors.iter_mut().enumerate() {
         // One brace gives more than one error and the others may be real.
-        if !floor_division(&text, 0, &toks, d) && !paired && k >= unreadable {
-            paired = braces(&text, &toks, d);
+        if !floor_division(&text, 0, &toks, d)
+            && k >= unreadable
+            && let Some(b) = brace.take_if(|b| b.span.lo <= d.span.lo)
+        {
+            *d = b;
         }
     }
-    let line = |d: &Diagnostic| src[..d.span.lo as usize].matches('\n').count();
-    let mut lines = HashSet::new();
-    errors.retain(|d| lines.insert(line(d)));
+    let lines: Vec<usize> = src.match_indices('\n').map(|(at, _)| at).collect();
+    let line = |d: &Diagnostic| lines.partition_point(|&at| at < d.span.lo as usize);
+    let mut seen = HashSet::new();
+    errors.retain(|d| seen.insert(line(d)));
     errors.truncate(MAX_ERRORS);
     (program, errors)
 }
