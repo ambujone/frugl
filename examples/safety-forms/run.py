@@ -135,7 +135,7 @@ def main():
     for name in ("train", "val"):
         shutil.copy(f"{job}/data/{name}.jsonl", f"base/{name}.jsonl")
     shutil.copy(f"{job}/train.frugl", "base/job.frugl")
-    sh(["frugl", "new", "base/config.json", "--chat", "--batch", "1", "--context", "2048", "-o", "base/ask.frugl"])
+    sh(["frugl", "new", "base/config.json", "--chat", "--batch", "1", "--context", "4096", "-o", "base/ask.frugl"])
     with open(f"{job}/train.frugl", encoding="utf-8") as f:
         planned = int(re.search(r"const STEPS = (\d+);", f.read())[1])
 
@@ -160,7 +160,7 @@ def main():
             sys.exit(f"STOPPED after the check: {score} and the early mark is {marks['early']}. Do not start it again "
                      "with other settings.")
         done, each = progress(job)
-        fits = done + int((LIMIT - state["seconds"] - 120) / each)
+        fits = done + max(0, int((LIMIT - state["seconds"] - 120) / each))
         print(f"{score} is over the early mark. {done} steps are done, a step takes {each:.2f} s and {fits} fit in two hours.")
         keep(checked=True, steps=min(planned, fits))
     set_steps(state["steps"])
@@ -171,6 +171,12 @@ def main():
         keep(seconds=state["seconds"] + train(job, state["steps"] - done, LIMIT - state["seconds"]))
     os.makedirs(f"{job}/out/adapter", exist_ok=True)
     sh(["frugl", "export", "base/job.frugl", "--load", f"{job}/out/job.ck", "-o", f"{job}/out/adapter/adapter_model.safetensors"])
+    # With the name of its model anyone can run the adapter by its own name.
+    with open(f"{job}/out/adapter/adapter_config.json", encoding="utf-8") as f:
+        config = json.load(f)
+    config["base_model_name_or_path"] = "ibm-granite/granite-4.2-3b"
+    with open(f"{job}/out/adapter/adapter_config.json", "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
     ask(job, "base/job.frugl", f"{job}/out/job.ck", "test-taught", 0)()
     if second:
         if second.wait():
