@@ -54,6 +54,7 @@ mod serve;
 mod sha256;
 mod skill;
 mod status;
+mod together;
 mod train;
 mod tune;
 mod web;
