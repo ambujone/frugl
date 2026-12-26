@@ -23,12 +23,14 @@ use std::path::{Path, PathBuf};
 
 /// The modules that frugl adapts, by the last part of their name, with the
 /// name that [`Lora`] has for each. Those of Qwen 3.5's linear attention and
-/// of a Mamba-2 go with the attention of the other layers, and some tools call
-/// the LM head `unembed_tokens`.
-const MODULES: [(&str, &str); 12] = [
+/// of a Mamba-2 go with the attention of the other layers, ZAYA makes its
+/// values in two modules and some tools call the LM head `unembed_tokens`.
+const MODULES: [(&str, &str); 14] = [
     ("q_proj", "q"),
     ("k_proj", "k"),
     ("v_proj", "v"),
+    ("v_proj_current", "v"),
+    ("v_proj_delayed", "v"),
     ("in_proj_qkv", "q"),
     ("in_proj", "q"),
     ("o_proj", "o"),

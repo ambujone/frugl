@@ -1,26 +1,29 @@
 """Writes what PEFT computes with adapters for a small Llama, Qwen3, Granite,
-SmolLM3, OLMo 2 and Nemotron, for the check in crates/frugl-train/tests/adapter.rs.
+SmolLM3, OLMo 2, Nemotron and ZAYA, for the check in crates/frugl-train/tests/adapter.rs.
 
     python adapter_reference.py > adapter_golden.json
 
 The base models are those of finetune_reference.py and families_reference.py,
-the Granite with a head of its own, and that of the Nemotron is here. The text is
-that of the first. The values of
+the Granite with a head of its own, that of the Nemotron is here and that of the
+ZAYA in zaya_config.json. The text is that of the first. The values of
 an adapter follow from a formula too, so the file has only the names and
 shapes of its tensors, as `save_pretrained` writes them, and its config. The
 numbers are from torch 2.16.0, transformers 5.27.1 and peft 0.22.0 on a CPU.
 """
 
 import json
+import pathlib
 import sys
 import tempfile
 
 import torch
 from families_reference import MODELS
 from finetune_reference import CONFIGS, T, base_name, build, text, windows
+from inkling2_reference import Wide
 from peft import LoraConfig, get_peft_model
 from qwen3_moe_reference import value
 from safetensors import safe_open
+from transformers.models.zaya import modeling_zaya
 
 ALL = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
 ADAPTERS = {
@@ -34,6 +37,12 @@ ADAPTERS = {
     "olmo2": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["lm_head"]},
     # PEFT adapts no `out_proj` of a Mamba-2.
     "nemotron": {"r": 4, "lora_alpha": 6, "target_modules": ALL + ["in_proj"]},
+    # Two modules make the values.
+    "zaya": {
+        "r": 4,
+        "lora_alpha": 6,
+        "target_modules": ["q_proj", "k_proj", "v_proj_current", "v_proj_delayed", "o_proj"],
+    },
 }
 CONFIGS = CONFIGS | {name: config | {"vocab_size": 64} for name, (_, config) in MODELS.items()}
 CONFIGS["nemotron"] = {
@@ -43,6 +52,7 @@ CONFIGS["nemotron"] = {
     "layers_block_type": ["linear_attention", "mlp", "full_attention", "linear_attention"],
 }
 CONFIGS["granite"] = CONFIGS["granite"] | {"tie_word_embeddings": False}
+CONFIGS["zaya"] = json.loads((pathlib.Path(__file__).parent / "zaya_config.json").read_text())
 
 
 def run(name):
@@ -52,6 +62,15 @@ def run(name):
             for n, p in model.named_parameters():
                 v = [value(n.replace("model.", "backbone."), i) for i in range(p.numel())]
                 p.copy_((torch.tensor(v, dtype=torch.float64) * 128).round().view(p.shape) / 128)
+    if name == "zaya":
+        # It casts to float32 in places. Its files hold the experts of a layer in
+        # one tensor and the biases of the router, which are no params.
+        modeling_zaya.torch = Wide()
+        with torch.no_grad():
+            for n, p in [*model.named_parameters(), *model.named_buffers()]:
+                if ".experts." in n or n.endswith("balancing_biases"):
+                    v = torch.tensor([value(n, i) for i in range(p.numel())], dtype=torch.float64)
+                    p.copy_((v * 128).round().view(p.shape) / 128)
     model = get_peft_model(model, LoraConfig(task_type="CAUSAL_LM", **ADAPTERS[name]))
     params = {n: p for n, p in model.named_parameters() if p.requires_grad}
     with torch.no_grad():

@@ -1286,5 +1286,227 @@
    4.590325355529785,
    4.4588823318481445
   ]
+ },
+ "zaya": {
+  "config": "{\"architectures\": [\"ZayaForCausalLM\"], \"model_type\": \"zaya\", \"attention_bias\": false, \"attention_dropout\": 0.0, \"cca_time0\": 2, \"cca_time1\": 2, \"head_dim\": 8, \"hidden_act\": \"silu\", \"hidden_size\": 32, \"layer_types\": [\"hybrid\", \"hybrid\", \"hybrid\"], \"lm_head_bias\": false, \"max_position_embeddings\": 512, \"moe_intermediate_size\": 16, \"num_attention_heads\": 4, \"num_experts\": 4, \"num_experts_per_tok\": 1, \"num_hidden_layers\": 3, \"num_key_value_heads\": 2, \"output_router_logits\": false, \"partial_rotary_factor\": 0.5, \"rms_norm_eps\": 0.01, \"rope_parameters\": {\"hybrid\": {\"partial_rotary_factor\": 0.5, \"rope_theta\": 100.0, \"rope_type\": \"default\"}, \"hybrid_sliding\": {\"partial_rotary_factor\": 0.5, \"rope_theta\": 10000.0, \"rope_type\": \"default\"}}, \"router_hidden_size\": 12, \"sliding_window\": null, \"tie_word_embeddings\": true, \"vocab_size\": 64}",
+  "adapter_config": "{\n  \"alora_invocation_tokens\": null,\n  \"alpha_pattern\": {},\n  \"arrow_config\": null,\n  \"astra_config\": null,\n  \"auto_mapping\": null,\n  \"base_model_name_or_path\": null,\n  \"bias\": \"none\",\n  \"corda_config\": null,\n  \"ensure_weight_tying\": false,\n  \"eva_config\": null,\n  \"exclude_modules\": null,\n  \"fan_in_fan_out\": false,\n  \"inference_mode\": true,\n  \"init_lora_weights\": true,\n  \"kasa_config\": null,\n  \"layer_replication\": null,\n  \"layers_pattern\": null,\n  \"layers_to_transform\": null,\n  \"loftq_config\": {},\n  \"lora_alpha\": 6,\n  \"lora_bias\": false,\n  \"lora_dropout\": 0.0,\n  \"lora_ga_config\": null,\n  \"megatron_config\": null,\n  \"megatron_core\": \"megatron.core\",\n  \"modules_to_save\": null,\n  \"monteclora_config\": null,\n  \"peft_type\": \"LORA\",\n  \"peft_version\": \"0.22.0\",\n  \"qalora_group_size\": 16,\n  \"r\": 4,\n  \"rank_pattern\": {},\n  \"revision\": null,\n  \"target_modules\": [\n    \"q_proj\",\n    \"v_proj_delayed\",\n    \"k_proj\",\n    \"o_proj\",\n    \"v_proj_current\"\n  ],\n  \"target_parameters\": null,\n  \"task_type\": \"CAUSAL_LM\",\n  \"trainable_token_indices\": null,\n  \"use_bdlora\": null,\n  \"use_dora\": false,\n  \"use_qalora\": false,\n  \"use_rslora\": false,\n  \"velora_config\": null\n}",
+  "tensors": {
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.v_proj_current.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.v_proj_current.lora_B.weight": [
+    8,
+    4
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.v_proj_delayed.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.0.self_attn.qkv_proj.v_proj_delayed.lora_B.weight": [
+    8,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.v_proj_current.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.v_proj_current.lora_B.weight": [
+    8,
+    4
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.v_proj_delayed.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.1.self_attn.qkv_proj.v_proj_delayed.lora_B.weight": [
+    8,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.o_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.o_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.k_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.k_proj.lora_B.weight": [
+    16,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.q_proj.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.q_proj.lora_B.weight": [
+    32,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.v_proj_current.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.v_proj_current.lora_B.weight": [
+    8,
+    4
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.v_proj_delayed.lora_A.weight": [
+    4,
+    32
+   ],
+   "base_model.model.model.layers.2.self_attn.qkv_proj.v_proj_delayed.lora_B.weight": [
+    8,
+    4
+   ]
+  },
+  "logits": [
+   -1.196915447915686,
+   -0.0868669729403257,
+   -2.7500303507727635,
+   0.9392151802040586,
+   -0.20008466694264027,
+   0.39365813559517787,
+   1.153922216164325,
+   1.8794535612875154,
+   0.6991727752965259,
+   -2.1634095882697464,
+   1.3065517177320554,
+   0.8154705759476265,
+   0.8741179066790467,
+   1.1973181064548422,
+   0.500537515032968,
+   0.9056690164192059,
+   -0.9252737408509993,
+   -0.14821036575137383,
+   0.9516456885830937,
+   1.0150589423766396,
+   -1.0736177433096399,
+   0.9834684861391924,
+   1.1432003683702117,
+   1.3919836886830401,
+   2.272107210345433,
+   -0.19471645249504124,
+   -0.7957257981436568,
+   1.6972504034742435,
+   -0.23683420136789166,
+   0.2053968065521239,
+   2.7400215562602175,
+   1.3596513319215595,
+   1.5202413863743764,
+   0.1373658714462623,
+   -0.5960221933518776,
+   -0.15115089149751254,
+   0.9108794861857021,
+   -0.5885557830678255,
+   -0.46039576122049297,
+   2.0996490179039333,
+   0.7894430089179078,
+   -3.4554794385920165,
+   -0.9231913190098525,
+   1.280235610022338,
+   -1.0198202601441788,
+   0.9635216372579812,
+   2.440634265034205,
+   -0.7408581316750803,
+   -0.8076580847838324,
+   0.6283162555357376,
+   0.6004326138944198,
+   -1.2833039303801026,
+   -2.1210135568879362,
+   -0.6267333159626702,
+   0.3881766747296659,
+   1.1806429311188111,
+   1.9404635847805836,
+   -1.5771682696471176,
+   -0.4780858749621201,
+   0.7941016294608076,
+   0.4245131696896571,
+   1.1889256936547994,
+   -0.5193110227097151,
+   1.049972265618359
+  ],
+  "greedy": [
+   1,
+   2,
+   14,
+   12,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30,
+   30
+  ],
+  "losses": [
+   4.619842529296875,
+   4.797053337097168,
+   4.617559432983398,
+   4.9830827713012695,
+   4.391843795776367,
+   4.782305717468262,
+   4.767113208770752,
+   4.956886291503906,
+   4.475656509399414,
+   4.697232723236084
+  ]
  }
 }
