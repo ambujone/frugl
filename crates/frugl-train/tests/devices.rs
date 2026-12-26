@@ -573,7 +573,7 @@ fn an_f16_overflow_on_several_cuda_devices_says_why() {
 #[test]
 fn a_batch_runs_the_gemms_of_the_step() {
     use frugl_sched::{KernelBody, Target};
-    let src = include_str!("../../../examples/smollm2/smollm2.frugl")
+    let src = include_str!("models/smollm2.frugl")
         .replacen("const L = 30;", "const L = 2; ", 1)
         .replacen("  steps ", "  accumulate 2;\n  steps ", 1);
     let m = frugl_front::compile(&src)

@@ -1,7 +1,7 @@
 """Writes what Hugging Face transformers computes for Qwen2.5-0.5B, for the
 check in crates/frugl-train/tests/qwen2.rs.
 
-    python reference.py MODEL TEXT OUT_DIR
+    python qwen2_reference.py MODEL TEXT OUT_DIR
 
 MODEL is a directory with the model's files or its name on the Hub and TEXT
 is a UTF-8 text file of at least 513 tokens. Needs torch and transformers.

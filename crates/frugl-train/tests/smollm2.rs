@@ -5,7 +5,7 @@
 //! It is ignored by default. It needs a directory DIR with
 //! `model.safetensors` and `tokenizer.json` of HuggingFaceTB/SmolLM2-135M
 //! and the `reference.bin` and `encodings.bin` that
-//! `examples/smollm2/reference.py` writes, about 2.1 GB of memory and a C
+//! `smollm2_reference.py` writes, about 2.1 GB of memory and a C
 //! compiler. docs/guide.md gives the commands and the numbers of one run.
 //!
 //! ```text
@@ -37,7 +37,7 @@ use frugl_train::{
 };
 use std::path::PathBuf;
 
-const SMOLLM2: &str = include_str!("../../../examples/smollm2/smollm2.frugl");
+const SMOLLM2: &str = include_str!("models/smollm2.frugl");
 
 fn dir() -> PathBuf {
     let dir = std::env::var_os("FRUGL_SMOLLM2_DIR").expect(

@@ -1,8 +1,8 @@
 //! `frugl new`: a training program for a Hugging Face model, written from
 //! the model's `config.json`.
 //!
-//! The program is that of `examples/smollm2/smollm2.frugl` with the sizes
-//! of the config. It covers the Llama family as transformers computes it:
+//! The program is that of `tests/models/smollm2.frugl` with the sizes of the
+//! config. It covers the Llama family as transformers computes it:
 //! `LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, which
 //! adds biases to the query, key and value projections, and
 //! `Qwen3ForCausalLM`, which applies RMSNorm to each query and key head
@@ -2172,7 +2172,7 @@ mod tests {
 
     #[test]
     fn smollm2_135m_is_the_hand_written_example() {
-        let hand = include_str!("../../../examples/smollm2/smollm2.frugl");
+        let hand = include_str!("../tests/models/smollm2.frugl");
         let src = hf_program(SMOLLM2_135M.as_bytes(), &opts()).unwrap();
         let (hand, new) = (compile(hand), compile(&src));
         assert_eq!(graphs(&hand), graphs(&new));

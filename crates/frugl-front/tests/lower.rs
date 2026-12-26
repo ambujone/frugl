@@ -9,7 +9,7 @@ use frugl_ir::{
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const GPT2: &str = include_str!("../../../examples/gpt2-124m/gpt2.frugl");
-const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
+const LLAMA: &str = include_str!("../../frugl-train/tests/models/llama.frugl");
 
 fn tiny() -> Module {
     compile(TINY).unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", TINY)))

@@ -2,7 +2,7 @@
 another model that `frugl new` writes a program for, for the checks in
 crates/frugl-train/tests/smollm2.rs.
 
-    python reference.py MODEL TEXT OUT_DIR [B T]
+    python smollm2_reference.py MODEL TEXT OUT_DIR [B T]
 
 MODEL is a directory with the model's files or its name on the Hub and TEXT
 is a UTF-8 text file of at least B * T + 1 tokens. The batch is B rows of T

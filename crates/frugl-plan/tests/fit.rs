@@ -473,7 +473,7 @@ fn a_plan_that_takes_less_outside_the_arena_is_found() {
 /// SmolLM2 scaled down to 4 layers of 64 channels: a Llama-shaped step
 /// that plans in a moment.
 fn small_llama() -> Graph {
-    let mut src = include_str!("../../../examples/smollm2/smollm2.frugl").to_string();
+    let mut src = include_str!("../../frugl-train/tests/models/smollm2.frugl").to_string();
     for (from, to) in [
         ("const V = 49152;", "const V = 512;"),
         ("const C = 576;", "const C = 64;"),
@@ -1273,7 +1273,7 @@ fn every_example_has_a_plan_that_verifies() {
 /// program does.
 #[test]
 fn a_small_copy_is_planned_like_the_program() {
-    let src = include_str!("../../../examples/tinystories/stories.frugl");
+    let src = include_str!("../../frugl-train/tests/models/stories.frugl");
     let whole = example_step(src);
     let small = frugl_front::shrink(src, 300_000, || true).unwrap();
     let small = frugl_autodiff::build_template_step(

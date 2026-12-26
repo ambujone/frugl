@@ -613,8 +613,14 @@ fn programs_need_their_mask() {
     for (file, softmax) in [
         ("examples/tiny/tiny.frugl", "softmax(abs(q @ k.T"),
         ("docs/teach/names.frugl", "softmax(abs(query @ key.T"),
-        ("examples/tinystories/llama.frugl", "softmax(abs(s"),
-        ("examples/smollm2/smollm2.frugl", "softmax(abs(s"),
+        (
+            "crates/frugl-train/tests/models/llama.frugl",
+            "softmax(abs(s",
+        ),
+        (
+            "crates/frugl-train/tests/models/smollm2.frugl",
+            "softmax(abs(s",
+        ),
     ] {
         let src = std::fs::read_to_string(format!("{root}{file}")).unwrap();
         assert_eq!(at(&src), None, "{file}");

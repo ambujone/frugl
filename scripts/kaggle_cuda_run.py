@@ -368,7 +368,7 @@ def overlap(said):
         slow.append("SmolLM2 LoRA")
     for name, program in [
         ("GPT-2", "examples/gpt2-124m/gpt2.frugl"),
-        ("SmolLM2", "examples/smollm2/smollm2.frugl"),
+        ("SmolLM2", "crates/frugl-train/tests/models/smollm2.frugl"),
     ]:
         base, new, one = [], [], []
         for turn in range(3):
