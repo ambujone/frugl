@@ -38,7 +38,7 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
   is called with) and inlining every call and unrolling static loops.
   `examples/gpt2-124m/gpt2.frugl` is GPT-2 124M with AdamW,
   `examples/tiny/tiny.frugl` the same model at toy size and
-  `examples/tinystories/llama.frugl` a small Llama.
+  `crates/frugl-train/tests/models/llama.frugl` a small Llama.
   It also formats a program and tells an editor the shapes of one that is
   half typed, for `frugl fmt` and `frugl lsp`.
 - `frugl-autodiff`: reverse-mode autodiff on Graph IR (VJP rules, the

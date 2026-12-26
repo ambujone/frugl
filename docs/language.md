@@ -18,7 +18,7 @@ derives the backward pass from the loss.
 
 The examples on this page were checked with `frugl check`. The full
 programs to read next are [examples/tiny/tiny.frugl](../examples/tiny/tiny.frugl)
-(GPT-2 at toy size) and [examples/tinystories/llama.frugl](../examples/tinystories/llama.frugl)
+(GPT-2 at toy size) and [llama.frugl](../crates/frugl-train/tests/models/llama.frugl)
 (RMSNorm, RoPE, SwiGLU and a learning rate schedule).
 
 ## A complete program
@@ -287,7 +287,7 @@ under the same names. The names say nothing about layout: a linear weight
 must be stored as `[out, in]`, as `torch.nn.Linear` stores it. Weights split
 across several safetensors files read the same way from their index, as in
 `model Qwen2 from "model.safetensors.index.json"`.
-[smollm2.frugl](../examples/smollm2/smollm2.frugl) loads a Hugging Face
+[smollm2.frugl](../crates/frugl-train/tests/models/smollm2.frugl) loads a Hugging Face
 Llama model this way.
 
 A param whose tensor is not in the file starts from its initializer, drawn
