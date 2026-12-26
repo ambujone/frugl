@@ -164,6 +164,7 @@ impl Blas {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gemm::alone;
     use crate::value::Mem;
 
     /// `cblas_sgemm` as its definition says.
@@ -255,7 +256,7 @@ mod tests {
             assert_eq!(parts > 1, if wide { more && !threaded } else { !more });
             // SAFETY: the matrices have the sizes that `p` says.
             unsafe {
-                p.run(0, p.tiles());
+                p.run(1, &alone);
                 p.c = got.as_mut_ptr();
                 for part in (0..parts).rev() {
                     blas.run(&p, parts, part, part + 1);
