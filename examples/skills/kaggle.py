@@ -11,7 +11,7 @@ the same model untrained with examples in its prompt. The marks are in
 ../screen/MARKS.md. The script stops at the first one it misses and says which.
 """
 
-import argparse, json, os, shutil, subprocess, sys, time, urllib.request
+import argparse, json, os, re, shutil, subprocess, sys, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -64,23 +64,34 @@ def fetch(model, folder):
 
 
 def how_long(program, folder, rows, backend):
-    """How long the answers take, counted before the run and not after it."""
+    """How long an answer takes, counted before the run and not after it.
+
+    It asks the model before training, with the chat template the run needs, so a
+    missing template shows up in a minute instead of after four hours. Its answers
+    run to the 64 tokens asked for, while a trained answer stops after a few, so the
+    number it gives is on the high side.
+    """
     few = os.path.join(folder, "few.jsonl")
     with open(few, "w", encoding="utf-8") as out:
         for line in list(open(os.path.join(DATA, "sealed-chat.jsonl"), encoding="utf-8"))[:10]:
-            out.write(line)
+            row = json.loads(line)
+            row["messages"] = [m for m in row["messages"] if m["role"] != "assistant"]
+            out.write(json.dumps(row) + "\n")
+    index = os.path.join(folder, "model.safetensors.index.json")
+    weights = index if os.path.exists(index) else os.path.join(folder, "model.safetensors")
     start = time.time()
-    run([frugl(), "score", program, "--test", few, "--tokenizer", os.path.join(folder, "tokenizer.json"),
-         "--backend", backend, "--no-untrained", "-o", os.path.join(folder, "few.out.jsonl")], quiet=True)
+    run([frugl(), "sample", program, "--load", weights, "--tokenizer", os.path.join(folder, "tokenizer.json"),
+         "--backend", backend, "--prompts", few, "--tokens", "64",
+         "-o", os.path.join(folder, "few.out.jsonl")], quiet=True)
     each = (time.time() - start) / 10
-    print(f"an answer takes about {each:.1f} s, so {rows} rows take about {each * rows / 60:.0f} min")
+    print(f"an answer takes at most about {each:.1f} s, so {rows} rows take about {each * rows / 60:.0f} min")
     return each
 
 
-def with_examples(program, folder, tokenizer, args):
+def with_examples(folder, args):
     """The same model untrained, with the task in words and finished examples in its prompt."""
     served = subprocess.Popen(
-        [frugl(), "serve", program, "--tokenizer", tokenizer, "--backend", args.backend, "--port", "8099"],
+        [frugl(), "serve", folder, "--backend", args.backend, "--weights", "q4", "--port", "8099"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     out = os.path.join(folder, "prompted.jsonl")
@@ -114,14 +125,16 @@ def main():
         run([sys.executable, os.path.join(HERE, "prepare.py")])
     fetch(model, folder)
 
-    config = "model.safetensors.index.json" if os.path.exists(os.path.join(folder, "model.safetensors.index.json")) else "config.json"
     program = os.path.join(folder, "tune.frugl")
-    run([frugl(), "new", os.path.join(folder, config), "--chat", "--lora", "16", "--weights", "q4",
+    run([frugl(), "new", os.path.join(folder, "config.json"), "--chat", "--lora", "16", "--weights", "q4",
          "--batch", "8", "--context", "256", "-o", program])
     shutil.copy(os.path.join(DATA, "train-chat.jsonl"), os.path.join(folder, "train.jsonl"))
     shutil.copy(os.path.join(DATA, "val-chat.jsonl"), os.path.join(folder, "val.jsonl"))
-    text = open(program, encoding="utf-8").read().replace("  steps     200;", f"  steps     {steps};")
-    open(program, "w", encoding="utf-8").write(text.replace("  budget    none;", "  budget    13GiB;"))
+    text, steps_set = re.subn(r"\n  steps *\d+;", f"\n  steps     {steps};", open(program, encoding="utf-8").read(), 1)
+    text, budget_set = re.subn(r"\n  budget *[^;]+;", "\n  budget    13GiB;", text, 1)
+    if not steps_set or not budget_set:
+        raise SystemExit(f"{program} has no `steps` or no `budget` line to set")
+    open(program, "w", encoding="utf-8").write(text)
 
     each = how_long(program, folder, 500, args.backend)
     if not args.rehearse and each * 1000 / 3600 > HOURS / 2:
@@ -139,7 +152,7 @@ def main():
          "--test", os.path.join(DATA, "sealed-chat.jsonl"), "-o", answers])
     run([sys.executable, os.path.join(HERE, "score.py"), answers, "--out", os.path.join(folder, "sealed.json")])
     numbers = json.load(open(os.path.join(folder, "sealed.json"), encoding="utf-8"))
-    prompted = with_examples(program, folder, tokenizer, args)
+    prompted = with_examples(folder, args)
     run([sys.executable, os.path.join(HERE, "baseline.py"), "--sealed"])
     simple = json.load(open(os.path.join(DATA, "baseline-sealed.json"), encoding="utf-8"))
     best = max(simple.values())
