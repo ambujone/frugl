@@ -18,6 +18,9 @@ pub trait Link: Send + Sync {
     /// The next message, of at most `most` bytes. An error says why the other
     /// computer is gone.
     fn recv(&self, most: usize) -> Result<Vec<u8>, String>;
+    /// Ends the link after what was sent, so that the other computer does not
+    /// wait for more.
+    fn close(&self);
 }
 
 /// The other computer of a run.
@@ -42,6 +45,9 @@ impl std::fmt::Debug for Pair {
 
 /// The most bytes of the first message.
 const HELLO: usize = 64 << 10;
+
+/// The most microseconds that a batch counts for, 12 days.
+const SLOWEST: u64 = 1 << 40;
 
 /// Adds `w` to the digest `h`.
 fn mix(h: u64, w: u64) -> u64 {
@@ -109,6 +115,8 @@ pub(super) struct Parts {
     /// The batches of each part.
     pub(super) split: [usize; 2],
     pair: Option<Pair>,
+    /// The last step of the run.
+    last: u64,
 }
 
 /// The cut of `n` batches that ends first if a batch takes `times` on each
@@ -124,6 +132,10 @@ fn cut_by_speed(n: usize, times: [u64; 2]) -> [usize; 2] {
 fn too_soon(e: String) -> String {
     format!("the other computer left before the first step: {e}")
 }
+
+/// The error of the computer that joined if the two hold different models.
+const PARTED: &str = "the two computers round the update differently, so they no longer hold the \
+                      same model. The other one goes on alone";
 
 /// `[2, 2]` as `2,2`, as `--parts` reads it.
 fn written([a, b]: [usize; 2]) -> String {
@@ -195,9 +207,14 @@ impl Native<'_> {
         let n = self.t.accumulate;
         self.t.check_parts(o.parts)?;
         let half = [n - n / 2, n / 2];
+        let last = done + o.steps;
         let Some(pair) = &o.pair else {
             let split = o.parts.unwrap_or(half);
-            self.parts = Some(Parts { split, pair: None });
+            self.parts = Some(Parts {
+                split,
+                pair: None,
+                last,
+            });
             return Ok(());
         };
         let asked = self.agree(pair, o, done)?;
@@ -210,7 +227,7 @@ impl Native<'_> {
                 let other = other
                     .try_into()
                     .map_err(|_| "the other computer sent no time")?;
-                let other = u64::from_le_bytes(other);
+                let other = u64::from_le_bytes(other).clamp(1, SLOWEST);
                 cut_by_speed(
                     n,
                     if pair.first {
@@ -232,6 +249,7 @@ impl Native<'_> {
         self.parts = Some(Parts {
             split,
             pair: Some(pair.clone()),
+            last,
         });
         Ok(())
     }
@@ -302,7 +320,7 @@ impl Native<'_> {
             self.step(done + 1, 1, 1.0, &batch)?;
             took = start.elapsed().as_micros() as u64;
         }
-        Ok(took.clamp(1, 1 << 40))
+        Ok(took.clamp(1, SLOWEST))
     }
 
     /// Runs `batches` as those after the first `before` of step `k`.
@@ -336,7 +354,7 @@ impl Native<'_> {
     ) -> Result<f64, (usize, String)> {
         let start = Instant::now();
         let parts = self.parts.as_mut().expect("the step has parts");
-        let (split, pair) = (parts.split, parts.pair.take());
+        let (split, pair, last) = (parts.split, parts.pair.take(), k == parts.last);
         let (first, second) = batches.split_at(split[0]);
         let mut parts = [None, None];
         let mut paired = None;
@@ -363,18 +381,16 @@ impl Native<'_> {
                     self.parts.as_mut().expect("the step has parts").pair = Some(pair);
                 }
                 // Their updates rounded differently. The first one goes on.
-                Ok(_) if !pair.first => {
-                    let e = "the two computers round the update differently, so they no longer \
-                             hold the same model. The other one goes on alone";
-                    return Err((0, e.into()));
-                }
+                Ok(_) if !pair.first => return Err((0, PARTED.into())),
                 Ok(_) => {
+                    pair.link.close();
                     let _ = crate::tell(&format!(
                         "note: the two computers round the update differently, so this one goes \
                          on alone from step {k}"
                     ));
                 }
                 Err(e) => {
+                    pair.link.close();
                     let _ = crate::tell(&format!(
                         "note: the other computer left: {e}. This one goes on alone from step \
                          {k}, with the same result"
@@ -410,6 +426,9 @@ impl Native<'_> {
         update.set(MICRO, batches.len() as f32);
         let loss = update.run(&[]).map_err(|e| (0, e))?;
         self.rounds += 1;
+        if last {
+            self.compare_the_end().map_err(|e| (0, e))?;
+        }
         // The first steps make things ready.
         if let (Some((ran, waited, mine)), 3) = (paired, self.rounds) {
             let s = |d: Duration| d.as_secs_f64();
@@ -429,6 +448,28 @@ impl Native<'_> {
                 self.t.mean_loss(&losses)
             }
         })
+    }
+
+    /// Compares the params after the last update. One that has left before it
+    /// said them has them from its own step.
+    fn compare_the_end(&mut self) -> Result<(), String> {
+        let parts = self.parts.as_mut().expect("the step has parts");
+        let Some(pair) = parts.pair.take() else {
+            return Ok(());
+        };
+        let params = self.params_digest().to_le_bytes();
+        pair.link.send(params.to_vec());
+        match pair.link.recv(params.len()) {
+            Ok(theirs) if theirs != params && !pair.first => Err(PARTED.into()),
+            Ok(theirs) if theirs != params => {
+                let _ = crate::tell(
+                    "note: the two computers round the last update differently, so only this one \
+                     has the model",
+                );
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The digest of the params that train.
@@ -470,6 +511,10 @@ mod tests {
             let got = got.map_err(|_| "the link ended".to_string())?;
             assert!(got.len() <= most, "{} of {most} bytes", got.len());
             Ok(got)
+        }
+
+        fn close(&self) {
+            *self.to.lock().unwrap() = None;
         }
     }
 
