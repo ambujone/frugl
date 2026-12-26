@@ -30,10 +30,11 @@
 //! `Qwen4MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
 //! of the text model in `MuseGlimmerForConditionalGeneration`, [`gpt2`] that
 //! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
-//! that of a `Dory2ForCausalLM`, whose middle block runs several times. Any program may
-//! add LoRA to the linear layers that [`Lora`] picks. In a mixture of experts
-//! those are the layers of the attention: the experts and the router stay
-//! frozen.
+//! that of a `Dory2ForCausalLM`, whose middle block runs several times.
+//! [`nemotron_h`] writes that of a `NemotronHForCausalLM`, which mixes Mamba-2
+//! layers with attention. Any program may add LoRA to the linear layers that
+//! [`Lora`] picks. In a mixture of experts those are the layers of the
+//! attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3 or Gemma 3 as a GGUF file
 //! for llama.cpp, Ollama and LM Studio.
 
@@ -50,6 +51,7 @@ mod granite;
 mod lfm3;
 mod multimodal;
 mod muse_glimmer;
+mod nemotron_h;
 mod olmo2;
 mod qwen3_5;
 mod qwen3_5_vision;
@@ -546,6 +548,9 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if dory2::is_dory2(config) {
         return dory2::program(config, o);
     }
+    if nemotron_h::is_nemotron_h(config) {
+        return nemotron_h::program(config, o);
+    }
     let c = read(config)?;
     check_window(c.window, o.context)?;
     Ok(program(&c, o))
@@ -575,6 +580,8 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
         (None, Some(lfm3::POSITIONS))
     } else if dory2::is_dory2(&j) {
         (None, Some(dory2::POSITIONS))
+    } else if nemotron_h::is_nemotron_h(&j) {
+        (None, Some(nemotron_h::POSITIONS))
     } else {
         (read(&j)?.window, None)
     };
@@ -615,9 +622,14 @@ pub fn hf_is_mixture(config: &[u8]) -> bool {
             || gemma4::is_gemma4(j)
             || muse_glimmer::is_muse_glimmer(j)
     };
-    text_config(config).is_ok_and(|j| match qwen3_5::is_qwen3_5(&j) {
-        true => qwen3_5::has_experts(&j),
-        false => !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some()),
+    text_config(config).is_ok_and(|j| {
+        if qwen3_5::is_qwen3_5(&j) {
+            return qwen3_5::has_experts(&j);
+        }
+        if nemotron_h::is_nemotron_h(&j) {
+            return nemotron_h::has_experts(&j);
+        }
+        !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some())
     })
 }
 
@@ -740,6 +752,7 @@ pub fn hf_knows(config: &[u8]) -> bool {
         || qwen3_5::is_qwen3_5(&j)
         || muse_glimmer::is_muse_glimmer(&j)
         || dory2::is_dory2(&j)
+        || nemotron_h::is_nemotron_h(&j)
     {
         return true;
     }
@@ -764,7 +777,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
-                     Lfm3ForCausalLM, Dory2ForCausalLM, GPT2LMHeadModel, \
+                     Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
                      Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \

@@ -2,21 +2,26 @@
 with the layers of Nemotron-Labs-Cascade-3-30B-A3B and Nemotron-3-Nano-4B, for
 the check in crates/frugl-train/tests/nemotron.rs.
 
-    python nemotron_reference.py > nemotron_golden.json
+    python nemotron_reference.py cascade-3 nano-4b > nemotron_golden.json
+    python nemotron_reference.py all-kinds > nemotron_kinds_golden.json
 
 It needs no weights file: value i of a tensor is `value(name, i)` of
 qwen3_moe_reference.py. Needs torch and transformers.
 
-For each program of examples/nemotron the JSON holds the `logits` of the tokens
+The models are those of nemotron_configs.json, next to this file: small ones with
+the layers of each program of examples/nemotron and one with every kind of layer
+and other sizes. For each the JSON holds the `logits` of the tokens
 (i * 7 + 3) % V in 2 rows of 20, row by row, and the 8 tokens that greedy
 decoding adds to each of `prompts`, in `greedy`. `loss` is that of the batch with
 a LoRA update of rank 16 on each linear layer that the program adapts, whose
-targets are the tokens (i * 5 + 1) % V. `grads` holds the gradient in float64 of
+targets are the tokens (i * 5 + 1) % V. In "all-kinds" that is what `frugl new`
+adapts: MLPs and shared experts too and no `out_proj`. `grads` holds the gradient in float64 of
 each LoRA tensor: its norm and 3 of its values, evenly spaced from the first.
 """
 
 import json
 import math
+import pathlib
 import sys
 
 import torch
@@ -27,20 +32,8 @@ from qwen3_moe_reference import value
 V, B, T, NEW, RANK = 32, 2, 20, 8, 16
 PROMPTS = [[3, 10, 17], [5], list(range(9, 20))]
 ADAPTED = ("in_proj", "out_proj", "q_proj", "k_proj", "v_proj", "o_proj")
-SMALL = dict(
-    vocab_size=V, hidden_size=16, num_attention_heads=4, num_key_value_heads=2, head_dim=8,
-    mamba_num_heads=4, mamba_head_dim=4, n_groups=2, ssm_state_size=4, conv_kernel=4, chunk_size=8,
-    layer_norm_epsilon=1e-5, pad_token_id=None, use_mamba_kernels=False, intermediate_size=24,
-)
-MODELS = {
-    "cascade-3": dict(
-        hybrid_override_pattern="MEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEM*EMEMEMEM*EMEMEMEME",
-        n_routed_experts=8, num_experts_per_tok=3, moe_intermediate_size=12, n_shared_experts=1,
-        moe_shared_expert_intermediate_size=20, routed_scaling_factor=2.5, norm_topk_prob=True,
-        n_group=1, topk_group=1,
-    ),
-    "nano-4b": dict(hybrid_override_pattern="M-M-M-MM-M-M*-M-M*-M-M-M*-M-M-MM*-MMM-M-M-"),
-}
+NEW_ADAPTED = ("in_proj", "q_proj", "k_proj", "v_proj", "o_proj", "up_proj", "down_proj")
+MODELS = json.loads((pathlib.Path(__file__).parent / "nemotron_configs.json").read_text())
 
 
 class Lora(torch.nn.Module):
@@ -64,9 +57,9 @@ def fill(name, t):
     t.copy_(torch.tensor(flat, dtype=torch.float32).view(t.shape))
 
 
-def build(extra):
+def build(config):
     # The other way to run the experts takes no float64.
-    config = NemotronHConfig(**SMALL, **extra, experts_implementation="eager")
+    config = NemotronHConfig(**config, pad_token_id=None, experts_implementation="eager")
     model = NemotronHForCausalLM(config).double().eval()
     with torch.no_grad():
         for name, t in [*model.named_parameters(), *model.named_buffers()]:
@@ -83,11 +76,12 @@ def build(extra):
 
 
 def main():
+    torch.set_num_threads(1)
     out = {"prompts": PROMPTS}
     n = torch.arange(B * T)
     idx, tgt = ((n * 7 + 3) % V).view(B, T), ((n * 5 + 1) % V).view(B, T)
-    for name, extra in MODELS.items():
-        model = build(extra)
+    for name in sys.argv[1:]:
+        model = build(MODELS[name])
         with torch.no_grad():
             logits = model(idx, use_cache=False, num_logits_to_keep=None).logits
             greedy = []
@@ -98,7 +92,7 @@ def main():
                 greedy.append(ids[len(prompt):])
         assert logits.shape == (B, T, V)
         for path, layer in list(model.named_modules()):
-            if path.endswith(ADAPTED):
+            if path.endswith(NEW_ADAPTED if name == "all-kinds" else ADAPTED):
                 parent, leaf = path.rsplit(".", 1)
                 setattr(model.get_submodule(parent), leaf, Lora(path.replace("model.", "backbone."), layer))
         loss = torch.nn.functional.cross_entropy(model(idx, use_cache=False).logits.view(-1, V), tgt.view(-1))
