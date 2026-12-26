@@ -72,6 +72,8 @@ def main():
         sys.exit("a test row is also in train.jsonl")
     with open(f"{folder}/answers.json", encoding="utf-8") as f:
         answers = json.load(f)
+    if list(answers) not in (["untrained", "4 examples"], ["untrained", "4 examples", "trained"]):
+        sys.exit("answers.json needs the answers of the model before training, with 4 examples and maybe after training")
     test = test[: min(map(len, answers.values()))]  # The rows that every way answered, in the order of the file.
     n = len(test)
     if n < FEWEST:
@@ -85,10 +87,14 @@ def main():
     if "trained" not in marks:
         return
     got = sum(marks["trained"])
-    ahead = got - max(sum(m) for arm, m in marks.items() if arm != "trained")
+    best = max((m for arm, m in marks.items() if arm != "trained"), key=sum)
+    ahead = got - sum(best)
+    lead = [a - b for a, b in zip(marks["trained"], best)]
+    draws = sorted(100 * sum(random.Random(i).choices(lead, k=n)) / n for i in range(2000))
     passed = 100 * got >= PASS * n and 100 * ahead >= AHEAD * n
     print(f"The marks are {PASS}% right and {AHEAD} points ahead of the best other way.")
-    print(f"The trained model has {100 * got / n:.1f}% and is {100 * ahead / n:.1f} points ahead. The job {'passed' if passed else 'did not pass'}.")
+    print(f"The trained model has {100 * got / n:.1f}% and is {100 * ahead / n:.1f} points ahead, "
+          f"{draws[50]:.1f} to {draws[1949]:.1f} in 95% of new draws of the rows. The job {'passed' if passed else 'did not pass'}.")
 
 
 if __name__ == "__main__":
