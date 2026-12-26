@@ -1,14 +1,33 @@
 # Using frugl
 
-You go from your own examples to a model that runs on your computer. This page
-has every command for it, the example programs, the data formats and the
-checkpoints. The [README](../README.md) has the short version
-and the [language reference](language.md) covers the syntax and the
-builtins. Run the commands from the folder that holds `examples`: the one you
-copied them to with Homebrew, the release you unpacked or the root of the
-repository.
+**From your own examples to an AI that you own, on your computer.** Pick your job:
 
-[How frugl compiles a model](compiler.md) explains what happens between a program and its kernels.
+| You want to | Go to |
+|---|---|
+| install frugl | [Install](#install) |
+| fine-tune an LLM on your chats | [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) |
+| train on a spreadsheet, CSV or sorted texts | [Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) |
+| know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
+| run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
+| call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
+| use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
+| train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
+| write your own loss | [Write your own loss function](write-your-own-loss.md) |
+| teach a model the facts in a handbook | [Teach a model facts](#teach-a-model-facts-from-your-own-text) |
+| know if your model learned something | [Did it learn?](#did-it-learn) |
+| find out why the loss is NaN | [When the loss turns NaN](#when-the-loss-turns-nan) |
+| use your OpenAI fine-tuning file | [You have an OpenAI fine-tuning file](#you-have-an-openai-fine-tuning-file) |
+| train without internet | [Without internet](#without-internet) |
+| use an NVIDIA card on Linux | [CUDA](#cuda) |
+| use an NVIDIA card on Windows | [Windows with WSL 2](#windows-with-wsl-2) |
+| train toward a score with a reward | [Training with a reward](#training-with-a-reward-grpo) |
+| run Claude Code on your own model | [Claude Code on your own model](claude-code.md) |
+
+The rest of this page is the reference: every command, the example programs, the data formats and the
+checkpoints. The [language reference](language.md) covers the syntax and the builtins. [How frugl
+compiles a model](compiler.md) explains what happens between a program and its kernels. Run the
+commands from the folder that holds `examples`: the one you copied them to with Homebrew, the release
+you unpacked or the root of the repository.
 
 ## Install
 
@@ -125,6 +144,15 @@ We tested these Linux steps with frugl 0.5.7 on Windows Server 2025 (build
 fine-tune of SmolLM2-135M-Instruct ran 3 steps and answered in `frugl chat`.
 `frugl serve` answered two requests.
 
+With an NVIDIA card these lines in the Ubuntu window come next. Then add
+`--backend cuda` to `frugl train`, `frugl chat` and `frugl serve`:
+
+```
+sudo apt install build-essential python3-venv
+python3 -m venv ~/.frugl-cuda
+~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12
+```
+
 NVIDIA says that CUDA works in WSL 2 with GeForce and RTX cards. Install the
 NVIDIA driver in Windows only, as
 [its guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows, and
@@ -231,70 +259,12 @@ model without training it, run
 
 ## From a data file to a model
 
-`frugl new` with `--job` goes from a file of examples to a folder that is ready
-to train. You write no program:
+[Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) has the commands and the rules for your
+file. `frugl new` takes a CSV or JSONL file and writes a folder that is ready to train:
 
 ```
 frugl new tickets.csv --job labels -o tickets
 ```
-
-It checks the rows, writes the program with sizes that fit them and prints the
-commands that train the model, score it and ask it. [Build an AI that you own](own-your-ai.md)
-goes through all of it with 60 customer reviews.
-
-| `--job` | What the model learns | The file |
-|---|---|---|
-| `labels` | sorts a text into one label of a list | a text and its label in each row |
-| `fields` | pulls fields out of a text and answers with a JSON object | a text and a column for each field |
-| `answers` | answers questions or talks in your style | a question and its answer in each row or whole conversations |
-| `tiny` | a tiny model from nothing, with no download | short questions with fixed answers or a text to continue |
-
-**The file.** A table (CSV) names its columns in the first line. A JSONL file has
-one object on each line, with the same names as keys, or one conversation as in
-[Fine-tuning on conversations](#fine-tuning-on-conversations). For `tiny` a
-`.txt` file also works: one question and its answer on each line with ` > `
-between them. If frugl cannot tell which column is which, name them with
-`--text COLUMN` and `--label COLUMN`. For `fields` you can give `--label` several
-times to pick the fields.
-
-frugl finds out whether commas, semicolons or tabs cut a table. A first line
-such as `sep=|` names any other character. Put double quotes around a text that
-has the separator or a line end in it and write a double quote inside it twice:
-`"She said ""hi"" to me"`. In a JSONL file write a number as a text, such as
-`"1.50"`, to keep it as it is.
-
-**The checks.** Each problem comes with its line: an empty text, a broken line, a
-cell too many, a quote that is not written twice, the names of the columns again
-where two files were joined, the same text with two labels. Repair the file or
-add `--skip-bad` to leave those rows out. A row with a missing quote can take the
-good rows below it with it, so frugl prints the lines of each such row, as in
-`lines 22 to 123`. It leaves out repeated rows and writes labels that differ only
-in capitals, spaces or a hyphen or underscore between two letters the same way.
-For `labels` it prints how many rows each label has. The share of the most common
-one is the score to beat.
-
-**The rows kept back.** About a tenth of the rows, from 20 to 200, go to
-`val.jsonl` for the score, with the same share of each label. If you have fewer
-than 100 rows it is a fifth of them. The same file always gives the same ones
-and the model never learns them. That goes for facts
-too: put a fact that the model has to know in several rows with other words. A
-`tiny` model learns every row, since it knows nothing but its file.
-
-**The length.** `T` comes from the longest row. A row of more than 1,024 tokens is
-left out. frugl then says which lines those are and which `--context` reads them.
-
-**A table of numbers.** These jobs read texts. If your file has numbers and short
-words, such as customers with a plan and a fee, go to
-[From a CSV table to a model](#from-a-csv-table-to-a-model).
-
-The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. `--model`
-takes another model's id or directory. The model learns with the instruction in
-`system.txt` of the folder, so ask it with the same one, as the printed command
-does. Type `/reset` before each new text or the last ones count too.
-
-**Stop and go on.** Ctrl-C, or `kill` for a run with `--detach`, ends the training and
-saves what the model learned. If the file after `--save` ends in `.ck`, frugl prints
-the command that trains the rest.
 
 **With a coding agent.** `frugl skill` prints a page that takes Claude Code, Codex,
 Cursor or another agent through these steps up to the score. Agents often do not
@@ -659,6 +629,9 @@ Training and compiling are sped up and the question was picked from 10. The
 427 MB. Many answers of a model this small are wrong.
 
 ### `frugl fit`
+
+[Will it fit on your GPU?](will-it-fit.md) has the budget for each card and what to do if a model does
+not fit.
 
 `frugl fit` without `--task` plans a full fine-tune that updates every
 weight:
@@ -2455,6 +2428,9 @@ picture.
 
 ### Fine-tuning on conversations
 
+[Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) has the commands. Here is what happens in
+them.
+
 [examples/chat](../examples/chat/chat.frugl) teaches SmolLM2-360M-Instruct
 to answer like a pirate with LoRA. Its `train.jsonl` holds 207 short
 conversations and `val.jsonl` 40 more with other questions, all written
@@ -2465,35 +2441,10 @@ chat API:
 {"messages": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Arr, the capital of France be Paris, matey, a fine port on the River Seine."}]}
 ```
 
-A message may also have the role `system`. A reply with `"weight": 0` is
-only context and the loss leaves it out. A conversation with tools
-lists them in `tools` and its replies call them in `tool_calls`, as in
-OpenAI's fine-tuning files:
-
-```
-{"tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "tool", "content": "18 degrees, clear"}, {"role": "assistant", "content": "It is 18 degrees and clear in Paris."}]}
-```
-
-The loss counts a reply's tool calls, so the model learns to make them,
-but not the results of the tools. Only the templates of Qwen3, Qwen 3.5,
-Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 and Granite 4.2 write tools. As in transformers, the
-first three write a reply that calls tools and is not the last message without the empty think
-block that the model read before it.
-
-Files for Unsloth and TRL in the ShareGPT, Alpaca or prompt and completion format
-become `messages` with one `jq` command, which `frugl new chats.jsonl --job answers
--o my-ai` prints for your file. Your settings go here:
-
-| In TRL or PEFT | In frugl |
-| --- | --- |
-| `r`, `lora_alpha` | `--lora 16 --lora-alpha 32` of `frugl new` |
-| `target_modules` | `--lora-targets q,v` or `all` |
-| `load_in_4bit` | `--weights q4`, see [QLoRA](#qlora) |
-| `per_device_train_batch_size`, `max_length` | `--batch 4 --context 512` |
-| `gradient_accumulation_steps` | `accumulate 4;` in the `train` block |
-| `max_steps`, `learning_rate` | `steps 200;` and `AdamW(lr = 2e-4)` in the `train` block |
-| `warmup_steps`, `lr_scheduler_type` | a [learning rate schedule](language.md#optimizers) in the program |
-| `lora_dropout` | `dropout(x, 0.05)` in place of `x` in the function `lora` |
+The [page on chats](fine-tune-on-your-chats.md) has the data format with tools and the table of
+settings from TRL and PEFT. The loss counts a reply's tool calls but not the results of the tools. As in
+transformers, the templates of Qwen3, Qwen 3.5 and Qwen 3.6 write a reply that calls tools and is not the
+last message without the empty think block that the model read before it.
 
 The program is the one `frugl new --chat` writes for the model, with the
 LoRA lines of [examples/lora](#lora). `--chat` reads conversations as data
@@ -3055,6 +3006,8 @@ different answers.
 
 ## Training on preferences (DPO)
 
+[Write your own loss function](write-your-own-loss.md) shows how to start with any loss.
+
 DPO teaches a model which of two replies people prefer. frugl trains it
 with LoRA from pairs of a chosen and a rejected reply, and the losses and
 weights match those of TRL's `DPOTrainer` ([compared below](#compared-with-trl)).
@@ -3242,6 +3195,8 @@ with open("arc_easy.jsonl", "w") as f:
 ```
 
 ## Serving
+
+[Use your own LLM in your app](use-your-llm-in-your-app.md) has the short way. This is every detail.
 
 `frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
 coding agent or any OpenAI client can use a model on your computer, such
@@ -3658,6 +3613,9 @@ Qwen3. A few things to know:
 
 ## Use your model in Ollama
 
+[Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) has the three commands. This is every
+detail.
+
 `frugl export --ollama` writes your model as a GGUF file, the format Ollama reads,
 and a Modelfile next to it. Then it prints the command that loads both. After
 the README's pirate fine-tune:
@@ -3884,6 +3842,8 @@ The tokens are those of your training data. In a model that learned from a
 `sorted(set(text))`, where `text` is all the text of the `data` clause.
 
 ## Models checked against transformers
+
+[The newest LLMs](newest-models.md) with their memory and commands have a page of their own.
 
 The largest difference between frugl's logits and those of transformers in
 float32, and a budget that a full fine-tune ran in. Greedy decoding gave the
@@ -5990,6 +5950,8 @@ forward value above 65504 stops the step with an error before the model
 changes.
 
 ### Several GPUs
+
+[Train an LLM on two GPUs](train-on-two-gpus.md) has the commands. This is every detail.
 
 `--devices N` trains on N GPUs of one machine, such as the two T4s of a
 Kaggle notebook:
