@@ -141,7 +141,18 @@ pub fn quantize(g: &Graph) -> (Graph, Vec<Int8State>) {
                 groups.push(Group {
                     param: p,
                     shape: [s.shape.iter().product::<usize>() / s.block, s.block],
-                    update: value(Persistent::Param(p)),
+                    whole: (g.updates.iter())
+                        .filter(|u| match u.target {
+                            Persistent::Param(q) => q == p,
+                            Persistent::State(s) => {
+                                let of = &g.states[s as usize];
+                                q[s as usize].is_none()
+                                    && of.param == Some(p)
+                                    && of.ty.shape == g.params[p as usize].ty.shape
+                            }
+                        })
+                        .map(|u| (u.target, u.value))
+                        .collect(),
                     states: Vec::new(),
                     at: 0,
                 });
@@ -153,7 +164,8 @@ pub fn quantize(g: &Graph) -> (Graph, Vec<Int8State>) {
             .push((s.codes, value(Persistent::State(s.codes))));
     }
     for x in &mut groups {
-        let last = x.states.iter().filter_map(|s| s.1).chain(x.update);
+        let states = x.states.iter().filter_map(|s| s.1);
+        let last = states.chain(x.whole.iter().map(|u| u.1));
         x.at = last.map(|v| v.index()).max().unwrap_or(0);
     }
 
@@ -231,8 +243,9 @@ struct Group {
     param: u32,
     /// The `[blocks, block]` shape its values are computed in.
     shape: [usize; 2],
-    /// The param's update value, if it has one.
-    update: Option<NodeId>,
+    /// The new values of the param and of its states of its shape that are
+    /// not stored in int8.
+    whole: Vec<(Persistent, NodeId)>,
     /// Each stored state's index and update value.
     states: Vec<(u32, Option<NodeId>)>,
     /// The original node after which the group is computed.
@@ -351,11 +364,17 @@ impl Builder<'_> {
 
     /// Computes the update of the param and the stored states of `x`.
     fn group(&mut self, x: &Group) {
-        if let Some(u) = x.update {
-            let v = self.copy_as(u.index(), x.shape);
+        // What bf16 rounds off is read from the new param and not from a copy
+        // of the update in f32.
+        let mut param = Vec::new();
+        for &(target, u) in &x.whole {
+            let v = self.copy_rec(u.index(), x.shape, &mut param.clone());
+            if let Persistent::Param(_) = target {
+                param.push((u.index(), v));
+            }
             let n = &self.g.nodes[u.index()];
             let r = self.push(Op::Reshape, vec![v], n.ty.clone(), &n.origin);
-            self.updates.push((Persistent::Param(x.param), r));
+            self.updates.push((target, r));
         }
         for &(s, u) in &x.states {
             let Some(u) = u else { continue };

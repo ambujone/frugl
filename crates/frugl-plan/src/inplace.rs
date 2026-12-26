@@ -46,7 +46,8 @@ impl fmt::Display for InPlace {
 ///
 /// Then `W` stores into `R`, every read of `B` reads `R` instead, the copy
 /// is removed and `B` is dropped from the program. Results are unchanged
-/// and `B` no longer takes transient memory.
+/// and `B` no longer takes transient memory. A copy that stays moves up to
+/// where nothing needs the old values any more.
 pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
     let mut res = InPlace::default();
     // The buffers that a copy reads or writes.
@@ -113,7 +114,39 @@ pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
         !removed[k - 1]
     });
     drop_buffers(p, &dropped);
+    copy_early(p);
     res
+}
+
+/// Moves each copy that is left up to right after the last kernel that uses
+/// the old values or makes the new ones, so that these take memory no longer.
+fn copy_early(p: &mut KernelProgram) {
+    let mut touched = vec![Vec::new(); p.buffers.len()];
+    let mut after = vec![Vec::new(); p.kernels.len()];
+    let mut kernels = Vec::with_capacity(p.kernels.len());
+    for c in 0..p.kernels.len() {
+        if let Some(copy) = copy_of(p, c) {
+            let r = copy.range();
+            let old = touched[copy.dst.index()].iter();
+            let old = old.filter(|(_, (lo, hi))| *lo < r.1 && r.0 < *hi);
+            let new = touched[copy.src.index()].iter();
+            if let Some(k) = old.chain(new).map(|x: &(usize, (isize, isize))| x.0).max() {
+                after[k].push(c);
+                for b in [copy.src, copy.dst] {
+                    touched[b.index()].push((k, r));
+                }
+                continue;
+            }
+        }
+        for (b, s) in spans(p, &p.kernels[c]) {
+            touched[b.index()].push((c, s));
+        }
+        after[c].push(c);
+    }
+    for c in after.into_iter().flatten() {
+        kernels.push(p.kernels[c].clone());
+    }
+    p.kernels = kernels;
 }
 
 /// A kernel that copies all of temp buffer `src` into

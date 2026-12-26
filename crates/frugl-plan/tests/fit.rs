@@ -703,7 +703,7 @@ fn a_llama_step_keeps_its_plans() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), both) else {
         panic!("a 1-byte budget fits")
     };
-    assert_eq!(best.total_bytes(), 1590144);
+    assert_eq!(best.total_bytes(), 1586176);
     assert_eq!(
         best.recompute.to_string(),
         "ops that cost up to 16 FLOP a byte freed in layers 2-3 and outside the layers, \
@@ -712,7 +712,7 @@ fn a_llama_step_keeps_its_plans() {
     assert_eq!(best.lowered.as_ref().unwrap().values, 31);
     assert_eq!(best.quantized.as_ref().unwrap().states.len(), 76);
     let fit = fit(&g, Some(1700000), both).unwrap();
-    assert_eq!(fit.total_bytes(), 1626752);
+    assert_eq!(fit.total_bytes(), 1626624);
     assert_eq!(
         fit.recompute.to_string(),
         "cheap ops in layers 2-3 and outside the layers, every op in layers 0-1"
