@@ -2811,7 +2811,8 @@ with 50 steps. `--grpo` writes these lines:
 Each step draws a group of B = 8 replies to each of 4 prompts, up to 64
 tokens long, all at once in the memory of the training step. The model reads
 each prompt once for its 8 replies. In a tight budget it draws fewer at once,
-which gives the same replies. A reply's advantage is how far its reward is
+which takes longer. On an NVIDIA GPU some replies can then differ, because it
+computes more than 8 at once in 16 bits. A reply's advantage is how far its reward is
 above its group's mean, in standard deviations, and
 [`batch.adv`](language.md#the-train-block) weights each of its tokens by it.
 The step then trains on each group, padded to about its longest reply. A group
@@ -3289,7 +3290,9 @@ runs alone. With `--portable-gemm` and a `seed` each reply has the same tokens
 as when its request is the only one. The other replies wait while the model
 reads a new prompt and go on before it reads the next one. All rows share the
 weights and each has a KV cache of its own. The server prints how much memory
-the rows take when it starts. It runs as many as fit in the limit above. A request that comes
+the rows take when it starts. It runs as many as fit in the limit above. With more
+than 8 rows an NVIDIA GPU computes the replies in 16 bits, which is faster and can
+change a word here and there. A request that comes
 when no other runs has the whole model for itself, as with `--rows 1`.
 
 `response_format` makes the reply JSON of your schema, with any model:

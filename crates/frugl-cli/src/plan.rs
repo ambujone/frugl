@@ -502,7 +502,7 @@ pub fn fit_run(
                 let (all, n) = (all.rows(), r.rows());
                 note = Some(format!(
                     "note: sampling {all} rows at once does not fit in the budget. The run \
-                     samples {n} at once, which gives the same replies, slower"
+                     samples {n} at once, which is slower"
                 ));
             }
             p
