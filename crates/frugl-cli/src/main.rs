@@ -78,21 +78,23 @@ fn set_signals() {
     }
 }
 
-/// Ends frugl without a panic when it cannot print, as on a full disk.
-fn end_if_print_fails() {
+/// What went wrong if `panic` is that of a `print!` that failed, as on a full
+/// disk.
+fn print_error(panic: &(dyn std::any::Any + Send)) -> Option<&str> {
+    let text = panic.downcast_ref::<String>()?;
+    let why = text.strip_prefix("failed printing to ")?;
+    Some(why.split(" (os error").next().unwrap_or(why))
+}
+
+/// Keeps the text of a panic for a `print!` that failed to itself, since
+/// [`deep`] makes an error of it.
+fn quiet_print_errors() {
     let other = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let text = info.payload().downcast_ref::<String>();
-        let Some(why) = text.and_then(|t| t.strip_prefix("failed printing to ")) else {
-            return other(info);
-        };
+    std::panic::set_hook(Box::new(move |info| match print_error(info.payload()) {
         #[cfg(unix)]
-        if why.contains("Broken pipe") {
-            end_on_closed_pipe();
-        }
-        let why = why.split(" (os error").next().unwrap_or(why);
-        interrupt::tell(&format!("error: {why}"));
-        std::process::exit(1);
+        Some(why) if why.contains("Broken pipe") => end_on_closed_pipe(),
+        Some(_) => {}
+        None => other(info),
     }));
 }
 
@@ -116,14 +118,14 @@ fn end_on_closed_pipe() {
 fn main() -> ExitCode {
     #[cfg(unix)]
     set_signals();
-    end_if_print_fails();
+    quiet_print_errors();
     detach::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         eprint!("{SHORT_USAGE}");
         return ExitCode::FAILURE;
     }
-    match run(&args) {
+    match deep(|| run(&args)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             interrupt::tell(&format!("error: {msg}"));
@@ -175,7 +177,7 @@ fn run(args: &[String]) -> Result<(), String> {
     for dir in dirs.collect::<std::collections::BTreeSet<_>>() {
         frugl_train::finish_replacing(&dir);
     }
-    deep(|| command(args))
+    command(args)
 }
 
 /// Runs the command whose name `args` start with.
@@ -259,13 +261,18 @@ fn command(args: &[String]) -> Result<(), String> {
 }
 
 /// Runs `work` on a stack that is deep enough for a program of long or nested
-/// expressions, which a script may write.
+/// expressions, which a script may write. Output that has no room, as on a
+/// full disk, is an error. What `work` started has ended by then.
 fn deep(work: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> {
     std::thread::scope(|s| {
         let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
         let run = thread.spawn_scoped(s, work);
         let run = run.map_err(|e| format!("cannot start a thread: {e}"))?;
-        (run.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        run.join()
+            .unwrap_or_else(|panic| match print_error(&*panic) {
+                Some(why) => Err(why.to_string()),
+                None => std::panic::resume_unwind(panic),
+            })
     })
 }
 
@@ -330,5 +337,30 @@ fn list(items: &[&str]) -> String {
         [] => String::new(),
         [a] => a.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A command that cannot print ends what it started, such as the server
+    /// of `frugl export --check`, and gives an error.
+    #[test]
+    fn output_without_room_is_an_error_after_the_cleanup() {
+        struct Server<'a>(&'a AtomicBool);
+        impl Drop for Server<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let ended = AtomicBool::new(false);
+        let done = super::deep(|| {
+            let _server = Server(&ended);
+            let full = "failed printing to stdout: No space left on device (os error 28)";
+            std::panic::panic_any(full.to_string())
+        });
+        assert_eq!(done, Err("stdout: No space left on device".to_string()));
+        assert!(ended.load(Ordering::Relaxed));
     }
 }
