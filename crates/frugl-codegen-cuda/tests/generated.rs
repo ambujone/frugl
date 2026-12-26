@@ -12,7 +12,7 @@ mod prompt;
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::emit;
 use frugl_ir::text;
-use frugl_plan::{cache_tables, plan_for, prepare, prepare_waiting, update_in_place};
+use frugl_plan::{plan_for, prepare_waiting, update_in_place};
 use frugl_sched::{KernelProgram, Layout, Target, schedule_for};
 use std::path::Path;
 
@@ -96,14 +96,15 @@ fn waiting() -> (KernelProgram, Layout) {
 
 /// A step that picks matrices of a table in host memory, of which the GPU
 /// caches some.
+#[cfg(target_os = "linux")]
 fn caching() -> (KernelProgram, Layout) {
     let src = "param w: q4[8,32,64] = zeros\ninput i: i32[3]\ninput x: f32[3,1,64]\n\
                %w = param(w) : q4[8,32,64]\n%c = cast(%w) : f32[8,32,64]\n\
                %i = input(i) : i32[3]\n%x = input(x) : f32[3,1,64]\n\
                %g = gather(%c, %i, axis=0) : f32[3,32,64]\n\
                %y = matmul(%x, %g, tb) : f32[3,1,32]\noutput y = %y\n";
-    let (mut p, ..) = prepare(&text::parse(src).unwrap(), Target::Cuda).unwrap();
-    let plan = cache_tables(&mut p, Target::Cuda, &["w".into()], 4).unwrap();
+    let (mut p, ..) = frugl_plan::prepare(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let plan = frugl_plan::cache_tables(&mut p, Target::Cuda, &["w".into()], 4).unwrap();
     (p, plan.layout)
 }
 
