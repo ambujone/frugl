@@ -40,6 +40,9 @@ User-visible changes in each release. A pull request that changes what users see
 - A prompt that your agent cannot read is an error before the first step and not in the middle of the run.
 - Without a C compiler, CNNs train 3 to 5 times as fast on the CPU and a model writes text up to 20 times as fast with OpenBLAS. On 4 threads of a Xeon with AVX-512 a step of the digit CNN takes 6.0 ms in place of 20.2 ms.
 - Mixtures of experts such as Qwen3-30B-A3B train and read long prompts on an NVIDIA GPU without `nvcc` again. They stopped with "cannot load a kernel: named symbol not found".
+- Write a program for Thinking Machines' Inkling-2-Mini with `frugl new`, with LoRA, q4 weights and its chat format. A small model with random weights gives the logits, the loss and the gradients of transformers. A LoRA step with 512 tokens plans 10.25 GiB on one GPU. The [guide](docs/guide.md#inkling-2-mini) has the commands.
+- Keep the params that you name out of 4 and 8 bits: `store q4 for frozen except router_w, *_gate;`.
+- `frugl sample --prompts` and `frugl score` work with models that have no KV cache.
 
 ## 0.5.14 (2026-12-25)
 
