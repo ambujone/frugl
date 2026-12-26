@@ -1,0 +1,107 @@
+{
+ "_about": "What is published about a job, looked up for the jobs whose simple method stayed under 55%. S2: the best published score of a fine-tuned model of at most about 4B weights. S3: the best published score of a large hosted model with a prompt. S4: who pays for this work today. A job with no entry here was not looked up because its simple method already scored 55% or more.",
+ "case-hold": {
+  "S2": "Legal-BERT 75.3, CaseLaw-BERT 75.4, LexLM-Large 78.5 (macro-F1 = accuracy here)",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2110.00976",
+  "S3": "GPT-4o zero-shot macro-F1 74.4, Amazon Nova Pro 72.0, gpt-3.5-turbo 59.3",
+  "S3 link": "https://arxiv.org/html/2505.02172v3",
+  "S4": "Thomson Reuters pays attorney editors to write headnotes and KeyCite treatment for Westlaw",
+  "S4 link": "https://legal.thomsonreuters.com/en-us/products/westlaw-advantage/plans-pricing"
+ },
+ "skill-spans": {
+  "S2": "ESCOXLM-R (550M) strict span-F1 62.6, JobBERT (110M) 59.7",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2402.03832",
+  "S3": "GPT-4 with five examples and a tuned prompt strict span-F1 27.8, GPT-3.5 25.0",
+  "S3 link": "https://ar5iv.labs.arxiv.org/html/2402.03832",
+  "S4": "Lightcast sells skill extraction over a 33,000-skill taxonomy built from job adverts",
+  "S4 link": "https://lightcast.io/open-skills"
+ },
+ "gene-names": {
+  "S2": "BioLinkBERT-large 85.2, PubMedBERT 84.5 (entity F1)",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2203.15827",
+  "S3": "GPT-4 57.2, ChatGPT 37.5",
+  "S3 link": "https://arxiv.org/html/2512.22738v1",
+  "S4": "SciBite (Elsevier) sells TERMite, a gene and protein recognizer, to biopharma",
+  "S4 link": "https://scibite.com/platform/termite/"
+ },
+ "fine-entities": {
+  "S2": "PL-Marker (355M) 70.9, BERT-Tagger 67.1 (span F1)",
+  "S2 link": "https://arxiv.org/html/2109.06067v5",
+  "S3": "not published for the 66-type supervised setting",
+  "S3 link": "",
+  "S4": "Google Cloud Natural Language charges per 1,000 characters for entity analysis",
+  "S4 link": "https://cloud.google.com/natural-language/pricing"
+ },
+ "multi-entities": {
+  "S2": "GLiNER-L (0.3B) 93.8, BERT-base 91.3 (span F1)",
+  "S2 link": "https://arxiv.org/html/2311.08526v1",
+  "S3": "ChatGPT zero-shot 58.1",
+  "S3 link": "https://arxiv.org/html/2511.11978v1",
+  "S4": "Babelscape sells multilingual entity recognition and linking",
+  "S4 link": "https://babelscape.com/"
+ },
+ "go-emotions": {
+  "S2": "fine-tuned BERT-base reaches 0.36 exact set match, against 0.24 for TF-IDF with a linear model",
+  "S2 link": "https://arxiv.org/html/2601.18162v1",
+  "S3": "GPT-4 zero-shot macro-F1 12.5, accuracy 34.9",
+  "S3 link": "https://arxiv.org/pdf/2403.06108",
+  "S4": "Hume AI sells an expression measurement API over a fine-grained emotion taxonomy",
+  "S4 link": "https://hume.ai/pricing"
+ },
+ "short-answers": {
+  "S2": "BERT-base accuracy 0.660 on unseen answers, 0.552 on unseen questions",
+  "S2 link": "https://www.scitepress.org/Papers/2020/94224/94224.pdf",
+  "S3": "not published for the 5-way task; GPT-4 reaches 0.744 F1 on the easier 2-way task",
+  "S3 link": "https://arxiv.org/pdf/2309.09338",
+  "S4": "ETS sells automated scoring of written answers and Gradescope sells AI-assisted grading",
+  "S4 link": "https://www.ets.org/erater.html"
+ },
+ "essay-score": {
+  "S2": "DeBERTaV3 QWK 0.784; the published work scores agreement, not the share of exactly right marks",
+  "S2 link": "https://arxiv.org/pdf/2601.02659",
+  "S3": "GPT-4o-mini QWK 0.25 to 0.58 per prompt",
+  "S3 link": "https://arxiv.org/pdf/2506.21603",
+  "S4": "ETS runs e-rater next to human raters on GRE and TOEFL writing",
+  "S4 link": "https://www.ets.org/erater.html"
+ },
+ "medical-specialty": {
+  "S2": "CLiGNet accuracy 0.362 on the leakage-free split, against 0.152 for TF-IDF with a linear model",
+  "S2 link": "https://arxiv.org/pdf/2603.22752",
+  "S3": "a 72B open model reaches 71.1% to 78.7% accuracy, far above every fine-tuned small model published on this job",
+  "S3 link": "https://arxiv.org/pdf/2509.24841",
+  "S4": "Nuance (Microsoft) sells clinical documentation and medical transcription",
+  "S4 link": "https://www.nuance.com/healthcare/medical-transcription.html"
+ },
+ "complaint-issue": {
+  "S2": "no published result for the issue label; FinBERT reaches 88.1% on the easier product label",
+  "S2 link": "https://nelscorrea.github.io/andescon2022/ANDESCON2022_neural_nlp_2350_ncorrea_paper.pdf",
+  "S3": "not published",
+  "S3 link": "",
+  "S4": "NICE and Ncontracts sell complaint classification by product and issue to regulated firms",
+  "S4 link": "https://www.nice.com/products/enlighten-ai-complaint-management"
+ },
+ "eurovoc": {
+  "S2": "DeBERTa and Legal-BERT micro-F1 72.1, against 63.4 for TF-IDF with an SVM",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2110.00976",
+  "S3": "gpt-3.5-turbo zero-shot micro-F1 32.5",
+  "S3 link": "https://ar5iv.labs.arxiv.org/html/2304.12202",
+  "S4": "the Publications Office of the EU tendered EUR 2.8M over 51 months for indexing and legal analysis of EU documents",
+  "S4 link": "https://ted.europa.eu/en/notice/366401-2022"
+ },
+ "ecthr-articles": {
+  "S2": "BERT micro-F1 71.2, against 62.6 for TF-IDF with an SVM",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2110.00976",
+  "S3": "gpt-3.5-turbo zero-shot micro-F1 55.3",
+  "S3 link": "https://ar5iv.labs.arxiv.org/html/2304.12202",
+  "S4": "the Registry of the European Court of Human Rights keeps the case-law analysis per article",
+  "S4 link": "https://ks.echr.coe.int/"
+ },
+ "scotus-issue": {
+  "S2": "CaseLaw-BERT micro-F1 76.6, against 74.0 for TF-IDF with an SVM",
+  "S2 link": "https://ar5iv.labs.arxiv.org/html/2110.00976",
+  "S3": "gpt-3.5-turbo zero-shot micro-F1 43.8",
+  "S3 link": "https://ar5iv.labs.arxiv.org/html/2304.12202",
+  "S4": "the US National Science Foundation funded the Supreme Court Database that holds these labels",
+  "S4 link": "https://scdb.la.psu.edu/online-codebook/issue"
+ }
+}
