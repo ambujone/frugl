@@ -1,0 +1,71 @@
+// A character model that chip.py turns into hardware: 2 layers of a gated
+// memory, 4-bit weights and 8-bit values, 45,440 weights.
+const V = 64;  const C = 64;  const H = 96;  const L = 2;
+const B = 32;  const T = 128;
+const STEPS = 6000;  const WARMUP = 100;
+
+fn trunc[..S](x: f32[..S]) -> f32[..S] { return (x as i32) as f32; }
+
+// The nearest whole number, with the gradient of x.
+fn whole[..S](x: f32[..S]) -> f32[..S] {
+  let near = trunc(x + where(x < 0.0, -0.5, 0.5));
+  return x - trunc(x * 1024.0) / 1024.0 + near;
+}
+
+fn clamp1[..S](x: f32[..S]) -> f32[..S] { return where(x > 1.0, 1.0, where(x < -1.0, -1.0, x)); }
+fn weight[..S](w: f32[..S]) -> f32[..S] { return whole(where(w > 0.875, 0.875, where(w < -0.875, -0.875, w)) * 8.0) / 8.0; }
+fn act[..S](x: f32[..S]) -> f32[..S] { return whole(clamp1(x) * 127.0) / 128.0; }
+fn gate[..S](x: f32[..S]) -> f32[..S] { return whole(where(x > 1.984375, 0.99609375, where(x < -1.984375, 0.00390625, 0.5 + x * 0.25)) * 256.0) / 256.0; }
+fn bias[..S](b: f32[..S]) -> f32[..S] { return whole(where(b > 4.0, 4.0, where(b < -4.0, -4.0, b)) * 256.0) / 256.0; }
+
+model Chip {
+  param emb:  f32[V, C]    = normal(0.3);
+  param wz:   f32[L, C, H] = normal(0.2);
+  param bz:   f32[L, H]    = zeros;
+  param wc:   f32[L, C, H] = normal(0.2);
+  param bc:   f32[L, H]    = zeros;
+  param wo:   f32[L, H, C] = normal(0.1);
+  param head: f32[C, V]    = normal(0.1);
+}
+
+// h = h + z * (c - h) along time.
+fn memory(z: f32[B, T, H], c: f32[B, T, H]) -> f32[B, T, H] {
+  let zt = z.permute(0, 2, 1);
+  let ct = c.permute(0, 2, 1);
+  let one = reshape(ct * 0.0 + 1.0, B, H, T, 1);
+  let s = decay_mul(one, reshape(zt, B, H, T, 1), reshape(ct, B, H, T, 1), log(1.0 - zt));
+  return reshape(s, B, H, T).permute(0, 2, 1);
+}
+
+fn forward(m: Chip, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = weight(m.emb)[idx];
+  for l in 0..L {
+    let u = act(x);
+    let z = gate(u @ weight(m.wz[l]) + bias(m.bz[l]));
+    let c = act(u @ weight(m.wc[l]) + bias(m.bc[l]));
+    x = x + act(memory(z, c)) @ weight(m.wo[l]);
+  }
+  return act(x) @ weight(m.head);
+}
+
+optimizer AdamW(lr: f32) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = 0.9 * m + 0.1 * g;
+    v = 0.99 * v + 0.01 * g * g;
+    let rate = lr * where(t < WARMUP, t / WARMUP, 0.02 + 0.98 * 0.5 * (1.0 + cos(pi * t / STEPS)));
+    p = p - rate * (m / (1.0 - 0.9 ** t)) / (sqrt(v / (1.0 - 0.99 ** t)) + 1e-8);
+  }
+}
+
+train chip {
+  model     Chip;
+  data      train = tokens("train.txt", B, T),
+            val   = tokens("val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-2);
+  steps     STEPS;
+  eval      every 1500 on val batches 40;
+  clip_grad_norm 1.0;
+}
