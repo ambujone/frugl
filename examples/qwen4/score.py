@@ -1,4 +1,4 @@
-"""Scores the answers that two_t4.py saved and says if the job passed.
+"""Scores the answers that one_t4.py saved and says if the job passed.
 
 Run with: python3 score.py FOLDER
 The folder holds test.jsonl, train.jsonl and answers.json. An answer is right

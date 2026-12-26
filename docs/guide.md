@@ -4983,13 +4983,6 @@ LoRA adapts q, k, v and o of the attention and the Gated DeltaNets, which are
 11,304,960 params at rank 16. The plan for 1 x 1,024 tokens fits a budget of
 21 GiB with `--backend cuda` and with `--backend metal`.
 
-Two 16 GB GPUs hold the same step. `--devices 2` puts layers 0 to 20 on GPU 0
-and 21 to 39 on GPU 1, with a plan of at most 13.45 GiB on each:
-
-```
-frugl plan qwen4/tune.frugl --backend cuda --devices 2 --budget 13GiB
-```
-
 One 16 GB GPU holds a step of 1 x 512 tokens in a plan of 13.38 GiB. 11.25 GiB
 of the weights wait in the memory of the computer:
 
@@ -5000,10 +4993,9 @@ frugl plan tune.frugl --backend cuda --budget 13GiB
 
 The files of Qwen4-35B-A3B-FP8 are a download of 60 GB in place of 114 GB.
 
-[examples/qwen4](../examples/qwen4/two_t4.py) has a script for a free Kaggle
-machine with two T4s. It plans, downloads the model, checks the loaded weights,
-trains and scores the model on requests that it has not seen. With `--one-gpu`
-it does so on one T4.
+[examples/qwen4](../examples/qwen4/one_t4.py) has a script for one T4 of a free
+Kaggle machine. It plans, downloads the model, checks the loaded weights, trains
+and scores the model on requests that it has not seen.
 
 The program reads the embeddings from its data, which names their width and
 the token that ends a text:

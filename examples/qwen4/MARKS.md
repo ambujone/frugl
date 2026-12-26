@@ -1,6 +1,10 @@
-# Marks for Qwen4-35B-A3B on two T4s
+# Marks for Qwen4-35B-A3B on T4s
 
 Written on 2026-12-26 before the first plan. They do not move after a result.
+
+[one_t4.py](one_t4.py) holds the marks for [one T4](#one-t4), which come on top
+of those for the check and the job. The run on two T4s ended on Kaggle with an
+error and an empty log. It has no result, so its script is not here.
 
 ## The plan
 
@@ -32,7 +36,7 @@ and optimizer state have to be the same bit for bit, with bf16 and q4 weights.
 ## The check on Kaggle
 
 Written on 2026-12-26 before any run with the real weights.
-[two_t4.py](two_t4.py) stops at the first mark that it misses.
+The script stops at the first mark that it misses.
 
 - Before the download: two GPUs, 119 GB of free disk (the files take 113.7 GB)
   and 26 GiB of free memory. Both programs plan at most 13.56 GiB on each GPU.
@@ -91,7 +95,7 @@ Three details, added before any run with the real weights. They move no mark.
 ## One T4
 
 Written on 2026-12-26 before any run of the real weights on one GPU.
-`two_t4.py --one-gpu` runs the same check and the same job on one T4, with one
+`one_t4.py` runs the same check and the same job on one T4, with one
 row of 512 tokens for the first five steps. It reads
 [Qwen/Qwen4-35B-A3B-FP8](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8), whose
 files take 60.2 GB. These marks come on top of those above:
