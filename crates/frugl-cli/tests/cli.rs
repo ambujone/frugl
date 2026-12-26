@@ -5079,6 +5079,14 @@ fn new_writes_a_program_for_a_hugging_face_config() {
             "--grpo trains on prompts, so it does not take --chat",
         ),
         (
+            &["new", &config, "-o", &out, "--images"],
+            "--images needs --chat",
+        ),
+        (
+            &["new", &config, "-o", &out, "--chat", "--images"],
+            "frugl reads pictures only with the models of Qwen 3.5 for now",
+        ),
+        (
             &[
                 "new",
                 &config,
@@ -5358,6 +5366,66 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
         );
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A run on pictures needs a program that reads them, the config of the model
+/// and the files. What is missing is named with its line.
+#[test]
+fn training_on_pictures_says_what_is_missing() {
+    let dir = std::env::temp_dir().join(format!("frugl-train-pictures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stderr = |run: &std::process::Output| String::from_utf8_lossy(&run.stderr).into_owned();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = include_str!("../../frugl-train/tests/qwen3_5_images_config.json");
+    let template = include_str!("../../frugl-train/tests/chat_templates/Qwen3.5-0.8B.jinja");
+    std::fs::create_dir(path("hub")).unwrap();
+    std::fs::write(path("hub/config.json"), config).unwrap();
+    std::fs::write(path("tokenizer.json"), chatml_tokenizer()).unwrap();
+    std::fs::write(path("chat_template.jinja"), template).unwrap();
+    let empty = [&2u64.to_le_bytes()[..], b"{}"].concat();
+    std::fs::write(path("model.safetensors"), empty).unwrap();
+    let chat = r#"{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "pages/1.png"}}]}, {"role": "assistant", "content": "a"}]}"#;
+    for file in ["train.jsonl", "val.jsonl"] {
+        std::fs::write(path(file), chat).unwrap();
+    }
+    let new = |out: &str, more: &[&str]| {
+        let (config, out) = (path("hub/config.json"), path(out));
+        let args = ["new", &config, "-o", &out, "--chat", "--lora", "2"];
+        let run = frugl(&[&args, more].concat());
+        assert!(run.status.success(), "{}", stderr(&run));
+        stderr(&run)
+    };
+    assert!(!new("text.frugl", &[]).contains("config.json"));
+    assert!(new("pages.frugl", &["--images"]).contains("put config.json next to it"));
+    let fails = |program: &str, want: &str| {
+        let run = frugl(&[
+            "train",
+            &path(program),
+            "--tokenizer",
+            &path("tokenizer.json"),
+        ]);
+        let err = stderr(&run);
+        assert!(!run.status.success() && err.contains(want), "{err}");
+        assert!(err.contains("train.jsonl:1: "), "{err}");
+    };
+    fails(
+        "text.frugl",
+        "Write the program again with `frugl new --chat --images`",
+    );
+    fails("pages.frugl", "It says how the model reads pictures");
+    std::fs::copy(path("hub/config.json"), path("config.json")).unwrap();
+    fails("pages.frugl", "1.png: No such file");
+    let run = frugl(&[
+        "train",
+        &path("pages.frugl"),
+        "--tokenizer",
+        &path("tokenizer.json"),
+        "--backend",
+        "interp",
+    ]);
+    let err = stderr(&run);
+    assert!(err.contains("the interpreter reads no pictures"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A byte-level `tokenizer.json` with a token for every byte and the

@@ -186,8 +186,9 @@ pub fn model_config(cmd: &str, config: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Why a program is shown no pictures.
-const PROGRAM_READS_TEXT: &str = "a .frugl program reads only text. Give the id or the directory \
-                                  of a model that reads pictures";
+const PROGRAM_READS_TEXT: &str = "the program reads only text. Give the id or the directory of a \
+                                  model that reads pictures, or a program that \
+                                  `frugl new --chat --images` wrote";
 
 /// The model of `frugl chat` and `frugl serve`: the program of a Hugging
 /// Face model's directory and its params and tokenizer, or a program with
@@ -230,6 +231,15 @@ impl ChatModel {
         let dir = Path::new(path);
         // A model directory gives the program, the params and the tokenizer.
         let (program, src, load, tokenizer, eyes);
+        let (flag, without) = match cmd {
+            "chat" => ("--image", "it runs without --image FILE"),
+            _ => (
+                "--image-tokens",
+                "it was started without --image-tokens N. --image-tokens 1024 reads \
+                 pictures of up to about a megapixel",
+            ),
+        };
+        let shows_none = || format!("this frugl {cmd} reads no pictures, as {without}");
         if dir.is_dir() {
             let config = dir.join("config.json");
             let bytes = model_config(cmd, &config)?;
@@ -258,16 +268,8 @@ impl ChatModel {
             } else {
                 dir.join("model.safetensors")
             };
-            let (flag, without) = match cmd {
-                "chat" => ("--image", "it runs without --image FILE"),
-                _ => (
-                    "--image-tokens",
-                    "it was started without --image-tokens N. --image-tokens 1024 reads \
-                     pictures of up to about a megapixel",
-                ),
-            };
             let vision = frugl_train::Vision::new(&bytes).and_then(|v| match image_tokens {
-                0 => Err(format!("this frugl {cmd} reads no pictures, as {without}")),
+                0 => Err(shows_none()),
                 _ => Ok(v),
             });
             // The interpreter keeps every value of the vision model in memory.
@@ -282,13 +284,13 @@ impl ChatModel {
                 Err(_) => frugl_train::hf_program(&bytes, &new),
             }
             .map_err(|e| format!("{}: {e}", config.display()))?;
-            eyes = vision.map(|vision| pictures::Eyes {
+            eyes = Some(vision.map(|vision| pictures::Eyes {
                 vision,
                 weights: weights.clone(),
                 most: image_tokens,
                 opts: o.c_options(),
                 device: Some(o.device()),
-            });
+            }));
             program = dir.join("chat.frugl").display().to_string();
             load = o.load.map_or(weights, Path::to_path_buf);
             // Qwen 4 has these files in a directory of their own.
@@ -333,7 +335,7 @@ impl ChatModel {
             }
             src = std::fs::read_to_string(path).map_err(|e| file_error(dir, &e))?;
             program = path.to_string();
-            eyes = Err(PROGRAM_READS_TEXT.into());
+            eyes = None;
             load = o
                 .load
                 .ok_or_else(|| {
@@ -368,6 +370,13 @@ impl ChatModel {
                 "{cmd} needs --tokenizer with the tokenizer.json of an instruct model"
             ));
         }
+        // Those of a model directory are there.
+        let reads = module.graph.inputs.iter().any(|i| i.name == "image");
+        let eyes = eyes.unwrap_or_else(|| match image_tokens {
+            _ if !reads => Err(PROGRAM_READS_TEXT.into()),
+            0 => Err(shows_none()),
+            most => o.eyes(&module, program_dir(&program), most),
+        });
         Ok(ChatModel {
             program,
             src,

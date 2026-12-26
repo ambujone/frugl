@@ -171,7 +171,7 @@ usage:
                                that a program's `tokens` reads
   frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
             [--lora RANK [--lora-targets LIST] [--lora-alpha A]
-            [--weights W]] [--chat | --grpo]
+            [--weights W]] [--chat [--images] | --grpo]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3,
                                Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL,
@@ -295,6 +295,9 @@ options for train:
   --profile                    with the C backend and a C compiler, also
                                print the lines of the program that take most
                                of a step
+  --image-tokens N             the most tokens of a picture to train on
+                               (default: 1024, about a megapixel). A larger
+                               one is made smaller
   --no-check                   train without the check of a small copy of the
                                program that frugl makes before the first
                                step
@@ -617,6 +620,12 @@ options for new:
                                train.jsonl and val.jsonl, one
                                conversation a line, and learn only from
                                the replies
+  --images                     with --chat, read pictures too: the content
+                               of a user message is then a list of parts,
+                               {\"type\": \"text\", \"text\": \"...\"} and
+                               {\"type\": \"image_url\", \"image_url\":
+                               {\"url\": \"page.png\"}}, the path of a PNG or
+                               JPEG file from the folder of train.jsonl
   --grpo                       train with GRPO: draw a group of B replies
                                to each prompt of train.jsonl, score them
                                with reward.py and push up the replies

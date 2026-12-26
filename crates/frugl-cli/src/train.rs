@@ -4,7 +4,8 @@ use crate::datafile::shared_system;
 use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_matmul, step_name,
+    Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_image_tokens,
+    parse_matmul, step_name,
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
@@ -71,6 +72,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--sample" => sample = Some(num("--sample", rest.next())? as usize),
             "--sample-every-eval" => every_eval = true,
             "--no-check" => no_check = true,
+            "--image-tokens" => o.image_tokens = parse_image_tokens(rest.next())?,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
             "--save-every" => save_every = Some(minutes(rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
@@ -2337,7 +2339,10 @@ fn questions_of(s: &frugl_train::Source) -> (&str, Vec<(usize, String)>) {
         frugl_train::Source::Chats(c) if !c.paired => {
             let asked = c.conversations.iter().filter_map(|c| {
                 let (_, asked) = frugl_train::last_learned(&c.messages)?;
-                Some((c.line, same(asked)))
+                // The same words about another picture are another question.
+                let files = asked.iter().flat_map(|m| &m.pictures).map(|p| &p.1);
+                let words = same(asked);
+                Some((c.line, files.fold(words, |all, f| all + "\0" + f)))
             });
             (&c.file, asked.collect())
         }

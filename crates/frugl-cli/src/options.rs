@@ -2,7 +2,7 @@
 
 use crate::hub::{self, Need};
 use crate::program::{program_dir, step_weights};
-use crate::{file_error, interrupt, kinds, shell_arg};
+use crate::{file_error, interrupt, kinds, pictures, shell_arg};
 use frugl_codegen_c::{CC, GemmLib};
 use frugl_front::Module;
 use frugl_train::Device;
@@ -31,6 +31,8 @@ pub struct Common<'a> {
     pub profile: bool,
     /// The LoRA of the adapter that [`Common::adapt`] took.
     pub lora: Option<&'a frugl_train::Lora>,
+    /// `--image-tokens`, the most tokens of a picture to train on.
+    pub image_tokens: usize,
 }
 
 /// The base model of the adapter `a` in the folder `path`.
@@ -63,6 +65,7 @@ impl<'a> Common<'a> {
             weights: None,
             lora: None,
             profile: false,
+            image_tokens: pictures::TOKENS,
         }
     }
 
@@ -260,6 +263,7 @@ impl<'a> Common<'a> {
                 })?;
             t.set_tokenizer(tk)?;
             if let Some(template) = template {
+                self.see_pictures(&mut t, m, dir)?;
                 t.set_template(&template)?;
             }
         } else if train && t.has_chats() {
@@ -288,6 +292,68 @@ impl<'a> Common<'a> {
             });
         }
         Ok(t)
+    }
+
+    /// Reads the pictures of the conversations of `t` with the part of the
+    /// model in `dir` that program `m` starts from.
+    fn see_pictures(
+        &self,
+        t: &mut frugl_train::Trainer,
+        m: &Module,
+        dir: &Path,
+    ) -> Result<(), String> {
+        let (mut eyes, mut smaller, mut n) = (None, 0, 0);
+        t.see_pictures(|file| {
+            if eyes.is_none() {
+                eprintln!("reading the pictures...");
+                eyes = Some(self.eyes(m, dir, self.image_tokens)?);
+            }
+            let eyes = eyes.as_ref().expect("they were just made");
+            let (picture, note) = eyes.fit(pictures::read(file)?)?;
+            smaller += usize::from(note.is_some());
+            n += 1;
+            if n % 100 == 0 {
+                eprintln!("read {n} pictures");
+            }
+            eyes.see(&picture)
+        })?;
+        if smaller > 0 {
+            interrupt::tell(&format!(
+                "note: {smaller} of {n} pictures were made smaller to take at most {most} tokens. \
+                 --image-tokens N above {most} keeps more of them",
+                most = self.image_tokens
+            ));
+        }
+        Ok(())
+    }
+
+    /// The part of the model in `dir` that program `m` starts from which reads
+    /// pictures, each as at most `most` tokens.
+    pub fn eyes(&self, m: &Module, dir: &Path, most: usize) -> Result<pictures::Eyes, String> {
+        // It would keep every value of the vision model in memory.
+        if self.backend == Some(Backend::Interp) {
+            return Err(
+                "the interpreter reads no pictures. Use --backend c, metal or cuda".to_string(),
+            );
+        }
+        let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+        let weights = dir.join(start.ok_or(
+            "the program starts from no model that reads pictures. Write it with \
+             `frugl new MODEL --chat --images`",
+        )?);
+        let config = weights.with_file_name("config.json");
+        let bytes = std::fs::read(&config).map_err(|e| {
+            let e = file_error(&config, &e);
+            format!("{e}. It says how the model reads pictures, so put that of the model there")
+        })?;
+        let vision = frugl_train::Vision::new(&bytes);
+        Ok(pictures::Eyes {
+            vision: vision.map_err(|e| format!("{}: {e}", config.display()))?,
+            weights,
+            most,
+            opts: self.c_options(),
+            device: Some(self.device()),
+        })
     }
 
     /// The file of `--load`, which `cmd` needs.

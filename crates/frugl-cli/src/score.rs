@@ -100,7 +100,11 @@ pub fn can_score(t: &Trainer, m: &Module) -> bool {
             let Some(Source::Chats(asked)) = test.or(Some(&t.sources[0].1)) else {
                 return false;
             };
+            // It asks only about text.
+            let all = train.conversations.iter().chain(&asked.conversations);
+            let mut messages = all.flat_map(|c| &c.messages);
             !train.conversations.is_empty()
+                && messages.all(|m| m.pictures.is_empty())
                 && pairs_of(&asked.conversations, Path::new(&asked.file)).is_ok()
         }
         (Source::Tokens(_), Some(Source::Tokens(text))) => {
