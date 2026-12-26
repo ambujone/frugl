@@ -199,8 +199,6 @@ def main():
         os.makedirs("out/model", exist_ok=True)
         sh(["frugl", "export", "base/job.frugl", "--load", "out/job.ck", "--merge-lora", "-o",
             "out/model/model.safetensors"])
-        for name in ("chat_template.jinja", "generation_config.json", "tokenizer.json", "tokenizer_config.json"):
-            shutil.copy(f"base/{name}", f"out/model/{name}")
 
 
 if __name__ == "__main__":
