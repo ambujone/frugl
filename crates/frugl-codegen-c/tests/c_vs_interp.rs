@@ -3280,15 +3280,16 @@ fn counted_builds() -> Vec<Vec<&'static str>> {
     vec![vec![]]
 }
 
-/// Whether frugl's own kernel must run a product of 9 to 256 rows of C, in C
-/// after `frugl_rt.h`.
+/// Whether frugl's own kernels must run a product of more than 8 rows of C, in
+/// C after `frugl_rt.h`: those of a prompt or the GEMM of the file, which packs
+/// the weights.
 const OWN_KERNEL: &str = r#"
-static int own_kernel(int ta, int tb, int n, int k)
+static int own_kernel(void)
 {
 #if defined(OWN_KERNEL)
-    return !ta && tb && n >= FRUGL_PROMPT_B && k <= FRUGL_PROMPT_FLOATS / FRUGL_PROMPT_B;
+    return 1;
 #else
-    return (void)ta, (void)tb, (void)n, (void)k, 0;
+    return 0;
 #endif
 }
 "#;
@@ -3297,8 +3298,8 @@ static int own_kernel(int ta, int tb, int n, int k)
 /// gradient of a tied LM head, gives the library blocks of 64 columns of C,
 /// or as many as 16 MiB hold: it reads all of A for each block. The blocks
 /// give the product of the widened weights, also where the block does not
-/// divide the columns, and write nothing past a row of C. So does frugl's own
-/// kernel, which takes those with a transposed B without the library.
+/// divide the columns, and write nothing past a row of C. So do frugl's own
+/// kernels, which take them all without the library on x86-64 Linux with FMA.
 #[test]
 fn a_bf16_product_with_long_rows_runs_in_wide_blocks() {
     const MAIN: &str = r#"
@@ -3333,7 +3334,7 @@ int main(void)
                 c[i] = 7.0f;
             calls = 0;
             frugl_sgemm_bf16(0, tb, M, n, k, 1.0f, a, k, half, ldb, 0.0f, c, LDC);
-            if (calls != (own_kernel(0, tb, n, k) ? 0 : cases[s][2])) {
+            if (calls != (own_kernel() ? 0 : cases[s][2])) {
                 printf("%d columns of %d, tb %d: %d calls of the library\n", n, k, tb, calls);
                 return 1;
             }
@@ -3381,7 +3382,7 @@ int main(void)
 /// once for each block of rows of C. Under 64 rows of C for each of several
 /// threads, and runs of under 64 rows of B that are not all of B, stay in
 /// blocks of columns. Up to 8 rows of C are dot products as before.
-/// frugl's own kernel takes those with a transposed B and an A that is not.
+/// On x86-64 Linux with FMA frugl's own kernels take them all.
 /// Each is the product of the widened weights for both ways to store A and
 /// B, an alpha and a beta, and writes nothing past a row of C.
 #[test]
@@ -3451,7 +3452,7 @@ int main(void)
                         frugl_sgemm_q_split(&pool, kind == 2, ta, tb, m, n, k, 2.0f, a, lda, codes,
                                             scales, ldb, 0.5f, c, ldc);
                     want_calls = cases[s][3 + tb];
-                    if (own_kernel(ta, tb, n, k))
+                    if (own_kernel())
                         want_calls = 0;
                     want_calls = want_calls <= 0                  ? -want_calls
                                  : threads > 1 && m < 64 * threads ? 1
@@ -3510,11 +3511,12 @@ int main(void)
 }
 
 /// With a CBLAS library and FMA the products of a prompt, 9 to 256 rows of C
-/// with a transposed B in bf16, q8 or q4, run without the library. Each is the
-/// product of the widened weights, with an alpha and a beta, for sizes that
-/// end inside a vector, a loop and a block. It writes nothing past a row of C.
-/// 1 and 3 threads give the same bits, and so do runs without memory for the
-/// widened rows, up to rounding.
+/// with a transposed B in bf16, q8 or q4, run without the library, and so do
+/// those of more rows, in the GEMM that packs the weights. Each is the product
+/// of the widened weights, with an alpha and a beta, for sizes that end inside
+/// a vector, a loop and a block. It writes nothing past a row of C. 1 and 3
+/// threads give the same bits, and so do runs without memory for the widened
+/// rows, up to rounding.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn a_prompt_multiplies_narrow_weights_without_the_library() {
@@ -3545,8 +3547,8 @@ static void product(int kind, frugl_pool *on, int m, int n, int k, int ldb, floa
 }
 int main(void)
 {
-    /* The last has a row too many, which goes to the library, and the one
-       before it fewer columns than a loop. */
+    /* The last has a row too many for a prompt and the one before it fewer
+       columns than a loop. Both go to the GEMM that packs the weights. */
     static const int cases[SIZES][3] = {{9, 4, 1},      {12, 67, 37}, {64, 64, 64}, {256, 133, 96},
                                         {11, 70, 3109}, {10, 1, 40},  {257, 9, 33}};
     uint32_t x = 1;
@@ -3575,14 +3577,21 @@ int main(void)
                 calls = 0;
                 product(kind, NULL, m, n, k, ldb, beta, one);
                 product(kind, &pool, m, n, k, ldb, beta, c);
+#if defined(FRUGL_GEMM_VECTORS)
+                int own = 1;
+#else
+                /* Without the GEMM that packs the weights the last goes to
+                   the library, which has no memory without the rows. */
+                int own = s < SIZES - 2;
 #if defined(NO_MEMORY)
                 calls = s == SIZES - 1;
 #endif
-                if (s < SIZES - 2 ? calls != 0 : s == SIZES - 1 && calls == 0) {
+#endif
+                if (own ? calls != 0 : s == SIZES - 1 && calls == 0) {
                     printf("%d by %d of %d: %d calls of the library\n", m, n, k, calls);
                     return 1;
                 }
-                if (s < SIZES - 2 && memcmp(one, c, sizeof(float) * (size_t)(m * ldc))) {
+                if (own && memcmp(one, c, sizeof(float) * (size_t)(m * ldc))) {
                     printf("%d by %d of %d: the threads change the bits\n", m, n, k);
                     return 1;
                 }
