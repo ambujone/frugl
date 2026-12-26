@@ -59,6 +59,9 @@ A draft pull request gets a quick check in one job: clippy and the quick tests o
 the crates it changes. Mark it ready to run everything on Linux and the part
 of the Windows tests that finds what Linux does not. Main runs the rest after the merge.
 
+The run names each new test that takes more than 10 seconds. Make it faster or
+write `// Slow: ` and the reason right above it.
+
 With `FRUGL_REQUIRE_TOOLS=1` a test fails instead of skipping when a tool it
 needs is missing. The tools are `cc`, a Metal device on macOS and on Linux
 OpenBLAS (`libopenblas-dev`) and NVRTC, which is installed below. The Metal
