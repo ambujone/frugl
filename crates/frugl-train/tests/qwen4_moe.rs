@@ -367,12 +367,14 @@ fn grams_train_on_two_devices_as_on_one() {
     let mut m = program(Some(lora), true);
     m.train.as_mut().unwrap().accumulate = 2;
     let params = with_lora(&m, params);
-    two::two_devices_train_as_one(
-        "Qwen 4",
-        &|| Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap(),
-        &|_| params.clone().into(),
-        None,
-    );
+    for weights in [Weights::Bf16, Weights::Q4] {
+        two::two_devices_train_as_one(
+            &format!("Qwen 4 in {weights:?}"),
+            &|| Trainer::with_weights(&m, &dir, None, weights).unwrap(),
+            &|_| params.clone().into(),
+            None,
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
