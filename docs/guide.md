@@ -1602,19 +1602,22 @@ Each param of the program names its tensor in `model.safetensors`, as in
 holds bf16 values. Sampling keeps them in bf16, and training reads them
 as f32.
 
-Ready-made small copies of a model work too, to chat with and to fine-tune. A
-download of MiniCPM5-2B is 1.4 GB in 4 bits:
+Start from a ready-made small copy of a model: Gemma 4 26B-A4B is a download of
+16.4 GB in NVFP4 and of 51.6 GB as Google publishes it.
 
 ```
-frugl chat openbmb/MiniCPM5-2B-MLX --weights q4
+frugl new RedHatAI/gemma-4-26B-A4B-it-NVFP4 --chat --lora 16 -o gemma.frugl
 frugl new Qwen/Qwen3-0.6B-FP8 --chat --lora 16 -o qwen.frugl
+frugl chat openbmb/MiniCPM5-2B-MLX --weights q4
 ```
 
-frugl reads the FP8 weights that Qwen publishes and MLX's weights of 2 to 8 bits
-in groups of 64. It computes with the numbers that they stand for, and
-`--weights q4` or `q8` packs those again. An export writes floats and a
-`config.json` for them, so transformers loads it. For a mixture of experts take
-the FP8 copy and for pictures the original model or its FP8 copy.
+frugl reads the NVFP4 and FP8 weights that ModelOpt and compressed-tensors write,
+as in the copies of NVIDIA, Red Hat and Unsloth, the FP8 weights that Qwen
+publishes and MLX's weights of 2 to 8 bits in groups of 64. It computes with the
+numbers that they stand for, and `--weights q4` or `q8` packs those again. An
+export writes floats and a `config.json` for them, so transformers loads it. For
+a mixture of experts take the NVFP4 or FP8 copy and for pictures the original
+model or its FP8 copy.
 
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
