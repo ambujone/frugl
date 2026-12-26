@@ -5519,6 +5519,10 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
 "#;
     std::fs::write(path("agent.sh"), agent).unwrap();
     std::fs::write(path("deaf.sh"), "echo no address >&2\n").unwrap();
+    // The four runs of the first step work and all later ones fail.
+    let broken = "echo run >> runs.txt\n\
+        if [ $(wc -l < runs.txt) -gt 4 ]; then echo no luck >&2; exit 3; fi\n. ./agent.sh\n";
+    std::fs::write(path("broken.sh"), broken).unwrap();
     let score = "export LC_ALL=C\nwhile read -r line; do echo \"$line\" >> seen.txt; echo '{\"rewards\": [0, 1]}'; done\n";
     std::fs::write(path("score.sh"), score).unwrap();
     let src = std::fs::read_to_string(path("export.frugl")).unwrap();
@@ -5530,7 +5534,10 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
         .replace("AdamW(lr = 1e-5);", clauses)
         .replace("every 50 on val batches 10", "every 2 on val batches 1");
     std::fs::write(path("agent.frugl"), &src).unwrap();
-    std::fs::write(path("deaf.frugl"), src.replace("agent.sh", "deaf.sh")).unwrap();
+    for name in ["deaf", "broken"] {
+        let src = src.replace("agent.sh", &format!("{name}.sh"));
+        std::fs::write(path(&format!("{name}.frugl")), src).unwrap();
+    }
     let run = |prog: &str, backend: &[&str]| {
         let (prog, tokenizer) = (path(prog), path("tokenizer.json"));
         let args = ["train", &prog, "--tokenizer", &tokenizer, "--steps", "2"];
@@ -5568,6 +5575,11 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
         ),
         "{e}"
     );
+    // Once an agent worked, a step whose runs all fail teaches nothing.
+    let out = run("broken.frugl", &["--backend", "interp", "--f32"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success(), "{text}{:?}", out.stderr);
+    assert!(text.contains("\n   2  0.0000  "), "{text}");
     // A run does not save over the agent.
     let out = run("agent.frugl", &["--save", &path("agent.sh")]);
     let e = String::from_utf8(out.stderr).unwrap();
