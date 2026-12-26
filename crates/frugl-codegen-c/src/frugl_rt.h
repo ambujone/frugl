@@ -1233,6 +1233,23 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
 #endif
 typedef float frugl_gemm_vec __attribute__((vector_size(FRUGL_GEMM_WIDTH * sizeof(float))));
 
+#if defined(__FMA__) && defined(FRUGL_F8) && FRUGL_GEMM_WIDTH >= 8
+/* a * b + c, rounded once, for products whose last bits are free, as they are
+ * with a library. The builtins need no header. */
+#define FRUGL_FMA
+static inline __attribute__((always_inline)) frugl_gemm_vec
+frugl_gemm_fma(frugl_gemm_vec a, frugl_gemm_vec b, frugl_gemm_vec c)
+{
+#if defined(__clang__) && __clang_major__ >= 17
+    return __builtin_elementwise_fma(a, b, c);
+#elif FRUGL_GEMM_WIDTH == 16
+    return __builtin_ia32_vfmaddps512_mask(a, b, c, (unsigned short)-1, 4);
+#else
+    return __builtin_ia32_vfmaddps256(a, b, c);
+#endif
+}
+#endif
+
 /* Adds the products of a panel of h rows to the rows of acc. Inlined with a
  * constant h, it keeps them in registers. Clang splits vectors of 512 bits
  * for some processors unless a function asks for them. */
@@ -1720,7 +1737,8 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
  * thread.
  *
  * Most GEMMs that the pool splits for a library other than Accelerate run
- * in frugl_narrow_runs, and the blocks only where it returns 0. */
+ * in frugl_narrow_runs, and the blocks only where it returns 0. With FMA
+ * those of a prompt run in frugl_prompt_run instead. */
 #define FRUGL_BF16_DOT_ROWS 8
 #define FRUGL_BF16_LANES 16
 #if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
@@ -2131,12 +2149,186 @@ static inline int frugl_narrow_runs(frugl_pool *pool, const frugl_gemm *g)
 }
 #endif
 
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS) && defined(FRUGL_FMA)
+/* The rows of A and of B that share a loop over k, as many as leave the
+ * partial sums in registers, and the most rows of B whose products with all
+ * of A run one after another. Those of a model of 3072 hidden values take
+ * 384 KiB in bf16 and 768 KiB as floats, so they stay in the L2 cache. */
+#define FRUGL_PROMPT_A 6
+#define FRUGL_PROMPT_B (FRUGL_GEMM_WIDTH / 4)
+#define FRUGL_PROMPT_COLS 64
+#define FRUGL_PROMPT_FLOATS 196608
+/* The most rows of C of these products: the tokens that `frugl serve` reads
+ * at once. From about twice as many on, the library gains as much from packing
+ * both matrices as that takes, and more in a training step. */
+#define FRUGL_PROMPT_MANY 256
+
+/* A vector of bf16 values as floats. */
+static inline __attribute__((always_inline)) frugl_gemm_vec frugl_prompt_widen(const uint16_t *p)
+{
+    typedef uint32_t bits __attribute__((vector_size(FRUGL_GEMM_WIDTH * sizeof(uint32_t))));
+#if defined(__clang__)
+    typedef uint16_t half __attribute__((vector_size(FRUGL_GEMM_WIDTH * sizeof(uint16_t))));
+    half h;
+    memcpy(&h, p, sizeof h);
+    return (frugl_gemm_vec)(__builtin_convertvector(h, bits) << 16);
+#else
+    /* GCC 13 takes four instructions for that and this is one, which the
+     * function of immintrin.h stands for too. */
+    typedef short half __attribute__((vector_size(FRUGL_GEMM_WIDTH * sizeof(short))));
+    half h;
+    memcpy(&h, p, sizeof h);
+#if FRUGL_GEMM_WIDTH == 16
+    typedef int ints __attribute__((vector_size(64)));
+    return (frugl_gemm_vec)((bits)__builtin_ia32_pmovzxwd512_mask(h, (ints){0},
+                                                                  (unsigned short)-1) << 16);
+#else
+    return (frugl_gemm_vec)((bits)__builtin_ia32_pmovzxwd256(h) << 16);
+#endif
+#endif
+}
+
+/* The dot products of k values of FRUGL_PROMPT_A rows at a and
+ * FRUGL_PROMPT_B rows at b, which holds floats or, with bf16, such values.
+ * Zeros stand for the values past k in the last vector. */
+#if defined(__clang__)
+__attribute__((__min_vector_width__(8 * FRUGL_GEMM_WIDTH * sizeof(float))))
+#endif
+static inline __attribute__((always_inline)) void
+frugl_prompt_dots(int bf16, int k, const float *a, ptrdiff_t lda, const void *b, ptrdiff_t ldb,
+                  float (*d)[FRUGL_PROMPT_B])
+{
+    enum { W = FRUGL_GEMM_WIDTH, A = FRUGL_PROMPT_A, B = FRUGL_PROMPT_B };
+    frugl_gemm_vec sum[A][B], x, w[B];
+    float last_a[A * W], last_b[B * W];
+    ptrdiff_t size = bf16 ? sizeof(uint16_t) : sizeof(float);
+    int l, r, c, whole = k / W * W;
+    FRUGL_UNROLL for (r = 0; r < A; r++)
+        FRUGL_UNROLL for (c = 0; c < B; c++)
+            sum[r][c] = (frugl_gemm_vec){0.0f};
+    for (l = 0; l < whole; l += W) {
+        FRUGL_UNROLL for (c = 0; c < B; c++) {
+            const uint8_t *p = (const uint8_t *)b + (c * ldb + l) * size;
+            if (bf16) {
+                w[c] = frugl_prompt_widen((const uint16_t *)p);
+            } else {
+                memcpy(&w[c], p, sizeof w[c]);
+                /* The rows that the next loop reads. */
+                __builtin_prefetch(p + B * ldb * size);
+            }
+        }
+        FRUGL_UNROLL for (r = 0; r < A; r++) {
+            memcpy(&x, a + r * lda + l, sizeof x);
+            FRUGL_UNROLL for (c = 0; c < B; c++)
+                sum[r][c] = frugl_gemm_fma(x, w[c], sum[r][c]);
+        }
+    }
+    if (whole < k) {
+        memset(last_a, 0, sizeof last_a);
+        memset(last_b, 0, sizeof last_b);
+        for (l = whole; l < k; l++) {
+            for (r = 0; r < A; r++)
+                last_a[r * W + l - whole] = a[r * lda + l];
+            for (c = 0; c < B; c++)
+                last_b[c * W + l - whole] = bf16
+                                                ? frugl_bf16_load(((const uint16_t *)b)[c * ldb + l])
+                                                : ((const float *)b)[c * ldb + l];
+        }
+        for (r = 0; r < A; r++)
+            for (c = 0; c < B; c++) {
+                memcpy(&x, last_a + r * W, sizeof x);
+                memcpy(&w[c], last_b + c * W, sizeof x);
+                sum[r][c] = frugl_gemm_fma(x, w[c], sum[r][c]);
+            }
+    }
+    for (r = 0; r < A; r++)
+        for (c = 0; c < B; c++) {
+            float v[W], half[8];
+            __m128 s;
+            /* The two halves of the partial sums, then those of the result. */
+            memcpy(v, &sum[r][c], sizeof v);
+            frugl_f8_store(half, W == 16 ? frugl_f8_load(v) + frugl_f8_load(v + W - 8)
+                                         : frugl_f8_load(v));
+            s = _mm_add_ps(_mm_loadu_ps(half), _mm_loadu_ps(half + 4));
+            s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+            d[r][c] = _mm_cvtss_f32(_mm_add_ss(s, _mm_shuffle_ps(s, s, 1)));
+        }
+}
+
+/* Blocks [lo, hi) of g->tiles_m columns of C, for an A and a B whose rows as
+ * stored run along k, as those of a weight do. A bf16 value widens where it
+ * is read and the rows of q8 or q4 widen a block at a time. The last loop
+ * over some rows or columns starts early enough to have all of its rows and
+ * stores only the new ones. */
+static inline void frugl_prompt_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    enum { A = FRUGL_PROMPT_A, B = FRUGL_PROMPT_B };
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    ptrdiff_t cols = g->tiles_m, row = 2 * (ptrdiff_t)g->ldb, ahead = FRUGL_ROWS_AHEAD(row);
+    float *wide = NULL;
+    ptrdiff_t t, j;
+    int i, r, c;
+    if (g->bq && !(wide = (float *)malloc(sizeof(float) * (size_t)cols * (size_t)g->k))) {
+        frugl_bf16_dot_cols(args, lo * cols, hi * cols < g->n ? hi * cols : g->n, status);
+        return;
+    }
+    for (t = lo; t < hi; t++) {
+        ptrdiff_t j1 = (t + 1) * cols < g->n ? (t + 1) * cols : g->n;
+        /* A block of fewer than B columns starts in the one before it. */
+        ptrdiff_t j0 = t * cols < j1 - B ? t * cols : j1 - B;
+        for (j = j0; wide && j < j1; j++)
+            frugl_gemm_widen(g, j * g->ldb, g->k, wide + (j - j0) * g->k);
+        for (i = 0; i < g->m; i += A)
+            for (j = t * cols; j < j1; j += B) {
+                int i0 = i < g->m - A ? i : g->m - A;
+                ptrdiff_t from = j < j1 - B ? j : j1 - B;
+                const float *a = g->a + (ptrdiff_t)i0 * g->lda;
+                float d[A][B];
+                if (wide) {
+                    frugl_prompt_dots(0, g->k, a, g->lda, wide + (from - j0) * g->k, g->k, d);
+                } else {
+                    /* As frugl_bf16_dot_cols does, for the first rows of A. */
+                    for (r = 0; i == 0 && r < B; r++)
+                        FRUGL_PREFETCH((uintptr_t)g->bh + (uintptr_t)((from + ahead + r) * row),
+                                       2 * (size_t)g->k);
+                    frugl_prompt_dots(1, g->k, a, g->lda, g->bh + from * g->ldb, g->ldb, d);
+                }
+                for (r = i - i0; r < A; r++)
+                    for (c = (int)(j - from); c < B; c++) {
+                        float *to = g->c + (ptrdiff_t)(i0 + r) * g->ldc + from + c;
+                        float v = g->alpha * d[r][c];
+                        *to = g->beta != 0.0f ? v + g->beta * *to : v;
+                    }
+            }
+    }
+    free(wide);
+}
+
+/* Runs the narrow GEMM g in those blocks. Returns 0 and does nothing for
+ * another shape, for the few rows of C of the next token and for many. */
+static inline int frugl_prompt_run(frugl_pool *pool, frugl_gemm *g)
+{
+    ptrdiff_t cols = g->k > 0 ? FRUGL_PROMPT_FLOATS / g->k / FRUGL_PROMPT_B * FRUGL_PROMPT_B : 0;
+    if (g->ta || !g->tb || g->m <= FRUGL_BF16_DOT_ROWS || g->m > FRUGL_PROMPT_MANY ||
+        g->n < FRUGL_PROMPT_B || cols < 1)
+        return 0;
+    g->tiles_m = cols < FRUGL_PROMPT_COLS ? (int)cols : FRUGL_PROMPT_COLS;
+    frugl_gemm_each(pool, frugl_prompt_blocks, g, (g->n + g->tiles_m - 1) / g->tiles_m,
+                    FRUGL_BLOCKS_PER_THREAD);
+    return 1;
+}
+#endif
+
 /* Runs the GEMM g whose B is in bf16, q8 or q4, split over the pool's threads
  * if there is a pool. */
 static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
 {
 #if defined(FRUGL_GEMM_BLAS)
 #if defined(FRUGL_GEMM_CBLAS)
+#if defined(FRUGL_FMA)
+    if (frugl_prompt_run(pool, g))
+        return;
+#endif
     if (pool && frugl_narrow_runs(pool, g))
         return;
 #endif
