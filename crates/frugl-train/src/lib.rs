@@ -65,7 +65,7 @@ mod sys;
 mod tokenizer;
 
 pub use adapter::{Adapter, is_adapter};
-pub use agent::{AgentCalls, AgentProcess, AgentRow, AgentRun, Agents};
+pub use agent::{AgentCalls, AgentEnd, AgentProcess, AgentRow, AgentRun, Agents};
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
