@@ -12,7 +12,7 @@ cd "$(dirname "$0")"
 user="${KAGGLE_USERNAME:?set KAGGLE_USERNAME to your Kaggle user}"
 kernel="$user/frugl-injuries"
 # The commit of frugl that trains.
-frugl=1468fdfde6e12fe3caac7dce78f4d7fc8cd3181f
+frugl=1f25cedcbe432778ae34d34a8c1ae57b5e0987f9
 
 tmp="$(mktemp -d)"
 {
@@ -21,7 +21,7 @@ tmp="$(mktemp -d)"
   tar -c ./*.py marks.json | xz -9 | base64 | tr -d '\n'
   echo '"'
   cat <<'PY'
-import base64, io, os, shutil, subprocess, tarfile
+import base64, io, os, subprocess, tarfile
 
 def sh(command):
     print("$", command, flush=True)
@@ -33,9 +33,9 @@ os.chdir("/tmp/work")
 with tarfile.open(fileobj=io.BytesIO(base64.b64decode(FILES)), mode="r:xz") as tar:
     tar.extractall("injuries", filter="data")
 sh("nvidia-smi -L; df -h /tmp | tail -1")
-if not shutil.which("cargo"):
-    sh("curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -q")
-    os.environ["PATH"] = os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"]
+# A cargo that is there may be too old for frugl.
+sh("curl -sSf --retry 5 https://sh.rustup.rs | sh -s -- -y --profile minimal -q")
+os.environ["PATH"] = os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"]
 sh(f"""git init -q frugl && cd frugl && git fetch -q --depth 1 https://github.com/ambujone/frugl {FRUGL}
 git checkout -q FETCH_HEAD && cargo build --release -q -p frugl-cli""")
 os.environ["PATH"] = "/tmp/work/frugl/target/release:" + os.environ["PATH"]
