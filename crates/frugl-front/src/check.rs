@@ -1843,12 +1843,23 @@ impl<'c, 'a> Resolver<'c, 'a> {
                         return;
                     }
                     let (lib, f_span, f) = (crate::print::expr(x), f.span, &f.name);
-                    let msg = format!("there is no `{lib}`, write `{f}(...)`");
                     let whole = Span {
                         hi: f_span.hi,
                         ..x.span
                     };
-                    errs.push(Diagnostic::new(x.span, msg).with_fix(whole, f));
+                    let part =
+                        (self.cx.fns.get(f.as_str())).is_some_and(|own| own.name.span.in_part());
+                    errs.push(if f == "norm" && part {
+                        let msg = format!(
+                            "there is no `{lib}`, write `sqrt(sum(x * x))` for the length of \
+                             `x` or `sqrt(sum(x * x, -1))` for that of each row, the `norm` of \
+                             frugl is RMSNorm"
+                        );
+                        Diagnostic::new(x.span, msg)
+                    } else {
+                        let msg = format!("there is no `{lib}`, write `{f}(...)`");
+                        Diagnostic::new(x.span, msg).with_fix(whole, f)
+                    });
                 }
                 if !self.called_param(x, f, errs) {
                     let x = library.is_none().then_some(&**x);

@@ -1809,6 +1809,12 @@ fn calls_from_pytorch() {
             "there is no `torch.nn.functional`, write `softmax(...)`",
         ),
         (
+            "torch.linalg.norm(x)",
+            "torch.linalg",
+            "there is no `torch.linalg`, write `sqrt(sum(x * x))` for the length of `x` or \
+             `sqrt(sum(x * x, -1))` for that of each row, the `norm` of frugl is RMSNorm",
+        ),
+        (
             "F.relu(x)",
             "relu",
             "unknown function `relu`, write `max(x, 0.0)`",
