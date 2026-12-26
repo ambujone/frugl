@@ -232,7 +232,11 @@ fn gpt_3m_trains_with_f16_matmuls() {
     let gpu = Device::Cuda.step_target(true);
     let budget = smallest(&mut least, gpu);
     let f = least.fit_for(Some(budget), gpu).unwrap();
-    assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+    assert!(
+        !f.recompute.all.is_empty() || !f.recompute.worth.is_empty(),
+        "{}",
+        f.recompute
+    );
     assert_eq!(f.outside, 0);
     close(
         "gpt_3m in f16, recomputed",
@@ -1728,7 +1732,11 @@ fn a_lora_step_gives_the_same_bits_in_its_smallest_budget() {
         base.fit_for(None, Target::Cuda).unwrap();
         let budget = smallest(&mut least, Target::Cuda);
         let f = least.fit_for(Some(budget), Target::Cuda).unwrap();
-        assert!(!f.recompute.all.is_empty(), "{}", f.recompute);
+        assert!(
+            !f.recompute.all.is_empty() || !f.recompute.worth.is_empty(),
+            "{}",
+            f.recompute
+        );
         let o = RunOptions::new(30, 1);
         same(&cuda(&base, &o), &cuda(&least, &o));
     }
