@@ -566,6 +566,60 @@ fn matmuls_share_an_activation_of_any_size_in_f16() {
     }
 }
 
+/// Two matmuls of one large matrix by thin ones, as the gradients of the two
+/// factors of a LoRA are, run as one kernel over it. The matmul after them
+/// that reads it in f16 knows its largest magnitude then, unless a kernel
+/// changed it. Rows and columns fill their last tile in part.
+#[test]
+fn thin_matmuls_of_one_matrix_read_it_once() {
+    for (size, by) in [("small", "2e-9"), ("mid", "1.0"), ("large", "2e9")] {
+        let src: &str = format!(
+            "param f: f16[40,600] = normal(0.1)\n\
+             param b: f32[600,12] = normal(0.1)\n\
+             input x: f32[200,600]\n\
+             input d: f32[200,12]\n\
+             %x = input(x) : f32[200,600]\n\
+             %d = input(d) : f32[200,12]\n\
+             %b = param(b) : f32[600,12]\n\
+             %f = param(f) : f16[40,600]\n\
+             %by = const({by}) : f32[200,600]\n\
+             %sized = mul(%x, %by) : f32[200,600]\n\
+             %e = exp(%x) : f32[200,600]\n\
+             %h = mul(%sized, %e) : f32[200,600]\n\
+             %p = matmul(%h, %b) : f32[200,12]\n\
+             %q = matmul(%h, %d, ta) : f32[600,12]\n\
+             %w = cast(%f) : f32[40,600]\n\
+             %z = matmul(%h, %w, tb) : f32[200,40]\n\
+             %y = matmul(%x, %w, tb) : f32[200,40]\n\
+             output p = %p\n\
+             output q = %q\n\
+             output z = %z\n\
+             output y = %y\n"
+        )
+        .leak();
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        let at = Layout::no_reuse(&p);
+        let files = emit_with(&p, &at, &options("thin"), Widen::F16Step).unwrap();
+        let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
+        let known: Vec<bool> = (cu.lines())
+            .filter(|l| l.contains("  frugl_cuda_gemm_half(m_, "))
+            .map(|l| l.ends_with(", 1);"))
+            .collect();
+        assert_eq!(known, [true, false]);
+        assert_eq!(cu.matches(" frugl_cuda_tiles(m_, ").count(), 1);
+        assert_eq!(cu.matches(" frugl_cuda_gemm_tiles(m_, ").count(), 2);
+        let case = Case {
+            name: format!("thin_{size}").leak(),
+            src,
+            steps: 2,
+            seed: 3,
+            int_bounds: &[],
+            scalars: &[],
+        };
+        check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
+    }
+}
+
 /// The matmuls of a model that generates text with q8 or q4 weights, of
 /// few rows of C and a transposed B, run as kernels that read the codes
 /// and widen nothing for cuBLAS. Their sums of thousands of products are
