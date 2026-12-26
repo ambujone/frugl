@@ -279,7 +279,7 @@ else:
     )
     def measure():
         sh("nvidia-smi && nproc && free -g")
-        frugl = f"/models/frugl serve {MODEL} --weights q4 --context 1024 --threads 4 --port {{port}}"
+        frugl = f"/models/frugl serve {MODEL} --weights q4 --context 1024 --port {{port}}"
         theirs = (
             f"/app/llama-server -m /models/{os.path.basename(FILES[0])} --port {{port}}"
             " -c 1024 -np 1 -ngl 99 --moe-cache-fit -t 4"
@@ -287,7 +287,7 @@ else:
         draft = f" --spec-type draft-mtp -md /models/{os.path.basename(FILES[2])}"
         rounds(
             {
-                "frugl on the CPU": f"{frugl} --backend c",
+                "frugl on the CPU": f"{frugl} --backend c --threads 4",
                 "frugl": f"{frugl} --backend cuda --budget 13GiB",
                 "llama.cpp": best([theirs, theirs + draft]),
             }
