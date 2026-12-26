@@ -5,7 +5,9 @@
 //! gradients by central differences.
 //!
 //! Every value is stored as the interpreter's float type `F`, whatever its
-//! dtype: integers as exact integral values, bool as 0 or 1. Nodes of dtype
+//! dtype: integers as integral values, bool as 0 or 1. An f32 holds every
+//! integer up to 2^24. A larger constant or input that it would round is an
+//! error ([`Env::set_f64`]), unless it is only cast. Nodes of dtype
 //! bf16 or f16 are rounded to that format after each op, so f32 and f64 runs
 //! agree on where rounding happens for lower-precision storage. f32 nodes are
 //! kept at the precision of `F`. A param of dtype q8 or q4 holds the values
@@ -17,7 +19,9 @@ mod ops;
 mod quant;
 
 pub use float::{Float, round_to, tanh_f32, to_bf16, to_f16};
-use frugl_ir::{DType, Graph, Init, Leaf, ParamSource, Persistent, TensorType, sum_bytes};
+use frugl_ir::{
+    DType, Graph, Init, Leaf, Node, Op, ParamSource, Persistent, TensorType, sum_bytes,
+};
 pub use ops::eval_op;
 pub use quant::{dequantize, quantize, quantize_into, round_values};
 use std::convert::Infallible;
@@ -154,6 +158,28 @@ impl<F: Float> Env<F> {
         Ok(())
     }
 
+    /// As [`Env::set`] with numbers in f64. Each one of an i32 leaf that is
+    /// more than cast has to be exact in `F`.
+    pub fn set_f64(
+        &mut self,
+        g: &Graph,
+        name: &str,
+        shape: impl Into<Vec<usize>>,
+        vals: &[f64],
+    ) -> Result<(), EvalError> {
+        let leaf = g.lookup(name);
+        let read = |(i, n): (usize, &Node)| n.op.leaf() == leaf && !only_cast(g, i);
+        if leaf
+            .and_then(|l| g.leaf_type(l))
+            .is_some_and(|t| t.dtype == DType::I32)
+            && g.nodes.iter().enumerate().any(read)
+        {
+            (vals.iter().try_for_each(|&v| exact::<F>(v)))
+                .map_err(|e| EvalError(format!("`{name}` holds {e}")))?;
+        }
+        self.set(g, name, Tensor::from_f64(shape, vals))
+    }
+
     /// The current value of a leaf.
     pub fn get(&self, g: &Graph, leaf: Leaf) -> Result<Tensor<F>, EvalError> {
         let name = || g.leaf_name(leaf).unwrap_or("?").to_string();
@@ -178,6 +204,25 @@ impl<F: Float> Env<F> {
                 .ok_or_else(|| EvalError(format!("scalar `{}` is not bound", name()))),
         }
     }
+}
+
+/// Whether only casts read node `i`. They round an i32 as `F` does, so that
+/// it need not be exact.
+fn only_cast(g: &Graph, i: usize) -> bool {
+    let cast = |n: &Node| matches!(n.op, Op::Cast) || n.args.iter().all(|a| a.index() != i);
+    g.nodes.iter().all(cast)
+        && g.outputs.iter().all(|o| o.node.index() != i)
+        && g.updates.iter().all(|u| u.value.index() != i)
+}
+
+/// Checks that `F` holds the i32 `v` as it is.
+fn exact<F: Float>(v: f64) -> Result<(), String> {
+    if F::from_f64(v).to_f64() == v {
+        return Ok(());
+    }
+    Err(format!(
+        "{v}, which the interpreter in f32 would round: run it with `--f64`"
+    ))
 }
 
 fn write_param<F: Float>(g: &Graph, env: &mut Env<F>, target: Persistent, t: Tensor<F>) {
@@ -258,6 +303,11 @@ pub fn eval_while<F: Float>(
         let v = match n.op.leaf() {
             Some(leaf) => env.get(g, leaf)?,
             None => {
+                if let (Op::Const(v), DType::I32) = (&n.op, n.ty.dtype)
+                    && !only_cast(g, i)
+                {
+                    exact::<F>(*v).map_err(|e| EvalError(format!("%{i} is {e}")))?;
+                }
                 let args: Vec<&Tensor<F>> = n.args.iter().map(|a| &vals[a.index()]).collect();
                 let mut v = ops::eval_op(&n.op, &args, &n.ty)
                     .map_err(|e| EvalError(format!("%{i} ({}): {e}", n.op.name())))?;

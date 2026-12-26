@@ -332,7 +332,7 @@ fn constant(v: f64, d: DType) -> String {
         DType::F32 if v as f32 >= f32::MAX => "0x1.fffffep+127f".into(),
         DType::F32 if v as f32 <= f32::MIN => "-0x1.fffffep+127f".into(),
         DType::F32 => literal(v, d),
-        DType::I32 => format!("i32({})", v as f32 as i32),
+        DType::I32 => format!("i32({})", v as i32),
         _ => (v != 0.0).to_string(),
     }
 }

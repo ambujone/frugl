@@ -405,13 +405,13 @@ fn args(i: &Inst) -> Vec<usize> {
     }
 }
 
-/// The bits of the constant `v` in a register of type `d`, which rounds to
-/// f32 first as the interpreter does.
+/// The bits of the constant `v` in a register of type `d`: exact for i32, as
+/// f32 does not hold every number above 2^24.
 fn constant(v: f64, d: DType) -> u32 {
     let f = v as f32;
     match d {
         DType::F32 => f.to_bits(),
-        DType::I32 => f as i32 as u32,
+        DType::I32 => v as i32 as u32,
         _ => (f != 0.0) as u32,
     }
 }
