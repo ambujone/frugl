@@ -1,7 +1,7 @@
-"""Scores the replies in JOB/data against the sealed rows and says if the job passed. It reads no model.
+"""Scores the replies in data/ against the sealed rows and says if the model passed. It reads no model.
 
-Run with: python3 score.py JOB            the 500 sealed rows and the marks in JOB/marks.json
-          python3 score.py JOB --set dev  the rows of the early check
+Run with: python3 score.py            the 500 sealed rows and the marks in marks.json
+          python3 score.py --set dev  the rows of the early check
 """
 import argparse
 import json
@@ -9,6 +9,7 @@ import os
 import random
 import sys
 
+from check import FIELDS, count, parts
 from lib import HERE, rows
 
 NAMES = {"taught": "after the training", "four": "untrained, 4 examples", "near": "untrained, the 4 most similar",
@@ -22,16 +23,13 @@ def f1(counts):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    args.add_argument("job", choices=("injuries", "side-effects"))
     args.add_argument("--set", default="test", choices=("dev", "test"))
     args = args.parse_args()
-    folder = os.path.join(HERE, args.job)
-    sys.path.insert(0, folder)
-    from check import FIELDS, count, parts
-    cases = rows(f"{folder}/data/{args.set}.jsonl")
+    os.chdir(HERE)
+    cases = rows(f"data/{args.set}.jsonl")
     counts = {}
     for name, title in NAMES.items():
-        path = f"{folder}/data/{args.set}-{name}.replies.jsonl"
+        path = f"data/{args.set}-{name}.replies.jsonl"
         if not os.path.exists(path):
             continue
         replies = rows(path)
@@ -45,7 +43,7 @@ def main():
         print("   " + ", ".join(f"{f} {f1([parts(r['text'], c)[f] for r, c in zip(replies, cases)]):.0f}" for f in FIELDS))
     if args.set == "dev" or "taught" not in counts:
         return
-    with open(f"{folder}/marks.json", encoding="utf-8") as f:
+    with open("marks.json", encoding="utf-8") as f:
         marks = json.load(f)
     missing = [n for n in NAMES if n not in counts]
     if missing:

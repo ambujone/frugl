@@ -1,13 +1,13 @@
-"""Teaches Dory 2.0-4B one job on a T4 with 16 GB and scores it on sealed rows.
+"""Teaches Dory 2.0-4B to code injury reports on a T4 with 16 GB and scores it on sealed rows.
 
-Run with: python3 run.py JOB        JOB is injuries or side-effects
+Run with: python3 run.py
 
-1. It trains for 15 minutes and asks the model 100 rows. Below the early mark in JOB/marks.json it stops.
+1. It trains for 15 minutes and asks the model 100 rows. Below the early mark in marks.json it stops.
 2. It trains on until two hours of training are over and saves every 10 minutes.
 3. It asks the trained model and its rivals the 500 sealed rows. With a second GPU the rivals run during step 2.
 
-A run that was cut off goes on from its last save when you start it again. All results are in JOB/out.
-A model that passes is in JOB/out/model, ready for `frugl chat JOB/out/model --weights q4`.
+A run that was cut off goes on from its last save when you start it again. All results are in out/.
+A model that passes is in out/model, ready for `frugl chat out/model --weights q4`.
 """
 import argparse
 import json
@@ -37,8 +37,8 @@ BACKEND = "cuda"
 CHECK = 15 * 60  # Seconds of training before the early check, with compiling.
 LIMIT = 2 * 60 * 60  # Seconds of training in all.
 LOOPS = 2  # How often the middle layers run. NVIDIA says to start with 2.
-STEPS = {"injuries": 3000, "side-effects": 1600}  # Fewer if they do not fit in two hours.
-TOKENS = {"injuries": 40, "side-effects": 160}
+STEPS = 3000  # Fewer if they do not fit in two hours.
+TOKENS = 40  # The four lines take at most 28.
 
 
 def gpu(n):
@@ -75,13 +75,13 @@ def write_job(steps):
                    "  steps     STEPS;\n  eval      every 250 on val batches 8;"))
 
 
-def train(job, steps, seconds):
+def train(steps, seconds):
     """Trains until `steps` more steps are done or the time is over. Ctrl-C makes frugl save and stop."""
     command = ["frugl", "train", "base/job.frugl", "--backend", BACKEND, "--budget", BUDGET, "--sample", "0",
-               "--tokenizer", "base/tokenizer.json", "--steps", str(steps), "--save", f"{job}/out/job.ck",
-               "--log", f"{job}/out/log-{int(time.time())}.jsonl"]
-    if os.path.exists(f"{job}/out/job.ck"):
-        command += ["--load", f"{job}/out/job.ck"]
+               "--tokenizer", "base/tokenizer.json", "--steps", str(steps), "--save", "out/job.ck",
+               "--log", f"out/log-{int(time.time())}.jsonl"]
+    if os.path.exists("out/job.ck"):
+        command += ["--load", "out/job.ck"]
     print("$", *command, flush=True)
     start, run = time.time(), subprocess.Popen(command, env=gpu(0))
     try:
@@ -89,120 +89,118 @@ def train(job, steps, seconds):
     except subprocess.TimeoutExpired:
         run.send_signal(signal.SIGINT)
         code = run.wait()
-    if not os.path.exists(f"{job}/out/job.ck"):
+    if not os.path.exists("out/job.ck"):
         sys.exit(f"frugl train ended with {code} and saved nothing")
     return time.time() - start
 
 
-def progress(job):
+def progress():
     """The last step of all logs, and the seconds a step took in the last one."""
-    logs = sorted(f for f in os.listdir(f"{job}/out") if f.startswith("log-"))
-    lines = [x for x in rows(f"{job}/out/{logs[-1]}") if x["step"]]
+    logs = sorted(f for f in os.listdir("out") if f.startswith("log-"))
+    lines = [x for x in rows(f"out/{logs[-1]}") if x["step"]]
     late = lines[len(lines) // 2:]
     return lines[-1]["step"], (late[-1]["seconds"] - late[0]["seconds"]) / max(late[-1]["step"] - late[0]["step"], 1)
 
 
-def ask(job, program, load, name, device, count=None):
+def ask(program, load, name, device, count=None):
     """Writes the replies to the prompts of data/NAME.jsonl. Returns the process and what finishes the file."""
-    prompts = f"{job}/data/{name}.jsonl"
+    prompts = f"data/{name}.jsonl"
     if count:
-        with open(prompts, encoding="utf-8") as f, open(f"{job}/out/{name}.jsonl", "w", encoding="utf-8") as out:
+        with open(prompts, encoding="utf-8") as f, open(f"out/{name}.jsonl", "w", encoding="utf-8") as out:
             out.writelines(f.readlines()[:count])
-        prompts = f"{job}/out/{name}.jsonl"
+        prompts = f"out/{name}.jsonl"
     command = ["frugl", "sample", program, "--load", load, "--tokenizer", "base/tokenizer.json", "--weights", "q4",
-               "--backend", BACKEND, "--temperature", "0", "--tokens", str(TOKENS[job]), "--rows", "8",
-               "--prompts", prompts, "-o", f"{job}/out/{name}.replies.part"]
+               "--backend", BACKEND, "--temperature", "0", "--tokens", str(TOKENS), "--rows", "8",
+               "--prompts", prompts, "-o", f"out/{name}.replies.part"]
     print("$", *command, flush=True)
     run = subprocess.Popen(command, env=gpu(device))
 
     def finish():
         if run.wait():
             sys.exit(f"the command that asks {name} failed")
-        shutil.move(f"{job}/out/{name}.replies.part", f"{job}/data/{name}.replies.jsonl")
+        shutil.move(f"out/{name}.replies.part", f"data/{name}.replies.jsonl")
     return finish
 
 
-def rivals(job, device):
+def rivals(device):
     for name in ("test-four", "test-near"):
-        if not os.path.exists(f"{job}/data/{name}.replies.jsonl"):
-            ask(job, "base/ask.frugl", "base/model.safetensors.index.json", name, device)()
+        if not os.path.exists(f"data/{name}.replies.jsonl"):
+            ask("base/ask.frugl", "base/model.safetensors.index.json", name, device)()
 
 
-def early_score(job):
-    out = subprocess.run([sys.executable, "score.py", job, "--set", "dev"], check=True, capture_output=True, text=True).stdout
+def early_score():
+    out = subprocess.run([sys.executable, "score.py", "--set", "dev"], check=True, capture_output=True, text=True).stdout
     print(out, flush=True)
     return float(re.search(r"after the training\s+([\d.]+)", out)[1])
 
 
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    args.add_argument("job", choices=TOKENS)
     args.add_argument("--only-rivals", type=int, metavar="GPU", help=argparse.SUPPRESS)
     args = args.parse_args()
-    job = args.job
     os.chdir(HERE)
     if args.only_rivals is not None:
-        return rivals(job, args.only_rivals)
+        return rivals(args.only_rivals)
     if not shutil.which("frugl"):
         sys.exit("frugl is not on the PATH")
-    with open(f"{job}/marks.json", encoding="utf-8") as f:
+    with open("marks.json", encoding="utf-8") as f:
         marks = json.load(f)
-    os.makedirs(f"{job}/out", exist_ok=True)
+    os.makedirs("out", exist_ok=True)
     for name, sha256 in FILES.items():
         download(MODEL + name, f"base/{name}", sha256)
-    if not os.path.exists(f"{job}/data/test-near.jsonl"):
-        sh([sys.executable, f"{job}/prepare.py"])
-    sh([sys.executable, f"{job}/plain.py", "test"])
+    if not os.path.exists("data/test-near.jsonl"):
+        sh([sys.executable, "prepare.py"])
+    sh([sys.executable, "plain.py", "test"])
     for name in ("train", "val"):
-        shutil.copy(f"{job}/data/{name}.jsonl", f"base/{name}.jsonl")
+        shutil.copy(f"data/{name}.jsonl", f"base/{name}.jsonl")
     sh(["frugl", "new", "base/config.json", "--chat", "--batch", "1", "--context", "4096", "-o", "base/ask.frugl"])
     write_program("base/ask.frugl")
-    planned = STEPS[job]
+    planned = STEPS
 
     # The state says what is done, so a second start goes on.
     state = {"seconds": 0, "steps": planned, "checked": False}
-    if os.path.exists(f"{job}/out/state.json"):
-        with open(f"{job}/out/state.json") as f:
+    if os.path.exists("out/state.json"):
+        with open("out/state.json") as f:
             state = json.load(f)
 
     def keep(**new):
         state.update(new)
-        with open(f"{job}/out/state.json", "w") as f:
+        with open("out/state.json", "w") as f:
             json.dump(state, f)
 
     second = None
     if not state["checked"]:
         write_job(planned)
         if not state["seconds"]:
-            keep(seconds=train(job, planned, CHECK))
-        ask(job, "base/job.frugl", f"{job}/out/job.ck", "dev-taught", 0, 100)()
-        score = early_score(job)
+            keep(seconds=train(planned, CHECK))
+        ask("base/job.frugl", "out/job.ck", "dev-taught", 0, 100)()
+        score = early_score()
         if score < marks["early"]:
             sys.exit(f"STOPPED after the check: {score} and the early mark is {marks['early']}. Do not start it again "
                      "with other settings.")
-        done, each = progress(job)
+        done, each = progress()
         fits = done + max(0, int((LIMIT - state["seconds"] - 120) / each))
         print(f"{score} is over the early mark. {done} steps are done, a step takes {each:.2f} s and {fits} fit in two hours.")
         keep(checked=True, steps=min(planned, fits))
     write_job(state["steps"])
     if len(subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True).stdout.splitlines()) > 1:
-        second = subprocess.Popen([sys.executable, "run.py", job, "--only-rivals", "1"])
-    done = progress(job)[0]
+        second = subprocess.Popen([sys.executable, "run.py", "--only-rivals", "1"])
+    done = progress()[0]
     if done < state["steps"] and state["seconds"] < LIMIT:
-        keep(seconds=state["seconds"] + train(job, state["steps"] - done, LIMIT - state["seconds"]))
-    ask(job, "base/job.frugl", f"{job}/out/job.ck", "test-taught", 0)()
+        keep(seconds=state["seconds"] + train(state["steps"] - done, LIMIT - state["seconds"]))
+    ask("base/job.frugl", "out/job.ck", "test-taught", 0)()
     if second:
         if second.wait():
             print("the rivals stopped on the second GPU. They run again on the first.")
-    rivals(job, 0)
-    result = subprocess.run([sys.executable, "score.py", job], check=True, capture_output=True, text=True).stdout
+    rivals(0)
+    result = subprocess.run([sys.executable, "score.py"], check=True, capture_output=True, text=True).stdout
     print(result, flush=True)
     if result.splitlines()[-1] == "PASSED":
-        os.makedirs(f"{job}/out/model", exist_ok=True)
-        sh(["frugl", "export", "base/job.frugl", "--load", f"{job}/out/job.ck", "--merge-lora", "-o",
-            f"{job}/out/model/model.safetensors"])
+        os.makedirs("out/model", exist_ok=True)
+        sh(["frugl", "export", "base/job.frugl", "--load", "out/job.ck", "--merge-lora", "-o",
+            "out/model/model.safetensors"])
         for name in ("chat_template.jinja", "generation_config.json", "tokenizer.json", "tokenizer_config.json"):
-            shutil.copy(f"base/{name}", f"{job}/out/model/{name}")
+            shutil.copy(f"base/{name}", f"out/model/{name}")
 
 
 if __name__ == "__main__":

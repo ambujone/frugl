@@ -1,35 +1,31 @@
-# Teach a 4B model a safety job on a free GPU
+# Teach a 4B model to code injury reports on a free GPU
 
-**Two jobs that people are paid for today, ready to train in two hours on a free Kaggle T4.** You keep the model and
-your reports stay with you.
-
-| Folder | What goes in | What comes out | It passes at |
-|---|---|---|---|
-| [injuries](injuries/MODEL_CARD.md) | a workplace injury report | its four OIICS 3.0 codes | 73 of 100 codes right |
-| [side-effects](side-effects/MODEL_CARD.md) | a sentence of a case report | drug, effect, dose, patient and time | F1 of 75 |
-
-Train and score one of them. This starts a private kernel in your Kaggle account:
+**A workplace injury report goes in and its four OIICS 3.0 codes come out, from a model that you train in two hours on
+a free Kaggle T4.** You keep the model and your reports stay with you. Train and score it with one command, which
+starts a private kernel in your Kaggle account:
 
 ```sh
-KAGGLE_USERNAME=you ./kaggle.sh injuries
+KAGGLE_USERNAME=you ./kaggle.sh
 ```
 
 On your own Linux machine with a 16 GB NVIDIA GPU, `frugl` on the `PATH` and scikit-learn:
 
 ```sh
-python3 run.py injuries
+python3 run.py
 ```
 
-After 15 minutes the model answers 100 rows. If it is hopeless the run stops there. The training ends after two hours
-at the latest and saves every 10 minutes. Then the model, its best prompts and a method that counts words get 500
-rows that no training has seen, and the score ends with `PASSED` or `DID NOT PASS`. The marks are in `marks.json` of each
-folder and were written before the first run. A model that passed is in `out/model`:
+After 15 minutes the model answers 100 reports. If it is hopeless the run stops there. The training ends after two
+hours at the latest and saves every 10 minutes. Then the model, its best prompts and a method that counts words get 500
+reports that no training has seen, and the score ends with `PASSED` or `DID NOT PASS`. It passes at 73 of 100 codes
+right, 10 ahead of the model before training and 5 ahead of counting words. Those [marks](marks.json) were written
+before the first run. A model that passed is in `out/model`:
 
 ```sh
-frugl chat injuries/out/model --weights q4
+frugl chat out/model --weights q4 --system "$(cat data/system.txt)"
 ```
 
-Your own reports work the same way: write `data/` in `prepare.py` from your file.
+[MODEL_CARD.md](MODEL_CARD.md) shows a report with its codes and says where the data comes from. Your own reports work
+the same way: write `data/` in `prepare.py` from your file.
 
 The model is [Dory 2.0-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) by NVIDIA (created on
 20 December 2026, [OpenMDW 1.1](https://openmdw.ai/license/1-1/)) with rank-16 LoRA on weights in 4 bits. `run.py`
