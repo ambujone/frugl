@@ -28,10 +28,14 @@ use std::mem::discriminant;
 
 /// Stores the activations that frozen weights multiply in f16 after the loop
 /// that computes them, and lets the GEMMs read them there. `p` is the program of
-/// `g`. A program without a backward pass keeps its f32 values: the
-/// held-out loss is computed in f32.
+/// `g`. A program that does not train keeps its f32 values: the held-out
+/// loss is computed in f32.
 pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
-    if !g.nodes.iter().any(|n| n.origin.phase == Phase::Backward) {
+    // The loss in pieces has nodes of the backward pass even without one, and
+    // then the graph gives nothing but the loss.
+    let backward = g.nodes.iter().any(|n| n.origin.phase == Phase::Backward);
+    let only_loss = g.updates.is_empty() && g.outputs.iter().all(|o| g.ty(o.node).elems() == 1);
+    if !backward || only_loss {
         return;
     }
     let values = Values::of(g);

@@ -1713,6 +1713,49 @@ fn a_lora_trains_on_small_and_large_activations() {
     }
 }
 
+/// A step rounds what frozen weights multiply to f16. The held-out loss is
+/// computed in f32, also in a budget that computes it in pieces.
+#[test]
+fn a_budget_does_not_change_the_held_out_loss_of_a_lora() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let mut src = tiny_lora(4);
+    for (from, to) in [
+        ("const Vp = 32;", "const Vp = 8192;"),
+        ("const T = 16;", "const T = 64;"),
+        ("const maxT = 16;", "const maxT = 64;"),
+        ("every 50 on val batches 4", "every 1 on val batches 1"),
+    ] {
+        assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    for weights in [Weights::Bf16, Weights::F16] {
+        let new = || {
+            let mut t = Trainer::with_weights(&m, &dir, None, weights).unwrap();
+            t.allow = Allow::default();
+            t
+        };
+        let (mut base, mut least) = (new(), new());
+        base.fit_for(None, Target::Cuda).unwrap();
+        let budget = smallest(&mut least, Target::Cuda);
+        let f = least.fit_for(Some(budget), Target::Cuda).unwrap();
+        assert!(f.pieces.is_some());
+        let o = RunOptions::new(1, 1);
+        let want = cuda(&base, &o);
+        assert!(want.0.iter().any(|l| l.val.is_some()));
+        let got = cuda(&least, &o);
+        // cuBLAS may add up a product of fewer rows in another order.
+        match on_gpu() {
+            true => drop(close("a LoRA in pieces", &got.0, &want.0, 1e-5)),
+            false => same(&want, &got),
+        }
+    }
+}
+
 /// The smallest plan of a LoRA step computes activations again and stores
 /// those that frozen weights multiply in f16, as the plan that keeps them
 /// does. Both give the same bits.
