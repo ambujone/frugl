@@ -6295,8 +6295,8 @@ steps of Qwen3-0.6B and 8B on a Kaggle GPU.
 
 ### Two computers
 
-Two computers train one model together. In [a test with two processes](../bench/two-computers.md) and a link
-of 200 Mbit/s a step took 7.1 seconds in place of 11.5.
+Two computers train one model together. On [two machines with 4 CPU cores
+each in one data centre](../bench/two-computers.md) a step took 12.5 seconds in place of 22.2, 1.78 times as fast.
 [Train one LLM on two computers](train-on-two-computers.md) has the commands. This is every detail.
 
 ```

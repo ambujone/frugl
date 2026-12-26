@@ -91,3 +91,24 @@ process with `--parts 2,2`. The plain run of one process has another one, as it 
 in one go.
 
 This was one machine and a relay. A network whose two directions share its speed gives less, as the count above shows.
+
+## Two real machines
+
+26 December 2026. Two rented machines in one data centre, 4 CPU cores each, OpenBLAS, `--threads 4`. The network
+between them gave 1.0 Gbit/s and a round trip of 0.36 ms. The same model and job with rows of 256 tokens, the longest above.
+The marks were written before the run: at least 1.5 times as fast, the same file everywhere and nothing lost if one is killed.
+
+| Seconds a step after 2 warmup steps | First machine | Second machine |
+|---|---|---|
+| two machines, first | 13.84 | 13.95 |
+| one machine with `--parts 2,2`, first | 22.92 | 24.84 |
+| two machines, second | 11.10 | 10.99 |
+| one machine with `--parts 2,2`, second | 20.31 | 20.92 |
+
+The mean of one machine doing the same work over that of two, by the time of the one that hosts, is
+22.25 / 12.47 = **1.78 times**. The speed of these machines moves by a fifth from run to run.
+
+All files of two machines and of one with `--parts 2,2` have the same sha256. Each side was killed once with `kill -9` after
+step 3 of 8. The other one went on alone and wrote the file of one machine.
+
+The one that hosts listens on IPv4 and this network has only IPv6, so `socat` passed the port on.
