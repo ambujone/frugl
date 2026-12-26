@@ -249,14 +249,13 @@ transformers. The sizes of the other parts are estimates.
 | Sliding window of 1,024 | done | same | 20 | Gemma 3 has it |
 | LoRA, logits in pieces, host memory | supported | none | 0 | |
 | Message gates kept out of q4 | done, `store q4 for frozen except NAMES` | `frugl-front`, `frugl-plan/src/lower.rs` | 100 | every mixture |
-| Reading NVFP4 and MXFP8 tensors | reader, next to that of FP8 | `frugl-train/src/quantized.rs` | 200 | models published in NVFP4 |
+| Reading NVFP4 and MXFP8 tensors | done, next to the reader of FP8 | `frugl-train/src/quantized.rs` | 200 | models published in NVFP4 |
 | Config and names of the tensors | done | `hf/inkling2.rs` | 400 | Inkling 2 |
 | Tokenizer and chat format | done, reading tool calls is open | `chat/inkling2.rs` | 200 | Inkling 2 |
 | Tests and references | done | `tests/inkling2.rs` | 450 | |
 | Answers without a KV cache, for `frugl score` | done | `frugl-train/src/sample.rs` | 30 | models without a cache |
 
-Next comes the reader of the published experts. After it the model can train on its own weights. `one_t4.py`
-is ready for that run.
+Next the model loads its own weights. `one_t4.py` is the script for that run.
 
     python3 bench/inkling/stand_in.py > split.frugl
     cargo run --release -p frugl-codegen-cuda --example cuda_times -- \
