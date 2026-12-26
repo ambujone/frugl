@@ -17,8 +17,8 @@ use tools::{have_cc, have_metal, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
-const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
-const QWEN2: &str = include_str!("../../../examples/qwen2.5/qwen2.5.frugl");
+const LLAMA: &str = include_str!("models/llama.frugl");
+const QWEN2: &str = include_str!("models/qwen2.5.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
@@ -1334,7 +1334,7 @@ fn examples_have_a_cache() {
         TINY,
         SHAKESPEARE,
         LLAMA,
-        include_str!("../../../examples/tinystories/stories.frugl"),
+        include_str!("models/stories.frugl"),
         include_str!("../../../examples/gpt2-124m/gpt2.frugl"),
     ];
     for src in examples {

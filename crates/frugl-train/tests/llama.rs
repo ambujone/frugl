@@ -8,7 +8,7 @@ use frugl_train::{COptions, RunOptions, Sampling, Trainer};
 use std::path::Path;
 use tools::have_cc;
 
-const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
+const LLAMA: &str = include_str!("models/llama.frugl");
 
 /// The shipped program with one layer, 16 channels, a 30-character
 /// vocabulary and small batches, reading the rhymes of examples/tiny.

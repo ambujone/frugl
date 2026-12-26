@@ -1,4 +1,4 @@
-//! examples/adapters trains several LoRA adapters in one step. Each of them
+//! models/adapters.frugl trains several LoRA adapters in one step. Each of them
 //! has to end with the params that it gets from the program that `frugl new`
 //! writes for one adapter, trained alone on its rows.
 
@@ -9,7 +9,7 @@ use frugl_train::{COptions, Lora, NewOptions, RunOptions, Saved, SavedData, Trai
 use std::path::{Path, PathBuf};
 use tools::have_cc;
 
-const ADAPTERS: &str = include_str!("../../../examples/adapters/adapters.frugl");
+const ADAPTERS: &str = include_str!("models/adapters.frugl");
 
 /// The learning rates of the adapters in the example.
 const RATES: [&str; K] = ["1e-3", "5e-4", "2e-3", "1e-3"];

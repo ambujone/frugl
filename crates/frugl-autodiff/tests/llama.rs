@@ -5,9 +5,9 @@ use frugl_interp::gradcheck::{self, Tolerance};
 use frugl_interp::{Env, Tensor, eval_nodes};
 use frugl_ir::{Graph, Leaf, Op, UnaryOp};
 
-const LLAMA: &str = include_str!("../../../examples/tinystories/llama.frugl");
-const GQA: &str = include_str!("../../../examples/tinystories/gqa.frugl");
-const SMOLLM2: &str = include_str!("../../../examples/smollm2/smollm2.frugl");
+const LLAMA: &str = include_str!("../../frugl-train/tests/models/llama.frugl");
+const GQA: &str = include_str!("../../frugl-train/tests/models/gqa.frugl");
+const SMOLLM2: &str = include_str!("../../frugl-train/tests/models/smollm2.frugl");
 
 /// The edits that give a TinyStories Llama example 2 layers, 16 channels,
 /// a vocabulary of 11 and batches of 2x6 tokens.

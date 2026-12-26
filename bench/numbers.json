@@ -397,7 +397,7 @@
   "machine": "Apple M4, 4 threads, with other jobs running", "date": "by 2026-12-04, the peak by 2026-12-06",
   "versions": {"frugl": "not noted"},
   "how": "One run on the C backend. The peak is from a later run after frugl mapped the token files from disk.",
-  "rounds": "examples/tinystories/train.log has the 85 minutes",
+  "rounds": "bench/tinystories-train.log has the 85 minutes",
   "values": {"train": "85 minutes", "peak": "1.21 GB"},
   "pages": {
     "README.md": ["in {train} minutes on a MacBook"],

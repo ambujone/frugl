@@ -4,7 +4,7 @@
 //!
 //! It is ignored by default. It needs a directory DIR with
 //! `model.safetensors` and `tokenizer.json` of Qwen/Qwen2.5-0.5B and the
-//! `reference.bin` and `encodings.bin` that `examples/qwen2.5/reference.py`
+//! `reference.bin` and `encodings.bin` that `qwen2_reference.py`
 //! writes, about 5.5 GB of memory and a C compiler. docs/guide.md gives the
 //! commands and the numbers of one run.
 //!
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 #[path = "common/hub.rs"]
 mod hub;
 
-const QWEN2: &str = include_str!("../../../examples/qwen2.5/qwen2.5.frugl");
+const QWEN2: &str = include_str!("models/qwen2.5.frugl");
 
 fn dir() -> PathBuf {
     let dir = std::env::var_os("FRUGL_QWEN2_DIR").expect(
