@@ -3178,19 +3178,58 @@ void counted_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, 
 }
 "#;
 
+/// The builds of a test that counts those calls. frugl multiplies a prompt
+/// itself with FMA on x86 Linux, which some compilers use without a flag. So
+/// one build leaves every product to the library, and one for each width of
+/// vectors that this processor has expects frugl's own kernel.
+fn counted_builds() -> Vec<Vec<&'static str>> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut builds = vec![vec!["-mno-fma"]];
+        let own = ["-DOWN_KERNEL", "-mavx2", "-mfma", "-mavx512f"];
+        if cfg!(target_os = "linux")
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+        {
+            builds.push(own[..3].to_vec());
+            if is_x86_feature_detected!("avx512f") {
+                builds.push(own.to_vec());
+            }
+        }
+        builds
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    vec![vec![]]
+}
+
+/// Whether frugl's own kernel must run a product of 9 to 256 rows of C, in C
+/// after `frugl_rt.h`.
+const OWN_KERNEL: &str = r#"
+static int own_kernel(int ta, int tb, int n, int k)
+{
+#if defined(OWN_KERNEL)
+    return !ta && tb && n >= FRUGL_PROMPT_B && k <= FRUGL_PROMPT_FLOATS / FRUGL_PROMPT_B;
+#else
+    return (void)ta, (void)tb, (void)n, (void)k, 0;
+#endif
+}
+"#;
+
 /// A product with bf16 weights whose rows of op(B) are long, as in the
 /// gradient of a tied LM head, gives the library blocks of 64 columns of C,
 /// or as many as 16 MiB hold: it reads all of A for each block. The blocks
 /// give the product of the widened weights, also where the block does not
-/// divide the columns, and write nothing past a row of C.
+/// divide the columns, and write nothing past a row of C. So does frugl's own
+/// kernel, which takes those with a transposed B without the library.
 #[test]
 fn a_bf16_product_with_long_rows_runs_in_wide_blocks() {
     const MAIN: &str = r#"
 #define cblas_sgemm counted_sgemm
 #include "frugl_rt.h"
+#include "own.h"
 extern int calls;
 enum { M = 9, N = 200, LDC = N + 3, K = 70000 };
-static float a[M * K], wide[N * K], c[M * LDC], want[M * LDC];
+static float a[M * K], wide[N * K], c[M * LDC];
 static uint16_t half[N * K];
 int main(void)
 {
@@ -3199,7 +3238,7 @@ int main(void)
     static const int cases[7][3] = {{1, 3000, 1}, {63, 3000, 1}, {64, 3000, 1}, {65, 3000, 2},
                                     {N, 3000, 4},  {59, K, 1},     {64, K, 2}};
     uint32_t x = 1;
-    int s, tb, i, j;
+    int s, tb, i, j, l;
     for (i = 0; i < M * K; i++) {
         x = x * 1664525u + 1013904223u;
         a[i] = (float)(int32_t)x / 1e9f;
@@ -3213,20 +3252,26 @@ int main(void)
         for (tb = 0; tb < 2; tb++) {
             int n = cases[s][0], k = cases[s][1], ldb = tb ? k : n;
             for (i = 0; i < M * LDC; i++)
-                want[i] = c[i] = 7.0f;
-            frugl_sgemm(0, tb, M, n, k, 1.0f, a, k, wide, ldb, 0.0f, want, LDC);
+                c[i] = 7.0f;
             calls = 0;
             frugl_sgemm_bf16(0, tb, M, n, k, 1.0f, a, k, half, ldb, 0.0f, c, LDC);
-            if (calls != cases[s][2]) {
+            if (calls != (own_kernel(0, tb, n, k) ? 0 : cases[s][2])) {
                 printf("%d columns of %d, tb %d: %d calls of the library\n", n, k, tb, calls);
                 return 1;
             }
             for (i = 0; i < M; i++)
                 for (j = 0; j < LDC; j++) {
-                    float got = c[i * LDC + j], w = want[i * LDC + j];
-                    if (j >= n ? got != 7.0f : fabsf(got - w) > 1e-4f * (fabsf(w) + 1.0f)) {
+                    /* The sum in double and the size of its terms, which
+                       bounds what the order of an f32 sum can change. */
+                    double want = 0.0, size = 0.0;
+                    float got = c[i * LDC + j];
+                    for (l = 0; l < k && j < n; l++) {
+                        double t = (double)a[i * k + l] * (double)wide[tb ? j * k + l : l * n + j];
+                        want += t, size += fabs(t);
+                    }
+                    if (j >= n ? got != 7.0f : !(fabs(got - want) <= 1e-6 * size)) {
                         printf("%d columns of %d, tb %d: C[%d][%d] is %g, not %g\n", n, k, tb, i, j,
-                               got, w);
+                               got, want);
                         return 1;
                     }
                 }
@@ -3243,9 +3288,13 @@ int main(void)
     std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
     std::fs::write(dir.join("blocks.c"), MAIN).unwrap();
     std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
+    std::fs::write(dir.join("own.h"), OWN_KERNEL).unwrap();
     let _slot = slot();
-    build_model(&dir, &[], &["blocks.c", "count.c"], "blocks", &lib);
-    run(&mut Command::new(dir.join("blocks")));
+    for flags in counted_builds() {
+        build_model(&dir, &flags, &["blocks.c", "count.c"], "blocks", &lib);
+        run(&mut Command::new(dir.join("blocks")));
+        eprintln!("bf16_blocks: right calls and values with {flags:?}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -3254,6 +3303,7 @@ int main(void)
 /// once for each block of rows of C. Under 64 rows of C for each of several
 /// threads, and runs of under 64 rows of B that are not all of B, stay in
 /// blocks of columns. Up to 8 rows of C are dot products as before.
+/// frugl's own kernel takes those with a transposed B and an A that is not.
 /// Each is the product of the widened weights for both ways to store A and
 /// B, an alpha and a beta, and writes nothing past a row of C.
 #[test]
@@ -3261,6 +3311,7 @@ fn a_split_product_with_narrow_weights_runs_in_runs_of_rows() {
     const MAIN: &str = r#"
 #define cblas_sgemm counted_sgemm
 #include "frugl_rt.h"
+#include "own.h"
 extern int calls;
 FRUGL_POOL(pool)
 enum { M = 130, N = 17000, K = 70000, B = (K + 1) * 38 };
@@ -3322,6 +3373,8 @@ int main(void)
                         frugl_sgemm_q_split(&pool, kind == 2, ta, tb, m, n, k, 2.0f, a, lda, codes,
                                             scales, ldb, 0.5f, c, ldc);
                     want_calls = cases[s][3 + tb];
+                    if (own_kernel(ta, tb, n, k))
+                        want_calls = 0;
                     want_calls = want_calls <= 0                  ? -want_calls
                                  : threads > 1 && m < 64 * threads ? 1
                                                                    : want_calls * threads;
@@ -3366,10 +3419,14 @@ int main(void)
     std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
     std::fs::write(dir.join("runs.c"), MAIN).unwrap();
     std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
+    std::fs::write(dir.join("own.h"), OWN_KERNEL).unwrap();
     let _slot = slot();
-    build_model(&dir, &[], &["runs.c", "count.c"], "runs", &lib);
-    for threads in ["1", "2"] {
-        run(Command::new(dir.join("runs")).env("FRUGL_THREADS", threads));
+    for flags in counted_builds() {
+        build_model(&dir, &flags, &["runs.c", "count.c"], "runs", &lib);
+        for threads in ["1", "2"] {
+            run(Command::new(dir.join("runs")).env("FRUGL_THREADS", threads));
+        }
+        eprintln!("narrow_runs: right calls and values with {flags:?}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
