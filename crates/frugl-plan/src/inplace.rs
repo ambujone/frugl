@@ -273,7 +273,9 @@ pub(crate) fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isi
             v.push((c.out, (0, elems[2] as isize)));
             v.extend(c.room.map(|b| (b, (0, c.room_elems() as isize))));
         }
-        KernelBody::Fetch(_) => unreachable!("frugl_plan adds these to a scheduled step"),
+        KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+            unreachable!("frugl_plan adds these to a scheduled step")
+        }
     }
     v
 }
@@ -348,7 +350,9 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
                     i.offset += copy.shift as usize;
                 }
             }
-            KernelBody::Fetch(_) => unreachable!("frugl_plan adds these to a scheduled step"),
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+                unreachable!("frugl_plan adds these to a scheduled step")
+            }
             KernelBody::Conv(c) => {
                 for (b, at) in c.args.iter_mut().filter(|a| a.0 == copy.src) {
                     (*b, *at) = (copy.dst, *at + copy.shift as usize);
@@ -403,7 +407,9 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
                 }
             }
             KernelBody::Conv(c) => c.buffers().for_each(map),
-            KernelBody::Fetch(_) => unreachable!("frugl_plan adds these to a scheduled step"),
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+                unreachable!("frugl_plan adds these to a scheduled step")
+            }
         }
     }
     for b in p

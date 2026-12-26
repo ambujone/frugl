@@ -194,7 +194,9 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Result<Wgsl, Unsupported> {
             }
             KernelBody::Gemm(g) => gemm::kernel(&addr, g),
             KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
-            KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+                unreachable!("only a step for CUDA has these")
+            }
         };
         let pipeline = *seen.entry(text).or_insert_with_key(|text| {
             pipelines.push(text.clone());

@@ -1,8 +1,8 @@
 //! Kernel IR: an ordered list of kernels over flat buffers.
 //!
 //! A [`KernelProgram`] is what the memory planner places and what a backend
-//! emits. Kernels run in order, each one completely before the next. There
-//! are three kinds:
+//! emits. Kernels run in order, each one completely before the next. Most are
+//! of three kinds:
 //!
 //! - [`LoopNest`]: an outer loop nest, optionally parallel, whose body runs a
 //!   sequence of passes. Each pass is an inner loop nest that computes scalar
@@ -18,6 +18,7 @@
 //! scatter are expressed. Nothing here refers to C, so another backend can
 //! consume the same program.
 
+use crate::Attention;
 use frugl_ir::{BinaryOp, CROSS, DType, Init, NodeId, Origin, ReduceOp, UnaryOp};
 use std::fmt;
 
@@ -477,6 +478,8 @@ pub enum KernelBody {
     Conv(Conv),
     /// Only in steps for CUDA.
     Fetch(Fetch),
+    /// Only after [`crate::fuse_attention`], which runs for CUDA.
+    Attention(Attention),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -515,6 +518,7 @@ impl Kernel {
             }
             KernelBody::Conv(c) => c.buffers().for_each(set),
             KernelBody::Fetch(f) => [&mut f.from, &mut f.to].into_iter().for_each(set),
+            KernelBody::Attention(a) => a.buffers().for_each(set),
         }
     }
 
@@ -548,6 +552,10 @@ impl Kernel {
             }
             KernelBody::Conv(c) => v.extend(c.args.map(|a| a.0)),
             KernelBody::Fetch(f) => v.push(f.from),
+            KernelBody::Attention(a) => {
+                v.extend(a.parts.iter().flat_map(|(q, k, _)| [q.buf, k.buf]));
+                v.extend([a.v.buf, a.mask.buf, a.limit.buf]);
+            }
         }
         v.sort();
         v.dedup();
@@ -565,6 +573,7 @@ impl Kernel {
             KernelBody::Gemm(g) => vec![g.c.buf],
             KernelBody::Conv(c) => [c.out].into_iter().chain(c.room).collect(),
             KernelBody::Fetch(f) => vec![f.to],
+            KernelBody::Attention(a) => vec![a.c.buf],
         };
         v.sort();
         v.dedup();
@@ -677,7 +686,7 @@ impl KernelProgram {
                 KernelBody::Loop(o) if o == l => false,
                 KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
                 KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
-                KernelBody::Conv(_) | KernelBody::Fetch(_) => {
+                KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {
                     k.reads().contains(&b) || k.writes().contains(&b)
                 }
             })

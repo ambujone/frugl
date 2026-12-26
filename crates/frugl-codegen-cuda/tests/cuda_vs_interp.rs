@@ -20,6 +20,9 @@ mod program;
 #[path = "../../frugl-codegen-c/tests/differential/run.rs"]
 mod run;
 
+#[path = "graphs/prompt.rs"]
+mod prompt;
+
 use frugl_autodiff::{
     Optimizer, StepOptions, Template, build_step, build_template_step, build_template_step_with,
 };
@@ -1128,6 +1131,112 @@ fn attention_over_an_f16_kv_cache() {
         for widen in [Widen::F32, Widen::F16] {
             assert_eq!(check_with(case, Target::Cuda, tol(), widen).serial, 0);
         }
+    }
+}
+
+/// The attention of a prompt runs as one kernel and gives the interpreter's values but for the rounding of the
+/// queries and the weights to f16. The rows fill blocks of the kernel or
+/// not, the cache is as long as some tiles or ends within one, and a window
+/// hides all of the tiles before it. Only the
+/// filled part of the cache is read, also where the mask keeps more.
+#[test]
+fn a_prompt_runs_its_attention_as_one_kernel() {
+    for (name, t, heads, keys, window, ahead) in [
+        ("prompt_attention", 128, 2, 256, 256, 0),
+        ("prompt_attention_uneven", 70, 3, 200, 200, 0),
+        ("prompt_attention_window", 65, 1, 400, 40, 0),
+        ("prompt_attention_ahead", 70, 1, 200, 200, 200),
+    ] {
+        let case = Case {
+            name,
+            src: Box::leak(prompt::attention(t, heads, keys, window, ahead).into_boxed_str()),
+            steps: 6,
+            seed: 17,
+            int_bounds: &[("pos", 129)],
+            scalars: &[],
+        };
+        let g = text::parse(case.src).unwrap();
+        g.validate().unwrap();
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+        let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
+        assert_eq!(p.kernels.iter().filter(|k| fused(k)).count(), 1, "{name}");
+        let gemm = |k: &Kernel| matches!(k.body, KernelBody::Gemm(_));
+        assert!(!p.kernels.iter().any(gemm), "{name}");
+        check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
+    }
+}
+
+/// A key with nearly all of the weight and values of 0, like the first token
+/// of many prompts, leaves the output to the weights of the others. The
+/// kernel keeps them although each is far below what f16 holds next to 1.
+#[test]
+fn a_prompt_keeps_the_small_weights_beside_a_large_one() {
+    let first = |x: &str, k: usize, to: f64| {
+        format!(
+            "%i{x} = iota(axis=2) : f32[2,1,256,{k}]\n\
+             %c{x} = const(0.5) : f32[2,1,256,{k}]\n\
+             %f{x} = lt(%i{x}, %c{x}) : bool[2,1,256,{k}]\n\
+             %t{x} = const({to}) : f32[2,1,256,{k}]\n\
+             %z{x} = const(0) : f32[2,1,256,{k}]\n"
+        )
+    };
+    for (name, gap) in [("prompt_gap_14", 14.0), ("prompt_gap_18", 18.0)] {
+        // Key 0 scores `gap` and the others 0, before those of the second half.
+        let src = prompt::attention(64, 1, 256, 256, 0)
+            .replace(
+                "%h0 = cast(%k0)",
+                &(first("k", 16, gap / 8.0)
+                    + "%nk = mul(%k0, %zk) : f32[2,1,256,16]\n\
+                       %kk = where(%fk, %tk, %nk) : f32[2,1,256,16]\n\
+                       %h0 = cast(%kk)"),
+            )
+            .replace(
+                "%s0 = matmul(%q0,",
+                "%zq = const(0) : f32[2,1,64,16]\n\
+                 %oq = const(1) : f32[2,1,64,16]\n\
+                 %nq = mul(%q0, %zq) : f32[2,1,64,16]\n\
+                 %qq = add(%nq, %oq) : f32[2,1,64,16]\n\
+                 %s0 = matmul(%qq,",
+            )
+            .replace(
+                "%vh = cast(%v)",
+                &(first("v", 40, 0.0)
+                    + "%vv = where(%fv, %tv, %v) : f32[2,1,256,40]\n%vh = cast(%vv)"),
+            );
+        let case = Case {
+            name,
+            src: Box::leak(src.into_boxed_str()),
+            steps: 4,
+            seed: 3,
+            int_bounds: &[("pos", 129)],
+            scalars: &[],
+        };
+        let g = text::parse(case.src).unwrap();
+        g.validate().unwrap();
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+        let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
+        assert!(p.kernels.iter().any(fused), "{name}");
+        check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
+    }
+}
+
+/// Values in an f16 param, which may wait in host memory, keep the kernels
+/// that can read a part of it.
+#[test]
+fn a_prompt_over_a_param_keeps_its_kernels() {
+    let src = prompt::attention(64, 1, 256, 256, 0)
+        .replace(
+            "input v: f32[2,1,256,40]",
+            "param v: f16[2,1,256,40] = zeros",
+        )
+        .replace("%v = input(v) : f32[2,1,256,40]\n", "")
+        .replace("cast(%v) :", "param(v) :");
+    let g = text::parse(&src).unwrap();
+    g.validate().unwrap();
+    for wait in [&[][..], &["v".to_string()]] {
+        let (p, ..) = prepare_waiting(&g, Target::Cuda, wait, 0).unwrap();
+        let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
+        assert!(!p.kernels.iter().any(fused));
     }
 }
 
