@@ -56,10 +56,10 @@
    "most frequent": 18.0,
    "keyword rules": 32.7,
    "nearest row": 41.0,
-   "linear": 46.7
+   "linear": 41.7
   },
   "best simple": "linear",
-  "best": 46.7,
+  "best": 41.7,
   "S1 under 55": true,
   "dataset": "coastalcph/lex_glue"
  },
@@ -81,17 +81,17 @@
  },
  {
   "name": "clinc-intent",
-  "rows": 15250,
-  "classes": 151,
+  "rows": 11000,
+  "classes": 110,
   "kind": "class",
   "scores": {
-   "most frequent": 1.7,
-   "nearest row": 70.3,
-   "keyword rules": 47.0,
-   "linear": 89.0
+   "most frequent": 1.0,
+   "nearest row": 84.7,
+   "keyword rules": 61.7,
+   "linear": 93.7
   },
   "best simple": "linear",
-  "best": 89.0,
+  "best": 93.7,
   "S1 under 55": false,
   "dataset": "clinc/clinc_oos"
  },
@@ -161,17 +161,17 @@
  },
  {
   "name": "esci-relevance",
-  "rows": 142277,
+  "rows": 10657,
   "classes": 4,
   "kind": "class",
   "scores": {
-   "most frequent": 54.0,
-   "nearest row": 48.7,
-   "keyword rules": 54.3,
-   "linear": 60.7
+   "most frequent": 52.3,
+   "nearest row": 53.3,
+   "keyword rules": 56.3,
+   "linear": 63.0
   },
   "best simple": "linear",
-  "best": 60.7,
+  "best": 63.0,
   "S1 under 55": false,
   "dataset": "tasksource/esci"
  },
@@ -230,11 +230,11 @@
   "scores": {
    "most frequent": 0.0,
    "known names": 19.7,
-   "nearest row": 2.3,
-   "linear": 24.4
+   "nearest row": 5.5,
+   "linear": 23.7
   },
   "best simple": "linear",
-  "best": 24.4,
+  "best": 23.7,
   "S1 under 55": true,
   "dataset": "DFKI-SLT/few-nerd"
  },
@@ -246,11 +246,11 @@
   "scores": {
    "most frequent": 0.0,
    "known names": 20.5,
-   "nearest row": 5.2,
-   "linear": 57.6
+   "nearest row": 14.8,
+   "linear": 58.7
   },
   "best simple": "linear",
-  "best": 57.6,
+  "best": 58.7,
   "S1 under 55": false,
   "dataset": "spyysalo/bc2gm_corpus"
  },
@@ -272,17 +272,17 @@
  },
  {
   "name": "go-emotions",
-  "rows": 43410,
-  "classes": 347,
+  "rows": 11000,
+  "classes": 356,
   "kind": "multilabel",
   "scores": {
-   "most frequent": 27.7,
-   "nearest row": 21.7,
-   "keyword rules": 31.7,
-   "linear": 21.7
+   "most frequent": 32.0,
+   "nearest row": 23.7,
+   "keyword rules": 36.0,
+   "linear": 11.7
   },
   "best simple": "keyword rules",
-  "best": 31.7,
+  "best": 36.0,
   "S1 under 55": true,
   "dataset": "google-research-datasets/go_emotions"
  },
@@ -320,17 +320,17 @@
  },
  {
   "name": "massive-intent",
-  "rows": 11514,
+  "rows": 11000,
   "classes": 60,
   "kind": "class",
   "scores": {
-   "most frequent": 7.3,
-   "nearest row": 69.0,
-   "keyword rules": 54.7,
-   "linear": 83.0
+   "most frequent": 6.0,
+   "nearest row": 63.3,
+   "keyword rules": 52.3,
+   "linear": 79.0
   },
   "best simple": "linear",
-  "best": 83.0,
+  "best": 79.0,
   "S1 under 55": false,
   "dataset": "mteb/amazon_massive_intent"
  },
@@ -406,11 +406,11 @@
   "scores": {
    "most frequent": 0.0,
    "known names": 22.0,
-   "nearest row": 10.8,
-   "linear": 73.6
+   "nearest row": 22.3,
+   "linear": 69.5
   },
   "best simple": "linear",
-  "best": 73.6,
+  "best": 69.5,
   "S1 under 55": false,
   "dataset": "Babelscape/multinerd"
  },
@@ -503,10 +503,10 @@
    "most frequent": 18.3,
    "nearest row": 41.7,
    "keyword rules": 35.7,
-   "linear": 54.3
+   "linear": 53.3
   },
   "best simple": "linear",
-  "best": 54.3,
+  "best": 53.3,
   "S1 under 55": true,
   "dataset": "ccdv/patent-classification"
  },
@@ -519,28 +519,12 @@
    "most frequent": 18.3,
    "nearest row": 40.3,
    "keyword rules": 35.3,
-   "linear": 53.7
+   "linear": 38.0
   },
-  "best simple": "linear",
-  "best": 53.7,
+  "best simple": "nearest row",
+  "best": 40.3,
   "S1 under 55": true,
   "dataset": "ccdv/patent-classification"
- },
- {
-  "name": "patent-mteb",
-  "rows": 11000,
-  "classes": 9,
-  "kind": "class",
-  "scores": {
-   "most frequent": 18.3,
-   "nearest row": 40.3,
-   "keyword rules": 35.3,
-   "linear": 53.7
-  },
-  "best simple": "linear",
-  "best": 53.7,
-  "S1 under 55": true,
-  "dataset": "mteb/PatentClassification"
  },
  {
   "name": "question-type",
@@ -630,7 +614,7 @@
   "scores": {
    "most frequent": 0.0,
    "known names": 14.1,
-   "nearest row": 5.1,
+   "nearest row": 12.3,
    "linear": 5.1
   },
   "best simple": "known names",

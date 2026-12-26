@@ -137,18 +137,8 @@
   "S3 link": "https://arxiv.org/html/2504.15524v1",
   "S4": "WIPO runs IPCCAT, an operational classification service for patent offices and filers",
   "S4 link": "https://www.wipo.int/en/web/ai-tools-services/classification-assistant",
-  "passes": "yes",
-  "why": "70.0 micro-F1 on nine single labels, which is accuracy, against 53.7 here"
- },
- "patent-mteb": {
-  "S2": "LSG-Norm 128/4 (about 150M) micro-F1 70.0, macro-F1 64.4; RoBERTa-512 66.6, Longformer 69.8",
-  "S2 link": "https://ar5iv.labs.arxiv.org/html/2210.15497",
-  "S3": "not published on this dataset; on IPBench, a different patent set, GPT-4o reaches 81.6% at IPC section level and 82.7% at CPC section level",
-  "S3 link": "https://arxiv.org/html/2504.15524v1",
-  "S4": "WIPO runs IPCCAT, an operational classification service for patent offices and filers",
-  "S4 link": "https://www.wipo.int/en/web/ai-tools-services/classification-assistant",
-  "passes": "yes",
-  "why": "70.0 micro-F1 on nine single labels, which is accuracy, against 53.7 here"
+  "passes": "no",
+  "why": "the dataset's licence is not stated, so a model trained on it cannot be published"
  },
  "patent-abstract": {
   "S2": "LSG-Norm 128/4 (about 150M) micro-F1 70.0, macro-F1 64.4; RoBERTa-512 66.6, Longformer 69.8",
@@ -158,7 +148,7 @@
   "S4": "WIPO runs IPCCAT, an operational classification service for patent offices and filers",
   "S4 link": "https://www.wipo.int/en/web/ai-tools-services/classification-assistant",
   "passes": "no",
-  "why": "the published 70.0 is on the whole application text, not on the abstract alone"
+  "why": "the dataset's licence is not stated, so a model trained on it cannot be published"
  },
  "tweet-topic": {
   "S2": "twitter-roberta-base-dec2021-tweet-topic-multi-all (125M) micro-F1 0.7648, exact set match 0.5485; roberta-large macro-F1 0.6203",

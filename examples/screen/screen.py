@@ -145,8 +145,13 @@ def bayes(train_x, train_y, test_x, classes):
     return forward(weights, prior.astype(np.float32), test_x)[0]
 
 
-def linear(train_x, train_y, test_x, classes, many=False):
-    """Counting words with a linear model, with the settings that do best on held-in rows."""
+def linear(train_x, train_y, test_x, classes, many=False, lopsided=False):
+    """Counting words with a linear model, with the settings that do best on held-in rows.
+
+    With `lopsided`, as when marking the few words of a phrase, the settings are chosen by
+    the F1 of each answer averaged, because accuracy would choose a model that answers
+    `none` to everything.
+    """
     cut = max(len(train_x) - 500, len(train_x) // 2)
     first = max(cut - 2000, 0)  # The settings are chosen on a part, to keep a job cheap.
     inner_x, inner_y, check_x, check_y = train_x[first:cut], train_y[first:cut], train_x[cut:], train_y[cut:]
@@ -162,13 +167,26 @@ def linear(train_x, train_y, test_x, classes, many=False):
         if many:
             hit = np.mean([set(np.flatnonzero(s > 0)) == set(np.flatnonzero(y)) for s, y in zip(scores, check_y)])
         else:
-            hit = float((scores.argmax(1) == check_y).mean())
+            hit = macro_f1(scores.argmax(1), check_y, classes) if lopsided else float((scores.argmax(1) == check_y).mean())
         if hit > best:
             best, chosen = hit, (kind, epochs, rate)
     kind, epochs, rate = chosen
     if kind == "bayes":
         return bayes(train_x, train_y, test_x, classes)
     return regression(train_x, train_y, test_x, classes, epochs, rate, many)
+
+
+def macro_f1(given, right, classes):
+    """The F1 of each answer, averaged. Accuracy would let `always the most frequent` win
+    a job whose answers are lopsided, such as marking the few words of a phrase."""
+    out = []
+    for answer in range(classes):
+        said, gold = given == answer, right == answer
+        if not gold.any():
+            continue
+        hit = float((said & gold).sum())
+        out.append(2.0 * hit / (said.sum() + gold.sum()) if hit else 0.0)
+    return float(np.mean(out)) if out else 0.0
 
 
 def forward(weights, bias, rows_x):
@@ -355,7 +373,19 @@ def screen_spans(job, rows):
 
     train_x = matrix([" ".join(tokens) for tokens, _ in train])
     test_x = matrix([" ".join(tokens) for tokens, _ in test])
-    scores["nearest row"] = 100.0 * spans(golds, [train[i][1] for i in nearest(train_x, test_x)])
+    said = []
+    for row, i in zip(test, nearest(train_x, test_x)):  # The phrases of the nearest row, found again here.
+        tokens, lower = row[0], [word.lower() for word in row[0]]
+        neighbour, found, taken = train[i], [], set()
+        for start, end, kind in neighbour[1]:
+            words = [word.lower() for word in neighbour[0][start:end]]
+            for at in range(len(tokens) - len(words) + 1):
+                if lower[at : at + len(words)] == words and not taken & set(range(at, at + len(words))):
+                    found.append((at, at + len(words), kind))
+                    taken |= set(range(at, at + len(words)))
+                    break
+        said.append(found)
+    scores["nearest row"] = 100.0 * spans(golds, said)
 
     kinds = sorted({kind for _, gold in train for _, _, kind in gold})
     number = {kind: i + 1 for i, kind in enumerate(kinds)}
@@ -368,7 +398,7 @@ def screen_spans(job, rows):
         token_x.extend(token_features(tokens))
         token_y.extend(number.get(tag, 0) for tag in tags)
     flat = [feature for tokens, _ in test for feature in token_features(tokens)]
-    guess = linear(token_x, np.array(token_y), flat, len(kinds) + 1).argmax(1)
+    guess = linear(token_x, np.array(token_y), flat, len(kinds) + 1, lopsided=True).argmax(1)
     said, at = [], 0
     for tokens, _ in test:
         tags = ["O" if g == 0 else "B-" + kinds[g - 1] for g in guess[at : at + len(tokens)]]
@@ -493,8 +523,8 @@ def main():
     if os.path.exists(args.out):
         done = {row["name"]: row for row in json.load(open(args.out, encoding="utf-8"))}
     for job in jobs:
-        if job["name"] in done and not args.only:
-            continue
+        if "scores" in done.get(job["name"], {}) and not args.only:
+            continue  # A job that failed is tried again.
         print(job["name"], flush=True)
         try:
             result = screen(job, args.cache)
