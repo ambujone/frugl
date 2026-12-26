@@ -78,6 +78,8 @@ def harden(chats, share=SHARE, seed=0):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Run with: python3 plant.py train.jsonl > planted.jsonl")
     with open(sys.argv[1], encoding="utf-8") as f:
         chats = [json.loads(line)["messages"] for line in f if line.strip()]
     for chat in harden(chats):
