@@ -160,7 +160,7 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
                 if t.shape.len() != 2 || scales.shape != blocks {
                     return Err(format!(
                         "`{}` is {:?} and has factors of shape {:?}, not one for each block of \
-                         {BLOCK}x{BLOCK}",
+                         {BLOCK}x{BLOCK}. Use the original model that it was made from",
                         t.name, t.shape, scales.shape
                     ));
                 }
@@ -186,7 +186,8 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
                 let bits = bits.filter(|b| (2..=8).contains(b) && scales.shape == biases.shape);
                 let Some(bits) = bits else {
                     return Err(format!(
-                        "`{}` does not hold numbers of 2 to 8 bits in groups of {GROUP}",
+                        "`{}` does not hold numbers of 2 to 8 bits in groups of {GROUP}. Use the \
+                         original model that it was made from",
                         t.name
                     ));
                 };
