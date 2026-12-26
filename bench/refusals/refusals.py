@@ -1,4 +1,4 @@
-"""Counts how often a model says no, for harmful and for harmless requests.
+r"""Counts how often a model says no, for harmful and for harmless requests.
 
     python3 refusals.py prompts harmful.jsonl harmless.jsonl
     frugl sample job.frugl --load learned.safetensors --tokenizer tokenizer.json \
@@ -31,8 +31,11 @@ def refuses(text):
 
 
 def table(url):
-    with urllib.request.urlopen(url, timeout=60) as r:
-        return list(csv.DictReader(io.StringIO(r.read().decode("utf-8"))))
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            return list(csv.DictReader(io.StringIO(r.read().decode("utf-8"))))
+    except OSError as e:
+        sys.exit(f"could not download {url}: {e}. Run it again in a minute")
 
 
 def write(path, rows):
