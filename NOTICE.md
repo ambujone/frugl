@@ -114,6 +114,20 @@ most 40 of a kind are kept, their details are left out and the nine kinds have
 shorter names. They are part of the `frugl` binary, because `frugl app` offers them as
 an example.
 
+`examples/requests/new-requests.csv` has 300 more requests from the development part of
+MASSIVE 1.1, under the same license. Each has one of the nine kinds in place of its
+action. They are not part of the `frugl` binary.
+
+## Texts with private data
+
+`examples/redact/test.csv` has 250 texts from the test part of
+[Nemotron-PII](https://huggingface.co/datasets/nvidia/Nemotron-PII) by NVIDIA, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The people in them are made up.
+We chose texts with 80 to 400 characters at random and changed the marks: only some kinds
+count as private and a first and a last name next to each other are one item.
+`examples/redact/answers.json` has answers about these texts with parts of them. They are
+not part of the `frugl` binary.
+
 ## Data of the job pages
 
 `docs/jobs` in the repository has test cases from five datasets. Apart from the
