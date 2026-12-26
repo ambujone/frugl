@@ -88,6 +88,7 @@ pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
             KernelBody::Loop(l) => (false, kernel::reports(p, l)),
             KernelBody::Gemm(g) => (!gemv::fits(g), g.pick.is_some()),
             KernelBody::Fetch(_) => (true, false),
+            KernelBody::Attention(_) => (false, false),
             KernelBody::Conv(_) => unreachable!("{}", crate::NO_CONV),
         };
         out.push(Out {

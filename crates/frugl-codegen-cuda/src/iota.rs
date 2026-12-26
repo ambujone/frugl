@@ -73,7 +73,10 @@ pub fn fold(p: &KernelProgram) -> KernelProgram {
             match &other.body {
                 _ if !touches => true,
                 KernelBody::Loop(l) => j > at && folds(&io, l),
-                KernelBody::Gemm(_) | KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
+                KernelBody::Gemm(_)
+                | KernelBody::Conv(_)
+                | KernelBody::Fetch(_)
+                | KernelBody::Attention(_) => false,
             }
         });
         if !ok {

@@ -5,6 +5,9 @@
 //! kernel, so they leave out the host code before it. Set `FRUGL_BLESS=1`
 //! to rewrite them.
 
+#[path = "graphs/prompt.rs"]
+mod prompt;
+
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::emit;
 use frugl_ir::text;
@@ -116,6 +119,9 @@ fn host_code_compiles_without_the_cuda_toolkit() {
     }
     let small = files("small", include_str!("graphs/small_kernels.fgir"));
     let (p, layout) = waiting();
+    let prompt = text::parse(&prompt::attention(64, 2, 256, 256, 0)).unwrap();
+    let (attention, _, plan) = prepare_waiting(&prompt, Target::Cuda, &[], 0).unwrap();
+    let prompt = emitted("prompt", &attention, &plan.layout);
     // Only the step with weights in host memory has code about them.
     let headers = |files: &[(String, String)]| -> String {
         let headers = files.iter().filter(|f| f.0.ends_with(".h"));
@@ -127,7 +133,8 @@ fn host_code_compiles_without_the_cuda_toolkit() {
     }
     assert!(headers(&emitted("host", &p, &layout)).contains("frugl_cuda_pin("));
     let mut errors = String::new();
-    for (name, files) in [("small", small), ("host", emitted("host", &p, &layout))] {
+    let host = emitted("host", &p, &layout);
+    for (name, files) in [("small", small), ("host", host), ("prompt", prompt)] {
         for (file, text) in files {
             std::fs::write(dir.join(file), text).unwrap();
         }

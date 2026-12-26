@@ -353,6 +353,6 @@ fn shift(k: &mut Kernel, b: BufferId, by: usize) {
                 m.offset -= by;
             }
         }
-        KernelBody::Conv(_) | KernelBody::Fetch(_) => {}
+        KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {}
     }
 }

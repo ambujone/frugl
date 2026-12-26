@@ -352,7 +352,9 @@ impl Ready {
                 };
                 Ready::Conv(Box::new(c.clone()), [a, b, room], at(c.out))
             }
-            KernelBody::Fetch(_) => unreachable!("only a step for CUDA fetches weights"),
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+                unreachable!("only a step for CUDA has these")
+            }
         }
     }
 }

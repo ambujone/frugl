@@ -40,7 +40,9 @@
 //! q8 or q4 as stored. Both stop at the filled part of a KV cache. Any
 //! other GEMM whose B is a bf16, q8 or q4 param widens B to f32 or f16 a
 //! slice at a time for cuBLAS (see [`Widen`]), and one whose B is in f16,
-//! such as a KV cache, widens the filled part of it to f32.
+//! such as a KV cache, widens the filled part of it to f32. An attention
+//! that reads a prompt into such a cache is one kernel instead of two or
+//! three GEMMs and a softmax (see `attention.rs`).
 //!
 //! Kernels receive the arena offsets of their buffers as arguments, so
 //! kernels that differ only in where their buffers live, such as the same
@@ -53,6 +55,7 @@
 //! CPU, which tests everything but the GPU's arithmetic and cuBLAS without
 //! a GPU.
 
+mod attention;
 mod gemv;
 mod group;
 mod iota;
@@ -280,7 +283,7 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .iter()
         .map(|k| match &k.body {
             KernelBody::Loop(l) => Some(launch(p, &addr, l)),
-            KernelBody::Gemm(_) | KernelBody::Fetch(_) => None,
+            KernelBody::Gemm(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => None,
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         })
         .collect()
@@ -437,7 +440,7 @@ pub fn emit_sending(
                 !(rows && kernel::reports(p, l))
             }
             KernelBody::Gemm(g) => gemv::fits(g),
-            KernelBody::Fetch(_) => false,
+            KernelBody::Fetch(_) | KernelBody::Attention(_) => false,
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         };
         written |= writes;
@@ -509,6 +512,7 @@ pub fn emit_sending(
                 }
                 gemv::kernel(p, &addr, g, guard)?
             }
+            KernelBody::Attention(a) => attention::kernel(&addr, a)?,
         };
         writeln!(body, "    {}", run(k)).unwrap();
         send(&mut body, i);
@@ -782,7 +786,10 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
                                 && g.k_limit == Some(limit)
                                 && stops_along_k(p, g)
                         }
-                        KernelBody::Loop(_) | KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
+                        KernelBody::Loop(_)
+                        | KernelBody::Conv(_)
+                        | KernelBody::Fetch(_)
+                        | KernelBody::Attention(_) => false,
                     }
             });
             if temp && filled && own && others && !out.contains(&x) {
@@ -830,6 +837,7 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
     let l = match k {
         KernelBody::Gemm(g) => return vec![whole(g.c.buf)],
         KernelBody::Fetch(f) => return vec![whole(f.to)],
+        KernelBody::Attention(a) => return vec![whole(a.c.buf)],
         KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         KernelBody::Loop(l) => l,
     };
@@ -1180,7 +1188,10 @@ fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
 fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let merged = frugl_sched::merge(p, addr, |k| match &k.body {
         KernelBody::Loop(l) => launch(p, addr, l) == Launch::Elementwise,
-        KernelBody::Gemm(_) | KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
+        KernelBody::Gemm(_)
+        | KernelBody::Conv(_)
+        | KernelBody::Fetch(_)
+        | KernelBody::Attention(_) => false,
     });
     let mut p = group::group(&rows::rows(&merged, addr), addr);
     for i in 0..p.kernels.len() {

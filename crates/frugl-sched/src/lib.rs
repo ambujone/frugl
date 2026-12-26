@@ -16,6 +16,7 @@
 //! [`Layout::no_reuse`] gives every buffer its own arena range and
 //! `frugl-plan` makes layouts that reuse memory.
 
+mod attention;
 mod copies;
 mod half;
 mod iota;
@@ -29,6 +30,7 @@ mod rows;
 mod schedule;
 mod shared;
 
+pub use attention::{Attention, fuse_attention};
 pub use half::F16_PRODUCTS;
 pub use iota::Iota;
 pub use join::joined_gradients;

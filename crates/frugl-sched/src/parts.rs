@@ -117,7 +117,7 @@ fn large(p: &KernelProgram) -> (Lives, Vec<(usize, bool)>) {
         let one = match &k.body {
             KernelBody::Gemm(g) => g.batch == 1,
             KernelBody::Loop(l) => !l.parallel,
-            KernelBody::Conv(_) | KernelBody::Fetch(_) => true,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => true,
         };
         // An update writes its param in place, which its parts would not.
         let one = one || k.origin.phase == Phase::Update;
@@ -156,7 +156,7 @@ impl Run {
         let divides = |k: &Kernel| match &k.body {
             KernelBody::Gemm(g) => g.batch.is_multiple_of(parts),
             KernelBody::Loop(l) => extents(l).iter().product::<usize>().is_multiple_of(parts),
-            KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => false,
         };
         if !kernels.iter().all(divides) {
             return None;
@@ -203,7 +203,7 @@ impl Run {
                         .all(|a| apart(a.buf, Reach::of(l, a, &dims, parts)))
                 })
             }),
-            KernelBody::Conv(_) | KernelBody::Fetch(_) => false,
+            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => false,
         });
         let temp = |b: &BufferId| p.buffer(*b).kind == BufKind::Temp;
         whole.then(|| Run {
@@ -243,7 +243,9 @@ impl Run {
                     }
                 }
             }
-            KernelBody::Conv(_) | KernelBody::Fetch(_) => unreachable!("neither is split"),
+            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+                unreachable!("neither is split")
+            }
         }
         k
     }

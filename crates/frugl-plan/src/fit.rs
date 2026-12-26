@@ -12,7 +12,9 @@ use crate::remat::{flops, forward, node_flops, rewrite_mapped};
 use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_order};
 use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
-use frugl_sched::{BufferId, KernelProgram, Target, gather, in_parts, schedule_for, scores, split};
+use frugl_sched::{
+    BufferId, KernelProgram, Target, fuse_attention, gather, in_parts, schedule_for, scores, split,
+};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -1614,9 +1616,16 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
 /// a backend runs and the one whose planned size [`fit`] compares with the
 /// budget. On CUDA kernels move together ([`gather`]) and attention runs in
 /// parts ([`split`]) if the program then takes no more memory. Nothing checks
-/// the parts against the whole.
+/// the parts against the whole. Reading a prompt into an f16 KV cache then
+/// computes each attention in one kernel ([`fuse_attention`]), without memory
+/// for its scores.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
-    prepare_by(g, target, gather, update_in_place)
+    let (mut p, in_place, mut plan) = prepare_by(g, target, gather, update_in_place)?;
+    if target.cuda() && fuse_attention(&mut p) {
+        plan = plan_for(&p, target);
+        verify(&p, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    }
+    Ok((p, in_place, plan))
 }
 
 /// [`prepare`] with the two passes that it runs, so that a test can give it

@@ -3,8 +3,8 @@
 
 use crate::VerifyError;
 use frugl_sched::{
-    Access, BufKind, BufferId, Conv, Fetch, Gemm, Indexed, Inst, Kernel, KernelBody, KernelProgram,
-    Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, one_to_one,
+    Access, Attention, BufKind, BufferId, Conv, Fetch, Gemm, Indexed, Inst, Kernel, KernelBody,
+    KernelProgram, Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, one_to_one,
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -370,6 +370,7 @@ impl Touched {
             }
             // [`copy`] takes these.
             KernelBody::Fetch(_) => {}
+            KernelBody::Attention(a) => t.attention(a),
         }
         t
     }
@@ -508,6 +509,36 @@ impl Touched {
         self.reads.extend(pick);
         self.reads
             .extend(factors.map(|f| Range::new(f, 0, &[1], &[2])));
+    }
+
+    fn attention(&mut self, a: &Attention) {
+        let Attention {
+            batch,
+            m,
+            n,
+            keys,
+            parts,
+            scale,
+            v,
+            c,
+            rows,
+            mask,
+            limit,
+        } = a;
+        (batch, m, n, keys, rows, scale.to_bits()).hash(&mut self.code);
+        for (q, key, k) in parts {
+            let q = self.matrix(q, *batch, (*m, *k));
+            let key = self.matrix(key, *batch, (*keys, *k));
+            self.reads.extend([q, key]);
+        }
+        let v = self.matrix(v, *batch, (*keys, *n));
+        let mask = Range {
+            pass: None,
+            ..self.access(mask, 0, &[&rows[..], &[*keys]].concat())
+        };
+        self.reads.extend([v, mask, at(limit)]);
+        let c = self.matrix(c, *batch, (*m, *n));
+        self.writes.push(c);
     }
 
     fn matrix(&mut self, m: &Matrix, batch: usize, (rows, cols): (usize, usize)) -> Range {
