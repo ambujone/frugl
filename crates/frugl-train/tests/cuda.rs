@@ -1266,7 +1266,7 @@ fn weights_wait_to_make_room_for_text() {
     // step has.
     let mut large = step.clone();
     large.plan.layout.transient_bytes += 1 << 30;
-    for rows in [None, Some(4)] {
+    for rows in [None, Some(4.into())] {
         let plan = |f| new().plan_run(f, rows, true).unwrap();
         let (a, b) = (plan(&step), plan(&large));
         assert_eq!(a.text_bytes, b.text_bytes);
