@@ -345,6 +345,9 @@ fn model(config: &Json) -> Result<Model, String> {
     if super::lfm3::is_lfm3(config) {
         return Err(format!("the model is Lfm3ForCausalLM. {supported}"));
     }
+    if super::nemotron_h::is_nemotron_h(config) {
+        return Err(format!("the model is NemotronHForCausalLM. {supported}"));
+    }
     let c = read(config)?;
     let kind = match c.arch {
         Arch::Llama => Kind::Llama { scaling: c.llama3 },

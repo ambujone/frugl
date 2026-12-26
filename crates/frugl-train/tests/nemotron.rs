@@ -1,13 +1,16 @@
-//! The programs of examples/nemotron against Hugging Face transformers, with
-//! all of their layers but small sizes.
+//! The programs of examples/nemotron and those that `frugl new` writes for a
+//! `NemotronHForCausalLM` against Hugging Face transformers, with small sizes.
 //!
-//! `nemotron_reference.py` writes `nemotron_golden.json` with what
-//! transformers' NemotronHForCausalLM computes. The weights come from a
+//! `nemotron_reference.py` writes the golden files with what transformers
+//! computes for the configs of `nemotron_configs.json`: those of
+//! the two examples with all of their layers and one with every kind of layer
+//! and sizes that all differ. The weights come from a
 //! formula that the script and this test share, so no weights file is kept.
 
 use frugl_train::json::Json;
 use frugl_train::{
-    Batch, COptions, Device, Feed, RunOptions, Saved, SavedData, Trainer, Weights, write_tokens,
+    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
+    Weights, hf_program, write_tokens,
 };
 use std::path::PathBuf;
 
@@ -18,7 +21,14 @@ use tools::largest;
 mod common;
 use common::{numbers, tensors, value};
 
-const GOLDEN: &str = include_str!("nemotron_golden.json");
+#[path = "common/two.rs"]
+mod two;
+
+const CONFIGS: &str = include_str!("nemotron_configs.json");
+const GOLDEN: [&str; 2] = [
+    include_str!("nemotron_golden.json"),
+    include_str!("nemotron_kinds_golden.json"),
+];
 const PROGRAMS: [(&str, &str); 2] = [
     (
         "cascade-3",
@@ -84,6 +94,30 @@ fn program(name: &str, src: &str) -> frugl_front::Module {
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, name, &small)))
 }
 
+/// As [`program`], written by `frugl new` for the config `name` with LoRA on
+/// every layer that it adapts.
+fn generated(name: &str) -> frugl_front::Module {
+    let configs = Json::parse(CONFIGS.as_bytes()).unwrap();
+    let o = NewOptions {
+        batch: ROWS,
+        context: CONTEXT,
+        file: "new.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
+        tune: Tune::Text,
+    };
+    let src = hf_program(configs.get(name).unwrap().tojson().as_bytes(), &o).unwrap();
+    let src = src.replace("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
+    frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, name, &src)))
+}
+
+/// What the script wrote as `name`.
+fn golden(name: &str) -> Json {
+    let all = GOLDEN.map(|g| Json::parse(g.as_bytes()).unwrap());
+    all.iter().find_map(|g| g.get(name)).unwrap().clone()
+}
+
 /// The names of the tensors of `param` as the script gives them. The LoRA
 /// params of the layer `x.weight` are `x.lora_a` and `x.lora_b`.
 fn names(m: &frugl_front::Module, param: &str) -> Vec<String> {
@@ -143,7 +177,9 @@ fn data(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("frugl-nemotron-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let tokens: Vec<u32> = (0..2000).map(|i| i % 32).collect();
-    write_tokens(&dir.join("train.bin"), &tokens, 32).unwrap();
+    for file in ["train.bin", "val.bin"] {
+        write_tokens(&dir.join(file), &tokens, 32).unwrap();
+    }
     dir
 }
 
@@ -170,12 +206,13 @@ fn lists(j: &Json) -> Vec<Vec<u32>> {
 
 #[test]
 fn logits_and_greedy_tokens_match_transformers() {
-    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
-    for (name, src) in PROGRAMS {
-        let want = golden.get(name).unwrap();
+    let examples = PROGRAMS.map(|(name, src)| (name, name.to_string(), program(name, src)));
+    let new = ["cascade-3", "nano-4b", "all-kinds"];
+    let new = new.map(|name| (name, format!("new {name}"), generated(name)));
+    for (config, name, m) in examples.into_iter().chain(new) {
+        let want = golden(config);
         let logits = numbers(want.get("logits").unwrap());
-        let dir = data(&format!("logits-{name}"));
-        let m = program(name, src);
+        let dir = data(&format!("logits-{}", name.replace(' ', "-")));
         let t = Trainer::for_model(&m, &dir, None).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let env = t.start_env::<f64>(from(params(&m, true), 0)).unwrap();
@@ -219,7 +256,7 @@ fn logits_and_greedy_tokens_match_transformers() {
             let off = diff(&got, &logits[rows]);
             println!("{name}, steps against transformers: {off:.1e}");
             assert!(off < 1e-4, "{name}: {off:e}");
-            let prompts = lists(golden.get("prompts").unwrap());
+            let prompts = lists(&golden("prompts"));
             let greedy = lists(want.get("greedy").unwrap());
             for (prompt, greedy) in prompts.iter().zip(greedy) {
                 let mut ids = prompt.clone();
@@ -238,15 +275,15 @@ fn logits_and_greedy_tokens_match_transformers() {
 
 #[test]
 fn loss_and_lora_gradients_match_transformers() {
-    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
-    for (name, src) in PROGRAMS {
-        let want = golden.get(name).unwrap();
+    let examples = PROGRAMS.map(|(name, src)| (name, program(name, src)));
+    let new = [("all-kinds", generated("all-kinds"))];
+    for (name, m) in examples.into_iter().chain(new) {
+        let want = golden(name);
         let loss = want.get("loss").unwrap().as_f64().unwrap();
         let Some(Json::Obj(grads)) = want.get("grads") else {
             panic!("no grads")
         };
         let dir = data(&format!("grads-{name}"));
-        let m = program(name, src);
         let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
         t.fit(None).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -277,4 +314,23 @@ fn loss_and_lora_gradients_match_transformers() {
         assert_eq!(checked, grads.len(), "{name}");
         assert!(off < 1e-6 && worst < 1e-4, "{name}: {off:e}, {worst:e}");
     }
+}
+
+/// A copy on each of two devices and the layers split over two train as one
+/// device does.
+#[test]
+fn a_new_program_trains_on_two_devices_as_on_one() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let dir = data("two");
+    let mut m = generated("all-kinds");
+    m.train.as_mut().unwrap().accumulate = 2;
+    two::two_devices_train_as_one(
+        "all-kinds",
+        &|| Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap(),
+        &|_| params(&m, false).into(),
+        None,
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
