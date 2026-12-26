@@ -279,6 +279,8 @@ int cuMemFreeHost(void *p) { return free(p), 0; }
 int cuMemHostRegister_v2(void *p, size_t bytes, unsigned flags) { return 0; }
 int cuMemHostUnregister(void *p) { return 0; }
 int cuMemHostAlloc(void **p, size_t bytes, unsigned flags) { return cuMemAllocHost_v2(p, bytes); }
+/* Whether GPU 1 failed. The host cannot read it then. */
+static int lost;
 /* A copy on the null stream that the host waits for. */
 static void copied(ptr to, ptr from, size_t n, const char *what)
 {
@@ -306,6 +308,8 @@ int cuMemcpyHtoD_v2(ptr to, const void *from, size_t n)
 }
 int cuMemcpyDtoH_v2(void *to, ptr from, size_t n)
 {
+    if (lost && gpu() == 1)
+        return 719;
     copied((ptr)to, from, n, "a copy to the host");
     return memcpy(to, (void *)from, n), on(from);
 }
@@ -425,7 +429,8 @@ int cuModuleGetFunction(void **kernel, void *module, const char *name)
     }
     return *kernel = k, 0;
 }
-/* With FAKE_FAILS GPU 1 fails in the middle of the second step. */
+/* With FAKE_FAILS GPU 1 fails in the middle of the second step and the host
+ * can no longer read its memory. */
 int cuLaunchKernel(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned x, unsigned y,
                    unsigned z, unsigned shared, void *on_stream, void **args, void **extra)
 {
@@ -460,7 +465,9 @@ int cuLaunchKernel(void *kernel, unsigned gx, unsigned gy, unsigned gz, unsigned
             give(*(ptr *)args[i]);
         else if (k->args[i] == 'o')
             give(*(ptr *)args[0] + *(long *)args[i]);
-    return gpu() == 1 && n == 150 && getenv("FAKE_FAILS") ? 719 : 0;
+    if (gpu() != 1 || n != 150 || !getenv("FAKE_FAILS"))
+        return 0;
+    return lost = 1, 719;
 }
 
 int nvrtcVersion(int *major, int *minor) { return *major = 12, *minor = 9, 0; }
