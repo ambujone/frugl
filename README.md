@@ -2,10 +2,17 @@
 
 ### Build an LLM that you own
 
-**You teach it with your own examples and it runs on your computer. This one sorts medical
-papers by kind of study as well as Claude Opus: 473 of 500 new ones right for both.** Before
-the training it got 221. [Try it in your browser](https://huggingface.co/spaces/ambuj1/medical-paper-sorter)
-with nothing to install. It loads about 350 MB once.
+**You teach it your own work and it runs on your computer. This one reads receipts: 154 of 187
+new ones fully right, up from 87 before the training.** Claude Opus got 169 and costs
+about $9,000 for a million receipts. Your own LLM sends no bill. [See every
+answer](https://ambujone.github.io/frugl/receipts.html).
+
+```
+You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
+You get     6 | TWIST DONUT | 54000
+            1 | REDBEAN BREAD | 9000
+            total | 63000
+```
 
 **Now build your own.** This LLM learned to sort customer reviews from 60 examples in about
 2 minutes, without a graphics card. The last line tests yours on 500 reviews that it never saw:
@@ -30,6 +37,9 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
 [install it like this](docs/guide.md#windows) and write `curl.exe` in PowerShell.
 
 - **For your team.** Get an LLM for one task on your own computers. [Pilots are free](#for-teams).
+- **Try one in your browser.** [Paste a medical paper](https://huggingface.co/spaces/ambuj1/medical-paper-sorter)
+  and an LLM says what kind of study it is. It got 473 of 500 right and so did Claude Opus. It
+  loads about 350 MB once.
 - **Your own work next.** `frugl app` opens a page that takes your spreadsheet. Or [talk to
   your LLM and call it from your app](docs/own-your-ai.md#use-it).
 - **With a coding agent.** Tell it: "Set up frugl from https://github.com/ambujone/frugl and
@@ -42,7 +52,10 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
 
 Star the repo to find it again.
 
-<sub>Papers: Claude Opus 5.5 had a prompt that explains each kind and no training. A search for
+<sub>Receipts: every item and price has to be right. Claude Opus is version 5.5. The
+LLM is a Qwen3-0.6B trained on 600 receipts and before is with finished examples in its prompt
+([the test](examples/jobs/README.md#receipt)). The bill is at the list price of December 20,
+2026 without discounts. Papers: Claude Opus 5.5 had a prompt that explains each kind and no training. A search for
 words such as "randomized" gets 418 of 500. The LLM is a trained Qwen3-0.6B ([the
 test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl)). Reviews: `frugl new` and
 `frugl train` took 115 seconds, measured on a Linux server without a GPU, download included. It
@@ -61,13 +74,6 @@ with a column for every field that you want, such as company, date and total:
 
 ```
 frugl new receipts.csv --job fields -o receipts
-```
-
-```
-You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
-You get     6 | TWIST DONUT | 54000
-            1 | REDBEAN BREAD | 9000
-            total | 63000
 ```
 
 You get a folder that is ready to train and the commands to train, score and ask your
