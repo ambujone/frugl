@@ -1,7 +1,8 @@
 # What frugl checks, tests and trusts
 
-frugl is pre-alpha with one author and has no formal proofs. This page says
-what you can rely on:
+82 of 126 rewrites are checked by machine, on models written by hand, 47 of them
+in real numbers and not in floats. [proofs](../proofs/README.md) lists them.
+frugl is pre-alpha with one author. This page says what you can rely on:
 
 - **Checked** means that frugl stops with an error when the check fails.
 - **Tested** means that it worked in the cases we tried.

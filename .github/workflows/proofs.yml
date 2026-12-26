@@ -1,0 +1,60 @@
+# The proofs of the rewrites, see proofs/README.md. For a pull request it runs
+# only when the proofs or the code that prove.py and every_input read change. On
+# main it also runs after other code with a proof changed and names the stale
+# proofs in a warning, which fails nothing.
+name: proofs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "proofs/**"
+      - "crates/frugl-autodiff/src/**"
+      - "crates/frugl-codegen-c/**"
+      - "crates/frugl-codegen-wgsl/src/text.rs"
+      - "crates/frugl-front/src/lower.rs"
+      - "crates/frugl-interp/src/**"
+      - "crates/frugl-kernels/src/loops.rs"
+      - "crates/frugl-plan/src/**"
+      - "crates/frugl-sched/src/**"
+      - "crates/frugl-train/src/replies.rs"
+      - ".github/workflows/proofs.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "proofs/**"
+      - "crates/frugl-autodiff/src/**"
+      - "crates/frugl-codegen-c/src/expr.rs"
+      - "crates/frugl-codegen-c/src/frugl_rt.h"
+      - "crates/frugl-codegen-c/tests/every_input.rs"
+      - "crates/frugl-front/src/lower.rs"
+      - "crates/frugl-interp/src/**"
+      - ".github/workflows/proofs.yml"
+
+# A new push to a pull request cancels the run of its old commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Name the stale proofs
+        run: |
+          if ! out=$(cargo test -p frugl-ir --test proofs -- --ignored 2>&1); then
+            echo "$out"
+            stale=$(sed -n '/panicked at/,/^note: /p' <<<"$out")
+            echo "::warning title=Stale proofs::${stale//$'\n'/%0A}"
+          fi
+      - run: pip install --user --break-system-packages z3-solver==5.5.0
+      - run: cargo build --release
+      - run: python3 proofs/prove.py
+      - run: cargo test -p frugl-codegen-c --lib --test every_input -- --ignored every

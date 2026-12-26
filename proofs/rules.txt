@@ -1,0 +1,587 @@
+# Every rewrite of frugl: what it promises, when it applies, where it is and
+# how it is checked. A test (crates/frugl-ir/tests/proofs.rs) tells if the
+# code of a proved rule changes, or if a function is new in the scheduler, the
+# planner, the gradients or the loops of the C code and nothing here names it.
+# README.md says what to do then.
+#
+# A rule starts with its name, what it promises and what shows it:
+#   bits | real | close   the same bits, equal in real numbers, close
+#   proved                prove.py proves a model of it, written by hand
+#   inputs                a test tries every input that decides it
+#   open                  only tests of examples. For some of these both sides are
+#                         one formula, so that a solver would show nothing.
+# `if` is its side condition, `code` its functions and `test` a test that
+# runs it.
+
+# ---- The planner and the scheduler
+
+fuse-elementwise bits open
+  if: only the kernel that computes it reads the value, which is no output, no update and not stored narrower
+  code: crates/frugl-sched/src/schedule.rs fusable reads_fused fused load load_with load_same compute ew squeezed elementwise loads ew_split
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs elementwise_broadcast_cast_iota
+
+fuse-softmax-gradient bits open
+  if: on a GPU, the reader has no pads, and a pass before it sums the row
+  code: crates/frugl-sched/src/schedule.rs softmax_grads
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs gpu_schedule_gives_the_same_bits
+
+short-sums bits proved
+  if: on a GPU, a sum of at most 8 stored f32 that an elementwise kernel reads
+  code: crates/frugl-sched/src/schedule.rs terms
+  test: crates/frugl-sched/tests/schedule.rs short_sums_are_computed_where_they_are_read
+
+pad-in-boxes bits proved
+  if: every start and end of a pad cuts the loops
+  code: crates/frugl-sched/src/schedule.rs cut boxed
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs pad_sums_train_like_the_interpreter
+
+concat-in-parts bits proved
+  code: crates/frugl-sched/src/schedule.rs place
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs concat_trains_like_the_interpreter
+
+causal-mask bits proved
+  code: crates/frugl-sched/src/schedule.rs masked
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs softmax_and_causal_mask
+
+view-permute bits proved
+  code: crates/frugl-sched/src/schedule.rs node is_view
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs slice_pad_permute_reshape
+
+view-broadcast bits proved
+  code: crates/frugl-sched/src/schedule.rs node
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs elementwise_broadcast_cast_iota
+
+view-slice bits proved
+  code: crates/frugl-sched/src/schedule.rs node
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs slice_pad_permute_reshape
+
+view-reshape bits open
+  if: the elements lie one after another
+  code: crates/frugl-sched/src/schedule.rs is_contiguous contiguous whole
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs slice_pad_permute_reshape
+
+view-reshape-by-runs bits proved
+  if: the axes that are joined or split walk the buffer with one stride
+  code: crates/frugl-sched/src/schedule.rs reshaped
+  test: crates/frugl-sched/tests/schedule.rs views_fold_into_gemm_flags_or_get_copied
+
+view-of-a-constant bits open
+  code: crates/frugl-sched/src/schedule.rs constant view_of
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs elementwise_broadcast_cast_iota
+
+batch-with-one-stride bits proved
+  if: each batch axis is as far apart as the axes after it are long
+  code: crates/frugl-sched/src/schedule.rs batch_stride matrix stored
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs matmul_flags_batches_and_views
+
+batch-into-rows bits proved
+  if: A is not transposed, B is shared, and the batches of A and C follow each other
+  code: crates/frugl-sched/src/schedule.rs fold_batch
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs matmul_flags_batches_and_views
+
+groups-into-rows bits proved
+  if: B has stride 0 over the groups and the rows of A follow each other through them
+  code: crates/frugl-sched/src/schedule.rs grouped
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs matmul_flags_batches_and_views
+
+matrices-from-a-table bits proved
+  if: only matmuls read the gather, as their B
+  code: crates/frugl-sched/src/schedule.rs picked pick
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs matmuls_pick_their_b_from_a_table
+
+matmul-up-to-a-position bits proved
+  if: a position is filled and B is finite past the filled ones. After a NaN or an infinity there the interpreter gives NaN and frugl does not
+  code: crates/frugl-sched/src/schedule.rs plain limit
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_limit
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs kv_cache_attention_stops_at_the_filled_positions
+
+softmax-up-to-a-position bits proved
+  if: the scores past the position are filled with -inf and the others are finite. If no position is filled the loop goes on to the end, where both give NaN
+  code: crates/frugl-sched/src/schedule.rs cache_mask counts_along masked_softmax
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs a_nan_in_a_kv_cache_gives_zeros_past_the_filled_positions
+
+where-up-to-a-position bits proved
+  if: every reader is masked at the same position
+  code: crates/frugl-sched/src/schedule.rs filled
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs other_masks_read_all_scores
+
+sum-in-memory-order bits proved
+  if: an f32 sum over leading axes on a CPU
+  code: crates/frugl-sched/src/schedule.rs walks_kept
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs reductions
+
+softmax-keeps-exps bits open
+  code: crates/frugl-sched/src/schedule.rs max_sum_exp rows row_view
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs softmax_xent_with_padding
+
+scatter-by-place bits open
+  if: on a GPU
+  code: crates/frugl-sched/src/schedule.rs added_to
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs scatter_add_into_an_accumulator
+
+scatter-by-matmul close open
+  if: on CUDA, at most 256 rows, and every added number is finite. An infinity in one row makes the others NaN there. The matmul adds in another order
+  code: crates/frugl-sched/src/schedule.rs sum_by_matmul
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs scatter_add_of_many_rows
+
+scan-by-column bits open
+  if: on a GPU
+  code: crates/frugl-sched/src/schedule.rs decay scan_rows scan_column decayed
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs decay_scans
+
+put-in-place bits open
+  if: the put updates its own state and nothing else reads that
+  code: crates/frugl-sched/src/schedule.rs puts_in_place put
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs put_along_axis
+
+conv-by-matmul bits open
+  code: crates/frugl-sched/src/schedule.rs conv conv2d
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs conv2d_in_blocks_has_the_interpreters_bits
+
+join-matmuls close open
+  if: on CUDA, whose sums round in another way
+  code: crates/frugl-sched/src/join.rs of none zero shared passed source folds trained gradient read_after chain group inputs join joins joined_gradients
+  code: crates/frugl-sched/src/schedule.rs param joint product stacked joined input columns wide
+  test: crates/frugl-train/tests/joins.rs joined_features_keep_their_gradients_and_bits
+
+add-by-matmul close open
+  if: on CUDA, whose sums round in another way
+  code: crates/frugl-sched/src/schedule.rs sums summed dying_temp whole_temp
+  test: crates/frugl-sched/tests/schedule.rs a_gemm_adds_its_products_to_a_stored_sum
+
+scale-by-matmul close open
+  if: on CUDA, whose products round in another way
+  code: crates/frugl-sched/src/schedule.rs scales factors
+  test: crates/frugl-sched/tests/schedule.rs gemms_scale_their_products_by_a_constant_of_an_operand
+
+f16-operands close open
+  if: on CUDA with f16 matmuls
+  code: crates/frugl-sched/src/half.rs *
+  code: crates/frugl-sched/src/shared.rs *
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs weights_train_in_f16_like_in_the_interpreter
+
+move-a-kernel bits proved
+  if: the kernels that it passes neither make what it reads nor touch what it stores
+  code: crates/frugl-sched/src/near.rs gather of
+  test: crates/frugl-sched/tests/schedule.rs kernels_that_read_the_same_values_are_neighbors_on_cuda
+
+merge-kernels bits proved
+  if: where one of two kernels stores, both reach that place on the same iteration
+  code: crates/frugl-sched/src/merge.rs merge accesses same outermost append
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs small_kernels_run_as_one
+
+one-place-an-iteration bits proved
+  code: crates/frugl-sched/src/kir.rs splits one_to_one
+  test: crates/frugl-sched/tests/schedule.rs sums_of_fused_planes_stay_parallel
+
+rows-in-one-kernel bits proved
+  if: what a row stores no other row touches
+  code: crates/frugl-sched/src/rows.rs rows start over join independent apart
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs rows_join_only_their_own_sums
+
+attention-in-parts bits proved
+  if: a part starts at 0, ends before the next part and all parts are equally far apart
+  code: crates/frugl-sched/src/parts.rs split large of part extents loops shift matrices in_parts never_in_parts scores
+  test: crates/frugl-sched/tests/schedule.rs the_heads_of_one_sequence_are_split_on_cuda
+
+one-copy-for-two bits open
+  if: only copies in the same order read the value after the first
+  code: crates/frugl-sched/src/copies.rs drop_copies copy_of share of of_buffer made_by retain
+  test: crates/frugl-sched/tests/schedule.rs a_copy_is_made_once
+
+store-in-the-order-of-a-copy bits proved
+  if: no loop carries from one digit of the copy to the next
+  code: crates/frugl-sched/src/copies.rs store_in_place apply of
+  test: crates/frugl-sched/tests/schedule.rs a_kernel_stores_in_the_order_of_a_copy
+
+update-in-place bits proved
+  if: nothing reads the old value later, and the kernel reads a place only on the iteration that stores it
+  code: crates/frugl-plan/src/inplace.rs update_in_place copy_of writer safe retarget drop_buffers range spans limit_span span matrix_span
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs updates_in_place_and_copied
+
+compute-again bits open
+  if: an update of a param comes after everything that reads the old one
+  code: crates/frugl-plan/src/remat.rs rewrite rewrite_mapped push value joined order forward is_given is_arithmetic
+  code: crates/frugl-plan/src/inline.rs inline compute read buffer
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs values_computed_where_they_are_read_give_the_same_bits
+
+matmul-pieces bits proved
+  if: the sum is f32 and the GEMM adds in the order of k, as the portable one does
+  code: crates/frugl-plan/src/pieces.rs build pieces
+  test: crates/frugl-train/tests/pieces.rs a_tied_head_in_pieces_is_exact
+
+rows-in-pieces bits proved
+  if: every op between the head and the loss keeps the rows of tokens
+  code: crates/frugl-plan/src/pieces.rs pieces_of by_row is_wide back is_cut on place free products
+  test: crates/frugl-train/tests/pieces.rs a_loss_read_twice_in_pieces_is_exact
+
+weights-in-bf16 close open
+  if: only when asked for or to fit a budget
+  code: crates/frugl-plan/src/lower.rs lower push replay store_params quantizable
+  test: crates/frugl-train/tests/lower.rs lowered_steps_match_between_interpreter_and_c
+
+state-in-8-bits close open
+  if: only when asked for or to fit a budget
+  code: crates/frugl-plan/src/quant.rs *
+  test: crates/frugl-plan/tests/int8.rs codes_match_the_step
+
+values-in-main-memory bits open
+  code: crates/frugl-plan/src/host.rs *
+  test: crates/frugl-plan/tests/plan.rs rows_copied_from_host_memory_are_those_of_the_schedule
+
+# ---- The C code
+
+max-in-c bits proved
+  if: not on arm64, whose fmaxf it is
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_maxf frugl_topf
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs max_and_min_of_nan_zeros_and_infinities
+
+min-in-c bits proved
+  if: not on arm64, whose fminf it is
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_minf
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs max_and_min_of_nan_zeros_and_infinities
+
+powers bits open
+  if: the C library's powf is the one that the interpreter calls
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_powf
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs powers_have_the_interpreters_bits
+
+i32-constants bits proved
+  code: crates/frugl-codegen-c/src/expr.rs literal inst
+  code: crates/frugl-kernels/src/loops.rs constant
+  code: crates/frugl-codegen-wgsl/src/text.rs constant
+  test: crates/frugl-train/tests/columns.rs a_program_tells_large_numbers_apart
+
+narrow-constants bits inputs
+  code: crates/frugl-codegen-c/src/expr.rs bf16_bits f16_bits
+  test: crates/frugl-codegen-c/src/expr.rs every_narrow_constant_has_the_interpreters_bits
+
+bf16-in-c bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_load frugl_bf16_store
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+f16-in-c bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_f16_load frugl_f16_store
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+i8-in-c bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_i8_store
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+cast-to-i32 bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_f2i
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+exp-in-c bits inputs
+  if: on x86-64 Linux. Elsewhere both sides call the system's
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_expf
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+tanh-in-c bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_tanhf
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+same-order bits open
+  code: crates/frugl-codegen-c/src/emit.rs reduce
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs reductions
+
+sum-in-blocks bits proved
+  code: crates/frugl-codegen-c/src/emit.rs chunked
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_block
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs sums_side_by_side_have_the_interpreters_bits
+
+max-in-lanes bits proved
+  code: crates/frugl-codegen-c/src/emit.rs lanes stops_at_limit
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs maxima_in_lanes_give_the_interpreters_bits
+
+matmul-loops bits proved
+  if: the portable GEMM
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_block
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
+
+q8-and-q4-weights bits open
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at frugl_q4_at frugl_q_store
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs quantized_weights
+
+loops-side-by-side bits open
+  if: on threads, or several rows or loops in one
+  code: crates/frugl-codegen-c/src/emit.rs abreast few_rows joinable joined joined_outer parallel_conv parallel_rows parallel_tiles split_loop conv
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
+
+own-kernels bits open
+  code: crates/frugl-kernels/src/loops.rs of args
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs mlp_trains_like_the_interpreter
+
+# ---- The language and the training loop
+
+constant-folding close open
+  if: math of plain numbers, which is done in f64 and rounded to f32 once
+  code: crates/frugl-front/src/num.rs fold_binary fold_unary math_fn
+  test: crates/frugl-front/tests/lower.rs math_of_numbers_folds
+
+min-as-max bits proved
+  code: crates/frugl-front/src/lower.rs reduce
+  test: crates/frugl-front/tests/lower.rs max_and_min_take_a_value_or_a_named_axis
+
+layers-of-a-param bits proved
+  code: crates/frugl-autodiff/src/split.rs split_params splittable
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs split_params_with_momentum
+
+logits-that-count bits proved
+  if: the losses that the mask drops are finite. With all logits a loss of inf there would give NaN
+  code: crates/frugl-train/src/replies.rs counted head zero_where_masked positions of_batch
+  test: crates/frugl-train/src/replies.rs a_step_keeps_the_bits_of_its_loss_and_params
+
+sum-skips-zeros bits proved
+  code: crates/frugl-autodiff/src/gather.rs count_of_batch
+  test: crates/frugl-train/tests/accumulate.rs the_mean_of_a_mask_weighs_like_the_sum
+
+update-of-sums bits open
+  code: crates/frugl-autodiff/src/gather.rs update_of_sums sums_of_batch kept is_sum
+  test: crates/frugl-train/tests/accumulate.rs small_batches_match_one_large_batch
+
+batches-together real proved
+  if: the divisor of each batch is above 0
+  code: crates/frugl-autodiff/src/gather.rs gather divisor targets counts
+  test: crates/frugl-train/tests/accumulate.rs small_batches_match_one_large_batch
+
+sums-in-two-levels close open
+  if: a sum of more than 4096 squares
+  code: crates/frugl-autodiff/src/gather.rs sum_squares
+  test: crates/frugl-train/tests/clip.rs a_large_gradient_is_scaled_to_the_norm_like_clip_grad_norm
+
+two-cards bits open
+  code: crates/frugl-autodiff/src/cards.rs *
+  test: crates/frugl-train/tests/split.rs the_c_step_trains_on_two_cards_as_on_one
+
+kv-cache bits open
+  code: crates/frugl-train/src/kv.rs *
+  test: crates/frugl-train/tests/sample.rs kv_graphs_give_the_forward_logits
+
+rows-of-several-prompts bits open
+  code: crates/frugl-train/src/rows.rs *
+  test: crates/frugl-train/tests/sample.rs row_graphs_give_the_logits_of_each_row_alone
+
+# ---- Gradients
+
+d-neg real proved
+  code: crates/frugl-autodiff/src/rules.rs unary vjp
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-abs real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-exp real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-log real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-sqrt real proved
+  if: it is 0 at 0 by choice
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-rsqrt real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-recip real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-tanh real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-sin real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-cos real proved
+  code: crates/frugl-autodiff/src/rules.rs unary
+  test: crates/frugl-autodiff/tests/rules.rs unary_ops
+d-add real proved
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-sub real proved
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-mul real proved
+  code: crates/frugl-autodiff/src/emit.rs add bin broadcast div konst mul neg op reshape select sub sum un
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-div real proved
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-max real proved
+  if: a tie gives half to each by choice
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-min real proved
+  if: a tie gives half to each by choice
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-pow real proved
+  if: a base above 0. What it gives at 0 is a choice
+  code: crates/frugl-autodiff/src/rules.rs binary
+  test: crates/frugl-autodiff/tests/rules.rs binary_ops
+d-cast real proved
+  if: rounding counts as nothing
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs where_and_cast
+d-reshape real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs views
+d-where real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs where_and_cast
+d-permute real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs views
+d-broadcast real proved
+  code: crates/frugl-autodiff/src/rules.rs unbroadcast
+  test: crates/frugl-autodiff/tests/rules.rs views
+d-slice real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs views
+d-pad real open
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs views
+d-concat real open
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs views
+d-reduce-sum real proved
+  code: crates/frugl-autodiff/src/rules.rs keep_type
+  test: crates/frugl-autodiff/tests/rules.rs reductions
+d-reduce-max real proved
+  if: equal maxima share it by choice
+  code: crates/frugl-autodiff/src/rules.rs share_of_max
+  test: crates/frugl-autodiff/tests/rules.rs reduce_max_shares_the_gradient_of_a_tie
+d-gather real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs gather_and_scatter_add
+d-scatter-add real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs gather_and_scatter_add
+d-matmul real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul sum_batch
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-ta real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-tb real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-ta-tb real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-batch real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-ta-batch real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-tb-batch real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-ta-tb-batch real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-shared real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-ta-shared real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-tb-shared real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-matmul-ta-tb-shared real proved
+  code: crates/frugl-autodiff/src/rules.rs matmul
+  test: crates/frugl-autodiff/tests/rules.rs matmul_flags_and_batching
+d-softmax real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs fused_ops
+d-softmax-gradient real proved
+  code: crates/frugl-autodiff/src/rules.rs softmax_bwd dot
+  test: crates/frugl-autodiff/tests/rules.rs backward_ops
+d-causal-mask real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs fused_ops
+d-cross-entropy real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs fused_ops
+d-cross-entropy-gradient real proved
+  code: crates/frugl-autodiff/src/rules.rs xent_bwd
+  test: crates/frugl-autodiff/tests/rules.rs backward_ops
+d-dropout real proved
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs dropout
+d-scan real proved
+  if: by a, b and x. The one by the decays is d-scan-decay
+  code: crates/frugl-autodiff/src/rules.rs decay_mul reversed_decay
+  test: crates/frugl-autodiff/tests/rules.rs scans
+d-scan-decay real open
+  code: crates/frugl-autodiff/src/rules.rs decay_mul sum_from
+  test: crates/frugl-autodiff/tests/rules.rs scans
+d-solve real open
+  code: crates/frugl-autodiff/src/rules.rs decay_solve
+  test: crates/frugl-autodiff/tests/rules.rs scans
+d-conv2d real open
+  code: crates/frugl-autodiff/src/rules.rs vjp
+  test: crates/frugl-autodiff/tests/rules.rs conv2d
+d-gather-into real open
+  code: crates/frugl-autodiff/src/sweep.rs sweep
+  test: crates/frugl-autodiff/tests/rules.rs gather_and_scatter_add
+d-many-readers real open
+  code: crates/frugl-autodiff/src/sweep.rs sweep accumulate
+  test: crates/frugl-autodiff/tests/rules.rs gradients_of_several_consumers_are_summed
+
+# ---- Functions that rewrite nothing: they look, choose, check, print or pass on
+
+no-rewrite
+  code: crates/frugl-sched/src/kir.rs accesses accesses_mut affine after buffer buffers bytes crossings
+  code: crates/frugl-sched/src/kir.rs elems fmt index is_persistent limits mapped of overlap private
+  code: crates/frugl-sched/src/kir.rs reads rename renumbered room_elems work writes y
+  code: crates/frugl-sched/src/layout.rs align check_size no_reuse of
+  code: crates/frugl-sched/src/schedule.rs access accesses add_buffer bin cdt check_dtypes compute_dtype cuda
+  code: crates/frugl-sched/src/schedule.rs cur declare def finish fmt fusing_readers gemm gpu in_one
+  code: crates/frugl-sched/src/schedule.rs materialize matmul narrow new_reg of outputs own_buffers pass
+  code: crates/frugl-sched/src/schedule.rs persistent_view push reduce reduction schedule schedule_for store
+  code: crates/frugl-sched/src/schedule.rs temp un updates wide_sum
+  code: crates/frugl-plan/src/bound.rs fuses new transient
+  code: crates/frugl-plan/src/cut.rs choose edge max_flow new push reaches
+  code: crates/frugl-plan/src/fit.rs after all_waiting allow_lines beside bound bytes bytes_of check
+  code: crates/frugl-plan/src/fit.rs count count_first counting describe distinct each earliest
+  code: crates/frugl-plan/src/fit.rs extra_flops finish first first_that_fits fit fit_as_allowed
+  code: crates/frugl-plan/src/fit.rs fit_for fit_like fmt fmt_flops graph groups int8_bytes is_empty
+  code: crates/frugl-plan/src/fit.rs know known least leave line make new of on_gpu persistent_bytes
+  code: crates/frugl-plan/src/fit.rs pick plan plan_text prepare prepare_by prepare_waiting reach
+  code: crates/frugl-plan/src/fit.rs report search slower smallest started_early step stores threads
+  code: crates/frugl-plan/src/fit.rs tier total total_bytes type_name update_bytes waiting warm
+  code: crates/frugl-plan/src/fit.rs with_host work
+  code: crates/frugl-plan/src/inplace.rs contiguous fmt
+  code: crates/frugl-plan/src/live.rs aligned beside_updates bytes cover in_row inner_access liveness
+  code: crates/frugl-plan/src/live.rs most overlaps peak takes_over time_name
+  code: crates/frugl-plan/src/order.rs access at copy gemm hash matrix meets nest new of of_params parts
+  code: crates/frugl-plan/src/order.rs picked read results run verify_order write
+  code: crates/frugl-plan/src/pack.rs plan plan_for
+  code: crates/frugl-plan/src/pieces.rs fmt
+  code: crates/frugl-plan/src/remat.rs finish flops for_each_reader is_costly node_flops
+  code: crates/frugl-plan/src/report.rs at_peak breakdown fmt_bytes item items naming_states new
+  code: crates/frugl-plan/src/report.rs persistent_bytes row split summary total_bytes transient_breakdown
+  code: crates/frugl-plan/src/report.rs transient_bytes with_outside
+  code: crates/frugl-plan/src/verify.rs apart fills fmt loads_first name place range reach run touched
+  code: crates/frugl-plan/src/verify.rs transient uses verify write
+  code: crates/frugl-autodiff/src/gather.rs added_to_targets cast default is_mask is_whole same
+  code: crates/frugl-autodiff/src/lib.rs fmt new
+  code: crates/frugl-autodiff/src/optim.rs adamw build_step differentiate has_children lerp root scalar splat
+  code: crates/frugl-autodiff/src/optim.rs state update_origin
+  code: crates/frugl-autodiff/src/rules.rs differentiable
+  code: crates/frugl-autodiff/src/sweep.rs backward_origin check_node grad hvp vjp
+  code: crates/frugl-autodiff/src/template.rs at build_template_step build_template_step_with check origin param
+  code: crates/frugl-autodiff/src/template.rs push shared uniform value
+  code: crates/frugl-autodiff/src/emit.rs konst_like push ty typed
+  code: crates/frugl-codegen-c/src/emit.rs access accessors addr arena_bytes arg_names buffer_map
+  code: crates/frugl-codegen-c/src/emit.rs comment_safe create create_uninit cross_decl describe
+  code: crates/frugl-codegen-c/src/emit.rs dtype_enum external_decl files gemm header host_base
+  code: crates/frugl-codegen-c/src/emit.rs host_source indexed init_tables
+  code: crates/frugl-codegen-c/src/emit.rs kernel kernel_comment local loop_nest loss new
+  code: crates/frugl-codegen-c/src/emit.rs parts sources
+  code: crates/frugl-codegen-c/src/emit.rs step_signature step_typed step_v tables uses_of_access
+  code: crates/frugl-train/src/replies.rs most positions_of
