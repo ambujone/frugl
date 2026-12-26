@@ -333,8 +333,14 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let build = match rng.pick(8) {
         0 => Build::Plain,
         1 => Build::Planned(Target::Cpu),
-        // A GPU's GEMM reads an f16 operand as it is. C has no such GEMM.
-        2 | 3 if !g.nodes.iter().any(|n| n.ty.dtype == DType::F16) => Build::Planned(Target::Gpu),
+        // A GPU's GEMM reads an f16 operand as it is. C has no such GEMM. A
+        // step for Metal has no convolutions.
+        2 | 3
+            if !(g.nodes.iter())
+                .any(|n| n.ty.dtype == DType::F16 || matches!(n.op, Op::Conv2d { .. })) =>
+        {
+            Build::Planned(Target::Gpu)
+        }
         2..=4 => Build::Fit,
         5 | 6 => Build::Budget(30 + 10 * rng.pick(7) as u64, Allow::default()),
         _ => {
@@ -389,7 +395,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let portable = ["-DFRUGL_GEMM_PORTABLE".to_string()];
     let dump = run_c(dir, native, &portable, p.seed)?;
     compare("bits", &parse_dump(&kernels, &dump, STEPS), &expect, false)?;
-    let (own, done) = own::own_dump((&kernels, &layout), &dump, &feed, STEPS, 1);
+    let (own, done) = own::own_dump((&kernels, &layout), &dump, &feed, STEPS, rng.of(&[1, 2, 4]));
     done.or_else(|e| run::fail("own", format!("{e:?}")))?;
     compare("own", &parse_dump(&kernels, &own, STEPS), &expect, false)?;
 

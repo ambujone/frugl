@@ -5,10 +5,10 @@ use frugl_kernels::{IndexError, Step};
 use frugl_sched::{KernelProgram, Layout};
 
 /// The dump that the C driver writes for `p`, from frugl's own kernels on
-/// `threads` threads. The run starts from the persistent tensors at the start
-/// of `dump` and reads its inputs and scalars from `feed`, as the driver
-/// does. A step that fails is the last one, and the dump then ends with
-/// its outputs and tensors as they are after it.
+/// `threads` threads, which split small kernels too. The run starts from the
+/// persistent tensors at the start of `dump` and reads its inputs and scalars
+/// from `feed`, as the driver does. A step that fails is the last one, and
+/// the dump then ends with its outputs and tensors as they are after it.
 pub fn own_dump(
     (p, layout): (&KernelProgram, &Layout),
     dump: &[u8],
@@ -17,7 +17,7 @@ pub fn own_dump(
     threads: usize,
 ) -> (Vec<u8>, Result<(), IndexError>) {
     let addr = frugl_codegen_c::addresses(p, layout);
-    let step = Step::new(p, &addr, threads, None);
+    let step = Step::new_split(p, &addr, threads, None);
     let words = frugl_codegen_c::arena_bytes(p, layout).div_ceil(16) as usize;
     let mut arena = vec![0u128; words];
     let arena = arena.as_mut_ptr().cast::<u8>();
