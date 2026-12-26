@@ -1570,7 +1570,7 @@ above 0. With `--portable-gemm` each text has the same tokens as when it
 is generated alone. `--rows N` sets how many rows run at once (default:
 one for each prompt, at most 16), and the KV cache takes `N` times the
 memory. A row ends when its context is full. A model with a recurrent state,
-such as [Qwen 3.5](#qwen-35), samples one text after another instead.
+such as [Qwen 3.5](#qwen-35), and [Inkling-2-Mini](#inkling-2-mini) sample one text after another instead.
 
 On a fanless M4 MacBook Air, SmolLM2-135M with bf16 weights and a context
 of 256 generated this many tokens per second in all, greedy, 128 tokens

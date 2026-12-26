@@ -431,17 +431,33 @@ impl Trainer {
     }
 
     /// As [`Trainer::decode_rows`], one after another with a model of one
-    /// row that keeps a cache.
+    /// row. Without a `cache` it reads the whole text again for each token.
     pub(crate) fn decode_in_turn(
         &self,
         s: &[TokenSampling],
+        cache: bool,
         logits: &mut Logits,
         each: &mut Each,
     ) -> Result<(), String> {
-        let mut row = |feeds: Feeds| match feeds {
-            Feeds::Windows(w) => logits.logits(Feed::Window(w[0].0, w[0].1)),
-            Feeds::Next(n) => logits.logits(Feed::Next(n[0].0, n[0].1)),
-            Feeds::Live(l) => logits.logits(Feed::Next(l[0].1, l[0].2)),
+        let mut text = Vec::new();
+        let mut row = |feeds: Feeds| {
+            let (token, pos) = match feeds {
+                Feeds::Windows(w) if cache => {
+                    return logits.logits(Feed::Window(w[0].0, w[0].1));
+                }
+                Feeds::Windows(w) => {
+                    text = w[0].0.to_vec();
+                    return logits.logits(Feed::Window(&text, 0));
+                }
+                Feeds::Next(n) => n[0],
+                Feeds::Live(l) => (l[0].1, l[0].2),
+            };
+            if cache {
+                return logits.logits(Feed::Next(token, pos));
+            }
+            text.truncate(pos);
+            text.push(token);
+            logits.logits(Feed::Window(&text, 0))
         };
         self.decode_rows(s, 1, &mut row, each)
     }

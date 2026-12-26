@@ -198,8 +198,8 @@ fn with_rows<R>(
     rows: usize,
     f: impl FnOnce(Rows) -> Result<R, String>,
 ) -> Result<R, String> {
-    if t.one_row() && rows > 1 {
-        eprintln!("note: this model is recurrent, so it samples one text after another");
+    if t.in_turn() && rows > 1 {
+        eprintln!("note: this model samples one text after another");
     }
     if o.backend != Some(Backend::Interp) {
         let opts = o.c_options();

@@ -1313,7 +1313,8 @@ impl Trainer {
     /// once, each with its own KV cache, for
     /// [`Trainer::sample_rows_from`]. Their arena holds the params once and
     /// `rows` caches. They have no greedy model, so at temperature 0 the
-    /// host picks each token. Fails for a model without a KV cache.
+    /// host picks each token. A model that samples [`Trainer::in_turn`] gets
+    /// what [`Trainer::build_sampler`] builds.
     pub fn build_row_sampler(
         &self,
         opts: &COptions,
@@ -1322,7 +1323,7 @@ impl Trainer {
         rows: usize,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
-        if self.one_row() {
+        if self.in_turn() {
             return self.build_sampler(opts, device, weights, compiling);
         }
         let kv = self.row_graphs(rows)?;
@@ -1613,9 +1614,9 @@ impl Trainer {
         s: &[TokenSampling],
         mut each: impl FnMut(Vec<Sampled>) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.one_row() {
-            return self.with_sampler(sampler, params, seed, |logits, _| {
-                self.decode_in_turn(s, logits, &mut each)
+        if self.in_turn() {
+            return self.with_sampler(sampler, params, seed, |logits, cache| {
+                self.decode_in_turn(s, cache, logits, &mut each)
             });
         }
         let Some(kv) = &sampler.rows else {
@@ -1935,7 +1936,9 @@ impl Compiled {
         each: &mut Each,
     ) -> Result<(), String> {
         if t.one_row() {
-            return self.on_one(t, arena, |logits, _| t.decode_in_turn(s, logits, each));
+            return self.on_one(t, arena, |logits, cache| {
+                t.decode_in_turn(s, cache, logits, each)
+            });
         }
         self.with_rows(arena, &mut |(rows, _), logits| {
             t.decode_rows(s, rows, logits, each)
