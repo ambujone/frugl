@@ -1017,14 +1017,23 @@ static inline void frugl_f8_store(float *p, frugl_f8 v)
 #if !defined(FRUGL_MR)
 #define FRUGL_MR 6
 #endif
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_VECTORS)
+/* Next to a library this GEMM only multiplies frozen bf16, q8 and q4 weights,
+ * as in a LoRA step. Longer blocks pack B fewer times and let the threads
+ * wait for each other less often. */
+#define FRUGL_KC 512
+#define FRUGL_MC ((48 + FRUGL_MR - 1) / FRUGL_MR * FRUGL_MR)
+#define FRUGL_COLS 2048
+#else
 #define FRUGL_KC 256
 #if defined(FRUGL_GEMM_VECTORS)
 #define FRUGL_MC ((36 + FRUGL_MR - 1) / FRUGL_MR * FRUGL_MR)
 #else
 #define FRUGL_MC ((60 + FRUGL_MR - 1) / FRUGL_MR * FRUGL_MR)
 #endif
-#define FRUGL_NC 256
 #define FRUGL_COLS 1024
+#endif
+#define FRUGL_NC 256
 #define FRUGL_TILES_PER_THREAD 16
 
 typedef struct {
