@@ -18,6 +18,7 @@ mod nemotron3;
 mod olmo2;
 mod qwen3_5;
 mod smollm3;
+mod zaya;
 pub(crate) use qwen3_5::written;
 mod qwen4;
 
@@ -113,7 +114,7 @@ const TOOLS_TAIL: &str = "\n</tools>\n\nFor each function call, return a json ob
 /// What [`Template::parse`] says when it does not know a template.
 const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-VL write it, \
                      those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nanbeige 4.3, MiniCPM5, LFM3, \
-                     Nemotron 3, Granite 4.2, Inkling 2 and SmolLM3 with thinking off, the roles of \
+                     Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off, the roles of \
                      Granite 3.3 and of OLMo 2 up to 13B, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
                      the messages of Muse Glimmer 1.5 to the user";
@@ -191,6 +192,10 @@ pub enum Template {
     /// `<s>` and every reply keeps its think block, which is empty if the
     /// content has none.
     MiniCpm5,
+    /// ZAYA1.5's ChatML with its thinking turned off. The text starts with
+    /// `<bos>` and a system message, empty or not. Every reply keeps its think
+    /// block, which is empty if the content has none.
+    Zaya,
     /// LFM3's ChatML with its thinking turned off. The text starts with
     /// `<|startoftext|>`, an empty system message is left out and every reply
     /// starts with `<think></think>`. The template drops the think block of
@@ -315,6 +320,7 @@ impl Template {
             Template::Qwen4 => &["<|im_start|>", "<|im_end|>", "<think>", "</think>"],
             Template::Inkling2 => &inkling2::SPECIAL,
             Template::Olmo2 => &["<|endoftext|>"],
+            Template::Zaya => &["<bos>", "<|im_start|>", "<|im_end|>"],
             Template::MiniCpm5 => &["<s>", "<|im_start|>", "<|im_end|>"],
             Template::Granite3 => &["<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"],
             Template::Lfm3 => &["<|startoftext|>", "<|im_start|>", "<|im_end|>"],
@@ -347,6 +353,9 @@ impl Template {
         }
         if minicpm5::is(text, &literals) {
             return Ok(Template::MiniCpm5);
+        }
+        if zaya::is(text, &literals) {
+            return Ok(Template::Zaya);
         }
         if has("<start_of_turn>") || has("<end_of_turn>") {
             // Gemma 3 puts the system message at the start of the first
@@ -594,6 +603,7 @@ impl Template {
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
             | Template::MiniCpm5
+            | Template::Zaya
             | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
@@ -626,6 +636,7 @@ impl Template {
             | Template::Nanbeige { .. } => "<|im_start|>assistant\n<think>\n\n</think>\n\n",
             Template::Lfm3 | Template::Nemotron3 { .. } => "<|im_start|>assistant\n<think></think>",
             Template::Qwen4 => qwen4::REPLY,
+            Template::Zaya => zaya::REPLY,
             Template::Inkling2 => inkling2::REPLY,
             Template::Granite3 => "<|start_of_role|>assistant<|end_of_role|>",
             Template::SmolLm3 => smollm3::REPLY,
@@ -689,6 +700,7 @@ impl Template {
             | Template::Qwen3Vl
             | Template::Nanbeige { .. }
             | Template::MiniCpm5
+            | Template::Zaya
             | Template::Lfm3
             | Template::Qwen3
             | Template::Qwen3_5 { .. }
@@ -742,6 +754,7 @@ impl Template {
             }
             Template::Nanbeige { system: default } => chatml(system.or(Some(default))),
             Template::MiniCpm5 => format!("<s>{}", chatml(system)),
+            Template::Zaya => format!("<bos>{}", chatml(system.or(Some("")))),
             Template::Lfm3 => {
                 "<|startoftext|>".to_string() + &chatml(system.filter(|s| !s.is_empty()))
             }
@@ -840,10 +853,16 @@ impl Template {
             Template::SmolLm3 if role == Role::Assistant => {
                 (self.reply().to_string(), m.content.trim_start_matches('\n'))
             }
+            Template::Zaya if role == Role::Assistant => {
+                let (head, content) = zaya::reply(&m.content);
+                spoken = content;
+                (head, &spoken[..])
+            }
             Template::ChatMl { .. }
             | Template::Qwen3Vl
             | Template::SmolLm3
             | Template::MiniCpm5
+            | Template::Zaya
             | Template::Nemotron3 { .. } => {
                 (format!("<|im_start|>{}\n", role.name()), &m.content[..])
             }
@@ -2593,7 +2612,7 @@ mod tests {
 
     /// Conversations and what transformers made of them, written by
     /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 9] = [
+    const GOLDEN: [&str; 10] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
@@ -2603,6 +2622,7 @@ mod tests {
         include_str!("../tests/chat_golden_minicpm5.json"),
         include_str!("../tests/chat_golden_gemma4.json"),
         include_str!("../tests/chat_golden_inkling2.json"),
+        include_str!("../tests/chat_golden_zaya.json"),
     ];
 
     /// The format of each model of the golden file.
@@ -2632,6 +2652,7 @@ mod tests {
             "Qwen3.8-27B" => Template::Qwen3_8,
             "Qwen4-35B-A3B" => Template::Qwen4,
             "Inkling-2-Mini" => Template::Inkling2,
+            "ZAYA1.5-8B-Diffusion" => Template::Zaya,
             "gemma-3-270m-it" => Template::Gemma3,
             "gemma-4-E4B-it-MLX-4bit" => Template::Gemma4 {
                 thought: false,
@@ -2763,7 +2784,7 @@ mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 28);
+        assert_eq!(models.len(), 29);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {

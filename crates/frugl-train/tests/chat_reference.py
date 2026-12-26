@@ -48,6 +48,8 @@ chat_golden_inkling2.json, with TOOL_CASES and INKLING2_CASES, about the names o
 tools and the order of system messages. Its thinking is turned off with
 reasoning_effort="none" and the start of a reply says that text comes next, which
 the template leaves to the model.
+Zyphra/ZAYA1.5-8B-Diffusion is in chat_golden_zaya.json, with QWEN3_CASES and
+ZAYA_CASES, about the text around a think block.
 """
 
 import importlib.util
@@ -560,6 +562,30 @@ def inkling2_spans(text, messages):
     return spans
 
 
+ZAYA_CASES = [
+    ([("user", "Hi"), ("assistant", "\n\n Hello! \n")], False),
+    ([("user", "Hi"), ("assistant", " "), ("system", " Be kind. "), ("user", "And now?")], True),
+    ([("user", "Hi"), ("assistant", "<think></think>\n\nHello!"), ("assistant", "a</think>b")], False),
+]
+
+
+def zaya_spans(tok, messages):
+    """The text of each reply that a fine-tune trains on, in ZAYA's text,
+    without the empty think block that the start of a reply has."""
+    spans = []
+    for i, m in enumerate(messages):
+        if m["role"] == "assistant":
+            before, text = (render(tok, messages[:k], False) for k in (i, i + 1))
+            assert text.startswith(before)
+            start = len(before) + len("<|im_start|>assistant\n")
+            for block in ("<think></think>\n\n", "<think></think>"):
+                if text.startswith(block, start):
+                    start += len(block)
+                    break
+            spans.append((start, text.rindex("<|im_end|>") + len("<|im_end|>")))
+    return spans
+
+
 def no_effort(tok):
     """What turns the thinking of Inkling 2 off."""
     return {"reasoning_effort": "none"} if "Thinking effort level: " in tok.chat_template else {}
@@ -688,6 +714,7 @@ def main():
         qwen4 = "reasoning_effort != 'off'" in tok.chat_template
         muse_glimmer = "<|start|>assistant to=" in tok.chat_template
         inkling2 = bool(no_effort(tok))
+        zaya = "zyphra_tool_call" in tok.chat_template
         cases = []
         chats = [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in CASES]
         if qwen3:
@@ -695,6 +722,8 @@ def main():
         if minicpm5:
             # <tool_response> is a special token there, which frugl breaks up.
             chats = [c for c in chats if "<tool_response>" not in str(c)]
+        if zaya:
+            chats += [([{"role": r, "content": c} for r, c in pairs], None, reply) for pairs, reply in ZAYA_CASES]
         if qwen3 and not nanbeige and not lfm3 and not minicpm5:
             chats += TOOL_CASES
         if inkling2:
@@ -777,6 +806,8 @@ def main():
                 spans = mistral_spans(text, messages)
             if inkling2:
                 spans = inkling2_spans(text, messages)
+            if zaya:
+                spans = zaya_spans(tok, messages)
             mask = [any(s < e <= t for s, t in spans) for _, e in enc["offset_mapping"]]
             if qwen4:
                 options = {"add_generation_prompt": reply, "reasoning_effort": "off"}
