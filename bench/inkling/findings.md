@@ -203,6 +203,35 @@ About 350 lines and two sessions. After commit 4 a second T4 run compares both b
 real picks, with weights loaded. It pays if the step is 5% shorter. Zeros do not do for
 that run, since every token then picks the same experts.
 
+## What a run on one free T4 needs
+
+`one_t4.py` teaches the model Banking77 on one T4 and `kaggle.sh` packs it for Kaggle. These
+are its needs on a machine with 4 cores and 29 GB of host memory. Planned means that
+`frugl plan` gives the number, measured that the stand-in ran with it on a T4. The others are
+counted.
+
+| What | Needs | From |
+|---|---|---|
+| Disk: the published file | 19.53 GB | its size on Hugging Face |
+| Disk: tokenizer, Rust, the build and the data | 1.0 GB | counted |
+| Disk: a copy in bf16, which the run does not write | 52 GB | counted |
+| Host memory at the most | 14.7 GiB | measured with zeros |
+| GPU: a step of 6 x 80 tokens, budget 9.4 GiB | 9.90 GiB in all | planned |
+| GPU: an answer, 1 x 80 tokens | 13.77 GiB and what CUDA takes, 0.1 to 0.5 GiB | planned |
+| Copied to the GPU a step | 12.28 GiB | planned |
+| Time: build | 8 minutes | the limit of `moe_lora_run.py` |
+| Time: download at 50 MB/s | 7 minutes | counted |
+| Time: 400 steps of 3.8 s and three losses | 27 minutes | measured with 1 x 512 zeros |
+| Time: 200 answers of 8 tokens, 0.6 s each token | 16 minutes | counted |
+| Time: the model is loaded three times | 9 minutes | counted |
+
+That is 21 GB of disk, 15 GiB of host memory and about 67 minutes. The marks of the script
+allow 24 GB, 26 GiB and 100 minutes. Answers are the tightest part on the GPU, since they keep
+all weights there: 14.4 GiB of the 14.56 GiB if CUDA takes its full half GiB.
+
+The disk is why the published file has to be read as it is. `/kaggle/working` holds 20 GB, so
+the script keeps the model in `/tmp`.
+
 ## What frugl lacks for Inkling-2-Mini
 
 `hf/inkling2.rs` writes the parts marked "done" and `tests/inkling2.rs` compares them with
@@ -224,8 +253,10 @@ transformers. The sizes of the other parts are estimates.
 | Config and names of the tensors | done | `hf/inkling2.rs` | 400 | Inkling 2 |
 | Tokenizer and chat format | done, reading tool calls is open | `chat/inkling2.rs` | 200 | Inkling 2 |
 | Tests and references | done | `tests/inkling2.rs` | 450 | |
+| Answers without a KV cache, for `frugl score` | done | `frugl-train/src/sample.rs` | 30 | models without a cache |
 
-Next comes the reader of the published experts. After it the model can train on its own weights.
+Next comes the reader of the published experts. After it the model can train on its own weights. `one_t4.py`
+is ready for that run.
 
     python3 bench/inkling/stand_in.py > split.frugl
     cargo run --release -p frugl-codegen-cuda --example cuda_times -- \
