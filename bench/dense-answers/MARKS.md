@@ -55,3 +55,72 @@ rounds after a warm-up, medians.
 With PASS and PARTLY the replies of main and the patch have to be the same
 tokens, and a training step of the patch may take at most 1.03 times that of
 main.
+
+## Result of part 1: GO, through the A100
+
+Counted on 2026-12-26, main `a5e488fe` against llama.cpp `358311e`. Nothing
+here was measured on a GPU by us today. Three things are measured: the tokens
+a second named below, all from before. Worked out is everything else, from the
+generated CUDA, its machine code for sm_75 and sm_80 (NVRTC 12.9), the kernels
+of llama.cpp and NVIDIA's table of instructions per clock.
+
+What one token of the 8 billion parameter model does, and what the same
+program with 5,120 channels, 64 layers and a MLP of 25,600 does:
+
+| | 8B | 32B |
+|---|---|---|
+| Weights read, frugl | 4.38 GB | 17.99 GB |
+| Launches, frugl | 744, 23 a layer | 1,480, 23 a layer |
+| Launches, llama.cpp | about 14 a layer | about 14 a layer |
+| Waits for the CPU, frugl | none, steps are queued ahead | none |
+| Machine instructions for a weight, frugl | 6.9, one an int to float conversion | the same |
+| Threads of a block that have weights to read | 256 of 256 | 160 of 256 |
+
+A conversion runs at 16 a clock and processor since Volta, any other
+instruction here at 64. llama.cpp rounds the input to 8 bits and multiplies
+whole numbers, so it converts once for 16 weights.
+
+The model of the time (reads at 75 to 85% of the card's peak, 3.5 to 5.5 us a
+launch, clocks between the usual and the highest) against what was measured:
+
+| Card and model | Worked out, ms | Measured, ms |
+|---|---|---|
+| T4, Qwen3-0.6B (12-26) | 3.5 to 5.1 | 4.0 |
+| L4, Qwen3-8B (12-14) | 18.9 to 22.7 | 21.9 |
+| L4, Qwen3-14B (12-14) | 32.7 to 38.3 | 41.8 |
+| A100, Qwen3-32B (12-14) | 22.8 to 32.6 | 47.8 |
+
+It is too low for both models with 5,120 channels, by 15 to 25 ms on the
+A100. The missing time is in the products, since the launches fit on the
+other rows, and we do not know its cause.
+
+The five largest differences to llama.cpp, milliseconds of a token:
+
+| Difference | 8B on a T4 | 32B on an A100 |
+|---|---|---|
+| Weights become floats before the product | 0 to 6 | 5.8 to 10.5 |
+| Scores, softmax, sum and cache writes in 9 launches, 4 there | 0.6 to 0.9 | 1.1 to 1.8 |
+| Threads without weights | 0 | 1.1 to 2.0 |
+| Q, K and V and also gate and up are launches of their own | 0.3 to 0.5 | 0.7 to 1.1 |
+| A norm is two launches, one there | 0.2 to 0.4 | 0.4 to 0.7 |
+| Sum | 1.1 to 7.8 | 9.1 to 16.1 |
+| A token now | 18.6 to 22.3 | 47.8 measured |
+| Times faster without them, middle | 1.28 | 1.36 |
+
+The T4 does not reach the mark: its products wait for memory, and only if the
+missing time of the A100 is there too do the conversions cost it anything. The
+A100 reaches it with 1.36, from 1.24 to 1.51. So this is GO by the mark, and a
+narrow one.
+
+What a compiler can do and kernels written by hand for every model do not:
+
+| Idea | 8B on a T4 | 32B on an A100 |
+|---|---|---|
+| The input as whole numbers of 23 bits, not 8, in the kernel that reads the weights: the arithmetic of llama.cpp, the accuracy of f32, no launch to round it | 0 to 6 | 5.8 to 10.5 |
+| Any kernels that do not need each other share a launch, found from the memory plan: 23 become about 16 a layer | 0.8 to 1.2 | 1.6 to 2.5 |
+| Threads for exactly the blocks of a row | 0 | 1.1 to 2.0 |
+| The sum with the residual in the product: 2 fewer launches a layer | 0.2 to 0.4 | 0.4 to 0.7 |
+| Codes and scales of a block next to each other | 0 to 0.5 | 0 to 1 |
+
+The work goes in that order. The last one changes every saved q4 file and is
+left out.
