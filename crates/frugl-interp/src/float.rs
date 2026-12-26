@@ -1,4 +1,5 @@
-use frugl_ir::{DType, bf16_bits};
+use crate::Tensor;
+use frugl_ir::{DType, Op, TensorType, bf16_bits};
 use std::fmt::{Debug, Display};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -34,6 +35,11 @@ pub trait Float:
     fn max(self, o: Self) -> Self;
     /// The IR's min, with the rules of `max`.
     fn min(self, o: Self) -> Self;
+    /// As [`crate::eval_op`]. These two compile here for each type, and not
+    /// again in every program that runs the interpreter.
+    fn eval_op(op: &Op, a: &[&Tensor<Self>], ty: &TensorType) -> Result<Tensor<Self>, String>;
+    /// As [`crate::round_values`].
+    fn round_values(dtype: DType, x: Vec<Self>) -> Vec<Self>;
 }
 
 macro_rules! impl_float {
@@ -92,6 +98,12 @@ macro_rules! impl_float {
                     true => o,
                     false => <$t>::min(self, o),
                 }
+            }
+            fn eval_op(op: &Op, a: &[&Tensor<$t>], ty: &TensorType) -> Result<Tensor<$t>, String> {
+                crate::ops::compute(op, a, ty)
+            }
+            fn round_values(dtype: DType, x: Vec<$t>) -> Vec<$t> {
+                crate::quant::rounded(dtype, x)
             }
         }
     };
