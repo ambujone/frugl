@@ -141,7 +141,7 @@ fn shorter_steps_keep_to_the_plan_of_two_devices() {
         t.add_short_steps(&m, &fit, u64::MAX).unwrap();
         let c = t.build_native(&portable(), device, || {}).unwrap();
         // The arena holds a 64-byte header before the planned memory.
-        let taken = c.arena_bytes as u64 - 64 + run.outside;
+        let taken = (c.arena_bytes - c.host_bytes) as u64 - 64 + run.outside;
         assert!(taken <= run.total_bytes() && run.total_bytes() <= budget);
     }
 }
@@ -254,7 +254,10 @@ fn steps_of_each_length_read_the_trained_weights_in_f16() {
             t
         };
         let budget = budget.map(|b| match new().fit_for(Some(b), target) {
-            Err(FitError::TooBig { best, .. }) => best.total_bytes(),
+            // With room for the states that wait in host memory.
+            Err(FitError::TooBig { best, .. }) => {
+                best.total_bytes() + best.hosted.as_ref().map_or(0, |h| h.bytes)
+            }
             r => panic!("a budget of {b} fits: {:?}", r.map(|f| f.total_bytes())),
         });
         let mut t = new();
