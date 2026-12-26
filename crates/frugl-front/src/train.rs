@@ -841,7 +841,16 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         _ => Vec::new(),
     };
     let frozen_dtype = match find("store").map(|c| &c.kind) {
-        Some(ClauseKind::Store(a)) => Some(frozen_storage(a)?),
+        Some(ClauseKind::Store(a, exact)) => {
+            for pat in exact {
+                for i in matching(pat)? {
+                    let mut params = lw.g.params.iter_mut();
+                    let param = params.find(|p| p.name == declared[i].name);
+                    param.expect("a declared param").exact = true;
+                }
+            }
+            Some(frozen_storage(a)?)
+        }
         _ => None,
     };
     let mut warnings = std::mem::take(&mut lw.warnings);
@@ -1266,7 +1275,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Eval { .. } => "eval",
         ClauseKind::Budget(_) => "budget",
         ClauseKind::Allow(_) => "allow",
-        ClauseKind::Store(_) => "store",
+        ClauseKind::Store(..) => "store",
         ClauseKind::Reward(_) => "reward",
         ClauseKind::Agent(_) => "agent",
         ClauseKind::Sample(_) => "sample",

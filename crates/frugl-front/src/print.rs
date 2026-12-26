@@ -149,7 +149,12 @@ fn clause(c: &ClauseKind) -> String {
                 .collect();
             format!("allow {}", s.join(", "))
         }
-        ClauseKind::Store(a) => format!("store {} for {}", a.dtype.name, a.class.name),
+        ClauseKind::Store(a, exact) => {
+            let p: Vec<&str> = exact.iter().map(|p| p.name.as_str()).collect();
+            let except = if p.is_empty() { "" } else { " except " };
+            let (dtype, class) = (&a.dtype.name, &a.class.name);
+            format!("store {dtype} for {class}{except}{}", p.join(", "))
+        }
         ClauseKind::Reward(command) => format!("reward {}", string(command)),
         ClauseKind::Agent(command) => format!("agent {}", string(command)),
         ClauseKind::Sample(items) => {
