@@ -1767,9 +1767,10 @@ fn answer(
 }
 
 /// `messages` with the system messages at their start as one and a later one
-/// as a message of the user. Codex and others send several, and some chat
-/// templates take only the first. One that moved to the start would change what
-/// the cache holds.
+/// as a message of the user, or at the end of the result of a tool that it
+/// follows, so that the model goes on with its work. Codex and others send
+/// several, and some chat templates take only the first. One that moved to the
+/// start would change what the cache holds.
 fn with_one_system(messages: Vec<Message>) -> Vec<Message> {
     let mut one: Vec<Message> = Vec::with_capacity(messages.len());
     for mut m in messages {
@@ -1778,6 +1779,9 @@ fn with_one_system(messages: Vec<Message>) -> Vec<Message> {
                 first.content = format!("{}\n\n{}", first.content, m.content);
             }
             [] => one.push(m),
+            [.., last] if last.role == Role::Tool && m.role == Role::System => {
+                last.content += &format!("\n{}", m.content);
+            }
             _ => {
                 if m.role == Role::System {
                     m.role = Role::User;
@@ -1876,6 +1880,13 @@ fn prepare<'m>(
     }
     if model.template.one_system() {
         r.messages = with_one_system(std::mem::take(&mut r.messages));
+    }
+    // The model wrote its calls with the spaces of Python, and JavaScript gives
+    // them back without. In the words of the model the cache holds them.
+    for call in r.messages.iter_mut().flat_map(|m| &mut m.tool_calls) {
+        if let Ok(arguments) = Json::parse(call.arguments.as_bytes()) {
+            call.arguments = arguments.tojson();
+        }
     }
     let listed = &r.tools[..r.listed];
     let prompt = match model.accepts().pictures {
@@ -3882,7 +3893,7 @@ mod tests {
         for (longest, fits) in [(n + 1, true), (n, false)] {
             model.longest = longest;
             let out = answer_with(&model, &mut small, &mut read, &body, "");
-            assert!(out.contains("the model reads at most 3"), "{out}");
+            assert!(out.contains("maximum context length is 3 tokens"), "{out}");
             assert_eq!(out.contains("with a larger --context"), fits, "{out}");
         }
         // One that fills the context leaves no room for a reply.
