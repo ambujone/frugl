@@ -1,8 +1,8 @@
-"""Read a workplace injury report and write its four OIICS 3.0 codes.
+"""Writes data/: public workplace safety records of OSHA and the four official code numbers of each.
 
 Run with: python3 prepare.py
-The reports and codes are OSHA's Severe Injury Reports (public domain), as split by Gyde under CC0. Training
-reports are from 2024 and the sealed ones from 2025.
+The records are OSHA's Severe Injury Reports with their OIICS 3.0 codes (public domain), as split by Gyde under CC0.
+Training records are from 2024 and the sealed ones from 2025.
 """
 import collections
 import json

@@ -13,3 +13,8 @@ __pycache__
 /examples/nemotron/*.json
 /examples/nemotron/*.jinja
 *.vsix
+/examples/safety-forms/base
+/examples/safety-forms/data
+/examples/safety-forms/source
+/examples/safety-forms/out
+/examples/safety-forms/kaggle

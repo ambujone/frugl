@@ -1,4 +1,4 @@
-"""Teaches Dory 2.0-4B to code injury reports on a T4 with 16 GB and scores it on sealed rows.
+"""Teaches Dory 2.0-4B to fill in the four code numbers of a safety form on a T4 with 16 GB and scores it on sealed rows.
 
 Run with: python3 run.py
 
