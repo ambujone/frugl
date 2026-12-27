@@ -5138,7 +5138,7 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     for (args, want) in [
         (
             &["new", &config, "-o", &out][..],
-            "`rope_scaling.rope_type` is yarn, which frugl new cannot write a program for",
+            "`rope_scaling.rope_type` is yarn without `original_max_position_embeddings`, which",
         ),
         (&["new", &config], "new needs -o FILE.frugl"),
         (
