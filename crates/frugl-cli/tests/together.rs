@@ -137,6 +137,28 @@ fn two_processes_write_the_file_of_one() {
     assert!(a.file("m.ck") == one && b.file("m.ck") == one, "{parts}");
 }
 
+/// Two runs of 10 steps, the second from the file of the first, write the file
+/// of one run of 20 on one computer.
+#[test]
+fn a_run_goes_on_from_its_file() {
+    if !have_cc() {
+        return;
+    }
+    let (a, b) = (Folder::new("j"), Folder::new("k"));
+    for more in [&[][..], &["--load", "m.ck"]] {
+        let args = [&["--steps", "10", "--save", "m.ck"][..], more].concat();
+        let hosts = [&args[..], &["--host", "--parts", "3,1"]].concat();
+        let (first, out, to) = host(a.train(&hosts));
+        let joins = [&args[..], &["--join", &to]].concat();
+        let second = b.train(&joins).output().unwrap();
+        drain(out);
+        let (well, e) = stderr(first);
+        assert!(well && second.status.success(), "{e}");
+    }
+    let one = alone(&a, &["--steps", "20", "--parts", "3,1"]);
+    assert!(a.file("m.ck") == one && b.file("m.ck") == one);
+}
+
 /// The other computer is killed in the middle of the run. Which one it is
 /// makes no difference.
 #[test]
