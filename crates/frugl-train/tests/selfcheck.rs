@@ -109,6 +109,23 @@ fn examples_pass() {
     });
 }
 
+/// The GEMM of a graphics card reads frozen f16 weights as they lie and that
+/// of C does not, so the check of such a plan runs no C.
+#[test]
+fn frozen_f16_on_a_card_raises_no_alarm() {
+    let src = include_str!("../../../examples/lora/lora.frugl");
+    let m = frugl_front::compile(src).unwrap();
+    let (train, opt) = (m.train.as_ref().unwrap(), m.step.as_ref().unwrap());
+    let options = frugl_train::step_options(train);
+    for weights in [Weights::F16, Weights::Bf16] {
+        let step = build_step(&m.graph, "loss", opt, &options, weights).unwrap();
+        let like = fit_for(&step, None, Allow::default(), Target::Gpu).unwrap();
+        let c = have_cc().then(COptions::default);
+        let done = check_program(src, weights, &like, c.as_ref()).unwrap();
+        assert_eq!(done.compiled, c.is_some() && weights == Weights::Bf16);
+    }
+}
+
 /// The optimizers that a random program trains with: AdamW, SGD, the sign of
 /// the gradient and Lion.
 fn optimizers() -> [Step; 4] {
