@@ -98,6 +98,10 @@ pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
         for &(off, end, _) in placed.iter().filter(|x| x.2.overlaps(iv)) {
             if off >= prev + size && off - prev < best_gap {
                 (best, best_gap) = (Some(prev), off - prev);
+                // No other gap is smaller.
+                if best_gap == size {
+                    break;
+                }
             }
             prev = prev.max(end);
         }
