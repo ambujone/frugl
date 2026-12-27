@@ -33,9 +33,7 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
     }
     let err = |e: String| format!("{}: {e}", path.display());
     let io = |e: io::Error| err(io_message(&e));
-    let file = File::open(path).map_err(io)?;
-    let len = file.metadata().map_err(io)?.len();
-    let head = Head::read(BufReader::new(&file), len).map_err(err)?;
+    let (head, file) = Head::open(path)?;
     let (config, model) = config(&head).map_err(err)?;
     let tokenizer = tokenizer(&head).map_err(err)?;
     let tokenizer_config = tokenizer_config(&head).map_err(err)?;
@@ -86,22 +84,30 @@ fn in_bf16(tensors: &[Out], moved: &HashSet<String>) -> io::Result<bool> {
 }
 
 /// The start of a GGUF file.
-struct Head {
+pub(super) struct Head {
     /// The metadata, with numbers of f32 as the shortest text of their value.
-    meta: HashMap<String, Json>,
-    tensors: HashMap<String, Info>,
+    pub meta: HashMap<String, Json>,
+    pub tensors: HashMap<String, Info>,
 }
 
 /// Where a tensor is and how it is stored.
-struct Info {
+pub(super) struct Info {
     /// The outermost axis first.
-    shape: Vec<usize>,
-    kind: Stored,
+    pub shape: Vec<usize>,
+    pub kind: Stored,
     /// Where its data starts in the file.
-    start: u64,
+    pub start: u64,
 }
 
 impl Head {
+    pub fn open(path: &Path) -> Result<(Head, File), String> {
+        let err = |e: String| format!("{}: {e}", path.display());
+        let file = File::open(path).map_err(|e| err(io_message(&e)))?;
+        let len = file.metadata().map_err(|e| err(io_message(&e)))?.len();
+        let head = Head::read(BufReader::new(&file), len).map_err(err)?;
+        Ok((head, file))
+    }
+
     fn read(file: impl Read, len: u64) -> Result<Head, String> {
         let mut r = Reader { file, left: len };
         if r.take::<4>()? != *b"GGUF" {
@@ -169,11 +175,15 @@ impl Head {
         Ok(Head { meta, tensors })
     }
 
-    fn get(&self, key: &str) -> Result<&Json, String> {
+    fn tensor(&self, name: &str) -> Result<&Info, String> {
+        (self.tensors.get(name)).ok_or_else(|| format!("the file has no `{name}`"))
+    }
+
+    pub fn get(&self, key: &str) -> Result<&Json, String> {
         (self.meta.get(key)).ok_or_else(|| format!("the file has no `{key}`"))
     }
 
-    fn count(&self, key: &str) -> Result<u64, String> {
+    pub fn count(&self, key: &str) -> Result<u64, String> {
         (self.get(key)?.as_u64()).ok_or_else(|| format!("`{key}` is not a whole number"))
     }
 
@@ -455,6 +465,48 @@ fn tokenizer_config(h: &Head) -> Result<String, String> {
     Ok(format!("{{\n{}\n}}\n", fields.join(",\n")))
 }
 
+/// A tensor of Hugging Face's file and where the GGUF file has it.
+pub(super) struct Placed {
+    pub piece: Piece,
+    /// The tensor that has it and the shape of that one.
+    pub gguf: String,
+    pub whole: Vec<usize>,
+    /// The values of that tensor before it.
+    pub before: usize,
+}
+
+/// Where the file with the head `h` has the parts of `w`. Files from before
+/// November 2026 have the two parts of a matrix of a Gated DeltaNet as two tensors.
+pub(super) fn placed(h: &Head, w: Want) -> Vec<Placed> {
+    let split = [
+        ("attn_qkv_gate", ["attn_qkv", "attn_gate"]),
+        ("ssm_beta_alpha", ["ssm_beta", "ssm_alpha"]),
+    ];
+    let split =
+        (split.iter()).find(|(name, _)| w.gguf.contains(name) && !h.tensors.contains_key(&w.gguf));
+    let mut before = 0;
+    (w.parts.into_iter().enumerate())
+        .map(|(i, piece)| match split {
+            Some((one, two)) => Placed {
+                gguf: w.gguf.replace(one, two[i]),
+                whole: piece.shape.clone(),
+                before: 0,
+                piece,
+            },
+            None => {
+                let at = before;
+                before += piece.shape.iter().product::<usize>();
+                Placed {
+                    gguf: w.gguf.clone(),
+                    whole: w.shape.clone(),
+                    before: at,
+                    piece,
+                }
+            }
+        })
+        .collect()
+}
+
 /// The tensors of the model `c` under Hugging Face's names, read from `file`
 /// when they are written, and the names of those that have another value there.
 fn tensors<'a>(
@@ -470,44 +522,25 @@ fn tensors<'a>(
     left.retain(|name| layer(name).is_none_or(|l: u64| !ahead.contains(&l)));
     let (mut out, mut moved) = (Vec::new(), HashSet::new());
     for w in wants(c) {
-        // Files from before November 2026 have the two parts of such a matrix
-        // as two tensors.
-        let split = [
-            ("attn_qkv_gate", ["attn_qkv", "attn_gate"]),
-            ("ssm_beta_alpha", ["ssm_beta", "ssm_alpha"]),
-        ];
-        let split = (split.iter())
-            .find(|(name, _)| w.gguf.contains(name) && !h.tensors.contains_key(&w.gguf));
-        let mut before = 0;
-        for (i, p) in w.parts.into_iter().enumerate() {
-            let name = match split {
-                Some((one, two)) => w.gguf.replace(one, two[i]),
-                None => w.gguf.clone(),
-            };
-            let t = (h.tensors.get(&name)).ok_or_else(|| format!("the file has no `{name}`"))?;
-            left.remove(&name[..]);
-            let shape = match split {
-                Some(_) => &p.shape,
-                None => &w.shape,
-            };
-            if t.shape != *shape {
+        for p in placed(h, w) {
+            let t = h.tensor(&p.gguf)?;
+            left.remove(&p.gguf[..]);
+            if t.shape != p.whole {
                 return Err(format!(
-                    "`{name}` is {:?}, and the metadata gives it {shape:?}",
-                    t.shape
+                    "`{}` is {:?}, and the metadata gives it {:?}",
+                    p.gguf, t.shape, p.whole
                 ));
             }
-            let elems = p.shape.iter().product();
-            let start = t.start + t.kind.bytes(before) as u64;
-            if split.is_none() {
-                before += elems;
-            }
-            let (kind, change) = (t.kind, p.change);
+            let Piece { hf, shape, change } = p.piece;
+            let elems = shape.iter().product();
+            let start = t.start + t.kind.bytes(p.before) as u64;
+            let kind = t.kind;
             if change.value.is_some() {
-                moved.insert(p.hf.clone());
+                moved.insert(hf.clone());
             }
             out.push(Out {
-                name: p.hf,
-                shape: p.shape,
+                name: hf,
+                shape,
                 data: Box::new(move || {
                     let mut bytes = vec![0; kind.bytes(elems)];
                     let mut file = file.borrow_mut();
