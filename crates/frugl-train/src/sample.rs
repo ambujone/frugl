@@ -516,6 +516,8 @@ pub struct SamplePlan {
     /// The tokens the model sees at once, its `T`, which the KV cache
     /// holds.
     pub context: usize,
+    /// The tokens that the model gives logits for.
+    pub classes: usize,
     /// The tokens that the prefill reads at once, if there is a KV cache.
     pub chunk: Option<usize>,
     /// How the params are stored.
@@ -589,6 +591,9 @@ pub(crate) fn plan_models(
         models,
         no_kv: kv.as_ref().err().cloned(),
         context: context(fwd)[1],
+        classes: (fwd.output(LOGITS))
+            .and_then(|l| fwd.ty(l).shape.last().copied())
+            .unwrap_or(0),
         chunk: kv.as_ref().ok().map(|kv| kv.chunk),
         weights,
         target,
@@ -829,35 +834,55 @@ impl SamplePlan {
         (0..self.models.len()).map(total).max().unwrap_or(0)
     }
 
-    /// The copies that a chat keeps of the states that hold only the last
-    /// positions.
-    fn window_copies(&self) -> usize {
+    /// The copies that a chat keeps of the states that do not hold a value of
+    /// every position.
+    fn state_copies(&self) -> usize {
         let (_, p, _) = &self.models[0];
         let recurrent =
             (p.persistent.iter()).any(|&b| p.buffer(b).name.starts_with(crate::kv::RECURRENT));
         crate::generate::most_saves(recurrent)
     }
 
-    /// The bytes of the states that hold only the last positions, which
-    /// their copies take on top of [`SamplePlan::total_bytes`] once a chat is cut
-    /// back further than they reach (see [`crate::Context::window`]). It is
-    /// in the computer's memory, also if the arena is on a GPU.
-    pub fn window_bytes(&self) -> u64 {
+    /// The bytes that the copies of the states that do not hold a value of
+    /// every position take on top of [`SamplePlan::total_bytes`] once a chat is
+    /// cut back further than they reach (see [`crate::Context::window`] and
+    /// [`crate::Context::recurrent`]). They are in the computer's memory, also
+    /// if the arena is on a GPU.
+    pub fn copied_bytes(&self) -> u64 {
         let (_, p, _) = &self.models[0];
         (p.persistent.iter().map(|&b| p.buffer(b)))
-            .filter(|b| b.kind != BufKind::Param && b.name.starts_with(crate::kv::WINDOW))
+            .filter(|b| b.kind != BufKind::Param && crate::kv::saved(&b.name))
             .map(|b| b.bytes())
             .sum::<u64>()
-            * self.window_copies() as u64
+            * self.state_copies() as u64
+    }
+
+    /// The bytes that a copy of the cache of a whole conversation takes, or 0
+    /// if the caches are not copied, see [`crate::Context::turn`].
+    pub fn parked_bytes(&self) -> u64 {
+        let (_, p, _) = &self.models[0];
+        let named = |start: &str| {
+            let mut names = p.buffers.iter().map(|b| &b.name);
+            names.any(|n| n.starts_with(start))
+        };
+        let copies = self.target == Target::Cpu
+            && self.no_kv.is_none()
+            && !named(crate::kv::RECURRENT)
+            && !named(crate::grams::INPUT);
+        if copies {
+            self.report(0).states_bytes
+        } else {
+            0
+        }
     }
 
     /// The most bytes that a chat takes where the model runs:
-    /// [`SamplePlan::total_bytes`] and the copies of its windows, unless
+    /// [`SamplePlan::total_bytes`] and the copies of its states, unless
     /// those are in the computer's memory and the model on a CUDA GPU.
     pub fn chat_bytes(&self) -> u64 {
         match self.target {
             Target::Cuda => self.total_bytes(),
-            _ => self.total_bytes() + self.window_bytes(),
+            _ => self.total_bytes() + self.copied_bytes(),
         }
     }
 
@@ -898,6 +923,12 @@ impl SamplePlan {
     /// largest memory a model computes in, with the tokens that the prefill
     /// reads at once, and the total.
     pub fn summary(&self) -> String {
+        self.summary_with(&[])
+    }
+
+    /// As [`SamplePlan::summary`], with what else takes `more` bytes, which
+    /// the total counts.
+    pub fn summary_with(&self, more: &[(&str, u64)]) -> String {
         let first = self.report(0);
         let work = (0..self.models.len())
             .map(|k| self.report(k).transient_bytes())
@@ -912,7 +943,7 @@ impl SamplePlan {
             ),
         };
         let chunk = (self.chunk).map_or(String::new(), |w| format!(" to read {w} tokens at once"));
-        let copies = match self.window_bytes() {
+        let copies = match self.copied_bytes() {
             0 => String::new(),
             n if self.target == Target::Cuda => {
                 format!(
@@ -933,12 +964,16 @@ impl SamplePlan {
                 fmt_bytes(self.waiting_bytes())
             ),
         };
+        let others: String = (more.iter().filter(|m| m.1 > 0))
+            .map(|(what, n)| format!(", {what} {}", fmt_bytes(*n)))
+            .collect();
+        let total = self.chat_bytes() + more.iter().map(|m| m.1).sum::<u64>();
         format!(
-            "{} weights {}{experts}, {kv}, working memory {}{chunk}{copies}, {} in all",
+            "{} weights {}{experts}, {kv}, working memory {}{chunk}{copies}{others}, {} in all",
             self.weights.dtype(),
             fmt_bytes(first.params_bytes),
             fmt_bytes(work),
-            fmt_bytes(self.chat_bytes())
+            fmt_bytes(total)
         )
     }
 
@@ -998,10 +1033,10 @@ impl SamplePlan {
             s += &format!("{what}:\n{}\n", self.report(k).transient_breakdown(5));
         }
         s += &line("total planned", self.total_bytes(), "");
-        match self.window_bytes() {
+        match self.copied_bytes() {
             0 => s,
             n => {
-                let what = format!("on top, {} copies", self.window_copies());
+                let what = format!("on top, {} copies", self.state_copies());
                 s + &line(&what, n, "  for chats that go back")
             }
         }
