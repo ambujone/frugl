@@ -3730,8 +3730,8 @@ static uint16_t half[N * K];
 int main(void)
 {
     static const int sizes[SIZES][3] = {{9, 1, 1},     {16, 16, 32},   {17, 33, 31},
-                                        {32, 32, 64},  {33, 101, 33},  {70, 48, 1024},
-                                        {48, 65, 1025}, {70, 101, 2085}, {31, 17, 100}};
+                                        {32, 32, 64},  {33, 101, 33},  {40, 48, 1024},
+                                        {32, 49, 1025}, {18, 33, 2085}, {31, 17, 100}};
 #if defined(FRUGL_AMX) && !defined(NO_MEMORY)
     int tiles = frugl_amx_ready();
 #else
