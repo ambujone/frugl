@@ -173,7 +173,9 @@ pub fn catch() -> &'static AtomicBool {
 #[cfg(unix)]
 pub fn leave_no_half() {
     extern "C" fn pressed(sig: i32) {
-        frugl_train::remove_half();
+        if !frugl_train::remove_half(sig) {
+            return;
+        }
         // SAFETY: a signal handler may call both, which are the C library's.
         unsafe {
             sys::signal(sig, sys::SIG_DFL);

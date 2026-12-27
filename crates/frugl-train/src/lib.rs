@@ -143,9 +143,9 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-#[cfg(unix)]
-use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicI32, AtomicPtr};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -856,6 +856,15 @@ pub fn has_second_name(path: &Path) -> bool {
 #[cfg(unix)]
 static HALF: AtomicPtr<std::ffi::c_char> = AtomicPtr::new(std::ptr::null_mut());
 
+/// Whether a [`write_file`] makes its temporary file now, which is on the disk
+/// before its name is in [`HALF`].
+#[cfg(unix)]
+static MAKES: AtomicBool = AtomicBool::new(false);
+
+/// The signal that ends the process, or 0. See [`remove_half`].
+#[cfg(unix)]
+static ENDING: AtomicI32 = AtomicI32::new(0);
+
 /// Puts the name `tmp` in [`HALF`], or null, and frees the one that was there.
 #[cfg(unix)]
 fn half(tmp: Option<&Path>) {
@@ -871,18 +880,51 @@ fn half(tmp: Option<&Path>) {
     }
 }
 
+/// Makes the temporary file for `path` and puts its name in [`HALF`]. A signal
+/// that came in between comes again, now that the file has a name.
+fn new_half(path: &Path) -> std::io::Result<(PathBuf, File)> {
+    #[cfg(unix)]
+    MAKES.store(true, Ordering::SeqCst);
+    let made = new_beside(path, ".tmp-");
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn raise(sig: i32) -> i32;
+        }
+        if let Ok((tmp, _)) = &made {
+            half(Some(tmp));
+        }
+        MAKES.store(false, Ordering::SeqCst);
+        let sig = ENDING.load(Ordering::SeqCst);
+        if sig != 0 {
+            // SAFETY: `raise` is the C library's.
+            unsafe { raise(sig) };
+        }
+    }
+    made
+}
+
 /// Removes the file that a write has only begun, as the process is about to
-/// end. A signal handler may call this.
+/// end by `sig`. False if that file is being made. The process then has to go
+/// on, and the write raises `sig` again once it can be removed. A signal
+/// handler may call this.
 #[cfg(unix)]
-pub fn remove_half() {
+pub fn remove_half(sig: i32) -> bool {
     unsafe extern "C" {
         fn unlink(path: *const std::ffi::c_char) -> std::ffi::c_int;
+    }
+    // The write clears MAKES before it looks at ENDING, so one of the two
+    // sees the other.
+    ENDING.store(sig, Ordering::SeqCst);
+    if MAKES.load(Ordering::SeqCst) {
+        return false;
     }
     let tmp = HALF.swap(std::ptr::null_mut(), Ordering::AcqRel);
     if !tmp.is_null() {
         // SAFETY: the name ends with a 0 and nobody frees it any more.
         unsafe { unlink(tmp) };
     }
+    true
 }
 
 /// [`write_file`], which puts the kind of an error of the system in `kind`.
@@ -909,9 +951,7 @@ fn write_new(
         true => followed(path).map_err(io)?,
         false => path.to_path_buf(),
     };
-    let (tmp, file) = new_beside(path, ".tmp-").map_err(io)?;
-    #[cfg(unix)]
-    half(Some(&tmp));
+    let (tmp, file) = new_half(path).map_err(io)?;
     let replaces = path.exists();
     let written = (|| {
         // Not every file system has modes, so this may fail.

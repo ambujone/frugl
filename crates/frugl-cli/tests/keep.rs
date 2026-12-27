@@ -877,6 +877,7 @@ fn faults(dir: &Path, files: &[&str]) {
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -894,6 +895,16 @@ int rename(const char *from, const char *to) {
   }
   int (*real)(const char *, const char *) = dlsym(RTLD_NEXT, "rename");
   return real(from, to);
+}
+int open64(const char *path, int flags, ...) {
+  va_list more;
+  va_start(more, flags);
+  int mode = flags & O_CREAT ? va_arg(more, int) : 0;
+  va_end(more);
+  int (*real)(const char *, int, ...) = dlsym(RTLD_NEXT, "open64");
+  int file = real(path, flags, mode);
+  if (on("slow") && flags & O_EXCL && strstr(path, ".tmp-")) usleep(300000);
+  return file;
 }
 int flock(int file, int op) {
   if (on("nolocks")) { errno = ENOLCK; return -1; }
@@ -1156,8 +1167,18 @@ fn an_export_that_ends_early_leaves_no_file() {
     std::fs::write(dir.join("out/m.safetensors"), "old").unwrap();
     let files = || std::fs::read_dir(dir.join("out")).unwrap().count();
     let args = ["export", "big.frugl", "--load", "big.safetensors"];
-    for sig in [SIGINT, SIGTERM, SIGHUP] {
-        let mut run = command(&dir, &[&args[..], &["-o", "out/m.safetensors"]].concat());
+    let args = [&args[..], &["-o", "out/m.safetensors"]].concat();
+    let ends = [SIGINT, SIGTERM, SIGHUP];
+    #[allow(unused_mut)]
+    let mut runs: Vec<_> = ends.map(|sig| (sig, command(&dir, &args))).into();
+    // The signal comes when the file is on the disk and the program that made
+    // it does not know so yet.
+    #[cfg(target_os = "linux")]
+    if have_cc() {
+        faults(&dir, &["slow"]);
+        runs.extend(ends.map(|sig| (sig, faulty(&dir, &args))));
+    }
+    for (sig, mut run) in runs {
         let mut child = run.spawn().unwrap();
         while files() == 1 {
             assert!(child.try_wait().unwrap().is_none(), "it ended first");
