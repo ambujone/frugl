@@ -141,7 +141,9 @@ fn serves_a_script() {
     let other = Tokenizer::parse_json(&std::fs::read(&path).unwrap()).unwrap();
     let mut script = Script::new(other, &template, scripted(replies));
     let size = env("FRUGL_CONTEXT").map_or(32768, |n| n.parse().unwrap());
-    let mut context = Context::new(size, 512, tk.len(), frugl_train::Device::Cpu).recurrent();
+    let mut context = Context::new(size, 512, tk.len(), frugl_train::Device::Cpu)
+        .recurrent()
+        .with_room(1 << 30);
     let port = env("FRUGL_PORT").unwrap().parse().unwrap();
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     serve(&listener, &model, &mut context, &mut script, true, None).unwrap();
