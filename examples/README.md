@@ -142,6 +142,9 @@ one.
 
 - [tiny](tiny/tiny.frugl): a GPT with 27,008 weights learns nursery rhymes in seconds.
   `frugl train examples/tiny/tiny.frugl --save tiny.bin`
+- [blocks](blocks/README.md): it guesses 16 letters of Rust at once and writes 1.85 letters a pass,
+  the same text as one letter at a time. `examples/blocks/fetch.sh`, then
+  `frugl train examples/blocks/blocks.frugl --save blocks.ck`
 - [names](names/names.frugl): it makes up new names, in a short program with the
   [parts that come with frugl](https://github.com/ambujone/frugl/blob/main/docs/language.md#parts-that-come-with-frugl).
   `frugl train examples/names/names.frugl --save names.bin`
