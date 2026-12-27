@@ -111,7 +111,7 @@ class Planner:
                         least[bits] = size("smallest plan(?: is)?", text)
                         continue
                     # The page names what the card holds. Fewer bits copy less.
-                    if "frozen weights in host memory" in text:
+                    if "in host memory: " in text:
                         continue
                     last = [round(self.planned(text), 2), bits]
                 fits[memory] = last
