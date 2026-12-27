@@ -1474,6 +1474,12 @@ impl Trainer {
         let most = budget.unwrap_or(u64::MAX);
         // `fit` with what runs for a batch counted, if that is in the budget.
         let within = |mut fit: Fit| {
+            // The plan was chosen with the other models of a run whose frozen
+            // weights all wait in host memory. They take less if some do not.
+            if fit.hosted.is_some() && fit.others > fit.plan.layout.transient_bytes {
+                let least = self.least_beside(&fit).map_err(FitError::Schedule)?;
+                fit.others = least.0;
+            }
             if let Some((p, plan)) = self.batch_of(&fit).map_err(FitError::Schedule)? {
                 let outside = self.outside(target);
                 let outside = outside.map_err(|e| FitError::Schedule(e.0))?;
