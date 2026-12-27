@@ -90,3 +90,33 @@ context of 32,768 tokens, with at most 600 seconds for a job.
 | Jobs | the model can do a job if it is done in 4 of 5 runs with an agent |
 
 The list of the jobs that pass is the result, also if it is empty.
+
+### What came out
+
+Measured on December 27, 2026. With pi all ten jobs ran five times:
+
+| Job | Done |
+|---|---|
+| say a value of a file | 5 of 5 |
+| count with a command | 5 of 5 |
+| write a file | 5 of 5 |
+| change a value | 5 of 5 |
+| fix a bug | 1 of 5 |
+| find the file | 0 of 5 |
+| rename a function | 0 of 5 |
+| write a function | 0 of 5 |
+| add up a column | 0 of 5 |
+| commit | 0 of 5 |
+
+| Mark | Result |
+|---|---|
+| Protocol | 2,431 calls with pi, each fits the schema of its tool, no fault |
+| Jobs | the first four |
+
+The other jobs often end in one command that the model repeats until the time is
+up. OpenCode got as far as two runs of the first job, neither of them done, when
+the time for the work was up.
+
+A first start was stopped in its first job and its runs are not counted: the
+model had left its folder, so all jobs ran again where only their own folder can
+be written.
