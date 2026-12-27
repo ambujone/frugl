@@ -8,8 +8,9 @@ import pya
 view = pya.LayoutView()
 view.load_layout(gds)  # noqa: F821, set by -rd
 for root in (os.environ.get("PDK_ROOT", ""), os.path.expanduser("~/.ciel")):
-    found = glob.glob(f"{root}/**/sky130A/libs.tech/klayout/tech/sky130A.lyp", recursive=True)
-    if root and found:
+    # Without PDK_ROOT the pattern would search the whole disk.
+    found = root and glob.glob(f"{root}/**/sky130A/libs.tech/klayout/tech/sky130A.lyp", recursive=True)
+    if found:
         view.load_layer_props(found[0])
         break
 # Only the wires and the transistors: the implant and marker layers
