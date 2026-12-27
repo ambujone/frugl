@@ -2925,6 +2925,9 @@ fn a_repaired_line_compiles() {
         ("f32(x)", "x as f32"),
         ("2.0 * torch.square(x + x)", "2.0 * ((x + x) ** 2)"),
         ("F.softplus(x)", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
+        ("x * torch.sub(x, x + x)", "x * (x - (x + x))"),
+        ("torch.div(x, x + x)", "x / (x + x)"),
+        ("F.relu6(x)", "min(max(x, 0.0), 6.0)"),
         // PyTorch's are other functions under these names.
         ("F.gelu(x, approximate = \"tanh\")", "gelu(x)"),
         ("F.gelu(approximate = \"tanh\", input = x)", "gelu(x)"),
@@ -2972,6 +2975,13 @@ fn a_repaired_line_compiles() {
     }
     let init = TINY.replacen("= ones;", "= torch.full(1.0); // start", 1);
     assert!(repaired_line(&init).unwrap().ends_with("= ones; // start"));
+}
+
+#[test]
+fn no_other_function_for_one_that_only_looks_near() {
+    for name in ["selu", "celu", "logit", "expit"] {
+        hints(&format!("{name}(x)"), &format!("write it as `fn {name}("));
+    }
 }
 
 /// A function of PyTorch with the name of one of frugl's is not always the same.
@@ -3059,6 +3069,8 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "torch.round(x, 2)",
         "torch.round(x, decimals = 2)",
         "torch.ceil(x)",
+        // `alpha` scales the second one.
+        "torch.add(x, x, alpha = 2)",
         // The pattern has names that no argument stands for.
         "torch.lerp(x, x, 0.5)",
         "F.one_hot(x, 4)",

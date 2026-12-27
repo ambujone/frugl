@@ -1178,9 +1178,15 @@ pub(crate) fn unknown_fn<'a>(
         "Sequential" | "ModuleList" => {
             ", call one function after the other, in `for l in 0..L { ... }` for layers"
         }
+        "add" => ", write `a + b`",
+        "sub" | "subtract" => ", write `a - b`",
+        "mul" | "multiply" => ", write `a * b`",
+        "div" | "divide" | "true_divide" => ", write `a / b`",
+        "neg" | "negative" => ", write `-x`",
+        "relu6" => ", write `min(max(x, 0.0), 6.0)`",
         // No near name means the same.
-        "eye" | "prod" | "cumsum" | "cumprod" | "any" | "all" | "isnan" | "asin" | "acos"
-        | "atan" | "atan2" | "asinh" | "acosh" | "atanh" => {
+        "selu" | "celu" | "logit" | "expit" | "eye" | "prod" | "cumsum" | "cumprod" | "any"
+        | "all" | "isnan" | "asin" | "acos" | "atan" | "atan2" | "asinh" | "acosh" | "atanh" => {
             &format!(", write it as `fn {name}(...) -> ... {{ ... }}`")
         }
         "minimum" => ", write `min(a, b)`",
