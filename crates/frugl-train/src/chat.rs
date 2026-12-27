@@ -2496,7 +2496,12 @@ impl<'t> Dialog<'t> {
         // Qwen3's template writes this reply without its think block once
         // the user answers, so the next turn reads the reply again from
         // where the block started.
-        let block = self.encode(self.template.think_block(), &[])?.0.len();
+        let block = self.encode(self.template.think_block(), &[])?.0;
+        // A tokenizer can have a token that starts before the block.
+        let block = match self.context.tokens()[..start].ends_with(&block) {
+            true => block.len(),
+            false => 0,
+        };
         if block > 0 {
             self.context.leave_at(start - block);
         }
@@ -2987,6 +2992,11 @@ mod tests {
     /// merges `merges` and the added tokens of ChatML, Qwen3, Qwen 3.5,
     /// Llama 3, Gemma 3, Gemma 4, Mistral and Muse Glimmer.
     fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
+        tokenizer_with(nfc, merges, &[])
+    }
+
+    /// As [`tokenizer`], with the added tokens `more`.
+    fn tokenizer_with(nfc: bool, merges: &[(&str, &str)], more: &[&str]) -> Tokenizer {
         let mut chars: Vec<(char, u8)> = crate::tokenizer::byte_chars().into_iter().collect();
         chars.sort_by_key(|c| c.1);
         let mut vocab: Vec<String> = chars.iter().map(|c| c.0.to_string()).collect();
@@ -3023,13 +3033,16 @@ mod tests {
             "<|end_of_role|>",
             "<|end_of_text|>",
         ];
-        let added = [&added[..], &inkling2::SPECIAL].concat();
+        let added = [&added[..], &inkling2::SPECIAL, more].concat();
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
             .map(|(i, t)| format!("{}: {i}", crate::json::quote(t)))
             .collect();
         let added: Vec<String> = (added.iter().enumerate())
-            .map(|(i, t)| format!(r#"{{"id": {}, "content": "{t}", "special": true}}"#, n + i))
+            .map(|(i, t)| {
+                let t = crate::json::quote(t);
+                format!(r#"{{"id": {}, "content": {t}, "special": true}}"#, n + i)
+            })
             .collect();
         let merges: Vec<String> = (merges.iter())
             .map(|(a, b)| crate::json::quote(&format!("{a} {b}")))
@@ -4044,6 +4057,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(other.show(picture(1)), Err(NO_PICTURES.into()));
+    }
+
+    /// The start of a reply can be one token with the text before it, and
+    /// then its think block stays.
+    #[test]
+    fn a_token_can_start_before_the_think_block() {
+        let turn = "<|im_start|>user\nhi<|im_end|>\n";
+        let whole = format!("{turn}{}", Template::Qwen3.reply());
+        let tk = tokenizer_with(false, &[], &[&whole]);
+        let context = Context::new(200, 200, tk.len(), crate::Device::Cpu);
+        let mut d = Dialog::new(&tk, &Template::Qwen3, None, context, 0.0, 0, 16).unwrap();
+        let mut model = Script {
+            says: Vec::new(),
+            classes: tk.len(),
+            end: tk.added("<|im_end|>").unwrap(),
+            shown: Vec::new(),
+        };
+        d.say("hi", &mut model, true, &mut |_| {}).unwrap();
+        assert_eq!(d.context.tokens(), [tk.added(&whole).unwrap()]);
     }
 
     /// A reply that has the token of a picture shows none, so the
