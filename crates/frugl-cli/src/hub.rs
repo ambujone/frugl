@@ -64,6 +64,9 @@ pub enum Need {
     /// whose presence tells `frugl new` that the program reads several
     /// files.
     Config,
+    /// The tokenizer and the chat template that `frugl check --chat` reads,
+    /// without the weights.
+    Chat,
     /// Everything that `frugl chat` and `frugl serve` read.
     Model,
     /// The weights and the tokenizer that `frugl score --choices` reads,
@@ -166,7 +169,7 @@ pub fn local_checked(
     };
     match need {
         Need::Config => utf8(dir.join("config.json")),
-        Need::Model | Need::Text | Need::All => utf8(dir),
+        Need::Chat | Need::Model | Need::Text | Need::All => utf8(dir),
     }
 }
 
@@ -365,6 +368,9 @@ fn missing(dir: &Path, need: Need) -> Vec<String> {
     if need != Need::Text && !template {
         files.push("tokenizer_config.json or chat_template.jinja".into());
     }
+    if need == Need::Chat {
+        return files;
+    }
     let split = || {
         let index = std::fs::read(dir.join(INDEX)).ok()?;
         frugl_train::safetensors::index_files(&index).ok()
@@ -408,6 +414,10 @@ fn fetch(
     let (files, split) = plan(id, repo, need)?;
     match need {
         Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
+        Need::Chat => eprintln!(
+            "Downloading the tokenizer and the chat template of {id} to {}",
+            dir.display()
+        ),
         Need::Model | Need::Text | Need::All => eprintln!(
             "Downloading {id} to {}. If it stops, run the same command again to resume.",
             dir.display()
@@ -416,7 +426,7 @@ fn fetch(
     for f in &files {
         hub.download(id, repo, f, dir, held)?;
     }
-    if need == Need::Config {
+    if matches!(need, Need::Config | Need::Chat) {
         return Ok(());
     }
     check(id, dir, split, need)?;
@@ -690,11 +700,11 @@ fn plan<'r>(id: &str, repo: &'r Repo, need: Need) -> Result<(Vec<&'r str>, bool)
     }
     let mut files = Vec::new();
     if need != Need::Config {
-        let missing = if !has(WEIGHTS) && !split {
+        let missing = if need != Need::Chat && !has(WEIGHTS) && !split {
             Some("model.safetensors, so it has no weights that frugl reads")
         } else if repo.find(TOKENIZER).is_none() {
             Some(TOKENIZER)
-        } else if need == Need::Model
+        } else if matches!(need, Need::Model | Need::Chat)
             && !has("tokenizer_config.json")
             && repo.find("chat_template.jinja").is_none()
         {
@@ -1458,6 +1468,14 @@ mod tests {
         let base = answer(&base);
         let text = plan("o/m", &base, Need::Text).unwrap();
         assert_eq!(text, (vec!["tokenizer.json", "config.json"], false));
+        // A check of a chat reads no weights.
+        let small = [
+            ("config.json", 1),
+            ("tokenizer.json", 1),
+            ("chat_template.jinja", 1),
+        ];
+        assert!(plan("o/m", &answer(&small), Need::Chat).is_ok());
+        assert!(plan("o/m", &base, Need::Chat).is_err());
         // frugl new reads only the config.
         assert!(plan("o/m", &answer(&bin), Need::Config).is_ok());
     }
