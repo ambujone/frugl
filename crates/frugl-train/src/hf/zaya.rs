@@ -304,7 +304,17 @@ fn write(c: &Config, o: &NewOptions) -> String {
         grouped(c.params()),
         lora.map_or(String::new(), |l| l.adds(c.layers * sizes)),
     ));
-    s += &usage(&o.file, &w, lora.is_some(), o.tune, "");
+    let mut header = usage(&o.file, &w, lora.is_some(), o.tune, "");
+    if draft {
+        let cache = "// And whether generating text, with a KV cache of T tokens, fits in 8 GiB:";
+        header = header.replacen(
+            cache,
+            "// And whether writing text by blocks fits in 10 GiB:",
+            1,
+        );
+        header = header.replacen("--sample --budget 8GiB", "--sample --budget 10GiB", 1);
+    }
+    s += &header;
     s += &format!(
         "const V = {};\n\
          const C = {};  const L = {};  const NH = {};  const HS = {};   // head_dim\n\
