@@ -1352,6 +1352,7 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
             temperature: 0.0,
             seed: 0,
             stops: Vec::new(),
+            logprob: false,
         });
         let [want, got] = [&on_gpu, &t].map(|t| {
             let c = t.build_with_rows(&portable(), device(), 2, || {}).unwrap();

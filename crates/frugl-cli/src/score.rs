@@ -496,6 +496,7 @@ impl Questions {
                     temperature: 0.0,
                     seed: 0,
                     stops: stops.clone(),
+                    logprob: false,
                 })
                 .collect(),
             chats,

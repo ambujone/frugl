@@ -156,6 +156,7 @@ fn text_matches_transformers_in_both_layouts() {
                 temperature: 0.0,
                 seed: 0,
                 stops: Vec::new(),
+                logprob: false,
             })
             .collect();
         let mut greedy: Vec<Vec<u32>> = Vec::new();
