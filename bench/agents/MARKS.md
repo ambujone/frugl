@@ -74,3 +74,19 @@ request of a session:
 
 Without the cache the whole prompt is computed each time. That number is worked
 out, since frugl has no switch that turns the cache off.
+
+## A small model of December 2026
+
+Written on December 27, 2026, before the first job ran.
+
+[Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) was created on
+December 4, 2026 and has 852,985,920 weights. It does the ten jobs of
+[tasks.py](tasks.py) five times each with pi and with OpenCode, in q4 and a
+context of 32,768 tokens, with at most 600 seconds for a job.
+
+| Mark | Passed if |
+|---|---|
+| Protocol | no reply of any job has a protocol fault |
+| Jobs | the model can do a job if it is done in 4 of 5 runs with an agent |
+
+The list of the jobs that pass is the result, also if it is empty.
