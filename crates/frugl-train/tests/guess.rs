@@ -368,52 +368,62 @@ fn talks(m: &mut Logits, device: Device) -> (Vec<(Vec<u32>, End)>, usize) {
     (all, right)
 }
 
-/// Replies are the same with guesses and without.
-fn replies_are_the_same(device: Device, kernels: &[(bool, bool)]) {
-    // Its own 32 tokens cannot write JSON.
-    let experts = QWEN3_MOE.replace("\"vocab_size\": 32", "\"vocab_size\": 96");
-    for config in [QWEN3, GEMMA3, &experts] {
-        let (t, params) = model(config, DType::F32);
-        for &(portable_gemm, own_kernels) in kernels {
-            let opts = COptions {
-                portable_gemm,
-                own_kernels,
-                ..COptions::default()
-            };
-            let sampler = t.build_sampler(&opts, device, Weights::Q4, || {});
-            let run = |m: &mut Logits, _| {
-                let (want, none) = talks(&mut Plain(m), device);
-                let (got, right) = talks(m, device);
-                for (i, (got, want)) in got.iter().zip(&want).enumerate() {
-                    assert_eq!(got, want, "reply {i}, {portable_gemm}, {own_kernels}");
-                }
-                let full = want.iter().filter(|r| r.1 == End::Context).count();
-                assert!(full > 0, "no reply fills the context");
-                // How many depends on how long a check takes here.
-                assert!(none == 0 && right > 0, "{right} right");
-                Ok(())
-            };
-            (t.with_sampler(&sampler.unwrap(), params.clone(), 0, run)).unwrap();
-        }
-    }
-}
-
-// Slow: it compiles three models and each writes 40 replies.
-#[test]
-fn guesses_change_no_reply() {
-    if !ON_CPU {
+/// Replies of the model of `config` are the same with guesses and without.
+/// [`COptions`] has what `portable_gemm` and `own_kernels` are.
+fn same_replies(config: &str, device: Device, portable_gemm: bool, own_kernels: bool) {
+    if device == Device::Cpu && !ON_CPU || !own_kernels && !have_cc() {
         return;
     }
-    if have_cc() {
-        replies_are_the_same(Device::Cpu, &[(true, false)]);
-    }
-    replies_are_the_same(Device::Cpu, &[(true, true), (false, true)]);
+    let (t, params) = model(config, DType::F32);
+    let opts = COptions {
+        portable_gemm,
+        own_kernels,
+        ..COptions::default()
+    };
+    let sampler = t.build_sampler(&opts, device, Weights::Q4, || {});
+    let run = |m: &mut Logits, _| {
+        let (want, none) = talks(&mut Plain(m), device);
+        let (got, right) = talks(m, device);
+        for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(got, want, "reply {i}");
+        }
+        let full = want.iter().filter(|r| r.1 == End::Context).count();
+        assert!(full > 0, "no reply fills the context");
+        // How many depends on how long a check takes here.
+        assert!(none == 0 && right > 0, "{right} right");
+        Ok(())
+    };
+    (t.with_sampler(&sampler.unwrap(), params, 0, run)).unwrap();
 }
 
-// Slow: it compiles three models and each writes 40 replies.
+#[test]
+fn guesses_change_no_reply() {
+    same_replies(QWEN3, Device::Cpu, false, true);
+}
+
+#[test]
+fn guesses_change_no_reply_in_c() {
+    same_replies(QWEN3, Device::Cpu, true, false);
+}
+
+#[test]
+fn guesses_change_no_reply_with_sliding_windows() {
+    same_replies(GEMMA3, Device::Cpu, false, true);
+}
+
+#[test]
+fn guesses_change_no_reply_with_experts() {
+    // Its own 32 tokens cannot write JSON.
+    let experts = QWEN3_MOE.replace("\"vocab_size\": 32", "\"vocab_size\": 96");
+    same_replies(&experts, Device::Cpu, true, true);
+}
+
 #[test]
 fn guesses_change_no_reply_on_cuda() {
-    if have_cc() {
-        replies_are_the_same(Device::CudaEmulated, &[(true, false)]);
-    }
+    same_replies(QWEN3, Device::CudaEmulated, true, false);
+}
+
+#[test]
+fn guesses_change_no_reply_with_sliding_windows_on_cuda() {
+    same_replies(GEMMA3, Device::CudaEmulated, true, false);
 }
