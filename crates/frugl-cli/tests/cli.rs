@@ -3927,9 +3927,8 @@ fn lora_params_start_from_their_init_and_plan_less() {
     let out = train(&lora_ck);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let want = format!(
-        "starting from {ck}\nparams not in the file start from their init: lora_down, lora_up\n"
-    );
+    let want =
+        format!("starting from {ck}\nnew params on top of those in the file: lora_down, lora_up\n");
     assert!(stdout.contains(&want), "{stdout}");
 
     // Merged into qkv_w, the LoRA update samples the same text with the
@@ -3973,8 +3972,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
         .find_map(|l| l.strip_prefix("saved the 2 of "));
     assert!(
         n.is_some_and(|n| n.ends_with(&format!(
-            " params that trained to {small}. The model is ready to use, but no run can resume \
-             from this file"
+            " params that trained to {small}. The model is ready to use"
         ))),
         "{stdout}"
     );
