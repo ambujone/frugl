@@ -14,6 +14,18 @@ const NOT_IN_FRUGL: &[(&str, &str, &str, &str)] = &[
     (LANGUAGE, "There is no `+=`.", "h += y;", "h = h + y;"),
     (SKILL, "There is no `+=`", "h += y;", "h = h + y;"),
     (
+        SKILL,
+        "no `sigmoid` or `relu`. A ReLU is `max(x, 0.0)`.",
+        "h = relu(x);",
+        "h = max(x, 0.0);",
+    ),
+    (
+        SKILL,
+        "`reshape` takes no `-1`.",
+        "let r = reshape(x, -1);",
+        "let r = reshape(x, 8);",
+    ),
+    (
         LANGUAGE,
         "There is no `while`.",
         "while 1 == 1 { h = y; }",

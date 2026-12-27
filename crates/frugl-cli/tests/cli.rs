@@ -360,6 +360,50 @@ fn skill_prints_the_page_for_agents() {
     }
 }
 
+/// The complete program of `frugl skill` passes `frugl check` without a
+/// warning, is in the style of `frugl fmt` and learns from a text. What its
+/// comment says of the mask and what the page says of the loss is true.
+#[test]
+fn the_program_of_the_skill_trains() {
+    let page = stdout(frugl(&["skill"])).replace("\r\n", "\n");
+    let mut programs = page.split("```frugl\n").skip(1);
+    let program = programs.next().unwrap().split("```").next().unwrap();
+    assert!(programs.next().is_none(), "the page has one program");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-skill-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    std::fs::copy(tiny.join("rhymes.txt"), dir.join("train.txt")).unwrap();
+    std::fs::copy(tiny.join("rhymes_val.txt"), dir.join("val.txt")).unwrap();
+    let path = dir.join("model.frugl");
+    let run = |text: &str, args: &[&str]| {
+        std::fs::write(&path, text).unwrap();
+        frugl(&[&[args[0], path.to_str().unwrap()], &args[1..]].concat())
+    };
+    let out = run(program, &["check"]);
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+    let out = run(program, &["fmt", "--check"]);
+    assert!(out.status.success(), "{out:?}");
+
+    let out = stdout(run(program, &["train", "--steps", "40"]));
+    let loss = |step: &str| -> f64 {
+        let mut rows = out.lines().map(|l| l.split_whitespace());
+        let mut row = rows.find(|r| r.clone().next() == Some(step)).unwrap();
+        row.nth(1).unwrap().parse().unwrap()
+    };
+    assert!(loss("40") < loss("1") - 1.0, "{out}");
+
+    let with = |old: &str, new: &str| {
+        assert_eq!(program.matches(old).count(), 1, "{old}");
+        let out = run(&program.replace(old, new), &["check"]);
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = with("score = causal_mask(score); ", "score = score; ");
+    assert!(err.contains("can see the letters it has to guess"), "{err}");
+    let err = with("forward(model, batch.idx)", "logits");
+    assert!(err.contains("unknown name `logits`"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Plain `frugl` says what you can do with it, lists the commands and says
 /// where the options are.
 #[test]

@@ -7,8 +7,9 @@ description: Make, train, fine-tune and run a small AI model on your own compute
 
 This page is for coding agents. It takes you from a person's data file to a
 trained model with a score. You write no program: `frugl new` with `--job` writes
-it and prints the commands that come next. Do not write a frugl program from
-memory. It is a language of its own.
+it and prints the commands that come next. For a model of your own start from the
+[complete program](#write-your-own-model) below and not from memory: frugl is a
+language of its own.
 
 `frugl skill` prints this page as it is for the installed version. If it prints
 something else than you read here follow what it prints.
@@ -201,11 +202,11 @@ behind you. Tell the person if the data is private.
 If a big AI wrote the answers in the data tell the person: some AI providers limit
 training on their answers. They should check the rules of their model first.
 
-## Change the program or write your own
+## Change the program
 
 `job.frugl` in the folder is the whole program: the model, the loss, the optimizer
-and the data. For another tiny model start from the one that `--job tiny` writes.
-The numbers on top set its size. Then run `frugl check job.frugl` before you train.
+and the data. The numbers on top set its size. Run `frugl check job.frugl` before
+you train.
 
 For an open model with settings of your own, such as another LoRA rank, write the
 program from a folder with the files of the model and your `train.jsonl` and
@@ -217,18 +218,91 @@ frugl new smol/config.json --lora 16 --chat --context 256 -o smol/mine.frugl
 
 It prints the command to train it, or which files are missing.
 
-- `let x = ...;` is fixed and `var x = ...;` can change. There is no `+=`: write `x = x + y;`.
-- `for l in 0..L { }` runs with fixed bounds. `if l % 2 == 0 { } else { }` picks a block by a condition on fixed numbers such as the layer. `floor(l / 2)` divides two such integers and rounds down, as `l // 2` does in Python. There is no `while`. Use `where(x > 0.0, a, b)` to choose between the values of a tensor.
-- All shapes are fixed. Sizes are `const` numbers.
-- A weight is `[out, in]`, so a linear layer is `x @ m.w[l].T`. The weights of all layers sit in one `param` with the layer as its first axis.
-- `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them.
-- An optimizer such as Muon is written in the program. Its `step[M, N](p: f32[M, N], g, t)` sees the whole matrix and may use `@`. `optimizer AdamW(lr = 3e-3) with Muon(lr = 0.02) for fc_w, proj_w;` updates those params with Muon. See [optimizers that see the whole param](https://ambujone.github.io/frugl/language.md#optimizers-that-see-the-whole-param).
-- Keep `causal_mask`. Without it the model sees the answers while it trains and then talks nonsense.
-- Saving is the flag `--save FILE` of `frugl train` and not part of the program.
-- Comments start with `//`. Strings have double quotes. Each statement ends with `;`.
+## Write your own model
 
-Read the [language reference](https://ambujone.github.io/frugl/language.md) before
-you change the middle of a program.
+This program is complete. Save it as `model.frugl` next to a `train.txt` and a
+`val.txt` with any text and change the parts you need:
+
+```frugl
+// A small GPT that learns train.txt one character at a time.
+const V = 128;                         // at least the distinct characters in the data
+const C = 64;  const L = 2;            // channels and layers
+const H = 4;   const D = C / H;        // heads and the size of each
+const B = 8;   const T = 32;           // rows of a batch and tokens in a row
+
+model GPT {
+  param wte:  f32[V, C]      = normal(0.02);
+  param qkv:  f32[L, 3*C, C] = normal(0.02);   // [layer, out, in]
+  param out:  f32[L, C, C]   = normal(0.02 / sqrt(2*L));
+  param up:   f32[L, 4*C, C] = normal(0.02);
+  param down: f32[L, C, 4*C] = normal(0.02 / sqrt(2*L));
+  param n1:   f32[L, C]      = ones;
+  param n2:   f32[L, C]      = ones;
+  param nf:   f32[C]         = ones;
+}
+
+fn silu[..S](x: f32[..S]) -> f32[..S] {        // ..S is any shape
+  return x / (1.0 + exp(-x));
+}
+
+fn heads(x: f32[B, T, C]) -> f32[B, H, T, D] {
+  return x.reshape(B, T, H, D).permute(0, 2, 1, 3);
+}
+
+fn rope(x: f32[B, H, T, D]) -> f32[B, H, T, D] {
+  let freq = exp(arange(D / 2) * (-log(10000.0) / (D / 2)));
+  let angle = arange(T).reshape(T, 1) * freq;  // [T, D/2]
+  let a = x[:, :, :, 0:D/2];
+  let b = x[:, :, :, D/2:D];
+  return concat(a * cos(angle) - b * sin(angle), a * sin(angle) + b * cos(angle), axis = -1);
+}
+
+fn forward(m: GPT, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx];                          // var can change, let is fixed
+  for l in 0..L {
+    let h = linear(norm(x, m.n1[l]), m.qkv[l]);    // linear(x, w) is x @ w.T
+    let q = rope(heads(h[:, :, 0:C]));
+    let k = rope(heads(h[:, :, C:2*C]));
+    let v = heads(h[:, :, 2*C:3*C]);
+    var score = q @ k.T / sqrt(D);             // .T swaps the last two axes
+    if l % 2 == 0 {                            // picks a block by fixed numbers only
+      score = causal_mask(score, window = 8);  // sees the last 8 tokens
+    } else {
+      score = causal_mask(score);              // without it the model sees the answers
+    }
+    let seen = (softmax(score, -1) @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+    x = x + linear(seen, m.out[l]);
+    let y = norm(x, m.n2[l]);
+    x = x + linear(silu(linear(y, m.up[l])), m.down[l]);
+  }
+  return linear(norm(x, m.nf), m.wte);         // logits
+}
+
+train gpt {
+  model     GPT;                               // or: GPT from "init.safetensors"
+  data      train = tokens("train.txt", B, T),
+            val   = tokens("val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 3e-3, wd = 0.1);
+  steps     300;
+  eval      every 100 on val batches 4;
+}
+```
+
+```
+frugl check model.frugl
+frugl train model.frugl --save model.ck
+frugl sample model.frugl --load model.ck
+```
+
+- `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them. A function of your own with the same name is used in place of the part.
+- `loss` sees only `model`, `batch.idx`, `batch.tgt` and your functions and constants. There is no `logits` there: call `forward`.
+- There is no `+=` and no `sigmoid` or `relu`. A ReLU is `max(x, 0.0)`.
+- There is no `while`. Use `where(x > 0.0, a, b)` to choose between the values of a tensor. `floor(l / 2)` is `l // 2` in Python.
+- All shapes are fixed and `reshape` takes no `-1`. `@` and `+` repeat an axis of size 1, so one key can serve all heads.
+- An optimizer such as Muon is written in the program. Its `step[M, N](p: f32[M, N], g, t)` sees the whole matrix and may use `@`. `optimizer AdamW(lr = 3e-3) with Muon(lr = 0.02) for up, down;` updates those params with Muon. See [optimizers that see the whole param](https://ambujone.github.io/frugl/language.md#optimizers-that-see-the-whole-param).
+
+The rest is in the [language reference](https://ambujone.github.io/frugl/language.md).
 
 ## Traps
 
