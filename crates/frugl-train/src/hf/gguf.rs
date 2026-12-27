@@ -664,6 +664,13 @@ fn byte_level_meta(b: ByteLevel, len: usize) -> Result<Metadata, String> {
                     .into(),
             );
         }
+        Split::Patterns => {
+            return Err(
+                "GGUF export does not support the `Split` pattern of this tokenizer.json. \
+                 Export safetensors instead"
+                    .into(),
+            );
+        }
     };
     let mut tokens = b.texts;
     // A merge can have a token that is left out.
@@ -2492,6 +2499,11 @@ mod tests {
         );
         let tokenizer = (TOKENIZER.replace(r#""use_regex": true"#, r#""use_regex": false"#))
             .replace(r#"{"type": "Digits", "individual_digits": true}"#, &split);
+        // llama.cpp has no name for any other pattern.
+        let other = tokenizer.replace("(?i:'s|", "(?i:'x|");
+        std::fs::write(dir.join("tokenizer.json"), other).unwrap();
+        let e = write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap_err();
+        assert!(e.contains("does not support the `Split` pattern"), "{e}");
         std::fs::write(dir.join("tokenizer.json"), tokenizer).unwrap();
         write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());

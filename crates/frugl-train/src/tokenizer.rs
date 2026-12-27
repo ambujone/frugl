@@ -4,10 +4,13 @@
 //! encoding that turns text into token ids.
 
 use crate::json::Json;
+use pattern::Pattern;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::Path;
+
+mod pattern;
 
 /// The bytes of every token of a BPE vocabulary.
 ///
@@ -43,6 +46,8 @@ struct Bpe {
     normalizer: Normalizer,
     /// How the text is split into words.
     split: Split,
+    /// The patterns of `Split::Patterns`, in their order.
+    patterns: Vec<Pattern>,
     /// The added tokens, such as `<|endoftext|>`, whose text in a string
     /// becomes the token. These match the text as written.
     raw: Added,
@@ -160,6 +165,8 @@ pub(crate) enum Split {
     /// Nemotron 3's pattern, Muse Glimmer's with one number in a word and
     /// without contractions.
     Nemotron3,
+    /// Any other patterns, one or more in a row, which [`pattern`] matches.
+    Patterns,
     /// No pre-tokenizer: the text between two added tokens is one word.
     Whole,
     /// The `Metaspace` pre-tokenizer: each space becomes `▁`, `prepend`
@@ -319,7 +326,7 @@ impl Tokenizer {
     /// normalizer or `NFC`, a pre-tokenizer and a `BPE` model with its
     /// vocabulary and merges. The pre-tokenizer is `ByteLevel` that splits
     /// words by GPT-2's pattern, maybe after a `Digits` pre-tokenizer that
-    /// makes every digit a word, or the `Split` of Qwen2, Llama 3 or Muse Glimmer before
+    /// makes every digit a word, or one or more `Split`s at a `Regex` before
     /// a `ByteLevel` that does not split. A token of the vocabulary is
     /// written with one character for each byte: the byte's own character
     /// if it prints, or else a character from U+0100 on.
@@ -340,8 +347,8 @@ impl Tokenizer {
     /// document starts with `<|begin_of_text|>` and ends with
     /// `<|end_of_text|>`, `<|eom_id|>` or `<|eot_id|>`. Llama 2's starts
     /// with `<s>` and ends with `</s>`. Gemma's starts with `<bos>` and
-    /// ends with `<eos>` or `<end_of_turn>`, and its `<s>` is HTML's. The
-    /// post-processor may put tokens around a prompt: `ByteLevel` puts
+    /// ends with `<eos>` or `<end_of_turn>`, and its `<s>` is HTML's.
+    /// The post-processor may put tokens around a prompt: `ByteLevel` puts
     /// none and `TemplateProcessing` puts the special tokens of its
     /// `single` template, also inside a `Sequence`.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
@@ -406,8 +413,8 @@ impl Tokenizer {
         };
         // The pattern of a `Split` pre-tokenizer that keeps every character.
         let regex = |p: &Json| {
-            // Both keep the words. The patterns match every character, so
-            // `Removed` with `invert` finds nothing to remove.
+            // Both keep the words. The known patterns match every character,
+            // so `Removed` with `invert` finds nothing to remove.
             let whole = match p.get("behavior").and_then(Json::as_str) {
                 Some("Isolated") => is(p, "invert", false),
                 Some("Removed") => p.get("invert") == Some(&Json::Bool(true)),
@@ -446,11 +453,31 @@ impl Tokenizer {
                 && matches!(normalizer, Normalizer::Spaces { .. })
         };
         let pre = steps(root.get("pre_tokenizer"), "pretokenizers")?;
+        let mut patterns = Vec::new();
         let split = match pre[..] {
             [p] if byte_level(p, true) => Split::Gpt2 { digits: false },
             [d, p] if digit(d) && byte_level(p, true) => Split::Gpt2 { digits: true },
             [q, p] if byte_level(p, false) && pattern(q).is_some() => pattern(q).unwrap(),
             [n, q, p] if byte_level(p, false) && groups(n, q) => Split::Groups,
+            [ref splits @ .., p]
+                if byte_level(p, false)
+                    && !splits.is_empty()
+                    && splits.iter().all(|s| regex(s).is_some()) =>
+            {
+                for s in splits {
+                    let text = regex(s).unwrap();
+                    let has = |e| unsupported(&format!("the `Split` pattern `{text}` has {e}"));
+                    let pattern = Pattern::new(&text).map_err(has)?;
+                    let removes = s.get("behavior").and_then(Json::as_str) == Some("Removed");
+                    if removes && !pattern.covers() {
+                        return Err(unsupported(&format!(
+                            "the `Split` pattern `{text}` may remove text that it does not match"
+                        )));
+                    }
+                    patterns.push(pattern);
+                }
+                Split::Patterns
+            }
             [] => Split::Whole,
             [p] if spaces(p) => Split::Whole,
             [p] if kind(p).as_deref() == Some("Metaspace") => metaspace(p)?,
@@ -458,7 +485,7 @@ impl Tokenizer {
                 return Err(unsupported(
                     "the pre-tokenizer is not `ByteLevel` without a prefix space, \
                      alone or after `Digits` with `individual_digits`, \
-                     the `Split` of Qwen2, Llama 3 or MiniCPM5 before `ByteLevel`, `Metaspace`, \
+                     `Split`s at a `Regex` that keep all text before `ByteLevel`, `Metaspace`, \
                      or a `Split` at spaces after SentencePiece's normalizer",
                 ));
             }
@@ -727,6 +754,7 @@ impl Tokenizer {
                 whole,
                 normalizer,
                 split,
+                patterns,
                 raw: Added::new(raw),
                 normalized: Added::new(normalized),
                 added_ids,
@@ -1398,21 +1426,14 @@ impl Encoder<'_> {
             Split::Gpt2 { digits } => return self.encode_gpt2(text, digits, out),
             Split::Qwen2 => |s| qwen2_word_len(s, 1, false),
             Split::Llama3 => |s| qwen2_word_len(s, 3, false),
-            // Only spaces before a number end otherwise than with Llama 3's.
-            Split::Groups => |s| {
-                let mut after = s
-                    .char_indices()
-                    .skip_while(|c| Class::of(c.1) == Class::Space);
-                match after.next() {
-                    Some((end, c)) if end > 0 && Class::of(c) == Class::Number => {
-                        qwen2_word_len(&s[..end], 3, false)
-                    }
-                    _ => qwen2_word_len(s, 3, false),
-                }
-            },
+            Split::Groups => groups_word_len,
             Split::Qwen35 => |s| qwen2_word_len(s, 1, true),
             Split::Cased => |s| cased_word_len(s, 3, true),
             Split::Nemotron3 => |s| cased_word_len(s, 1, false),
+            Split::Patterns => {
+                let mut words = pattern::pieces(&bpe.patterns, text).into_iter();
+                return words.try_for_each(|w| self.encode_word(w, out));
+            }
             Split::Whole => return self.encode_word(text, out),
             Split::Metaspace { prepend, split } => {
                 let s = prepend.apply(text, at);
@@ -1732,6 +1753,21 @@ fn qwen2_word_len(s: &str, numbers: usize, marks: bool) -> usize {
         return letters(first.len_utf8());
     }
     plain_word_len(s, numbers, &['\r', '\n'], of)
+}
+
+/// The length in bytes of the first word of `s`, which is not empty, as
+/// [`GROUPS_PATTERNS`] split it. Only spaces before a number end otherwise
+/// than with Llama 3's pattern.
+fn groups_word_len(s: &str) -> usize {
+    let mut after = s
+        .char_indices()
+        .skip_while(|c| Class::of(c.1) == Class::Space);
+    match after.next() {
+        Some((end, c)) if end > 0 && Class::of(c) == Class::Number => {
+            qwen2_word_len(&s[..end], 3, false)
+        }
+        _ => qwen2_word_len(s, 3, false),
+    }
 }
 
 /// The length in bytes of the first word of `s`, which is not empty, as
@@ -3033,6 +3069,52 @@ mod tests {
         let start = std::time::Instant::now();
         let long = groups.encoder().encode(&"ab a ".repeat(40_000)).unwrap();
         assert!(long.len() >= 80_000 && start.elapsed().as_secs() < 20);
+    }
+
+    /// Patterns that frugl has no function for go through [`pattern`].
+    #[test]
+    fn any_split_patterns_split_the_words() {
+        let read = |splits: &[&str], how: &str| {
+            let splits: Vec<String> = (splits.iter())
+                .map(|p| {
+                    format!(
+                        r#"{{"type": "Split", "pattern": {{"Regex": {}}}, {how}}}"#,
+                        quote(p)
+                    )
+                })
+                .collect();
+            let pre = format!(
+                r#"{{"type": "Sequence", "pretokenizers": [{},
+                    {{"type": "ByteLevel", "add_prefix_space": false, "use_regex": false}}]}}"#,
+                splits.join(", ")
+            );
+            Tokenizer::parse_json(json(&pre).as_bytes())
+        };
+        let isolated = r#""behavior": "Isolated", "invert": false"#;
+        let removed = r#""behavior": "Removed", "invert": true"#;
+        let encode = |tk: &Tokenizer, text: &str| tk.encoder().encode(text).unwrap();
+        let tk = read(&["bc", "[12]"], isolated).unwrap();
+        // `a` cannot merge with `bc` nor 1 with 2. Other text is one word.
+        assert_eq!(encode(&tk, "abc ab12 a"), [1, 8, 4, 7, 5, 6, 9]);
+        let pieces = [("ab".to_string(), true), ("c a".to_string(), false)];
+        let (tokens, marks) = tk.encoder().encode_marked(&pieces).unwrap();
+        assert_eq!(tokens, [1, 8, 9]);
+        assert_eq!(marks, [true, false, false]);
+        // `Removed` keeps the text only if the pattern matches all of it.
+        let all = read(&[r"\d|\D+"], removed).unwrap();
+        assert_eq!(encode(&all, "abc12"), [10, 5, 6]);
+        let e = read(&[r"\d+"], removed).unwrap_err();
+        assert!(
+            e.starts_with(r"the `Split` pattern `\d+` may remove text"),
+            "{e}"
+        );
+        let e = read(&["a", "(?<=a)b"], isolated).unwrap_err();
+        assert!(
+            e.starts_with(
+                "the `Split` pattern `(?<=a)b` has a group that starts with `(?<=`: frugl"
+            ),
+            "{e}"
+        );
     }
 
     /// Llama 3's tokenizer splits words by its own pattern, takes a word

@@ -1611,10 +1611,11 @@ model or its FP8 copy.
 The tokenizer is the model's `tokenizer.json`. frugl reads a
 `tokenizer.json` with a byte-level BPE model. Its normalizer must be none
 or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
-`Digits`, or the `Split` of Qwen2, Llama 3 or MiniCPM5. That covers the files of
-GPT-2, SmolLM2, Qwen2.5 and Llama 3. With the `tokenizer.json` of
-openai-community/gpt2, frugl gave the same 338,025 tokens for tiny
-Shakespeare as tokenizers. SentencePiece models such as Llama 2 are
+`Digits`, or one or more `Split`s at a `Regex` before a `ByteLevel` that does
+not split. An error names what frugl does not read in a pattern, such as a
+look-behind. That covers the files of GPT-2, SmolLM2, Qwen2.5 and Llama 3.
+With the `tokenizer.json` of openai-community/gpt2, frugl gave the same
+338,025 tokens for tiny Shakespeare as tokenizers. SentencePiece models such as Llama 2 are
 described in [their own section](#tinyllama-11b-from-hugging-face). The
 text of an added token in a prompt, such as `<|endoftext|>`, becomes that
 token. A prompt gets the tokens of the post-processor in `tokenizer.json`,
