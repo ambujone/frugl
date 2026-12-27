@@ -128,6 +128,7 @@ const BUILT_IN: u32 = 11;
 const BINDING: u32 = 33;
 const SET: u32 = 34;
 const OFFSET: u32 = 35;
+const COHERENT: u32 = 23;
 const NO_CONTRACTION: u32 = 42;
 
 /// The names of the opcodes that this module writes.
@@ -324,6 +325,8 @@ struct Compiler<'a> {
     types: HashMap<Ty, u32>,
     /// The array types whose elements have a stride, and the pointers.
     laid: HashMap<Ty, u32>,
+    /// Whether invocations read what others of their group have stored.
+    shares: bool,
     pointers: HashMap<(u32, u32), u32>,
     signatures: HashMap<Vec<u32>, u32>,
     constants: HashMap<(Ty, u32), u32>,
@@ -382,6 +385,7 @@ pub fn compile(wgsl: &str) -> Vec<u32> {
         code: Vec::new(),
         types: HashMap::new(),
         laid: HashMap::new(),
+        shares: false,
         pointers: HashMap::new(),
         signatures: HashMap::new(),
         constants: HashMap::new(),
@@ -425,6 +429,12 @@ pub fn compile(wgsl: &str) -> Vec<u32> {
     let entry = [vec![5, main], string("main"), c.interface.clone()].concat();
     put(&mut m, op::ENTRY_POINT, &entry);
     put(&mut m, op::EXECUTION_MODE, &[main, 17, group, 1, 1]);
+    if c.shares {
+        // The arena is the one array without a length.
+        for (_, &id) in c.laid.iter().filter(|(t, _)| matches!(t, Ty::Array(_, 0))) {
+            put(&mut c.marks, op::MEMBER_DECORATE, &[id, 0, COHERENT]);
+        }
+    }
     m.extend(c.marks);
     m.extend(c.globals);
     m.extend(c.code);
@@ -1247,6 +1257,7 @@ impl<'a> Compiler<'a> {
                 let memory = if name == "workgroupBarrier" {
                     0x108
                 } else {
+                    self.shares = true;
                     0x48
                 };
                 let [group, memory] = [2, memory].map(|v| self.constant(Ty::U32, v));
