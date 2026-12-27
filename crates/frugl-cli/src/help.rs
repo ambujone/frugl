@@ -169,7 +169,7 @@ usage:
                                --rows it answers several requests at once
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf | --ollama]]
-                [--weights f32|bf16] [--modelfile FILE]
+                [--weights W] [--modelfile FILE]
                 [--check [PROMPTS.jsonl]]
                                write a program's params to a safetensors
                                file, named as in the program or as its
@@ -749,13 +749,12 @@ options for export:
                                the config, tokenizer and chat template
                                next to the FILE of `model ... from FILE`,
                                for llama.cpp, Ollama and LM Studio. The
-                               model must be a Llama, a Qwen2.5, a Qwen3
-                               or a Gemma 3 and the file must hold only its
-                               tensors, as with --merge-lora. Matrices
-                               are written in f16
-  --ollama                     as --gguf with 5 and 4 bits per value of the
-                               matrices in place of f16, rounded so that
-                               what LoRA learned stays. Also write the
+                               model must be a Llama, a Qwen2.5, a Qwen3,
+                               a Qwen 3.5 or a Gemma 3 and the file must
+                               hold only its tensors, as with --merge-lora.
+                               Matrices are written in f16, or as --weights
+                               says
+  --ollama                     as --gguf --weights q4. Also write the
                                Modelfile next to the GGUF file, print the
                                command that loads the model in Ollama and
                                ask the file up to 200 questions of the
@@ -786,9 +785,13 @@ options for export:
                                An update is x @ w.T + (x @ a.T) @ b.T * s
                                in the program, and w becomes
                                w + s * b @ a
-  --weights f32|bf16           how --merge-lora stores the weights. bf16
-                               takes half the space and is what frugl
-                               chat and frugl serve use (default: f32)
+  --weights bf16|f16|f32|q8|q4 how the file stores the matrices. A GGUF
+                               file takes bf16, f16, q8 or q4, which has 5
+                               and 4 bits per value. q8 and q4 are rounded
+                               so that what LoRA learned stays (default:
+                               f16, with --ollama q4). A safetensors file of
+                               --merge-lora takes f32 or bf16, which has
+                               half the size (default: f32)
   --data FILE                  as for train
 ";
 

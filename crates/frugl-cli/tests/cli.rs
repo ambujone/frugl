@@ -8836,6 +8836,36 @@ fn export_writes_a_gguf_file() {
     );
     let e = err(export(&path("export.frugl"), &["--hf-gpt2"]));
     assert_eq!(e, "error: --gguf does not go with --hf-gpt2\n");
+    // Its tensors have the type that the file says.
+    let size = |weights: &str| {
+        let run = export(&path("export.frugl"), &["--weights", weights]);
+        assert!(run.status.success(), "{run:?}");
+        std::fs::metadata(&gguf).unwrap().len()
+    };
+    let sizes = ["f16", "bf16", "q8", "q4"].map(size);
+    assert_eq!(sizes[0], sizes[1]);
+    // The rows of the tiny model are too short for blocks.
+    assert!(sizes[2] >= sizes[3], "{sizes:?}");
+    let e = err(export(&path("export.frugl"), &["--weights", "f32"]));
+    assert_eq!(
+        e,
+        "error: a GGUF file needs --weights bf16, f16, q8 or q4\n"
+    );
+    let safetensors = |more: &[&str]| {
+        let (prog, out) = (path("export.frugl"), path("x.safetensors"));
+        err(frugl(
+            &[&["export", &prog, "--load", &ck, "-o", &out], more].concat(),
+        ))
+    };
+    assert_eq!(
+        safetensors(&["--weights", "bf16"]),
+        "error: --weights goes with --merge-lora, --gguf or --ollama\n"
+    );
+    assert_eq!(
+        safetensors(&["--merge-lora", "--weights", "q4"]),
+        "error: --merge-lora needs --weights f32 or bf16, or --gguf for a file with other \
+         weights\n"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -9022,6 +9052,46 @@ fn export_checks_a_gemma_3_in_llama_cpp() {
     assert!(run.status.success(), "{run:?}");
     let out = String::from_utf8(run.stdout).unwrap();
     assert!(out.contains(" of 4 replies match"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The same for a Qwen 3.5 with two value heads for each key head, whose rows and
+/// columns llama.cpp has in another order. Build 3aac6b71 of llama.cpp gives
+/// wrong scores for matrices this small in Q8_0, also in a file of its own, and
+/// right ones with `--no-repack`. So q8 is left to the tests of the writer.
+#[test]
+fn export_checks_a_qwen3_5_in_llama_cpp() {
+    if !has_llama_cpp() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gguf-qwen35-{}", std::process::id()));
+    let config = r#"{"architectures": ["Qwen3_5ForCausalLM"], "model_type": "qwen3_5_text",
+        "hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 2,
+        "num_key_value_heads": 1, "head_dim": 16, "num_hidden_layers": 4,
+        "layer_types": ["linear_attention", "linear_attention", "linear_attention",
+            "full_attention"],
+        "linear_conv_kernel_dim": 4, "linear_key_head_dim": 8, "linear_value_head_dim": 8,
+        "linear_num_key_heads": 2, "linear_num_value_heads": 4, "rms_norm_eps": 1e-06,
+        "rope_parameters": {"rope_type": "default", "rope_theta": 10000,
+            "partial_rotary_factor": 0.5, "mrope_section": [2, 1, 1]},
+        "max_position_embeddings": 128, "tie_word_embeddings": true, "vocab_size": 259}"#;
+    tiny_chat_model_of(&dir, config);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    std::fs::write(path("export.frugl"), src.replace("T = 64;", "T = 128;")).unwrap();
+    let lines = ["ping", "hi", "what is 2 + 2?", "a b c d e f g h i j"]
+        .map(|p| format!("{{\"prompt\": \"{p}\"}}\n"));
+    std::fs::write(path("prompts.jsonl"), lines.concat()).unwrap();
+    for weights in ["bf16", "q4"] {
+        let (prog, ck, out) = (path("export.frugl"), path("tiny.ck"), path("tiny.gguf"));
+        let mut args = vec!["export", &prog, "--load", &ck, "--gguf", "-o", &out];
+        let prompts = path("prompts.jsonl");
+        args.extend(["--weights", weights, "--check", &prompts]);
+        let run = frugl(&args);
+        assert!(run.status.success(), "{run:?}");
+        let out = String::from_utf8(run.stdout).unwrap();
+        assert!(out.contains(" of 4 replies match"), "{out}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -18,14 +18,22 @@ use std::path::Path;
 /// The most tokens of a reply that are compared.
 const TOKENS: usize = 40;
 
-/// The two store the weights and add up sums in other ways, so a token
-/// that is as likely as another one, up to this difference in the logarithm
-/// of the probability, can lose to it. See [`Outcome::Tie`].
-const TIE: f64 = 0.05;
-
-/// The same for matrices in blocks of 4 and 5 bits, which llama.cpp
-/// multiplies with inputs that it rounds to 8 bits. The widest gap was 0.1.
-const SMALL_TIE: f64 = 0.25;
+/// The two add up sums in other ways, so a token that is as likely as another
+/// one, up to this difference in the logarithm of the probability, can lose to
+/// it. See [`Outcome::Tie`].
+///
+/// llama.cpp also rounds the inputs of a matrix that is not f16 or f32: to
+/// bf16 for one in bf16 and to 8 bits for one in blocks. On the CPU that alone
+/// moved a score by up to 0.08 in bf16, in a Qwen3 and a Qwen 3.5 of 0.8B, and
+/// by 0.41 in the q4 file of the Qwen 3.5. f16 moved none by more than 0.003.
+fn tie(weights: Weights) -> f64 {
+    match weights {
+        Weights::F32 | Weights::F16 => 0.05,
+        Weights::Bf16 => 0.15,
+        Weights::Q8 => 0.25,
+        Weights::Q4 => 0.5,
+    }
+}
 
 /// The pirate chats that `frugl export --check` asks without a file. Each
 /// reply in them is one to write again.
@@ -127,10 +135,16 @@ impl Check {
     }
 
     /// Compares the replies of the program of `t` with `params` to those of
-    /// llama.cpp with the file `gguf`, whose matrices are in blocks if
-    /// `small`. Fails if they differ by more than rounding does.
-    pub fn run(&self, t: &Trainer, params: Params, gguf: &Path, small: bool) -> Result<(), String> {
-        let tie = if small { SMALL_TIE } else { TIE };
+    /// llama.cpp with the file `gguf`, whose matrices are stored as `weights`
+    /// says. Fails if they differ by more than rounding does.
+    pub fn run(
+        &self,
+        t: &Trainer,
+        params: Params,
+        gguf: &Path,
+        weights: Weights,
+    ) -> Result<(), String> {
+        let tie = tie(weights);
         let n = self.all.len();
         eprintln!("checking {n} replies of up to {TOKENS} tokens in frugl and in llama.cpp...");
         let mut o = Common::new();
@@ -274,7 +288,7 @@ struct Pair {
 enum Outcome {
     Same,
     /// From the same prompt the replies part at a token where llama.cpp
-    /// finds both tokens as likely up to [`TIE`] or [`SMALL_TIE`].
+    /// finds both tokens as likely up to [`tie`].
     Tie,
     /// The tokens of the prompt differ, from this one on.
     Prompt(usize),
@@ -421,7 +435,7 @@ mod tests {
     fn pair(ours: Answer, theirs: Answer) -> Pair {
         Pair {
             line: 3,
-            outcome: compare(&ours, &theirs, TIE),
+            outcome: compare(&ours, &theirs, 0.05),
             ours,
             theirs,
         }
@@ -451,18 +465,18 @@ mod tests {
     #[test]
     fn tells_a_tie_from_a_difference() {
         let ours = answer(&[1, 2], &[7, 7, 7]);
-        let of = |tokens: &[u32]| compare(&ours, &answer(&[1, 2], tokens), TIE);
+        let of = |tokens: &[u32]| compare(&ours, &answer(&[1, 2], tokens), 0.05);
         assert_eq!(of(&[7, 7, 7]), Outcome::Same);
         assert_eq!(of(&[7, 8, 9]), Outcome::Tie);
         assert_eq!(of(&[7, 9, 8]), Outcome::Reply(1));
         // The other way round llama.cpp has the likelier one.
         let unlikely = answer(&[1, 2], &[7, 9, 8]);
-        assert_eq!(compare(&unlikely, &ours, TIE), Outcome::Reply(1));
+        assert_eq!(compare(&unlikely, &ours, 0.05), Outcome::Reply(1));
         // A token that is not among the likeliest and a reply that ends early.
         assert_eq!(of(&[7, 7, 5]), Outcome::Reply(2));
         assert_eq!(of(&[7, 7]), Outcome::Reply(2));
         let more = answer(&[1, 2, 3], &[7, 7, 7]);
-        assert_eq!(compare(&ours, &more, TIE), Outcome::Prompt(2));
+        assert_eq!(compare(&ours, &more, 0.05), Outcome::Prompt(2));
     }
 
     #[test]

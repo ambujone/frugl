@@ -17,7 +17,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let mut o = Common::new();
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
     let mut ollama = false;
-    let (mut bf16, mut modelfile, mut system) = (None, None, None);
+    let (mut weights, mut modelfile, mut system) = (None, None, None);
     let (mut check, mut torch) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -35,13 +35,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 ))
             }
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.as_str()),
-            "--weights" => {
-                bf16 = Some(match parse_weights(rest.next()) {
-                    Ok(frugl_train::Weights::Bf16) => true,
-                    Ok(frugl_train::Weights::F32) => false,
-                    _ => return Err("--weights of export needs f32 or bf16".into()),
-                })
-            }
+            "--weights" => weights = Some(parse_weights(rest.next())?),
             "--gguf" => gguf = true,
             "--torch" => torch = Some(Path::new(rest.next().ok_or("--torch needs a folder")?)),
             "--check" => {
@@ -58,7 +52,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     crate::interrupt::leave_no_half();
     if let Some(dir) = torch {
         let named = modelfile.is_some() || system.is_some() || check.is_some();
-        if out.is_some() || hf || merge || gguf || ollama || bf16.is_some() || named {
+        if out.is_some() || hf || merge || gguf || ollama || weights.is_some() || named {
             return Err("--torch DIR goes with --load and --data and no other option".into());
         }
         keep_files(path, m, o.data, &dir.join("model.safetensors"))?;
@@ -89,12 +83,25 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     if hf && gguf {
         return Err("--gguf does not go with --hf-gpt2".into());
     }
-    if bf16.is_some() && (gguf || !merge) {
-        let gguf = if ollama { "--ollama" } else { "--gguf" };
-        return Err(format!(
-            "--weights goes with --merge-lora and not with {gguf}"
-        ));
-    }
+    let weights = match (weights, gguf) {
+        (Some(Weights::F32), true) => {
+            return Err("a GGUF file needs --weights bf16, f16, q8 or q4".into());
+        }
+        (Some(w), true) => w,
+        (None, true) if ollama => Weights::Q4,
+        (None, true) => Weights::F16,
+        (Some(_), false) if !merge => {
+            return Err("--weights goes with --merge-lora, --gguf or --ollama".into());
+        }
+        (None | Some(Weights::F32), false) => Weights::F32,
+        (Some(Weights::Bf16), false) => Weights::Bf16,
+        (Some(_), false) => {
+            return Err(
+                "--merge-lora needs --weights f32 or bf16, or --gguf for a file with other weights"
+                    .into(),
+            );
+        }
+    };
     if modelfile.is_some() && !gguf {
         return Err("--modelfile goes with --gguf".into());
     }
@@ -215,10 +222,14 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let modelfile = modelfile.transpose()?;
         let check = check.map(|file| check::Check::new(file, &model, &t));
         let check = check.transpose()?;
-        let weights = if ollama { Weights::Q4 } else { Weights::F16 };
-        if ollama {
+        let bits = match weights {
+            Weights::Q8 => Some("8"),
+            Weights::Q4 => Some("4 and 5"),
+            _ => None,
+        };
+        if let Some(bits) = bits {
             eprintln!(
-                "rounding the model to 4 and 5 bits a value for {}",
+                "rounding the model to {bits} bits a value for {}",
                 out.display()
             );
         }
@@ -248,11 +259,11 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         // What the small file holds, for as long as each needs it.
         let held = |bf16| t.gguf_params(t.open_from(load)?, merge, &gguf, out, bf16);
         if let Some(check) = check {
-            let params = match ollama {
+            let params = match bits.is_some() {
                 true => held(false)?,
                 false => crate::sample::open_params(&t, load)?,
             };
-            check.run(&t, params, out, ollama)?;
+            check.run(&t, params, out, weights)?;
         }
         // Last, so that Ctrl-C leaves out nothing else.
         if ollama {
@@ -281,7 +292,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         looped = looped_config(model, src, dir_of(out))?;
     }
     if merge {
-        for line in t.write_merged(&params, out, bf16 == Some(true))? {
+        for line in t.write_merged(&params, out, weights == Weights::Bf16)? {
             say(&format!("merged {line}"));
         }
     } else {
