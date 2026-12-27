@@ -2480,7 +2480,8 @@ impl Trainer {
     /// seed 0, as the C model does, until an evaluation sets them.
     fn forward_env<F: Float>(&self, env: &Env<F>) -> Env<F> {
         let n = self.fwd.params.len();
-        let at_start = |s: &ScalarInfo| (s.name == self.t || s.name == dropout::SEED).then_some(F::ZERO);
+        let at_start =
+            |s: &ScalarInfo| (s.name == self.t || s.name == dropout::SEED).then_some(F::ZERO);
         Env {
             params: env.params[..n].to_vec(),
             states: Vec::new(),
@@ -3205,7 +3206,12 @@ impl<F: Float> Engine for Interp<'_, F> {
         let g = self.t.evaluates();
         let mut fenv = self.t.forward_env(self.env);
         set_scalar(g, &mut fenv, &self.t.t, k as f64)?;
-        set_scalar(g, &mut fenv, dropout::SEED, dropout::run_seed(self.seed).into())?;
+        set_scalar(
+            g,
+            &mut fenv,
+            dropout::SEED,
+            dropout::run_seed(self.seed).into(),
+        )?;
         let mut sum = 0.0;
         for batch in batches {
             self.t.set_inputs(g, &mut fenv, batch)?;
