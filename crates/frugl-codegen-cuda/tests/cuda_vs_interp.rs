@@ -620,6 +620,46 @@ fn thin_matmuls_of_one_matrix_read_it_once() {
     }
 }
 
+/// The gradient of the logits is stored in f16 at a scale that is known before
+/// it, from the gradients of the losses. It keeps its values where every row
+/// is sure of its target, here with losses near 1e-7.
+#[test]
+fn the_gradient_of_sure_logits_keeps_its_values_in_f16() {
+    let src = "param w: f16[2048,32] = normal(0.1)
+input t: i32[16]
+input d: f32[16]
+input z: f32[16,2048]
+%z = input(z) : f32[16,2048]
+%n = param(w) : f16[2048,32]
+%w = cast(%n) : f32[2048,32]
+%t = input(t) : i32[16]
+%d = input(d) : f32[16]
+%j = iota(axis=1) : i32[16,2048]
+%t1 = reshape(%t) : i32[16,1]
+%tb = broadcast(%t1) : i32[16,2048]
+%h = eq(%j, %tb) : bool[16,2048]
+%big = const(24.0) : f32[16,2048]
+%l = where(%h, %big, %z) : f32[16,2048]
+%o = softmax_xent(%l, %t, classes=2048) : f32[16]
+%g = softmax_xent_bwd(%l, %t, %d, classes=2048) : f32[16,2048] loc(\"\", phase=bwd)
+%y = matmul(%g, %w) : f32[16,32] loc(\"\", phase=bwd)
+output o = %o
+output y = %y
+";
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let half = |b: &Buffer| b.dtype == DType::F16 && b.elems == 16 * 2048;
+    assert_eq!(p.buffers.iter().filter(|b| half(b)).count(), 1);
+    let case = Case {
+        name: "sure",
+        src,
+        steps: 1,
+        seed: 5,
+        int_bounds: &[("t", 2048)],
+        scalars: &[],
+    };
+    check_with(case, Target::Cuda, 1e-3, Widen::F16Step);
+}
+
 /// The matmuls of a model that generates text with q8 or q4 weights, of
 /// few rows of C and a transposed B, run as kernels that read the codes
 /// and widen nothing for cuBLAS. Their sums of thousands of products are
