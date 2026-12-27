@@ -389,12 +389,17 @@ fn forward_model(
         Some(n) => Err(format!(
             "`draft {n}` generates by blocks, with the whole forward model"
         )),
-        None => Kv::new(
-            &fwd,
-            logits,
-            chunk.unwrap_or_else(|| prefill_chunk(t)),
-            cache,
-        ),
+        None => {
+            let chunk = chunk.unwrap_or_else(|| prefill_chunk(t));
+            let make = || Kv::new(&fwd, logits, chunk, cache);
+            // It nests as deep as the model has layers. A page has no threads.
+            std::thread::scope(|s| {
+                let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
+                thread
+                    .spawn_scoped(s, make)
+                    .map_or_else(|_| make(), native::joined)
+            })
+        }
     };
     if let (Some(_), Err(e)) = (pictures::channels(&fwd), &kv) {
         return Err(format!(

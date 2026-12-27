@@ -4497,7 +4497,7 @@ impl<'a> Replica<'a> {
 }
 
 /// What the thread of `job` gave, or its panic.
-fn joined<T>(job: std::thread::ScopedJoinHandle<'_, T>) -> T {
+pub(crate) fn joined<T>(job: std::thread::ScopedJoinHandle<'_, T>) -> T {
     job.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
