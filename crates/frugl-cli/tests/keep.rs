@@ -532,7 +532,8 @@ fn an_older_model_is_put_aside() {
     assert!(read("b-3.safetensors") == other);
 
     // Killed before its first save. The model in the file is not its own.
-    let long = |file| train("tiny.frugl", "1000000", &["--save", file]);
+    // With another seed, since at step 4 the older run had the same model.
+    let long = |file| train("tiny.frugl", "1000000", &["--save", file, "--seed", "1"]);
     let (mut child, _) = start(&dir, &long("a.ck"), "   1  ");
     send(&child, SIGKILL);
     child.wait().unwrap();
@@ -720,7 +721,9 @@ fn an_older_model_behind_a_link_is_put_aside() {
     good(&dir, &train("tiny.frugl", "4", &["--save", "a.ck"]));
     let old = read("disk/m.ck");
     std::fs::write(dir.join("disk/m.ck.tmp-12"), "half").unwrap();
-    let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
+    // With another seed, since at step 4 the older run had the same model.
+    let args = ["--save", "a.ck", "--seed", "1"];
+    let args = train("tiny.frugl", "1000000", &args);
     let (mut child, _) = start(&dir, &[&args[..], &OFTEN].concat(), "saved step");
     send(&child, SIGKILL);
     child.wait().unwrap();
