@@ -45,6 +45,7 @@ mod modelfile;
 mod native;
 mod nfc;
 mod nvrtc;
+mod original;
 mod own;
 mod peek;
 mod pictures;
@@ -102,6 +103,7 @@ pub use native::{
     RunPlan, Sampler, Widths, check_cuda, check_metal, compilers, cuda_compiler, cuda_memory,
     default_cache, exchange_bytes, layers_on, metal_max_buffer,
 };
+pub use original::compare;
 pub use peek::{peek, peek_proof};
 pub use pictures::{Picture, Placed};
 pub use profile::Spent;
