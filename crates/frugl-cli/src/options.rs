@@ -7,6 +7,7 @@ use frugl_codegen_c::{CC, GemmLib};
 use frugl_front::Module;
 use frugl_train::Device;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Options shared by `train` and `sample`.
 pub struct Common<'a> {
@@ -311,20 +312,16 @@ impl<'a> Common<'a> {
         m: &Module,
         dir: &Path,
     ) -> Result<(), String> {
-        let (mut eyes, mut smaller, mut n) = (None, 0, 0);
+        let (mut smaller, mut n) = (0, 0);
+        let mut look = self.look(m, dir);
         t.see_pictures(|file| {
-            if eyes.is_none() {
-                eprintln!("reading the pictures...");
-                eyes = Some(self.eyes(m, dir, self.image_tokens)?);
-            }
-            let eyes = eyes.as_ref().expect("they were just made");
-            let (picture, note) = eyes.fit(pictures::read(file)?)?;
-            smaller += usize::from(note.is_some());
+            let (picture, shrunk) = look(file)?;
+            smaller += usize::from(shrunk);
             n += 1;
             if n % 100 == 0 {
                 eprintln!("read {n} pictures");
             }
-            eyes.see(&picture)
+            Ok(picture)
         })?;
         if smaller > 0 {
             interrupt::tell(&format!(
@@ -334,6 +331,28 @@ impl<'a> Common<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Reads picture files with the part of the model in `dir` that program `m`
+    /// starts from, which it makes for the first one. Also gives whether the
+    /// picture was made smaller than the model could read it.
+    pub fn look<'b>(
+        &'b self,
+        m: &'b Module,
+        dir: &'b Path,
+    ) -> impl FnMut(&Path) -> Result<(Arc<frugl_train::Picture>, bool), String> + 'b {
+        let mut eyes = None;
+        move |file| {
+            let eyes = match &mut eyes {
+                Some(eyes) => eyes,
+                none => {
+                    eprintln!("reading the pictures...");
+                    none.insert(self.eyes(m, dir, self.image_tokens)?)
+                }
+            };
+            let (picture, note) = eyes.fit(pictures::read(file)?)?;
+            Ok((eyes.see(&picture)?, note.is_some()))
+        }
     }
 
     /// The part of the model in `dir` that program `m` starts from which reads
