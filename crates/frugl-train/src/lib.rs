@@ -127,6 +127,8 @@ pub use schema::{Choice, Shape};
 pub use selfcheck::{Checked, Checking, Wrong, check_program, check_step};
 pub use tokenizer::{Encoder, Tokenizer};
 
+pub use sys::{steady_heap, trim_heap};
+
 use frugl_autodiff::{
     AdError, LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
 };

@@ -60,6 +60,12 @@ pub fn map(bytes: usize, _sparse: bool) -> *mut u8 {
 /// Only Linux has this advice.
 pub fn prefer_huge_pages(_ptr: *mut u8, _bytes: usize) {}
 
+/// Does nothing: only glibc needs it, see `sys/posix.rs`.
+pub fn steady_heap() {}
+
+/// Does nothing, as [`steady_heap`].
+pub fn trim_heap() {}
+
 /// Frees a mapping.
 ///
 /// # Safety
