@@ -57,8 +57,8 @@ usage:
                                forward graph, in the interpreter, print
                                outputs and updated values
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
-                [--weights bf16|f16|f32|q8|q4] [--backend c|metal|cuda]
-                [--matmul f32|f16] [--devices N]
+                [--weights bf16|f16|f32|q8|q4]
+                [--backend c|metal|cuda|vulkan] [--matmul f32|f16] [--devices N]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -267,15 +267,17 @@ options for train:
                                sampling (default: 0)
   --data FILE                  train on this file instead of the first data
                                source: .txt text or .bin llm.c tokens
-  --backend c|interp|metal|cuda
+  --backend c|interp|metal|cuda|vulkan
                                compile the step to C with `cc` and run
                                that in f32 (default, on frugl's own
                                kernels without `cc`), run it in the
                                interpreter (default with --f32 or
                                --f64), with metal also run its
-                               kernels on the GPU (f32, macOS only), or
-                               with cuda compile it with `nvcc` or NVRTC
-                               and run its kernels on an NVIDIA GPU (f32).
+                               kernels on the GPU (f32, macOS only), with
+                               cuda compile it with `nvcc` or NVRTC and
+                               run its kernels on an NVIDIA GPU (f32), or
+                               with vulkan run it through the Vulkan
+                               driver, which compiles it (f32, Linux).
                                Compiled steps are kept in ~/.cache/frugl
   --f32, --f64                 run in the interpreter in f32 or f64
                                instead of the C backend. --backend interp
@@ -476,7 +478,7 @@ options for sample:
   -o FILE                      write the replies of --prompts to FILE
                                instead of stdout, a group of rows at a
                                time as each is done
-  --backend c|interp|metal|cuda
+  --backend c|interp|metal|cuda|vulkan
                                run the forward model in C (default, on
                                frugl's own kernels without `cc`), in the
                                interpreter or on the GPU, all in f32
@@ -528,9 +530,9 @@ options for score:
   --text COLUMN                the column of --sort with the texts, as for
                                predict
   --data FILE                  the file it was trained on, as for train
-  --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
-  --portable-gemm, --gemm tiled|mps, --threads N
-                               as for sample
+  --seed N, --backend c|interp|metal|cuda|vulkan,
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps,
+  --threads N                  as for sample
   An answer is right if it is the same but for capitals, the spaces
   around it and a period at its end. JSON objects are compared by their
   values. A program that learned running text has no right answers, so
@@ -546,8 +548,9 @@ options for predict:
   -o FILE                      write the table to FILE instead of stdout,
                                and print how often each label came
   --load FILE, --data FILE, --tokenizer FILE,
-  --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
-  --portable-gemm, --gemm tiled|mps, --threads N
+  --backend c|interp|metal|cuda|vulkan,
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps,
+  --threads N
                                as for score
   A text that is too long for the model gets an empty cell, and predict
   names its line and exits with 1.
@@ -565,7 +568,7 @@ options for score --choices:
                                its `line`, `answer`, `picked`,
                                `picked_norm` and the `logprobs` of its
                                choices
-  --load FILE, --tokenizer FILE, --backend c|interp|metal|cuda,
+  --load FILE, --tokenizer FILE, --backend c|interp|metal|cuda|vulkan,
   --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps,
   --threads N                  as for chat
   acc counts the questions whose right choice has the highest sum.
@@ -593,9 +596,9 @@ options for chat:
                                --image-tokens). A program has its own T
   --temperature T              0 for greedy, higher for more variety
                                (default: 0.2)
-  --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
-  --portable-gemm, --gemm tiled|mps, --threads N
-                               as for sample
+  --seed N, --backend c|interp|metal|cuda|vulkan,
+  --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps,
+  --threads N                  as for sample
   In the chat, /reset starts the conversation over, /help shows the
   commands and /exit, or the end of stdin, ends it. A model that learned
   labels or fields reads each message by itself. With --image,
@@ -619,7 +622,8 @@ options for serve:
                                a tenth of it or 2 GiB, whichever is less,
                                otherwise 3/4 of this computer's memory,
                                with --backend metal at most the GPU's
-                               largest buffer, or none)
+                               largest buffer and with --backend vulkan
+                               3/4 of the card's memory, or none)
   --rows N                     answer up to N requests at once, each in
                                a row of the model with its own KV cache,
                                as many as fit in the memory above
@@ -638,7 +642,8 @@ options for serve:
                                P, and from the tokens at least P times as
                                likely as the most likely one (default: 0,
                                1 and 0, which draw from every token)
-  --load FILE, --tokenizer FILE, --seed N, --backend c|interp|metal|cuda,
+  --load FILE, --tokenizer FILE, --seed N,
+  --backend c|interp|metal|cuda|vulkan,
   --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps, --threads N
                                as for chat
   It serves GET /v1/models and POST /v1/chat/completions with messages,

@@ -174,7 +174,7 @@ impl Writer<'_> {
         let d = self.p.buffer(a.buf).dtype;
         if fills(d) {
             let e = self.element(pad, a);
-            return format!("bitcast<{}>(get({e}))", ty(d));
+            return format!("bitcast<{}>(word({e}))", ty(d));
         }
         let j = self.place(pad, a);
         let scales = match d.is_quantized() {
@@ -232,7 +232,7 @@ impl Writer<'_> {
             if fills(d) {
                 let e = self.element(pad, &s.access);
                 if s.accumulate {
-                    v = format!("bitcast<f32>(get({e})) + {v}");
+                    v = format!("bitcast<f32>(word({e})) + {v}");
                 }
                 writeln!(self.w, "{pad}put({e}, bitcast<u32>({v}));").unwrap();
                 continue;

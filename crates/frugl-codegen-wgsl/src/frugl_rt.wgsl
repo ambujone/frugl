@@ -2,7 +2,7 @@
 // infinities, so the largest f32 stands for one, and its exp, log, pow, tanh,
 // sin and cos may be many units off, so these are frugl's own.
 
-// Each kernel brings `get` and `put`, which read and write a word of the memory.
+// Each kernel brings `word` and `put`, which read and write a word of the memory.
 
 // Where the buffers of the kernel start, in elements.
 @group(0) @binding(1) var<uniform> at_: array<vec4<u32>, SLOTS>;
@@ -207,6 +207,6 @@ fn frugl_to_f16(x: f32) -> u32 {
   let n = 126u - (a >> 23u);
   let q = m >> n;
   let rest = m & ((1u << n) - 1u);
-  let half = 1u << (n - 1u);
-  return s | select(q, q + 1u, rest > half || (rest == half && (q & 1u) == 1u));
+  let middle = 1u << (n - 1u);
+  return s | select(q, q + 1u, rest > middle || (rest == middle && (q & 1u) == 1u));
 }

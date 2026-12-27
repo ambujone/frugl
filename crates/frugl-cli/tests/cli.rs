@@ -1447,7 +1447,7 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
         ),
         (
             &[tiny, "--backend", "gpu"],
-            "--backend needs c, metal or cuda".into(),
+            "--backend needs c, metal, cuda or vulkan".into(),
         ),
         (
             &[tiny, "--backend", "cuda", "--matmul", "bf16"],

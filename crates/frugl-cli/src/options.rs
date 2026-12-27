@@ -134,7 +134,8 @@ impl<'a> Common<'a> {
                     Some("c") => Some(Backend::C),
                     Some("metal") => Some(Backend::Metal),
                     Some("cuda") => Some(Backend::Cuda),
-                    _ => return Err("--backend needs interp, c, metal or cuda".into()),
+                    Some("vulkan") => Some(Backend::Vulkan),
+                    _ => return Err("--backend needs interp, c, metal, cuda or vulkan".into()),
                 }
             }
             "--portable-gemm" => self.portable = true,
@@ -180,7 +181,12 @@ impl<'a> Common<'a> {
     /// Checks that the options fit the backend and that this machine runs
     /// it.
     pub fn check_backend(&self) -> Result<(), String> {
-        if self.portable && matches!(self.backend, Some(Backend::Interp | Backend::Cuda)) {
+        if self.portable
+            && matches!(
+                self.backend,
+                Some(Backend::Interp | Backend::Cuda | Backend::Vulkan)
+            )
+        {
             return Err("--portable-gemm needs --backend c or metal".into());
         }
         if self.gemm.is_some() {
@@ -197,6 +203,9 @@ impl<'a> Common<'a> {
             }
             Some(Backend::Cuda) => {
                 frugl_train::check_cuda().map_err(|e| format!("--backend cuda: {e}"))?
+            }
+            Some(Backend::Vulkan) => {
+                frugl_train::check_vulkan().map_err(|e| format!("--backend vulkan: {e}"))?;
             }
             _ => {}
         }
@@ -357,7 +366,7 @@ impl<'a> Common<'a> {
     /// a CBLAS library, which frugl looked for and did not find.
     pub fn misses_blas(&self, device: Device, gemm: &GemmLib) -> bool {
         let asked = || std::env::var(frugl_codegen_c::BLAS_VAR).unwrap_or_default();
-        device != Device::Cuda
+        !matches!(device, Device::Cuda | Device::Vulkan)
             && *gemm == GemmLib::Portable
             && !self.portable
             && !(self.own_kernels && cfg!(windows))
@@ -382,6 +391,10 @@ impl<'a> Common<'a> {
     /// Says that a step is being compiled, which takes seconds.
     pub fn compiling(&self, opts: &frugl_train::COptions) {
         let device = self.device();
+        if device == Device::Vulkan {
+            let card = frugl_train::check_vulkan().map_or("the graphics card", |c| &c.name);
+            return interrupt::tell(&format!("the driver of {card} compiles the step..."));
+        }
         let cc = match device {
             Device::Cuda => frugl_train::cuda_compiler(),
             _ => CC,
@@ -401,6 +414,7 @@ impl<'a> Common<'a> {
         match self.backend {
             Some(Backend::Metal) => Device::Metal,
             Some(Backend::Cuda) => Device::Cuda,
+            Some(Backend::Vulkan) => Device::Vulkan,
             _ => Device::Cpu,
         }
     }
@@ -424,6 +438,7 @@ pub enum Backend {
     C,
     Metal,
     Cuda,
+    Vulkan,
 }
 
 /// What the messages call a step compiled for `device`.

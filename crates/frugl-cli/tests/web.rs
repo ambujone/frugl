@@ -563,7 +563,9 @@ const WEBGPU_MJS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/webgpu.mjs"
 
 /// The kernels for the graphics chip give the losses of the processor within
 /// the tolerance of the tests on Metal, for the tiny GPT and for sizes that
-/// fill no vectors, with a mask, with dropout and with other ways to attend.
+/// fill no vectors, with a mask, with dropout, with other ways to attend and
+/// with frozen weights in bf16 and q4.
+// Slow: Chromium compiles and runs the kernels of 7 programs on the processor.
 #[test]
 fn the_graphics_chip_and_the_processor_agree() {
     let dir = temp_dir();
@@ -572,7 +574,13 @@ fn the_graphics_chip_and_the_processor_agree() {
         ("dropped", small(SOFTMAX, "0.2", MEAN)),
         ("sums", small(SUMS, "0.0", MEAN)),
         ("turned", small(SOFTMAX, "0.0", TURNED)),
+        ("bf16", tuned("one.safetensors", "wte, qk")),
+        (
+            "q4",
+            tuned("one.safetensors", "wte, qk; store q4 for frozen"),
+        ),
     ];
+    write_params(&dir.0.join("one.safetensors"), &PARAMS.map(|p| p.0), 0);
     let mut paths = vec![PathBuf::from(TINY)];
     for (name, src) in &programs {
         paths.push(dir.0.join(format!("{name}.frugl")));
@@ -622,28 +630,13 @@ fn a_missing_browser_fails_where_it_is_required() {
 #[test]
 fn what_webgpu_lacks_names_the_line_and_what_to_write() {
     let dir = temp_dir();
-    write_params(&dir.0.join("one.safetensors"), &PARAMS.map(|p| p.0), 0);
-    let frozen = |clauses| tuned("one.safetensors", clauses);
-    for (src, line, error) in [
-        (
-            WIDE.to_string(),
-            10,
-            "`conv2d`: write `--target web` instead",
-        ),
-        (
-            frozen("qk"),
-            11,
-            "values stored in bf16: write `store f32 for frozen;` in the train block",
-        ),
-    ] {
-        let p = dir.0.join("lacks.frugl");
-        std::fs::write(&p, src).unwrap();
-        let out = build_for("webgpu", &p, &dir.0);
-        assert_eq!(out.status.code(), Some(1), "{out:?}");
-        let stderr = String::from_utf8(out.stderr).unwrap();
-        let want = format!("line {line}: --target webgpu does not support {error}");
-        assert!(stderr.contains(&want), "{stderr}");
-    }
+    let p = dir.0.join("lacks.frugl");
+    std::fs::write(&p, WIDE).unwrap();
+    let out = build_for("webgpu", &p, &dir.0);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let want = "line 10: --target webgpu does not support `conv2d`: write `--target web` instead";
+    assert!(stderr.contains(want), "{stderr}");
     let line = "allow store bf16 for activations, store int8 for optimizer";
     let p = dir.0.join("allowed.frugl");
     let src = small(SOFTMAX, "0.0", MEAN).replace("steps 100;", &format!("steps 100; {line};"));
@@ -651,7 +644,4 @@ fn what_webgpu_lacks_names_the_line_and_what_to_write() {
     let said = |target| String::from_utf8(build_for(target, &p, &dir.0).stdout).unwrap();
     let note = format!("`{line}` does nothing with --target webgpu");
     assert!(said("webgpu").contains(&note) && !said("web").contains(&note));
-    let p = dir.0.join("frozen.frugl");
-    std::fs::write(&p, frozen("qk; store f32 for frozen")).unwrap();
-    built_for("webgpu", &p, &dir.0);
 }
