@@ -116,6 +116,22 @@ fn a_group_of_one_reply_is_refused_before_the_run() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Such replies are all the same, so every step of the run would tie. Only the
+/// runs of an agent can differ.
+#[test]
+fn a_group_at_temperature_0_is_refused_before_the_run() {
+    let dir = std::env::temp_dir().join(format!("frugl-grpo-cold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("train.jsonl"), PROMPTS).unwrap();
+    std::fs::write(dir.join("val.jsonl"), PROMPTS).unwrap();
+    let cold = ("temperature 1.0", "temperature 0");
+    let e = Trainer::new(&program(&[cold]), &dir, None).err().unwrap();
+    assert!(e.contains("Set a temperature above 0"), "{e}");
+    let agent = ("sample  ", "agent \"sh agent.sh\";\n  sample  ");
+    Trainer::new(&program(&[cold, agent]), &dir, None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn groups_train_in_the_shortest_step_that_holds_them() {
     let m = program(&[]);
