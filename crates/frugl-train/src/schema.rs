@@ -9,6 +9,7 @@
 use crate::Template;
 use crate::chat::written;
 use crate::json::{Json, quote};
+use crate::limits::count;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -28,7 +29,7 @@ const NOTES: [&str; 11] = [
 ];
 
 /// The parts of a schema that say what is valid and that frugl reads.
-const RULES: [&str; 15] = [
+const RULES: [&str; 20] = [
     "type",
     "properties",
     "required",
@@ -44,10 +45,18 @@ const RULES: [&str; 15] = [
     "maximum",
     "exclusiveMinimum",
     "exclusiveMaximum",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
 ];
 
-/// Those of them that bound a number, which frugl keeps to for integers.
+/// Those of them that bound a number.
 const BOUNDS: [&str; 4] = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"];
+
+/// Those that say how long a text or a list is, or what a text is like.
+const LIMITS: [&str; 5] = ["minLength", "maxLength", "pattern", "minItems", "maxItems"];
 
 /// How deep a schema nests, with what its `$ref`s name.
 const MAX_DEPTH: usize = 64;
@@ -66,7 +75,7 @@ const DIGITS: usize = 18;
 const MAX_PARTS: usize = 1 << 14;
 
 /// The most states of an automaton.
-const MAX_STATES: usize = 1 << 18;
+pub(crate) const MAX_STATES: usize = 1 << 18;
 
 const CALL: &str = "<tool_call>";
 /// How a call starts in tags, after [`CALL`] and a newline.
@@ -124,7 +133,7 @@ enum Unknown {
     Open,
 }
 
-type Built = Result<u32, String>;
+pub(crate) type Built = Result<u32, String>;
 
 /// Where a schema stands in the one that a request gives.
 #[derive(Clone)]
@@ -277,22 +286,22 @@ impl Automaton {
         }
     }
 
-    fn state(&mut self) -> u32 {
+    pub(crate) fn state(&mut self) -> u32 {
         self.states.push(State::default());
         self.states.len() as u32 - 1
     }
 
-    fn skip(&mut self, from: u32, to: u32) {
+    pub(crate) fn skip(&mut self, from: u32, to: u32) {
         self.states[from as usize].skips.push(to);
     }
 
-    fn byte(&mut self, from: u32, first: u8, last: u8, to: u32) {
+    pub(crate) fn byte(&mut self, from: u32, first: u8, last: u8, to: u32) {
         self.states[from as usize].bytes.push((first, last, to));
     }
 
     /// Reads `text` after `from`. Returns the state after it, as the
     /// functions below do.
-    fn text(&mut self, from: u32, text: &str) -> u32 {
+    pub(crate) fn text(&mut self, from: u32, text: &str) -> u32 {
         text.bytes().fold(from, |at, b| {
             let next = self.state();
             self.byte(at, b, b, next);
@@ -367,27 +376,41 @@ impl Automaton {
         for b in *b"\"\\/bfnrt" {
             self.byte(escape, b, b, body);
         }
+        self.past_ascii(body, body, true);
+        end
+    }
+
+    /// Reads a character of UTF-8 text that is not ASCII between two states.
+    /// Those that end a line, U+2028 and U+2029, only if `lines` is set.
+    pub(crate) fn past_ascii(&mut self, from: u32, to: u32, lines: bool) {
         // The states with one, two and three bytes of a character to come.
         let [one, two, three] = [(); 3].map(|_| self.state());
-        self.byte(one, 0x80, 0xbf, body);
+        self.byte(one, 0x80, 0xbf, to);
         self.byte(two, 0x80, 0xbf, one);
         self.byte(three, 0x80, 0xbf, two);
-        self.byte(body, 0xc2, 0xdf, one);
-        self.byte(body, 0xe1, 0xec, two);
-        self.byte(body, 0xee, 0xef, two);
-        self.byte(body, 0xf1, 0xf3, three);
+        self.byte(from, 0xc2, 0xdf, one);
+        self.byte(from, 0xe1, 0xe1, two);
+        self.byte(from, 0xe3, 0xec, two);
+        self.byte(from, 0xee, 0xef, two);
+        self.byte(from, 0xf1, 0xf3, three);
         // The first bytes after which not every second byte is UTF-8.
-        for (b, first, last, to) in [
+        for (b, first, last, next) in [
             (0xe0, 0xa0, 0xbf, one),
+            (0xe2, 0x80 + u8::from(!lines), 0xbf, one),
             (0xed, 0x80, 0x9f, one),
             (0xf0, 0x90, 0xbf, two),
             (0xf4, 0x80, 0x8f, two),
         ] {
             let second = self.state();
-            self.byte(body, b, b, second);
-            self.byte(second, first, last, to);
+            self.byte(from, b, b, second);
+            self.byte(second, first, last, next);
+            if (b, lines) == (0xe2, false) {
+                let third = self.state();
+                self.byte(second, 0x80, 0x80, third);
+                self.byte(third, 0x80, 0xa7, to);
+                self.byte(third, 0xaa, 0xbf, to);
+            }
         }
-        end
     }
 
     /// Reads from 1 to `most` digits.
@@ -484,6 +507,39 @@ impl Automaton {
         end
     }
 
+    /// Reads a number within `b`, as an integer or with a fraction that is not
+    /// 0. Where a bound lies between two integers, no fraction between them is
+    /// read.
+    fn number_within(&mut self, from: u32, b: &Bounds) -> u32 {
+        let whole = self.state();
+        let end = self.state();
+        if b.low.max(0) < b.high {
+            self.whole_within(from, b.low.max(0), b.high - 1, whole);
+        }
+        if b.low < b.high.min(0) {
+            let minus = self.text(from, "-");
+            self.whole_within(minus, -b.high.min(0), -b.low - 1, whole);
+        }
+        let mut at = self.text(whole, ".");
+        for n in 0..DIGITS {
+            let zero = self.state();
+            self.byte(at, b'0', b'0', zero);
+            let first = self.state();
+            self.byte(at, b'1', b'9', first);
+            self.skip(first, end);
+            if n + 1 < DIGITS {
+                let more = self.digits(first, DIGITS - 1 - n);
+                self.skip(more, end);
+            }
+            at = zero;
+        }
+        if b.least <= b.most {
+            let integer = self.integer_within(from, b.least, b.most);
+            self.skip(integer, end);
+        }
+        end
+    }
+
     /// Reads one of `texts`.
     fn one_of(&mut self, from: u32, texts: impl IntoIterator<Item = String>) -> Built {
         let end = self.state();
@@ -494,23 +550,45 @@ impl Automaton {
         Ok(end)
     }
 
-    /// Reads any number of what `item` reads between `open` and `close`.
+    /// Reads from `least` to `most` of what `item` reads between `open` and
+    /// `close`.
     fn list(
         &mut self,
         from: u32,
         open: &str,
         close: &str,
+        (least, most): (usize, Option<usize>),
         item: &mut dyn FnMut(&mut Automaton, u32) -> Built,
     ) -> Built {
         let start = self.text(from, open);
-        let end = self.text(start, close);
-        let first = self.state();
-        self.skip(start, first);
-        let after = item(self, first)?;
-        let last = self.text(after, close);
-        self.skip(last, end);
-        let next = self.text(after, ", ");
-        self.skip(next, first);
+        let end = self.state();
+        if least == 0 {
+            let last = self.text(start, close);
+            self.skip(last, end);
+        }
+        // Where the next item starts. Those that a limit counts have states of
+        // their own.
+        let mut first = start;
+        for n in 1..=most.unwrap_or(least.saturating_sub(1)) {
+            self.room()?;
+            let after = item(self, first)?;
+            if n >= least {
+                let last = self.text(after, close);
+                self.skip(last, end);
+            }
+            if most != Some(n) {
+                first = self.text(after, ", ");
+            }
+        }
+        if most.is_none() {
+            let again = self.state();
+            self.skip(first, again);
+            let after = item(self, again)?;
+            let last = self.text(after, close);
+            self.skip(last, end);
+            let next = self.text(after, ", ");
+            self.skip(next, again);
+        }
         Ok(end)
     }
 
@@ -522,20 +600,26 @@ impl Automaton {
         let number = self.number(from);
         self.skip(number, end);
         if depth > 0 {
-            let list = self.list(from, "[", "]", &mut |a, at| a.open(at, depth - 1))?;
+            let list = self.list(from, "[", "]", (0, None), &mut |a, at| {
+                a.open(at, depth - 1)
+            })?;
             self.skip(list, end);
-            let object = self.open_object(from, depth)?;
+            let object = self.open_object(from, &mut |a, at| a.open(at, depth - 1))?;
             self.skip(object, end);
         }
         Ok(end)
     }
 
-    /// Reads any object.
-    fn open_object(&mut self, from: u32, depth: usize) -> Built {
-        self.list(from, "{", "}", &mut |a, at| {
+    /// Reads an object with any names, whose values `value` reads.
+    fn open_object(
+        &mut self,
+        from: u32,
+        value: &mut dyn FnMut(&mut Automaton, u32) -> Built,
+    ) -> Built {
+        self.list(from, "{", "}", (0, None), &mut |a, at| {
             let key = a.string(at);
-            let value = a.text(key, ": ");
-            a.open(value, depth - 1)
+            let at = a.text(key, ": ");
+            value(a, at)
         })
     }
 
@@ -570,26 +654,73 @@ impl Automaton {
             Way::Type(kind, schema) => (*kind, schema),
         };
         match kind {
-            "string" => Ok(self.string(from)),
-            "integer" => match bounds(schema) {
-                Ok(Some((least, most))) => Ok(self.integer_within(from, least, most)),
+            "string" => match self.limited(from, schema, None) {
+                Ok(Some(end)) => Ok(end),
                 Err(e) if within.unknown == Unknown::Refuse => Err(e),
-                _ => Ok(self.integer(from)),
+                _ => Ok(self.string(from)),
             },
-            "number" => Ok(self.number(from)),
+            "integer" | "number" => match bounds(schema) {
+                Ok(Some(b)) if kind == "integer" && b.least <= b.most => {
+                    Ok(self.integer_within(from, b.least, b.most))
+                }
+                Ok(Some(b)) if kind == "number" && (b.least <= b.most || b.low < b.high) => {
+                    Ok(self.number_within(from, &b))
+                }
+                Ok(Some(_)) if within.unknown == Unknown::Refuse => Err(format!(
+                    "no {kind} of up to {DIGITS} digits is within its bounds"
+                )),
+                Err(e) if within.unknown == Unknown::Refuse => Err(e),
+                _ if kind == "integer" => Ok(self.integer(from)),
+                _ => Ok(self.number(from)),
+            },
             "boolean" => self.one_of(from, ["true", "false"].map(String::from)),
             "null" => Ok(self.text(from, "null")),
-            "array" => match schema.get("items") {
-                Some(items) => {
-                    let within = within.deeper()?;
-                    self.list(from, "[", "]", &mut |a, at| {
-                        (a.value(at, items, &within)).map_err(|e| format!("`items`: {e}"))
-                    })
+            "array" => {
+                let limits = count(schema, "minItems").and_then(|least| {
+                    match (least.unwrap_or(0), count(schema, "maxItems")?) {
+                        (least, Some(most)) if least > most => {
+                            Err("`minItems` is above `maxItems`".into())
+                        }
+                        limits => Ok(limits),
+                    }
+                });
+                let any = (0, None);
+                if within.unknown == Unknown::Refuse {
+                    return self.array(from, schema, within, limits?);
                 }
-                None => self.list(from, "[", "]", &mut |a, at| a.open(at, OPEN_DEPTH - 1)),
-            },
+                // One with too many states takes any number of items.
+                let size = self.states.len();
+                let start = self.state();
+                let limits = limits.unwrap_or(any);
+                let mut end = self.array(start, schema, within, limits);
+                if end.is_err() && limits != any {
+                    self.states.truncate(size + 1);
+                    self.states[start as usize] = State::default();
+                    end = self.array(start, schema, within, any);
+                }
+                self.skip(from, start);
+                end
+            }
             _ => self.object(from, schema, within),
         }
+    }
+
+    /// Reads a list of so many items at least and at most.
+    fn array(
+        &mut self,
+        from: u32,
+        schema: &Json,
+        within: &Within,
+        limits: (usize, Option<usize>),
+    ) -> Built {
+        let Some(items) = schema.get("items") else {
+            let item = &mut |a: &mut Automaton, at| a.open(at, OPEN_DEPTH - 1);
+            return self.list(from, "[", "]", limits, item);
+        };
+        let within = within.deeper()?;
+        self.list(from, "[", "]", limits, &mut |a, at| {
+            (a.value(at, items, &within)).map_err(|e| format!("`items`: {e}"))
+        })
     }
 
     /// Reads an object: the properties of `schema` in their order, of
@@ -597,7 +728,12 @@ impl Automaton {
     /// `properties` it is any object.
     fn object(&mut self, from: u32, schema: &Json, within: &Within) -> Built {
         let Some(list) = properties(schema, within.unknown)? else {
-            return self.open_object(from, OPEN_DEPTH);
+            let values = schema.get("additionalProperties");
+            let Some(values @ Json::Obj(_)) = values else {
+                return self.open_object(from, &mut |a, at| a.open(at, OPEN_DEPTH - 1));
+            };
+            let within = within.deeper()?;
+            return self.open_object(from, &mut |a, at| a.value(at, values, &within));
         };
         let within = within.deeper()?;
         // The states before each property, if none or some were written.
@@ -689,6 +825,19 @@ impl Automaton {
             let value = match &way {
                 // Text without quotes, up to the end of the tag.
                 Way::Any | Way::Type("string", _) => {
+                    let limited = match &way {
+                        Way::Type(_, schema) => self.limited(from, schema, Some(END)),
+                        _ => Ok(None),
+                    };
+                    match limited {
+                        Ok(Some(value)) => {
+                            let end = self.text(value, &format!("\n{END}\n"));
+                            self.skip(end, close);
+                            continue;
+                        }
+                        Err(e) if within.unknown == Unknown::Refuse => return Err(e),
+                        _ => {}
+                    }
                     let end = self.until(from, END.as_bytes());
                     let end = self.text(end, "\n");
                     self.skip(end, close);
@@ -761,28 +910,31 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
     if strict && let Some(k) = rules().find(|k| !RULES.contains(k)) {
         return Err(format!(
             "`{k}` is not a part of JSON Schema that frugl keeps to. It reads `type`, \
-             `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$ref` and, for an \
-             integer, `minimum` and `maximum`"
+             `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$ref`, `minimum`, \
+             `maximum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`"
         ));
     }
     if list.len() >= MAX_WAYS {
         return Err("the schema has too many alternatives".into());
     }
-    for name in ["$ref", "anyOf"] {
+    for name in ["$ref", "anyOf", "oneOf", "allOf"] {
         // Without `strict`, a type says more than an `anyOf` next to it.
-        if !has(name) || !strict && has("type") && name == "anyOf" {
+        if !has(name) || !strict && has("type") && name != "$ref" {
             continue;
         }
         if strict && let Some(other) = rules().find(|k| *k != name) {
             return Err(format!("`{name}` must stand without `{other}` next to it"));
         }
         let mut within = within.deeper()?;
-        if name == "anyOf" {
+        if name != "$ref" {
             let Some(Json::Arr(any)) = schema.get(name) else {
-                return Err("`anyOf` must be a list of schemas".into());
+                return Err(format!("`{name}` must be a list of schemas"));
             };
             if any.is_empty() {
-                return Err("`anyOf` is empty".into());
+                return Err(format!("`{name}` is empty"));
+            }
+            if name == "allOf" && any.len() > 1 {
+                return Err("frugl keeps to `allOf` with one schema".into());
             }
             return (any.iter()).try_for_each(|s| add_ways(s, &within, list));
         }
@@ -821,11 +973,11 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
         None => None,
     };
     if strict
-        && (values.is_some() || kinds.contains(&"number"))
-        && let Some(k) = rules().find(|k| BOUNDS.contains(k))
+        && values.is_some()
+        && let Some(k) = rules().find(|k| BOUNDS.contains(k) || LIMITS.contains(k))
     {
         return Err(format!(
-            "frugl keeps to `{k}` only for the type integer without `enum` or `const`: leave it out"
+            "frugl does not keep to `{k}` next to `enum` or `const`: leave it out"
         ));
     }
     if let Some(values) = values {
@@ -846,10 +998,21 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
     Ok(())
 }
 
-/// The least and the greatest integer that `schema` takes, if it bounds them.
-fn bounds(schema: &Json) -> Result<Option<(i64, i64)>, String> {
+/// What a schema says of the size of a number.
+struct Bounds {
+    /// The least and the greatest integer that it takes.
+    least: i64,
+    most: i64,
+    /// The integers next to its bounds, or on them: all between is taken.
+    low: i64,
+    high: i64,
+}
+
+/// The bounds of the numbers that `schema` takes, if it has any.
+fn bounds(schema: &Json) -> Result<Option<Bounds>, String> {
     let longest = 10_i64.pow(DIGITS as u32) - 1;
-    let (mut least, mut most, mut any) = (-longest, longest, false);
+    let (mut least, mut most) = (-longest, longest);
+    let (mut low, mut high, mut any) = (least, most, false);
     for name in BOUNDS {
         let Some(v) = schema.get(name) else { continue };
         let x = (v.as_f64()).ok_or_else(|| format!("`{name}` must be a number"))?;
@@ -868,14 +1031,18 @@ fn bounds(schema: &Json) -> Result<Option<(i64, i64)>, String> {
             "exclusiveMinimum" => least = least.max(down.saturating_add(1)),
             _ => most = most.min(up.saturating_sub(1)),
         }
+        match name {
+            "minimum" | "exclusiveMinimum" => low = low.max(up),
+            _ => high = high.min(down),
+        }
         any = true;
     }
-    if least > most {
-        return Err(format!(
-            "no integer of up to {DIGITS} digits is within its bounds"
-        ));
-    }
-    Ok(any.then_some((least, most)))
+    Ok(any.then_some(Bounds {
+        least,
+        most,
+        low,
+        high,
+    }))
 }
 
 /// The schemas of the objects that match `schema`, that of the arguments of a
@@ -929,6 +1096,13 @@ pub(crate) fn argument(parameters: &Json, name: &str, text: &str) -> Option<Json
             .map(|v| (*v).clone()),
         _ => None,
     });
+    // A model leaves out an optional text with null, not with that word.
+    let null = [true, false]
+        .iter()
+        .any(|&json| written(&Json::Null, json) == text);
+    if null && ways.iter().any(|(w, _)| matches!(w, Way::Type("null", _))) {
+        return Some(Json::Null);
+    }
     let is_text = |way: &Way| matches!(way, Way::Any | Way::Type("string", _));
     known.or_else(|| (ways.iter().any(|(w, _)| is_text(w))).then(|| Json::Str(text.into())))
 }
@@ -941,8 +1115,9 @@ type Property<'a> = (&'a str, &'a Json, bool);
 fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>>>, String> {
     let closed = match schema.get("additionalProperties") {
         Some(Json::Bool(b)) => !b,
+        Some(Json::Obj(_)) if schema.get("properties").is_none() => false,
         Some(_) if unknown == Unknown::Refuse => {
-            return Err("`additionalProperties` must be true or false".into());
+            return Err("`additionalProperties` must be true or false next to `properties`".into());
         }
         _ => false,
     };
@@ -991,6 +1166,31 @@ fn is_a(v: &Json, kind: &str) -> bool {
 mod tests {
     use super::*;
 
+    impl Automaton {
+        /// Whether `text` may be all that it reads.
+        pub(crate) fn reads(&self, text: &str) -> bool {
+            let close = |mut at: Vec<u32>| {
+                let mut i = 0;
+                while i < at.len() {
+                    for &s in &self.states[at[i] as usize].skips {
+                        if !at.contains(&s) {
+                            at.push(s);
+                        }
+                    }
+                    i += 1;
+                }
+                at
+            };
+            let mut at = close(vec![0]);
+            for b in text.bytes() {
+                let to = at.iter().flat_map(|&s| &self.states[s as usize].bytes);
+                let to = to.filter(|t| (t.0..=t.1).contains(&b)).map(|t| t.2);
+                at = close(to.collect());
+            }
+            at.iter().any(|&s| self.states[s as usize].ends)
+        }
+    }
+
     /// Without `properties`, only an object with `additionalProperties`
     /// false is empty.
     #[test]
@@ -1007,27 +1207,7 @@ mod tests {
     /// The integers that an automaton reads are those within the bounds.
     #[test]
     fn integers_keep_to_their_bounds() {
-        let reads = |a: &Automaton, text: &str| {
-            let close = |mut at: Vec<u32>| {
-                let mut i = 0;
-                while i < at.len() {
-                    for &s in &a.states[at[i] as usize].skips {
-                        if !at.contains(&s) {
-                            at.push(s);
-                        }
-                    }
-                    i += 1;
-                }
-                at
-            };
-            let mut at = close(vec![0]);
-            for b in text.bytes() {
-                let to = at.iter().flat_map(|&s| &a.states[s as usize].bytes);
-                let to = to.filter(|t| (t.0..=t.1).contains(&b)).map(|t| t.2);
-                at = close(to.collect());
-            }
-            at.iter().any(|&s| a.states[s as usize].ends)
-        };
+        let reads = Automaton::reads;
         let built = |rules: &str| {
             let schema = format!(r#"{{"type": "integer", {rules}}}"#);
             let schema = Json::parse(schema.as_bytes()).unwrap();

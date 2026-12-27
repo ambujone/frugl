@@ -96,9 +96,8 @@ pub(super) fn read_call(text: &str, tools: &[String]) -> Result<ToolCall, String
             .ok_or_else(|| format!("the parameter {key} has no </parameter>"))?;
         let value = value.strip_prefix('\n').unwrap_or(value);
         let value = value.strip_suffix('\n').unwrap_or(value);
-        if arguments.iter().any(|(k, _)| k == key) {
-            return Err(format!("the parameter {key} comes twice"));
-        }
+        // Of a parameter that comes twice the last one counts.
+        arguments.retain(|(k, _)| k != key);
         let read = match parameters(tools, name) {
             Some(p) => argument(&p, key, value).unwrap_or_else(|| read_value(value)),
             None => Json::Str(value.into()),
@@ -128,7 +127,7 @@ fn read_value(value: &str) -> Json {
         "True" => Some(Json::Bool(true)),
         "False" => Some(Json::Bool(false)),
         "None" => Some(Json::Null),
-        v => Json::parse(v.as_bytes()).ok(),
+        v => Json::parse_reply(v.as_bytes()).ok(),
     };
     json.unwrap_or_else(|| Json::Str(value.to_string()))
 }
@@ -199,13 +198,12 @@ mod tests {
                 "<function=f><parameter=n>5</function>",
                 "the parameter n has no </parameter>",
             ),
-            (
-                "<function=f><parameter=n>5</parameter><parameter=n>6</parameter></function>",
-                "the parameter n comes twice",
-            ),
         ] {
             assert_eq!(call(text), Err(err.to_string()), "{text}");
         }
+        // The last of two values of one parameter counts.
+        let twice = "<function=f><parameter=n>5</parameter><parameter=n>6</parameter></function>";
+        assert_eq!(call(twice), Ok(r#"{"n": 6}"#.into()));
         assert!(
             calls("", &[one("f", "[1]")], false)
                 .unwrap_err()

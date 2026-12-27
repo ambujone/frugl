@@ -3432,10 +3432,11 @@ schema, so the smallest model writes JSON that parses and matches. When
 JSON in time. Give it room for the shortest reply, about one token for each
 byte of it. The schema can have `object` with `properties` and `required`,
 `array` with `items`, `string`, `number`, `integer`, `boolean`, `null`,
-`enum`, `const`, `anyOf` and `$ref` to its `$defs`, nested as you like. An
-`integer` can have `minimum`, `maximum`, `exclusiveMinimum` and
-`exclusiveMaximum`, as zod and Pydantic write them. A
-request with another rule, such as `minLength`, gets a 400 error that names
+`enum`, `const`, `anyOf` and `$ref` to its `$defs`, nested as you like. A number
+can have `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum`, a
+`string` can have a `pattern` or a `minLength` and a `maxLength`, and an `array`
+`minItems` and `maxItems`, as zod and Pydantic write them. A
+request with another rule, such as `format`, gets a 400 error that names
 it. Members come in the order of the schema. Say in your message what you want
 in each, as the model reads the message and not the schema.
 `{"type": "json_object"}` gives any JSON object.
