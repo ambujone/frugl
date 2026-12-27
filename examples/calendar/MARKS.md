@@ -59,6 +59,59 @@ The order in a list of conditions does not count.
   created 2026-12-20, with q4 weights on a CPU, the task and the 4 examples of
   `data/prompts.json`, on the 100 dev rows.
 
+## The run on one T4 that is held to 7.5 GiB
+
+Written on 2026-12-27 before any run on a GPU. [one_t4.py](one_t4.py) runs once
+with seed 0 on one Tesla T4 of a Kaggle machine. A second process holds the GPU
+memory over 7.5 GiB before frugl starts. The model is
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), created 2026-12-03,
+from the files of Qwen4-35B-A3B-FP8 with q4 weights.
+
+| | Mark | If it is missed |
+|---|---|---|
+| Plan of a step with 4 rows of 192 tokens, with what CUDA takes | under 7 GiB | stop |
+| Free on the GPU before frugl starts | at most 7.5 GiB | stop |
+| Loading and five steps | 15 minutes, a step at most 20 s | stop |
+| Untrained with the 4 nearest examples, on 40 dev rows | at most 45% right | stop, no clear win is left |
+| After 45 minutes of training, on the same 40 dev rows | at least 25% right | stop |
+| Training | at least 400 steps in 150 minutes, no loss is NaN | no result |
+| Sealed rows with an answer from every way | at least 100, the script asks 150 | stop, before the training for the untrained ones |
+| All of it | 345 minutes | the script ends itself |
+
+The claim holds if all of these are true on the sealed rows:
+
+- The trained model has at least 60% right.
+- It is at least 15 points ahead of the best other way: the task in words, the
+  task with the 4 nearest of the 11,997 requests as examples and the simple
+  methods.
+- The untrained model with the task in words has none right.
+
+N is the percent of the sealed rows that the trained model has right, rounded
+down. The number of the 4 nearest examples stands next to the claim wherever it
+is written, since the untrained model does better with them. So does that the
+card is a T4 with 16 GB that is held to 7.5 GiB.
+
+All ways of the model answer without thinking at temperature 0 with at most
+300 tokens. A run that misses a mark is not tried again with other settings.
+
+## The same job for a 4B model
+
+Written on 2026-12-27 before any run on a GPU. `one_t4.py 4b` runs once with
+[Sico-GUI-4B](https://huggingface.co/microsoft/Sico-GUI-4B), created 2026-12-04,
+on the same rows with the same settings, the same marks and the same limits. It
+is a run of its own: it does not move a mark of the 35B model and does not
+replace its result.
+
+## Changes before the first run
+
+On 2026-12-27, after a reader who tried to break the script and before any run
+on a GPU:
+
+- The untrained model with the task in words has to have none right. It was at
+  most 1%.
+- The memory of the computer is printed and has no mark. It is not a part of
+  the claim.
+
 ## Changes before the count ended
 
 On 2026-12-27, after a reader who tried to break the job:

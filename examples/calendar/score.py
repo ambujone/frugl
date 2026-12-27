@@ -11,6 +11,7 @@ conditions do not count.
 import collections, difflib, json, math, os, random, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PASS, AHEAD = 60, 15  # percent and points, the marks of the run on a T4
 
 
 def rows(path):
@@ -122,7 +123,14 @@ def main():
     with open(sys.argv[1], encoding="utf-8") as f:
         answers = json.load(f)
     test = test[: min(map(len, answers.values()))]  # The rows that every way answered.
-    show({**simple(known, test), **answers}, test)
+    marks = show({**simple(known, test), **answers}, test)
+    if not {"task in words", "4 nearest examples", "trained"} <= marks.keys():
+        return
+    share = {arm: 100 * sum(m) / len(m) for arm, m in marks.items()}
+    best = max(s for arm, s in share.items() if arm != "trained")
+    passed = share["trained"] >= PASS and share["trained"] - best >= AHEAD and not any(marks["task in words"])
+    print(f"The marks: {PASS}% right, {AHEAD} points ahead of the best other way and none right before with the task in words.")
+    print(f"The trained model has {share['trained']:.1f}% and is {share['trained'] - best:.1f} points ahead. The job {'passed' if passed else 'did not pass'}.")
 
 
 if __name__ == "__main__":
