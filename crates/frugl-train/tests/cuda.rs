@@ -1156,6 +1156,7 @@ fn fitted_steps_run_as_planned_and_give_the_same_bits() {
 /// The tests above and below that write no text compile no model for it. Those
 /// models still have to fit in the arena beside every kind of step, without a
 /// budget and in the smallest one, which planning them checks.
+// Slow: it plans 12 kinds of step twice and searches the smallest budget of each.
 #[test]
 fn the_models_that_write_text_fit_beside_each_step() {
     let accumulate = [("  steps ", "  accumulate 2; clip_grad_norm 1.0;\n  steps ")];
