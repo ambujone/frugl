@@ -1356,7 +1356,10 @@ fn metal_refuses_conv2d() {
     .unwrap();
     assert!(schedule_for(&g, Target::Cuda).is_ok());
     let e = schedule_for(&g, Target::Gpu).unwrap_err();
-    assert_eq!(e.0, "`conv2d` does not run on Metal yet: use `--backend c`");
+    assert_eq!(
+        e.0,
+        "`conv2d` does not run on Metal and Vulkan yet: use `--backend c`"
+    );
 }
 
 /// A value of more than 16 MiB between two kernels is computed in parts in a
