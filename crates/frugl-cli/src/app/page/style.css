@@ -86,6 +86,27 @@ a { color: var(--link); }
 .good::before { content: "\2713\00a0"; color: var(--good); font-weight: 800; }
 .bad { color: var(--bad); overflow-wrap: anywhere; }
 .bad p + p { margin-top: 4px; }
+.notes { margin: 8px 0 0; padding: 0 0 0 20px; font-size: 15px; color: var(--muted); overflow-wrap: anywhere; }
+#table { margin: 22px 0 0; }
+#table h3 { font-size: 20px; margin: 0 0 4px; overflow-wrap: anywhere; }
+#table .muted { font-size: 15px; }
+.sheet { position: relative; overflow-x: auto; margin: 12px 0 8px; border: 1px solid var(--line); border-radius: 12px; }
+.sheet table { border-collapse: collapse; min-width: 100%; font-size: 15px; }
+.sheet th, .sheet td { min-width: 140px; max-width: 280px; padding: 8px 10px; text-align: left; vertical-align: top; border-right: 1px solid var(--line); }
+.sheet td { border-top: 1px solid var(--line); color: var(--muted); cursor: pointer; }
+.sheet td span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.sheet .name { display: block; width: 100%; min-height: 44px; padding: 6px 8px; font: inherit; font-weight: 700; text-align: left; color: var(--fg);
+  background: none; border: 1px solid transparent; border-radius: 8px; overflow-wrap: break-word; cursor: pointer; }
+.sheet .name:hover { border-color: var(--axis); }
+.sheet button:disabled { cursor: default; }
+.sheet .read { display: inline-flex; align-items: center; min-height: 36px; margin: 4px 0 0 8px; padding: 2px 14px; font: inherit; font-size: 14px; font-weight: 600;
+  color: var(--muted); background: none; border: 1px solid var(--axis); border-radius: 18px; cursor: pointer; }
+button.link { min-height: 32px; padding: 0; font: inherit; font-weight: 600; color: var(--link); background: none; border: 0; cursor: pointer; }
+.sheet .reads { background: #14212f; }
+.sheet .fills { background: #2b1b12; }
+.sheet td.reads, .sheet td.fills { color: var(--fg); }
+.sheet .reads .read { background: var(--s1); border-color: var(--s1); color: #0f0f11; }
+.sheet .fills .read { background: var(--s2); border-color: var(--s2); color: #0f0f11; cursor: default; }
 .preview { margin: 12px 0 0; display: grid; gap: 8px; }
 .preview div { background: var(--bg); border-radius: 12px; padding: 10px 16px; }
 .preview dt { color: var(--muted); font-size: 15px; }
@@ -135,6 +156,8 @@ canvas { display: block; width: 100%; height: 240px; }
 .say input { flex: 1 1 220px; min-width: 0; min-height: 46px; padding: 8px 14px; font-family: inherit; font-size: 16px;
   border: 1px solid var(--axis); border-radius: 10px; background: var(--card); color: var(--fg); }
 .say label { flex: 1 0 100%; font-weight: 600; }
+.asks { flex: 1 1 100%; display: grid; gap: 8px; }
+.asks label { display: grid; gap: 4px; overflow-wrap: anywhere; }
 #keep-it .say { margin: 12px 0 0; }
 #folder .good { margin-bottom: 8px; }
 #in-ollama { margin-top: 18px; }

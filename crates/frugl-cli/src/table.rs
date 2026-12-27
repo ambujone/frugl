@@ -1,5 +1,6 @@
 //! A table that a person gives frugl, from a CSV or an Excel file: its columns
-//! and rows and the lines with a problem. `frugl new` reads it here.
+//! and rows and the lines with a problem. `frugl app`, `frugl new` and `frugl
+//! score` read it here.
 
 use crate::datafile::{self, INSIDE, LABELS, ORDER, Quotes, Record, TEXTS, names_again, records};
 use crate::xlsx::{self, Sheet};
@@ -13,6 +14,9 @@ const SEPARATORS: [char; 4] = [',', ';', '\t', '|'];
 /// such as a title.
 const LOOK: usize = 1000;
 const TITLES: usize = 20;
+
+/// The most characters of a column's name.
+const NAME: usize = 60;
 
 /// A line with a problem.
 pub struct Bad {
@@ -255,6 +259,69 @@ impl Table {
             None => Ok(()),
         }
     }
+
+    /// Whether the line with the names looks like a row, as in a file that
+    /// names no columns.
+    pub fn first_is_row(&self) -> bool {
+        let known = |n: &String| (TEXTS.iter().chain(&LABELS)).any(|k| n.eq_ignore_ascii_case(k));
+        let known = self.names.iter().filter(|n| known(n)).count();
+        if known > 1 || known == 1 && self.names.len() > 2 {
+            return false;
+        }
+        let shape = |cell: &str| {
+            let mut shape: Vec<char> = (cell.chars())
+                .map(|c| match c {
+                    c if c.is_ascii_digit() => '0',
+                    c if c.is_alphabetic() => 'a',
+                    c => c,
+                })
+                .collect();
+            shape.dedup();
+            shape
+        };
+        let is_year = |t: &str| t.len() == 4 && (t.starts_with("19") || t.starts_with("20"));
+        (0..self.names.len()).any(|c| {
+            let name = &self.names[c];
+            if name.is_empty() {
+                return false;
+            }
+            let cells = || self.rows.iter().map(|r| &r.1[c]).filter(|t| !t.is_empty());
+            // Whether most cells below are like it. The columns of a survey
+            // have questions for names and those of a budget have years.
+            let most = |like: &dyn Fn(&str) -> bool| {
+                cells().filter(|t| like(t)).count() * 2 > cells().count()
+            };
+            let mine = shape(name);
+            let digits = name.contains(|c: char| c.is_ascii_digit());
+            digits && is_year(name) == most(&is_year) && most(&|t| shape(t) == mine)
+                || name.contains('?') && most(&|t| t.contains('?'))
+                || name.chars().count() > NAME && most(&|t| t.chars().count() > NAME)
+                || cells().filter(|t| t.eq_ignore_ascii_case(name)).count() > 1
+        })
+    }
+
+    /// The column with the most text in it that is not `not`.
+    pub fn longest(&self, not: Option<usize>) -> Option<usize> {
+        let text = |c: usize| {
+            let cells = self.rows.iter().map(|r| &r.1[c]).filter(|t| !is_code(t));
+            cells.map(|t| t.chars().count()).sum::<usize>()
+        };
+        let all = (0..self.names.len()).filter(|&c| Some(c) != not);
+        // The first one of two that have as much.
+        all.rev().max_by_key(|&c| text(c))
+    }
+
+    /// Makes the line with the names a row and numbers the columns, or makes that
+    /// row the names again.
+    pub fn turn(&mut self) {
+        if self.rows.first().is_some_and(|r| r.0 == self.first) {
+            self.names = self.rows.remove(0).1;
+            return;
+        }
+        let names = (1..=self.names.len()).map(|n| format!("Column {n}"));
+        let row = std::mem::replace(&mut self.names, names.collect());
+        self.rows.insert(0, (self.first, row));
+    }
 }
 
 /// The column whose name is in `list`: the first name of it or else the only
@@ -333,5 +400,19 @@ mod tests {
         // Names with a gap are still the names.
         let t = of("Item,Kind,", row);
         assert_eq!((t.first, t.rows.len()), (1, 30));
+    }
+
+    #[test]
+    fn names_are_told_from_a_row() {
+        let row = |i: usize| format!("I like {i},{},{}", 1200 + i, ["good", "bad"][i % 2]);
+        for head in ["What do you like?,2023,Is it good?", "Notes,Sum,Kind"] {
+            assert!(!of(head, row).first_is_row(), "{head}");
+        }
+        let mut t = of("I like tea,1199,good", row);
+        assert!(t.first_is_row());
+        t.turn();
+        assert_eq!((t.names[0].as_str(), t.rows.len()), ("Column 1", 31));
+        t.turn();
+        assert_eq!((t.names[0].as_str(), t.rows.len()), ("I like tea", 30));
     }
 }
