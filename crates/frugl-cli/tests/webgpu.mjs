@@ -135,6 +135,8 @@ async function helpers(prelude) {
     add("f32(frugl_int(x))", x, 0, f(want), 0);
   const calls = [...new Set(cases.map(([call]) => call))];
   const code = `${prelude}
+@group(0) @binding(0) var<storage, read_write> mem: array<u32>;
+fn put(i: i32, v: u32) { mem[i] = v; }
 fn call(i: i32, x: f32, y: f32) -> f32 {
   switch i {
 ${calls.map((call, i) => `    case ${i}: { return ${call}; }`).join("\n")}

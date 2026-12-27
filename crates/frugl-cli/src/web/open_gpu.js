@@ -69,7 +69,12 @@ async function prepare(device, { bytes, keeps, kept, inputs, scalars, loss, slot
     kept, inputs, scalars, room,
     /** Frees the memory on the chip. */
     close: () => device.destroy(),
-    write: (at, data) => queue.writeBuffer(arena, at, data),
+    // Whole words, as WebGPU asks. Each tensor has room up to a multiple of 64 bytes.
+    write(at, data) {
+      const words = new Uint8Array(Math.ceil(data.byteLength / 4) * 4);
+      words.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      queue.writeBuffer(arena, at, words);
+    },
     step() {
       const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
       kernels.forEach(([pipeline, groups], i) => {

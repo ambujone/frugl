@@ -270,12 +270,12 @@ const HOST_STAGE: u32 = 0x4000;
 const HOST_READ: u32 = 0x2000;
 
 /// The graphics card.
-pub(crate) struct Card {
+pub struct Card {
     pub name: String,
     device: Object,
     f: OfDevice,
-    /// The most bytes of a buffer that a kernel sees.
-    range: u64,
+    /// The most bytes of a buffer that a kernel sees, which holds a whole step.
+    pub range: u64,
     /// The bytes of its largest heap of memory of its own.
     pub memory: u64,
     types: vk::MemoryProperties,

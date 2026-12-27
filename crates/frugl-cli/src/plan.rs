@@ -30,7 +30,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                     Some("c") => Some(Device::Cpu),
                     Some("metal") => Some(Device::Metal),
                     Some("cuda") => Some(Device::Cuda),
-                    _ => return Err("--backend needs c, metal or cuda".into()),
+                    Some("vulkan") => Some(Device::Vulkan),
+                    _ => return Err("--backend needs c, metal, cuda or vulkan".into()),
                 }
             }
             _ => return Err(unknown_option("plan", a)),
