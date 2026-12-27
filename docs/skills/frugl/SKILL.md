@@ -237,10 +237,6 @@ model GPT {
   param nf:   f32[C]         = ones;
 }
 
-fn silu[..S](x: f32[..S]) -> f32[..S] {        // ..S is any shape
-  return x / (1.0 + exp(min(-x, 80.0)));       // exp(-x) alone gives NaN gradients below -88
-}
-
 fn heads(x: f32[B, T, C]) -> f32[B, H, T, D] {
   return x.reshape(B, T, H, D).permute(0, 2, 1, 3);
 }
@@ -291,8 +287,11 @@ frugl train model.frugl --save model.ck
 frugl sample model.frugl --load model.ck
 ```
 
-- `linear`, `norm`, `gelu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them. A function of your own with the same name is used in place of the part.
-- `loss` sees only `model`, `batch.idx`, `batch.tgt` and your functions and constants. There is no `logits` there: call `forward`.
+- `linear`, `norm`, `layernorm`, `gelu`, `silu`, `attention` and `AdamW` come with frugl. `frugl parts` lists them. A function of your own with the same name is used in place of the part.
+- `loss` sees only `model`, `batch.idx`, `batch.tgt`, `batch.step` and your functions and constants. There is no `logits` there: call `forward`.
+- A function can return two values: `fn f(x: f32[B, T, C]) -> f32[B, T, V], f32 { ... return logits, aux; }` and `let logits, aux = f(x);`.
+- A learning rate schedule goes in the train block: `optimizer AdamW(lr = 3e-3 * min(batch.step / 100, 1.0));`. `batch.step` is 1 in the first step.
+- `rand(B, T)` and `randn(B, T)` give new random numbers in each step. `stop_gradient(x)` is `x.detach()`.
 - There is no `+=` and no `sigmoid` or `relu`. A ReLU is `max(x, 0.0)`.
 - There is no `while`. Use `where(x > 0.0, a, b)` to choose between the values of a tensor. `floor(l / 2)` is `l // 2` in Python.
 - All shapes are fixed and `reshape` takes no `-1`. `@` and `+` repeat an axis of size 1, so one key can serve all heads.
