@@ -36,12 +36,21 @@ def check(file, columns):
         sys.exit(f"{file}, line 1: write {','.join(columns)} and not {','.join(head)}")
 
 
-def places(file):
-    check(file, ["name", "hours", "stations"])
+def places(file, points="stations", most=20):
+    check(file, ["name", "hours", points])
     rows = list(csv.DictReader(open(file, newline="", encoding="utf-8-sig")))
-    if len(rows) > 20:
-        sys.exit(f"{file} has {len(rows)} places. Write up to 20, or a larger N in grid.frugl and here")
-    return [(r["name"], int(r["hours"]), r["stations"].split()) for r in rows]
+    if len(rows) > most:
+        sys.exit(f"{file} has {len(rows)} places. Write up to {most}, or a larger N in the .frugl file and here")
+    return [(r["name"], int(r["hours"]), r[points].split()) for r in rows]
+
+
+def own(files, folder, usual, places):
+    """Puts the table of places and, if one is given, the table of the demand into the folder."""
+    (folder / "places.csv").write_text(pathlib.Path(files[1] if len(files) == 2 else usual).read_text())
+    if files:
+        check(files[0], ["time", "name", "demand"])
+        (folder / "demand.csv").write_text(pathlib.Path(files[0]).read_text())
+    return places(folder / "places.csv")
 
 
 def fetch_demand(names, out):
@@ -188,14 +197,14 @@ def bulletin(text, day):
 
 def clean(x):
     """A missing hour, or one that is far from the same hour of the last good day, takes that one.
-    It looks only back."""
-    x, good, bad = x.copy(), np.full(24, np.nan), 0
+    After 8 such days in a row the new level counts. It looks only back."""
+    x, good, bad = x.copy(), np.full(24, np.nan), np.zeros(24, int)
     for i, v in enumerate(x):
-        p = good[i % 24]
-        if not v > 0 or (np.isfinite(p) and not 0.45 < v / p < 2.2 and bad < 200):
-            x[i], bad = p, bad + 1
+        h = i % 24
+        if not v > 0 or (np.isfinite(good[h]) and not 0.45 < v / good[h] < 2.2 and bad[h] < 8):
+            x[i], bad[h] = good[h], bad[h] + 1
         else:
-            good[i % 24], bad = v, 0
+            good[h], bad[h] = v, 0
     return x
 
 
@@ -220,11 +229,13 @@ def holiday(d):
 
 class Table:
     """Demand, weather and calendar as [place, day, hour] on local standard days."""
+    program, first, sealed, end = HERE / "grid.frugl", FIRST, SEALED, END
+    start = DAYS + 5                    # the first window to learn from ends before this day
 
     def __init__(self, demand, weather, where):
         self.names = [p[0] for p in where]
-        self.days = [FIRST + dt.timedelta(i) for i in range(weather["table"].shape[1] + 1)]
-        n, hours0 = len(self.days), dt.datetime.combine(FIRST, dt.time())
+        self.days = [self.first + dt.timedelta(i) for i in range(weather["table"].shape[1] + 1)]
+        n, hours0 = len(self.days), dt.datetime.combine(self.first, dt.time())
         cols = {k: np.full((len(where), n, 24), np.nan) for k in ("demand", "checked", "operator")}
         index = {name: (b, hours) for b, (name, hours, _) in enumerate(where)}
         with open(demand, newline="", encoding="utf-8-sig") as f:
@@ -240,7 +251,7 @@ class Table:
         self.truth[~(self.truth > 0)] = np.nan
         self.operator = np.where(cols["operator"] > 0, cols["operator"], np.nan)
         self.weather = self.hours_of(weather, where, n)
-        self.day = self.calendar()
+        self.kind, self.day = self.calendar(where)
 
     def hours_of(self, weather, where, n):
         all_stations, out = list(weather["stations"]), np.full((len(where), n, 24, len(FIELDS)), np.nan)
@@ -270,17 +281,23 @@ class Table:
             (out[..., 2], 50, 40), (out[..., 3], 8, 5), (out[..., 4], 25, 30), (out[..., 5], 15, 25))]
         return np.nan_to_num(np.stack(scaled, -1)).clip(-5, 5).astype("f4")
 
-    def calendar(self):
-        day = np.zeros((len(self.days), 21), "f4")
+    def calendar(self, where):
+        """The kind of holiday of each day or -1, and what the model reads of the day."""
+        day, kind = np.zeros((len(self.days), 21), "f4"), np.array([holiday(d) for d in self.days])
         for i, d in enumerate(self.days):
-            h, year = holiday(d), 2 * np.pi * d.timetuple().tm_yday / 365.25
+            h, year = kind[i], 2 * np.pi * d.timetuple().tm_yday / 365.25
             day[i, d.weekday()] = 1
             if h >= 0:
                 day[i, 7 + h] = day[i, 16] = 1
             day[i, 14] = holiday(d - dt.timedelta(1)) >= 0
             day[i, 15] = holiday(d + dt.timedelta(1)) >= 0
             day[i, 17:] = np.sin(year), np.cos(year), np.sin(2 * year), np.cos(2 * year)
-        return day
+        return np.tile(kind, (len(where), 1)), np.tile(day, (len(where), 1, 1))
+
+    def sizes(self, days):
+        """How much an error counts: more for a large operator, but not in full."""
+        size = np.sqrt(np.nanmean(self.demand[:, days], (1, 2)))
+        return size / size.mean()
 
     def windows(self, ends, size):
         """A row for each place and each window that ends before a day of `ends`."""
@@ -291,7 +308,7 @@ class Table:
                 if not np.isfinite(x[:-1]).all():
                     continue
                 zero, y = x[:33].mean(), truth[b, e - NEXT:e]
-                rows.append(dict(op=b, wx=self.weather[b, e - DAYS:e], day=self.day[e - DAYS:e],
+                rows.append(dict(op=b, wx=self.weather[b, e - DAYS:e], day=self.day[b, e - DAYS:e],
                                  load=np.nan_to_num(x - zero), next=np.nan_to_num(y - zero),
                                  weight=np.isfinite(y) * size[b], end=e, zero=zero))
         kind = dict(op="i4", end="i4", zero="f8")
@@ -310,13 +327,11 @@ def table(folder):
     return Table(folder / "demand.csv", np.load(folder / "weather.npz"), where)
 
 
-def write(folder, sealed=SEALED, end=END):
+def write(t, folder):
     """train.safetensors has every window before the test year and test.safetensors the test year."""
-    t = table(folder)
-    first, last = t.days.index(sealed), t.days.index(end)
-    size = np.sqrt(np.nanmean(t.demand[:, :first], (1, 2)))
-    size /= size.mean()
-    train = t.windows(range(DAYS + 5, first + 1, 7), size)
+    first, last = t.days.index(t.sealed), t.days.index(t.end)
+    size = t.sizes(slice(0, first))
+    train = t.windows(range(t.start, first + 1, 7), size)
     test = t.windows([min(e, last) for e in range(first + NEXT, last + NEXT, NEXT)], size)
     save_file(train, folder / "train.safetensors")
     save_file(test, folder / "test.safetensors")
@@ -325,13 +340,13 @@ def write(folder, sealed=SEALED, end=END):
 
 # ---- the results ----
 
-def predict(folder, rows, load):
+def predict(program, folder, rows, load):
     frugl, out = shutil.which(os.environ.get("FRUGL", "frugl")), folder / "predicted.safetensors"
     if not frugl:
         sys.exit("frugl is not installed or not on the path. Install it or write FRUGL=/path/to/frugl before the command")
     if not os.path.exists(load):
-        sys.exit(f"{load} is missing. Train it: frugl train {HERE / 'grid.frugl'} --save {load}")
-    subprocess.run([frugl, "predict", str(HERE / "grid.frugl"), "--load", str(load), str(rows), "-o", str(out)], check=True,
+        sys.exit(f"{load} is missing. Train it: frugl train {program} --save {load}")
+    subprocess.run([frugl, "predict", str(program), "--load", str(load), str(rows), "-o", str(out)], check=True,
                    stdout=subprocess.DEVNULL)
     return load_file(out)["predicted"]
 
@@ -342,29 +357,33 @@ def error(guess, truth, days):
     return 100 * e[ok].sum() / t[ok].sum() if ok.any() else np.nan
 
 
-def score(folder, load):
-    t = table(folder)
-    days = np.array([SEALED <= d < END for d in t.days])
-    guess = t.back(load_file(folder / "test.safetensors"), predict(folder, folder / "test.safetensors", load))
+def score(t, folder, load):
+    days = np.array([t.sealed <= d < t.end for d in t.days])
+    rows = folder / "test.safetensors"
+    guess = t.back(load_file(rows), predict(t.program, folder, rows, load))
     ok = np.isfinite(guess) & np.isfinite(t.truth)
     if np.isfinite(t.operator).any():   # the same hours for both
         ok &= np.isfinite(t.operator)
     truth, last = np.where(ok, t.truth, np.nan), np.full(t.demand.shape, np.nan)
     last[:, 7:] = t.demand[:, :-7]
     print("error in percent of the demand   model  operator  last week")
+    each = []
     for name, b in [(n, slice(b, b + 1)) for b, n in enumerate(t.names)] + [("all of them", slice(None))]:
         m, o, w = (error(x[b], truth[b], days) for x in (guess, t.operator, last))
+        each.append((m, o, w))
         print(f"{name:30s} {m:7.2f} {o:9.2f} {w:10.2f}".replace("nan", "  -"))
+    m, o, w = np.mean(each[:-1], 0)
+    print(f"{'mean of the places':30s} {m:7.2f} {o:9.2f} {w:10.2f}".replace("nan", "  -"))
 
 
-def tomorrow(folder, load):
-    t = table(folder)
-    e = max(d for d in range(DAYS, len(t.days)) if np.isfinite(t.truth[:, d - 1, :KNOWN]).all()) + 1
+def tomorrow(t, folder, load):
+    # the last day whose morning before is known for at least half of the places
+    e = max(d for d in range(DAYS, len(t.days)) if np.isfinite(t.truth[:, d - 1, :KNOWN]).all(1).mean() >= 0.5) + 1
     rows = t.windows([e], np.ones(len(t.names)))
     while len(rows["op"]) % 8:          # fills the last batch
         rows = {k: np.concatenate([v, v[-1:]]) for k, v in rows.items()}
     save_file(rows, folder / "next.safetensors")
-    guess = t.back(rows, predict(folder, folder / "next.safetensors", load))
+    guess = t.back(rows, predict(t.program, folder, folder / "next.safetensors", load))
     with open(folder / "forecast.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["day", "hour", *t.names])
@@ -379,20 +398,15 @@ def main():
     load = rest[0] if rest and what in ("score", "tomorrow") else HERE / "grid.safetensors"
     if what == "fetch":
         folder.mkdir(exist_ok=True)
-        where = rest[1] if len(rest) == 2 else HERE / "places.csv"
-        (folder / "places.csv").write_text(pathlib.Path(where).read_text())
-        w = places(folder / "places.csv")
-        if rest:
-            check(rest[0], ["time", "name", "demand"])
-            (folder / "demand.csv").write_text(pathlib.Path(rest[0]).read_text())
-        else:
+        w = own(rest, folder, HERE / "places.csv", places)
+        if not rest:
             fetch_demand({p[0] for p in w}, folder / "demand.csv")
         fetch_weather(sorted({s for p in w for s in p[2]}), folder / "weather.npz")
-        write(folder)
+        write(table(folder), folder)
     elif what == "score":
-        score(folder, load)
+        score(table(folder), folder, load)
     elif what == "tomorrow":
-        tomorrow(folder, load)
+        tomorrow(table(folder), folder, load)
     else:
         sys.exit(__doc__)
 
