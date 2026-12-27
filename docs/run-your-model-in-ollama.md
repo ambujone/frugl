@@ -27,8 +27,8 @@ If you start Ollama later, give it the model with `ollama create my-ai -f my-ai.
 
 ## Models that go to Ollama
 
-Qwen 3.5, Qwen3, Qwen3 MoE, Qwen2.5, Gemma 3 and Llama models such as SmolLM2 and Llama 3.2. Pick one
-when you start:
+Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 and Llama models such as SmolLM2 and Llama 3.2. Pick one when you
+start:
 
 ```
 frugl new chats.jsonl --job answers --model SovereignStudio/Krill-0.8B -o my-ollama-ai
@@ -42,11 +42,10 @@ same way.
 A Qwen 3.5 that you have only as a GGUF file can learn too: `frugl new model.gguf --chat --lora 16 -o
 my-model/chat.frugl` ([more](guide.md#train-a-gguf-file-further)).
 
-## llama.cpp, LM Studio and more bits
+## llama.cpp and more bits
 
-llama.cpp and LM Studio read the same GGUF file. The matrices have about 5 bits per value. `--weights q8`
-or `--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how
-to compare the file with llama.cpp and [how good it is](guide.md#how-good-the-model-is-there) on two
-jobs.
+llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. `--weights q8` or
+`--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how to
+compare the file with llama.cpp and [how good it is](guide.md#how-good-the-model-is-there) on two jobs.
 
 <sub>The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>

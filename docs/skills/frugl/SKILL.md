@@ -191,12 +191,11 @@ frugl serve tickets/job.frugl --load tickets/learned.safetensors --tokenizer tic
 ```
 
 Files for Ollama, if the model is a Llama (SmolLM2 is one), a Qwen3 or a Qwen 3.5. If Ollama runs it
-gets the model too, and `ollama create` is not needed:
+gets the model too. If not, the export prints the line that loads it:
 
 ```
 frugl export tickets/job.frugl --load tickets/learned.safetensors --merge-lora --ollama \
   -o tickets.gguf --system "$(cat tickets/system.txt)"
-ollama create tickets -f tickets.Modelfile
 ```
 
 To talk to an open model without training run
