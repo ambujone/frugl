@@ -1338,7 +1338,7 @@ fn near_misses_name_the_word() {
     fails(
         &train("  optimizer", "  speed 3;\n  optimizer"),
         "speed",
-        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `steps`, `eval`, `budget`, `allow`, `store`, `reward`, `agent` or `sample`), found `speed`",
+        "expected a train clause (`model`, `data`, `batch`, `loss`, `optimizer`, `freeze`, `clip_grad_norm`, `accumulate`, `draft`, `steps`, `eval`, `budget`, `allow`, `store`, `reward`, `agent` or `sample`), found `speed`",
     );
     for (word, hint) in [
         ("learning_rate", "did you mean `lr`?"),
