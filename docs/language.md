@@ -313,7 +313,8 @@ fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
 ```
 
 A parameter's type is a tensor type, a model name or `int`. The return
-type is optional and it is checked when given. The body must end with `return`
+type is optional and it is checked when given. A function can return more
+than one value: list their types after `->` and return them with commas. The body must end with `return`
 and that is the only `return` allowed.
 
 The names in brackets are shape variables. Each call binds them from the
@@ -354,8 +355,27 @@ Calls take positional arguments only. `x.f(a)` is another way to write
 `f(x, a)`, for builtins and for your own functions. A number can be passed
 where the parameter is a scalar such as `s: f32`. A parameter has no
 default: a value that Python gives as one, such as `eps=1e-6`, is a
-`const`. A function returns one value. For two, such as rotary queries and
-keys, call it once for each.
+`const`.
+
+`let` names each value of a function that returns more than one, in order.
+This one turns both halves of a head by the angles of rotary position
+embeddings:
+
+```frugl
+const T = 16;  const R = 8;
+
+fn rope(x: f32[T, 2*R], c: f32[T, R], s: f32[T, R]) -> f32[T, R], f32[T, R] {
+  let lo = x[:, 0:R];
+  let hi = x[:, R:2*R];
+  return lo * c - hi * s, hi * c + lo * s;
+}
+
+fn score(q: f32[T, 2*R], k: f32[T, 2*R], c: f32[T, R], s: f32[T, R]) -> f32[T, T] {
+  let q_lo, q_hi = rope(q, c, s);
+  let k_lo, k_hi = rope(k, c, s);
+  return q_lo @ k_lo.T + q_hi @ k_hi.T;
+}
+```
 
 Every call is inlined with its concrete shapes, so there is no recursion
 and no cost to small helper functions. A function without shape variables
@@ -405,7 +425,8 @@ fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
   from one iteration to the next, declare a `var` before the loop.
 - `if c { ... } else { ... }` runs one of its blocks, as the next part
   shows.
-- `return e;` ends a function.
+- `let a, b = f(x);` names the values of a function that returns two.
+- `return e;` ends a function. `return a, b;` returns two values.
 
 ### Layers that differ with `if`
 
@@ -713,6 +734,8 @@ This is the full list, taken from `BUILTINS` in
 | `softmax(x)` | Softmax over the last axis. `softmax(x, -1)` means the same. No other axis is supported. |
 | `topk(x, k).values` `topk(x, k).indices` | The `k` largest values of the last axis of a float `x`, largest first, and their places as `i32`, see [below](#picking-the-largest-with-topk). |
 | `causal_mask(x, window = W)` | For `x` of shape `[.., T, T]`: sets every entry whose column is greater than its row to negative infinity. Use it on attention scores before `softmax`. Without it your model sees the tokens it has to guess and `frugl train` and `frugl check` [warn you](#the-train-block). With `window = W`, a compile-time integer of at least 1, it also sets the entries `W` or more columns left of the diagonal, so each query sees only the last `W` keys up to its own: a sliding window. `window` is optional. A window of `T` or more changes nothing. |
+| `rand(d0, d1, ...)` `randn(d0, d1, ...)` | An `f32` tensor of that shape with random numbers: uniform from 0 to below 1, and normal with mean 0 and standard deviation 1. Each size is a compile-time integer. Each call and each step gives other numbers, as `dropout` does. Evaluation draws them as in the step it follows and sampling as in step 0. Not allowed in `step`. |
+| `stop_gradient(x)` | `x`, but no gradient flows back through it: the backward pass takes it as a constant. Use it for a target that the model computes itself, as in distillation from its own outputs. Not allowed in `step`. |
 | `dropout(x, p)` | For a float `x` and a compile-time number `p` with `0 <= p < 1`: sets each element to 0 with probability `p` and multiplies the others by `1 / (1 - p)`. Every training step drops a different set of elements. Evaluation and sampling run without dropout. `dropout(x, 0.0)` is `x`. Not allowed in `step`. |
 | `cross_entropy(logits, targets, classes = V)` | `logits` is float `[..N, V]` and `targets` is `i32` `[..N]`. Gives the loss of each position, shape `[..N]`, from raw logits. With `classes = K` only the first `K` logit columns take part, for a vocabulary padded to a round size. |
 | `where(c, a, b)` | Elementwise choice. |
@@ -752,7 +775,16 @@ fn hidden[..S, I, O](x: f32[..S, I], w: f32[O, I]) -> f32[..S, O] {
 ```
 
 The step number is the one the optimizer's `step` receives, under the same
-name. A program that calls `dropout` cannot have a param with that name.
+name. A program that calls `dropout`, `rand` or `randn` cannot have a param
+with that name. `rand` and `randn` draw their numbers the same way, so
+`noise` below is new in every step and the same in every run with the same
+`--seed`:
+
+```frugl
+fn noise(x: f32[4, 8]) -> f32[4, 8] {
+  return x + 0.1 * randn(4, 8);
+}
+```
 
 ## Parts that come with frugl
 
@@ -761,8 +793,10 @@ You can call these without writing them. There is nothing to import:
 | Part | What it does |
 | --- | --- |
 | `linear(x, w)` | `x @ w.T`: turns the last axis of `x` from `I` into `O` numbers with a table `w` of shape `[O, I]`. No bias. |
-| `norm(x, scale)` | RMSNorm over the last axis, times `scale`. |
+| `norm(x, scale)` | RMSNorm over the last axis with an epsilon of `1e-5`, times `scale`. |
+| `layernorm(x, scale, bias)` | LayerNorm over the last axis with an epsilon of `1e-5`, times `scale` plus `bias`, as in GPT-2. |
 | `gelu(x)` | GELU in its tanh form, as in GPT-2. |
+| `silu(x)` | `x * sigmoid(x)`, as in the SwiGLU of Llama. |
 | `attention(query, key, value, heads)` | Causal attention with `heads` heads over three tensors `[B, T, C]`. It never sees later places. `C` has to be a multiple of `heads`. |
 | `AdamW(lr, b1 = 0.9, b2 = 0.999, eps = 1e-8, wd = 0.0)` | The [optimizer](#optimizers) of the same name. |
 
@@ -801,7 +835,7 @@ place. An error inside a part points to your call.
 
 What a part computes never changes, so a program gives the same results with
 a later frugl. [examples/names/names.frugl](../examples/names/names.frugl)
-uses all five and [docs/teach/names.frugl](teach/names.frugl) is the same
+uses five of them and [docs/teach/names.frugl](teach/names.frugl) is the same
 program with every part written out. Both compile to the same step.
 
 ## Optimizers
@@ -852,21 +886,24 @@ A `step` that gives its param a type sees the whole param and can compute
 its norm, as [Muon](#optimizers-that-see-the-whole-param) does.
 
 A value that depends only on `t` and the hyperparameters is computed once
-in a step and shared by all params. That is how a program writes a
-learning rate schedule. This one warms up linearly and then follows a
-cosine:
+in a step and shared by all params.
+
+A learning rate schedule goes in the `train` block: a value given to the
+optimizer there can read the step number as `batch.step`, which is 1 in the
+first step. This one warms up for 200 steps and then follows a cosine down
+to a tenth:
 
 ```frugl
 const STEPS = 12000;  const WARMUP = 200;
 
-optimizer SGD(lr: f32) {
-  step(p, g, t) {
-    let decay = 0.55 + 0.45 * cos(3.14159265 * (t - WARMUP) / (STEPS - WARMUP));
-    let rate = lr * where(t < WARMUP, t / WARMUP, decay);
-    p = p - rate * g;
-  }
+fn rate(t: f32) -> f32 {
+  return where(t < WARMUP, t / WARMUP, 0.55 + 0.45 * cos(3.14159265 * (t - WARMUP) / (STEPS - WARMUP)));
 }
 ```
+
+The `train` block then says `optimizer AdamW(lr = 3e-3 * rate(batch.step), b2 = 0.95);`,
+as [llama.frugl](../crates/frugl-train/tests/models/llama.frugl) does. Any
+hyperparameter can follow a schedule in the same way.
 
 ### Optimizers that see the whole param
 
@@ -1037,6 +1074,9 @@ numbers, with a **`batch`** clause that gives each column its type. See
 scope in it, here for data of tokens:
 
 - `model` is the model of the `model` clause.
+- `batch.step` is the step number, an `f32` scalar that is 1 in the first
+  step, for a loss that changes during the run. Evaluation reads the number
+  of the step it follows.
 - `batch.idx` and `batch.tgt` are `i32[B, T]`. Each row of `batch.idx` is a
   window of `T` consecutive tokens from the data and `batch.tgt` is the
   same window moved one token ahead, so `batch.tgt[b, i]` is the token
@@ -1543,10 +1583,6 @@ Data and training:
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
   [padded](guide.md#fine-tuning-on-conversations).
 - One model, one loss and one `train` block for each program.
-- `dropout` is the only random op in the graph. Other randomness is
-  limited to initializers, to the choice and order of the training data and to
-  the replies that a program with a `reward` clause draws.
-- No learning rate schedule beyond what `step` can compute from `t`.
 - No metrics other than the loss, or the mean reward with a `reward`
   clause. `frugl score` counts right answers after the training, and
   `frugl score --choices` scores multiple-choice benchmarks such as ARC.
@@ -1566,5 +1602,5 @@ Language:
 - `@` needs rank 2 or more on both sides. A vector must be reshaped first.
 - No dynamic shapes. Batch size and context length are fixed at compile
   time.
-- Positional arguments only in calls to your functions, one return value
-  and no default arguments.
+- Positional arguments only in calls to your functions and no default
+  arguments.
