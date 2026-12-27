@@ -10,9 +10,10 @@
 #   inputs                a test tries every input that decides it
 #   shapes                a test runs the rewrite itself on numbers that nobody
 #                         knows: all shapes with axes of 1 to 3, most with random
-#                         larger ones, or a family of small models for whole steps. bits: both sides are the
-#                         same ops on the same values. real | close: both are the
-#                         same in real numbers, at 12 random points
+#                         larger ones, or a family of small models for whole
+#                         steps. bits: both sides are the same ops on the same
+#                         values. real | close: both are the same in real
+#                         numbers, at 12 random points
 #   open                  only tests of examples. For some of these both sides are
 #                         one formula, so that a solver would show nothing.
 # `if` is its side condition, `code` its functions and `test` a test that
