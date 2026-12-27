@@ -1,5 +1,7 @@
 //! What the chat template of SmolLM3 writes with its thinking turned off.
 
+use super::is_space;
+
 /// The start of a reply.
 pub(super) const REPLY: &str = "<|im_start|>assistant\n<think>\n\n</think>\n";
 
@@ -47,10 +49,13 @@ pub(super) fn thinks(system: &str) -> bool {
 pub(super) fn start(system: Option<&str>) -> String {
     let system = system.unwrap_or("");
     let custom = system.replace("/no_think", "").replace("/think", "");
-    let custom = custom.trim_end();
+    let custom = custom.trim_end_matches(is_space);
     if system.contains(ALONE) {
         let custom = custom.replace(ALONE, "");
-        return format!("<|im_start|>system\n{}<|im_end|>\n", custom.trim_end());
+        return format!(
+            "<|im_start|>system\n{}<|im_end|>\n",
+            custom.trim_end_matches(is_space)
+        );
     }
     let custom = match custom {
         "" => DEFAULT.to_string(),
@@ -60,4 +65,16 @@ pub(super) fn start(system: Option<&str>) -> String {
         "<|im_start|>system\n{}{DATE}\nReasoning Mode: /no_think\n\n{INSTRUCTIONS}{custom}",
         HEAD.concat()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Python takes these four for spaces and Rust does not.
+    #[test]
+    fn a_system_message_of_separators_is_empty() {
+        assert_eq!(start(Some("\u{1c}\u{1d} \u{1e}\u{1f}")), start(None));
+        assert_eq!(start(Some("Be brief.\u{1c}")), start(Some("Be brief.")));
+    }
 }

@@ -1531,7 +1531,12 @@ fn without_thoughts(reply: &str) -> String {
 /// `str.strip` remove it. Python counts U+001C to U+001F as whitespace
 /// and Rust does not.
 fn strip(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+    s.trim_matches(is_space)
+}
+
+/// Whether Python's `strip` takes `c` for a space.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
 /// A conversation from a JSONL file.
