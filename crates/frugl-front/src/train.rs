@@ -293,8 +293,13 @@ pub(crate) fn lower_step(
                         Some(setting(&mut lw, &a.value, &t.name)?)
                     }
                     (_, Some(a), None) => Some(setting(&mut lw, &a.value, &t.name)?),
-                    // The call's value, which the step without a group returns.
-                    (_, Some(_), Some(_)) => None,
+                    // The call's value: a schedule is computed again, a
+                    // number is the scalar that the step without a group
+                    // fills.
+                    (_, Some(a), Some(_)) => match setting(&mut lw, &a.value, &t.name)? {
+                        v @ Val::Tensor(_) => Some(v),
+                        _ => None,
+                    },
                     (_, None, _) => {
                         if let Some((_, site)) = call {
                             return err(

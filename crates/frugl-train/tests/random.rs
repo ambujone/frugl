@@ -45,8 +45,12 @@ train t {
 "#;
 
 fn trainer() -> Trainer {
-    let m = frugl_front::compile(SRC)
-        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", SRC)));
+    trainer_of(SRC)
+}
+
+fn trainer_of(src: &str) -> Trainer {
+    let m = frugl_front::compile(src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", src)));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     Trainer::new(&m, &dir, None).unwrap()
 }
@@ -90,4 +94,21 @@ fn c_matches_the_interpreter_exactly() {
     assert!(got.iter().any(|l| l.val.is_some()));
     assert_eq!(native.env.params, interp.env.params);
     assert_eq!(native.env.states, interp.env.states);
+}
+
+/// A param group that sets another value follows the schedule of the
+/// learning rate, which has no default.
+#[test]
+fn a_group_follows_the_schedule() {
+    let lr = "AdamW(lr = 1e-2 * min(batch.step / 10.0, 1.0));";
+    let src = SRC.replace(lr, &lr.replace(");", ", wd = 0.1) with wd = 0.0 for out;"));
+    assert_ne!(src, SRC);
+    let grouped = trainer_of(&src).run::<f32>(RunOptions::new(10, 1), |_| {});
+    let one = trainer()
+        .run::<f32>(RunOptions::new(10, 1), |_| {})
+        .unwrap();
+    let grouped = grouped.unwrap();
+    // `emb` decays, so the losses part after the first update.
+    assert_eq!(grouped.losses[0], one.losses[0]);
+    assert_ne!(grouped.losses, one.losses);
 }
