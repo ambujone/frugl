@@ -2669,6 +2669,7 @@ impl Trainer {
         env: &Env<F>,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
+        sample::stride(&self.fwd)?;
         let shape = self.shape.to_vec();
         let mut model = Full {
             t: self,
