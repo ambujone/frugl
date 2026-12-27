@@ -85,6 +85,41 @@ pub fn prefer_huge_pages(ptr: *mut u8, bytes: usize) {
     let _ = (ptr, bytes);
 }
 
+/// Keeps the memory that `malloc` holds close to what is in use, for a program
+/// that runs for long with many threads. glibc gives each thread a heap of its
+/// own, up to eight for each core, and raises the size from which it maps a
+/// block after each large one, so its heaps keep what a few large requests took.
+/// Two heaps and a fixed size end both. The logits of a token stay below that
+/// size, as a new mapping for each would cost time.
+pub fn steady_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: c_int, value: c_int) -> c_int;
+        }
+        const M_MMAP_THRESHOLD: c_int = -3;
+        const M_ARENA_MAX: c_int = -8;
+        // SAFETY: both only set how `malloc` works from now on.
+        unsafe {
+            mallopt(M_ARENA_MAX, 2);
+            mallopt(M_MMAP_THRESHOLD, 4 << 20);
+        }
+    }
+}
+
+/// Gives the free pages of the heaps of glibc back to the system, such as what
+/// reading a tokenizer took.
+pub fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> c_int;
+        }
+        // SAFETY: it only gives back pages that hold no block.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 /// Frees a mapping.
 ///
 /// # Safety

@@ -6,3 +6,4 @@
 mod os;
 
 pub(crate) use os::*;
+pub use os::{steady_heap, trim_heap};
