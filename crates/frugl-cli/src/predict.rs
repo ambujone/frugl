@@ -1,17 +1,21 @@
 //! `frugl predict`: a file of new texts in and the same file with one more
-//! column out, the answer that a trained model gives to each text.
+//! column out, the answer that a trained model gives to each text. For a program
+//! with data in columns, new rows in and what the model predicts for each out.
 
 use crate::datafile::{self, INSIDE, Quotes, TEXTS, called, names_again, records, shared_system};
 use crate::help::unknown_option;
 use crate::job::{ends_in, lines, read_text};
-use crate::options::{Common, check_output, check_writable};
+use crate::options::{Backend, Common, check_output, check_writable};
+use crate::predicted::{predicted, prune};
 use crate::program::program_dir;
 use crate::right::{fields, label_tokens, meaning, reply_tokens};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
 use crate::{file_error, list, score, shell_arg};
 use frugl_front::Module;
+use frugl_ir::{DType, Node, NodeId, Op, Output};
 use frugl_train::{
     Conversation, Message, Role, Source, Stop, Template, TokenSampling, Trainer, last_learned,
+    safetensors, write_bytes,
 };
 use std::collections::HashMap;
 use std::io::Write;
@@ -213,12 +217,29 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             _ if o.parse(a, &mut rest)? => {}
             _ if a.starts_with('-') => return Err(unknown_option("predict", a)),
             _ if file.is_some() => {
-                return Err(format!("predict reads one file of texts, got `{a}` too"));
+                return Err(format!("predict reads one file, got `{a}` too"));
             }
             _ => file = Some(a.as_str()),
         }
     }
     let load = o.loaded("predict")?;
+    if m.train.as_ref().is_some_and(|t| !t.columns.is_empty()) {
+        if column.is_some() || o.tokenizer.is_some() || o.data.is_some() {
+            return Err(
+                "--text, --tokenizer and --data are for a model that reads texts. This program \
+                 reads the columns of its `batch` clause"
+                    .into(),
+            );
+        }
+        let (Some(file), Some(out)) = (file, out) else {
+            return Err(
+                "predict needs the new rows and a file for the predictions of a program that reads \
+                 `columns`: ROWS.safetensors -o OUT.safetensors"
+                    .into(),
+            );
+        };
+        return rows(o, (path, src, m), load, Path::new(file), out);
+    }
     let file = file.ok_or(
         "predict needs a file of new texts after the model: a table (CSV) or a .txt file with a text \
          on each line",
@@ -246,6 +267,58 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         }
     }
     table.end(file)
+}
+
+/// Writes what the model of the program `m` at `path`, with the text `src` and
+/// the params of `load`, predicts for each row of `file` to `out`.
+fn rows(
+    mut o: Common,
+    (path, src, m): (&str, &str, &Module),
+    load: &Path,
+    file: &Path,
+    out: &Path,
+) -> Result<(), String> {
+    check_output("-o", out, (path, m), &o, &[load, file])?;
+    check_writable(out)?;
+    o.pick_backend(false);
+    let t = o.trainer(path, src, m, false)?;
+    let mut g = t.fwd.clone();
+    let mut node = predicted(src, &g).map_err(|e| format!("{path}: {e}"))?;
+    let ty = g.ty(node).with_dtype(DType::F32);
+    if ty.shape.first() != Some(&t.shape[0]) {
+        return Err(format!(
+            "{path}: the loss compares a column with an array of the shape {:?}, which has no row \
+             for each of the {} rows of a batch: let the model give one",
+            ty.shape, t.shape[0]
+        ));
+    }
+    if g.ty(node).dtype != DType::F32 {
+        g.nodes.push(Node {
+            op: Op::Cast,
+            args: vec![node],
+            ty: ty.clone(),
+            origin: g.node(node).origin.clone(),
+        });
+        node = NodeId(g.nodes.len() as u32 - 1);
+    }
+    let name = COLUMN.to_string();
+    g.outputs = vec![Output { name, node }];
+    prune(&mut g);
+    let params = open_params(&t, load)?;
+    let (opts, weights) = (o.c_options(), o.step_weights(m));
+    let on = (o.backend != Some(Backend::Interp)).then(|| (&opts, o.device()));
+    let (values, n) = t.each_row(&g, file, params, weights, on, || o.compiling(&opts))?;
+    let shape = [&[n], &ty.shape[1..]].concat();
+    let mut bytes = Vec::new();
+    let column = safetensors::Out {
+        name: COLUMN.into(),
+        shape: shape.clone(),
+        data: Box::new(|| Ok(values.as_slice().into())),
+    };
+    safetensors::write(&mut bytes, &[], &[column]).map_err(|e| file_error(out, &e))?;
+    write_bytes(out, &bytes)?;
+    println!("wrote `{COLUMN}`, f32{shape:?}, to {}", out.display());
+    Ok(())
 }
 
 /// The conversations with answers that the program `path` trains on.
