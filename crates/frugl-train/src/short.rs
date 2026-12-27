@@ -88,9 +88,9 @@ impl Trainer {
     ///
     /// The replies of GRPO have no lengths before they are drawn. So the
     /// lengths are picked as if the longest reply of a group took from a
-    /// quarter to all of the most tokens of a reply. A group runs in the
+    /// quarter to all of the most tokens of a reply. A batch runs in the
     /// shortest step that holds it. If the plan stores activations in bf16 or
-    /// f16, every group runs in the step of `T` tokens. A group whose
+    /// f16, every batch runs in the step of `T` tokens. A group whose
     /// replies all score the same has no gradient, and its step only counts
     /// its targets, unless the program has dropout, whose masks go by the
     /// number of the batch.

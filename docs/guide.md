@@ -2866,7 +2866,9 @@ which takes longer. On an NVIDIA GPU some replies can then differ, because it
 computes more than 8 at once in 16 bits. A reply's advantage is how far its reward is
 above its group's mean, in standard deviations, and
 [`batch.adv`](language.md#the-train-block) weights each of its tokens by it.
-The step then trains on each group, padded to about its longest reply. A group
+The step then trains on replies of about the same length together, padded to
+about the longest of them. A loss with another number of the batch than the
+count of its targets, such as `max(batch.adv)`, keeps each group by itself. A group
 whose replies all score the same teaches nothing and the log counts these
 groups. With `accumulate` above 1 the step skips the work on them, except on the
 last group if all of them tie. A program with dropout or with a term in its loss
@@ -2893,7 +2895,7 @@ ones that go on. Before the first step the run also says how it trains short
 replies faster:
 
 ```
-a step reads each group of replies padded to 64, 72, 88, 104 or 128 tokens
+a step reads replies of about the same length padded to 64, 72, 88, 104 or 128 tokens
 ```
 
 Each line of the log shows the step's mean reward, the groups that tied and
