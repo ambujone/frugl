@@ -10,9 +10,11 @@ const PASSES: usize = 30;
 /// A pass that changes no weight of an example by more than this is the last.
 const CHANGE: f64 = 0.01;
 
-/// The most examples times labels, as it takes that long. This many take
-/// about 10 to 20 seconds.
-const MOST: usize = 4_000_000;
+/// The most weights to read in a pass, for all labels. This many take about
+/// 10 to 20 seconds. An example has one for each of its words and pairs of
+/// words and takes as long as [`EACH`] more, however short it is.
+const MOST: usize = 500_000_000;
+const EACH: usize = 80;
 
 /// The numbers of the words that a text has and how much each says. The
 /// squares add up to 1.
@@ -132,10 +134,14 @@ pub fn sort(examples: &[(&str, String)], asked: &[&str]) -> Option<Vec<String>> 
     let mut labels: Vec<&str> = examples.iter().map(|e| e.1.as_str()).collect();
     labels.sort_unstable();
     labels.dedup();
-    if examples.len() * labels.len() > MOST {
+    if examples.len() * EACH * labels.len() > MOST {
         return None;
     }
     let read: Vec<_> = examples.iter().map(|e| words(e.0)).collect();
+    let weights: usize = read.iter().map(|t| t.len() + EACH).sum();
+    if weights * labels.len() > MOST {
+        return None;
+    }
     let known = Known::new(&read);
     let texts: Vec<Text> = read.iter().map(|w| known.read(w)).collect();
     let asked: Vec<Text> = asked.iter().map(|t| known.read(&words(t))).collect();
@@ -196,7 +202,19 @@ mod tests {
         assert_eq!(sorted, ["music", "weather", "alarm"]);
         // A text of new words still gets a label.
         assert!(!sort(&examples, &["xyz"]).unwrap()[0].is_empty());
-        let many: Vec<_> = (0..2001).map(|i| ("a", i.to_string())).collect();
+        let many: Vec<_> = (0..3000).map(|i| ("a", i.to_string())).collect();
         assert!(sort(&many, &["a"]).is_none());
+    }
+
+    /// Long texts take as long as many short ones.
+    #[test]
+    fn long_texts_count_by_their_words() {
+        let text = |i: usize| (0..150).map(|k| format!("w{} ", k * (i + 1))).collect();
+        let texts: Vec<String> = (0..2000).map(text).collect();
+        let label = |i: usize| (i % 1000).to_string();
+        let all: Vec<_> = (texts.iter().enumerate())
+            .map(|(i, t)| (&t[..], label(i)))
+            .collect();
+        assert!(sort(&all, &["w1"]).is_none());
     }
 }
