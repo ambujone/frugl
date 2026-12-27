@@ -1,7 +1,7 @@
 //! The order of a training step graph and recomputation of forward values
 //! in the backward pass.
 
-use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Persistent, Phase, UnaryOp};
+use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Origin, Persistent, Phase, UnaryOp};
 pub(crate) use frugl_sched::is_view;
 use frugl_sched::{Target, compute_dtype, joined_gradients};
 
@@ -76,8 +76,8 @@ pub(crate) fn rewrite_mapped(
         .collect();
     let mut b = Builder {
         g,
-        nodes: Vec::with_capacity(g.nodes.len()),
-        update: Vec::with_capacity(g.nodes.len()),
+        nodes: Vec::with_capacity(2 * g.nodes.len()),
+        update: Vec::with_capacity(2 * g.nodes.len()),
         map: vec![None; g.nodes.len()],
         copy: vec![[None; 2]; g.nodes.len()],
         twice,
@@ -87,12 +87,13 @@ pub(crate) fn rewrite_mapped(
     for i in (0..g.nodes.len()).filter(|&i| fwd[i]) {
         let n = &g.nodes[i];
         let args = n.args.iter().map(|a| b.map[a.index()].unwrap()).collect();
-        b.map[i] = Some(b.push(n.clone(), args, false));
+        b.map[i] = Some(b.push(n, n.origin.clone(), args, false));
     }
     for i in (0..g.nodes.len()).filter(|&i| !fwd[i]) {
         let n = &g.nodes[i];
         let args = n.args.iter().map(|a| b.value(a.index(), true)).collect();
-        b.map[i] = Some(b.push(n.clone(), args, n.origin.phase == Phase::Update));
+        let update = n.origin.phase == Phase::Update;
+        b.map[i] = Some(b.push(n, n.origin.clone(), args, update));
     }
     let groups = match target {
         Target::Cuda | Target::CudaF16 { .. } => b.joined(),
@@ -143,6 +144,19 @@ pub(crate) fn is_costly(op: &Op) -> bool {
     }
 }
 
+/// A copy of `n` without the path of its scope, which only reports read.
+pub(crate) fn without_scope(n: &Node) -> Node {
+    Node {
+        op: n.op.clone(),
+        args: n.args.clone(),
+        ty: n.ty.clone(),
+        origin: Origin {
+            scope: String::new(),
+            ..n.origin
+        },
+    }
+}
+
 struct Builder<'g> {
     g: &'g Graph,
     /// Nodes in the order they are made, with arguments that index this
@@ -163,8 +177,14 @@ struct Builder<'g> {
 }
 
 impl Builder<'_> {
-    fn push(&mut self, n: Node, args: Vec<NodeId>, update: bool) -> NodeId {
-        self.nodes.push(Node { args, ..n });
+    /// Makes node `n` of the graph again, to read `args`.
+    fn push(&mut self, n: &Node, origin: Origin, args: Vec<NodeId>, update: bool) -> NodeId {
+        self.nodes.push(Node {
+            op: n.op.clone(),
+            args,
+            ty: n.ty.clone(),
+            origin,
+        });
         self.update.push(update);
         NodeId(self.nodes.len() as u32 - 1)
     }
@@ -189,13 +209,16 @@ impl Builder<'_> {
         for k in order {
             args[k] = self.value(n.args[k].index(), own);
         }
-        let mut copy = n.clone();
-        copy.origin.phase = Phase::Recompute;
-        copy.origin.scope = match n.origin.scope.strip_prefix("fwd") {
+        let scope = match n.origin.scope.strip_prefix("fwd") {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("recompute{rest}"),
             _ => format!("recompute/{}", n.origin.scope),
         };
-        let c = self.push(copy, args, false);
+        let origin = Origin {
+            phase: Phase::Recompute,
+            scope,
+            ..n.origin
+        };
+        let c = self.push(n, origin, args, false);
         if !self.each[i] {
             self.copy[i][own as usize] = Some(c);
         }
@@ -209,7 +232,8 @@ impl Builder<'_> {
         let (update, other): (Vec<usize>, Vec<usize>) =
             (0..self.nodes.len()).partition(|&i| self.update[i]);
         let order = [other, update].concat();
-        let (g, new) = finish(self.g, self.nodes.clone(), &order, |i| self.map[i].unwrap());
+        let nodes = self.nodes.iter().map(without_scope).collect();
+        let (g, new) = finish(self.g, nodes, &order, |i| self.map[i].unwrap());
         let mut made = vec![0; g.nodes.len()];
         for (i, n) in new.iter().enumerate() {
             if let Some(n) = n {
