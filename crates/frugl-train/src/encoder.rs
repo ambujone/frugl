@@ -7,6 +7,7 @@ use crate::{COptions, Device, Vision, Weights, native};
 use frugl_front::Function;
 use frugl_image::Rgb;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// The values of an input of a program.
@@ -49,14 +50,19 @@ impl Vision {
         compiling: impl FnOnce(),
     ) -> Result<Picture, String> {
         self.see_with(picture, weights, |f, params, inputs| {
-            native::run_once(
+            let mut inputs: HashMap<_, _> = inputs.into_iter().collect();
+            let values = (f.graph.inputs.iter())
+                .map(|i| inputs.remove(i.name.as_str()))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("internal error: no such input")?;
+            native::with_graph(
                 &f.graph,
                 params,
-                inputs,
                 opts,
                 device,
                 store,
                 Box::new(compiling),
+                |run| run(&values),
             )
         })
     }
