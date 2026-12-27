@@ -82,3 +82,10 @@ program read a value of the test year.
 
 On the validation year: last week 9.12%, ridge 2.98%, trees 2.55%, operators
 3.86%, operators without their offset 2.25%, the model 2.08% (seed 0).
+
+Settled before the opening: the model is `examples/grid/grid.frugl` as committed,
+with seeds 0 to 4. The simple methods are `grid_simple.py`, where the trees reach
+2.485% on the validation year. The open forecasting model is
+[chronos-3-synth-small](https://huggingface.co/amazon/chronos-3-synth-small),
+created 2026-12-18, Apache-2.0, asked by `grid_chronos.py` for every 6th day of
+the test year because it is slow on this CPU. It is reported and not a mark.
