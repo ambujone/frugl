@@ -522,77 +522,112 @@ impl Automaton {
         end
     }
 
+    /// Reads a number without bounds, an integer if `kind` says so.
+    fn any_number(&mut self, from: u32, kind: &str) -> u32 {
+        match kind {
+            "integer" => self.integer(from),
+            _ => self.number(from),
+        }
+    }
+
     /// Reads a number within `b`, as an integer or with a fraction that is not
-    /// 0.
-    fn number_within(&mut self, from: u32, b: &Bounds) -> u32 {
+    /// 0. `None` if there is none.
+    fn number_within(&mut self, from: u32, b: &Bounds) -> Option<u32> {
+        if b.low.of > b.high.of {
+            return None;
+        }
         let end = self.state();
+        // Up to 0, 1, 2 and more digits, first any and then with one above 0.
+        let mut free = [vec![end], vec![self.state()]];
+        for _ in 0..DIGITS {
+            let (any, some) = (self.state(), self.state());
+            let (last, zero) = (free[0][free[0].len() - 1], free[1][free[1].len() - 1]);
+            self.skip(any, end);
+            self.byte(any, b'0', b'9', last);
+            self.byte(some, b'0', b'0', zero);
+            self.byte(some, b'1', b'9', last);
+            free[0].push(any);
+            free[1].push(some);
+        }
+        let mut some = false;
         if b.high.of > 0.0 {
             let low = Edge::new(b.low.of.max(0.0), b.low.open);
-            self.fractions(from, &low, &b.high, end);
+            some |= self.fractions(from, &low, &b.high, &free);
         }
         if b.low.of < 0.0 {
             let minus = self.text(from, "-");
             let high = Edge::new((-b.high.of).max(0.0), b.high.open);
-            self.fractions(minus, &high, &Edge::new(-b.low.of, b.low.open), end);
+            some |= self.fractions(minus, &high, &Edge::new(-b.low.of, b.low.open), &free);
         }
         if b.least <= b.most {
             let integer = self.integer_within(from, b.least, b.most);
             self.skip(integer, end);
+            some = true;
         }
-        end
+        some.then_some(end)
     }
 
     /// Reads a number that is no integer from `low` to `high`, neither below
-    /// 0, up to the state `end`.
-    fn fractions(&mut self, from: u32, low: &Edge, high: &Edge, end: u32) {
+    /// 0, and says whether there is one. `free` is that of `fraction`.
+    fn fractions(&mut self, from: u32, low: &Edge, high: &Edge, free: &[Vec<u32>; 2]) -> bool {
         let ((a, least), (b, most)) = (low.digits(), high.digits());
         // Without digits the fraction is 0, which is an integer.
         let open = low.open || least.is_empty();
         let whole = self.text(from, &format!("{a}."));
         if a == b {
-            return self.fraction(whole, (&least, open), Some((&most, high.open)), DIGITS, end);
+            return self.fraction(
+                whole,
+                (&least, open),
+                Some((&most, high.open)),
+                DIGITS,
+                free,
+            );
         }
-        self.fraction(whole, (&least, open), None, DIGITS, end);
+        let mut some = self.fraction(whole, (&least, open), None, DIGITS, free);
         if a + 1 < b {
             let whole = self.state();
             self.whole_within(from, a + 1, b - 1, whole);
             let point = self.text(whole, ".");
-            self.fraction(point, (b"", true), None, DIGITS, end);
+            some |= self.fraction(point, (b"", true), None, DIGITS, free);
         }
         let whole = self.text(from, &format!("{b}."));
-        self.fraction(whole, (b"", true), Some((&most, high.open)), DIGITS, end);
+        some | self.fraction(whole, (b"", true), Some((&most, high.open)), DIGITS, free)
     }
 
-    /// Reads up to `left` more digits of a fraction up to the state `end`. It
-    /// is not below the digits `least` and not above those of `most`, if there
-    /// are any, and not equal to one that comes with true.
+    /// Reads up to `left` more digits of a fraction and says whether there is
+    /// one. It is not below the digits `least` and not above those of `most`, if
+    /// there are any, and not equal to one that comes with true. `free` has the
+    /// states that read what has no bounds, by whether a digit has to be above 0
+    /// and by how many are left. The first of them is the end.
     fn fraction(
         &mut self,
         from: u32,
         (least, above): (&[u8], bool),
         most: Option<(&[u8], bool)>,
         left: usize,
-        end: u32,
-    ) {
-        if left == 0 {
-            return;
+        free: &[Vec<u32>; 2],
+    ) -> bool {
+        if least.is_empty() && most.is_none() {
+            self.skip(from, free[usize::from(above)][left]);
+            return left > 0 || !above;
         }
-        if (least, above, most) == (b"", false, None) {
-            let last = self.digits(from, left);
-            return self.skip(last, end);
+        let zero = |digits: &[u8]| digits.iter().all(|&d| d == b'0');
+        if left == 0 || (above && most.is_some_and(|m| zero(m.0))) {
+            return false;
         }
         let split = |digits: &'_ [u8]| digits.split_first().map_or(b'0', |d| *d.0);
-        let zero = |digits: &[u8]| digits.iter().all(|&d| d == b'0');
         let (a, b) = (split(least), most.map_or(b':', |m| split(m.0)));
         let least = least.get(1..).unwrap_or_default();
         let most = most.map(|(m, below)| (m.get(1..).unwrap_or_default(), below));
+        let mut some = false;
         let mut go = |first, last, low: (&[u8], bool), high: Option<(&[u8], bool)>| {
             let next = self.state();
             self.byte(from, first, last, next);
             if !low.1 && zero(low.0) && high.is_none_or(|(m, below)| !below || !zero(m)) {
-                self.skip(next, end);
+                self.skip(next, free[0][0]);
+                some = true;
             }
-            self.fraction(next, low, high, left - 1, end);
+            some |= self.fraction(next, low, high, left - 1, free);
         };
         if a < b {
             go(a, a, (least, above), None);
@@ -605,6 +640,7 @@ impl Automaton {
             Some(_) if a < b => go(b, b, (b"", false), most),
             _ => {}
         }
+        some
     }
 
     /// Reads one of `texts`.
@@ -730,15 +766,21 @@ impl Automaton {
                 Ok(Some(b)) if kind == "integer" && b.least <= b.most => {
                     Ok(self.integer_within(from, b.least, b.most))
                 }
-                Ok(Some(b)) if kind == "number" && b.takes_a_number() => {
-                    Ok(self.number_within(from, &b))
+                Ok(Some(b)) => {
+                    let end = match kind {
+                        "number" => self.number_within(from, &b),
+                        _ => None,
+                    };
+                    match end {
+                        Some(end) => Ok(end),
+                        None if within.unknown == Unknown::Refuse => Err(format!(
+                            "no {kind} of up to {DIGITS} digits is within its bounds"
+                        )),
+                        None => Ok(self.any_number(from, kind)),
+                    }
                 }
-                Ok(Some(_)) if within.unknown == Unknown::Refuse => Err(format!(
-                    "no {kind} of up to {DIGITS} digits is within its bounds"
-                )),
                 Err(e) if within.unknown == Unknown::Refuse => Err(e),
-                _ if kind == "integer" => Ok(self.integer(from)),
-                _ => Ok(self.number(from)),
+                _ => Ok(self.any_number(from, kind)),
             },
             "boolean" => self.one_of(from, ["true", "false"].map(String::from)),
             "null" => Ok(self.text(from, "null")),
@@ -1083,13 +1125,6 @@ struct Bounds {
     high: Edge,
 }
 
-impl Bounds {
-    fn takes_a_number(&self) -> bool {
-        let (low, high) = (self.low, self.high);
-        low.of < high.of || (low.of == high.of && !low.open && !high.open)
-    }
-}
-
 /// A bound of a number, which takes the bound itself if it is not `open`.
 #[derive(Clone, Copy)]
 struct Edge {
@@ -1258,13 +1293,14 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
     if any && missing.is_none() {
         return Ok(None);
     }
-    // One that is required and not described takes any value.
+    // One that is required and not described takes what any other name does.
     static ANY: Json = Json::Obj(Vec::new());
+    let other = (schema.get("additionalProperties")).filter(|v| matches!(v, Json::Obj(_)));
     let mut more: Vec<Property> = Vec::new();
     if !closed {
         let mut known = known;
         let names = required.iter().filter(|r| known.insert(r));
-        more.extend(names.map(|r| (*r, &ANY, true)));
+        more.extend(names.map(|r| (*r, other.unwrap_or(&ANY), true)));
     }
     let required: HashSet<&str> = required.into_iter().collect();
     let list = list.iter();
@@ -1399,6 +1435,10 @@ mod tests {
             (r#""minimum": 0, "maximum": 1"#, 0.0..=1.0),
             (r#""minimum": 0.5, "maximum": 0.5"#, 0.5..=0.5),
             (r#""minimum": 9.95"#, 9.95..=1e18),
+            (
+                r#""minimum": 0.123, "maximum": 0.1234567"#,
+                0.123..=0.1234567,
+            ),
         ] {
             let (least, most) = (*inside.start(), *inside.end());
             let exclusive = rules
@@ -1430,7 +1470,25 @@ mod tests {
                         assert_eq!(a.reads(&text), want, "{rules}: {text}");
                     }
                 }
-                assert!(a.states.len() < 3000, "{} states", a.states.len());
+                assert!(a.states.len() < 800, "{} states", a.states.len());
+            }
+        }
+        // What has more digits is not within them, so a call does not get stuck.
+        for rules in [
+            r#""exclusiveMinimum": 0, "maximum": 1e-19"#,
+            r#""minimum": 0.0012345678901234567, "maximum": 0.0012345678901234567"#,
+            r#""minimum": 2, "maximum": 1"#,
+        ] {
+            let schema =
+                Json::parse(format!(r#"{{"type": "number", {rules}}}"#).as_bytes()).unwrap();
+            for unknown in [Unknown::Refuse, Unknown::Open] {
+                let mut a = Automaton::default();
+                let start = a.state();
+                let end = a.value(start, &schema, &Within::new(&schema, unknown));
+                assert_eq!(end.is_err(), unknown == Unknown::Refuse, "{rules}");
+                let Ok(end) = end else { continue };
+                a.states[end as usize].ends = true;
+                assert!(a.reads("7"), "{rules}");
             }
         }
     }
@@ -1443,6 +1501,11 @@ mod tests {
         for (parameters, yes, no) in [
             (
                 r#"{"type": "object", "additionalProperties": {"type": "integer"}}"#,
+                "<parameter=a>\n5\n</parameter>\n",
+                "<parameter=a>\nx\n</parameter>\n",
+            ),
+            (
+                r#"{"type": "object", "additionalProperties": {"type": "integer"}, "required": ["a"]}"#,
                 "<parameter=a>\n5\n</parameter>\n",
                 "<parameter=a>\nx\n</parameter>\n",
             ),

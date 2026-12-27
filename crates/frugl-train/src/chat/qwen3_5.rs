@@ -160,7 +160,7 @@ mod tests {
             (call, false),
             ("Hi.\n<function=f>", true),
         ] {
-            assert_eq!(template.in_call(text), want, "{text}");
+            assert_eq!(template.in_call(text, &[]), want, "{text}");
         }
     }
 

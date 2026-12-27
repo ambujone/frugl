@@ -1368,12 +1368,10 @@ impl Template {
     }
 
     /// Whether the reply `text` so far ends in a call.
-    pub fn in_call(&self, text: &str) -> bool {
-        let rest = text
-            .rsplit_once("</tool_call>")
-            .map_or(text, |(_, rest)| rest);
-        let first = rest.len() == text.len() && self.tags().is_some() && text.starts_with(BARE);
-        first || self.call_starts().iter().any(|s| rest.contains(&s[..]))
+    pub fn in_call(&self, text: &str, tools: &[String]) -> bool {
+        // An argument can hold the text of the end, so only one that reads ends
+        // the call.
+        self.read_reply(text, tools).is_err()
     }
 
     /// The reply that a model wrote as `text`, with the tool calls in it.
