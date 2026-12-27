@@ -1098,6 +1098,10 @@ impl<'a> Lowerer<'a> {
                 self.write_type(n, &model.decl.params[i].ty);
                 Ok(Val::Tensor(n))
             }
+            Val::Batch(_) if name.name == "step" => {
+                let [step, _] = self.step_number(name.span)?;
+                Ok(Val::Tensor(step))
+            }
             Val::Batch(fields) => match fields.iter().find(|(f, _)| *f == name.name) {
                 Some((_, n)) => Ok(Val::Tensor(*n)),
                 None if self.columns => {
@@ -1908,6 +1912,48 @@ impl<'a> Lowerer<'a> {
                 let ty = TensorType::new(DType::F32, shape);
                 self.constant(Num::Int(v), ty, span).map(Val::Tensor)
             }
+            "stop_gradient" => {
+                if self.phase == Phase::Update {
+                    return err(f.span, "`step` takes no gradient, leave `stop_gradient` out");
+                }
+                self.arity(f, args, 1, 1, &[])?;
+                match self.expr(pos[0])? {
+                    Val::Num(n) => Ok(Val::Num(n)),
+                    v => {
+                        let x = self.want_float(v, pos[0].span, "`stop_gradient`")?;
+                        self.emit(Op::StopGradient, &[x], None, span).map(Val::Tensor)
+                    }
+                }
+            }
+            "rand" | "randn" => {
+                if self.phase == Phase::Update {
+                    return err(f.span, format!("`{name}` cannot be used in `step`"));
+                }
+                self.arity(f, args, 1, usize::MAX, &[])?;
+                let mut shape = Vec::new();
+                for e in &pos {
+                    shape.push(self.dim(e)?);
+                }
+                let ty = TensorType::new(DType::F32, shape);
+                let u = self.uniform(&ty, f.span, span)?;
+                if name == "rand" {
+                    return Ok(Val::Tensor(u));
+                }
+                // Box and Muller: two uniform numbers give a normal one.
+                // `1 - u` is above 0, so its log is finite.
+                let v = self.uniform(&ty, f.span, span)?;
+                let one = self.constant(Num::Int(1), ty.clone(), span)?;
+                let above = self.emit(Op::Binary(BinaryOp::Sub), &[one, u], None, span)?;
+                let log = self.emit(Op::Unary(UnaryOp::Log), &[above], None, span)?;
+                let m2 = self.constant(Num::Int(-2), ty.clone(), span)?;
+                let r2 = self.emit(Op::Binary(BinaryOp::Mul), &[m2, log], None, span)?;
+                let r = self.emit(Op::Unary(UnaryOp::Sqrt), &[r2], None, span)?;
+                let turn = self.constant(Num::Float(2.0 * std::f64::consts::PI), ty, span)?;
+                let angle = self.emit(Op::Binary(BinaryOp::Mul), &[turn, v], None, span)?;
+                let cos = self.emit(Op::Unary(UnaryOp::Cos), &[angle], None, span)?;
+                self.emit(Op::Binary(BinaryOp::Mul), &[r, cos], None, span)
+                    .map(Val::Tensor)
+            }
             "normal" | "zeros" | "ones" => err(
                 f.span,
                 match name {
@@ -2123,7 +2169,8 @@ impl<'a> Lowerer<'a> {
                 return err(
                     span,
                     format!(
-                        "`dropout` reads the step number, which the optimizer names `{n}`, but `{n}` is already a param or an input: rename one of them"
+                        "`{}` reads the step number, which the optimizer names `{n}`, but `{n}` is already a param or an input: rename one of them",
+                        self.cx.text(span)
                     ),
                 );
             }
@@ -2141,6 +2188,16 @@ impl<'a> Lowerer<'a> {
         let n = [self.scalar(&name, span)?, self.scalar(dropout::SEED, span)?];
         self.step = Some(n);
         Ok(n)
+    }
+
+    /// Uniform random numbers in `[0, 1)` of type `ty`, other ones at each
+    /// call, each step and with each seed of the run. They share the seeds
+    /// of `dropout`, so no two of them make the same numbers.
+    fn uniform(&mut self, ty: &TensorType, at: Span, span: Span) -> R<NodeId> {
+        let [step, run] = self.step_number(at)?;
+        let seed = self.dropouts;
+        self.dropouts += 1;
+        self.emit(Op::Random { seed }, &[step, run], Some(ty.clone()), span)
     }
 
     /// Whether `e` is the `keep` flag of a reduction, rather than a value
