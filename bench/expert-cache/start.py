@@ -33,7 +33,8 @@ import urllib.request
 MODEL = "Qwen/Qwen4-35B-A3B-FP8"
 # Created 2024-10-31. It only shows that every command runs.
 TINY = "HuggingFaceTB/SmolLM2-135M-Instruct"
-BASE = "cdea77f9cedd425065d3c9b28dee32e40a485ba3"
+# main before frugl kept rounded weights.
+BASE = "9140efd71ed97665f28aee8c2462a1d945251684"
 OPTIONS = ["--weights", "q4", "--context", "1024", "--backend", "cuda", "--budget", "13GiB"]
 PROMPTS = [
     "An invoice of 1,240 euros has 2% off within 10 days. What do I pay on day 7?",

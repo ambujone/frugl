@@ -53,4 +53,12 @@ What a start of the whole model reads, worked out from the headers of its files:
 The first start also writes those 19.7 GB before its first answer. The small
 copy went to a fast disk, so only the T4 shows this mark for the whole model.
 
-The run on a T4 has not happened yet.
+The whole model on 2 cores without a GPU, `--backend c`, each start on another
+machine that had read none of the files, both read from a network disk:
+
+| Start | First token | Read |
+|---|---|---|
+| First, with the write of 19.7 GB | 176.5 s | 37.90 GB |
+| Second | 43.9 s | 19.75 GB |
+
+Both wrote the same four texts of 64 tokens. The run on a T4 has not happened yet.
