@@ -624,8 +624,8 @@ const LOOK: Duration = Duration::from_millis(200);
 /// first prompt or to write a long tool call.
 const PING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
-/// How long a stream waits for its turn before it begins with pings. An error after that is an event of the stream and has
-/// no status of its own.
+/// How long a stream waits for its turn before it begins with pings. An error
+/// after that is an event of the stream and has no status of its own.
 const QUEUED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
 /// The start of a response that is a stream.
@@ -660,6 +660,8 @@ fn write_parts(
     let mut wrote = None;
     // Whether the stream began before its first part, and since when it waits.
     let (mut early, came) = (false, Instant::now());
+    // Whether it had an event of the reply.
+    let mut told = false;
     loop {
         let mut part = parts.recv_timeout(LOOK);
         if early
@@ -672,7 +674,10 @@ fn write_parts(
         match part {
             Ok(part) if conn.write_all(&part).is_err() => return,
             Ok(part) if part.is_empty() => {}
-            Ok(_) => (begun, wrote) = (true, Some(Instant::now())),
+            Ok(part) => {
+                (begun, wrote) = (true, Some(Instant::now()));
+                told |= part != STREAM.as_bytes();
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -709,7 +714,7 @@ fn write_parts(
         }
         if ping {
             wrote = Some(Instant::now());
-            if conn.write_all(api.ping().as_bytes()).is_err() {
+            if conn.write_all(api.ping(told).as_bytes()).is_err() {
                 return;
             }
         }
@@ -955,15 +960,17 @@ impl Api {
         }
     }
 
-    /// What a stream sends when it has nothing to say. Codex counts only
-    /// events, so its API has one of OpenAI's for this. The clients of chat
-    /// completions read each event as a part of the reply and skip a comment.
-    fn ping(self) -> String {
+    /// What a stream sends when it has nothing to say, and whether it had an
+    /// event before. Codex counts only events, so its API has one of OpenAI's
+    /// for this, but their client in Python fails if it comes first. The
+    /// clients of chat completions read each event as a part of the reply and
+    /// skip a comment.
+    fn ping(self, told: bool) -> String {
         match self {
-            Api::OpenAi => ": ping\n\n".into(),
-            Api::Responses => {
+            Api::Responses if told => {
                 "event: keepalive\ndata: {\"type\":\"keepalive\",\"sequence_number\":0}\n\n".into()
             }
+            Api::OpenAi | Api::Responses => ": ping\n\n".into(),
             Api::Anthropic => messages::event("ping", ""),
         }
     }
@@ -2193,12 +2200,16 @@ impl Call<'_> {
     /// Answers with the error `e` that ended the reply.
     fn fail(mut self, e: String) {
         eprintln!("request {}: error: {e}", self.n);
-        let e = ApiError::new(500, e);
+        self.refuse(ApiError::new(500, e));
+    }
+
+    /// Sends the error `e` in place of the rest of the reply.
+    fn refuse(&mut self, e: ApiError) {
         let api = self.request.api;
         match (self.request.stream, api) {
             (true, Api::OpenAi) => self.chunk(&e.json(api)),
             (true, Api::Responses) => {
-                self.send(responses::failed(&e.message, "server_error").into())
+                self.send(responses::failed(&e.message, e.code.unwrap_or("server_error")).into())
             }
             (true, Api::Anthropic) => {
                 self.send(format!("event: error\ndata: {}\n\n", e.json(api)).into())
@@ -2220,6 +2231,24 @@ impl Call<'_> {
         let said = self.run.is_none().then_some(n);
         let cut = end != End::Stop && text.hit.is_none();
         let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said, cut);
+        // A call that the context has no room for. An agent that knows sums the
+        // conversation up and goes on, where a reply that just ends stops it.
+        // Anthropic has a stop reason for it.
+        let lost = calls.is_empty() && content_text.len() < text.text.len();
+        if end == End::Context && cut && lost && r.api != Api::Anthropic {
+            let mut e = ApiError::new(
+                400,
+                format!(
+                    "This model's maximum context length is {} tokens, and the tool call of its \
+                     reply does not fit: make the messages shorter or start frugl serve with a \
+                     larger --context",
+                    prompt + written
+                ),
+            );
+            e.code = Some("context_length_exceeded");
+            self.refuse(e);
+            return self.log("length", cached, read);
+        }
         // The tokens of a stop string or of tool calls are not content.
         if text.hit.is_some() || content_text.len() < text.text.len() {
             self.logprobs.tokens.retain(|t| t.0 < content_text.len());
@@ -4027,13 +4056,20 @@ mod tests {
         // Half a call is none, and the client gets to know why.
         for part in ["Hm.\n<tool_call>\n{\"name\": \"get", "Hm.\n<tool_ca"] {
             let n = tk.encoder().encode(part).unwrap().len();
-            let short = stream.replace(r#""max_tokens": 200"#, &format!(r#""max_tokens": {n}"#));
+            let short = stream.trim_end_matches('}').to_string();
+            let short = format!(r#"{short}, "max_tokens": {n}}}"#);
             let whole = format!("{part}ll>x");
             let out = answer_with(&model, &mut context, &mut read, &short, &whole);
             let (content, finish) = streamed(&out);
             assert_eq!((&content.concat()[..], &finish[..]), ("Hm.", "length"));
             assert!(!out.contains(r#""tool_calls":"#), "{out}");
         }
+        // One that the context cuts is an error that agents know.
+        let endless = "Hm.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"";
+        let out = answer_with(&model, &mut context, &mut read, &stream, endless);
+        assert_eq!(streamed(&out).0.concat(), "Hm.");
+        let code = r#""code":"context_length_exceeded""#;
+        assert!(out.contains(code) && !out.contains("[DONE]"), "{out}");
         // Without tools the model's text is all content.
         let none = format!(r#"{{"messages": [{ask}], "tools": [{tool}], "tool_choice": "none"}}"#);
         let out = answer_with(&model, &mut context, &mut read, &none, call);
@@ -4264,6 +4300,28 @@ mod tests {
             std::io::Read::read_to_string(&mut client, &mut got).unwrap();
             assert_eq!(got, format!("{STREAM}{ping}{then}"));
         }
+    }
+
+    /// OpenAI's client in Python takes no event of the Responses API before
+    /// the first of the reply.
+    #[test]
+    fn a_response_starts_with_its_own_event() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        let (out, parts) = mpsc::sync_channel(BEHIND);
+        let writer =
+            std::thread::spawn(move || write_parts(conn, parts, true, Some(Api::Responses)));
+        std::thread::sleep(QUEUED + PING / 2);
+        out.send(STREAM.into()).unwrap();
+        out.send(b"created\n".to_vec()).unwrap();
+        std::thread::sleep(PING + PING / 2);
+        drop(out);
+        writer.join().unwrap();
+        let mut got = String::new();
+        std::io::Read::read_to_string(&mut client, &mut got).unwrap();
+        let keep = Api::Responses.ping(true);
+        assert_eq!(got, format!("{STREAM}: ping\n\ncreated\n{keep}"));
     }
 
     /// Errors on Anthropic's paths have Anthropic's form.
@@ -4563,12 +4621,13 @@ mod tests {
         let tool = r#", "tools": [{"type": "function", "function": {"name": "f"}}]"#;
         let call = "Ok.\n<tool_call>\n{\"name\": \"f\", \"arguments\": {}}\n</tool_call>";
         let bad = "Ok.\n<tool_call>\n</tool_call>";
+        let short = format!(r#"{tool}, "max_tokens": 50"#);
         for (members, reply, want) in [
             (r#", "max_tokens": 2"#, "a\u{e9}", &b"a\xc3"[..]),
             (r#", "stop": "END""#, "Hi ENEND x", b"Hi EN"),
             (r#", "stop": "a""#, "abc", b""),
             (tool, call, b"Ok."),
-            (tool, bad, b"Ok."),
+            (&short, bad, b"Ok."),
             ("", "", b""),
         ] {
             let out = ask(&format!("{on}{members}"), reply);
