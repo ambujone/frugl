@@ -767,13 +767,18 @@ impl Hub {
 
     /// Starts curl with `args`. It follows redirects, prints only errors
     /// and writes the HTTP status to stdout. It gives up on a connection
-    /// that takes 30 seconds to open or sends nothing for 60. The token
+    /// that takes 30 seconds to open or sends nothing for `wait`. The token
     /// goes in through stdin, so it is not in the command line that other
     /// users can see, and curl sends it only to the endpoint, not to the
     /// hosts it is redirected to.
     /// With the lock `held` on the folder that curl writes to, no other frugl
     /// writes there until curl has ended, also if something kills this one.
-    fn curl(&self, args: &[&std::ffi::OsStr], held: Option<&File>) -> Result<Child, Miss> {
+    fn curl(
+        &self,
+        args: &[&std::ffi::OsStr],
+        wait: Duration,
+        held: Option<&File>,
+    ) -> Result<Child, Miss> {
         if var("HF_HUB_OFFLINE").is_some_and(|v| is_on(&v)) {
             return Err(Miss::NotAsked(
                 "HF_HUB_OFFLINE is set, so frugl downloads nothing".into(),
@@ -783,7 +788,8 @@ impl Hub {
         // Without --globoff a file name with [1-9] or {a,b} is many URLs.
         c.args(["--location", "--silent", "--show-error", "--globoff"])
             .args(["--connect-timeout", "30"])
-            .args(["--speed-limit", "1", "--speed-time", "60"])
+            .args(["--speed-limit", "1", "--speed-time"])
+            .arg(wait.as_secs().to_string())
             .args(["--user-agent", concat!("frugl/", env!("CARGO_PKG_VERSION"))])
             .args(["--write-out", "\n%{http_code}"])
             .args(args)
@@ -818,18 +824,24 @@ impl Hub {
     /// What the API answers at `path`: the HTTP status and the body.
     pub fn ask(&self, path: &str) -> Result<(String, Vec<u8>), Miss> {
         let url = format!("{}/api/{path}", self.endpoint);
-        let out = self
-            .curl(&[url.as_ref()], None)?
-            .wait_with_output()
-            .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
-        let mut body = out.stdout;
-        let at = body.iter().rposition(|&b| b == b'\n').unwrap_or(0);
-        let status = http_status(&body.split_off(at));
+        let mut tries = 0;
+        let (status, body, stderr) = loop {
+            let out = self
+                .curl(&[url.as_ref()], PATIENT, None)?
+                .wait_with_output()
+                .map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+            let mut body = out.stdout;
+            let at = body.iter().rposition(|&b| b == b'\n').unwrap_or(0);
+            let status = http_status(&body.split_off(at));
+            if !waits(&status, &mut tries) {
+                break (status, body, out.stderr);
+            }
+        };
         match status.as_str() {
             "000" | "" => Err(Miss::Offline(format!(
                 "could not reach {}: {}. Check the internet connection and run this again",
                 self.endpoint,
-                curl_error(&out.stderr)
+                curl_error(&stderr)
             ))),
             _ => Ok((status, body)),
         }
@@ -998,7 +1010,8 @@ impl Hub {
 
     /// Runs curl to download `file` to `part`, resuming from the bytes
     /// that `part` has, and shows how far it got. A transfer that stalls
-    /// or loses its connection resumes up to [`RETRIES`] times.
+    /// or loses its connection goes on with a new one. It ends after
+    /// [`RETRIES`] new ones in a row that bring nothing.
     fn get(
         &self,
         id: &str,
@@ -1009,16 +1022,32 @@ impl Hub {
         held: &File,
     ) -> Result<(), Miss> {
         let url = format!("{}/{id}/resolve/{}/{file}", self.endpoint, repo.sha);
-        let mut tries = 0;
+        let have = || std::fs::metadata(part).map_or(0, |m| m.len());
+        let (mut tries, mut wait) = (0, STALL);
         let out = loop {
-            let out = self.transfer(file, part, size, &url, held)?;
-            let resumes = resumes(out.status.code(), &http_status(&out.stdout));
+            let before = have();
+            let out = self.transfer(file, part, size, &url, wait, held)?;
+            let http = http_status(&out.stdout);
+            if waits(&http, &mut tries) {
+                continue;
+            }
+            let resumes = resumes(out.status.code(), &http);
+            let got = have();
+            // A server that sent nothing at all may need longer to start.
+            (tries, wait) = match got > before {
+                true => (0, STALL),
+                false => (tries, PATIENT),
+            };
             if out.status.success() || !resumes || tries == RETRIES {
                 break out;
             }
             tries += 1;
-            eprintln!("  {file} stopped: {}. Resuming", curl_error(&out.stderr));
-            std::thread::sleep(Duration::from_secs(3));
+            let of = size.map_or(String::new(), |n| format!(" of {}", megabytes(n)));
+            eprintln!(
+                "  {file}: {}{of} are here and the rest follows over a new connection",
+                megabytes(got)
+            );
+            std::thread::sleep(Duration::from_secs(1 + 2 * u64::from(got == before)));
         };
         let status = out.status;
         if status.success() {
@@ -1061,11 +1090,13 @@ impl Hub {
         part: &Path,
         size: Option<u64>,
         url: &str,
+        wait: Duration,
         held: &File,
     ) -> Result<std::process::Output, String> {
         let args = ["--fail", "--continue-at", "-", "--output"].map(std::ffi::OsStr::new);
         let mut child = self.curl(
             &[&args[..], &[part.as_os_str(), url.as_ref()]].concat(),
+            wait,
             Some(held),
         )?;
         let terminal = std::io::stderr().is_terminal();
@@ -1125,9 +1156,28 @@ fn curl_error(stderr: &[u8]) -> String {
     line.trim().to_string()
 }
 
-/// How many times a download that stalls or loses its connection resumes
-/// before frugl gives up.
+/// How many new connections in a row may bring nothing before frugl gives up
+/// on a download.
 const RETRIES: u32 = 3;
+
+/// How long a download that runs may send nothing before frugl takes a new
+/// connection, and how long one may that has sent nothing yet.
+const STALL: Duration = Duration::from_secs(10);
+const PATIENT: Duration = Duration::from_secs(60);
+
+/// Whether the answer `http` asks for a break, as Hugging Face does after many
+/// downloads from one network, or the server has a short problem. Then this waits, each time longer, and counts it
+/// in `tries`.
+fn waits(http: &str, tries: &mut u32) -> bool {
+    if !matches!(http, "429" | "500" | "502" | "503" | "504") || *tries == RETRIES {
+        return false;
+    }
+    *tries += 1;
+    let seconds = 20 * u64::from(*tries);
+    eprintln!("  the server is busy, so frugl goes on in {seconds} seconds");
+    std::thread::sleep(Duration::from_secs(seconds));
+    true
+}
 
 /// The HTTP status that curl writes to `stdout` after the body.
 fn http_status(stdout: &[u8]) -> String {
@@ -1146,7 +1196,8 @@ fn is_error(http: &str) -> bool {
 /// macOS, end it with 56 as if the connection broke.
 fn resumes(code: Option<i32>, http: &str) -> bool {
     // 6, 7 and 35: no connection. 18: the server closed it early. 28: no
-    // bytes for 60 seconds. 16, 52, 55, 56 and 92: the connection broke.
+    // bytes for as long as curl was told to wait. 16, 52, 55, 56 and 92: the
+    // connection broke.
     !is_error(http) && matches!(code, Some(6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92))
 }
 
