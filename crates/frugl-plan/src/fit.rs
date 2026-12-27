@@ -1,7 +1,7 @@
 //! Fitting a training step into a memory budget.
 
 use crate::bound::Bound;
-use crate::cut::{Tier, choose};
+use crate::cut::{Tier, choose_apart, stops};
 use crate::host::{self, Hosted};
 use crate::inline::inline;
 use crate::live::aligned;
@@ -43,6 +43,13 @@ pub struct Recompute {
     /// its own backward pass. One copy for both would be whole while the rest
     /// of the layer runs.
     pub twice: Vec<Option<u16>>,
+    /// Those of `all` that recompute a short stretch at a time, such as one
+    /// sublayer, and keep the values between the stretches. Empty unless
+    /// nothing else fits.
+    pub apart: Vec<Option<u16>>,
+    /// Which way to cut `apart` into stretches it takes, from the shortest
+    /// stretches on.
+    pub way: usize,
 }
 
 impl Recompute {
@@ -100,8 +107,16 @@ impl fmt::Display for Recompute {
                 parts.push(format!("{what} {}", groups(&some)));
             }
         }
-        if !self.all.is_empty() {
-            parts.push(format!("every op {}", groups(&self.all)));
+        let short = |g: &&Option<u16>| self.apart.contains(g);
+        let (apart, whole): (Vec<&Option<u16>>, _) = self.all.iter().partition(short);
+        for (what, of) in [
+            ("every op", whole),
+            ("every op a short stretch at a time", apart),
+        ] {
+            if !of.is_empty() {
+                let of: Vec<Option<u16>> = of.into_iter().copied().collect();
+                parts.push(format!("{what} {}", groups(&of)));
+            }
         }
         if !self.twice.is_empty() {
             parts.push(format!("attention scores twice {}", groups(&self.twice)));
@@ -580,6 +595,10 @@ impl std::error::Error for FitError {}
 ///    keeping only the values each layer reads from the one before (the
 ///    residual stream), then also every op outside the layers.
 ///
+/// If no plan fits, not even with frozen weights in host memory, plans that
+/// recompute the layers a stretch at a time, such as one sublayer, are tried
+/// too. They keep the values between the stretches.
+///
 /// If the logits are large, each of these plans can also compute the head
 /// and the loss in pieces (see [`pieces`]). That takes no more FLOPs, but
 /// the products of fewer rows run slower, which counts as extra work here
@@ -640,7 +659,20 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
         true => scores(g),
         false => vec![false; g.nodes.len()],
     };
-    let mut marks = choose(g, |l| r.tier(theirs(l)));
+    let apart = match r.apart.is_empty() {
+        true => Vec::new(),
+        false => {
+            // A small copy may have fewer ways.
+            let mut ways = stops_of(g, like.target);
+            ways.truncate(r.way + 1);
+            let mut stops = ways.pop().unwrap_or_default();
+            for (stop, n) in stops.iter_mut().zip(&g.nodes) {
+                *stop &= r.apart.contains(&theirs(n.origin.layer));
+            }
+            stops
+        }
+    };
+    let mut marks = choose_apart(g, |l| r.tier(theirs(l)), &apart);
     for (i, m) in marks.iter_mut().enumerate() {
         let layer = theirs(g.nodes[i].origin.layer);
         *m |= match r.tier(layer) {
@@ -671,6 +703,15 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
     let mut fit = make(g, &known, store, like.target)?;
     fit.pieces = cut;
     Ok(fit)
+}
+
+/// The ways to cut the forward pass of `g` into stretches (see [`stops`]).
+fn stops_of(g: &Graph, target: Target) -> Vec<Vec<bool>> {
+    let parts = match target.cuda() {
+        true => in_parts(g),
+        false => Vec::new(),
+    };
+    stops(g, &parts)
 }
 
 /// How a plan stores what may be lowered.
@@ -707,6 +748,13 @@ struct Known {
 /// What a search gives with more allowed.
 type Tried = (Allow, Result<Fit, FitError>);
 
+impl Known {
+    /// Whether it recomputes a short stretch at a time.
+    fn short(&self) -> bool {
+        !self.recompute.apart.is_empty()
+    }
+}
+
 /// The bytes that a planned step takes outside its plan.
 type Outside<'a> = Arc<dyn Fn(&KernelProgram) -> u64 + Send + Sync + 'a>;
 
@@ -740,12 +788,19 @@ pub struct Planner<'a> {
     /// The recomputations of the step still to try, in order, those of the
     /// step in pieces, for each those that compute scores twice and those
     /// that recompute what is worth it at a price.
-    cands: [std::vec::IntoIter<Recompute>; 6],
+    /// The last two lists recompute a stretch at a time, in the step and in
+    /// the step in pieces, and are empty until a search needs them.
+    cands: [std::vec::IntoIter<Recompute>; 8],
     /// The next ones of each, made at once, and the next distinct one.
-    ahead: [VecDeque<Known>; 6],
-    next: [Option<Known>; 6],
+    ahead: [VecDeque<Known>; 8],
+    next: [Option<Known>; 8],
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
+    /// The ways to cut the step and the step in pieces into stretches, and how
+    /// many of `plans` recompute whole groups, once a search needed to know.
+    stretches: Option<([Vec<Vec<bool>>; 2], usize)>,
+    /// Whether the search may recompute a stretch at a time.
+    apart: bool,
     /// The [`Bound`] of the step and that of the step in pieces.
     bounds: [Option<Arc<Bound>>; 2],
     /// What [`Bound::transient`] gives for each plan with its activations
@@ -851,6 +906,8 @@ impl<'a> Planner<'a> {
                 in_pieces(&again),
                 worth.clone().into_iter(),
                 in_pieces(&worth),
+                Vec::new().into_iter(),
+                Vec::new().into_iter(),
             ],
             cut,
             g,
@@ -861,8 +918,10 @@ impl<'a> Planner<'a> {
             others_waiting: 0,
             on_gpu: false,
             ahead: std::array::from_fn(|_| VecDeque::new()),
-            next: [None, None, None, None, None, None],
+            next: std::array::from_fn(|_| None),
             plans: Vec::new(),
+            stretches: None,
+            apart: false,
             bounds: [None, None],
             transient: HashMap::new(),
             close: HashMap::new(),
@@ -925,12 +984,101 @@ impl<'a> Planner<'a> {
             Ok(fit) => return Ok(fit),
             Err(e) => e,
         };
-        self.with_host(budget, allow, best)?
-            .map_err(|best| FitError::TooBig {
-                budget,
-                best: Box::new(best),
-                more: Vec::new(),
-            })
+        let best = match self.with_host(budget, allow, best)? {
+            Ok(fit) => return Ok(fit),
+            Err(best) => best,
+        };
+        // Only now, so that a step that fits without them keeps its plan.
+        self.cut_apart();
+        self.apart = true;
+        let fit = self.fit_apart(budget, allow, best);
+        self.apart = false;
+        fit?.map_err(|best| FitError::TooBig {
+            budget,
+            best: Box::new(best),
+            more: Vec::new(),
+        })
+    }
+
+    /// Fits the step with the plans that recompute a stretch at a time too.
+    /// Returns the smallest plan if none fits, which may be `best`.
+    fn fit_apart(
+        &mut self,
+        budget: u64,
+        allow: Allow,
+        best: Fit,
+    ) -> Result<Result<Fit, Fit>, FitError> {
+        if self.end() == self.whole() && !self.reach() {
+            return Ok(Err(best));
+        }
+        let small = match self.search(Some(budget), allow)? {
+            Ok(fit) => return Ok(Ok(fit)),
+            Err((_, small)) => small,
+        };
+        let fit = self.with_host(budget, allow, small)?;
+        Ok(fit.map_err(|small| {
+            let less = small.total_bytes() < best.total_bytes();
+            if less { small } else { best }
+        }))
+    }
+
+    /// Adds the plans that recompute a stretch at a time, in a quarter of the
+    /// groups, then in half of them and so on, once every other plan is known.
+    fn cut_apart(&mut self) {
+        if self.stretches.is_some() {
+            return;
+        }
+        while self.reach() {}
+        let mut steps = vec![&*self.g];
+        steps.extend(self.cut.as_ref().map(|c| &c.0));
+        let mut ways = each(&steps, |g| stops_of(g, self.target)).into_iter();
+        let ways: [Vec<Vec<bool>>; 2] = std::array::from_fn(|_| ways.next().unwrap_or_default());
+        let fwd = forward(&self.g);
+        let nodes = self.g.nodes.iter().zip(&fwd).filter(|(_, f)| **f);
+        let mut groups: Vec<Option<u16>> = nodes.map(|(n, _)| n.origin.layer).collect();
+        // The nodes outside the layers come last.
+        groups.sort_unstable_by_key(|l| (l.is_none(), *l));
+        groups.dedup();
+        for (pieces, ways) in ways.iter().enumerate() {
+            let mut cands = Vec::new();
+            for (k, way) in (1..=4).flat_map(|k| (0..ways.len()).map(move |way| (k, way))) {
+                let all = groups[..(groups.len() * k).div_ceil(4)].to_vec();
+                let r = Recompute {
+                    cheap: groups.clone(),
+                    apart: all.clone(),
+                    all: all.clone(),
+                    way,
+                    ..Recompute::default()
+                };
+                if self.scores[pieces].contains(&true) {
+                    let scores = groups.clone();
+                    cands.push(Recompute {
+                        scores,
+                        ..r.clone()
+                    });
+                    cands.push(Recompute {
+                        twice: all,
+                        ..r.clone()
+                    });
+                }
+                cands.push(r);
+            }
+            self.cands[6 + pieces] = cands.into_iter();
+        }
+        self.stretches = Some((ways, self.plans.len()));
+    }
+
+    /// How many of `plans` recompute whole groups.
+    fn whole(&self) -> usize {
+        (self.stretches.as_ref()).map_or(self.plans.len(), |s| s.1)
+    }
+
+    /// How many of `plans` a search may take.
+    fn end(&self) -> usize {
+        match self.apart {
+            true => self.plans.len(),
+            false => self.whole(),
+        }
     }
 
     /// Fits `best`, the smallest plan, in `budget` bytes, which it is over,
@@ -1086,7 +1234,7 @@ impl<'a> Planner<'a> {
     pub fn warm(&mut self, allow: Allow) -> Result<bool, FitError> {
         for s in self.stores(allow) {
             let mut k = 0;
-            while k < self.plans.len() || self.reach() {
+            while k < self.end() || self.reach() {
                 if !self.bytes.contains_key(&(k, s)) {
                     self.make(k, s)?;
                     return Ok(true);
@@ -1132,7 +1280,12 @@ impl<'a> Planner<'a> {
     /// least extra work of those that come next. Returns `false` if none is left.
     fn reach(&mut self) -> bool {
         // A step that fits as it is needs no other plan.
-        let lists = if self.plans.is_empty() { 1 } else { 6 };
+        let lists = match &self.stretches {
+            _ if self.plans.is_empty() => 1,
+            None => 6,
+            Some(_) if self.apart => 8,
+            Some(_) => return false,
+        };
         for i in 0..lists {
             if self.next[i].is_none() {
                 self.next[i] = self.distinct(i);
@@ -1167,6 +1320,15 @@ impl<'a> Planner<'a> {
                 continue;
             }
             let same = |p: &&Known| p.pieces == pieces && computes_twice(p) == again;
+            if list >= 6 {
+                let seen = |p: &Known| {
+                    p.pieces == pieces && p.marks == known.marks && p.twice == known.twice
+                };
+                if self.plans.iter().any(seen) {
+                    continue;
+                }
+                return Some(known);
+            }
             let last = self.plans.iter().rfind(same);
             if last.is_none_or(|p| p.marks != known.marks) {
                 return Some(known);
@@ -1179,7 +1341,14 @@ impl<'a> Planner<'a> {
     fn known(&self, pieces: bool, c: &Recompute) -> Known {
         let (g, inline) = self.step(pieces);
         let scores = &self.scores[pieces as usize];
-        let mut marks = choose(g, |grp| c.tier(grp));
+        let mut stops = match &self.stretches {
+            Some((stops, _)) if !c.apart.is_empty() => stops[pieces as usize][c.way].clone(),
+            _ => Vec::new(),
+        };
+        for (stop, n) in stops.iter_mut().zip(&g.nodes) {
+            *stop &= c.apart.contains(&n.origin.layer);
+        }
+        let mut marks = choose_apart(g, |grp| c.tier(grp), &stops);
         // The cut of a group already recomputes them if it is best.
         for (i, m) in marks.iter_mut().enumerate() {
             let layer = g.nodes[i].origin.layer;
@@ -1208,6 +1377,8 @@ impl<'a> Planner<'a> {
                 .collect(),
             all: of(&c.all, &used),
             twice: of(&c.twice, &groups(&twice)),
+            apart: of(&c.apart, &groups(&stops)),
+            way: c.way,
         };
         let nodes = g.nodes.iter().zip(marks.iter().zip(&twice));
         let extra = nodes.fold(self.slower(pieces), |sum, (n, (&m, &t))| {
@@ -1251,14 +1422,8 @@ impl<'a> Planner<'a> {
     /// Computes what [`Planner::work`] keeps.
     fn count(&self, k: usize, s: Store) -> u64 {
         let p = &self.plans[k];
-        let mut g = rewrite_mapped(
-            self.step(p.pieces).0,
-            &p.marks,
-            &p.twice,
-            false,
-            self.target,
-        )
-        .0;
+        let g = self.step(p.pieces).0;
+        let mut g = rewrite_mapped(g, &p.marks, &p.twice, p.short(), self.target).0;
         if let Some(d) = s.activations {
             g = lower(&g, d).0;
         }
@@ -1367,7 +1532,7 @@ impl<'a> Planner<'a> {
         if !self.transient.contains_key(&(k, activations)) {
             // The next plans at once, as a search that needs one tends to
             // need them.
-            let last = self.plans.len().min(k + 4 * threads());
+            let last = self.end().min(k + 4 * threads());
             let new = (k..last).filter(|&k| !self.transient.contains_key(&(k, activations)));
             let new: Vec<usize> = new.collect();
             // The plans of the step in pieces come right after those of the
@@ -1381,12 +1546,8 @@ impl<'a> Planner<'a> {
             let least = each(&new, |&k| {
                 let bound = self.bounds[self.plans[k].pieces as usize].as_ref();
                 let bound = bound.expect("the bound of its step is made");
-                bound.transient(
-                    &self.plans[k].marks,
-                    &self.plans[k].twice,
-                    false,
-                    activations,
-                )
+                let p = &self.plans[k];
+                bound.transient(&p.marks, &p.twice, p.short(), activations)
             });
             let keys = new.into_iter().map(|k| (k, activations));
             self.transient.extend(keys.zip(least));
@@ -1409,7 +1570,7 @@ impl<'a> Planner<'a> {
             let p = &self.plans[k];
             let bound = self.bounds[p.pieces as usize].as_ref();
             let bound = bound.expect("the bound of its step is made");
-            bound.close(&p.marks, &p.twice, false, activations, self.target)
+            bound.close(&p.marks, &p.twice, p.short(), activations, self.target)
         });
         self.close.extend(new.into_iter().zip(close));
     }
@@ -1505,8 +1666,8 @@ impl<'a> Planner<'a> {
         loop {
             // The next plans that may fit, as many as run at once.
             let mut next = Vec::new();
-            while next.len() < threads() && (k < self.plans.len() || self.reach()) {
-                if k > 0 && k + 1 == self.plans.len() {
+            while next.len() < threads() && (k < self.end() || self.reach()) {
+                if k > 0 && k + 1 == self.end() {
                     // Bounds are found for several plans at once.
                     let _ = (0..4 * threads()).all(|_| self.reach());
                 }
@@ -1544,7 +1705,7 @@ impl<'a> Planner<'a> {
     /// The smallest plan stored in one of `stores`. If several are as
     /// small, the first stored in each way.
     fn smallest(&mut self, stores: &[Store]) -> Result<Vec<(usize, Store)>, FitError> {
-        let f32_least = (0..self.plans.len()).map(|k| self.bound(k, None)).min();
+        let f32_least = (0..self.end()).map(|k| self.bound(k, None)).min();
         if f32_least < Some(self.updates[0]) {
             for &s in stores.iter().filter(|s| s.activations.is_none()) {
                 self.bytes(0, s)?;
@@ -1556,11 +1717,7 @@ impl<'a> Planner<'a> {
         // The likely smallest first, so that the bound rules out more.
         let mut order = Vec::new();
         for &s in stores.iter().rev() {
-            order.extend(
-                (0..self.plans.len())
-                    .rev()
-                    .map(|k| (self.least(k, s), k, s)),
-            );
+            order.extend((0..self.end()).rev().map(|k| (self.least(k, s), k, s)));
         }
         let known = order.iter().filter_map(|&(_, k, s)| self.total(k, s));
         let mut smallest = known.fold(u64::MAX, u64::min);
@@ -1726,7 +1883,7 @@ fn persistent_bytes(g: &Graph) -> u64 {
 /// says in lower precision.
 fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitError> {
     let recompute = &known.recompute;
-    let graph = rewrite_mapped(g, &known.marks, &known.twice, false, target).0;
+    let graph = rewrite_mapped(g, &known.marks, &known.twice, known.short(), target).0;
     let recomputed = graph
         .nodes
         .iter()
