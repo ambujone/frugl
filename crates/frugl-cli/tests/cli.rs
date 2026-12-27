@@ -7775,6 +7775,7 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
         let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["serve", model.to_str().unwrap(), "--port", "0"])
             .args(["--backend", "cuda", "--weights", "q4", "--budget", budget])
+            .args(["--rows", "2"])
             .envs(vars.clone())
             .env("XDG_CACHE_HOME", dir.join("cache"))
             .stderr(std::process::Stdio::piped())
@@ -7798,6 +7799,7 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
         at.rsplit(' ').next().unwrap().parse().unwrap()
     };
     assert!((17..64).contains(&held(&some)), "{some}");
+    assert!(some.contains("--rows has no effect"), "{some}");
     assert!(
         some.contains("while all wait in the computer's memory with 6.75 MiB")
             && some.contains("fits in 8.00 MiB"),
