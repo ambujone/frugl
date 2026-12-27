@@ -1492,9 +1492,9 @@ struct StopText {
     before: usize,
     /// Which of `stops` ended the text.
     hit: Option<usize>,
-    /// The template of a reply that may call tools. No stop string ends it in
-    /// a call, whose arguments are not text for the user.
-    calls: Option<Template>,
+    /// The template and the tools of a reply that may call them. No stop string
+    /// ends it in a call, whose arguments are not text for the user.
+    calls: Option<(Template, Vec<String>)>,
 }
 
 impl StopText {
@@ -1534,7 +1534,7 @@ impl StopText {
         let rest = &self.text[looked..];
         let text = |i: usize| {
             let calls = self.calls.as_ref();
-            !calls.is_some_and(|t| t.in_call(&self.text[..looked + i]))
+            !calls.is_some_and(|(t, tools)| t.in_call(&self.text[..looked + i], tools))
         };
         let first = (self.stops.iter().enumerate())
             .filter_map(|(k, s)| Some((rest.match_indices(&s[..]).find(|m| text(m.0))?.0, k)))
@@ -2024,7 +2024,7 @@ fn prepare<'m>(
         // so the content leaves it out.
         lead: Lead::new(model.template.lead()),
         text: StopText {
-            calls: (!r.tools.is_empty()).then(|| model.template.clone()),
+            calls: (!r.tools.is_empty()).then(|| (model.template.clone(), r.tools.clone())),
             ..StopText::new(std::mem::take(&mut r.stop))
         },
         shown: StopText::of_line(calls_start),
@@ -2250,7 +2250,7 @@ impl Call<'_> {
         text.finish();
         let r = &self.request;
         let said = self.run.is_none().then_some(n);
-        let cut = end != End::Stop || text.hit.is_some();
+        let cut = end != End::Stop && text.hit.is_none();
         let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said, cut);
         // A call that the context has no room for. An agent that knows sums the
         // conversation up and goes on, where a reply that just ends stops it.
@@ -4545,6 +4545,16 @@ mod tests {
                 let content = format!(r#""content":{},"tool_calls":"#, quote(want));
                 assert!(out.contains(&content), "{reply:?}: {out}");
                 assert_eq!(out.matches(arguments).count(), n, "{reply:?}: {out}");
+                // What comes before a stop string stays, also what a call could
+                // start with.
+                let stops = |stream| ask(stream).replacen('{', r#"{"stop": "END", "#, 1);
+                let reply = "Use the <toolEND";
+                let out = answer_with(&model, &mut context, &mut read, &stops(true), reply);
+                let (content, finish) = streamed(&out);
+                let got = (content.concat(), finish.as_str());
+                assert_eq!(got, ("Use the <tool".into(), "stop"), "{out}");
+                let out = answer_with(&model, &mut context, &mut read, &stops(false), reply);
+                assert!(out.contains(r#""content":"Use the <tool""#), "{out}");
             }
         }
     }
@@ -4858,17 +4868,18 @@ mod tests {
         assert_eq!(t.push("a()"), "a");
         // An argument of a call may hold one, and the text after it not.
         let mut t = StopText {
-            calls: Some(Template::Qwen3),
+            calls: Some((Template::Qwen3, Vec::new())),
             ..StopText::new(stops.to_vec())
         };
-        t.push("<tool_call>\n{\"name\": \"f\", \"arguments\": {\"a\": \"E");
+        t.push("<tool_call>\n{\"name\": \"f\", \"arguments\": {\"a\": \"</tool_call> E");
         t.push("ND\"}}\n</tool_");
         t.push("call>");
         assert_eq!(t.hit, None);
         t.push("\nEND");
         assert_eq!(t.hit, Some(0));
         assert!(
-            t.text.ends_with("{\"a\": \"END\"}}\n</tool_call>\n"),
+            t.text
+                .ends_with("{\"a\": \"</tool_call> END\"}}\n</tool_call>\n"),
             "{}",
             t.text
         );
