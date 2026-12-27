@@ -78,7 +78,15 @@ fn gap<F: Float, G: Float>(a: &Run<F>, b: &Run<G>) -> f64 {
 #[test]
 fn shorter_steps_train_like_the_long_one() {
     let two = ("  steps     STEPS;", "  accumulate 2;\n  steps     STEPS;");
-    for edits in [&[][..], &[two]] {
+    // One more key that every query sees, behind the others.
+    let sink = [
+        ("softmax(causal_mask(", "softmax(concat(causal_mask("),
+        (
+            "sqrt(HEAD_WIDTH))), -1);",
+            "sqrt(HEAD_WIDTH))), zeros(BATCH, HEADS, LOOK_BACK, 1), axis = -1), -1)[:, :, :, 0:LOOK_BACK];",
+        ),
+    ];
+    for edits in [&[][..], &[two], &sink] {
         let m = module(edits);
         let of = |short| trainer(&m, Allow::default(), None, short, &[6, 10, 26, 32]);
         let (short, long) = (of(true), of(false));
@@ -90,8 +98,8 @@ fn shorter_steps_train_like_the_long_one() {
         read.sort_unstable();
         read.dedup();
         match edits {
-            [] => assert_eq!(read, [6, 10, 26, 32].map(|t| 3 * t)),
-            _ => assert!(read.len() > 3, "{read:?}"),
+            [(from, _)] if *from == two.0 => assert!(read.len() > 3, "{read:?}"),
+            _ => assert_eq!(read, [6, 10, 26, 32].map(|t| 3 * t)),
         }
         let (logs, x) = interp::<f32>(&short, 12);
         if !have_cc() {

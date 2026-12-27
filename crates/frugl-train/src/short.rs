@@ -19,6 +19,9 @@
 //! - in an attention, for the weights of a softmax of scores under a causal
 //!   mask, which gives later keys a weight of 0.
 //!
+//! A sink is a key behind those of the `T` tokens, which every query sees. So
+//! the scores next to it keep their first `s` keys and the sink.
+//!
 //! An op without a rule and a value that needs every position of `idx`, such
 //! as the scores of an attention without a causal mask, give no graph.
 
@@ -321,8 +324,9 @@ pub(crate) fn first(g: &Graph, s: usize, zero: &[&str]) -> Option<Graph> {
         for a in &mut n.args {
             *a = map[a.index()];
         }
+        // Sinks behind the `T` keys of an attention stay.
         for (d, _) in n.ty.shape.iter_mut().zip(cut).filter(|x| *x.1) {
-            *d = s;
+            *d -= t - s;
         }
         match &mut n.op {
             Op::Slice { start, end } => {
@@ -386,10 +390,24 @@ fn args(g: &Graph, n: &Node, cut: &[bool], zero: &[&str]) -> Option<Vec<Vec<bool
         }
         // A slice of a table of positions reads less of the whole table.
         Op::Slice { .. } => {
+            let sinks = without_sinks(g, n);
             let whole = shape(0).iter().zip(&n.ty.shape);
-            vec![whole.zip(cut).map(|((a, b), &c)| c && a == b).collect()]
+            vec![
+                whole
+                    .zip(cut)
+                    .map(|((a, b), &c)| c && (a == b || sinks))
+                    .collect(),
+            ]
         }
         Op::Concat { axis } if !cut[*axis] => vec![cut.to_vec(); n.args.len()],
+        // The scores of a softmax next to its sinks.
+        Op::Concat { axis } if matches!(g.node(n.args[0]).op, Op::CausalMask { .. }) => {
+            let mut rest = cut.to_vec();
+            rest[*axis] = false;
+            let mut need = vec![rest; n.args.len()];
+            need[0] = cut.to_vec();
+            need
+        }
         Op::Reduce { op, axes, keep } => {
             let mut kept = cut.iter();
             let mut need = Vec::new();
@@ -441,15 +459,42 @@ fn rest_is_zero(g: &Graph, x: NodeId, k: usize, cut: &[bool], zero: &[&str]) -> 
         Op::Input(i) => k == 1 && zero.contains(&&g.inputs[i as usize].name[..]),
         Op::Binary(BinaryOp::Mul) => n.args.iter().any(|&a| rest_is_zero(g, a, k, cut, zero)),
         Op::Softmax => k + 1 == cut.len() && masked(g, n, cut),
+        Op::Slice { .. } => without_sinks(g, n) && rest_is_zero(g, n.args[0], k, cut, zero),
         _ => false,
     }
 }
 
 /// Whether the softmax `n` is of scores under a causal mask of which only
-/// the first queries are computed. They see no key past the first ones.
+/// the first queries are computed. They see no key past the first ones, but
+/// for the sinks that a concat puts behind all keys. The sinks move to
+/// other indices, so all that reads the weights has to leave them out.
 fn masked(g: &Graph, n: &Node, cut: &[bool]) -> bool {
-    let mask = &g.node(n.args[0]).op;
+    let mut scores = g.node(n.args[0]);
+    if matches!(scores.op, Op::Concat { axis } if axis + 1 == cut.len()) {
+        let reads = |r: &&Node| r.args.iter().any(|&a| std::ptr::eq(g.node(a), n));
+        if !g.nodes.iter().filter(reads).all(|r| without_sinks(g, r)) {
+            return false;
+        }
+        scores = g.node(scores.args[0]);
+    }
+    let mask = &scores.op;
     matches!(mask, Op::CausalMask { fill, .. } if *fill == f64::NEG_INFINITY) && cut[cut.len() - 2]
+}
+
+/// Whether the slice `n` takes the weights of the first keys and leaves out
+/// those of the sinks behind them.
+fn without_sinks(g: &Graph, n: &Node) -> bool {
+    let of = g.node(n.args[0]);
+    let last = n.ty.shape.len() - 1;
+    let scores = match (&of.op, &n.op) {
+        (Op::Softmax, Op::Slice { start, .. }) if start.iter().all(|&i| i == 0) => {
+            g.node(of.args[0])
+        }
+        _ => return false,
+    };
+    n.ty.shape[..last] == of.ty.shape[..last]
+        && matches!(scores.op, Op::Concat { axis } if axis == last)
+        && g.ty(scores.args[0]).shape == n.ty.shape
 }
 
 #[cfg(test)]
@@ -501,7 +546,61 @@ mod tests {
         ] {
             assert!(cut(&[(from, to)]).is_none(), "{to}");
         }
+        // A sink behind the keys stays. One before them, a sum over its
+        // weight too and a sink without a causal mask do not fit the rule.
+        let sink = |scores: &str, keys: &str| {
+            let with = format!("softmax(concat({scores}, axis = -1), -1)[:, :, :, {keys}]");
+            cut(&[(share, &with)])
+        };
+        let scores = "causal_mask(query @ key.T * (1.0 / sqrt(HEAD_WIDTH)))";
+        let zero = "zeros(BATCH, HEADS, LOOK_BACK, 1)";
+        let g = sink(&format!("{scores}, {zero}"), "0:LOOK_BACK").unwrap();
+        let softmax = g.nodes.iter().find(|n| matches!(n.op, Op::Softmax));
+        assert_eq!(softmax.unwrap().ty.shape[2..], [16, 17]);
+        assert!(sink(&format!("{zero}, {scores}"), "1:LOOK_BACK + 1").is_none());
+        assert!(sink(&format!("{scores}, {zero}"), "1:LOOK_BACK + 1").is_none());
+        // The index of the sink is another one in a shorter step.
+        let weights = format!("softmax(concat({scores}, {zero}, axis = -1), -1)");
+        let places = "sum(weights * arange(LOOK_BACK + 1), 3, keep)";
+        assert!(
+            cut(&[
+                (
+                    &format!("let share = {share};"),
+                    &format!(
+                        "let weights = {weights};\n  let share = weights[:, :, :, 0:LOOK_BACK];"
+                    ),
+                ),
+                (
+                    "return join_heads(share @ value)",
+                    &format!("return join_heads(share @ value + {places})"),
+                ),
+            ])
+            .is_none()
+        );
+        let open = "query @ key.T * (1.0 / sqrt(HEAD_WIDTH))";
+        assert!(sink(&format!("{open}, {zero}"), "0:LOOK_BACK").is_none());
         assert!(first(&module(&[]).graph, 64, &[MASK]).is_none());
+    }
+
+    /// Flint has sinks, windows and experts that each token picks.
+    #[test]
+    fn the_program_of_flint_is_cut() {
+        let o = crate::NewOptions {
+            batch: 2,
+            context: 64,
+            file: "flint.frugl".into(),
+            sharded: false,
+            lora: Some(crate::Lora::new(2, crate::Lora::targets("q,v").unwrap())),
+            tune: crate::Tune::Chat,
+        };
+        let config = include_bytes!("../tests/flint_config.json");
+        let src = crate::hf_program(config, &o).unwrap();
+        let g = frugl_front::compile(&src).unwrap().graph;
+        let cut = first(&g, 16, &[MASK]).unwrap();
+        assert_eq!(cut.params, g.params);
+        for n in cut.nodes.iter().filter(|n| matches!(n.op, Op::Softmax)) {
+            assert_eq!(n.ty.shape[3..], [16, 17]);
+        }
     }
 
     #[test]
