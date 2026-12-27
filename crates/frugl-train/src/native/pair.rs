@@ -43,6 +43,9 @@ impl std::fmt::Debug for Pair {
     }
 }
 
+/// The name of the version of frugl in [`Pair::same`].
+pub const VERSION: &str = "the version of frugl";
+
 /// The most bytes of the first message.
 const HELLO: usize = 64 << 10;
 
@@ -263,10 +266,11 @@ impl Native<'_> {
         same.extend(self.t.data_digests());
         let weights = format!("{:016x}", digest_all(&all));
         let steps = format!("{} after step {done}", o.steps);
+        // The weights last, as another step or seed changes them too.
         same.extend([
-            ("the weights that it starts from".to_string(), weights),
             ("--steps or the step of --load".to_string(), steps),
             ("--seed".to_string(), o.seed.to_string()),
+            ("the weights that it starts from".to_string(), weights),
         ]);
         let parts = o.parts.map_or(String::new(), written);
         let last = [pair.rounding.clone(), parts];
@@ -282,10 +286,22 @@ impl Native<'_> {
         let mine: Vec<&str> = mine.lines().collect();
         let differs = |i: usize| theirs.get(i) != mine.get(i);
         if let Some(i) = (0..same.len()).find(|&i| differs(i)) {
+            let what = &same[i].0;
+            // The other values are digests, which say nothing to a reader.
+            let values = match (mine.get(i), theirs.get(i)) {
+                (Some(a), Some(b)) if what == VERSION || what.starts_with("--") => {
+                    format!(": {b} and not {a}")
+                }
+                _ => String::new(),
+            };
+            let fix = match what == VERSION {
+                true => "Install the same version on both",
+                false => {
+                    "Copy the files of this run to both computers and give both the same options"
+                }
+            };
             return Err(format!(
-                "the other computer has another value of {}. Copy the files of this run to both \
-                 computers and give both the same options",
-                same[i].0
+                "the other computer has another value of {what}{values}. {fix}"
             ));
         }
         if theirs.len() != mine.len() {
@@ -755,12 +771,12 @@ mod tests {
         };
         let cases = [
             (&other, options(3, None, None), "the data `"),
+            (&t, seed(options(3, None, None)), "of --seed: "),
             (
                 &t,
-                seed(options(3, None, None)),
-                "the weights that it starts from",
+                options(4, None, None),
+                "--steps or the step of --load: ",
             ),
-            (&t, options(4, None, None), "--steps or the step of --load"),
         ];
         for (other, o, want) in cases {
             let [first, second] = ends(usize::MAX);
@@ -773,6 +789,30 @@ mod tests {
                 assert!(e.contains(want) && e.contains("Copy the files"), "{e}");
             }
         }
+    }
+
+    /// Two versions of frugl say which ones they are and what to do.
+    #[test]
+    fn another_version_says_what_to_install() {
+        if !cc() {
+            return;
+        }
+        let t = tiny(2, RHYMES);
+        let [first, second] = ends(usize::MAX);
+        let of = |mut pair: Pair, version: &str| {
+            pair.same = vec![(VERSION.into(), version.into())];
+            options(3, None, Some(pair))
+        };
+        let o = [of(first, "0.5.13"), of(second, "0.5.14")];
+        let [a, b] = both([&t, &t], Device::Cpu, o).map(Result::unwrap_err);
+        assert!(
+            a.contains("the version of frugl: 0.5.14 and not 0.5.13. Install the same"),
+            "{a}"
+        );
+        assert!(
+            b.contains("the version of frugl: 0.5.13 and not 0.5.14. Install the same"),
+            "{b}"
+        );
     }
 
     /// A computer that is told to stop leaves at once. The other one does not

@@ -76,7 +76,7 @@ mod pair;
 pub(crate) use cards::Split;
 pub use cards::layers_on;
 use cards::{Second, Wire};
-pub use pair::{Link, Pair};
+pub use pair::{Link, Pair, VERSION as PAIR_VERSION};
 
 /// How to compile the generated C.
 #[derive(Clone, PartialEq, Debug, Default)]
