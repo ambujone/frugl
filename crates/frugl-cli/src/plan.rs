@@ -95,7 +95,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         (g, t.budget, t.allow, at)
     } else {
         (
-            program::load("plan", path)?,
+            program::forward("plan", path)?,
             None,
             Vec::new(),
             path.to_string(),
