@@ -24,7 +24,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 /// [`TABLES`] say where the buffers of each kernel start, and tensors on their
 /// way take the rest.
 const SHARED: usize = 16 << 20;
-const TABLES: usize = 4 << 20;
+const TABLES: usize = 8 << 20;
 
 /// About the most multiply-adds in one submission. Linux and Windows reset a
 /// card that works on one for more than a few seconds, and the screen stands
@@ -304,6 +304,8 @@ pub struct Card {
     /// The bytes of its largest heap of memory of its own.
     pub memory: u64,
     types: vk::MemoryProperties,
+    /// Whether it is part of the processor and shares the computer's memory.
+    integrated: bool,
     /// The most workgroups of a kernel along one axis.
     groups: u32,
     /// To what the start of a table in the shared buffer rounds up.
@@ -344,7 +346,7 @@ fn check(what: &str, code: Code) -> Result<(), String> {
         0 => Ok(()),
         -1 | -2 => Err(format!(
             "the graphics card has no room for the {what}. Close other programs that use it or \
-             give the program a smaller `budget`"
+             take a smaller `budget` or --context"
         )),
         -4 => Err(format!(
             "the graphics card stopped during the {what}. If the system log says that it was \
@@ -599,6 +601,7 @@ impl Card {
                 range: limits.allocation.min(1 << 33),
                 memory: own.max().unwrap_or(0),
                 types,
+                integrated: p.kind() == 1,
                 groups: (p.limit(220).min(p.limit(224))).min(65535),
                 align: (p.limit(320) as usize).max(16),
                 layout,
@@ -635,7 +638,7 @@ impl Card {
     }
 
     /// A buffer of `bytes` for `usage` and its memory, of the first of `kinds`
-    /// that the card has.
+    /// that the card has room in.
     fn buffer(&self, bytes: u64, usage: u32, kinds: &[u32]) -> Result<(Handle, Handle), String> {
         let what = format!("{} of memory", frugl_plan::fmt_bytes(bytes));
         let (f, device) = (&self.f, self.device);
@@ -662,34 +665,35 @@ impl Card {
             (f.requirements)(device, buffer, &mut need);
             let types = &self.types.all_types[..self.types.types as usize];
             let of = |kind: &u32| {
+                let kind = *kind;
                 (0..types.len())
-                    .find(|&k| need.types & 1 << k != 0 && types[k].flags & kind == *kind)
+                    .filter(move |&k| need.types & 1 << k != 0 && types[k].flags & kind == kind)
+            };
+            // Kernels reach it by its address.
+            let flags = vk::MemoryAllocateFlagsInfo {
+                kind: 1000060000,
+                next: null(),
+                flags: 2,
+                devices: 0,
             };
             let mut memory = 0;
-            let got = match kinds.iter().find_map(of) {
-                None => Err("the graphics card has no memory for a buffer".into()),
-                Some(k) => {
-                    // Kernels reach it by its address.
-                    let flags = vk::MemoryAllocateFlagsInfo {
-                        kind: 1000060000,
-                        next: null(),
-                        flags: 2,
-                        devices: 0,
-                    };
-                    let addressed = usage & ADDRESSED != 0;
-                    let info = vk::MemoryAllocateInfo {
-                        kind: 5,
-                        next: match addressed {
-                            true => (&raw const flags).cast(),
-                            false => null(),
-                        },
-                        size: need.size,
-                        memory_type: k as u32,
-                    };
-                    let got = check(&what, (f.allocate)(device, &info, null(), &mut memory));
-                    got.and_then(|()| check(&what, (f.bind_memory)(device, buffer, memory, 0)))
+            let mut got = Err("the graphics card has no memory for a buffer".into());
+            for k in kinds.iter().flat_map(of) {
+                let info = vk::MemoryAllocateInfo {
+                    kind: 5,
+                    next: match usage & ADDRESSED != 0 {
+                        true => (&raw const flags).cast(),
+                        false => null(),
+                    },
+                    size: need.size,
+                    memory_type: k as u32,
+                };
+                got = check(&what, (f.allocate)(device, &info, null(), &mut memory));
+                if got.is_ok() {
+                    got = check(&what, (f.bind_memory)(device, buffer, memory, 0));
+                    break;
                 }
-            };
+            }
             if let Err(e) = got {
                 (f.destroy_buffer)(device, buffer, null());
                 (f.free)(device, memory, null());
@@ -810,14 +814,16 @@ impl Memory {
         let bytes = (bytes as u64).next_multiple_of(16);
         if bytes > card.range {
             return Err(format!(
-                "the program takes {} and the driver of {} gives at most {} at once: give the \
-                 program a smaller `budget`",
+                "the program takes {} and the driver of {} gives at most {} at once: take a \
+                 smaller `budget` or --context",
                 frugl_plan::fmt_bytes(bytes),
                 card.name,
                 frugl_plan::fmt_bytes(card.range)
             ));
         }
-        let (buffer, memory) = card.buffer(bytes, ADDRESSED | 0x3, &[1])?;
+        // The memory of its own that a chip has may be small.
+        let kinds: &[u32] = if card.integrated { &[1, 0] } else { &[1] };
+        let (buffer, memory) = card.buffer(bytes, ADDRESSED | 0x3, kinds)?;
         let info = vk::BufferDeviceAddressInfo {
             kind: 1000244001,
             next: null(),

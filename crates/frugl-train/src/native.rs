@@ -203,6 +203,12 @@ pub fn check_vulkan() -> Result<&'static vulkan::Card, String> {
     vulkan::card()
 }
 
+/// Ends the process with `why`, as no value that is on the card can be had.
+fn card_stopped(why: &str) -> ! {
+    let _ = crate::tell(&format!("error: {why}"));
+    std::process::exit(1)
+}
+
 /// Checks that this machine can build and run the steps of
 /// [`Device::Cuda`]: it needs a CUDA GPU, the NVIDIA driver and either
 /// `nvcc` from the CUDA toolkit on the `PATH` or NVIDIA's Python packages of
@@ -5480,7 +5486,7 @@ impl<'a> Model<'a> {
             Code::Vulkan(p, _) => {
                 let (at, bytes) = (p.persistent[i], self.persistent[i]);
                 if self.arena.written.get() != Some((at, bytes)) {
-                    self.arena.onto_card().unwrap_or_else(|e| panic!("{e}"));
+                    self.arena.onto_card().unwrap_or_else(|e| card_stopped(&e));
                 }
                 let p = self.arena.off_card(at, bytes);
                 self.arena.written.set(Some((at, bytes)));
@@ -6137,7 +6143,7 @@ impl Arena {
     }
 
     /// The `bytes` at `at` as they are on the card, or as the caller wrote
-    /// them last. The card stopped if it cannot give them.
+    /// them last.
     fn off_card(&self, at: u64, bytes: usize) -> *mut c_void {
         let p = self.at(at);
         self.check(p, bytes);
@@ -6146,7 +6152,7 @@ impl Arena {
             // holds came from here since the last step, so they do not change.
             let to = unsafe { std::slice::from_raw_parts_mut(p.cast(), bytes) };
             let got = self.on_card().and_then(|c| c.download(at, to));
-            got.unwrap_or_else(|e| panic!("{e}"));
+            got.unwrap_or_else(|e| card_stopped(&e));
             self.read.set(true);
         }
         p
