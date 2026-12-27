@@ -549,7 +549,7 @@ def split30b(said, download):
                 if most > plan + 256:
                     over.append(gpu)
         else:
-            assert "frozen weights in host memory" in text, "all weights fit on one GPU"
+            assert "in host memory: " in text, "all weights fit on one GPU"
         seconds.append(float(re.search(r"warmup steps: .*?([\d.]+) ms/step", text)[1]) / 1000)
         said.append(f"{seconds[-1]:.2f} s a step on {gpus}")
         with open(log) as f:
