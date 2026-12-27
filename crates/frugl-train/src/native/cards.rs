@@ -526,12 +526,12 @@ pub(super) struct Fills<'a> {
     to: Vec<(Range<usize>, Fill<'a>)>,
 }
 
-impl Fills<'_> {
-    pub fn dtype(&self) -> DType {
+impl Store for Fills<'_> {
+    fn dtype(&self) -> DType {
         self.to[0].1.dtype
     }
 
-    pub fn put(&mut self, piece: Piece) {
+    fn put(&mut self, piece: Piece) {
         let given = self.at..self.at + piece.len();
         for (elems, f) in &mut self.to {
             let (from, to) = (elems.start.max(given.start), elems.end.min(given.end));
@@ -543,6 +543,16 @@ impl Fills<'_> {
         self.at = given.end;
     }
 
+    fn put_all(&mut self, read: &ReadRange) -> Result<(), String> {
+        for (elems, f) in &mut self.to {
+            f.put_all(&|r| read(elems.start + r.start..elems.start + r.end))?;
+            self.at = self.at.max(elems.end);
+        }
+        Ok(())
+    }
+}
+
+impl Fills<'_> {
     pub fn finish(self) -> Result<(), String> {
         self.to.into_iter().try_for_each(|(_, f)| f.finish())
     }

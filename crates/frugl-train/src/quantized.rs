@@ -636,13 +636,13 @@ pub(crate) fn fp8_to_f32(b: u8) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::fs::File;
 
     /// A file with these tensors: name, dtype, shape and bytes.
     fn file(
         format: &str,
         tensors: &[(&str, &str, Vec<usize>, Vec<u8>)],
-    ) -> Result<SafeTensors<Cursor<Vec<u8>>>, String> {
+    ) -> Result<SafeTensors<File>, String> {
         let (mut head, mut data): (String, Vec<u8>) = (
             format!(r#"{{"__metadata__":{{"format":"{format}"}}"#),
             vec![],
@@ -658,8 +658,12 @@ mod tests {
         let mut all = (head.len() as u64).to_le_bytes().to_vec();
         all.extend(head.bytes());
         all.extend(data);
-        let len = all.len() as u64;
-        SafeTensors::new(Cursor::new(all), len)
+        let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let path = dir.join("model.safetensors");
+        std::fs::write(&path, &all).unwrap();
+        let file = File::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        SafeTensors::new(file, all.len() as u64)
     }
 
     fn f32s(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
@@ -667,7 +671,7 @@ mod tests {
     }
 
     /// The values of `name`, whose rows and pieces must give the same.
-    fn values(st: &mut SafeTensors<Cursor<Vec<u8>>>, name: &str) -> (Vec<usize>, Vec<f32>) {
+    fn values(st: &mut SafeTensors<File>, name: &str) -> (Vec<usize>, Vec<f32>) {
         let t = st.tensors.iter().find(|t| t.name == name).unwrap().clone();
         assert_eq!(t.dtype, "F32");
         let n = t.shape.iter().product();
@@ -683,6 +687,12 @@ mod tests {
             st.read_range(&t, n / 3..n / 2 + 1).unwrap(),
             all[n / 3..n / 2 + 1]
         );
+        // The tensor twice, as threads that read parts of a param do.
+        let twice = [&all[..], &all].concat();
+        let two = [t.clone(), t.clone()];
+        for range in [0..2 * n, n / 3..n / 2 + 1, n - 1..n + 1, 2 * n - 1..2 * n] {
+            assert_eq!(st.read_across(&two, range.clone()).unwrap(), twice[range]);
+        }
         (t.shape, all)
     }
 

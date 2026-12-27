@@ -601,10 +601,41 @@ impl Params {
     }
 }
 
+/// What takes the values of a param to store them.
+pub(crate) trait Store {
+    /// The type that it stores the values as.
+    fn dtype(&self) -> DType;
+
+    /// Takes the next values, in order.
+    fn put(&mut self, piece: Piece);
+
+    /// Takes all values from `read`, which gives those of a range. Every core
+    /// reads some and stores them.
+    fn put_all(&mut self, read: &ReadRange) -> Result<(), String>;
+}
+
+/// Gives the values of a param in a range.
+pub(crate) type ReadRange<'a> = dyn Fn(Range<usize>) -> Result<Vec<f32>, String> + Sync + 'a;
+
 impl Param<'_> {
+    /// Stores the values in `to`. Reading a quantized tensor and quantizing
+    /// one take longer than the disk, so every core does some of it.
+    pub(crate) fn store(self, to: &mut impl Store) -> Result<(), String> {
+        let into = to.dtype();
+        match &self.values {
+            Taken::File(st, tensors)
+                if self.stored.is_empty()
+                    && (into.is_quantized() || tensors.iter().any(|t| t.packed.is_some())) =>
+            {
+                to.put_all(&|range| st.read_across(tensors, range))
+            }
+            _ => self.pieces(into, |piece| to.put(piece)),
+        }
+    }
+
     /// Passes the values to `f` in pieces, in order, for a tensor that stores
     /// them as `into`.
-    pub(crate) fn pieces(self, into: DType, mut f: impl FnMut(Piece)) -> Result<(), String> {
+    fn pieces(self, into: DType, mut f: impl FnMut(Piece)) -> Result<(), String> {
         // The tensor rounds the values itself. Without the same rounding
         // before it, it gets just what the run that saved the param got.
         let stored = match self.stored {
@@ -1265,26 +1296,23 @@ impl Trainer {
         Ok(Tensor::new(ty.shape.clone(), data))
     }
 
-    /// Passes the value of root param `i` of type `ty` and init `init`, as
-    /// [`Trainer::start_value`] gives it in f32, to `f` in pieces, in the
-    /// type the file holds it in. A bf16 value then reaches a param stored
-    /// in bf16 without a copy in f32, and a param still in its file is read
-    /// a piece at a time. The values go to a tensor that stores them as
-    /// `into`. Call it in the same order.
+    /// Stores the value of root param `i` of type `ty` and init `init`, as
+    /// [`Trainer::start_value`] gives it in f32, in `to`. A bf16 value then
+    /// reaches a param stored in bf16 without a copy in f32, and a param still
+    /// in its file is read a part at a time. Call it in the same order.
     pub(crate) fn start_param(
         &self,
         start: &mut Start,
         i: u32,
         ty: &TensorType,
         init: &Init,
-        into: DType,
-        mut f: impl FnMut(Piece),
+        to: &mut impl Store,
     ) -> Result<(), String> {
         let name = &self.step.params[i as usize].name;
         let Some(x) = start.params.take("param", name, &ty.shape)? else {
             return match start.seed {
                 Some(seed) => {
-                    f(Piece::F32(
+                    to.put(Piece::F32(
                         &init_tensor::<f32>(ty, init, param_seed(seed, name)).data,
                     ));
                     Ok(())
@@ -1293,7 +1321,7 @@ impl Trainer {
             };
         };
         start.params_used += 1;
-        x.pieces(into, f)
+        x.store(to)
     }
 
     /// Fails if `start` holds params or state that the program does not,
