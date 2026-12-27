@@ -93,7 +93,10 @@ def main():
     torch.manual_seed(0)
     model = build(name, config, code).float().eval()
     with torch.no_grad():
-        for p in model.parameters():
+        # What the file has, which can be more than what is trained.
+        kept = model.state_dict().keys()
+        buffers = [b for name, b in model.named_buffers() if name in kept and b.is_floating_point()]
+        for p in [*model.parameters(), *buffers]:
             # Values that no other number is by chance. Norms are near 1.
             p.copy_(0.2 * torch.randn_like(p) + (1.0 if p.dim() == 1 else 0.0))
     out.mkdir(parents=True, exist_ok=True)
@@ -103,6 +106,10 @@ def main():
     text = config.get("text_config", config)
     vocab = min(text["vocab_size"], model.get_input_embeddings().weight.shape[0])
     idx, tgt = torch.randint(vocab, (2, ROWS, TOKENS))
+    for m in model.modules():
+        # PyTorch leaves out the gradient of the token that fills short rows.
+        if isinstance(m, torch.nn.Embedding):
+            m.padding_idx = None
     model.double()
     logits = model(input_ids=idx, use_cache=False).logits
     torch.nn.functional.cross_entropy(logits.flatten(0, 1), tgt.flatten()).backward()
