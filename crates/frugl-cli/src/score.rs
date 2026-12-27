@@ -11,7 +11,7 @@ use crate::datafile::{one_line, shared_system};
 use crate::help::unknown_option;
 use crate::options::{Backend, Common, check_output, check_writable};
 use crate::program::program_dir;
-use crate::right::{meaning, question, reply_tokens, shown};
+use crate::right::{label_tokens, meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
 use crate::train::{chat_command, saved_command};
 use crate::{file_error, folder, shell_arg};
@@ -432,7 +432,11 @@ impl Questions {
             longest = longest.max(answer);
             prompts.push(Some(prompt));
         }
-        let tokens = reply_tokens(longest);
+        let rights: Vec<&str> = pairs.iter().map(|p| p.right.as_str()).collect();
+        let tokens = match report::labels(&[], &rights) {
+            true => label_tokens(longest),
+            false => reply_tokens(longest),
+        };
         Ok(Questions {
             asked: prompts.iter().map(Option::is_some).collect(),
             prompts: (prompts.into_iter().flatten())
