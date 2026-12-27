@@ -60,7 +60,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 mod blocks;
 mod import;
+mod kept;
 pub use import::import_gguf;
+pub use kept::{Kept, kept};
 
 /// The names and values at the start of a file.
 type Metadata = Vec<(String, Value)>;
@@ -1369,6 +1371,28 @@ impl Stored {
         }
     }
 
+    /// ggml's name.
+    fn name(self) -> &'static str {
+        use Stored::*;
+        match self {
+            F32 => "F32",
+            F16 => "F16",
+            Q4_0 => "Q4_0",
+            Q4_1 => "Q4_1",
+            Q5_0 => "Q5_0",
+            Q5_1 => "Q5_1",
+            Q8_0 => "Q8_0",
+            Q2K => "Q2_K",
+            Q3K => "Q3_K",
+            Q4K => "Q4_K",
+            Q5K => "Q5_K",
+            Q6K => "Q6_K",
+            Iq4Nl => "IQ4_NL",
+            Iq4Xs => "IQ4_XS",
+            Bf16 => "BF16",
+        }
+    }
+
     /// Whether the values are in blocks with a scale.
     fn in_blocks(self) -> bool {
         self.block() > 1
@@ -2198,7 +2222,7 @@ mod tests {
 
     /// Writes a model directory with `config` and [`TOKENIZER`] for test
     /// `name` and returns it.
-    fn model_dir(name: &str, config: &str) -> std::path::PathBuf {
+    pub(super) fn model_dir(name: &str, config: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("frugl-gguf-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), config).unwrap();
@@ -2211,7 +2235,7 @@ mod tests {
 
     /// The tensors of a model with `names` and `shapes`, each tensor's
     /// values counting up from 0.
-    fn hf_tensors<'a>(list: &'a [(String, Vec<usize>, Vec<f32>)]) -> Vec<Out<'a>> {
+    pub(super) fn hf_tensors<'a>(list: &'a [(String, Vec<usize>, Vec<f32>)]) -> Vec<Out<'a>> {
         list.iter()
             .map(|(name, shape, values)| Out {
                 name: name.clone(),
@@ -2224,7 +2248,7 @@ mod tests {
     /// The Hugging Face tensors of a model of `layers` layers with these
     /// sizes, with Qwen3's query and key norms if `qk_norm` and a head of
     /// its own unless `tied`.
-    fn hf_model(
+    pub(super) fn hf_model(
         [v, d, h, q, kv, hs]: [usize; 6],
         qk_norm: bool,
         tied: bool,
@@ -2260,7 +2284,7 @@ mod tests {
             .collect()
     }
 
-    const LLAMA: &str = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 8,
+    pub(super) const LLAMA: &str = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 8,
         "intermediate_size": 6, "num_attention_heads": 2, "num_key_value_heads": 1,
         "num_hidden_layers": 1, "rms_norm_eps": 1e-05, "rope_theta": 10000,
         "max_position_embeddings": 64, "tie_word_embeddings": true, "vocab_size": 8,

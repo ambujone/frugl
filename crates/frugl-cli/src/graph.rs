@@ -11,6 +11,9 @@ use std::path::Path;
 /// `frugl check`: whether a program or a graph is right, and with `--like`
 /// whether it computes what the model does that it was written after.
 pub fn check(path: &str, args: &[String]) -> Result<(), String> {
+    if path.ends_with(".gguf") {
+        return crate::kept::check(path, args);
+    }
     match args {
         [] => {}
         [like, file] if like == "--like" && path.ends_with(".frugl") => {

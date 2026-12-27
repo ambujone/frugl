@@ -69,7 +69,7 @@ mod sys;
 mod tokenizer;
 mod weights;
 
-pub use adapter::{Adapter, is_adapter};
+pub use adapter::{Adapter, adapter_base, is_adapter};
 pub use agent::{AgentCalls, AgentEnd, AgentProcess, AgentRow, AgentRun, Agents};
 pub use answers::{Answers, SEPARATORS};
 pub use chat::{
@@ -95,9 +95,9 @@ pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
 pub use guide::{Guide, Pieces};
 pub use hf::{
-    Lora, NewOptions, Tune, Vision, hf_config_of, hf_config_of_floats, hf_image_program,
+    Kept, Lora, NewOptions, Tune, Vision, hf_config_of, hf_config_of_floats, hf_image_program,
     hf_is_mixture, hf_knows, hf_longest, hf_lora_targets, hf_program, hf_text_config, hf_unseen,
-    import_gguf,
+    import_gguf, kept,
 };
 pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};

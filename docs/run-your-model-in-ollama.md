@@ -42,6 +42,12 @@ same way.
 A Qwen 3.5 that you have only as a GGUF file can learn too: `frugl new model.gguf --chat --lora 16 -o
 my-model/chat.frugl` ([more](guide.md#train-a-gguf-file-further)).
 
+## Compare the file with your adapter
+
+`frugl check my-ai.gguf --like my-adapter` compares a GGUF file with the LoRA adapter that you trained and
+says `kept`, `partly lost` or `lost`, with what to do. Any tool can have made both
+([more](guide.md#compare-a-gguf-file-with-your-adapter)).
+
 ## llama.cpp and more bits
 
 llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. `--weights q8` or
