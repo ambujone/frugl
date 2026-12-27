@@ -20,6 +20,8 @@ CONTEXT = 1024
 TOKENS = 40  # as in `frugl export --check`
 TIE = 0.05  # as there: the log of how much likelier one token may be than the other
 F32, STR = 6, 8  # types of GGUF values
+BF16 = 32  # the `general.file_type` of a file in bf16
+SIZES = {0: 4, 1: 2, 30: 2}  # the bytes of a value of ggml's f32, f16 and bf16
 
 
 def run(*args, **more):
@@ -144,9 +146,9 @@ class Gguf:
         start = -(-self.at // 32) * 32
         self.tensors = []
         for name, axes, kind, offset in infos:
-            if kind > 1:
-                sys.exit(f"{path}: {name} is not f32 or f16")
-            size = math.prod(axes) * (2 if kind else 4)
+            if kind not in SIZES:
+                sys.exit(f"{path}: {name} is not f32, f16 or bf16")
+            size = math.prod(axes) * SIZES[kind]
             self.tensors.append([name, axes, kind, self.bytes[start + offset:][:size]])
 
     def read(self, kind):
@@ -269,12 +271,16 @@ def serve(server, args):
 
 def same(folder, other, tmp):
     """Compares the export with a file that llama.cpp's convert_hf_to_gguf.py wrote."""
-    must(*program(folder, tmp)[1])
-    a, b = Gguf(tmp / "check-gguf.gguf"), Gguf(other)
+    b = Gguf(other)
+    weights = "bf16" if b.meta["general.file_type"][1] == BF16 else "f16"
+    must(*program(folder, tmp)[1], "--weights", weights)
+    a = Gguf(tmp / "check-gguf.gguf")
     good = True
     theirs = {t[0]: t[1:] for t in b.tensors}
-    equal = sum(t[1:] == theirs.get(t[0]) for t in a.tensors)
-    print(f"{folder.name}: {equal} of {max(len(a.tensors), len(theirs))} tensors are the same")
+    differ = [t[0] for t in a.tensors if t[1:] != theirs.get(t[0])]
+    equal = len(a.tensors) - len(differ)
+    print(f"{folder.name}: {equal} of {max(len(a.tensors), len(theirs))} tensors are the same"
+          + (f", not {', '.join(differ)}" if differ else ""))
     good &= equal == len(a.tensors) == len(theirs)
     for name in "tokens", "token_type", "merges":
         key = f"tokenizer.ggml.{name}"
