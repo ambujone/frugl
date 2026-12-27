@@ -523,36 +523,88 @@ impl Automaton {
     }
 
     /// Reads a number within `b`, as an integer or with a fraction that is not
-    /// 0. Where a bound lies between two integers, no fraction between them is
-    /// read.
+    /// 0.
     fn number_within(&mut self, from: u32, b: &Bounds) -> u32 {
-        let whole = self.state();
         let end = self.state();
-        if b.low.max(0) < b.high {
-            self.whole_within(from, b.low.max(0), b.high - 1, whole);
+        if b.high.of > 0.0 {
+            let low = Edge::new(b.low.of.max(0.0), b.low.open);
+            self.fractions(from, &low, &b.high, end);
         }
-        if b.low < b.high.min(0) {
+        if b.low.of < 0.0 {
             let minus = self.text(from, "-");
-            self.whole_within(minus, -b.high.min(0), -b.low - 1, whole);
-        }
-        let mut at = self.text(whole, ".");
-        for n in 0..DIGITS {
-            let zero = self.state();
-            self.byte(at, b'0', b'0', zero);
-            let first = self.state();
-            self.byte(at, b'1', b'9', first);
-            self.skip(first, end);
-            if n + 1 < DIGITS {
-                let more = self.digits(first, DIGITS - 1 - n);
-                self.skip(more, end);
-            }
-            at = zero;
+            let high = Edge::new((-b.high.of).max(0.0), b.high.open);
+            self.fractions(minus, &high, &Edge::new(-b.low.of, b.low.open), end);
         }
         if b.least <= b.most {
             let integer = self.integer_within(from, b.least, b.most);
             self.skip(integer, end);
         }
         end
+    }
+
+    /// Reads a number that is no integer from `low` to `high`, neither below
+    /// 0, up to the state `end`.
+    fn fractions(&mut self, from: u32, low: &Edge, high: &Edge, end: u32) {
+        let ((a, least), (b, most)) = (low.digits(), high.digits());
+        // Without digits the fraction is 0, which is an integer.
+        let open = low.open || least.is_empty();
+        let whole = self.text(from, &format!("{a}."));
+        if a == b {
+            return self.fraction(whole, (&least, open), Some((&most, high.open)), DIGITS, end);
+        }
+        self.fraction(whole, (&least, open), None, DIGITS, end);
+        if a + 1 < b {
+            let whole = self.state();
+            self.whole_within(from, a + 1, b - 1, whole);
+            let point = self.text(whole, ".");
+            self.fraction(point, (b"", true), None, DIGITS, end);
+        }
+        let whole = self.text(from, &format!("{b}."));
+        self.fraction(whole, (b"", true), Some((&most, high.open)), DIGITS, end);
+    }
+
+    /// Reads up to `left` more digits of a fraction up to the state `end`. It
+    /// is not below the digits `least` and not above those of `most`, if there
+    /// are any, and not equal to one that comes with true.
+    fn fraction(
+        &mut self,
+        from: u32,
+        (least, above): (&[u8], bool),
+        most: Option<(&[u8], bool)>,
+        left: usize,
+        end: u32,
+    ) {
+        if left == 0 {
+            return;
+        }
+        if (least, above, most) == (b"", false, None) {
+            let last = self.digits(from, left);
+            return self.skip(last, end);
+        }
+        let split = |digits: &'_ [u8]| digits.split_first().map_or(b'0', |d| *d.0);
+        let zero = |digits: &[u8]| digits.iter().all(|&d| d == b'0');
+        let (a, b) = (split(least), most.map_or(b':', |m| split(m.0)));
+        let least = least.get(1..).unwrap_or_default();
+        let most = most.map(|(m, below)| (m.get(1..).unwrap_or_default(), below));
+        let mut go = |first, last, low: (&[u8], bool), high: Option<(&[u8], bool)>| {
+            let next = self.state();
+            self.byte(from, first, last, next);
+            if !low.1 && zero(low.0) && high.is_none_or(|(m, below)| !below || !zero(m)) {
+                self.skip(next, end);
+            }
+            self.fraction(next, low, high, left - 1, end);
+        };
+        if a < b {
+            go(a, a, (least, above), None);
+        }
+        if a + 1 < b {
+            go(a + 1, b - 1, (b"", false), None);
+        }
+        match most {
+            Some(_) if a == b => go(a, a, (least, above), most),
+            Some(_) if a < b => go(b, b, (b"", false), most),
+            _ => {}
+        }
     }
 
     /// Reads one of `texts`.
@@ -678,7 +730,7 @@ impl Automaton {
                 Ok(Some(b)) if kind == "integer" && b.least <= b.most => {
                     Ok(self.integer_within(from, b.least, b.most))
                 }
-                Ok(Some(b)) if kind == "number" && (b.least <= b.most || b.low < b.high) => {
+                Ok(Some(b)) if kind == "number" && b.takes_a_number() => {
                     Ok(self.number_within(from, &b))
                 }
                 Ok(Some(_)) if within.unknown == Unknown::Refuse => Err(format!(
@@ -814,13 +866,20 @@ impl Automaton {
                 self.byte(name, first, last, name);
             }
             let value = self.text(name, ">\n");
-            let end = self.until(value, END.as_bytes());
-            let end = self.text(end, "\n");
+            let any = Json::Obj(Vec::new());
+            let of = match schema.get("additionalProperties") {
+                Some(of @ Json::Obj(_)) => of,
+                _ => &any,
+            };
+            let end = self.argument(value, of, within, json)?;
             self.skip(end, from);
             return Ok(from);
         };
         let mut at = from;
         for (name, property, required) in list {
+            if name.contains('>') {
+                return Err(format!("the property {name:?}: a tag cannot hold a `>`"));
+            }
             let value = self.word(at, &format!("<parameter={name}>\n"))?;
             let end = (self.argument(value, property, within, json))
                 .map_err(|e| format!("the property {name}: {e}"))?;
@@ -1019,16 +1078,51 @@ struct Bounds {
     /// The least and the greatest integer that it takes.
     least: i64,
     most: i64,
-    /// The integers next to its bounds, or on them: all between is taken.
-    low: i64,
-    high: i64,
+    /// The bounds of the numbers between them.
+    low: Edge,
+    high: Edge,
 }
+
+impl Bounds {
+    fn takes_a_number(&self) -> bool {
+        let (low, high) = (self.low, self.high);
+        low.of < high.of || (low.of == high.of && !low.open && !high.open)
+    }
+}
+
+/// A bound of a number, which takes the bound itself if it is not `open`.
+#[derive(Clone, Copy)]
+struct Edge {
+    of: f64,
+    open: bool,
+}
+
+impl Edge {
+    fn new(of: f64, open: bool) -> Edge {
+        Edge { of, open }
+    }
+
+    /// The integer below the bound, which is not below 0, and the digits after
+    /// its point.
+    fn digits(&self) -> (i64, Vec<u8>) {
+        let text = self.of.to_string();
+        let (whole, digits) = text.split_once('.').unwrap_or((&text, ""));
+        match whole.parse() {
+            Ok(n) if n < LONGEST => (n, digits.into()),
+            _ => (LONGEST, Vec::new()),
+        }
+    }
+}
+
+/// The largest integer that a number may have.
+const LONGEST: i64 = 10_i64.pow(DIGITS as u32) - 1;
 
 /// The bounds of the numbers that `schema` takes, if it has any.
 fn bounds(schema: &Json) -> Result<Option<Bounds>, String> {
-    let longest = 10_i64.pow(DIGITS as u32) - 1;
-    let (mut least, mut most) = (-longest, longest);
-    let (mut low, mut high, mut any) = (least, most, false);
+    let (mut least, mut most) = (-LONGEST, LONGEST);
+    let mut low = Edge::new(least as f64, false);
+    let mut high = Edge::new(most as f64, false);
+    let mut any = false;
     for name in BOUNDS {
         let Some(v) = schema.get(name) else { continue };
         let x = (v.as_f64()).ok_or_else(|| format!("`{name}` must be a number"))?;
@@ -1047,9 +1141,13 @@ fn bounds(schema: &Json) -> Result<Option<Bounds>, String> {
             "exclusiveMinimum" => least = least.max(down.saturating_add(1)),
             _ => most = most.min(up.saturating_sub(1)),
         }
-        match name {
-            "minimum" | "exclusiveMinimum" => low = low.max(up),
-            _ => high = high.min(down),
+        let open = name.starts_with("exclusive");
+        let (closer, edge) = match name {
+            "minimum" | "exclusiveMinimum" => (x > low.of, &mut low),
+            _ => (x < high.of, &mut high),
+        };
+        if closer || (open && x == edge.of) {
+            *edge = Edge::new(x, open);
         }
         any = true;
     }
@@ -1099,7 +1197,11 @@ fn part<'a>(root: &'a Json, to: &str) -> Option<&'a Json> {
 pub(crate) fn argument(parameters: &Json, name: &str, text: &str) -> Option<Json> {
     let mut ways = Vec::new();
     for (schema, within) in objects(parameters, &Within::new(parameters, Unknown::Open)).ok()? {
-        if let Some(schema) = schema.get("properties").and_then(|all| all.get(name)) {
+        let property = match schema.get("properties") {
+            Some(all) => all.get(name),
+            None => (schema.get("additionalProperties")).filter(|v| matches!(v, Json::Obj(_))),
+        };
+        if let Some(schema) = property {
             ways.extend(self::ways(schema, &within).ok()?);
         }
     }
@@ -1153,15 +1255,24 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
             "`required` names {name}, which `properties` does not have"
         ));
     }
-    if any {
+    if any && missing.is_none() {
         return Ok(None);
+    }
+    // One that is required and not described takes any value.
+    static ANY: Json = Json::Obj(Vec::new());
+    let mut more: Vec<Property> = Vec::new();
+    if !closed {
+        let mut known = known;
+        let names = required.iter().filter(|r| known.insert(r));
+        more.extend(names.map(|r| (*r, &ANY, true)));
     }
     let required: HashSet<&str> = required.into_iter().collect();
     let list = list.iter();
-    Ok(Some(
-        list.map(|(k, v)| (k.as_str(), v, required.contains(&k.as_str())))
-            .collect(),
-    ))
+    let mut list: Vec<Property> = list
+        .map(|(k, v)| (k.as_str(), v, required.contains(&k.as_str())))
+        .collect();
+    list.extend(more);
+    Ok(Some(list))
 }
 
 /// Whether `v` is of the JSON Schema type `kind`.
@@ -1274,6 +1385,95 @@ mod tests {
         assert_eq!(e, "no integer of up to 18 digits is within its bounds");
         let e = built(r#""minimum": "3""#).unwrap_err();
         assert_eq!(e, "`minimum` must be a number");
+    }
+
+    /// A number can have a bound between two integers.
+    #[test]
+    fn numbers_keep_to_their_bounds() {
+        for (rules, inside) in [
+            (r#""minimum": 0.1, "maximum": 0.9"#, 0.1..=0.9),
+            (r#""minimum": 0.01, "maximum": 1"#, 0.01..=1.0),
+            (r#""minimum": 0.25, "maximum": 2.5"#, 0.25..=2.5),
+            (r#""minimum": -0.5, "maximum": 1"#, -0.5..=1.0),
+            (r#""minimum": -12.75, "maximum": -0.05"#, -12.75..=-0.05),
+            (r#""minimum": 0, "maximum": 1"#, 0.0..=1.0),
+            (r#""minimum": 0.5, "maximum": 0.5"#, 0.5..=0.5),
+            (r#""minimum": 9.95"#, 9.95..=1e18),
+        ] {
+            let (least, most) = (*inside.start(), *inside.end());
+            let exclusive = rules
+                .replace("mini", "exclusiveMini")
+                .replace("maxi", "exclusiveMaxi");
+            for (rules, open) in [(rules, false), (&exclusive, true)] {
+                let schema = format!(r#"{{"type": "number", {rules}}}"#);
+                let schema = Json::parse(schema.as_bytes()).unwrap();
+                let mut a = Automaton::default();
+                let start = a.state();
+                let within = Within::new(&schema, Unknown::Refuse);
+                let end = match a.value(start, &schema, &within) {
+                    Err(e) if open && least == most => {
+                        assert!(e.starts_with("no number"), "{e}");
+                        continue;
+                    }
+                    end => end.unwrap(),
+                };
+                a.states[end as usize].ends = true;
+                for n in -1400..1400 {
+                    for text in [
+                        format!("{}", n as f64 / 100.0),
+                        format!("{:.3}", n as f64 / 100.0),
+                    ] {
+                        let x: f64 = text.parse().unwrap();
+                        let bound = open && (x == least || x == most);
+                        let written = x.fract() != 0.0 || !text.contains('.');
+                        let want = inside.contains(&x) && !bound && written && text != "-0";
+                        assert_eq!(a.reads(&text), want, "{rules}: {text}");
+                    }
+                }
+                assert!(a.states.len() < 3000, "{} states", a.states.len());
+            }
+        }
+    }
+
+    /// What a tool says of properties that it does not name holds with tags
+    /// too, and one that it requires and does not describe is there.
+    #[test]
+    fn properties_without_a_name_keep_to_the_schema() {
+        let template = Template::Qwen3_5 { json: true };
+        for (parameters, yes, no) in [
+            (
+                r#"{"type": "object", "additionalProperties": {"type": "integer"}}"#,
+                "<parameter=a>\n5\n</parameter>\n",
+                "<parameter=a>\nx\n</parameter>\n",
+            ),
+            (
+                r#"{"type": "object", "properties": {}, "required": ["a"]}"#,
+                "<parameter=a>\nx\n</parameter>\n",
+                "",
+            ),
+        ] {
+            let tool = format!(
+                r#"{{"type": "function", "function": {{"name": "f", "parameters": {parameters}}}}}"#
+            );
+            let shape = Shape {
+                choice: Choice::Required,
+                ..Shape::default()
+            };
+            let a = Automaton::new(&template, std::slice::from_ref(&tool), &shape)
+                .unwrap()
+                .unwrap();
+            let call = |arguments: &str| {
+                format!("<tool_call>\n<function=f>\n{arguments}</function>\n</tool_call>")
+            };
+            assert!(a.reads(&call(yes)) && !a.reads(&call(no)), "{parameters}");
+            let read = template.read_reply(&call(yes), &[tool]).unwrap();
+            let want = if yes.contains('5') {
+                r#"{"a": 5}"#
+            } else {
+                r#"{"a": "x"}"#
+            };
+            assert_eq!(read.tool_calls[0].arguments, want);
+        }
     }
 
     /// Models leave `<tool_call>` out, and what follows is still a call.
