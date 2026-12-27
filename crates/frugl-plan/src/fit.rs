@@ -728,6 +728,8 @@ pub struct Planner<'a> {
     /// What [`Bound::transient`] gives for each plan with its activations
     /// stored as given.
     transient: HashMap<(usize, Option<DType>), u64>,
+    /// What [`Bound::close`] gives for those that this does not rule out.
+    close: HashMap<(usize, Option<DType>), u64>,
     /// The most bytes alive at once beside the updates in each plan made with
     /// its state in f32. Its state in int8 changes only the updates.
     beside: HashMap<(usize, Option<DType>), u64>,
@@ -839,6 +841,7 @@ impl<'a> Planner<'a> {
             plans: Vec::new(),
             bounds: [None, None],
             transient: HashMap::new(),
+            close: HashMap::new(),
             beside: HashMap::new(),
             int8: None,
             updates: [0; 2],
@@ -1195,13 +1198,19 @@ impl<'a> Planner<'a> {
     /// Keeps the planned bytes of `fit`, plan `k` stored as `s`.
     fn know(&mut self, k: usize, s: Store, mut fit: Fit) -> Fit {
         // The bound is that of before the search made this plan.
-        let least = cfg!(debug_assertions).then(|| self.least(k, s));
+        let least = cfg!(debug_assertions).then(|| {
+            self.look(&[(k, s)]);
+            self.least(k, s)
+        });
         let work = (fit.flops).saturating_add(self.slower(self.plans[k].pieces));
         self.work.insert((k, s), work);
         let l = &fit.plan.layout;
         let bytes = [l.persistent_bytes, l.transient_bytes, fit.outside];
         self.bytes.insert((k, s), bytes);
-        debug_assert!(least <= self.total(k, s), "bad lower bound");
+        debug_assert!(
+            least <= self.total(k, s),
+            "bad lower bound of plan {k} stored as {s:?}: {least:?}"
+        );
         if !s.int8 {
             let beside = fit.plan.liveness.beside_updates(&fit.program);
             self.beside.insert((k, s.activations), beside);
@@ -1254,7 +1263,9 @@ impl<'a> Planner<'a> {
             false => None,
         };
         let updates = self.updates[s.int8 as usize].max(beside.unwrap_or(0));
-        let transient = self.bound(k, s.activations).max(updates);
+        let close = self.close.get(&(k, s.activations)).copied();
+        let transient = self.bound(k, s.activations).max(close.unwrap_or(0));
+        let transient = transient.max(updates);
         persistent
             .saturating_add(transient.max(self.others))
             .saturating_add(self.room)
@@ -1285,6 +1296,27 @@ impl<'a> Planner<'a> {
             self.transient.extend(keys.zip(least));
         }
         self.transient[&(k, activations)]
+    }
+
+    /// Finds the closer bound of each of `plans` that has none, several at
+    /// once.
+    fn look(&mut self, plans: &[(usize, Store)]) {
+        let mut new = Vec::new();
+        for key in plans.iter().map(|&(k, s)| (k, s.activations)) {
+            if !self.close.contains_key(&key) && !new.contains(&key) {
+                // This makes the bound of its step.
+                self.bound(key.0, key.1);
+                new.push(key);
+            }
+        }
+        let close = each(&new, |&(k, activations)| {
+            let p = &self.plans[k];
+            let step = self.step(p.pieces).0;
+            let bound = self.bounds[p.pieces as usize].as_ref();
+            let bound = bound.expect("the bound of its step is made");
+            bound.close(step, &p.marks, &p.twice, activations, self.target)
+        });
+        self.close.extend(new.into_iter().zip(close));
     }
 
     /// Finishes `fit`, plan `k` stored as `s`: what it would take with its
@@ -1391,6 +1423,11 @@ impl<'a> Planner<'a> {
             if next.is_empty() {
                 return Ok(None);
             }
+            let look: Vec<_> = (next.iter().map(|&k| (k, s)))
+                .filter(|&(k, s)| self.total(k, s).is_none())
+                .collect();
+            self.look(&look);
+            next.retain(|&k| self.least(k, s) <= budget);
             let known = |k: &usize| self.bytes.contains_key(&(*k, s));
             let new: Vec<usize> = next.iter().copied().filter(|k| !known(k)).collect();
             let mut made = new.iter().zip(each(&new, |&k| self.plan(k, s)));
@@ -1440,6 +1477,14 @@ impl<'a> Planner<'a> {
             }
             order.retain(|o| o.0 < smallest);
             order.sort_by_key(|o| o.0);
+            let look = order.iter().map(|&(_, k, s)| (k, s)).take(threads());
+            let look: Vec<_> = look
+                .filter(|(k, s)| !self.close.contains_key(&(*k, s.activations)))
+                .collect();
+            if !look.is_empty() {
+                self.look(&look);
+                continue;
+            }
             // A plan with its state in f32 tells what about it takes in int8.
             let about = order.iter().filter(|o| o.2.int8).filter_map(|&(_, k, s)| {
                 let f32 = self.total(k, Store { int8: false, ..s })?;
@@ -1561,7 +1606,7 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
     let f32_flops = flops(&graph);
     let (graph, lowered) = match s.activations {
         Some(dtype) => {
-            let (low, nodes) = lower(&graph, dtype);
+            let (low, nodes, _) = lower(&graph, dtype);
             let mut groups: Vec<Option<u16>> =
                 nodes.iter().map(|&i| graph.nodes[i].origin.layer).collect();
             groups.sort_unstable();

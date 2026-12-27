@@ -1396,7 +1396,24 @@ fn grouped(a: &Val, aty: &TensorType, b: &Val, bty: &TensorType, ta: bool) -> Op
 /// [`scales`] have none for [`Target::Cuda`]. There the matmuls of
 /// [`joins`] share buffers and the adds that are one of their operands have
 /// none.
-pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
+fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
+    values(g, target).own
+}
+
+/// Where [`schedule_for`] computes and keeps the value of each node.
+pub struct Values {
+    /// Those with a new buffer (see [`own_buffers`]).
+    pub own: Vec<bool>,
+    /// Those that the kernel of the node that reads them computes, so that
+    /// it reads what they read.
+    pub fused: Vec<bool>,
+    /// For each add that a GEMM computes in the buffer of one of its operands
+    /// for [`Target::Cuda`], that operand (see [`sums`]).
+    pub added_to: Vec<Option<NodeId>>,
+}
+
+/// The [`Values`] of `g`, found without a schedule.
+pub fn values(g: &Graph, target: Target) -> Values {
     let Gemms {
         joins,
         passed,
@@ -1406,45 +1423,42 @@ pub fn own_buffers(g: &Graph, target: Target) -> Vec<bool> {
     let fuse = fusable(g, &sums, &scales, &passed, target);
     let in_sum = summed(&sums);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
-    g.nodes
-        .iter()
-        .zip(fuse)
-        .zip(picked(g))
-        .enumerate()
-        .map(|(i, ((n, fused), picked))| match n.op {
-            _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
-            _ if joins.place[i].is_some() || passed[i].is_some() => false,
-            Op::Cast => !fused && !cast_back(n),
-            Op::Unary(_)
-            | Op::Binary(_)
-            | Op::Where
-            | Op::Pad { .. }
-            | Op::Reduce { .. }
-            | Op::SoftmaxBwd
-            | Op::CausalMask { .. } => !fused,
-            Op::Gather { .. } => !picked,
-            Op::Iota { .. }
-            | Op::Concat { .. }
-            | Op::MatMul { .. }
-            | Op::DecayMul { .. }
-            | Op::DecaySolve { .. }
-            | Op::Conv2d { .. }
-            | Op::Conv2dInputBwd { .. }
-            | Op::Conv2dWeightBwd { .. }
-            | Op::Softmax
-            | Op::SoftmaxXent { .. }
-            | Op::SoftmaxXentBwd { .. }
-            | Op::Dropout { .. } => true,
-            _ => false,
-        })
-        .collect()
-}
-
-/// For each add that a GEMM computes in the buffer of one of its operands
-/// for [`Target::Cuda`], that operand (see [`sums`]).
-pub fn added_to(g: &Graph, target: Target) -> Vec<Option<NodeId>> {
-    let sums = Gemms::of(g, target).sums;
-    sums.iter().map(|s| s.map(|s| s.acc)).collect()
+    let own =
+        (g.nodes.iter())
+            .zip(&fuse)
+            .zip(picked(g))
+            .enumerate()
+            .map(|(i, ((n, &fused), picked))| match n.op {
+                _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
+                _ if joins.place[i].is_some() || passed[i].is_some() => false,
+                Op::Cast => !fused && !cast_back(n),
+                Op::Unary(_)
+                | Op::Binary(_)
+                | Op::Where
+                | Op::Pad { .. }
+                | Op::Reduce { .. }
+                | Op::SoftmaxBwd
+                | Op::CausalMask { .. } => !fused,
+                Op::Gather { .. } => !picked,
+                Op::Iota { .. }
+                | Op::Concat { .. }
+                | Op::MatMul { .. }
+                | Op::DecayMul { .. }
+                | Op::DecaySolve { .. }
+                | Op::Conv2d { .. }
+                | Op::Conv2dInputBwd { .. }
+                | Op::Conv2dWeightBwd { .. }
+                | Op::Softmax
+                | Op::SoftmaxXent { .. }
+                | Op::SoftmaxXentBwd { .. }
+                | Op::Dropout { .. } => true,
+                _ => false,
+            });
+    Values {
+        own: own.collect(),
+        added_to: sums.iter().map(|s| s.map(|s| s.acc)).collect(),
+        fused: fuse,
+    }
 }
 
 fn check_dtypes(g: &Graph, target: Target) -> Result<(), SchedError> {

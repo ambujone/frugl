@@ -4,8 +4,8 @@ use crate::remat::{finish, forward, is_given, is_view};
 use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK};
 
 /// Stores the f32 forward values that the rest of the step reads in
-/// `dtype` instead. Returns the new graph and the nodes of `g` it stores
-/// that way.
+/// `dtype` instead. Returns the new graph, the nodes of `g` it stores
+/// that way and the new node of each node of `g`.
 ///
 /// Each such value is cast to `dtype` right after it is computed. Every
 /// node after the forward pass that reads it, directly or through forward
@@ -15,7 +15,7 @@ use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, 
 /// fuses each cast back into the elementwise op that reads it, so only
 /// ops like matmuls get an f32 copy, alive just while they run. Outputs,
 /// update values and what the losses read stay as they are.
-pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>) {
+pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>, Vec<Option<NodeId>>) {
     let fwd = forward(g);
     let n = g.nodes.len();
     // The node whose memory each forward view shows.
@@ -89,7 +89,9 @@ pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>) {
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
     let lowered = (0..n).filter(|&i| low[i]).collect();
-    (finish(g, nodes, &order, |i| map[i]).0, lowered)
+    let (out, new) = finish(g, nodes, &order, |i| map[i]);
+    let map = map.iter().map(|m| new[m.index()]).collect();
+    (out, lowered, map)
 }
 
 fn push(
