@@ -112,3 +112,42 @@ script ran again with `FRUGL` set and nothing else changed.
 | 3 | five of five seeds | five |
 | 5 | no later value in an input | `examples/grid/test_grid.py` passes |
 
+
+## The third job: the power use of European countries
+
+Written on 2026-12-27 before any of its data was read. It takes the place of the
+compression of code, which needs hours of training for each of the five seeds on
+this CPU and faces a strong opponent (PPMd after it has read the same training
+files, about 2.25 bits a byte in a first look).
+
+- **Job.** The demand of each hour of a day for European countries. Each forecast
+  is made at 8:00 local standard time of the day before, from the demand up to
+  5:00 and the GFS weather forecast of 00:00 UTC of that morning.
+- **Countries.** All that Energy-Charts serves with an hourly load and a
+  day-ahead load forecast for at least 90% of the hours from 2021-04 to 2025-09.
+- **Rows.** Learn: from 2021-04 to 2025-09-30. Test: 2025-10-01 to 2026-09-30.
+  Choices use 2024-10-01 to 2025-09-30 with models that learned from the days
+  before it.
+- **Error.** The mean over the countries of the sum of all misses divided by the
+  sum of the demand, over the hours for which the operator has a forecast.
+  Countries count alike, so that the largest ones do not decide alone.
+- **Marks.** Those above: 10% below the best of the same simple methods, at most
+  the error of the operators' day-ahead forecast, five of five seeds.
+- The program is that of the grid job with other sizes. The settings may change on
+  the validation year only.
+
+## The snippet job, before its sealed half is opened
+
+- **Job.** Name the language, one of 25, of 3 to 8 lines with 40 to 280
+  characters. This is the protocol that the authors of
+  [Code Language ID](https://huggingface.co/empiriolabsai/code-language-id) publish.
+- **Rows.** Learn: files from 2022 or older under permissive licenses. Test: 3,125
+  snippets, 125 for each language, from 807 repositories whose first commit is
+  after 2026-07-01, under MIT, Apache or BSD licenses. The other half of the
+  repositories, of other owners, is open for choices.
+- **Error.** 100% less the share of right answers. Macro F1 is reported too.
+- **Simple methods.** Logistic regression on n-grams of characters and pieces and
+  the tools that people use without a large model.
+- **Published method.** Code Language ID, INT8, created 2026-12-20, 307,549,465
+  weights, 369 MB, Apache-2.0, run on the same snippets.
+- **Marks.** Those above, in five of five seeds.
