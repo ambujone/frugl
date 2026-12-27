@@ -3,12 +3,13 @@
 
 use super::{Job, Options, file_arg, free};
 use crate::datafile::{
-    self, INSIDE, LABELS, ORDER, Quotes, TEXTS, chat, chat_line, names_again, object, one_line,
-    records, shared_system,
+    self, INSIDE, LABELS, TEXTS, chat, chat_line, object, one_line, shared_system,
 };
+use crate::table::{self, Bad, Over, Stop};
+use crate::xlsx::Sheet;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// The most characters of a column's name.
 const NAME: usize = 60;
@@ -55,16 +56,6 @@ impl Row {
     }
 }
 
-/// A line with a problem.
-pub struct Bad {
-    pub line: usize,
-    pub what: String,
-}
-
-/// The last line of each row of a table that takes several lines, by its first
-/// one. If a quote is missing in it, good rows are part of it.
-pub type Over = HashMap<usize, usize>;
-
 /// What the file has.
 pub struct Found {
     pub rows: Vec<Row>,
@@ -76,6 +67,8 @@ pub struct Found {
     pub system: Option<String>,
     /// The names of the fields for [`Job::Fields`].
     pub fields: Vec<String>,
+    /// Whether the file has columns that the job does not read.
+    pub others: bool,
 }
 
 /// Named columns and the rows with a value for each.
@@ -87,13 +80,23 @@ struct Table {
     /// Whether the first line names `sep` and the second one the columns.
     says_sep: bool,
     over: Over,
+    /// The sheet of an Excel file and how many more it has.
+    sheet: Option<(String, usize)>,
+    /// The line with the names if something else is above it.
+    names_at: Option<usize>,
 }
 
-/// Reads the rows of the table or the JSONL file `text`.
-pub fn read(o: &Options, text: &str) -> Result<Found, String> {
+/// What is in the file of a person.
+pub enum Source<'a> {
+    Text(&'a str),
+    Sheet(Sheet),
+}
+
+/// Reads the rows of the table or the JSONL file `source`.
+pub fn read(o: &Options, source: Source) -> Result<Found, String> {
     let mut bad = Vec::new();
-    let table = match text.trim_start().chars().next() {
-        Some('{') => {
+    let table = match source {
+        Source::Text(text) if text.trim_start().starts_with('{') => {
             let mut lines = Vec::new();
             for (at, line) in several_lines(text).unwrap_or_else(|| one_a_line(text)) {
                 match object(&line) {
@@ -216,7 +219,7 @@ pub fn read(o: &Options, text: &str) -> Result<Found, String> {
             }
             table
         }
-        _ => cells(o, text, &mut bad)?,
+        source => cells(o, source, &mut bad)?,
     };
     pairs(o, table, bad)
 }
@@ -355,6 +358,7 @@ fn chats(
         },
         system,
         fields: Vec::new(),
+        others: false,
     })
 }
 
@@ -430,124 +434,64 @@ fn objects(o: &Options, lines: Vec<(usize, String, Json)>) -> Result<Table, Stri
         sep: None,
         says_sep: false,
         over: Over::new(),
+        sheet: None,
+        names_at: None,
     })
 }
 
-/// The table of a CSV file.
-fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
-    let head = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
-    // Excel writes semicolons in countries where a comma is in numbers.
-    let sep = datafile::separator(text).unwrap_or_else(|| {
-        let more = |sep, s| if head(s) > head(sep) { s } else { sep };
-        [';', '\t'].into_iter().fold(',', more)
-    });
-    let mut lines = records(text, sep);
-    let (first, names, quotes) = lines.next().ok_or_else(|| format!("{} is empty", o.data))?;
-    let first = *first.start();
-    let quoted = |line: usize| {
-        format!(
-            "{} line {line}: a quoted text starts here and never ends. Add the missing \" at its \
-             end",
-            o.data
-        )
-    };
-    let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).collect();
+/// The table of a CSV or an Excel file.
+fn cells(o: &Options, source: Source, bad: &mut Vec<Bad>) -> Result<Table, String> {
     // The commas of a book make no columns.
-    let known = |n: &String| (TEXTS.iter().chain(&LABELS)).any(|k| n.eq_ignore_ascii_case(k));
-    let named = o.text.is_some() || !o.label.is_empty() || names.iter().any(known);
-    let book = super::ends_in(&o.data, &["txt"]) && !named;
-    match quotes {
-        Quotes::Good => {}
-        Quotes::Open => return Err(quoted(first)),
-        Quotes::Inside if book => return Err(no_table(o, "is a text and no table")),
-        Quotes::Inside => return Err(format!("{} line {first}: {INSIDE}", o.data)),
-    }
-    if names.len() == 1 {
-        return Err(no_table(o, "has one column"));
+    let known = |n: &str| (TEXTS.iter().chain(&LABELS)).any(|k| n.trim().eq_ignore_ascii_case(k));
+    let named = |line: &str| line.split([',', ';', '\t', '|']).any(known);
+    let book = match source {
+        Source::Text(text) => {
+            super::ends_in(&o.data, &["txt"])
+                && o.text.is_none()
+                && o.label.is_empty()
+                && !text.lines().next().is_some_and(named)
+        }
+        Source::Sheet(_) => false,
+    };
+    let read = match source {
+        Source::Text(text) => table::Table::of_text(text),
+        Source::Sheet(sheet) => table::Table::of_sheet(sheet),
+    };
+    let read = read.and_then(|mut t| t.named().map(|()| t));
+    let mut t = read.map_err(|e| match e {
+        Stop::Empty => format!("{} is empty", o.data),
+        Stop::OneColumn => no_table(o, "has one column"),
+        Stop::Line(_, what) if book && what == INSIDE => no_table(o, "is a text and no table"),
+        Stop::Line(line, what) => format!("{} line {line}: {what}", o.data),
+    })?;
+    if book && t.bad.len() > t.rows.len() {
+        return Err(no_table(o, "is a text and no table"));
     }
     let mut seen = HashSet::new();
-    if let Some(twice) = names.iter().find(|n| !n.is_empty() && !seen.insert(*n)) {
+    if let Some(twice) = (t.names.iter()).find(|n| !n.is_empty() && !seen.insert(*n)) {
         return Err(format!(
-            "{} has two columns with the name {twice:?}. Give one of them another name in line \
-             {first}",
+            "{} has two columns with the name {twice:?}. Give one of them another name in line {}",
+            o.data, t.first
+        ));
+    }
+    if let Some((line, last)) = t.lost {
+        return Err(format!(
+            "{} line {line}: {INSIDE}. Lines {line} to {last} are one row until then, so \
+             --skip-bad would lose the good ones among them. If the file has \\\" for a quote in a \
+             text, write each as \"\"",
             o.data
         ));
     }
-    let mut rows = Vec::new();
-    let mut stop = None;
-    let mut over = Over::new();
-    for (at, cells, quotes) in lines {
-        let (line, last) = (*at.start(), *at.end());
-        if last > line {
-            over.insert(line, last);
-        }
-        match quotes {
-            Quotes::Good => {}
-            // All lines after it are in this text, so there is no row to skip.
-            Quotes::Open => return Err(quoted(line)),
-            Quotes::Inside => {
-                // Good rows may be in it, so it is not one row to skip.
-                if last > line {
-                    stop.get_or_insert_with(|| {
-                        format!(
-                            "{} line {line}: {INSIDE}. Lines {line} to {last} are one row until \
-                             then, so --skip-bad would lose the good ones among them. If the file \
-                             has \\\" for a quote in a text, write each as \"\"",
-                            o.data
-                        )
-                    });
-                }
-                bad.push(Bad {
-                    line,
-                    what: INSIDE.into(),
-                });
-                continue;
-            }
-        }
-        if cells.len() != names.len() {
-            let mut what = format!(
-                "there are {} cells and line {first} names {} columns. Put double quotes around \
-                 a text that has {} in it",
-                cells.len(),
-                names.len(),
-                datafile::called(sep)
-            );
-            // A quote that is missing in its first line takes good rows in.
-            if last > line {
-                what += &format!(". This row goes on to line {last}, so look for a missing \"");
-            }
-            bad.push(Bad { line, what });
-            continue;
-        }
-        match names_again(&names, &cells) {
-            // Without this line the rows below it would be learned swapped.
-            Some(ORDER) => return Err(format!("{} line {line}: {ORDER}", o.data)),
-            Some(what) => {
-                bad.push(Bad {
-                    line,
-                    what: what.into(),
-                });
-                continue;
-            }
-            None => {}
-        }
-        let cells = (cells.iter())
-            .map(|c| Json::Str(c.trim().to_string()))
-            .collect();
-        rows.push((line, cells));
-    }
-    if book && bad.len() > rows.len() {
-        return Err(no_table(o, "is a text and no table"));
-    }
-    if let Some(e) = stop {
-        return Err(e);
-    }
+    bad.append(&mut t.bad);
+    let json = |cells: Vec<String>| cells.into_iter().map(Json::Str).collect();
     Ok(Table {
-        names,
-        rows,
-        sep: Some(sep),
-        says_sep: datafile::separator(text).is_some(),
-        over,
+        names: t.names,
+        rows: t.rows.into_iter().map(|(l, c)| (l, json(c))).collect(),
+        sep: t.sep,
+        says_sep: t.says_sep,
+        over: t.over,
+        sheet: t.sheet,
+        names_at: (!t.above.is_empty()).then_some(t.first),
     })
 }
 
@@ -640,17 +584,26 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
     }
     let shown: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    // A file with one sheet leaves no doubt.
+    let mut place = match table.sheet {
+        Some((name, 1..)) => format!(". This is the sheet {name:?}"),
+        _ => String::new(),
+    };
+    if let Some(line) = table.names_at {
+        place += &format!(". Line {line} names the columns, so nothing above it is a row");
+    }
     Ok(Found {
         rows,
         bad,
         over: table.over,
         from: format!(
-            "the {asked} from {:?}, the {given} from {}",
+            "the {asked} from {:?}, the {given} from {}{place}",
             table.names[text],
             crate::list(&shown)
         ),
         system: None,
         fields: names.iter().map(|n| n.to_string()).collect(),
+        others: table.names.len() > labels.len() + 1,
     })
 }
 
@@ -683,14 +636,7 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
     if text.is_some_and(|t| labels.contains(&t)) {
         return Err(ask(o, table, "--text and --label name the same column"));
     }
-    let known = |list: &[&str], not: &[usize]| {
-        let is = |c: &usize, n: &str| names[*c].eq_ignore_ascii_case(n) && !not.contains(c);
-        let all = || 0..names.len();
-        (all().find(|c| is(c, list[0]))).or_else(|| {
-            let mut some = all().filter(|c| list.iter().any(|n| is(c, n)));
-            some.next().filter(|_| some.next().is_none())
-        })
-    };
+    let known = |list: &[&str], not: &[usize]| table::known(names, list, not);
     let named = |c: &usize| !names[*c].is_empty();
     let two: Vec<usize> = (0..names.len()).filter(named).collect();
     let other = |c: usize| (two.len() == 2).then(|| two[(two[0] == c) as usize]);
@@ -922,6 +868,7 @@ pub fn lines(text: &str) -> Option<Found> {
         from: format!("a question and its answer on each line with {sep:?} between them"),
         system: None,
         fields: Vec::new(),
+        others: false,
     })
 }
 

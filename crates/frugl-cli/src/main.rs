@@ -62,12 +62,14 @@ mod serve;
 mod sha256;
 mod skill;
 mod status;
+mod table;
 mod together;
 mod train;
 mod tune;
 mod web;
 #[cfg(windows)]
 mod windows;
+mod xlsx;
 
 /// Training frees the params it starts from once they are in the step's
 /// arena. This gives their memory back to the system.
