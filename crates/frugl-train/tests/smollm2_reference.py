@@ -27,7 +27,7 @@ import struct
 import sys
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
 
 
 def reference(model, tok, text, out, B, T):
@@ -87,7 +87,8 @@ def main():
     name, text_path, out, *bt = sys.argv[1:]
     B, T = map(int, bt) if bt else (4, 128)
     torch.manual_seed(0)
-    tok = AutoTokenizer.from_pretrained(name)
+    # AutoTokenizer of transformers 5 leaves out the rule for digits in the file.
+    tok = PreTrainedTokenizerFast.from_pretrained(name)
     model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=torch.float32)
     text = open(text_path, encoding="utf-8").read()
     reference(model, tok, text, f"{out}/reference.bin", B, T)
