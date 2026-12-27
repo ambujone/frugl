@@ -5774,13 +5774,14 @@ of transformers for three chats.
 
 ## OLMo 3, Aion and MiniCPM5-MoE
 
-**Train a model with 15,002,556,640 params on a GPU with 8 GB.** Each token goes through 16 of the
-160 experts of [MiniCPM5-15B-A2.5B-Midtrain](https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain)
-(2026-12-01). A LoRA step on 1,024 tokens is planned at 7.98 GiB:
+**A LoRA step of a model with 15,002,556,640 params takes 6.99 GiB of GPU memory**, by its plan for 1,024
+tokens. That fits a card with 8 GB. Each token goes through 16 of the 160 experts of
+[MiniCPM5-15B-A2.5B-Midtrain](https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain)
+(2026-12-01):
 
 ```
 frugl new ml-resources/MiniCPM5-15B-A2.5B-Midtrain --lora 16 --lora-targets q,k,v,o --weights q4 --batch 1 --context 1024 -o minicpm5.frugl
-frugl plan minicpm5.frugl --backend cuda --budget 8GiB
+frugl plan minicpm5.frugl --backend cuda --budget 6.5GiB
 ```
 
 The first layer has an MLP. The others have experts, as DeepSeek-V3 has them: a sigmoid scores them, a

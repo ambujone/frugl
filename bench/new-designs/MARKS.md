@@ -84,9 +84,10 @@ its name does not show (kindlingai/kimi-k3.1-pro-exlr8). Six are taken. 17 of 21
 | allenai/olmicro-810m-base | 2026-11-15 | 23,832 | olmicro | its own gated linear attention, no RoPE |
 | thinkingmachines/TML-d24-varloop-research | 2026-11-18 | 20,394 | inkling2_loop | another number of loops for each token |
 
-`frugl new OWNER/NAME` also asks PyTorch for models that it has no program for. That takes
-none of them: transformers does not know most of the types, a model that reads pictures is
-refused by its class and the router of MiniCPM5-MoE changes a tensor in place.
+`frugl new OWNER/NAME` also asks PyTorch for models that it has no program for. It took none of
+those tried: transformers does not know most of the types, a model that reads pictures is
+refused by its class and the router of MiniCPM5-MoE changes a tensor in place. Not all were
+tried, since Hugging Face answered some requests with "too many".
 
 With old model types too, these are refused next to drafts for speculative decoding:
 MiniCPM-V-4.7 35B (2026-10-07, 706,752) and 1B (2026-10-06, 544,823), whose text models are
@@ -97,3 +98,35 @@ Weighted by downloads, three pieces open the most models that fit on a computer 
 1. Any model that wraps a text model that frugl has: 1.87 million downloads in 5 models.
 2. Mixtures of experts as DeepSeek builds them: 1.06 million in 3 models.
 3. RoPE and a window for each kind of layer, with YaRN: Aion, and Unlimited-OCR-2 needs YaRN too.
+
+## Part 2: PASS, with three families under 200 lines and two above
+
+Measured on 2026-12-27 on a CPU by `crates/frugl-train/tests/families.rs`, on small models with random
+weights. The reference is transformers 5.27.1 or the authors' own code. The gradient is off by
+this part of its norm. The last column has the losses of the CUDA step, built as C, with the weights
+in bf16 and in 4 bits.
+
+| Design | Opens | Logit | Gradient | New compiler lines | CUDA as C |
+|---|---|---|---|---|---|
+| The text model of any wrapper, Qwen 3.5 inside | MiniCPM-V 4.7, MiniCPM-OCR | 3.0e-5 | 1.9e-6 | 107 for both wrappers | 3.0e-4, 1.7e-4 |
+| The text model of any wrapper, LFM3 inside | LFM3-VL, LFM3-Omni | 1.3e-5 | 1.1e-6 | in the 107 | 1.7e-4, 4.1e-4 |
+| A program by hand, Spark-X2.6-4B (2026-12-17) | Spark-X2.6 | 4.3e-6 | 7.3e-7 | 0 | 5.5e-5, 1.0e-4 |
+| A window and RoPE for each kind of layer, YaRN | Aion, OLMo 3 | 6.7e-6, 2.5e-6 | 5.1e-7, 3.3e-7 | 343 for the two | 1.6e-4, 1.3e-4 and 6.8e-5, 5.7e-5 |
+| Experts as DeepSeek-V3 has them | MiniCPM5-MoE | 3.4e-6 | 3.8e-7 | 237, above the mark | 6.5e-5, 2.7e-3 |
+
+The lines are those that `git diff --numstat` adds outside tests. The C has the bits of the interpreter in
+each. 147 programs that `frugl new` of main writes for 101 configs kept their text and none changed.
+
+`scripts/refused-models.py 2026-10-01` counts 72 text models with more than 20,000 downloads, copies of
+other models left out and locked ones too. main refuses 45 of them and this branch 37. The 8 models have
+2,096,231 downloads in 30 days.
+
+## Part 3: PASS
+
+A fresh agent got the page, a clone, the name salyamq/olmicro-2.7b-instruct (2026-12-03) and a rule not to
+change the compiler. Its program has 123 lines and as many params as the model on Hugging Face,
+2,688,613,632. The first comparison passed: logits within 5.8e-5 and 192 gradients within 7.1e-4 of
+their norm. The authors' code rounds to float32 on the way. With that code in float64 the agent
+measured 1.2e-7 and 4.3e-8. `olmicro` in families.rs measures 1.6e-5 and 7.0e-6 at another size. The
+agent had to change one import of the authors' code, which asks for another version of transformers.
+The page now says how.
