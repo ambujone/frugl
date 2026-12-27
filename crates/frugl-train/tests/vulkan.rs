@@ -4,9 +4,12 @@
 //! card. They pass with a note where there is no Vulkan driver, unless
 //! `FRUGL_REQUIRE_VULKAN=1` is set.
 
+use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Trainer, Weights, check_vulkan,
+    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Trainer, Weights, build_step,
+    check_program, check_vulkan, step_options,
 };
+use std::path::{Path, PathBuf};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
@@ -126,6 +129,30 @@ fn frozen_weights_train_close_to_the_interpreter() {
     }
 }
 
+/// Params that train in bf16, each with a state for what it rounds off. The
+/// check before a run takes them too.
+#[test]
+fn params_in_bf16_train_close_to_the_interpreter() {
+    if !can_run() {
+        return;
+    }
+    let mut edits = SMALL.to_vec();
+    edits.push(("  steps ", "  store     bf16 for params;\n  steps "));
+    let t = trainer(TINY, &edits);
+    let o = RunOptions::new(20, 0);
+    let worst = close("params in bf16", &vulkan(&t, &o).0, &interp(&t, &o), 1e-4);
+    eprintln!("params in bf16: max relative loss error {worst:.1e}");
+
+    let src = TINY.replace("  steps ", "  store     bf16 for params;\n  steps ");
+    let m = frugl_front::compile(&src).unwrap();
+    let (train, opt) = (m.train.as_ref().unwrap(), m.step.as_ref().unwrap());
+    let step = build_step(&m.graph, "loss", opt, &step_options(train), Weights::F32).unwrap();
+    let like = frugl_plan::fit_for(&step, None, Default::default(), Target::Gpu).unwrap();
+    let c = COptions::default();
+    let done = check_program(&src, Weights::F32, &like, Some((Device::Vulkan, &c)));
+    assert!(done.unwrap_or_else(|e| panic!("{e}")).compiled);
+}
+
 /// A run that saves, stops and goes on gives the bits of one that does not,
 /// and text from its checkpoint is the text of the C code.
 #[test]
@@ -164,5 +191,57 @@ fn a_run_resumes_exactly_and_samples_as_c_does() {
             t.sample_from(&sampler, params.clone(), &s).unwrap()
         });
         assert_eq!(card, c, "{weights:?}");
+    }
+}
+
+/// The check before a run trains a small copy of each example on the card and
+/// finds nothing wrong.
+// Slow: the driver compiles the kernels of 40 programs.
+#[test]
+fn the_check_of_every_example_runs_on_the_card() {
+    if !can_run() {
+        return;
+    }
+    let mut files = Vec::new();
+    programs(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
+        &mut files,
+    );
+    let mut checked = 0;
+    for f in files {
+        let src = std::fs::read_to_string(&f).unwrap();
+        let m = frugl_front::compile(&src).unwrap();
+        let (Some(train), Some(opt)) = (&m.train, &m.step) else {
+            continue;
+        };
+        let options = step_options(train);
+        for weights in [Weights::Bf16, Weights::F16, Weights::Q4] {
+            let step = build_step(&m.graph, "loss", opt, &options, weights).unwrap();
+            let like = match frugl_plan::fit_for(&step, None, Default::default(), Target::Gpu) {
+                Ok(like) => like,
+                Err(e) if e.to_string().contains("conv2d") => break,
+                Err(e) => panic!("{}: {e}", f.display()),
+            };
+            let c = COptions::default();
+            let done = check_program(&src, weights, &like, Some((Device::Vulkan, &c)));
+            let done = done.unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            assert!(done.compiled);
+            checked += 1;
+            if options.frozen.is_empty() {
+                break;
+            }
+        }
+    }
+    assert!(checked > 30);
+}
+
+fn programs(dir: &Path, found: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            programs(&p, found);
+        } else if p.extension().is_some_and(|e| e == "frugl") {
+            found.push(p);
+        }
     }
 }
