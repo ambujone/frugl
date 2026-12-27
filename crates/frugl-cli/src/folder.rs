@@ -1,0 +1,129 @@
+//! The folder that `frugl new DATA --job` writes as the argument of the
+//! other commands, so that `frugl train reviews` finds the files in it.
+
+use crate::shell_arg;
+use std::path::{Path, PathBuf};
+
+/// The program in such a folder.
+pub const PROGRAM: &str = "job.frugl";
+
+const TOKENIZER: &str = "tokenizer.json";
+
+/// The file that the training of the folder `dir` saves: the learned params of
+/// an open model, or a tiny model, which has no tokenizer.
+pub fn saved(dir: &Path) -> PathBuf {
+    dir.join(match dir.join(TOKENIZER).is_file() {
+        true => "learned.safetensors",
+        false => "mine.ck",
+    })
+}
+
+/// The arguments `args` of frugl. If they name a folder with a job after a
+/// command that takes a program, they name its files instead, but for those
+/// that an option gives.
+pub fn files(args: Vec<String>) -> Vec<String> {
+    let [cmd, dir, rest @ ..] = &args[..] else {
+        return args;
+    };
+    let dir = Path::new(dir);
+    if !dir.join(PROGRAM).is_file() {
+        return args;
+    }
+    let text = |p: PathBuf| p.display().to_string();
+    let load = ("--load", text(saved(dir)));
+    let tokenizer = ("--tokenizer", text(dir.join(TOKENIZER)));
+    let mut more = match cmd.as_str() {
+        "status" => return [vec![cmd.clone(), load.1], rest.to_vec()].concat(),
+        "check" | "plan" => vec![],
+        "train" => vec![tokenizer, ("--save", load.1)],
+        "score" | "predict" | "sample" | "serve" => vec![load, tokenizer],
+        "export" => vec![load],
+        "chat" => {
+            let mut more = vec![load, tokenizer, ("--temperature", "0".into())];
+            // The model learned with these words.
+            let system = std::fs::read_to_string(dir.join("system.txt"));
+            more.extend(system.ok().map(|s| ("--system", s)));
+            more
+        }
+        _ => return args,
+    };
+    more.retain(|(name, value)| {
+        let given = rest.iter().any(|a| a == name);
+        !given && (*name != "--tokenizer" || Path::new(value).is_file())
+    });
+    let more = more.into_iter().flat_map(|(name, v)| [name.into(), v]);
+    [cmd.clone(), text(dir.join(PROGRAM))]
+        .into_iter()
+        .chain(more)
+        .chain(rest.iter().cloned())
+        .collect()
+}
+
+/// `frugl {cmd} FOLDER` if that means the program `path` with the params in
+/// `load` and the tokenizer `tokenizer`.
+pub fn command(cmd: &str, path: &str, load: &Path, tokenizer: Option<&Path>) -> Option<String> {
+    let path = Path::new(path);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty())?;
+    let own = Some(dir.join(TOKENIZER)).filter(|t| t.is_file());
+    (path.ends_with(PROGRAM) && load == saved(dir) && tokenizer == own.as_deref())
+        .then(|| format!("frugl {cmd} {}", shell_arg(&dir.display().to_string())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_stands_for_its_files() {
+        let base = frugl_codegen_c::new_temp_dir("job-folder").unwrap();
+        let dir = base.join("my job");
+        let at = |name: &str| dir.join(name).display().to_string();
+        let run = |args: &[&str]| files(args.iter().map(|a| a.to_string()).collect());
+        let shown = dir.display().to_string();
+        std::fs::create_dir(&dir).unwrap();
+        // A folder of a model has no program.
+        assert_eq!(run(&["chat", &shown]), ["chat", &shown]);
+        std::fs::write(dir.join(PROGRAM), "").unwrap();
+        let (program, ck) = (at(PROGRAM), at("mine.ck"));
+        assert_eq!(
+            run(&["score", &shown, "--test", "t"]),
+            ["score", &program, "--load", &ck, "--test", "t"]
+        );
+        for name in [TOKENIZER, "system.txt"] {
+            std::fs::write(dir.join(name), "Sort it.").unwrap();
+        }
+        let (tk, learned) = (at(TOKENIZER), at("learned.safetensors"));
+        let files = ["--load", &learned, "--tokenizer", &tk];
+        assert_eq!(
+            run(&["train", &shown]),
+            ["train", &program, "--tokenizer", &tk, "--save", &learned]
+        );
+        let system = ["--temperature", "0", "--system", "Sort it."];
+        assert_eq!(
+            run(&["chat", &shown]),
+            [&["chat", &program][..], &files, &system].concat()
+        );
+        // An option that is given stays as it is.
+        assert_eq!(
+            run(&["score", &shown, "--load", "x"]),
+            ["score", &program, "--tokenizer", &tk, "--load", "x"]
+        );
+        assert_eq!(
+            run(&["status", &shown, "--wait", "9"]),
+            ["status", &learned, "--wait", "9"]
+        );
+        // These read other things.
+        assert_eq!(run(&["fit", &shown]), ["fit", &shown]);
+        assert_eq!(run(&["train", &program]), ["train", &program]);
+
+        let short = |load: &str, tk: Option<&str>| {
+            command("score", &program, Path::new(load), tk.map(Path::new))
+        };
+        let want = format!("frugl score {}", shell_arg(&shown));
+        assert_eq!(short(&learned, Some(&tk)), Some(want));
+        assert_eq!(short("other.ck", Some(&tk)), None);
+        assert_eq!(short(&learned, None), None);
+        assert_eq!(command("score", PROGRAM, Path::new("mine.ck"), None), None);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}

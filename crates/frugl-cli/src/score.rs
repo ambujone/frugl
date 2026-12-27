@@ -13,8 +13,8 @@ use crate::options::{Backend, Common, check_output, check_writable};
 use crate::program::program_dir;
 use crate::right::{meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
-use crate::train::{saved_command, system_option};
-use crate::{file_error, shell_arg};
+use crate::train::{chat_command, saved_command};
+use crate::{file_error, folder, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::{
     Chats, Conversation, End, Params, Role, RunOptions, Source, Stop, Template, TokenSampling,
@@ -582,8 +582,8 @@ fn score_chats(
             )
         )
     });
-    let next = saved_command("chat", files.program, opts.load, &o)
-        + &system_option(questions.chats.iter().map(|c| &c.messages[..]));
+    let asked = questions.chats.iter().map(|c| &c.messages[..]);
+    let next = chat_command(files.program, opts.load, &o, asked);
     let answers = Answered {
         pairs: questions.pairs,
         train,
@@ -818,17 +818,22 @@ fn change(src: &str, names: &[&str], what: &str, now: usize, to: usize) -> Strin
 /// What to try for a model that has not learned its job: more examples and
 /// more steps.
 fn more_training(src: &str, m: &Module, files: &Files, opts: &Options, o: &Common) -> Vec<String> {
-    let mut again = format!("frugl train {}", shell_arg(files.program));
-    let paths = [
-        ("--data", o.data),
-        ("--tokenizer", o.tokenizer),
-        ("--save", Some(opts.load)),
-    ];
-    for (name, path) in paths {
-        if let Some(path) = path {
-            again += &format!(" {name} {}", shell_arg(&path.display().to_string()));
-        }
-    }
+    let short = folder::command("train", files.program, opts.load, o.tokenizer);
+    let mut again = short.filter(|_| o.data.is_none()).unwrap_or_else(|| {
+        let paths = [
+            ("--data", o.data),
+            ("--tokenizer", o.tokenizer),
+            ("--save", Some(opts.load)),
+        ];
+        let paths = paths.into_iter().filter_map(|(name, p)| Some((name, p?)));
+        let paths =
+            paths.map(|(name, p)| format!(" {name} {}", shell_arg(&p.display().to_string())));
+        format!(
+            "frugl train {}{}",
+            shell_arg(files.program),
+            paths.collect::<String>()
+        )
+    });
     // Plain Windows has no --detach.
     if !cfg!(windows) {
         again += " --detach";

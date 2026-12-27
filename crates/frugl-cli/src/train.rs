@@ -14,7 +14,7 @@ use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
-    agent, detach, file_error, first_lines, interrupt, profile, score, seal, serve, sha256,
+    agent, detach, file_error, first_lines, folder, interrupt, profile, score, seal, serve, sha256,
     shell_arg, status, together,
 };
 use frugl_codegen_c::GemmLib;
@@ -886,12 +886,12 @@ fn saved_next(
     let next = match &t.sources[0].1 {
         _ if !text => format!("use it in other programs: {}", export()),
         frugl_train::Source::Chats(c) => {
-            let system = system_option(c.conversations.iter().map(|c| &c.messages[..]));
-            format!("talk to it: {}{system}", command("chat"))
+            let chats = c.conversations.iter().map(|c| &c.messages[..]);
+            format!("talk to it: {}", chat_command(path, load, o, chats))
         }
         frugl_train::Source::Prompts(p) => {
-            let system = system_option(p.prompts.iter().map(|p| &p.messages[..]));
-            format!("talk to it: {}{system}", command("chat"))
+            let chats = p.prompts.iter().map(|p| &p.messages[..]);
+            format!("talk to it: {}", chat_command(path, load, o, chats))
         }
         frugl_train::Source::Lines(_) => format!("talk to it: {}", command("chat")),
         frugl_train::Source::Columns(_) => format!("use it in other programs: {}", export()),
@@ -987,16 +987,37 @@ pub fn unused(path: &Path, ext: &str) -> PathBuf {
 
 /// The option with the system message that all of `chats` have. A model that
 /// learned with one answers best with the same.
-pub fn system_option<'a>(chats: impl Iterator<Item = &'a [frugl_train::Message]>) -> String {
+fn system_option<'a>(chats: impl Iterator<Item = &'a [frugl_train::Message]>) -> String {
     match shared_system(chats) {
         Some(s) => format!(" --system {}", shell_arg(&s)),
         None => String::new(),
     }
 }
 
+/// The command that talks to the model that a run of program `path` with the
+/// options `o` saved to `load`, with the system message of all of `chats`.
+pub fn chat_command<'a>(
+    path: &str,
+    load: &Path,
+    o: &Common,
+    chats: impl Iterator<Item = &'a [frugl_train::Message]>,
+) -> String {
+    let command = saved_command("chat", path, load, o);
+    // With a folder it finds the message there.
+    match command.contains(" --load ") {
+        true => command + &system_option(chats),
+        false => command,
+    }
+}
+
 /// The `frugl {cmd}` command for the model that a run of program `path` with
 /// the options `o` saved to `load`.
 pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
+    if o.data.is_none()
+        && let Some(short) = folder::command(cmd, path, load, o.tokenizer)
+    {
+        return short;
+    }
     let mut command = format!("frugl {cmd} {}", shell_arg(path));
     // A model of conversations needs no data to answer.
     let instruct = cmd == "chat" && o.tokenizer.is_some();
