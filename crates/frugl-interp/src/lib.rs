@@ -22,7 +22,7 @@ pub use float::{Float, round_to, tanh_f32, to_bf16, to_f16};
 use frugl_ir::{
     DType, Graph, Init, Leaf, Node, Op, ParamSource, Persistent, TensorType, sum_bytes,
 };
-pub use ops::eval_op;
+pub use ops::{compute, eval_op};
 pub use quant::{dequantize, quantize, quantize_into, round_values};
 use std::convert::Infallible;
 use std::fmt;
