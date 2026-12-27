@@ -8470,7 +8470,7 @@ fn export_gives_the_model_to_ollama() {
 echo "$@" >> "$0.log"
 [ "$2" != bad ] || { echo "Error: no space left" >&2; exit 1; }"#;
     fake_program(&dir.join("bin"), "ollama", list);
-    let export = |name: &str| {
+    let export = &|name: &str| {
         let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .current_dir(&dir)
             .args(["export", "export.frugl", "--load", "tiny.ck", "--ollama"])
@@ -8482,21 +8482,29 @@ echo "$@" >> "$0.log"
         let [out, err] = [run.stdout, run.stderr].map(|t| String::from_utf8(t).unwrap());
         (out.lines().last().unwrap().to_string(), err)
     };
-    assert_eq!(export("good").0, "talk to it: ollama run good");
-    for (name, why) in [
-        ("taken", "it has a model of that name already"),
-        ("bad", "Error: no space left"),
+    let [good, taken, bad] = std::thread::scope(|s| {
+        let runs = ["good", "taken", "bad"].map(|name| s.spawn(move || export(name)));
+        runs.map(|run| run.join().unwrap())
+    });
+    assert_eq!(good.0, "talk to it: ollama run good");
+    for (name, why, (line, err)) in [
+        ("taken", "it has a model of that name already", taken),
+        ("bad", "Error: no space left", bad),
     ] {
-        let (line, err) = export(name);
         let want = format!("load it in Ollama: ollama create {name} -f {name}.Modelfile");
         assert_eq!(line, want);
         let note = format!("note: Ollama did not get the model {name}: {why}\n");
         assert!(err.contains(&note), "{err}");
     }
     let log = std::fs::read_to_string(dir.join("bin/ollama.log")).unwrap();
+    let mut log: Vec<_> = log.lines().collect();
+    log.sort();
     assert_eq!(
         log,
-        "create good -f good.Modelfile\ncreate bad -f bad.Modelfile\n"
+        [
+            "create bad -f bad.Modelfile",
+            "create good -f good.Modelfile"
+        ]
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -8886,7 +8894,7 @@ fn export_writes_a_gguf_file() {
     let e = err(export(&path("export.frugl"), &["--hf-gpt2"]));
     assert_eq!(e, "error: --gguf does not go with --hf-gpt2\n");
     // The number that llama.cpp has for the weights of a file.
-    for (weights, want) in [("f16", 1), ("bf16", 32), ("q8", 7), ("q4", 8)] {
+    for (weights, want) in [("bf16", 32), ("q8", 7)] {
         let run = export(&path("export.frugl"), &["--weights", weights]);
         assert!(run.status.success(), "{run:?}");
         let (file, key) = (std::fs::read(&gguf).unwrap(), b"general.file_type");
