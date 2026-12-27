@@ -2545,8 +2545,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = CHAT_TEMPERATURE;
     let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
-    // More rows take more memory, so only a server that is asked to has them.
-    let mut rows = 1;
+    let mut rows = None;
     // Pictures take memory, so only a server that is asked to reads them.
     let mut image_tokens = 0;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
@@ -2566,10 +2565,10 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 n => context = Some(n as usize),
             },
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
-            "--budget" => budget = Some(fit::Budget::given(parse_budget(rest.next())?)),
+            "--memory" => budget = Some(fit::Budget::given(parse_budget(a, rest.next())?)),
             "--rows" => match num("--rows", rest.next())? {
                 0 => return Err("--rows must be a positive integer".into()),
-                n => rows = n as usize,
+                n => rows = Some(n as usize),
             },
             "--stop-with-stdin" => with_stdin = true,
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
@@ -2594,6 +2593,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     o.check_backend()?;
     // Before loading the weights, pick what fits or refuse the model. A
     // model given by its id is refused before its weights download.
+    // More rows take more memory, so only a server that is told how much it may
+    // take, or how many to have, has them.
+    let rows = rows.or(budget.is_none().then_some(1));
     let budget = budget.unwrap_or_else(|| serve_budget(o.device()));
     let mut fitted = None;
     let arg = path;
@@ -2770,20 +2772,26 @@ pub struct Fits {
 /// context. More fit if they are shorter.
 const KEPT: u64 = 4;
 
+/// The most calls at once that `frugl serve` picks by itself.
+const CALLS: usize = 8;
+
+/// The context that it shortens no further to run half of [`CALLS`] at once.
+const ENOUGH: usize = 4096;
+
 /// The model that `frugl serve` runs and how. The memory is that of the whole
 /// process. For a CUDA GPU it is that of the model alone, as the rest is not on
 /// the GPU. A model directory without `--context` gets the longest context of
 /// [`fit::contexts`] that fits in `budget`, with pictures of up to
 /// `image_tokens` tokens if the model reads them. As many calls at once as fit
-/// run, up to `most`. Fails if the model does not fit. A model directory needs
-/// its weights only if `need_weights`.
+/// run, up to `calls` or [`CALLS`]. Fails if the model does not fit. A model
+/// directory needs its weights only if `need_weights`.
 pub fn fit_serving(
     path: &str,
     o: &Common,
     context: Option<usize>,
     budget: &fit::Budget,
     image_tokens: usize,
-    most: usize,
+    calls: Option<usize>,
     need_weights: bool,
 ) -> Result<(ChatModel, Fits), String> {
     let device = o.device();
@@ -2840,7 +2848,22 @@ pub fn fit_serving(
             (vec![p.context], None)
         }
     };
-    let mut fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
+    let mut fitted = None;
+    if calls.is_none() && limit.is_some() {
+        let long: Vec<usize> = (contexts.iter().copied())
+            .filter(|&t| t >= ENOUGH)
+            .collect();
+        fitted = fit::pick(&long, limit, |t, chunk| {
+            let p = plan(&find(t)?, weights, chunk)?;
+            // About what one more row takes.
+            let row = p.total_bytes() - p.report(0).params_bytes;
+            let some = CALLS / 2;
+            Ok(p.chat_bytes() + seeing(t) + some as u64 * row + server(&p, some))
+        })?;
+    }
+    if fitted.is_none() {
+        fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
+    }
     let whole = fitted.is_some();
     // On other devices no expert waits, so nothing more fits.
     if let Some(b) = limit.filter(|_| !whole && device == Device::Cuda) {
@@ -2868,7 +2891,10 @@ pub fn fit_serving(
         }
         let compiled = o.backend != Some(Backend::Interp);
         // The calls at once would share the slots of the experts.
-        let asked = if compiled && experts == 0 { most } else { 1 };
+        let asked = match compiled && experts == 0 {
+            true => calls.unwrap_or(CALLS),
+            false => 1,
+        };
         let fits = |bytes: u64| limit.is_none_or(|b| bytes <= b);
         let (mut rows, mut all, mut arena) = (1, total, p.total_bytes());
         if asked > 1 {
@@ -2897,10 +2923,10 @@ pub fn fit_serving(
                 .min(KEPT * p.parked_bytes()),
             false => 0,
         };
-        let calls = format!("{rows} calls at once");
+        let at_once = format!("{rows} calls at once");
         let summary = p.summary_with(&[
             ("reading pictures", seeing(t)),
-            (&calls, arena.saturating_sub(p.total_bytes())),
+            (&at_once, arena.saturating_sub(p.total_bytes())),
             ("kept conversations", kept),
             ("server", server(&p, rows)),
         ]);
@@ -2910,7 +2936,7 @@ pub fn fit_serving(
             let why = fit::why(t, longest, limit.is_some());
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
-        if experts > 0 && most > 1 {
+        if experts > 0 && calls.is_some_and(|n| n > 1) {
             notes += "\n--rows has no effect: with experts in the computer's memory one call \
                       runs at a time";
         }
@@ -2943,7 +2969,7 @@ pub fn fit_serving(
         s += "\n  without --image-tokens it fits, and reads no pictures";
     }
     if total <= budget.most {
-        s += "\n  --budget SIZE sets another limit";
+        s += "\n  --memory SIZE sets another limit";
     }
     Err(s)
 }
@@ -2979,7 +3005,7 @@ fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
 }
 
 /// The memory that `frugl serve` fits a model in on `device` without
-/// `--budget`. On a CUDA GPU it is [`fit::Budget::cuda`]. Elsewhere it is 3/4 of
+/// `--memory`. On a CUDA GPU it is [`fit::Budget::cuda`]. Elsewhere it is 3/4 of
 /// this computer's memory, or on a Mac's GPU its largest buffer if that is
 /// less, since a larger plan does not run there.
 pub fn serve_budget(device: Device) -> fit::Budget {
@@ -3158,7 +3184,7 @@ mod tests {
         o.weights = Some(frugl_train::Weights::Q4);
         let budget = fit::Budget::given(Some(3 << 40));
         let path = dir.to_str().unwrap();
-        let e = fit_serving(path, &o, Some(256), &budget, 0, 1, false).err();
+        let e = fit_serving(path, &o, Some(256), &budget, 0, Some(1), false).err();
         std::fs::remove_dir_all(&dir).unwrap();
         let e = e.expect("the experts do not fit");
         assert!(e.contains("in the computer's memory, which has"), "{e}");

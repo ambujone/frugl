@@ -51,7 +51,7 @@ frugl plan cascade-lora.frugl --weights q4 --backend cuda --budget 14GiB
 [call it from your app](use-your-llm-in-your-app.md):
 
 ```
-frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024
+frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --memory 13GiB --context 1024
 ```
 
 It downloads 60 GB once. The parts that the GPU has no room for wait in the memory of your computer, which

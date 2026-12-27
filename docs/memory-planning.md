@@ -252,7 +252,7 @@ Qwen4-35B-A3B, created on 3 December 2026, plans 13.00 GiB on a GPU
 where all of its weights in q4 take 18.37 GiB:
 
 ```
-frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB
+frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --memory 13GiB
 ```
 
 A model with a mixture of experts reads few of its weights for a token: 8 of

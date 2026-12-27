@@ -631,10 +631,12 @@ options for serve:
                                N tokens as for chat (1024 is about a
                                megapixel). Without it frugl serve reads
                                no pictures and plans no memory for them
-  --budget SIZE                the most memory that frugl serve may take:
-                               weights, KV cache, working memory, kept
-                               conversations and the server itself. With
-                               --backend cuda it is that of the GPU
+  --memory SIZE                the most memory that frugl serve may take,
+                               such as 6GB: weights, KV cache, working
+                               memory, kept conversations and the server
+                               itself. It picks the context and the number
+                               of requests that run at once to fit. With
+                               --backend cuda it is the memory of the GPU
                                (default: there its free memory less a
                                tenth of it or 2 GiB, whichever is less,
                                otherwise 3/4 of this computer's memory,
@@ -643,8 +645,8 @@ options for serve:
   --rows N                     answer up to N requests at once, each in
                                a row of the model with its own KV cache,
                                as many as fit in the memory above
-                               (default: 1, and always 1 with --backend
-                               interp). A request that comes when no
+                               (default: 1, or up to 8 with --memory, and
+                               always 1 with --backend interp). A request that comes when no
                                other runs runs alone, as with 1. On the
                                CPU the next one joins it
   --stop-with-stdin            stop when stdin closes, for a program that

@@ -76,7 +76,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
             "--save-every" => save_every = Some(minutes(rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
-            "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--budget" => budget = Some(parse_budget(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--devices" => match num("--devices", rest.next())? {
                 0 => return Err("--devices needs at least 1".into()),
@@ -3065,7 +3065,7 @@ train m {
         let note = too_large(13 * gib, 16 * gib).unwrap();
         assert!(note.contains("take 13.00 GiB"), "{note}");
         assert!(note.contains("--budget 12288MiB"), "{note}");
-        assert!(parse_budget(Some(&"12288MiB".to_string())).is_ok());
+        assert!(parse_budget("--budget", Some(&"12288MiB".to_string())).is_ok());
     }
 
     #[test]
