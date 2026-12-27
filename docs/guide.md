@@ -2660,6 +2660,10 @@ frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/toke
 - The promise is for new texts of the same kind as the rows that it was tested on. Give it your
   newest ones with `--test FILE`. Rows that are also in the training file, or nearly, do not count.
   A text that comes again counts once.
+- If you trained several times and kept the model that did best on these rows, test it on others with
+  `--test FILE`. The rows that chose the model make it look better than it is.
+- The promise is about the share over many new texts. A short list can have a few more wrong answers
+  by chance.
 - With too few rows it says `Not enough data`, about how many rows it takes, and sends every text to
   a person. For 5 of 100 it takes 90 or more rows without a wrong answer.
 - `Counting words` is the same promise for the plain method that needs no model.
