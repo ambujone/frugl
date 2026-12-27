@@ -707,6 +707,22 @@ fn two_states_take_the_value_of_one_put() {
     });
 }
 
+/// The kernel of a pad stores zeros before it reads, so it cannot write
+/// over what it pads, even if nothing is added around it.
+#[test]
+fn a_pad_of_nothing_keeps_its_param() {
+    check(Case {
+        name: "pad_nothing",
+        src: "param w: f32[2,3] = normal(1.0)\ninput x: f32[2,3]\n\
+              %w = param(w) : f32[2,3]\n%x = input(x) : f32[2,3]\n\
+              %n = pad(%w, start=[0,0]) : f32[2,3]\noutput x = %x\nupdate w = %n\n",
+        steps: 1,
+        seed: 0,
+        int_bounds: &[],
+        scalars: &[],
+    });
+}
+
 /// Dropout at a fixed step, like every other op.
 #[test]
 fn dropout_at_one_step() {
