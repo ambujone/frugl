@@ -1684,6 +1684,7 @@ fn answer(
         Read::Steps(k) => (p.prompt.len() - k, format!("read {k} new one at a time")),
         Read::Prefill(k) => (p.prompt.len() - k, format!("read {k} new in a prefill")),
     };
+    call.guessed = context.guessed();
     call.finish(end, cached, &read);
 }
 
@@ -1878,6 +1879,7 @@ fn prepare<'m>(
         gone: false,
         asked: None,
         written: 0,
+        guessed: [0; 2],
         request: r,
     };
     if call.request.stream && !(call.send(STREAM.into()) && call.begin()) {
@@ -1929,6 +1931,8 @@ struct Call<'m> {
     asked: Option<Instant>,
     /// The tokens of the reply so far.
     written: usize,
+    /// The tokens guessed right and wrong (see [`Context::guessed`]).
+    guessed: [usize; 2],
 }
 
 impl Call<'_> {
@@ -2115,8 +2119,15 @@ impl Call<'_> {
                 .collect();
             format!("[{}]", calls.join(","))
         };
+        // As OpenAI counts the tokens of a predicted output.
+        let guessed = match self.guessed {
+            [0, 0] => String::new(),
+            [right, wrong] => format!(
+                r#","completion_tokens_details":{{"accepted_prediction_tokens":{right},"rejected_prediction_tokens":{wrong}}}"#
+            ),
+        };
         let usage = format!(
-            r#"{{"prompt_tokens":{prompt},"completion_tokens":{written},"total_tokens":{},"prompt_tokens_details":{{"cached_tokens":{cached}}}}}"#,
+            r#"{{"prompt_tokens":{prompt},"completion_tokens":{written},"total_tokens":{},"prompt_tokens_details":{{"cached_tokens":{cached}}}{guessed}}}"#,
             prompt + written
         );
         if r.stream {
@@ -2185,8 +2196,12 @@ impl Call<'_> {
         };
         eprintln!(
             "request {n}{waited}: {prompt} prompt tokens, {cached} in the cache, {read}, {first}, \
-             {written} tokens in {:.3} s, {finish}{}",
+             {written} tokens in {:.3} s{}, {finish}{}",
             self.started.elapsed().as_secs_f64(),
+            match self.guessed[0] {
+                0 => String::new(),
+                right => format!(", {right} of them guessed ahead"),
+            },
             if self.gone { ", the client left" } else { "" }
         );
     }
