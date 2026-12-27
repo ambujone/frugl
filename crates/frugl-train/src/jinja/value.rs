@@ -84,6 +84,11 @@ impl Env {
     pub fn burn_text(&self, n: usize) -> Res<()> {
         self.burn(n / 4 + 1)
     }
+
+    /// Takes the steps for a new list of `n` items, which are larger.
+    pub fn burn_items(&self, n: usize) -> Res<()> {
+        self.burn(n.saturating_mul(8))
+    }
 }
 
 impl Drop for Env {
@@ -475,7 +480,7 @@ impl Val {
             Val::Iter(i) => i.items.take().into(),
             _ => return fail(format!("a {} cannot be iterated", self.kind())),
         };
-        env.burn(items.len())?;
+        env.burn_items(items.len())?;
         seq(items)
     }
 
@@ -673,7 +678,7 @@ pub fn math(env: &Env, op: Math, a: &Val, b: &Val) -> Res<Val> {
             Ok(Val::Str([&*s, &*t].concat().into(), *x || *y))
         }
         (Math::Add, Val::List(s), Val::List(t)) | (Math::Add, Val::Tuple(s), Val::Tuple(t)) => {
-            env.burn(s.items.len() + t.items.len())?;
+            env.burn_items(s.items.len() + t.items.len())?;
             let both = seq([&s.items[..], &t.items].concat())?;
             Ok(match a {
                 Val::List(_) => Val::List(both),
@@ -690,6 +695,16 @@ pub fn math(env: &Env, op: Math, a: &Val, b: &Val) -> Res<Val> {
     }
 }
 
+/// `+v` and `-v`, for the sign 1 or -1.
+pub fn signed(sign: i128, v: &Val) -> Res<Val> {
+    match (num(v), v) {
+        (Some(Num::Int(i)), _) => int_math(Math::Mul, sign, i),
+        (Some(Num::Float(x)), _) => Ok(Val::Float(x * sign as f64)),
+        (_, Val::Undef(what)) => fail(&**what),
+        _ => fail(format!("a {} has no sign", v.kind())),
+    }
+}
+
 /// `v * n` for a text or a list.
 fn repeat(env: &Env, v: &Val, n: i128) -> Res<Val> {
     let n = usize::try_from(n.max(0)).unwrap_or(usize::MAX);
@@ -702,7 +717,7 @@ fn repeat(env: &Env, v: &Val, n: i128) -> Res<Val> {
             ))
         }
         Val::List(s) | Val::Tuple(s) => {
-            env.burn(s.items.len().saturating_mul(n))?;
+            env.burn_items(s.items.len().saturating_mul(n))?;
             let n = if s.items.is_empty() { 0 } else { n };
             let n = n * s.items.len();
             let items = seq(s.items.iter().cycle().take(n).cloned().collect())?;
@@ -990,7 +1005,7 @@ pub fn slice(env: &Env, v: &Val, parts: [Option<Val>; 3]) -> Res<Val> {
         step: step.clamp(-i64::MAX as i128, i64::MAX as i128),
     };
     let places = (0..range.len()).map(|i| range.at(i) as usize);
-    env.burn(range.len())?;
+    env.burn_items(range.len())?;
     let pick = |s: &Seq| seq(places.clone().map(|i| s.items[i].clone()).collect());
     match v {
         Val::List(s) => Ok(Val::List(pick(s)?)),

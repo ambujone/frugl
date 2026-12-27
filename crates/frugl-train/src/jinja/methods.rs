@@ -57,6 +57,7 @@ pub fn function(env: &Env, name: &str, args: Args) -> Res<Val> {
             let mut members = match pos.pop() {
                 None => Vec::new(),
                 Some(Val::Dict(d)) => d.items.clone(),
+                Some(Val::Undef(what)) => return fail(&*what),
                 Some(v) => {
                     let mut members = Vec::new();
                     for pair in &v.items(env)?.items {
@@ -635,8 +636,10 @@ pub fn int_of(v: &Val, base: i128) -> Res<Option<i128>> {
                         return None;
                     }
                 }
+                if digits.starts_with(['-', '+']) {
+                    return None;
+                }
                 let sign = if minus { "-" } else { "" };
-                let digits = digits.strip_prefix('+').map_or(&*digits, |_| "");
                 i128::from_str_radix(&format!("{sign}{digits}"), base).ok()
             });
             if parsed.is_some() {

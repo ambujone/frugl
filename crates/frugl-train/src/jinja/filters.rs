@@ -274,7 +274,9 @@ fn string(env: &Env, name: &str, v: &Val, args: Args) -> Res<Val> {
                 "upper" => mapped(env, v, str::to_uppercase),
                 "lower" => mapped(env, v, str::to_lowercase),
                 "capitalize" => mapped(env, v, capitalize),
-                "title" => mapped(env, v, |s| {
+                "title" => {
+                    let (s, _) = soft(env, v)?;
+                    env.burn_text(s.len())?;
                     let mut start = true;
                     let mut out = String::new();
                     for c in s.to_lowercase().chars() {
@@ -285,8 +287,8 @@ fn string(env: &Env, name: &str, v: &Val, args: Args) -> Res<Val> {
                         }
                         start = is_space(c) || "-({[<".contains(c);
                     }
-                    out
-                }),
+                    Ok(out.into())
+                }
                 _ => match soft(env, v)? {
                     (s, true) => Ok(Val::Str(s, true)),
                     (s, false) => {
