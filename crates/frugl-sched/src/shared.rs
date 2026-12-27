@@ -19,7 +19,7 @@
 //! kernels around them. So a plan that computes an activation again gets the
 //! same bits.
 
-use crate::half::{GEMV_ROWS, copy, factors, scale_by, stored, temp};
+use crate::half::{GEMV_ROWS, copy, copy_scaled, factors, scale_by, stored, temp};
 use crate::schedule::{access, is_view};
 use crate::{BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Pass, Reg};
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Phase};
@@ -57,8 +57,9 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
         k.each_read(|b| add(&mut readers, b));
         k.each_write(|b| add(&mut writers, b));
     }
-    // The kernels to run after each one.
-    let mut after: Vec<Vec<Kernel>> = vec![Vec::new(); p.kernels.len()];
+    // The kernels to run before and after each one.
+    let mut before: Vec<Vec<Kernel>> = vec![Vec::new(); p.kernels.len()];
+    let mut after = before.clone();
     for b in (0..p.buffers.len()).map(|b| BufferId(b as u32)) {
         let &[maker] = &writers[b.index()][..] else {
             continue;
@@ -81,15 +82,22 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
         }
         let x = p.buffer(b).clone();
         let origin = p.kernels[maker].origin.clone();
-        let half = temp(
-            p,
-            format!("{} in f16", x.name),
-            DType::F16,
-            x.elems,
-            &origin,
-        );
-        let (scale, kernels) = copy(p, b, half, Some(Some(maker)), &origin);
-        after[maker].extend(kernels);
+        let only = gemms.len() == readers[b.index()].len();
+        let only = only && p.outputs.iter().all(|(_, o)| *o != b);
+        let direct = only.then(|| copy_scaled(p, maker, b, &origin)).flatten();
+        let (half, scale) = match direct {
+            Some((scale, find)) => {
+                before[maker].extend(find);
+                (b, Some(scale))
+            }
+            None => {
+                let name = format!("{} in f16", x.name);
+                let half = temp(p, name, DType::F16, x.elems, &origin);
+                let (scale, kernels) = copy(p, b, half, Some(Some(maker)), &origin);
+                after[maker].extend(kernels);
+                (half, scale)
+            }
+        };
         let mut made: Vec<([f32; 2], BufferId)> = Vec::new();
         for (i, o) in gemms {
             let KernelBody::Gemm(m) = &mut p.kernel_mut(i).body else {
@@ -112,7 +120,8 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
         }
     }
     let kernels = std::mem::take(&mut p.kernels);
-    for (k, after) in kernels.into_iter().zip(after) {
+    for ((k, before), after) in kernels.into_iter().zip(before).zip(after) {
+        p.kernels.extend(before.into_iter().map(Arc::new));
         p.kernels.push(k);
         p.kernels.extend(after.into_iter().map(Arc::new));
     }
