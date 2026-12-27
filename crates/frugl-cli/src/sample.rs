@@ -246,6 +246,38 @@ pub fn reply_rows(
     })
 }
 
+/// Draws a reply to each of `all`, which has the pictures next to it. One at a
+/// time, as a model that reads pictures has one row.
+pub fn reply_to_pictures<'a>(
+    o: &Common,
+    t: &frugl_train::Trainer,
+    params: frugl_train::Params,
+    weights: frugl_train::Weights,
+    all: impl Iterator<Item = (&'a frugl_train::TokenSampling, &'a Vec<frugl_train::Placed>)>,
+    mut each: impl FnMut(Vec<frugl_train::Sampled>) -> Result<(), String>,
+) -> Result<(), String> {
+    with_logits(o, t, params, weights, |logits, cache| {
+        let mut context = t.context(o.device());
+        for (s, pictures) in all {
+            context.reset();
+            context.append_with(&s.prompt, pictures.clone());
+            let draw = frugl_train::Draw::new(s.temperature, s.tokens);
+            let (mut rng, mut tokens) = (frugl_train::Rng(s.seed), Vec::new());
+            let mut keep = |token, _: Option<&[f64]>| {
+                tokens.push(token);
+                true
+            };
+            let (end, _) = context.generate(logits, cache, &draw, &s.stops, &mut rng, &mut keep)?;
+            let stop = match (end, s.stops.first()) {
+                (frugl_train::End::Stop, Some(&token)) => frugl_train::Stop::Token(token),
+                _ => frugl_train::Stop::Length,
+            };
+            each(vec![frugl_train::Sampled { tokens, stop }])?;
+        }
+        Ok(())
+    })
+}
+
 /// The prompts of `frugl sample --prompts FILE`, how many replies to draw
 /// for each and where to write them.
 struct PromptFile<'a> {

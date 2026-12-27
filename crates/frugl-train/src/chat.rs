@@ -1776,11 +1776,11 @@ pub fn last_learned(messages: &[Message]) -> Option<(&Message, &[Message])> {
 /// tools, if the replies call tools. A reply's `tool_calls` and `weight`
 /// and a tool's result are as in OpenAI's fine-tuning files. Other members
 /// of the object are ignored. Blank lines are skipped. Each conversation
-/// needs a reply to train on.
+/// needs a reply to train on. A user's message may have pictures.
 pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
     let bytes = crate::read_jsonl(path)
         .map_err(|e| format!("{}: {}", path.display(), crate::io_message(&e)))?;
-    parse_chats(&bytes).map_err(|e| format!("{}{e}", path.display()))
+    parse_shown_chats(&bytes).map_err(|e| format!("{}{e}", path.display()))
 }
 
 /// The conversations of the JSONL text `bytes`. An error starts with `:`
@@ -1847,6 +1847,11 @@ fn parse_with(
     Ok(out)
 }
 
+/// As [`parse_chats`], and the messages of the user may have pictures.
+pub fn parse_shown_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
+    parse_with(bytes, message_with_pictures)
+}
+
 /// Whether the JSON object `v` is a line of a preference file: OpenAI's,
 /// with `preferred_output`, or TRL's, with `chosen`.
 fn is_preference(v: &Json) -> bool {
@@ -1869,7 +1874,7 @@ pub fn read_conversations(path: &Path) -> Result<(Vec<Conversation>, bool), Stri
         .is_some_and(|v| is_preference(&v));
     let c = match pairs {
         true => parse_pairs(&bytes),
-        false => parse_with(&bytes, message_with_pictures),
+        false => parse_shown_chats(&bytes),
     };
     let c = c.map_err(|e| format!("{}{e}", path.display()))?;
     Ok((c, pairs))

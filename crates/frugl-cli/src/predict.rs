@@ -234,6 +234,14 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let t = o.trainer(path, src, m, false)?;
     let mut table = Table::new(&texts, out)?;
     let learned = learned(path, m, o.data)?;
+    let shown = |c: &Conversation| c.messages.iter().any(|m| !m.pictures.is_empty());
+    if learned.iter().flatten().any(shown) {
+        return Err(
+            "predict answers texts, and this model learned from pictures. Ask it about a new one \
+             with `frugl chat` and `--image FILE`"
+                .into(),
+        );
+    }
     match (&t.sources[0].1, &learned) {
         (Source::Lines(_), _) => answers(&o, m, &t, load, &mut table)?,
         (_, Some(learned)) => chats(&o, (path, src, m), &t, load, learned, &mut table)?,

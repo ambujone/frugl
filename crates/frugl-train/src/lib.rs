@@ -74,7 +74,8 @@ pub use answers::{Answers, SEPARATORS};
 pub use chat::{
     ALL_CONTEXT, Chats, Conversation, Dialog, End, Lead, Message, PREFERENCE, Prompt, Reply, Role,
     Template, ToolCall, Utf8, last_learned, message_of, other_format, parse_chats, parse_pairs,
-    parse_prompts, read_chats, read_conversations, read_prompts, template_text, tools_of,
+    parse_prompts, parse_shown_chats, read_chats, read_conversations, read_prompts, template_text,
+    tools_of,
 };
 use checkpoint::Start;
 pub use checkpoint::{
