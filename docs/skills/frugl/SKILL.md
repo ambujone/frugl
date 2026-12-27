@@ -124,6 +124,10 @@ where it is still wrong.
 - If it warns that test rows are also in the training file give the count without
   them.
 
+- If the person has to convince somebody add `--page report.html`. That writes one page
+  with the score, every mistake and the cost of a million cases at their prices. If
+  they use another tool today add its answers with `--other FILE`.
+
 If the person wants the model to sort alone and to hand on what it is not sure of, add
 `--wrong 5`, or how many of 100 answers may be wrong. Give them the line `It answers A of
 100 texts alone` with its promise, or say `Not enough data` if it says that. `--sort NEW.csv

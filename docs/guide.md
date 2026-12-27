@@ -2642,6 +2642,18 @@ test. It is one run with one seed.
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
   answer in each row. `-o FILE` writes every question with its answers as JSON lines.
 
+**Show it to your boss with one page.** Add `--page report.html` and frugl writes one small HTML
+file: how many answers are right and how sure that is, next to the way you work today, what the
+model can do alone and what goes to a person, every wrong answer, the time, the memory and what a
+million cases cost at your prices. It loads nothing and sends nothing.
+
+```
+frugl score job.frugl --load learned.safetensors --page report.html --other today.csv
+```
+
+`--other` takes the answers of the tool that you use now, a file like that of `--test`.
+[Make the page for tickets, orders and invoices](../examples/score-page).
+
 #### How many texts can it answer alone?
 
 `frugl score --wrong 5` tells you how many of 100 texts your model can sort without a person if at
