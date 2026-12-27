@@ -8,7 +8,7 @@ mod tools;
 
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
-use frugl_sched::Target;
+use frugl_sched::{BufKind, Target};
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
 use tools::have_cc;
 
@@ -134,6 +134,12 @@ fn waiting(src: &str, allow: Allow) -> ([Trainer; 2], u64) {
     let f = t.fit_for(Some(least), gpu).unwrap();
     let h = f.hosted.as_ref().expect("states wait");
     assert!(h.back > 0 && h.frozen == 0, "{h}");
+    // All params are on the GPU, so the computer loads each of them for it.
+    let p = &f.program;
+    let params = p.buffers.iter().filter(|b| b.kind == BufKind::Param);
+    let params: u64 = params.map(|b| b.bytes()).sum();
+    assert!(params > 0);
+    assert_eq!(f.loaded_bytes(), params);
     let mut plain = trainer(src, allow);
     plain.step = f.graph.clone();
     ([t, plain], h.bytes)
