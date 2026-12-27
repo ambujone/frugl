@@ -7,8 +7,9 @@ Some of its code and data come from other projects. Their notices are below.
 
 The tables in `crates/frugl-train/src/nfc.rs` are made from `UnicodeData.txt`
 and `CompositionExclusions.txt` of Unicode 9.0. Those in
-`crates/frugl-train/src/tokenizer.rs` are made from `UnicodeData.txt` of
-Unicode 16.0. Both are part of the `frugl` binary and of `frugl.wasm`.
+`crates/frugl-train/src/tokenizer.rs` and
+`crates/frugl-train/src/tokenizer/pattern.rs` are made from `UnicodeData.txt` of
+Unicode 16.0. All are part of the `frugl` binary and of `frugl.wasm`.
 
 ```text
 UNICODE LICENSE V3
