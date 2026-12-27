@@ -34,7 +34,7 @@ MODEL = "Qwen/Qwen4-35B-A3B-FP8"
 # Created 2024-10-31. It only shows that every command runs.
 TINY = "HuggingFaceTB/SmolLM2-135M-Instruct"
 # main before frugl kept rounded weights.
-BASE = "9140efd71ed97665f28aee8c2462a1d945251684"
+BASE = "ee75d9cd960e592425bb9e76f021221d1e38d3d6"
 OPTIONS = ["--weights", "q4", "--context", "1024", "--backend", "cuda", "--budget", "13GiB"]
 PROMPTS = [
     "An invoice of 1,240 euros has 2% off within 10 days. What do I pay on day 7?",
