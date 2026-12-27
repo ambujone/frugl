@@ -2466,7 +2466,7 @@ impl Sched<'_> {
     }
 
     /// The buffer that holds the value `v` of node `a`, if `a` made it as a
-    /// whole contiguous temp and the node being scheduled is the only reader
+    /// whole contiguous temp and the node being scheduled is the last reader
     /// of `a`. That node may then write over it. A `matmul_add` may have made
     /// it by adding to a buffer that died there.
     fn dying_temp(&self, a: NodeId, v: &Val) -> Option<BufferId> {
@@ -2476,7 +2476,21 @@ impl Sched<'_> {
         while !made(first) && matches!(self.g.node(first).op, Op::MatMulAdd { .. }) {
             first = self.g.node(first).args[2];
         }
-        (self.uses[a.index()] == 1 && made(first)).then_some(b)
+        (made(first) && self.last_read(a)).then_some(b)
+    }
+
+    /// Whether only the node being scheduled still reads `a`: every other
+    /// reader is a matmul that has its kernel. Any other op may be fused
+    /// into a later kernel or be a view of `a`.
+    fn last_read(&self, a: NodeId) -> bool {
+        let others = self.uses[a.index()] - 1;
+        let done = |i: usize| {
+            matches!(self.g.nodes[i].op, Op::MatMul { .. })
+                && !self.summed[i]
+                && self.joins.place[i].is_none()
+        };
+        let reads = |i: usize| self.g.nodes[i].args.iter().filter(|&&n| n == a).count();
+        others == 0 || others == (0..self.vals.len()).filter(|&i| done(i)).map(reads).sum()
     }
 
     /// The buffer of `v` if it is a whole contiguous temp buffer of

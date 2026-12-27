@@ -369,6 +369,18 @@ fn decay_scans() {
     assert_eq!((n.scans, n.serial), (7, 0));
 }
 
+#[test]
+fn matmuls_add_to_a_buffer_or_a_copy() {
+    check(Case {
+        name: "matmul_add",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/matmul_add.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    });
+}
+
 /// The first step of a scan loads the state before any step stored it.
 /// gcc 11 warns about that if the array is this short and nothing set it.
 #[test]
