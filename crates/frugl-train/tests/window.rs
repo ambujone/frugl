@@ -266,13 +266,13 @@ fn the_plan_names_the_copies_of_the_windows() {
         let windows = (step.states.iter()).filter(|s| s.name.starts_with("window"));
         let bytes: usize = windows.map(|s| 2 * 4 * s.ty.elems()).sum();
         let p = plan(CHUNK);
-        assert!(bytes > 0 && p.window_bytes() == bytes as u64);
-        assert_eq!(p.chat_bytes(), p.total_bytes() + p.window_bytes());
+        assert!(bytes > 0 && p.copied_bytes() == bytes as u64);
+        assert_eq!(p.chat_bytes(), p.total_bytes() + p.copied_bytes());
         let text = p.text(None).unwrap();
         assert!(text.contains(&format!("({bytes} bytes)  for chats that go back")));
         // With this chunk a window would not be shorter than the context.
         let p = plan(T);
-        assert_eq!(p.window_bytes(), 0);
+        assert_eq!(p.copied_bytes(), 0);
         assert!(!p.text(None).unwrap().contains("on top"));
     }
 }
