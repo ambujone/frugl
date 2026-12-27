@@ -292,7 +292,9 @@ passes in this order:
 
 1. When the budget calls for it, `pieces.rs` computes the head and the loss
    for a few rows of tokens at a time and `cut.rs` picks which forward values
-   to keep for the backward pass by a minimum cut.
+   to keep for the backward pass by a minimum cut. If no such plan fits,
+   `stops` in `cut.rs` finds where to cut a layer into short stretches that
+   the backward pass recomputes one at a time.
 2. `remat.rs` rewrites the graph with those recomputations and moves each
    optimizer update up to just after its gradient is complete. For CUDA it
    waits for the gradients that one GEMM computes together with its own.

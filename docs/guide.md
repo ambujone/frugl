@@ -6016,6 +6016,24 @@ model back into a directory that `frugl chat` reads, with that number of loops.
 If you save an adapter instead, use it with a folder of the model whose
 config.json has the same number.
 
+Your documents can be long: a LoRA step on a conversation of 8,192 tokens, about
+20 pages, plans 13.83 GiB for the GPU, with all 4 loops of the model and 1.12 GiB
+of its frozen weights in the memory of your computer. The plan reads only the
+config, so you can see it before you download the model:
+
+```
+frugl new nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --lora 16 --chat --weights q4 --batch 1 --context 8192 -o long.frugl
+frugl plan long.frugl --backend cuda --budget 14GiB
+```
+
+To train, write the program into the model's directory, next to your documents
+in train.jsonl and val.jsonl:
+
+```
+frugl new dory/config.json --lora 16 --chat --weights q4 --batch 1 --context 8192 -o dory/long.frugl
+frugl train dory/long.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/long.ck
+```
+
 ### Train every weight of it
 
 Train all 4.1 billion weights of Dory 2.0-4B with AdamW, not only a small

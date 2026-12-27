@@ -1496,7 +1496,8 @@ layers and recomputes them in the backward pass, first the cheap ops of
 layer 0, then of layers 0 and 1, and so on, then the ops that cost up to 16
 and then 256 FLOPs for each byte they free, then with `--backend cuda` large
 scores of attention in a quarter of the layers, in half of them and so on,
-then every op of a layer except the values the next layer reads. `frugl plan`
+then every op of a layer except the values the next layer reads. If nothing
+else fits, it recomputes a short stretch of a layer at a time. `frugl plan`
 reports the choice in these terms, for example `recomputing cheap ops in layer
 1 and outside the layers, every op in layer 0`.
 
@@ -1504,7 +1505,8 @@ So write the model as the examples do:
 
 - Put the repeated blocks in one `for` loop over the layers, at the top
   level of the forward function. A model whose blocks are written out by
-  hand has no layers and the planner can only treat it as one group.
+  hand has no layers and the planner treats it as one group, which it can
+  only recompute whole or a short stretch at a time.
 - Use one such loop for the blocks. A second loop gets its own layer
   numbers, but they no longer match its loop index.
 - Stack per-layer weights as `f32[L, ...]` and read them as `m.w[l]`,
