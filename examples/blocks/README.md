@@ -30,7 +30,7 @@ text is the model's own and many letters come in one pass. For the 200
 letters of the command above:
 
 ```
-note: 49 passes of the model wrote the text
+note: the model wrote 200 tokens in 49 passes
 ```
 
 At `--temperature 0` it is the text of greedy decoding, letter for letter,

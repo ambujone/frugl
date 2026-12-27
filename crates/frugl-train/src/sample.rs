@@ -292,8 +292,8 @@ impl Trainer {
         logits: &mut Logits,
     ) -> Result<String, String> {
         if self.draft.is_some() {
-            let (text, passes) = self.decode_blocks(s, logits)?;
-            eprintln!("note: {passes} passes of the model wrote the text");
+            let (text, n, passes) = self.decode_blocks(s, logits)?;
+            eprintln!("note: the model wrote {n} tokens in {passes} passes");
             return Ok(text);
         }
         let (mut tokens, text) = self.start(s)?;
