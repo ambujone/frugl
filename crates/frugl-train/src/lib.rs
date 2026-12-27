@@ -42,6 +42,7 @@ pub mod json;
 mod kernels;
 mod kv;
 mod learned;
+mod learns;
 mod lora;
 mod modelfile;
 mod native;
@@ -101,6 +102,7 @@ pub use hf::{
 };
 pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
+pub use learns::{Chat, ChatModel, Fault, Look, View};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
     COptions, Compiled, Device, HOME, Link, MapLarge, NativeRun, PAIR_VERSION, Pair, RowModels,
