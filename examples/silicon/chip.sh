@@ -2,13 +2,13 @@
 # From a text to a trained model, its bitstream for a ULX3S board and the
 # layout of its chip on SkyWater 130 nm:
 #
-#   examples/chip/chip.sh TRAIN.txt VAL.txt OUT
+#   examples/silicon/chip.sh TRAIN.txt VAL.txt OUT
 #
 # OUT gets the model, the Verilog, ulx3s.bit, chip.gds and chip.png. The
 # steps check that the hardware computes the numbers of ref.c.
 set -eu
 if [ $# -ne 3 ]; then
-  echo "usage: examples/chip/chip.sh TRAIN.txt VAL.txt OUT" >&2
+  echo "usage: examples/silicon/chip.sh TRAIN.txt VAL.txt OUT" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
