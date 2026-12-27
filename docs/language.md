@@ -1300,14 +1300,15 @@ exited with an error, its time was up or frugl refused a request. `reward` score
 these runs too. A `response_format` or a `tool_choice` of a request does not bind the
 model while it trains. Check its replies in the agent.
 
-**`draft N;`** makes a model that writes `N` tokens a pass. Its loss
+**`draft N;`** makes a model that writes up to `N` tokens a pass. Its loss
 reads a second set of logits, `[B, T, V]` against `batch.idx`, in which the
 row of each token guesses that token from the tokens before its block of
-`N`. `T` is a multiple of `N`. `frugl sample` and `frugl train` then write
-text by blocks: each pass reads the guesses of the last pass after the text,
-keeps them while the next-token logits agree and guesses the rest of the
-block. So the text is the model's own, at `--temperature 0` the text of
-greedy decoding while it fits in `T`, and it comes in fewer passes.
+`N`. `T` is a multiple of `N` and at least `2 * N`. `frugl sample` and
+`frugl train` then write text by blocks: each pass reads the guesses of the
+last pass after the text, keeps them while the next-token logits agree and
+guesses the rest of the block. So the text is the model's own, at
+`--temperature 0` the text of greedy decoding while it fits in `T`, and
+every guess that is kept saves a pass.
 [examples/blocks](../examples/blocks/README.md) writes 1.85 letters a pass
 on code that it never saw:
 
