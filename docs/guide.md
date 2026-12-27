@@ -2620,7 +2620,7 @@ test. It is one run with one seed.
   the count of a plain method that learns only from the words and pairs of words in
   `train.jsonl`, next to the count of your model and its gain in points. If it gets as
   many right as your model, these questions do not show that the job needs a model.
-  frugl leaves it out if rows times labels are more than 4 million.
+  frugl leaves it out for a file so large that the count would take long.
 - `untrained model` is the model before your training. `--no-untrained` leaves
   it out and takes about half the time.
 - An answer is right if it is the same as in the file but for capitals, the
