@@ -1336,6 +1336,15 @@ impl Trainer {
                 "{label}: a `reward` clause reads prompts from .jsonl files"
             ));
         }
+        let prompts = data.iter().any(|x| matches!(x.2, Some(Data::Prompts(_))));
+        if prompts && train.grpo.as_ref().is_some_and(|g| g.group < 2) {
+            return Err(
+                "`sample group 1` draws one reply to each prompt, and GRPO learns from how much \
+                 better a reply is than the others in its group. Set the group to 2 or more. \
+                 Without an `agent` line it is the batch size B"
+                    .into(),
+            );
+        }
         if chats > 0 && chats != data.iter().filter(|x| x.2.is_some()).count() {
             return Err("the data sources mix .jsonl conversations and other files".into());
         }
