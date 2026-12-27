@@ -602,10 +602,18 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         });
         // So is the check of what frugl made of the program.
         let weights = step_weights(o.weights, m, o.device());
-        let c = native.then(|| o.c_options());
+        // The driver compiles the kernels of Vulkan, so this needs no C
+        // compiler.
+        let c = (native && o.device() != Device::Vulkan).then(|| o.c_options());
         let checking = (!no_check).then(|| frugl_train::Checking::start(src, weights, &fit, c));
         let check = |checking: Option<&frugl_train::Checking>| match checking {
-            Some(c) => say_checked(path, src, &fit, what_ran(&o, devices), c.wait()),
+            Some(c) => say_checked(
+                path,
+                src,
+                &fit,
+                |compiled| what_ran(&o, devices, compiled),
+                c.wait(),
+            ),
             None => Ok(()),
         };
         let from = match &file {
@@ -1305,13 +1313,14 @@ enum Engine<'a> {
 }
 
 /// What the check of a step with `o` on `devices` GPUs runs of the plan, and
-/// what of the step it does not run.
-fn what_ran(o: &Common, devices: usize) -> &'static str {
+/// what of the step it does not run. `compiled` says that it ran C code.
+fn what_ran(o: &Common, devices: usize, compiled: bool) -> &'static str {
     match o.device() {
         _ if o.backend == Some(Backend::Interp) => " and the plan",
         Device::Cpu if cfg!(windows) => " and the plan, but not the C code",
         Device::Cpu if o.own_kernels => ", the plan and frugl's own kernels",
         Device::Cpu => ", the plan and its C code at -O0 with the portable GEMM",
+        Device::Metal if !compiled => " and the plan, but not the Metal kernels",
         Device::Metal => {
             ", the plan and its C code at -O0 with the portable GEMM, but not the Metal kernels"
         }
@@ -1331,17 +1340,18 @@ fn say_checked(
     path: &str,
     src: &str,
     fit: &frugl_plan::Fit,
-    ran: &str,
+    ran: impl Fn(bool) -> &'static str,
     checked: Result<frugl_train::Checked, frugl_train::Wrong>,
 ) -> Result<(), String> {
     use frugl_train::Wrong;
     let wrong = match checked {
         Ok(c) => {
             say!(
-                "checked on a small copy of the program{}: {} of {} gradients, the updates{ran}",
+                "checked on a small copy of the program{}: {} of {} gradients, the updates{}",
                 if c.before { " by an earlier run" } else { "" },
                 c.gradients,
-                c.trained
+                c.trained,
+                ran(c.compiled)
             );
             return Ok(());
         }
