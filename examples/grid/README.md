@@ -1,0 +1,73 @@
+# Tomorrow's power demand
+
+**This 124 KB model forecasts tomorrow's power demand of the 20 largest US grid operators with half
+the error of their own forecasts: 2.3% against 4.5%.** That holds for the year from December 2025 to
+November 2026, which it never saw. You train it yourself on a CPU.
+
+![Error of last week's value 9.1%, of the operators' own forecast 4.5%, of the operators with their usual miss taken off 2.6%, of boosted trees 2.7% and of this model 2.3%](grid.svg)
+
+```sh
+pip install numpy safetensors
+python3 examples/grid/grid.py fetch                                              # the data
+frugl train examples/grid/grid.frugl --save examples/grid/grid.safetensors       # the training
+python3 examples/grid/grid.py tomorrow                                           # the next day as forecast.csv
+```
+
+`python3 examples/grid/grid.py score` prints the error of the test year for each operator, next to
+the operator's own forecast.
+
+## Your own meters
+
+Give a table of your demand and a table of your places:
+
+```sh
+python3 examples/grid/grid.py fetch mine.csv places.csv
+```
+
+`mine.csv` has a row for each hour. The time is the end of the hour in UTC.
+
+```csv
+time,name,demand
+2024-06-01T08:00,north,3054
+```
+
+`places.csv` has the hours from UTC to your standard time and the weather stations near you. NOAA
+has a [list of the stations](https://www.weather.gov/mdl/nbm_text) in the United States.
+
+```csv
+name,hours,stations
+north,-7,KPHX KTUS
+```
+
+Then train and ask for tomorrow with the same two commands as above.
+
+## The result
+
+Error in percent of the demand, over 173,676 hours. All rows are for the same hours.
+
+| | Error |
+|---|---|
+| the same hour of last week | 9.15% |
+| the operators' own forecast | 4.47% |
+| a linear model for each operator and hour | 3.12% |
+| boosted trees (LightGBM) with the same inputs | 2.66% |
+| the operators, with their mean miss of the last 28 days taken off | 2.57% |
+| **this model, five trainings** | **2.25% to 2.27%** |
+
+It beats the operator's own forecast for 16 of the 20, in each of five trainings.
+
+Each forecast is made at 7:00 in the morning of the day before. It reads the demand up to 5:00 and
+the weather forecast that was public then. `python3 examples/grid/test_grid.py` changes every later
+value and checks that no forecast moves. The marks were
+[written down before the first measurement](../../bench/specialists/MARKS.md) and the test year was
+opened once.
+
+## How it works
+
+[grid.frugl](grid.frugl) is the whole model. One part learns what weather, hour and calendar explain.
+The second part looks back at the last five weeks and carries over what was left on days like this
+one. The last part corrects the day with the newest hours.
+
+The demand is from the [US Energy Information Administration](https://www.eia.gov/electricity/gridmonitor/)
+and the weather forecast is the [National Blend of Models](https://registry.opendata.aws/noaa-nbm/) of
+NOAA. Both are free for any use.
