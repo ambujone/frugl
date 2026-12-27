@@ -782,6 +782,15 @@ mod tests {
         there.is_ok()
     }
 
+    /// `command`, with each line that it gets in the file `log` before it gets
+    /// it. `tee` writes to its pipe first, and the answer to the last line can
+    /// end the check before that line is in the file.
+    #[cfg(unix)]
+    fn logged(log: &Path, command: &str) -> String {
+        let copy = r#"while IFS= read -r l; do printf '%s\n' "$l" >&3; printf '%s\n' "$l"; done"#;
+        format!("{copy} 3>'{}' | {command}", log.display())
+    }
+
     /// The warnings on the rewards of `tests/rewards.py`: one that names the
     /// fault for each broken one and none for the others. None gets more than
     /// 16 replies.
@@ -806,7 +815,7 @@ mod tests {
             // A pipe goes on after a crash.
             let command = match fault {
                 "crash" => format!("python3 rewards.py {name}"),
-                _ => format!("tee '{}' | python3 rewards.py {name}", log.display()),
+                _ => logged(&log, &format!("python3 rewards.py {name}")),
             };
             let found = told(&command, dir, &python(&[name, "data"]), 8, 120);
             if fault != "crash" {
@@ -966,7 +975,7 @@ for line in sys.stdin:
             return;
         }
         let log = std::env::temp_dir().join(format!("frugl-probe-slow-{}", std::process::id()));
-        let command = format!("tee '{}' | python3 rewards.py reward_model", log.display());
+        let command = logged(&log, "python3 rewards.py reward_model");
         let dir = &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         told(&command, dir, r#"{"prompt": "hi", "tests": "x"}"#, 2, 120);
         let sent = std::fs::read_to_string(&log).unwrap();
