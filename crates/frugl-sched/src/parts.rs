@@ -224,10 +224,10 @@ impl<'p> Between<'p> {
         let kernels = &self.p.kernels[self.first..=self.last];
         kernels.iter().all(|k| match &k.body {
             KernelBody::Gemm(g) => {
-                // One matrix may be rounded to f16, and a batch is not.
+                // A part of one matrix may be rounded to f16 where the
+                // whole batch is not.
                 g.batch / parts > 1
                     && g.pick.is_none()
-                    && g.factors.is_none()
                     && matrices(g).into_iter().all(|(m, [rows, cols])| {
                         let each = g.batch / parts;
                         let last = m.offset + (each - 1) * m.batch_stride + (rows - 1) * m.ld;

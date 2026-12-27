@@ -19,6 +19,7 @@
 mod attention;
 mod copies;
 mod half;
+mod heads;
 mod iota;
 mod join;
 mod kir;
@@ -48,4 +49,4 @@ pub use schedule::{
     SchedError, Target, Values, compute_dtype, fusing_readers, is_view, schedule, schedule_for,
     values,
 };
-pub use shared::{by_frozen, in_f16};
+pub use shared::{in_f16, may_be_f16};
