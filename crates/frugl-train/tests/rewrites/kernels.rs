@@ -351,7 +351,8 @@ fn view_of_a_constant() {
         });
         consts.next().map(|c| *c += 1.0).is_some()
     };
-    for s in (0..4).flat_map(shapes) {
+    let large = (1..4).flat_map(|r| larger(r, 6));
+    for s in (0..4).flat_map(shapes).chain(large) {
         let mut b = B::default();
         let c = b.konst(0.1, &s);
         for (b, v) in views(&b, c) {

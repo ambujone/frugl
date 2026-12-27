@@ -20,7 +20,6 @@ use frugl_train::{Kv, Replies, Weights, step_options};
 use std::sync::Arc;
 
 /// The sizes of a small model and what is special about it.
-
 #[derive(Clone, Copy, Debug)]
 struct Model {
     batch: usize,
@@ -221,6 +220,28 @@ fn models(keep: impl Fn(&Model) -> bool) -> Vec<Model> {
     all
 }
 
+/// `n` random models that are larger than those of [`models`], each as
+/// `special` changes it.
+fn larger_models(n: u64, special: impl Fn(Model) -> Model) -> impl Iterator<Item = Model> {
+    (0..n).map(move |seed| {
+        let pick = |k, n| term::mix(seed, k) as usize % n;
+        let heads = pick(0, 3) + 1;
+        special(Model {
+            batch: pick(1, 3) + 1,
+            context: pick(2, 3) + 4,
+            width: heads * (pick(3, 2) + 2),
+            heads,
+            layers: pick(4, 3) + 1,
+            tied: pick(5, 2) == 1,
+            lora: pick(6, 2) == 1,
+            masked: pick(7, 2) == 1,
+            accumulate: pick(8, 4) + 1,
+            clip: pick(9, 2) == 1,
+            ..SMALL
+        })
+    })
+}
+
 /// The value `name` of `all`.
 fn value<'a>(all: &'a After, name: &str) -> &'a Vec<Sym> {
     let of = |x: &&(String, Vec<Sym>)| x.0 == name;
@@ -273,7 +294,8 @@ fn compute_again() {
     let mut rule = Rule::new("compute-again");
     let again = |g: &Graph| g.nodes.iter().any(|n| n.origin.phase == Phase::Recompute);
     let keep = |m: &Model| m.context == 2 && m.batch == 1 && m.accumulate == 1;
-    for (i, m) in models(keep).into_iter().enumerate() {
+    let larger = larger_models(8, |m| Model { accumulate: 1, ..m });
+    for (i, m) in models(keep).into_iter().chain(larger).enumerate() {
         let g = m.step();
         for t in TARGETS {
             let how = move || batch(1, rules(t));
@@ -338,7 +360,12 @@ fn compute_again() {
 #[test]
 fn update_of_the_sums() {
     let mut rule = Rule::new("update-of-sums");
-    for m in models(|m| m.accumulate > 1 && m.batch == 1) {
+    let larger = larger_models(8, |m| Model {
+        accumulate: m.accumulate + 1,
+        ..m
+    });
+    let small = models(|m| m.accumulate > 1 && m.batch == 1);
+    for m in small.into_iter().chain(larger) {
         let g = m.step();
         rule.checks.push(Box::new(move |plant| {
             term::start(Rules::Bits);
@@ -372,6 +399,7 @@ fn update_of_the_sums() {
         // weighs 0, over real numbers.
         let m = Model {
             graded: true,
+            masked: false,
             batch: 2,
             ..m
         };
@@ -406,7 +434,8 @@ fn sums_in_two_levels() {
     let step = small.step.unwrap();
     let few = (1..=70)
         .chain(4090..4110)
-        .chain([5040, 8192, 10_007, 16_384]);
+        .chain([5040, 8192, 10_007, 16_384])
+        .chain((0..8).map(|k| 4096 + term::mix(k, 0) as usize % 20_000));
     for n in few.chain((1..12).map(|k| 4096 + 97 * k * k)) {
         let mut b = B::default();
         let [w, z] = [b.param("w", &[n]), b.input("z", DType::F32, &[n])];
@@ -461,7 +490,11 @@ fn two_cards() {
         ..SMALL
     };
     let all = models(|m| m.layers == 2 && m.batch == 1);
-    for m in all.into_iter().chain([gap]) {
+    let larger = larger_models(8, |m| Model {
+        layers: m.layers + 1,
+        ..m
+    });
+    for m in all.into_iter().chain([gap]).chain(larger) {
         let g = m.step();
         rule.checks.push(Box::new(move |plant| {
             let mut cards = frugl_autodiff::cut(&g, 1, None)?;
@@ -614,7 +647,9 @@ fn weights_in_bf16() {
         }
     }
     assert!(rounds > 0, "no step rounds what its backward pass reads");
-    for m in models(|m| m.context == 2 && m.batch == 1 && m.accumulate == 1) {
+    let small = models(|m| m.context == 2 && m.batch == 1 && m.accumulate == 1);
+    let larger = larger_models(8, |m| Model { accumulate: 1, ..m });
+    for m in small.into_iter().chain(larger) {
         let g = m.step();
         let stored = store_params(&g, |_| DType::BF16);
         for t in TARGETS {
@@ -763,7 +798,12 @@ fn values_in_main_memory() {
     // rows of the tokens only in a wider model.
     let few = |m: &&Model| m.batch * m.context <= 2 && m.heads == 1 && !m.masked;
     let wide = all.iter().filter(few).map(|m| Model { width: 32, ..*m });
-    let all: Vec<Model> = all.iter().copied().chain(wide).collect();
+    let larger = larger_models(8, |m| Model {
+        lora: true,
+        accumulate: 1,
+        ..m
+    });
+    let all: Vec<Model> = all.iter().copied().chain(wide).chain(larger).collect();
     for m in all {
         let g = m.step_with(Weights::Bf16);
         rule.checks.push(Box::new(move |plant| {
@@ -837,6 +877,19 @@ fn writers() -> Vec<Model> {
     all
 }
 
+/// `n` random models that write text and are larger than [`writers`].
+fn larger_writers(n: u64) -> impl Iterator<Item = Model> {
+    larger_models(n, |m| Model {
+        batch: 1,
+        window: m.masked,
+        masked: false,
+        lora: false,
+        accumulate: 1,
+        clip: false,
+        ..m
+    })
+}
+
 /// Fails unless the numbers of `want` and `got` are close for one random
 /// value of each leaf.
 fn close(want: &[Sym], got: &[Sym]) -> Result<(), String> {
@@ -869,7 +922,8 @@ fn kv_cache() {
         window: true,
         ..SMALL
     };
-    for m in writers().into_iter().chain(recurrent()).chain([long]) {
+    let all = writers().into_iter().chain(recurrent());
+    for m in all.chain([long]).chain(larger_writers(8)) {
         let (g, logits) = m.forward();
         for chunk in 1..=m.context.min(4) {
             let kv = Kv::new(&g, logits, chunk, DType::F32);
@@ -954,7 +1008,7 @@ fn rows_of_several_prompts() {
     let mut rule = Rule::new("rows-of-several-prompts");
     // The state of a scan or a shift takes one row.
     let table = recurrent().into_iter().filter(|m| m.more.contains("m.at"));
-    let all = writers().into_iter().chain(table);
+    let all = writers().into_iter().chain(table).chain(larger_writers(4));
     for m in all.filter(|m| m.batch == 1) {
         let (g, logits) = m.forward();
         for (prompts, each) in [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2)] {
