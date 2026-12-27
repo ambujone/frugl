@@ -14,7 +14,8 @@ Python with transformers and tokenizers, no frugl code.
 in December 2026, have the tag `conversational`, are open without a login
 and have a `tokenizer.json` and a chat template. One model for each
 different chat template, by its sha256, so that copies of one model count
-once. The date of creation stands next to each name.
+once. Medical models and models whose safeguards were taken out are left out
+(added before the first chat was rendered). The date of creation stands next to each name.
 
 **Chats.** One chat of an office with a system message, two questions and
 two replies, once with plain replies and once with `reasoning_content` in
