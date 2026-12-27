@@ -2477,9 +2477,9 @@ picture.
 
 ### Train on your scanned pages
 
-**Show it 100 of your receipts. It reads the next ones your way.** After one pass over 100
-receipts a small model gets 129 of 147 fields right on 40 that it never saw. Before the
-training it was 92. No page leaves your computer. Put your PNG and JPEG files in a folder
+**A small model reads your receipts, forms and scans the way you want them.** One that learned
+from 100 receipts got 125 of 143 fields right on 39 that it never saw. Before the
+training it was 90. No page leaves your computer. Put your PNG and JPEG files in a folder
 and add a table with the name of each file and a column for each field:
 
 ```
@@ -2546,12 +2546,13 @@ question and the answer. frugl reads the pages before the first step and keeps
 what the model saw in the memory of the computer, 4 KiB for each token of a page with the
 0.8B. LoRA teaches the text model. The part that reads the picture stays as it is.
 
-The gradients on receipts are those of PyTorch and transformers to 4.6e-5 of their norm and
-the generated C trains with the same bits as the interpreter.
+The gradients on receipts are those of PyTorch and transformers to 4.6e-5 of their norm. The
+generated C trains with the same bits as the interpreter if both use the portable GEMM.
 
-<sub>The 129 of 147: receipts of [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2)
-(CC BY 4.0), 100 steps on a processor with one receipt each and at most 512 tokens for a
-picture, [counted by a program](../bench/marks/learn-receipts.md).</sub>
+<sub>The 125 of 143: receipts of [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2)
+(CC BY 4.0) and a program of `frugl new --chat --images`, 100 steps on a processor with one
+receipt each and at most 512 tokens for a picture,
+[counted by a program](../bench/marks/learn-receipts.md).</sub>
 
 ### Fine-tuning on conversations
 
@@ -4992,7 +4993,7 @@ frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
 What does not work yet:
 
 - GGUF export.
-- Pictures in `frugl score`, `frugl sample` or `frugl app`.
+- Pictures in `frugl sample` or `frugl app`.
 - Videos.
 - A faster method for long texts. The scans go through the tokens one after
   another, on the GPU too.

@@ -39,10 +39,14 @@ written down.
 Written on December 27, 2026. Everything here was measured on a processor. No GPU
 has run it yet.
 
+**The claim ends here.** Part 4 was missed as written. Part 5 had a receipt in the training
+that was also in the test. The code stays, as the cause is found.
+
 **The cause was the learning rate.** `frugl new` wrote 1e-3. At that rate the first
 step on a receipt doubles the loss of the next one, from 0.40 to 0.81, in PyTorch
 and in frugl alike. At 2e-4 the same step takes it to 0.14. That is the rate that
-`frugl new --images` writes now and that Unsloth and Axolotl use for this family.
+`frugl new --images` writes now and that Unsloth and Axolotl use for this family. The
+run on the T4 was not repeated. Its damage was, on a processor, as the last part says.
 
 | Part | Result |
 |---|---|
@@ -50,22 +54,30 @@ and in frugl alike. At 2e-4 the same step takes it to 0.14. That is the rate tha
 | 2. Gradients, real weights | Held. On text, one receipt, two receipts and a batch with receipts of two sizes the loss is at most 3.0e-6 away and each of the 264 gradients within 4.6e-5 of its norm. A receipt takes at most 100 tokens there, as PyTorch in f64 needs more memory than the machine had for larger ones. |
 | 3. Ten steps | Held at 2e-4: at most 0.12% from PyTorch with the real weights and 0.19% with the small model. At 1e-3 one of the ten steps with the real weights was 1.16% away. |
 | 4. CUDA against the interpreter | Missed as written. The CUDA code built as C starts within 3e-7 and rounding has grown to 2.3e-4 by step 8, above 1e-4. It stays within 1% of PyTorch. The generated C with the portable GEMM gives the bits of the interpreter. |
-| 5. Small training on the CPU | Held. 129 of 147 fields right on 40 receipts it never saw and 92 before the training. |
+| 5. Small training on the CPU | Row 38 of the test file and row 59 of the validation file of CORD are the same receipt, so one of the 40 was in the training. Without it 125 of 143 fields are right on 39 receipts and 90 before the training. With it the count is 129 and 92 of 147. |
 
-The whole answer, with no field too many, was right for 23 of the 40 receipts and for
+A comparison of small copies of all pictures found no other receipt twice. The rows 40 to
+99, which a run on a T4 reads, have none.
+
+The whole answer, with no field too many, was right for 22 of the 39 receipts and for
 none before. The model before training often fills in fields that a receipt does not have.
 
-| Fields right on the 40 sealed receipts | Before | After |
+| Fields right on the 39 receipts | Before | After |
 |---|---|---|
-| subtotal | 18 of 26 | 26 of 26 |
+| subtotal | 17 of 25 | 25 of 25 |
 | discount | 2 of 4 | 2 of 4 |
-| service | 1 of 6 | 5 of 6 |
-| tax | 4 of 17 | 15 of 17 |
-| total | 28 of 37 | 32 of 37 |
+| service | 1 of 5 | 4 of 5 |
+| tax | 4 of 16 | 14 of 16 |
+| total | 27 of 36 | 31 of 36 |
 | cash | 20 of 27 | 26 of 27 |
 | change | 17 of 23 | 19 of 23 |
 | card | 2 of 7 | 4 of 7 |
 
+The program was one of `frugl new --chat --images`. `frugl new --job fields` writes another
+question, gives a missing field as "", takes at most 1,024 tokens for a picture and keeps
+some rows back. It has not been measured.
+
 The old rate was tried on 20 practice receipts, rows 10 to 29 of the first training
-file. It made the model worse there too: 41 of 75 fields before and 22 after the same
-100 steps. The held-out loss went from 0.394 to 0.393 at 1e-3 and to 0.028 at 2e-4.
+file. Row 15 is also row 35 of the validation file and is left out here. It made the model
+worse there too: 40 of 71 fields before and 22 after the same 100 steps. The held-out loss
+went from 0.394 to 0.393 at 1e-3 and to 0.028 at 2e-4.
