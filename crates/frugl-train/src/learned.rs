@@ -16,8 +16,7 @@
 //! rank and scale in `adapter_config.json`, so a file saved under that
 //! name gets the other one next to it. PEFT finds the modules by name, so
 //! after a run that started from a multimodal model the names are those of
-//! its text model in the whole model. Either names load with either model,
-//! and so do LoRA params under the program's own names.
+//! its text model in the whole model. Either names load with either model.
 
 use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, write_values};
 use crate::hf::{text_name, whole_name};

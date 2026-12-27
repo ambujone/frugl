@@ -365,7 +365,7 @@ fn check_adapter(src: &str) {
     ] {
         assert!(config.contains(line), "{config}");
     }
-    // The file has no scale, so a program with another one asks its config.
+    // A program with another scale is refused.
     t.open_from(&file).unwrap();
     let other = src.replace("ALPHA = 6.0", "ALPHA = 3.0");
     assert!(other != src, "{src}");
@@ -380,7 +380,7 @@ fn check_adapter(src: &str) {
     std::fs::copy(&file, &named).unwrap();
     assert!(frugl_train::is_adapter(&named));
     assert!(t.load_from(&named).is_err());
-    // A file that does not say its scale is refused.
+    // A file of frugl 0.5.13 does not say its scale. The error says what to do.
     let bytes = std::fs::read(&file).unwrap();
     let key = b"frugl.lora_scale";
     let at = bytes.windows(key.len()).position(|w| w == key).unwrap();
@@ -388,7 +388,38 @@ fn check_adapter(src: &str) {
     old[at..][..5].copy_from_slice(b"other");
     std::fs::write(&file, &old).unwrap();
     let e = t.load_from(&file).unwrap_err();
-    assert!(e.contains("has no `frugl.lora_scale`"), "{e}");
+    assert!(e.contains("frugl 0.5.13 or older saved this LoRA"), "{e}");
+    assert!(
+        e.contains("Train it again, or write the whole model"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// frugl 0.5.13 saved the LoRA params of some programs under the program's
+/// own names and never their scale. The error says what to do.
+#[test]
+fn old_lora_params_under_their_own_names_are_refused() {
+    let dir = temp_dir("ownnames");
+    let src = program(CONFIGS[2], 2, "q,v");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::F32);
+    let env = t.start_env::<f32>(RunOptions::new(0, 1)).unwrap();
+    let params = t.checkpoint(env, 0).unwrap().params;
+    let lora: Vec<_> = (params.iter())
+        .filter(|p| p.name.contains("_lora_"))
+        .map(|p| frugl_train::safetensors::Out {
+            name: p.name.clone(),
+            shape: p.shape.clone(),
+            data: Box::new(move || p.data.to_f32()),
+        })
+        .collect();
+    assert_eq!(lora.len(), 4);
+    let old = dir.join("old.safetensors");
+    let mut out = std::fs::File::create(&old).unwrap();
+    frugl_train::safetensors::write(&mut out, &[("frugl.base", "0")], &lora).unwrap();
+    let e = t.load_from(&old).unwrap_err();
+    assert!(e.contains("frugl 0.5.13 or older saved this LoRA"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
