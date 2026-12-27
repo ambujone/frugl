@@ -45,6 +45,30 @@ unsafe extern "system" {
         all: *mut u64,
         free: *mut u64,
     ) -> i32;
+    fn FileTimeToSystemTime(time: *const u64, out: *mut [u16; 8]) -> i32;
+    fn SystemTimeToTzSpecificLocalTime(
+        zone: *const c_void,
+        time: *const [u16; 8],
+        out: *mut [u16; 8],
+    ) -> i32;
+}
+
+/// The year, month, day, hour, minute and second of now in the time zone of
+/// the machine.
+pub fn local_time() -> Option<[i64; 6]> {
+    let now = std::time::SystemTime::now();
+    let since = now.duration_since(std::time::UNIX_EPOCH).ok()?;
+    // Windows counts 100 ns steps since 1601.
+    let ticks = u64::try_from(since.as_nanos() / 100).ok()? + 116_444_736_000_000_000;
+    let (mut utc, mut local) = ([0; 8], [0; 8]);
+    // SAFETY: all point to memory of ours of the size that the calls want,
+    // and a null zone is that of the machine.
+    let done = unsafe {
+        FileTimeToSystemTime(&ticks, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+    };
+    let [year, month, _, day, hour, minute, second, _] = local.map(i64::from);
+    done.then_some([year, month, day, hour, minute, second])
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no

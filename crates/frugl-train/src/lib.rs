@@ -37,6 +37,7 @@ mod grams;
 mod grpo;
 mod guide;
 mod hf;
+pub mod jinja;
 pub mod json;
 mod kernels;
 mod kv;
