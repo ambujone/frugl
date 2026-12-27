@@ -6058,6 +6058,60 @@ fn the_examples_do_not_ask_the_server_of_someone_else() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The example that blacks out private items asks again for shorter parts when
+/// an answer was cut off, and writes no text when none of them gets an end.
+#[cfg(unix)]
+#[test]
+fn the_redact_example_does_not_trust_an_answer_that_was_cut_off() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-redact-{}", std::process::id()));
+    // It finds the names, but has no room for the answer to a long text.
+    let sample = r#"exec python3 - "$@" <<'END'
+import json, os, sys
+a = sys.argv
+with open(a[a.index("--prompts") + 1]) as f, open(a[a.index("-o") + 1], "w") as out:
+    for i, line in enumerate(f, 1):
+        text = json.loads(line)["prompt"]
+        end = "length" if len(text) > int(os.environ["ROOM"]) else "stop"
+        names = [n for n in ("Ana Ruiz", "Tom Berg") if n in text]
+        print(json.dumps({"line": i, "end": end, "text": "\n".join(names[:end == "length" or 9])}), file=out)
+END"#;
+    fake_program(&dir, "frugl", sample);
+    let letter = "The invoice of March is still open and nobody has sent a note about it. \
+        Ana Ruiz asked for a copy of the invoice twice. Tom Berg will pay it on Friday.\n";
+    std::fs::write(dir.join("letter.txt"), letter).unwrap();
+    let redact = |room: &str| {
+        Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../examples/redact/redact.py"
+            ))
+            .arg("letter.txt")
+            .current_dir(&dir)
+            .env("FRUGL", dir.join("frugl"))
+            .env("ROOM", room)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap()
+    };
+    let safe = letter
+        .replace("Ana Ruiz", "[PRIVATE 1]")
+        .replace("Tom Berg", "[PRIVATE 2]");
+    for room in ["400", "100"] {
+        let out = redact(room);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), safe, "{room}");
+    }
+    let out = redact("5");
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("so nothing is blacked out"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
 /// step whose agents do nothing.
 #[cfg(unix)]

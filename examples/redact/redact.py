@@ -12,15 +12,15 @@ from lib import places, table
 LONGEST = 350  # letters in one question, as in the training
 
 
-def pieces(text):
+def pieces(text, longest=LONGEST):
     """The text in parts that are as long as the texts of the training, cut after a line or a sentence."""
     out = [""]
     for part in re.findall(r".*?(?:\n+|(?<=[.!?])\s+|$)", text, re.S):
-        while len(part) > LONGEST:
-            cut = part.rfind(" ", 1, LONGEST) + 1 or LONGEST
+        while len(part) > longest:
+            cut = part.rfind(" ", 1, longest) + 1 or longest
             out.append(part[:cut])
             part = part[cut:]
-        if len(out[-1]) + len(part) > LONGEST:
+        if len(out[-1]) + len(part) > longest:
             out.append("")
         out[-1] += part
     return [p for p in out if p.strip()]
@@ -57,11 +57,20 @@ def main():
                 text = text.replace(mark, item)
         return print(text, end="")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        out = os.path.join(tmp, "answers.jsonl")
-        ask(args.ai, pieces(text), out)
-        with open(out, encoding="utf-8") as f:
-            found = "\n".join(json.loads(line)["text"] for line in f)
+    found, parts, longest = "", pieces(text), LONGEST
+    while parts:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "answers.jsonl")
+            ask(args.ai, parts, out)
+            with open(out, encoding="utf-8") as f:
+                answers = [json.loads(line) for line in f]
+        found += "".join(a["text"] + "\n" for a in answers if a["end"] != "length")
+        # An answer without an end lacks private items, so the AI gets those parts again in shorter ones.
+        parts = [parts[a["line"] - 1] for a in answers if a["end"] == "length"]
+        longest //= 2
+        if parts and longest < 40:
+            sys.exit(f"The AI finds no end for this part, so nothing is blacked out. Take it out of the file:\n{parts[0]}")
+        parts = [short for part in parts for short in pieces(part, longest)]
     marks, safe, end = {}, "", 0
     for a, b in places(text, found):
         mark = marks.setdefault(text[a:b], f"[PRIVATE {len(marks) + 1}]")
