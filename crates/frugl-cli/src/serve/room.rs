@@ -6,6 +6,7 @@
 //! that finds no room in time, or that could never have any, is refused.
 
 use crate::http::MAX_BODY;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,26 +18,29 @@ pub const CONNECTIONS: usize = 256;
 const CONNECTION: usize = 128 << 10;
 
 /// How many times a request is there while it is read: its body, the values in
-/// it and what they become.
-const TIMES: usize = 3;
+/// it, the arguments of its tool calls once more and what all become.
+const TIMES: usize = 4;
 
 /// The bytes of a JSON value besides its text. Every value but the first
 /// follows one of `[`, `{`, `,` and `:`.
 const VALUE: usize = 160;
 
-/// The bytes of a text for each token of the context from which it is too long
-/// without a look at its tokens.
-pub const LONGEST: usize = 64;
+/// The bytes of a text for each token of the context that finding its tokens
+/// always has memory for. A longer one takes it from the room of the requests.
+const TEXT: usize = 64;
+
+/// The bytes of a part of a reply that waits for its client, besides its log
+/// probabilities.
+const PART: usize = 300;
+
+/// The bytes of a log probability, as numbers and as JSON.
+const LOGPROB: usize = 200;
 
 /// The program and its libraries, and a token in the tokenizer and in what
 /// keeps a reply to a schema. Measured on x86-64 Linux for tokenizers of 49,152
 /// to 262,144 tokens.
 const PROGRAM: usize = 24 << 20;
 const TOKEN: usize = 256;
-
-/// The bytes of a log probability as JSON, four times as the reply is put
-/// together from its parts.
-pub const LOGPROB: usize = 4 * 110;
 
 /// The bytes that finding the tokens takes for each byte of a text that is one
 /// word, as all of it is for Gemma's tokenizer.
@@ -48,9 +52,12 @@ pub fn longest(pictures: bool) -> usize {
 }
 
 /// The bytes that the requests that wait or run take together: at least one of
-/// the longest with 19,000 values.
-pub fn requests(pictures: bool) -> usize {
-    body(longest(pictures)) + (3 << 20)
+/// the longest with 19,000 values, or `rows` replies of `context` tokens with
+/// the most log probabilities.
+pub fn requests(context: usize, rows: usize, pictures: bool) -> usize {
+    let probs = Some(super::MAX_TOP_LOGPROBS as usize);
+    let read = body(longest(pictures)) + (3 << 20);
+    read.max(rows * reply(context, probs))
 }
 
 /// The bytes that the server takes besides the model and the copies of its
@@ -59,8 +66,8 @@ pub fn requests(pictures: bool) -> usize {
 pub fn server(tokens: usize, context: usize, rows: usize, pictures: bool) -> u64 {
     let logits = (rows + 4) * tokens * size_of::<f64>();
     let guides = (rows + 1) * frugl_train::Guide::MOST;
-    let text = context * LONGEST * ENCODING;
-    let waiting = CONNECTIONS * CONNECTION + requests(pictures);
+    let text = context * TEXT * ENCODING;
+    let waiting = CONNECTIONS * CONNECTION + requests(context, rows, pictures);
     (PROGRAM + tokens * TOKEN + logits + guides + text + waiting) as u64
 }
 
@@ -69,10 +76,32 @@ pub fn body(length: usize) -> usize {
     TIMES * length
 }
 
-/// The bytes that the values in `body` take besides their text.
+/// The bytes that the values in `body` take besides their text. The arguments
+/// of a tool call are JSON in a string, so their values may be escaped.
 pub fn values(body: &[u8]) -> usize {
-    let more = |b: &&u8| matches!(b, b'[' | b'{' | b',' | b':');
-    VALUE * body.iter().filter(more).count()
+    let one = |b: u8| matches!(b, b'[' | b'{' | b',' | b':');
+    let escaped = |c: &[u8]| {
+        let hex = std::str::from_utf8(&c[4..]).ok();
+        c.starts_with(b"\\u00")
+            && hex
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .is_some_and(one)
+    };
+    let plain = body.iter().filter(|b| one(**b)).count();
+    VALUE * (plain + body.windows(6).filter(|c| escaped(c)).count())
+}
+
+/// The bytes to take to find the tokens of a text of `length` bytes, more than
+/// what is there for any `context`.
+pub fn encoding(length: usize, context: usize) -> usize {
+    ENCODING * length.saturating_sub(context * TEXT)
+}
+
+/// The bytes that a reply takes of which `tokens` tokens wait to be sent, each
+/// with the log probabilities of as many of the most likely tokens as
+/// `logprobs` says.
+pub fn reply(tokens: usize, logprobs: Option<usize>) -> usize {
+    tokens * (PART + logprobs.map_or(0, |top| (top + 1) * LOGPROB))
 }
 
 /// Room for a fixed amount, which many threads take from.
@@ -91,6 +120,11 @@ impl Room {
         })
     }
 
+    /// The bytes that it is for.
+    pub fn most(&self) -> usize {
+        self.most
+    }
+
     /// Takes `n`, once that much is free. `None` if it is not after `wait`, or
     /// never can be. Without `wait` it waits as long as it takes.
     pub fn take(self: &Arc<Room>, n: usize, wait: Option<Duration>) -> Option<Held> {
@@ -99,7 +133,7 @@ impl Room {
         }
         let start = Instant::now();
         let mut used = self.used.lock().unwrap();
-        while *used + n > self.most {
+        while n > self.most - *used {
             used = match wait {
                 None => self.freed.wait(used).unwrap(),
                 Some(wait) => {
@@ -111,35 +145,47 @@ impl Room {
         *used += n;
         Some(Held {
             room: self.clone(),
-            n,
+            n: AtomicUsize::new(n),
         })
     }
 }
 
-/// What a thread took of a [`Room`], until it is dropped.
+/// What a request took of a [`Room`], until it is dropped.
 pub struct Held {
     room: Arc<Room>,
-    n: usize,
+    /// Changes only while `room.used` is locked.
+    n: AtomicUsize,
 }
 
 impl Held {
     /// Holds `n` from now on. Returns false, and holds what it did, if that is
     /// more than is free now: to wait with some in hand could wait forever.
-    pub fn set(&mut self, n: usize) -> bool {
-        let mut used = self.room.used.lock().unwrap();
-        let others = *used - self.n;
-        if n > self.n && others + n > self.room.most {
-            return false;
-        }
-        (*used, self.n) = (others + n, n);
-        drop(used);
-        self.room.freed.notify_all();
-        true
+    pub fn set(&self, n: usize) -> bool {
+        self.change(|_| n)
     }
 
     /// As [`Held::set`], with `n` more than now.
-    pub fn add(&mut self, n: usize) -> bool {
-        self.set(self.n + n)
+    pub fn add(&self, n: usize) -> bool {
+        self.change(|held| held.saturating_add(n))
+    }
+
+    /// Gives back `n` of what it holds.
+    pub fn give(&self, n: usize) {
+        self.change(|held| held - n);
+    }
+
+    fn change(&self, to: impl Fn(usize) -> usize) -> bool {
+        let mut used = self.room.used.lock().unwrap();
+        let held = self.n.load(Ordering::Relaxed);
+        let (others, n) = (*used - held, to(held));
+        if n > held && n > self.room.most - others {
+            return false;
+        }
+        *used = others + n;
+        self.n.store(n, Ordering::Relaxed);
+        drop(used);
+        self.room.freed.notify_all();
+        true
     }
 }
 
@@ -159,10 +205,11 @@ mod tests {
         let room = Room::new(10);
         let soon = Some(Duration::from_millis(1));
         assert!(room.take(11, None).is_none());
-        let mut a = room.take(4, None).unwrap();
+        let a = room.take(4, None).unwrap();
         let b = room.take(6, soon).unwrap();
         assert!(room.take(1, soon).is_none());
         // One that has some does not wait for more.
+        assert!(!a.add(usize::MAX));
         assert!(!a.add(1) && a.set(3));
         assert!(room.take(1, soon).is_some());
         let waits = std::thread::spawn({
@@ -202,6 +249,8 @@ mod tests {
             let v = Json::parse(text.as_bytes()).unwrap();
             let (took, counted) = (bytes(&v), text.len() + values(text.as_bytes()));
             assert!(took <= counted, "{item}: {took} {counted}");
+            let hide = |t: &str| t.replace(',', "\\u002c").replace('[', "\\u005B");
+            assert_eq!(values(hide(&text).as_bytes()), values(text.as_bytes()));
         }
     }
 }
