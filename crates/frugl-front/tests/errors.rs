@@ -1012,6 +1012,13 @@ fn train_blocks() {
         "w*",
         "param `w` is already in another group",
     );
+    // The step reads the learning rate by its name.
+    let named = train("param w:", "param lr:").replace("model.w", "model.lr");
+    fails(
+        &named,
+        "lr:",
+        "the optimizer reads a number `lr`, give the param another name",
+    );
     // The step reads both under one name.
     fails(
         &train("normal(1.0); }", "normal(1.0); param idx: f32 = ones; }"),

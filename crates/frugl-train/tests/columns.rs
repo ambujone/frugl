@@ -257,6 +257,22 @@ fn ten_tasks_train_alike_on_every_backend() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `idx` names the tokens of a program that reads text. In one that reads
+/// columns it may be a param, and the program still writes no text.
+#[test]
+fn a_param_may_have_the_name_of_the_tokens() {
+    let dir = dir("idx");
+    let (_, columns, loss) = TASKS[0];
+    let src = program(columns, loss, "")
+        .replace("param emb:", "param idx:")
+        .replace("m.emb", "m.idx");
+    fill(&dir.join("train.safetensors"), &src, 14);
+    fill(&dir.join("val.safetensors"), &src, 9);
+    let e = trainer(&src, &dir).check_logits().unwrap_err();
+    assert!(e.contains("its model writes no text"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Batches that go into one step count alike, so a loss that divides by the
 /// weights of a batch says what to divide by. A count works.
 #[test]
