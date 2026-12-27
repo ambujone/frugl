@@ -42,9 +42,12 @@ pub struct Row {
     /// it was not asked.
     pub given: Option<String>,
     pub untrained: Option<String>,
-    /// The answer that counting words gives it, if the answers are a few that
-    /// come again.
-    pub words: Option<String>,
+    /// The answer that counting words gives it and how far that is ahead of the
+    /// next one, if the answers are a few that come again.
+    pub words: Option<(String, f64)>,
+    /// How sure the model is of its answer, from 0 to 1, if it was asked for
+    /// that.
+    pub sure: Option<f64>,
     /// Whether the training file has the same question.
     pub in_training: bool,
     /// Whether the training file has nearly the same question or the same.
@@ -52,7 +55,7 @@ pub struct Row {
 }
 
 impl Row {
-    fn is_right(&self, answer: &Option<String>) -> bool {
+    pub fn is_right(&self, answer: &Option<String>) -> bool {
         (answer.as_ref()).is_some_and(|a| meaning(a) == meaning(&self.right))
     }
 
@@ -63,8 +66,11 @@ impl Row {
             Some(_) => self.is_right(a).to_string(),
             None => "null".into(),
         };
+        let sure = self
+            .sure
+            .map_or(String::new(), |s| format!(r#","sure":{s}"#));
         format!(
-            r#"{{"line":{},"question":{},"right":{},"given":{},"correct":{},"untrained":{},"untrained_correct":{},"in_training":{}}}"#,
+            r#"{{"line":{},"question":{},"right":{},"given":{},"correct":{}{sure},"untrained":{},"untrained_correct":{},"in_training":{}}}"#,
             self.line,
             quote(&self.question),
             quote(&self.right),
@@ -152,9 +158,8 @@ fn lead(model: &[bool], rival: &[bool]) -> (isize, isize) {
 }
 
 /// The chance of `right` or fewer of `n` right answers if each is right with
-/// the chance `share`.
-fn chance(right: usize, n: usize, share: f64) -> f64 {
-    let share = share.clamp(0.01, 0.99);
+/// the chance `share`, which is not 0 or 1.
+pub fn chance(right: usize, n: usize, share: f64) -> f64 {
     let mut one = n as f64 * (1.0 - share).ln();
     let mut sum = 0.0;
     for k in 0..=right {
@@ -505,6 +510,7 @@ impl Report<'_> {
             .filter(|l| l.2 < n && l.1 * 2 < l.2)
             .filter(|l| {
                 let others = (right - l.1) as f64 / (n - l.2) as f64;
+                let others = others.clamp(0.01, 0.99);
                 chance(l.1, l.2, others) * (all.len() as f64) < BAD_LUCK
             })
             .map(|l| format!("{} ({} of {} right)", quoted(l.0), l.1, l.2))
@@ -741,7 +747,7 @@ fn write_empty(
     )?;
     if filled.1 > 0 {
         write!(s, ". With a value: {} of {} right", filled.0, filled.1)?;
-        let share = 0.8 * filled.0 as f64 / filled.1 as f64;
+        let share = (0.8 * filled.0 as f64 / filled.1 as f64).max(0.01);
         // The fields of one answer are often wrong together.
         if wrong >= JUDGED && chance(empty.0, empty.1, share) < BAD_LUCK {
             write!(s, ". It fills in fields that should be empty")?;
@@ -753,7 +759,7 @@ fn write_empty(
 /// Whether counting words is right on each of `rows`, if it was tried.
 fn by_words(rows: &[&Row]) -> Option<Vec<bool>> {
     (rows.iter())
-        .map(|r| r.words.as_ref().map(|w| *w == meaning(&r.right)))
+        .map(|r| r.words.as_ref().map(|w| w.0 == meaning(&r.right)))
         .collect()
 }
 
@@ -857,6 +863,7 @@ mod tests {
             given: Some(given.into()),
             untrained: Some(untrained.into()),
             words: None,
+            sure: None,
             in_training: false,
             near: false,
         }
@@ -935,7 +942,7 @@ mod tests {
         let mut rows: Vec<Row> = (1..=8).map(|i| row(i, reply, reply, "")).collect();
         rows[7].given = Some("Ask us.".into());
         for r in &mut rows {
-            r.words = Some(meaning(reply));
+            r.words = Some((meaning(reply), 1.0));
         }
         let text = report(&rows, &[reply, "Ask us."]).text();
         assert!(
@@ -957,7 +964,7 @@ mod tests {
             let mut rows = sorted(9);
             for (i, r) in rows.iter_mut().enumerate() {
                 let right = if i < words { &r.right } else { "c" };
-                r.words = Some(meaning(right));
+                r.words = Some((meaning(right), 1.0));
             }
             report(&rows, &TRAIN).text()
         };
@@ -984,7 +991,7 @@ mod tests {
         // It also says so of a model that did not learn.
         let mut rows = sorted(4);
         for r in &mut rows {
-            r.words = Some(meaning(&r.right));
+            r.words = Some((meaning(&r.right), 1.0));
         }
         let text = report(&rows, &TRAIN).text();
         assert!(text.contains("That can be luck"), "{text}");
@@ -992,7 +999,7 @@ mod tests {
         // Neither the model nor the words beat always answering "a".
         let mut rows = sorted(0);
         for r in &mut rows {
-            r.words = Some(meaning("a"));
+            r.words = Some((meaning("a"), 1.0));
         }
         let text = report(&rows, &TRAIN).text();
         assert!(text.contains("It is no better than always"), "{text}");

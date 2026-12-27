@@ -5,6 +5,7 @@
 pub mod choices;
 mod near;
 mod report;
+mod sure;
 mod words;
 
 use crate::datafile::{one_line, shared_system};
@@ -78,6 +79,9 @@ struct Options<'a> {
     load: &'a Path,
     out: Option<&'a Path>,
     untrained: bool,
+    /// How many of 100 answers that it gives alone may be wrong, if the
+    /// report says how many those are.
+    wrong: Option<f64>,
 }
 
 /// Which data source of `train` has the questions: `val`, or the one that
@@ -149,16 +153,28 @@ fn has_answers(train: &frugl_front::Train, files: &Files) -> Result<(), String> 
     Ok(())
 }
 
+/// The value of `--wrong`.
+fn of_100(v: Option<&String>) -> Result<f64, String> {
+    let v = v.ok_or("--wrong needs a number, such as 5 for 5 of 100 answers")?;
+    match v.parse() {
+        Ok(n) if n > 0.0 && n < 100.0 => Ok(n),
+        _ => Err(format!(
+            "bad --wrong `{v}`: write how many of 100 answers may be wrong, such as 5"
+        )),
+    }
+}
+
 pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
     o.temperature = 0.0;
-    let (mut test, mut out, mut untrained) = (None, None, true);
+    let (mut test, mut out, mut untrained, mut wrong) = (None, None, true, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--test" => test = Some(Path::new(rest.next().ok_or("--test needs a file")?)),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--no-untrained" => untrained = false,
+            "--wrong" => wrong = Some(of_100(rest.next())?),
             // The answers are the most likely ones to the questions.
             "--temperature" | "--prompt" => return Err(unknown_option("score", a)),
             _ if o.parse(a, &mut rest)? => {}
@@ -177,6 +193,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         load,
         out,
         untrained,
+        wrong,
     };
     if let (Some(_), None, Some(asked)) = (o.data, test, &files.test) {
         eprintln!(
@@ -232,6 +249,13 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     o.pick_backend(false);
     if kind.as_deref() == Some("jsonl") {
         return score_chats(o, src, m, &files, &opts);
+    }
+    if wrong.is_some() {
+        return Err(format!(
+            "--wrong needs a model that sorts texts into labels, and {path} learned from {}. \
+             `frugl new FILE.csv --job labels -o FOLDER` writes a program for that",
+            files.train.display()
+        ));
     }
     let t = o.trainer(path, src, m, false)?;
     // Text without questions gets a loss.
@@ -351,13 +375,13 @@ const BEFORE: &str = "the model before training";
 
 /// Asks the trained model with `ask`, and the one before training unless
 /// `opts` says not to.
-fn ask_both(
+fn ask_both<R>(
     t: &Trainer,
     m: &Module,
     files: &Files,
     opts: &Options,
-    ask: impl Fn(Params, &'static str) -> Result<Vec<String>, String>,
-) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+    ask: impl Fn(Params, &'static str) -> Result<Vec<R>, String>,
+) -> Result<(Vec<R>, Option<Vec<R>>), String> {
     // One model is in memory at a time.
     let given = ask(open_params(t, opts.load)?, TRAINED)?;
     let untrained = match opts.untrained {
@@ -513,6 +537,105 @@ impl Questions {
     }
 }
 
+/// The labels that a model picks from.
+struct Labels {
+    names: Vec<String>,
+    /// The tokens of each with the one that ends a reply, so that a label that
+    /// another one starts with does not win for being short.
+    tokens: Vec<Vec<u32>>,
+}
+
+impl Labels {
+    /// The right answers of `train`. Fails if they or those of `asked` are no
+    /// labels, or if the model learned the questions that it is asked.
+    fn new(
+        train: &[Pair],
+        asked: &[Pair],
+        files: &Files,
+        tk: &frugl_train::Tokenizer,
+        template: &Template,
+    ) -> Result<Labels, String> {
+        let file = files.train.display();
+        if files.test.is_none() {
+            return Err(format!(
+                "--wrong needs questions that the model did not learn, and the program keeps none \
+                 of {file} back. Give others with --test FILE"
+            ));
+        }
+        let (learned, right) = (rights(train), rights(asked));
+        if !report::labels(&learned, &right) {
+            return Err(format!(
+                "--wrong needs a model that sorts texts into labels, and the answers of {file} are \
+                 not a few short ones that come again. Score it without --wrong"
+            ));
+        }
+        let names = spelled(&learned);
+        let end = template.stops(tk)?.pop();
+        let tokens = (names.iter())
+            .map(|l| {
+                let mut tokens = (tk.encoder().encode(l))
+                    .map_err(|c| format!("the tokenizer has no token for {c:?}"))?;
+                tokens.extend(end);
+                Ok(tokens)
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Labels { names, tokens })
+    }
+
+    /// The likeliest label after each of `prompts` and its share of the
+    /// probability of all labels. No label and 0 for a prompt that leaves no
+    /// room for one of them.
+    fn pick(
+        &self,
+        o: &Common,
+        t: &Trainer,
+        params: Params,
+        weights: Weights,
+        what: &'static str,
+        prompts: &[Vec<u32>],
+    ) -> Result<Vec<(String, f64)>, String> {
+        let longest = self.tokens.iter().map(Vec::len).max().unwrap_or(0);
+        let fits = |p: &[u32]| p.len() + longest <= t.shape[1] + 1;
+        let asked: Vec<_> = (prompts.iter().filter(|p| fits(p)))
+            .map(|p| (p.to_vec(), self.tokens.clone()))
+            .collect();
+        let sums = choices::sums(o, t, params, weights, what, &asked)?;
+        let mut sums = sums.into_iter();
+        let pick = |p: &Vec<u32>| match fits(p).then(|| sums.next()).flatten().flatten() {
+            Some(sums) => {
+                let (at, share) = likeliest(&sums);
+                (self.names[at].clone(), share)
+            }
+            None => (String::new(), 0.0),
+        };
+        Ok(prompts.iter().map(pick).collect())
+    }
+}
+
+/// Each label of `learned` once, in order. One that is written in several ways,
+/// such as with a capital, is written as most of them are.
+fn spelled(learned: &[&str]) -> Vec<String> {
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    for l in learned {
+        *times.entry(l.trim()).or_default() += 1;
+    }
+    let mut names: Vec<(&str, usize)> = times.into_iter().collect();
+    names.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut seen = HashSet::new();
+    names.retain(|(l, _)| seen.insert(meaning(l)));
+    let mut names: Vec<String> = names.into_iter().map(|(l, _)| l.to_string()).collect();
+    names.sort();
+    names
+}
+
+/// The index of the highest of the log probabilities `sums` and its share of
+/// the probability of all.
+fn likeliest(sums: &[f64]) -> (usize, f64) {
+    let at = choices::best(sums.iter().copied());
+    let all: f64 = sums.iter().map(|s| (s - sums[at]).exp()).sum();
+    (at, if all.is_finite() { 1.0 / all } else { 0.0 })
+}
+
 /// The tokenizer.json that comes with the weights that program `m` in the
 /// file `program` starts from.
 pub fn own_tokenizer(program: &str, m: &Module) -> Option<PathBuf> {
@@ -570,14 +693,30 @@ fn score_chats(
     let train: Vec<Pair> = (train_chats.iter())
         .filter_map(|c| pairs_of(std::slice::from_ref(c), &files.train).ok()?.pop())
         .collect();
+    let mut cut = Chats::new(files.train.display().to_string(), train_chats);
     let weights = o.sampling_weights(m);
-    let ask =
-        |params: Params, what| questions.ask(&o, &t, params, weights, what, (usize::MAX, None));
-    let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
+    let (given, untrained, sure) = match opts.wrong {
+        None => {
+            let ask = |params: Params, what| {
+                questions.ask(&o, &t, params, weights, what, (usize::MAX, None))
+            };
+            let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
+            (given, untrained, None)
+        }
+        Some(_) => {
+            let labels = Labels::new(&train, &questions.pairs, files, tk, &template)?;
+            let prompts: Vec<Vec<u32>> =
+                questions.prompts.iter().map(|p| p.prompt.clone()).collect();
+            let ask = |params: Params, what| labels.pick(&o, &t, params, weights, what, &prompts);
+            let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
+            let (given, sure) = given.into_iter().unzip();
+            let untrained = untrained.map(|u| u.into_iter().map(|p| p.0).collect());
+            (given, untrained, Some(sure))
+        }
+    };
 
     let context = t.shape[1];
     let mut tips = Vec::new();
-    let mut cut = Chats::new(files.train.display().to_string(), train_chats);
     if cut.tokenize(tk, &template, context, usize::MAX).is_ok() && !cut.cut.is_empty() {
         tips.push(format!(
             "{} of the {} training examples have more than {context} tokens and were cut: set {}",
@@ -611,6 +750,7 @@ fn score_chats(
         train,
         asked: questions.asked,
         given,
+        sure,
         untrained,
         skipped: questions.skipped,
         longer,
@@ -814,6 +954,7 @@ fn score_lines(
         train,
         asked,
         given,
+        sure: None,
         untrained,
         skipped,
         longer,
@@ -885,12 +1026,19 @@ struct Answered {
     /// answers to those that were.
     asked: Vec<bool>,
     given: Vec<String>,
+    /// How sure the model is of each of `given`, if it was asked for that.
+    sure: Option<Vec<f64>>,
     untrained: Option<Vec<String>>,
     skipped: Vec<(usize, String)>,
     longer: Option<String>,
     tips: Vec<String>,
     /// The command to try next.
     next: String,
+}
+
+/// The right answers of `pairs`.
+fn rights(pairs: &[Pair]) -> Vec<&str> {
+    pairs.iter().map(|p| p.right.as_str()).collect()
 }
 
 /// The question of each of `pairs` and what its answer means.
@@ -911,15 +1059,13 @@ pub fn by_words(train: &str, val: &str) -> Option<(usize, usize)> {
         pairs_of(&chats, Path::new("")).ok()
     };
     let (train, val) = (pairs(train)?, pairs(val)?);
-    let learned: Vec<&str> = train.iter().map(|p| p.right.as_str()).collect();
-    let rights: Vec<&str> = val.iter().map(|p| p.right.as_str()).collect();
-    if !report::few(&learned, &rights) {
+    if !report::few(&rights(&train), &rights(&val)) {
         return None;
     }
     let val = questions(&val);
     let asked: Vec<&str> = val.iter().map(|q| q.0).collect();
     let given = words::sort(&questions(&train), &asked)?;
-    let right = given.iter().zip(&val).filter(|(g, q)| **g == q.1).count();
+    let right = given.iter().zip(&val).filter(|(g, q)| g.0 == q.1).count();
     Some((right, val.len()))
 }
 
@@ -969,8 +1115,7 @@ impl Answered {
         let known: HashSet<String> = (self.train.iter())
             .map(|p| same_question(&p.question))
             .collect();
-        let train: Vec<&str> = self.train.iter().map(|p| p.right.as_str()).collect();
-        let rights: Vec<&str> = self.pairs.iter().map(|p| p.right.as_str()).collect();
+        let (train, rights) = (rights(&self.train), rights(&self.pairs));
         // On the lines it learned from there is nothing to compare.
         let few = files.test.is_some() && report::few(&train, &rights);
         let words = few.then(|| {
@@ -986,6 +1131,7 @@ impl Answered {
         let mut near = near.unwrap_or_default().into_iter();
         let untrained = self.untrained.is_some();
         let mut given = self.given.into_iter();
+        let mut sure = self.sure.into_iter().flatten();
         let mut before = self.untrained.unwrap_or_default().into_iter();
         let rows: Vec<Row> = (self.pairs.into_iter().zip(self.asked))
             .map(|(p, asked)| Row {
@@ -997,12 +1143,9 @@ impl Answered {
                 given: asked.then(|| given.next()).flatten(),
                 untrained: asked.then(|| before.next()).flatten(),
                 words: words.next(),
+                sure: asked.then(|| sure.next()).flatten(),
             })
             .collect();
-        if let Some(out) = opts.out {
-            let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
-            write_rows(out, &lines)?;
-        }
         let report = Report {
             rows: &rows,
             train: &train,
@@ -1016,7 +1159,12 @@ impl Answered {
             tips: self.tips,
         };
         let mut text = report.text();
+        if let Some(wrong) = opts.wrong {
+            text += &alone(&rows, wrong);
+        }
         if let Some(out) = opts.out {
+            let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
+            write_rows(out, &lines)?;
             text += &format!(
                 "wrote every question and its answers to {}\n",
                 out.display()
@@ -1025,6 +1173,25 @@ impl Answered {
         text += &format!("talk to it: {}\n", self.next);
         print(&text)
     }
+}
+
+/// The report on what the model can answer alone by `rows`. Those that it
+/// learned, or nearly, promise nothing for new ones. A text that comes again
+/// shows nothing more and counts once.
+fn alone(rows: &[Row], wrong: f64) -> String {
+    let mut seen = HashSet::new();
+    let rows: Vec<&Row> = (rows.iter())
+        .filter(|r| !r.in_training && !r.near && seen.insert(same_question(&r.question)))
+        .collect();
+    let new = || rows.iter();
+    // A text that it was not asked goes to a person.
+    let model: Vec<_> = (new())
+        .map(|r| (r.sure.unwrap_or(0.0), r.is_right(&r.given)))
+        .collect();
+    let words: Option<Vec<_>> = (new())
+        .map(|r| (r.words.as_ref()).map(|w| (w.1, w.0 == meaning(&r.right))))
+        .collect();
+    sure::report(&model, words.as_deref(), wrong)
 }
 
 fn print(text: &str) -> Result<(), String> {
@@ -1185,6 +1352,13 @@ mod tests {
     fn the_same_question_in_other_letters_is_the_same() {
         assert_eq!(same_question(" Play  a\tSONG\n"), "play a song");
         assert_ne!(same_question("play a song?"), "play a song");
+    }
+
+    #[test]
+    fn a_label_is_written_as_most_of_them_are() {
+        let learned = ["sad", "happy ", "Happy", "happy", "HAPPY", "sad"];
+        assert_eq!(spelled(&learned), ["happy", "sad"]);
+        assert_eq!(spelled(&["b", "B", "a"]), ["B", "a"]);
     }
 
     #[test]

@@ -7492,6 +7492,96 @@ fn sample_draws_replies_to_a_file_of_prompts() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--wrong` says how many texts a model may answer alone.
+#[test]
+fn score_says_how_many_texts_a_model_answers_alone() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-alone-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, ck, out) = (path("tiny.frugl"), path("tiny.ck"), path("out"));
+    let score = |more: &[&str]| {
+        let args = ["score", &prog, "--load", &ck, "--no-untrained"];
+        let run = frugl(&[&args, more].concat());
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (run.status.success(), text(run.stdout), text(run.stderr))
+    };
+    let interp = |more: &[&str]| score(&[&["--backend", "interp"], more].concat());
+    let chat = |asked: &str, right: &str| {
+        format!(
+            r#"{{"messages": [{{"role": "user", "content": "{asked}"}}, {{"role": "assistant", "content": "{right}"}}]}}"#
+        ) + "\n"
+    };
+    // It learned one text for each of the labels.
+    let train: String = (0..8)
+        .map(|i| [("ping", "pong"), ("sea", "salt")][i % 2])
+        .map(|(asked, right)| chat(asked, right))
+        .collect();
+    std::fs::write(path("train.jsonl"), train).unwrap();
+    let letter = |i: usize| (97 + i as u8 % 26) as char;
+    let asked = |i: usize| format!("{} {}{}", ["pin", "see"][i % 2], letter(i), letter(i / 26));
+    let test = path("test.jsonl");
+    let write = |rights: &dyn Fn(usize) -> String| {
+        let rows: String = (0..100).map(|i| chat(&asked(i), &rights(i))).collect();
+        std::fs::write(&test, rows).unwrap();
+    };
+    write(&|i| ["pong", "salt"][i % 2].into());
+    let common = ["--test", &test, "--wrong", "5", "-o", &out];
+    let (ok, text, err) = interp(&common);
+    assert!(ok, "{text}{err}");
+    assert!(
+        text.contains("from 100 different rows that it did not learn"),
+        "{text}"
+    );
+    let answers = || -> Vec<Json> {
+        let text = std::fs::read_to_string(&out).unwrap();
+        (text.lines().map(|l| Json::parse(l.as_bytes()).unwrap())).collect()
+    };
+    let given = answers();
+    let sure = |a: &Json| a.get("sure").and_then(Json::as_f64).unwrap();
+    assert!(given.iter().all(|a| (0.5..=1.0).contains(&sure(a))));
+
+    // The compiled model is as sure, bit for bit.
+    if have_cc() {
+        let (ok, _, err) = score(&[&common[..], &["--backend", "c", "--portable-gemm"]].concat());
+        assert!(ok, "{err}");
+        assert_eq!(answers(), given);
+    }
+
+    // With no wrong answer 100 rows promise 5 of 100.
+    let said = |i: usize| given[i].get("given").and_then(Json::as_str).unwrap();
+    write(&|i| said(i).into());
+    let (ok, text, err) = interp(&common);
+    assert!(ok, "{text}{err}");
+    assert!(
+        text.contains("It answers 100 of 100 texts alone and at most 5 of 100 of those are wrong."),
+        "{text}"
+    );
+
+    // Too few rows promise nothing.
+    let few = path("few.jsonl");
+    std::fs::write(
+        &few,
+        chat("pin", "pong").repeat(4) + &chat("see", "salt").repeat(4),
+    )
+    .unwrap();
+    let (ok, text, _) = interp(&["--test", &few, "--wrong", "5"]);
+    assert!(ok && text.contains("Not enough data"), "{text}");
+    // The same text again is no more data.
+    assert!(text.contains("from 2 different rows"), "{text}");
+
+    let (ok, _, err) = interp(&["--wrong", "0"]);
+    assert!(!ok && err.contains("bad --wrong `0`"), "{err}");
+    // Answers that are no labels have no cut-off.
+    let free: String = (0..8)
+        .map(|i| chat(&asked(i), &format!("reply {i}")))
+        .collect();
+    std::fs::write(path("train.jsonl"), &free).unwrap();
+    std::fs::write(&few, &free).unwrap();
+    let (ok, _, err) = interp(&["--test", &few, "--wrong", "5"]);
+    assert!(!ok && err.contains("sorts texts into labels"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl score` asks the questions of `val.jsonl` and counts the right
 /// answers, those of the model before training and those of always giving
 /// the most common answer. It says when questions are in the training file

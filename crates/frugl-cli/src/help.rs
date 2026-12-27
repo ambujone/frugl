@@ -509,6 +509,11 @@ options for score:
                                whether the question is `in_training`
   --no-untrained               do not ask the model before training, which
                                takes about half the time
+  --wrong P                    for labels: how many texts it can answer
+                               alone if at most P of 100 of those answers
+                               may be wrong, with 90% confidence on new
+                               texts like the questions. The others go to a
+                               person. -o then also says how `sure` it is
   --data FILE                  the file it was trained on, as for train
   --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
   --portable-gemm, --gemm tiled|mps, --threads N

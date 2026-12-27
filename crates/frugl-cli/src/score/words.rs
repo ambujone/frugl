@@ -128,9 +128,9 @@ fn separate(texts: &[Text], is: &[bool], words: usize) -> Vec<f64> {
 }
 
 /// The label of each of the texts `asked`, learned from the `examples`, each
-/// a text and its label. Always the same for the same files. `None` if there
-/// are too many.
-pub fn sort(examples: &[(&str, String)], asked: &[&str]) -> Option<Vec<String>> {
+/// a text and its label, and how far it is ahead of the next label. Always the
+/// same for the same files. `None` if there are too many.
+pub fn sort(examples: &[(&str, String)], asked: &[&str]) -> Option<Vec<(String, f64)>> {
     let mut labels: Vec<&str> = examples.iter().map(|e| e.1.as_str()).collect();
     labels.sort_unstable();
     labels.dedup();
@@ -145,18 +145,21 @@ pub fn sort(examples: &[(&str, String)], asked: &[&str]) -> Option<Vec<String>> 
     let known = Known::new(&read);
     let texts: Vec<Text> = read.iter().map(|w| known.read(w)).collect();
     let asked: Vec<Text> = asked.iter().map(|t| known.read(&words(t))).collect();
-    let mut best = vec![(f64::NEG_INFINITY, ""); asked.len()];
+    let mut best = vec![(f64::NEG_INFINITY, "", f64::NEG_INFINITY); asked.len()];
     for label in labels {
         let is: Vec<bool> = examples.iter().map(|e| e.1 == label).collect();
         let weights = separate(&texts, &is, known.0.len());
         for (text, best) in asked.iter().zip(&mut best) {
             let score = score(&weights, text);
             if score > best.0 {
-                *best = (score, label);
+                *best = (score, label, best.0);
+            } else {
+                best.2 = best.2.max(score);
             }
         }
     }
-    Some(best.into_iter().map(|b| b.1.to_string()).collect())
+    let sorted = best.into_iter().map(|b| (b.1.to_string(), b.0 - b.2));
+    Some(sorted.collect())
 }
 
 #[cfg(test)]
@@ -199,9 +202,13 @@ mod tests {
             "Which kind? WAKE her",
         ];
         let sorted = sort(&examples, &asked).unwrap();
-        assert_eq!(sorted, ["music", "weather", "alarm"]);
+        let labels: Vec<&str> = sorted.iter().map(|s| s.0.as_str()).collect();
+        assert_eq!(labels, ["music", "weather", "alarm"]);
+        // Two words of one label say more than one.
+        let both = sort(&examples, &["Which kind? play a song"]).unwrap();
+        assert!(both[0].1 > sorted[0].1 && sorted[0].1 > 0.0, "{both:?}");
         // A text of new words still gets a label.
-        assert!(!sort(&examples, &["xyz"]).unwrap()[0].is_empty());
+        assert!(!sort(&examples, &["xyz"]).unwrap()[0].0.is_empty());
         let many: Vec<_> = (0..3000).map(|i| ("a", i.to_string())).collect();
         assert!(sort(&many, &["a"]).is_none());
     }

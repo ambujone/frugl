@@ -294,7 +294,7 @@ pub fn row_scores(
 }
 
 /// The index of the first highest of `scores`.
-fn best(scores: impl Iterator<Item = f64>) -> usize {
+pub fn best(scores: impl Iterator<Item = f64>) -> usize {
     let mut at = (0, f64::NEG_INFINITY);
     for (i, s) in scores.enumerate() {
         if s > at.1 {
