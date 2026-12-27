@@ -33,41 +33,34 @@ pub fn quantize(dtype: DType, x: &[f32]) -> Vec<u8> {
 /// the parts of the tensor's codes and scales that its blocks own.
 pub fn quantize_into(dtype: DType, x: &[f32], codes: &mut [u8], scales: &mut [u8]) {
     assert!(x.len().is_multiple_of(QBLOCK), "{dtype} needs whole blocks");
-    let per = (dtype.code_bytes(QBLOCK)) as usize;
-    let blocks = x.chunks(QBLOCK).zip(codes.chunks_mut(per));
-    for ((b, c), s) in blocks.zip(scales.chunks_mut(2)) {
-        let (scale, q) = block(dtype, b);
-        s.copy_from_slice(&scale.to_ne_bytes());
-        match dtype {
-            DType::Q8 => {
-                for (c, q) in c.iter_mut().zip(q) {
-                    *c = q as u8;
-                }
-            }
-            _ => {
-                let half = QBLOCK / 2;
-                for (j, c) in c.iter_mut().enumerate() {
-                    *c = ((q[j] + 8) as u8) | (((q[j + half] + 8) as u8) << 4);
-                }
-            }
+    let blocks = x.as_chunks().0.iter().zip(scales.as_chunks_mut().0);
+    let block = |(b, scale): (_, &mut [u8; 2])| {
+        let (bits, q) = block(dtype, b);
+        *scale = bits.to_ne_bytes();
+        q
+    };
+    if dtype == DType::Q8 {
+        for (at, c) in blocks.zip(codes.as_chunks_mut::<QBLOCK>().0) {
+            *c = block(at).map(|q| q as u8);
         }
+        return;
+    }
+    const HALF: usize = QBLOCK / 2;
+    for (at, c) in blocks.zip(codes.as_chunks_mut::<HALF>().0) {
+        let q = block(at);
+        *c = std::array::from_fn(|j| ((q[j] + 8) | (q[j + HALF] + 8) << 4) as u8);
     }
 }
 
 /// The bf16 scale and the codes of one block.
-fn block(dtype: DType, b: &[f32]) -> (u16, [i8; QBLOCK]) {
+fn block(dtype: DType, b: &[f32; QBLOCK]) -> (u16, [i32; QBLOCK]) {
+    let most = largest(b);
     let (top, lo, hi) = match dtype {
+        DType::Q8 => (most / 127.0, -127.0, 127.0),
         // The value of largest magnitude, the first of them on a tie.
-        DType::Q8 => (
-            b.iter().fold(0f32, |m, x| m.max(x.abs())) / 127.0,
-            -127.0,
-            127.0,
-        ),
         DType::Q4 => {
-            let m = b
-                .iter()
-                .fold(0f32, |m, &x| if x.abs() > m.abs() { x } else { m });
-            (m / -8.0, -8.0, 7.0)
+            let first = b.iter().find(|x| x.abs() == most);
+            (first.map_or(0.0, |x| x / -8.0), -8.0, 7.0)
         }
         d => panic!("{d} is not quantized"),
     };
@@ -76,14 +69,46 @@ fn block(dtype: DType, b: &[f32]) -> (u16, [i8; QBLOCK]) {
         0x8000 => 0,
         h => h,
     };
-    let s = bf16(bits);
-    let mut q = [0i8; QBLOCK];
-    if s != 0.0 {
-        for (q, &x) in q.iter_mut().zip(b) {
-            *q = (x / s).round().clamp(lo, hi) as i8;
+    match bf16(bits) {
+        0.0 => (bits, [0; QBLOCK]),
+        s => (bits, codes(b, s, lo, hi)),
+    }
+}
+
+/// The largest magnitude in `b`, or 0 if it has only NaN.
+fn largest(b: &[f32; QBLOCK]) -> f32 {
+    // The compiler takes the largest of eight lanes at once.
+    let mut most = [0f32; 8];
+    for eight in b.as_chunks::<8>().0 {
+        for (m, x) in most.iter_mut().zip(eight) {
+            *m = if x.abs() > *m { x.abs() } else { *m };
         }
     }
-    (bits, q)
+    most.into_iter().fold(0.0, f32::max)
+}
+
+/// Each value of `b` over `s`, rounded to the nearest integer, ties away from
+/// zero, and clamped to `lo` and `hi`. NaN gets 0.
+fn codes(b: &[f32; QBLOCK], s: f32, lo: f32, hi: f32) -> [i32; QBLOCK] {
+    // `f32::round` is a call for each value on the processors that the build
+    // is for. Next to this number an f32 holds only integers, and its lowest
+    // bits count them. So the loop has no call and no branch, and the compiler
+    // makes it take several values at once.
+    const LARGE: f32 = 12_582_912.0;
+    let mut q = [0; QBLOCK];
+    for (q, x) in q.iter_mut().zip(b) {
+        let x = x / s;
+        let x = if x < lo { lo } else { x };
+        let x = if x > hi { hi } else { x };
+        let x = if x.is_nan() { 0.0 } else { x };
+        // The sum rounds ties to even. What is left of `x` is exact and shows
+        // a tie that went toward zero.
+        let left = x - ((x + LARGE) - LARGE);
+        let (up, down) = ((left == 0.5) & (x > 0.0), (left == -0.5) & (x < 0.0));
+        let even = (x + LARGE).to_bits() as i32 - LARGE.to_bits() as i32;
+        *q = even + i32::from(up) - i32::from(down);
+    }
+    q
 }
 
 fn bf16(bits: u16) -> f32 {
@@ -174,6 +199,47 @@ mod tests {
             x[19],
             y[19]
         );
+    }
+
+    /// The codes are those of `round`, also for ties, for the numbers next to
+    /// them, for infinities and for NaN.
+    #[test]
+    fn codes_round_ties_away_from_zero() {
+        let mut blocks: Vec<[f32; QBLOCK]> = Vec::new();
+        for top in [8.0f32, -8.0, 127.0, 254.0, -1e-3, 3e-41, 1e-45, 0.0] {
+            let step = top / if top.abs() < 100.0 { 16.0 } else { 254.0 };
+            for from in (-256..256).step_by(QBLOCK - 1) {
+                let mut b: [f32; QBLOCK] = std::array::from_fn(|i| {
+                    let x = (from + i as i32) as f32 * step;
+                    let x = [x, x.next_up(), x.next_down()][i % 3];
+                    if x.abs() > top.abs() { -top } else { x }
+                });
+                b[from.rem_euclid(QBLOCK as i32) as usize] = top;
+                blocks.push(b);
+                b[3] = f32::NAN;
+                b[4] = f32::from_bits(0xffc0_0123);
+                blocks.push(b);
+                b[5] = f32::NEG_INFINITY;
+                blocks.push(b);
+            }
+        }
+        blocks.push([f32::NAN; QBLOCK]);
+        for b in &blocks {
+            let top = (b.iter()).fold(0f32, |m, &x| if x.abs() > m.abs() { x } else { m });
+            for (dtype, top, lo, hi) in [
+                (DType::Q8, top.abs() / 127.0, -127.0, 127.0),
+                (DType::Q4, top / -8.0, -8.0, 7.0),
+            ] {
+                let s = bf16(to_bf16(top));
+                let code = |x: f32| match s == 0.0 {
+                    true => 0,
+                    false => (x / s).round().clamp(lo, hi) as i32,
+                };
+                let (bits, q) = block(dtype, b);
+                assert_eq!(bf16(bits), s, "{dtype} {b:?}");
+                assert_eq!(q, b.map(code), "{dtype} {b:?}");
+            }
+        }
     }
 
     /// Quantizing again gives the same bytes, so values that went through
