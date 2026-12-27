@@ -14,8 +14,9 @@
 //! of `SmolLM3ForCausalLM` and [`olmo2`] the layers of `Olmo2ForCausalLM`, whose
 //! norms are at other places. Heads may be wider than the
 //! hidden size over the heads, as a config's `head_dim` says. RoPE may be
-//! scaled as Llama 3 scales it. A config that asks for anything else, such as
-//! another RoPE scaling or a sliding window shorter than the context, is
+//! scaled as Llama 3 scales it. [`kinds`] gives each kind of layer of
+//! `Olmo3ForCausalLM` and `AionInstructForCausalLM` its own window and RoPE, also
+//! with YaRN. A config that asks for anything else, such as another RoPE scaling, is
 //! refused with the field that asks for it, so that a program never
 //! computes a different model than transformers does. `Gemma3ForCausalLM`
 //! has a program of its own, written by [`gemma3`], and so do
@@ -29,7 +30,8 @@
 //! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
 //! that of a `Dory2ForCausalLM`, whose middle block runs several times.
 //! [`nemotron_h`] writes that of a `NemotronHForCausalLM`, which mixes Mamba-2
-//! layers with attention. Any program may add LoRA to the linear layers that
+//! layers with attention and [`mixture`] that of a `MiniCPM5MoEForCausalLM`, whose
+//! experts are those of DeepSeek-V3. Any program may add LoRA to the linear layers that
 //! [`Lora`] picks. In a mixture of experts those are the layers of the
 //! attention: the experts and the router stay frozen.
 //! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3 or Gemma 3 as a GGUF file
