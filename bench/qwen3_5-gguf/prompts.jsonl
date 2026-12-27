@@ -1,0 +1,20 @@
+{"messages":[{"role":"user","content":"Write a Python function that returns the n-th Fibonacci number."}]}
+{"messages":[{"role":"user","content":"What is 17 * 24? Show the steps."}]}
+{"messages":[{"role":"user","content":"An invoice of 1,250.00 EUR is due in 30 days with 2% discount within 10 days. How much is paid on day 8?"}]}
+{"messages":[{"role":"user","content":"Classify this ticket as billing, login or shipping: \"I was charged twice this month.\""}]}
+{"messages":[{"role":"user","content":"Explain what a SQL index does in two sentences."}]}
+{"messages":[{"role":"system","content":"You answer support tickets in one sentence."},{"role":"user","content":"My parcel has not arrived after ten days."}]}
+{"messages":[{"role":"user","content":"Write a polite reminder for an unpaid invoice."}]}
+{"messages":[{"role":"user","content":"Solve for x: 3x + 7 = 25."}]}
+{"messages":[{"role":"user","content":"Turn this into JSON: name Ana Ruiz, department Sales, start date 2026-12-01."}]}
+{"messages":[{"role":"user","content":"What does `git rebase` do?"}]}
+{"messages":[{"role":"user","content":"Übersetze ins Englische: Die Rechnung wurde am 3. Dezember bezahlt."}]}
+{"messages":[{"role":"user","content":"List three risks of keeping all savings in one stock."}]}
+{"messages":[{"role":"user","content":"Fix the bug: for i in range(len(xs)): print(xs[i+1])"}]}
+{"messages":[{"role":"user","content":"What is the difference between gross and net profit?"}]}
+{"messages":[{"role":"user","content":"Summarize: The meeting moved to Friday at 10. Bring the budget and the signed lease."}]}
+{"messages":[{"role":"user","content":"How do I reset my password?"},{"role":"assistant","content":"Open Settings and pick Security."},{"role":"user","content":"I do not see Security there."}]}
+{"messages":[{"role":"user","content":"Write a regular expression that matches dates such as 2026-12-27."}]}
+{"messages":[{"role":"user","content":"What is the derivative of x^3 - 5x?"}]}
+{"messages":[{"role":"user","content":"Write a short agenda for a 30 minute team meeting."}]}
+{"messages":[{"role":"user","content":"请用一句话解释什么是增值税。"}]}
