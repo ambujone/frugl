@@ -1,10 +1,11 @@
 """Writes the training data of the examples for a chip. It needs only Python.
 
-    python3 examples/chip/data.py machine    # readings of a machine, 1 second
+    python3 examples/chip/data.py machine    # simulated readings of a machine, 1 second
     python3 examples/chip/data.py story      # stories with a sum, 1 second
     python3 examples/chip/data.py motion     # a phone's motion sensor, 58 MB
 
-`machine` is the AI4I 2020 data by Stephan Matzka (CC BY 4.0) and `motion` the
+`machine` is the AI4I 2020 data by Stephan Matzka (CC BY 4.0), which is
+simulated, and `motion` the
 Human Activity Recognition data by Jorge Reyes-Ortiz and others. Both come from
 the UCI Machine Learning Repository. This script makes the stories itself.
 """

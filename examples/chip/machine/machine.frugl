@@ -1,5 +1,5 @@
-// Warns before a machine fails from six readings of its sensors. data.py
-// writes the two files.
+// Tells from six readings of its sensors if a machine fails. data.py writes
+// the two files.
 const B = 64;                  // readings in a batch
 const F = 6;                   // sensors
 const H = 32;
