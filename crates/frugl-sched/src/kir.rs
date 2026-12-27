@@ -526,41 +526,59 @@ impl Kernel {
         }
     }
 
-    /// Buffers the kernel reads, sorted and without duplicates.
-    pub fn reads(&self) -> Vec<BufferId> {
-        let mut v = Vec::new();
+    /// Calls `f` with each buffer that the kernel reads, in the order of its
+    /// code, once for each read.
+    pub fn each_read(&self, mut f: impl FnMut(BufferId)) {
         match &self.body {
             KernelBody::Loop(l) => {
                 for p in &l.passes {
-                    v.extend(p.limit.map(|l| l.buf));
+                    p.limit.iter().for_each(|l| f(l.buf));
                     for (_, i) in &p.insts {
                         if let Inst::Load(a) = i {
-                            v.push(a.buf);
+                            f(a.buf);
                         }
                     }
-                    for s in &p.stores {
-                        if s.accumulate {
-                            v.push(s.access.buf);
-                        }
-                    }
+                    let added = p.stores.iter().filter(|s| s.accumulate);
+                    added.for_each(|s| f(s.access.buf));
                 }
             }
             KernelBody::Gemm(g) => {
-                v.extend([g.a.buf, g.b.buf]);
+                f(g.a.buf);
+                f(g.b.buf);
                 if g.beta != 0.0 {
-                    v.push(g.c.buf);
+                    f(g.c.buf);
                 }
-                v.extend(g.limits().map(|l| l.buf));
-                v.extend(g.pick.map(|i| i.buf));
-                v.extend(g.factors);
+                g.limits().for_each(|l| f(l.buf));
+                g.pick.iter().for_each(|i| f(i.buf));
+                g.factors.into_iter().for_each(f);
             }
-            KernelBody::Conv(c) => v.extend(c.args.map(|a| a.0)),
-            KernelBody::Fetch(f) => v.push(f.from),
+            KernelBody::Conv(c) => c.args.iter().for_each(|a| f(a.0)),
+            KernelBody::Fetch(x) => f(x.from),
             KernelBody::Attention(a) => {
-                v.extend(a.parts.iter().flat_map(|(q, k, _)| [q.buf, k.buf]));
-                v.extend([a.v.buf, a.mask.buf, a.limit.buf]);
+                let parts = a.parts.iter().flat_map(|(q, k, _)| [q.buf, k.buf]);
+                parts.chain([a.v.buf, a.mask.buf, a.limit.buf]).for_each(f);
             }
         }
+    }
+
+    /// As [`Kernel::each_read`], for the buffers that the kernel writes.
+    pub fn each_write(&self, mut f: impl FnMut(BufferId)) {
+        match &self.body {
+            KernelBody::Loop(l) => {
+                let stores = l.passes.iter().flat_map(|p| &p.stores);
+                stores.for_each(|s| f(s.access.buf));
+            }
+            KernelBody::Gemm(g) => f(g.c.buf),
+            KernelBody::Conv(c) => [c.out].into_iter().chain(c.room).for_each(f),
+            KernelBody::Fetch(x) => f(x.to),
+            KernelBody::Attention(a) => f(a.c.buf),
+        }
+    }
+
+    /// Buffers the kernel reads, sorted and without duplicates.
+    pub fn reads(&self) -> Vec<BufferId> {
+        let mut v = Vec::new();
+        self.each_read(|b| v.push(b));
         v.sort();
         v.dedup();
         v
@@ -568,17 +586,8 @@ impl Kernel {
 
     /// Buffers the kernel writes, sorted and without duplicates.
     pub fn writes(&self) -> Vec<BufferId> {
-        let mut v = match &self.body {
-            KernelBody::Loop(l) => l
-                .passes
-                .iter()
-                .flat_map(|p| p.stores.iter().map(|s| s.access.buf))
-                .collect(),
-            KernelBody::Gemm(g) => vec![g.c.buf],
-            KernelBody::Conv(c) => [c.out].into_iter().chain(c.room).collect(),
-            KernelBody::Fetch(f) => vec![f.to],
-            KernelBody::Attention(a) => vec![a.c.buf],
-        };
+        let mut v = Vec::new();
+        self.each_write(|b| v.push(b));
         v.sort();
         v.dedup();
         v

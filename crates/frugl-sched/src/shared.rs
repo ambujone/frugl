@@ -46,8 +46,14 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); p.buffers.len()];
     let mut writers = readers.clone();
     for (i, k) in p.kernels.iter().enumerate() {
-        k.reads().iter().for_each(|b| readers[b.index()].push(i));
-        k.writes().iter().for_each(|b| writers[b.index()].push(i));
+        let add = |of: &mut Vec<Vec<usize>>, b: BufferId| {
+            let of = &mut of[b.index()];
+            if of.last() != Some(&i) {
+                of.push(i);
+            }
+        };
+        k.each_read(|b| add(&mut readers, b));
+        k.each_write(|b| add(&mut writers, b));
     }
     // The kernels to run after each one.
     let mut after: Vec<Vec<Kernel>> = vec![Vec::new(); p.kernels.len()];
