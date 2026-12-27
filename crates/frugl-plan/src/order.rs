@@ -1,7 +1,9 @@
 //! A check of the kernels of a program against the schedule that it was made
-//! from. As [`verify`](crate::verify) it shares no code with the planner.
+//! from. As [`verify`](crate::verify) it shares no code with the planner but
+//! [`each`], which runs the two halves of the check at the same time.
 
 use crate::VerifyError;
+use crate::each;
 use frugl_sched::{
     Access, Attention, BufKind, BufferId, Conv, Fetch, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, one_to_one,
@@ -24,11 +26,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 ///
 /// Returns the first kernel that reads another value than in `from`.
 pub fn verify_order(p: &KernelProgram, from: &KernelProgram) -> Result<(), VerifyError> {
-    let (want, got) = (Names::of(from), Names::of(p));
+    let both = each(&[from, p], |p| Names::of(p));
+    let [want, got] = &both[..] else {
+        unreachable!("two programs have the names of two")
+    };
     if want.results(from) == got.results(p) {
         return Ok(());
     }
-    let known: HashSet<u64> = want.kernels.into_iter().collect();
+    let known: HashSet<u64> = want.kernels.iter().copied().collect();
     let other = got.kernels.iter().position(|k| !known.contains(k));
     Err(VerifyError(match other {
         Some(i) => format!(
