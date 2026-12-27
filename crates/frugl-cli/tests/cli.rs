@@ -5992,6 +5992,27 @@ fn a_failed_run_of_the_example_agent_counts_as_wrong() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The score of the calendar example takes a program with other spaces or
+/// another order of conditions and no other program.
+#[test]
+fn the_calendar_example_scores_whole_programs() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/calendar");
+    let out = Command::new("python3")
+        .args(["-B", "test_score.py"])
+        .current_dir(example)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
 /// step whose agents do nothing.
 #[cfg(unix)]
