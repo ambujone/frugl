@@ -382,6 +382,66 @@ pub fn targets_of_loss(g: &Graph, loss: &str) -> Option<(NodeId, f64)> {
     divisor(g, loss).ok().flatten().map(|t| (t.count, t.plus))
 }
 
+/// Whether the output `loss` of `g` is a sum of the cross entropy of each
+/// target, times numbers of that target, over a constant or over the number of
+/// targets as in [`targets_of_loss`]. The step of several batches is then the
+/// same in whatever batch a row is, as long as the logits of a row read no
+/// other row. A loss with any other number of the batch, such as
+/// `max(batch.adv)`, or with more terms is not.
+pub fn sums_targets(g: &Graph, loss: &str) -> bool {
+    let Some(mut x) = g.output(loss) else {
+        return false;
+    };
+    let mut counted = false;
+    loop {
+        let node = g.node(x);
+        x = match (&node.op, &node.args[..]) {
+            (Op::SoftmaxXent { .. }, _) => return true,
+            (Op::Binary(BinaryOp::Div), &[a, d]) if of_target(g, d) => a,
+            (Op::Binary(BinaryOp::Div), &[a, d])
+                if !counted && is_whole(g, d) && targets(g, d).is_some() =>
+            {
+                counted = true;
+                a
+            }
+            (Op::Binary(BinaryOp::Mul), &[a, b]) if of_target(g, b) => a,
+            (Op::Binary(BinaryOp::Mul), &[a, b]) if of_target(g, a) => b,
+            (
+                Op::Unary(UnaryOp::Neg)
+                | Op::Reshape
+                | Op::Cast
+                | Op::Broadcast
+                | Op::Reduce {
+                    op: ReduceOp::Sum, ..
+                },
+                &[a],
+            ) => a,
+            _ => return false,
+        };
+    }
+}
+
+/// Whether each element of `x` is made of constants and of the inputs of one
+/// target.
+fn of_target(g: &Graph, x: NodeId) -> bool {
+    let mut todo = vec![x];
+    let mut seen = vec![false; g.nodes.len()];
+    while let Some(x) = todo.pop() {
+        if std::mem::replace(&mut seen[x.index()], true) {
+            continue;
+        }
+        let node = g.node(x);
+        match node.op {
+            Op::Input(_) | Op::Const(_) => {}
+            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Reshape | Op::Cast | Op::Broadcast => {
+                todo.extend(&node.args)
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// The number of targets that weighs a batch.
 #[derive(Clone, Copy)]
 struct Targets {
