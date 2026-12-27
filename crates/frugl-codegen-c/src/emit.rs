@@ -27,19 +27,30 @@ const PARALLEL_MIN_FLOPS: usize = 1 << 20;
 const PARALLEL_MIN_BF16: usize = 1 << 16;
 
 /// Stands for the name of a kernel's function in its text.
-const NAME: &str = "k@";
+pub const NAME: &str = "k@";
 
 /// Stands for the storage class of a kernel's function in its text.
 const KIND: &str = "@KERNEL";
 
 /// The arena offsets that a kernel's text reads from its argument `o_`, in
-/// the order of their numbers there.
+/// the order of their numbers there. With [`Model::on_chip`] the text has
+/// them as numbers.
 #[derive(Default)]
 struct Offsets(Vec<u64>);
 
+/// Where the weights of a model on a chip start, which are in flash and not
+/// in the arena: an address that no arena has.
+pub const FLASH: u64 = 1 << 62;
+
 impl Offsets {
-    /// The C address of the byte `at` of the arena.
-    fn addr(&mut self, at: u64) -> String {
+    /// The C address of the byte `at` of the arena, or of the flash.
+    fn addr(&mut self, at: u64, on_chip: bool) -> String {
+        if on_chip {
+            return match at.checked_sub(FLASH) {
+                Some(at) => format!("W_ + {at}"),
+                None => format!("A_ + {at}"),
+            };
+        }
         self.0.push(at);
         format!("A_ + o_[{}]", self.0.len() - 1)
     }
@@ -134,6 +145,9 @@ pub struct Model<'a> {
     pub watched: bool,
     persistent_base: u64,
     transient_base: u64,
+    /// Where each buffer of a model on a chip is, in RAM or from [`FLASH`]
+    /// on.
+    on_chip: Option<Vec<u64>>,
     /// Split every kernel over the thread pool that can be split, however
     /// little work it has.
     pub threads: bool,
@@ -192,6 +206,7 @@ impl<'a> Model<'a> {
             watched: false,
             persistent_base,
             transient_base,
+            on_chip: None,
             threads: false,
         }
     }
@@ -212,11 +227,25 @@ impl<'a> Model<'a> {
 
     /// Byte offset of a buffer from the start of the arena.
     pub fn addr(&self, b: BufferId) -> u64 {
+        if let Some(at) = &self.on_chip {
+            return at[b.index()];
+        }
         match self.layout.of(b) {
             (Arena::Persistent, off) => self.persistent_base + off,
             (Arena::Transient, off) => self.transient_base + off,
             (Arena::Host, off) => self.host_base() + off,
         }
+    }
+
+    /// The C of the byte `n` of the arena, which `at` may number.
+    fn at(&self, at: &mut Offsets, n: u64) -> String {
+        at.addr(n, self.on_chip.is_some())
+    }
+
+    /// How many outputs the sums of `l` run abreast: see [`abreast`]. A chip
+    /// has no SIMD to gain from it and little stack.
+    fn abreast(&self, l: &LoopNest) -> Option<usize> {
+        abreast(l).filter(|_| self.on_chip.is_none())
     }
 
     /// The loop of `l` whose iterations the thread pool splits and how many
@@ -833,6 +862,45 @@ impl<'a> Model<'a> {
         (c, at.0)
     }
 
+    /// Puts the buffers of a model that runs on a chip at `at`.
+    pub fn on_chip(p: &'a KernelProgram, layout: &'a Layout, at: Vec<u64>) -> Model<'a> {
+        Model {
+            on_chip: Some(at),
+            ..Model::new(p, layout, "", &[])
+        }
+    }
+
+    /// The function that runs the loops of `k`, if it has some, with
+    /// [`NAME`] for its name, and the statement that runs `k` on a chip.
+    /// It names each place in memory as a number.
+    pub fn chip_kernel(&self, k: &Kernel) -> (Option<String>, String) {
+        let mut at = Offsets::default();
+        match &k.body {
+            KernelBody::Loop(l) => {
+                let mut f = self.loop_nest(&mut at, l, false);
+                if indexed(l) {
+                    f.params.push("int *status".into());
+                    f.args.push("(int *)A_".into());
+                }
+                let (params, args) = (f.params.join(", "), f.args.join(", "));
+                (
+                    Some(format!(
+                        "FRUGL_KERNEL void {NAME}({params})\n{{\n{}}}\n",
+                        f.body
+                    )),
+                    format!("    {NAME}({args});\n"),
+                )
+            }
+            KernelBody::Gemm(g) => {
+                let mut body = String::new();
+                self.gemm(&mut body, &mut at, g, false, "");
+                let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
+                (None, format!("    {{\n{body}    }}\n"))
+            }
+            _ => unreachable!("a chip runs loops and GEMMs"),
+        }
+    }
+
     /// The body of a GEMM kernel. With `rows`, the body of its rows
     /// function, which runs batches `lo` to `hi`. A single large GEMM
     /// splits its tiles over the thread pool instead.
@@ -842,7 +910,12 @@ impl<'a> Model<'a> {
                 let q = if c { "const " } else { "" };
                 let ty = storage_ty(m.dtype);
                 let first = self.addr(m.buf) + (m.offset * m.dtype.size()) as u64;
-                writeln!(w, "    {q}{ty} *{name} = ({q}{ty} *)({});", at.addr(first)).unwrap();
+                writeln!(
+                    w,
+                    "    {q}{ty} *{name} = ({q}{ty} *)({});",
+                    self.at(at, first)
+                )
+                .unwrap();
             };
         ptr(w, at, "a", true, &g.a);
         let q = g.b.dtype;
@@ -853,13 +926,13 @@ impl<'a> Model<'a> {
             writeln!(
                 w,
                 "    const uint8_t *b = (const uint8_t *)({});",
-                at.addr(codes + q.code_bytes(g.b.offset))
+                self.at(at, codes + q.code_bytes(g.b.offset))
             )
             .unwrap();
             writeln!(
                 w,
                 "    const uint16_t *s = (const uint16_t *)({});",
-                at.addr(scales + 2 * (g.b.offset / QBLOCK) as u64)
+                self.at(at, scales + 2 * (g.b.offset / QBLOCK) as u64)
             )
             .unwrap();
         } else {
@@ -869,7 +942,7 @@ impl<'a> Model<'a> {
         // A dimension with a limit runs only as far as the cache is filled.
         let mut dim = |name: &str, n: usize, l: &Option<frugl_sched::Limit>| match l {
             Some(l) => {
-                let limit = at.addr(self.addr(l.buf) + 4 * l.offset as u64);
+                let limit = self.at(at, self.addr(l.buf) + 4 * l.offset as u64);
                 writeln!(
                     w,
                     "    int {name} = frugl_limit(*(const int32_t *)({limit}), {n});"
@@ -884,6 +957,7 @@ impl<'a> Model<'a> {
         let split = self.parallel_tiles(g);
         let pool = format!("&{pool}, ");
         let callee = match q {
+            q if self.on_chip.is_some() => format!("frugl_gemm_{q}("),
             DType::BF16 if split => format!("frugl_sgemm_bf16_split({pool}"),
             DType::BF16 => "frugl_sgemm_bf16(".into(),
             DType::Q8 if split => format!("frugl_sgemm_q_split({pool}0, "),
@@ -933,7 +1007,7 @@ impl<'a> Model<'a> {
         };
         if let Some(i) = &g.pick {
             // Each batch reads the matrix of B that its index picks.
-            let ix = at.addr(self.addr(i.buf) + 4 * i.offset as u64);
+            let ix = self.at(at, self.addr(i.buf) + 4 * i.offset as u64);
             let (lo, hi) = match rows {
                 true => ("lo".to_string(), "hi".to_string()),
                 false => {
@@ -970,7 +1044,7 @@ impl<'a> Model<'a> {
 
     /// The call that runs `c`, on the thread pool if it has enough work.
     fn conv(&self, at: &mut Offsets, c: &Conv, pool: &str) -> String {
-        let mut ptr = |b, i: usize| at.addr(self.addr(b) + 4 * i as u64);
+        let mut ptr = |b, i: usize| self.at(at, self.addr(b) + 4 * i as u64);
         let [a, b] = c
             .args
             .map(|(b, i)| format!("(const float *)({})", ptr(b, i)));
@@ -998,7 +1072,7 @@ impl<'a> Model<'a> {
     /// [`Model::split_loop`] runs from the parameter `lo` to `hi`. Index
     /// errors go to the parameter `status`.
     fn loop_nest(&self, at: &mut Offsets, l: &LoopNest, rows: bool) -> Loops {
-        let joined = abreast(l).map(|_| joined(l));
+        let joined = self.abreast(l).map(|_| joined(l));
         let l = joined.as_ref().unwrap_or(l);
         let ptrs = Ptrs::new(self.p, l);
         let (mut params, mut args) = (Vec::new(), Vec::new());
@@ -1038,12 +1112,12 @@ impl<'a> Model<'a> {
             };
             let Some(start) = group(b) else {
                 params.push(format!("{q}{ty} *restrict b{k}"));
-                args.push(format!("({q}{ty} *)({})", at.addr(first)));
+                args.push(format!("({q}{ty} *)({})", self.at(at, first)));
                 continue;
             };
             let j = groups.iter().position(|&g| g == start).unwrap_or_else(|| {
                 params.push(format!("uint8_t *g{}", groups.len()));
-                args.push(at.addr(start));
+                args.push(self.at(at, start));
                 groups.push(start);
                 groups.len() - 1
             });
@@ -1089,7 +1163,7 @@ impl<'a> Model<'a> {
 
         let mut depth = 1;
         let ind = |d: usize| "    ".repeat(d);
-        let abreast = abreast(l);
+        let abreast = self.abreast(l);
         let split = self.split_loop(l).filter(|_| rows).map(|(k, _)| k);
         let bounds = |k: usize, n: usize| match split == Some(k) {
             true => ("lo".to_string(), "hi".to_string()),
@@ -1200,7 +1274,7 @@ impl<'a> Model<'a> {
                 let n = pass.inner[0];
                 params.push(format!("const int32_t *l{pi}"));
                 let limit = self.addr(limit.buf) + 4 * limit.offset as u64;
-                args.push(format!("(const int32_t *)({})", at.addr(limit)));
+                args.push(format!("(const int32_t *)({})", self.at(at, limit)));
                 writeln!(w, "{}ptrdiff_t e{pi} = frugl_limit(*l{pi}, {n});", ind(d)).unwrap();
                 // Without a filled position every place is NaN, as in the
                 // interpreter.
@@ -1210,14 +1284,14 @@ impl<'a> Model<'a> {
             // A sum in order keeps a loop from using SIMD. Such a pass
             // computes FRUGL_CHUNK values of its last loop, which can use
             // SIMD. Then it reduces them in the same order.
-            let chunked = chunked(l, pass);
+            let chunked = self.on_chip.is_none() && chunked(l, pass);
             // A maximum does not depend on the order, so a pass that only
             // has those keeps FRUGL_CHUNK of them, one for each place in a
             // chunk. It reduces these after its loops. A row shorter than
             // a chunk uses only as many as it has values. The values of a
             // chunk have a loop of their own: GCC 13 makes no vector code
             // of one that also reads a mask of bytes and a maximum.
-            let lanes = lanes(l, pass);
+            let lanes = self.on_chip.is_none() && lanes(l, pass);
             let used = pass.inner.last().map_or(String::new(), |n| {
                 format!("({n} < FRUGL_CHUNK ? {n} : FRUGL_CHUNK)")
             });
@@ -1814,7 +1888,7 @@ fn parts(functions: &[(usize, usize)], count: usize, split: Option<usize>) -> Ve
 
 /// True if loop nest `l` loads or stores at a runtime index, which it
 /// checks and reports in the step status.
-fn indexed(l: &LoopNest) -> bool {
+pub fn indexed(l: &LoopNest) -> bool {
     l.passes.iter().any(|p| {
         p.insts
             .iter()

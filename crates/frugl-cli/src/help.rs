@@ -97,6 +97,13 @@ usage:
                                NAME.js. Needs zig or clang with wasm-ld.
                                With --target webgpu it can also learn on the
                                graphics chip of whoever opens the page
+  frugl build FILE.frugl --target c -o DIR [--load FILE] [--budget SIZE]
+                [--weights q8|q4|f32]
+                               write a trained model as one C file for a
+                               microcontroller: NAME.c and NAME.h, with the
+                               weights in 8 bits, one static buffer and one
+                               function to call. A model that needs more RAM
+                               than SIZE is refused with the line to change
   frugl train FILE.frugl [options]
                                train a program on its data with the
                                generated C step, or in the interpreter,

@@ -23,6 +23,7 @@ mod agent;
 mod app;
 mod build;
 mod chat;
+mod chip;
 mod datafile;
 mod detach;
 mod encode;

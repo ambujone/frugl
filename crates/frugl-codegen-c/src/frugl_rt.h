@@ -27,6 +27,8 @@
  *                        some needs. With FRUGL_CONV_GEMM they run as GEMMs
  *                        of unfolded images on every system, as on macOS
  *                        with Accelerate.
+ *   FRUGL_CHIP           use no function of a math library in the helpers that
+ *                        kernels call, as `frugl build --target c` does.
  *   FRUGL_KERNELS_ONLY   only the helpers that kernels call, for a compiler
  *                        that has no C library. The file that includes this
  *                        header then declares the types of stdint.h, the
@@ -256,10 +258,13 @@ FRUGL_FN int frugl_limit(int32_t x, int n)
  *
  * frugl_topf is the same maximum for a loop that carries one from value to
  * value: its branch is easy to predict, so the next value need not wait. */
-#if defined(__aarch64__) && !defined(__CUDACC__)
+#if defined(__aarch64__) && !defined(__CUDACC__) && !defined(FRUGL_CHIP)
 #define frugl_maxf fmaxf
 #define frugl_minf fminf
 #define frugl_topf fmaxf
+#else
+#if defined(FRUGL_CHIP)
+#define frugl_topf frugl_maxf
 #else
 FRUGL_FN float frugl_topf(float x, float y)
 {
@@ -267,6 +272,7 @@ FRUGL_FN float frugl_topf(float x, float y)
         return signbit(x) ? y : x;
     return fmaxf(x, y);
 }
+#endif
 
 #ifdef __CUDACC__
 #define frugl_maxf frugl_topf
@@ -303,7 +309,11 @@ FRUGL_FN float frugl_powf(float x, float y)
         return x;
     if (y == -1.0f)
         return 1.0f / x;
+#if defined(FRUGL_CHIP)
+    return NAN; /* frugl build refuses every other power */
+#else
     return powf(x, y);
+#endif
 }
 
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
@@ -366,9 +376,13 @@ FRUGL_FN float frugl_float(uint32_t u)
  * range: below -104 the result is 0 and above 89 it is infinity. It also
  * takes a NaN out of the arithmetic, which the last line puts back.
  *
+ * The file of a model for a chip, which defines FRUGL_CHIP, has it too: there
+ * is no C library that has the bits of another machine.
+ *
  * Android defines __linux__ too, but it is another system to the interpreter,
  * which calls the system's exp there. */
-#if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__) && !defined(__CUDACC__)
+#if defined(FRUGL_CHIP) || (defined(__x86_64__) && defined(__linux__) &&                          \
+                            !defined(__ANDROID__) && !defined(__CUDACC__))
 FRUGL_FN float frugl_expf(float x)
 {
     float z = x > -104.0f ? x : -104.0f;
@@ -515,6 +529,18 @@ FRUGL_FN float frugl_q4_load(const uint8_t *p, ptrdiff_t scales, ptrdiff_t i)
     return frugl_q4_at(p, (const uint16_t *)(p + scales), i);
 }
 
+/* Checks a runtime index. Out-of-range values set the step error and read
+ * element 0 instead. */
+FRUGL_FN ptrdiff_t frugl_index(int *status, int32_t i, ptrdiff_t bound)
+{
+    if (i < 0 || (ptrdiff_t)i >= bound) {
+        *status = FRUGL_ERR_INDEX;
+        return 0;
+    }
+    return (ptrdiff_t)i;
+}
+
+/* End of the helpers that kernels call. */
 #if !defined(FRUGL_KERNELS_ONLY)
 /* Stores the FRUGL_QBLOCK values x as the block of element i, a multiple
  * of FRUGL_QBLOCK, of the q8 (q4 = 0) or q4 tensor at p, whose scales start
@@ -548,17 +574,6 @@ static inline void frugl_q_store(int q4, const float *x, uint8_t *p, ptrdiff_t s
         memcpy(p + i, q, FRUGL_QBLOCK);
 }
 #endif
-
-/* Checks a runtime index. Out-of-range values set the step error and read
- * element 0 instead. */
-FRUGL_FN ptrdiff_t frugl_index(int *status, int32_t i, ptrdiff_t bound)
-{
-    if (i < 0 || (ptrdiff_t)i >= bound) {
-        *status = FRUGL_ERR_INDEX;
-        return 0;
-    }
-    return (ptrdiff_t)i;
-}
 
 #if !defined(FRUGL_KERNELS_ONLY)
 
