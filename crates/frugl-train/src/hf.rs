@@ -64,7 +64,7 @@ use kinds::{Kinds, Yarn};
 
 pub(crate) use gemma4::unread_key;
 pub use gguf::import_gguf;
-pub(crate) use gguf::{Block, Small, known_gguf, write_gguf};
+pub(crate) use gguf::{Rounded, Small, known_gguf, write_gguf};
 pub(crate) use gpt2::full_names;
 pub(crate) use multimodal::{keep_text, other_part, text_name, whole_name};
 pub use qwen3_5_vision::Vision;

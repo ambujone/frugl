@@ -412,13 +412,11 @@ such a run:
 With an NVIDIA GPU add `--backend cuda` to the `train` and `chat` lines. [What to install for
 it](docs/guide.md#cuda) is three lines on Ubuntu.
 
-**3. Run it in Ollama.** This writes your model as one GGUF file for
-[Ollama](https://ollama.com/download) and prints the command that loads it, which
-is the second line here:
+**3. Run it in Ollama.** This writes your model as one GGUF file and gives it to
+[Ollama](https://ollama.com/download) if that runs:
 
 ```
 frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.gguf
-ollama create pirate -f pirate.Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
 

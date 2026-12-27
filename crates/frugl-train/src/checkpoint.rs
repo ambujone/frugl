@@ -80,7 +80,7 @@
 
 use crate::adapter::is_peft;
 use crate::grams;
-use crate::hf::{Block, Small, other_part};
+use crate::hf::{Rounded, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
 use crate::lora::{ReadParam, Update, merged};
 use crate::native::in_parallel;
@@ -314,7 +314,7 @@ pub struct Gguf {
     /// The lines of [`Trainer::write_merged`].
     pub merged: Vec<String>,
     /// The matrices that are not f16.
-    blocks: Vec<Block>,
+    rounded: Vec<Rounded>,
 }
 
 /// The params of a model file, as [`Trainer::open_from`] gives them. Those
@@ -1985,16 +1985,16 @@ impl Trainer {
             base: self.named_tensors(&read, &updates, stored, false),
             reads: self.named_reads(&read, &updates),
         });
-        let blocks = crate::hf::write_gguf(path, model, &tensors, weights, small.as_ref())?;
+        let rounded = crate::hf::write_gguf(path, model, &tensors, weights, small.as_ref())?;
         Ok(Gguf {
             merged: self.merged_lines(&updates),
-            blocks,
+            rounded,
         })
     }
 
     /// The params with which this program computes what llama.cpp does with
     /// the file at `path`, which [`Trainer::write_gguf`] made of `params` as
-    /// `gguf` says: the matrices of the file, and LoRA updates of 0 where
+    /// `gguf` says: the tensors of the file, and LoRA updates of 0 where
     /// they are merged. With `bf16` they take half the memory and are not
     /// exact.
     pub fn gguf_params(
@@ -2017,11 +2017,11 @@ impl Trainer {
         for (p, info) in self.fwd.params.iter().enumerate() {
             let (names, shape) = self.file_tensors(info);
             let n: usize = shape.iter().product();
-            let block = |name: &String| gguf.blocks.iter().find(|b| b.name == *name);
+            let rounded = |name: &String| gguf.rounded.iter().find(|r| r.name == *name);
             let all = 0..info.ty.elems();
-            // Those that are not in blocks are in the file as they are here.
+            // The others are in the file as they are here.
             let mut data = match updates.iter().any(|u| u.b.param == p)
-                || names.iter().all(|n| block(n).is_some())
+                || names.iter().all(|n| rounded(n).is_some())
             {
                 true => vec![0.0; all.len()],
                 false => {
@@ -2035,8 +2035,8 @@ impl Trainer {
                 }
             };
             for (i, name) in names.iter().enumerate() {
-                if let Some(b) = block(name) {
-                    let values = b.read(&mut file).map_err(io)?;
+                if let Some(r) = rounded(name) {
+                    let values = r.read(&mut file).map_err(io)?;
                     data[i * n..][..n].copy_from_slice(&values);
                 }
             }

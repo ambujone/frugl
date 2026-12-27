@@ -77,14 +77,14 @@ pub(crate) struct Small<'a> {
 /// `tensors`, with the `config.json`, `tokenizer.json` and chat template
 /// in `dir`, to the GGUF file `path`, whose matrices are stored as `weights`
 /// says. q4 is Q5_0 and Q4_0 there. q8 and q4 need `small`. Returns the
-/// matrices in blocks, for [`Block::read`].
+/// tensors with less than f32, for [`Rounded::read`].
 pub(crate) fn write_gguf<'a, 'b: 'a>(
     path: &Path,
     dir: &Path,
     tensors: &'a [Out<'b>],
     weights: Weights,
     small: Option<&'a Small<'b>>,
-) -> Result<Vec<Block>, String> {
+) -> Result<Vec<Rounded>, String> {
     let (c, mut meta) = metadata(dir, true)?;
     // The numbers of llama.cpp's `llama_ftype`.
     let (finest, file_type) = match weights {
@@ -110,15 +110,15 @@ pub(crate) fn write_gguf<'a, 'b: 'a>(
             .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))?;
         Ok(())
     })?;
-    let mut blocks = Vec::new();
+    let mut rounded = Vec::new();
     for (t, (kind, mut start)) in list.into_iter().zip(places) {
-        if !kind.in_blocks() {
+        if kind == Stored::F32 {
             continue;
         }
         let cols = t.cols();
         for p in t.parts {
             let elems = p.rows * cols;
-            blocks.push(Block {
+            rounded.push(Rounded {
                 name: p.from,
                 elems,
                 change: p.change,
@@ -128,12 +128,12 @@ pub(crate) fn write_gguf<'a, 'b: 'a>(
             start += kind.bytes(elems) as u64;
         }
     }
-    Ok(blocks)
+    Ok(rounded)
 }
 
-/// A matrix in blocks in a file that [`write_gguf`] wrote.
+/// A tensor with less than f32 in a file that [`write_gguf`] wrote.
 #[derive(Debug)]
-pub(crate) struct Block {
+pub(crate) struct Rounded {
     /// Its name in Hugging Face's file.
     pub name: String,
     elems: usize,
@@ -143,14 +143,14 @@ pub(crate) struct Block {
     start: u64,
 }
 
-impl Block {
-    /// The values that the file has for the matrix, in the order of
+impl Rounded {
+    /// The values that the file has for the tensor, in the order of
     /// Hugging Face's file.
     pub fn read(&self, file: &mut (impl io::Read + io::Seek)) -> io::Result<Vec<f32>> {
         let mut bytes = vec![0; self.kind.bytes(self.elems)];
         file.seek(io::SeekFrom::Start(self.start))?;
         file.read_exact(&mut bytes)?;
-        Ok(self.change.undo(block_values(self.kind, &bytes)))
+        Ok(self.change.undo(self.kind.values(&bytes)))
     }
 }
 
@@ -2611,14 +2611,52 @@ mod tests {
             std::fs::remove_dir_all(&back).unwrap();
             std::fs::create_dir(&back).unwrap();
         }
+        // What bf16 does not hold stays f32, also in a small value.
+        let mut fine = list.clone();
+        fine[4].2[5] = 4e-4 + 1e-7;
+        let of_f16 = dir.join("f16.gguf");
+        write_gguf(&of_f16, &dir, &hf_tensors(&fine), Weights::F16, None).unwrap();
+        import_gguf(&of_f16, &back).unwrap();
+        let mut st = SafeTensors::open(&back.join("model.safetensors")).unwrap();
+        let t = st.get(&fine[4].0).unwrap().clone();
+        assert_eq!(t.dtype, "F32");
+        let want = f16_to_f32(to_f16(fine[4].2[5]));
+        assert_eq!(st.read(&t).unwrap()[5], want);
+        std::fs::remove_dir_all(&back).unwrap();
+        std::fs::create_dir(&back).unwrap();
+        // An old template there would be read in place of the one of the file.
+        let old = back.join("chat_template.jinja");
+        std::fs::write(&old, "old").unwrap();
+        let e = import_gguf(&path, &back).unwrap_err();
+        assert!(e.contains("chat_template.jinja is there already"), "{e}");
+        std::fs::remove_file(&old).unwrap();
+        // The byte after a name and its type.
+        let after = |name: &str| {
+            let at = bytes.windows(name.len()).position(|w| w == name.as_bytes());
+            at.unwrap() + name.len() + 4
+        };
         // A file that ends early or names another kind of block says so.
         let cut = dir.join("cut.gguf");
         let kind = (bytes.windows(17)).position(|w| w == b"blk.0.ssm_a\x01\0\0\0\x04\0");
+        let set = |key: &str, n: u8| {
+            let mut b = bytes.clone();
+            b[after(key)] = n;
+            b
+        };
+        let layers = set("qwen35.block_count", 1);
+        let rows = set("qwen35.ssm.group_count", 200);
+        let head = set("qwen35.attention.key_length", 0);
         let mut other = bytes.clone();
         other[kind.unwrap() + 11 + 4 + 8] = 12;
         for (bytes, want) in [
             (&bytes[..bytes.len() - 64], "the file ends before `"),
             (&bytes[..100], "the file ends in its header"),
+            (&layers, "`layer_types` names only one kind of layer"),
+            (
+                &rows,
+                "the file has no `blk.0.ssm_conv1d.weight` of 3232 rows",
+            ),
+            (&head, "`qwen35.attention.key_length` is 0"),
             (
                 &other[..],
                 "`blk.0.ssm_a` is stored in a way that frugl does not read",
