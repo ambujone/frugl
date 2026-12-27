@@ -124,11 +124,9 @@ fn hit(m: &Json) -> Option<Hit> {
     let numbers = m.get("safetensors").and_then(|s| s.get("parameters"));
     let bytes = match numbers {
         // How many numbers of each type the weights have.
-        Some(Json::Obj(types)) => Some(
-            (types.iter())
-                .map(|(t, n)| Some(n.as_u64()? * width(t)?))
-                .sum::<Option<u64>>()?,
-        ),
+        Some(Json::Obj(types)) => Some((types.iter()).try_fold(0, |sum: u64, (t, n)| {
+            sum.checked_add(n.as_u64()?.checked_mul(width(t)?)?)
+        })?),
         _ => None,
     };
     Some(Hit {
@@ -217,6 +215,8 @@ mod tests {
         for no in [
             r#"{"id": "o/m", "pipeline_tag": "text-generation",
                 "safetensors": {"parameters": {"BF16": 5, "U32": 2}}}"#,
+            r#"{"id": "o/m", "pipeline_tag": "text-generation",
+                "safetensors": {"parameters": {"F32": 18446744073709551615}}}"#,
             r#"{"id": "o/m", "pipeline_tag": "text-to-image"}"#,
             r#"{"id": "o/m"}"#,
             r#"{"id": "<img src=x>", "pipeline_tag": "text-generation"}"#,
