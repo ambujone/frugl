@@ -20,7 +20,8 @@ program is a mark here.
 
 ## One Tesla T4, started by the maintainer
 
-At most 45 minutes. The run stops itself.
+At most 45 minutes. The run stops itself. It does not count a second start whose
+files stayed in memory.
 
 | Mark | Result |
 |---|---|
@@ -28,3 +29,28 @@ At most 45 minutes. The run stops itself.
 | First start | at most 1.05 times main |
 | Replies | the same with main, with the first and with the second start |
 | Peak on the GPU | at most that of main plus 32 MiB |
+
+`start.py` runs it and tries every command without a GPU first.
+
+## Result without a GPU, 2026-12-27
+
+The small copy has 4 layers of 64 experts with random weights, 0.97 GB. The
+least size of weights to keep was lowered for it. The counts of launches are
+those of the whole model.
+
+| Mark | Result |
+|---|---|
+| First start | pass: 0.51 of the time of main, medians of five, each with an empty cache and with the write of the kept weights |
+| Second start | pass: 537.0 MB read, of which 536.4 MB are the kept weights. Main reads 971.5 MB |
+| Replies | pass: the same text, and the 536,393,856 bytes of weights in the memory of main are those of the kept file |
+| Launches for a token | pass: 1,327 and no call of cuBLAS. Main has 2,417 and 30 calls |
+| Launches for 256 tokens of a prompt | not a mark: 2,076 in place of 2,232 |
+| Memory of the plan on the GPU | pass: 13,957,021,504 bytes, as main |
+| CUDA code built as C | pass, and NVRTC compiles all 166 kernels of the model for a T4 |
+
+What a start of the whole model reads, worked out from the headers of its files:
+37.9 GB of FP8 the first time and 19.7 GB of q4 after that.
+The first start also writes those 19.7 GB before its first answer. The small
+copy went to a fast disk, so only the T4 shows this mark for the whole model.
+
+The run on a T4 has not happened yet.
