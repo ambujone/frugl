@@ -144,6 +144,10 @@ impl Head {
                     n.map_err(|_| format!("`{name}` has an axis that is too large"))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
+            // Some tools write four axes for all tensors, the outer ones of 1.
+            while shape.len() > 1 && shape.last() == Some(&1) {
+                shape.pop();
+            }
             shape.reverse();
             infos.push((name, shape, r.u32()?, r.u64()?));
         }
@@ -159,7 +163,7 @@ impl Head {
             let elems = shape.iter().try_fold(1usize, |n, &m| n.checked_mul(m));
             // So that their bytes fit in a `usize`, also in one of 32 bits.
             let elems = elems.filter(|&n| n < usize::MAX / 16);
-            if kind.in_blocks() && shape.last().is_none_or(|n| n % QBLOCK != 0) {
+            if shape.last().unwrap_or(&1) % kind.block() != 0 {
                 return Err(format!("the rows of `{name}` are not whole blocks"));
             }
             let end =
