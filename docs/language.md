@@ -1072,8 +1072,10 @@ to 0 as in [examples/questions](../examples/questions/questions.frugl).
 numbers, with a **`batch`** clause that gives each column its type. See
 [data in columns](#data-in-columns).
 
-**`loss EXPR;`** is the value to minimize, a float scalar. Two names are in
-scope in it, here for data of tokens:
+**`loss EXPR;`** is the value to minimize, a float scalar. It is one
+expression: a loss that names values with `let`, such as the two values of
+a `forward` that also gives an extra loss, calls a function of your own that
+returns one number. Two names are in scope in it, here for data of tokens:
 
 - `model` is the model of the `model` clause.
 - `batch.step` is the step number, an `f32` scalar that is 1 in the first
