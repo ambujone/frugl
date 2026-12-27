@@ -42,7 +42,8 @@ impl fmt::Display for InPlace {
 /// - no kernel after `W`, other than the copy, reads or writes `R`, so
 ///   nothing needs the old values once `W` has run,
 /// - `W` reads `R` only where it writes the same element in the same
-///   iteration, as in `p = p - lr * u`.
+///   iteration, as in `p = p - lr * u`, and in no pass after one that writes
+///   `B`, as a pad does that stores its zeros first.
 ///
 /// Then `W` stores into `R`, every read of `B` reads `R` instead, the copy
 /// is removed and `B` is dropped from the program. Results are unchanged
@@ -248,6 +249,8 @@ fn safe(
     let KernelBody::Loop(l) = &p.kernels[w].body else {
         return false;
     };
+    // Whether a pass before this one stores new values.
+    let mut stored = false;
     for pass in &l.passes {
         let extents = [&l.outer[..], &pass.inner[..]].concat();
         let n = p.buffer(copy.dst).elems;
@@ -271,10 +274,11 @@ fn safe(
                     && a.strides == s.access.strides
                     && a.offset == s.access.offset + copy.shift
             };
-            if !pass.stores.iter().any(|s| same(&s)) {
+            if stored || !pass.stores.iter().any(|s| same(&s)) {
                 return false;
             }
         }
+        stored |= pass.stores.iter().any(|s| s.access.buf == copy.src);
     }
     true
 }
