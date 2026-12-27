@@ -1246,7 +1246,9 @@ impl<'a> Model<'a> {
         let done = l.passes.len() - passes.len();
         for (pi, pass) in l.passes.iter().enumerate().skip(done) {
             let base = depth;
-            let together = split.is_none_or(|s| s + 2 < l.outer.len() + pass.inner.len())
+            // A chip has no SIMD to gain from it.
+            let together = self.on_chip.is_none()
+                && split.is_none_or(|s| s + 2 < l.outer.len() + pass.inner.len())
                 && !pass.stores.iter().any(|s| group(s.access.buf).is_some())
                 && adds_rows(self.p, pass);
             for red in &pass.reductions {
