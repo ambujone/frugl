@@ -523,6 +523,31 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
     }
 }
 
+/// A weight that is too large for f16 is named. The model would compute NaN
+/// with it and write nothing.
+#[test]
+fn a_weight_beyond_f16_is_named() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let t = trainer(LLAMA, &llama_blocks());
+    let mut params = drawn(&t);
+    let mut data = params[1].data.to_f32().to_vec();
+    data[3] = -70000.0;
+    params[1].data = SavedData::F32(data);
+    let sample = |weights| {
+        let q = t
+            .build_sampler(&COptions::default(), Device::Cpu, weights, || {})
+            .unwrap();
+        t.sample_from(&q, params.clone(), &sampling(4, 0.0, 0))
+    };
+    let e = sample(Weights::F16).unwrap_err();
+    let want = format!("`{}` has a value beyond 65504", params[1].name);
+    assert!(e.contains(&want) && e.contains("--weights bf16"), "{e}");
+    sample(Weights::Bf16).unwrap();
+}
+
 /// The params of `t` drawn with seed 1, named as the program names them.
 fn drawn(t: &Trainer) -> Vec<Saved> {
     t.checkpoint(Env::<f32>::new(&t.step, 1), 0).unwrap().params
