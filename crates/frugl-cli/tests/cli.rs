@@ -26,6 +26,23 @@ fn c_stderr(out: Output) -> String {
     String::from_utf8(out.stderr).unwrap().replace("\r\n", "\n")
 }
 
+/// A graph that holds `stop_gradient` builds and plans: without gradients
+/// it passes its value through.
+#[test]
+fn a_graph_with_stop_gradient_builds() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-stop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let graph = dir.join("held.fgir");
+    let text = "input x: f32[2,3]\n%x = input(x) : f32[2,3]\n\
+                %h = stop_gradient(%x) : f32[2,3]\n%y = exp(%h) : f32[2,3]\noutput y = %y\n";
+    std::fs::write(&graph, text).unwrap();
+    let graph = graph.to_str().unwrap();
+    let out = frugl(&["build", graph, "-o", dir.join("c").to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let out = frugl(&["plan", graph]);
+    assert!(out.status.success(), "{out:?}");
+}
+
 /// `frugl train ... | head` stops without a panic when the reader closes
 /// the pipe.
 #[cfg(unix)]
