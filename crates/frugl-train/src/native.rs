@@ -5266,7 +5266,7 @@ impl<'a> Model<'a> {
                     let host: u64 = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
                     return Err(format!(
                         "the GPU has no room for the {} the models take",
-                        frugl_plan::fmt_bytes(arena.asked as u64 - host)
+                        frugl_plan::fmt_bytes(arena.asked as u64 - host + p.cache_places().1)
                     ));
                 }
             }
