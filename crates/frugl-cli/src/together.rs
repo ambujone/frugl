@@ -402,6 +402,19 @@ pub fn without_code(args: impl IntoIterator<Item = String>) -> Vec<String> {
     args.into_iter().map(hide).collect()
 }
 
+/// Connects to the first of `addresses` that answers. A name often has an
+/// IPv6 address before the IPv4 one, where the host listens.
+fn connect(addresses: &[SocketAddr]) -> Result<TcpStream, String> {
+    let mut why = "it has no address".to_string();
+    for at in addresses {
+        match TcpStream::connect_timeout(at, HELLO) {
+            Ok(conn) => return Ok(conn),
+            Err(e) => why = frugl_train::io_message(&e),
+        }
+    }
+    Err(why)
+}
+
 /// Joins the computer that printed `to`, an address and a code.
 pub fn join(to: &str) -> Result<Wire, String> {
     let (address, code) = to.split_once('/').ok_or(
@@ -415,9 +428,8 @@ pub fn join(to: &str) -> Result<Wire, String> {
         )
     };
     let io = |e: std::io::Error| cannot(frugl_train::io_message(&e));
-    let at = address.to_socket_addrs().map_err(io)?.next();
-    let at = at.ok_or_else(|| cannot("it has no address".into()))?;
-    let mut conn = TcpStream::connect_timeout(&at, HELLO).map_err(io)?;
+    let all: Vec<SocketAddr> = address.to_socket_addrs().map_err(io)?.collect();
+    let mut conn = connect(&all).map_err(cannot)?;
     let ways = meet(&mut conn, code, false).map_err(|e| {
         format!(
             "--join: the other computer did not take this one: {e}. A code works for one run, so \
@@ -607,6 +619,18 @@ mod tests {
             assert!(got.iter().flatten().all(|m| *m == text), "{what}");
             end_both([host, guest]);
         }
+    }
+
+    /// A name can have an address where nobody listens before the right one.
+    #[test]
+    fn each_address_of_a_name_is_tried() {
+        let (dead, closed) = port();
+        drop(dead);
+        let (_host, open) = port();
+        let conn = connect(&[closed, open]).unwrap();
+        assert_eq!(conn.peer_addr().unwrap(), open);
+        assert!(connect(&[closed]).is_err());
+        assert_eq!(connect(&[]).unwrap_err(), "it has no address");
     }
 
     #[test]
