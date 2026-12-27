@@ -58,8 +58,8 @@ trusts](../docs/trust.md) has the rest.
 
 ## When you change a rewrite
 
-A new function in the scheduler, the planner, the gradients, the loops of the C
-code or the files that join GPU kernels fails the test `every_rewrite_has_an_entry`
+A new function in the scheduler, the planner, the gradients, the C code or the
+other files that [the test](../crates/frugl-ir/tests/proofs.rs) lists fails the test `every_rewrite_has_an_entry`
 until [rules.txt](rules.txt) names it. The job `proofs` warns when the code of a
 proved rule changed. `cargo test -p frugl-ir --test proofs -- --ignored` shows
 that too and needs no solver.
