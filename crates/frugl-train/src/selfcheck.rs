@@ -30,6 +30,7 @@ use frugl_ir::{
     BinaryOp, DType, Graph, Leaf, Op, ParamSource, Persistent, QBLOCK, TensorType, dropout,
 };
 use frugl_plan::{Fit, FitError, fit_like};
+use frugl_sched::KernelBody;
 use std::fmt;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, OnceLock};
@@ -915,8 +916,14 @@ impl Small<'_> {
         let run_c = || {
             // The kernels of a Metal plan give the same bits as C. Those of a
             // CUDA plan add in the order that is best for cuBLAS. On Windows
-            // `expf` of Rust and of the C compiler may differ.
-            let exact = !fit.target.cuda() && !cfg!(windows);
+            // `expf` of Rust and of the C compiler may differ. The GEMM of C
+            // reads no f16, which that of a GPU does.
+            let f16 = fit
+                .program
+                .kernels
+                .iter()
+                .any(|k| matches!(&k.body, KernelBody::Gemm(g) if g.b.dtype == DType::F16));
+            let exact = !fit.target.cuda() && !cfg!(windows) && !f16;
             let Some(opts) = native.filter(|_| exact) else {
                 return Ok(None);
             };
