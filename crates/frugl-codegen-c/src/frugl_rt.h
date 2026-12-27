@@ -899,6 +899,12 @@ static inline double frugl_rng_normal(frugl_rng *r)
     return sqrt(-2.0 * log(u)) * cos(2.0 * 3.141592653589793 * v);
 }
 
+/* The portable GEMM adds the products along k in order, whatever k is. */
+#if !defined(FRUGL_GEMM_BLAS)
+#define frugl_sgemm_cached frugl_sgemm
+#define frugl_sgemm_cached_split frugl_sgemm_split
+#endif
+
 /* A GEMM of few rows of C with a transposed f32 B has dot products of its
  * own only with a CBLAS library other than Accelerate. */
 #if !(defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS))
@@ -1723,6 +1729,33 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
     frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     frugl_parallel(pool, frugl_f32_dot_cols, (uint8_t *)&g, n);
 }
+#endif
+
+#if defined(FRUGL_GEMM_BLAS)
+/* frugl_sgemm for few rows that weigh the values of a KV cache: ta and tb
+ * are 0. A row has the same bits with any rows beside it and with any k past
+ * its last weight that is not 0. */
+FRUGL_GEMM_FN void frugl_sgemm_cached(int ta, int tb, int m, int n, int k, float alpha,
+                                      const float *a, int lda, const float *b, int ldb,
+                                      float beta, float *c, int ldc)
+{
+    int i, j, l;
+    (void)ta, (void)tb;
+    for (i = 0; i < m; i++) {
+        float *y = c + (ptrdiff_t)i * ldc;
+        for (j = 0; j < n; j++)
+            y[j] = beta != 0.0f ? beta * y[j] : 0.0f;
+        for (l = 0; l < k; l++) {
+            const float *x = b + (ptrdiff_t)l * ldb;
+            float w = alpha * a[(ptrdiff_t)i * lda + l];
+            for (j = 0; j < n; j++)
+                y[j] = y[j] + w * x[j];
+        }
+    }
+}
+
+/* It is too small to be worth more than one thread. */
+#define frugl_sgemm_cached_split(pool, ...) ((void)(pool), frugl_sgemm_cached(__VA_ARGS__))
 #endif
 
 /* C = alpha * op(A) * op(B) + beta * C with B in bf16, as a param that a

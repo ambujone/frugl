@@ -56,9 +56,6 @@ const COLUMNS_FLOATS: usize = 1 << 22;
 /// the columns of op(B) lie in one piece, each element is a dot product
 /// instead.
 pub const FEW_ROWS: usize = 8;
-/// The numbers of a B in f32 that is too large for a library to pack for one
-/// row of A.
-const FAR: usize = 1 << 18;
 
 /// How many bytes ahead of its use a row of B is asked for. A dot product
 /// reads it once and the CPU does not see that far ahead by itself.
@@ -228,14 +225,18 @@ thread_local! {
 impl Blas {
     /// Whether `p` is computed here, by the library or as dot products.
     pub fn takes(&self, p: &Product) -> bool {
-        p.b.dtype == DType::F32 || p.m > FEW_ROWS || self.dots(p)
+        // The few rows that weigh the values of a KV cache keep the order of
+        // frugl's own product, which any number of rows and any k share.
+        let library = p.b.dtype == DType::F32 && (p.ta || p.tb);
+        library || p.m > FEW_ROWS || self.dots(p)
     }
 
     /// Whether dot products are the fastest way to compute `p`. The more it
     /// takes to widen B, the more rows they pay for.
     fn dots(&self, p: &Product) -> bool {
         let most = match p.b.dtype {
-            DType::F32 => (!self.threaded && p.n * p.k >= FAR) as usize,
+            DType::F32 if self.threaded => 0,
+            DType::F32 => FEW_ROWS,
             dtype if dtype.is_quantized() => FEW_ROWS,
             _ => FEW_ROWS / 2,
         };
@@ -634,8 +635,9 @@ mod tests {
         }
         assert!(got == want);
 
-        // Two rows and a library with threads of its own go to the library.
-        p.m = 2;
+        // More than a few rows and a library with threads of its own go to the
+        // library.
+        p.m = FEW_ROWS + 1;
         assert!(!blas.dots(&p));
         (p.m, blas.threaded) = (1, true);
         assert!(!blas.dots(&p));

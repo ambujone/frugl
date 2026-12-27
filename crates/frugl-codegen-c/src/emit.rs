@@ -882,6 +882,11 @@ impl<'a> Model<'a> {
         let (n, k) = (dim("n_", g.n, &g.n_limit), dim("k_", g.k, &g.k_limit));
         // A bf16, q8 or q4 B has a GEMM of its own.
         let split = self.parallel_tiles(g);
+        // A library may add the products of a row in another order when k or
+        // the number of rows differs, so the few rows that weigh the values
+        // of a KV cache have sums of their own. The logits after a token then
+        // do not depend on how many tokens are read with it.
+        let cached = g.k_limit.is_some() && g.m <= FEW_ROWS && !g.ta && !g.tb;
         let pool = format!("&{pool}, ");
         let callee = match q {
             DType::BF16 if split => format!("frugl_sgemm_bf16_split({pool}"),
@@ -892,6 +897,8 @@ impl<'a> Model<'a> {
             DType::Q4 => "frugl_sgemm_q(1, ".into(),
             _ if few_rows(g) && split => format!("frugl_sgemm_few_split({pool}"),
             _ if few_rows(g) => "frugl_sgemm_few(".into(),
+            _ if cached && split => format!("frugl_sgemm_cached_split({pool}"),
+            _ if cached => "frugl_sgemm_cached(".into(),
             _ if split => format!("frugl_sgemm_split({pool}"),
             _ => "frugl_sgemm(".into(),
         };

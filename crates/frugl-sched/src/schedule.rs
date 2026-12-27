@@ -2274,7 +2274,10 @@ impl Sched<'_> {
             factors: None,
         };
         fold_batch(&mut gemm);
-        self.push(src, format!("{} {ty}", n.op.name()), KernelBody::Gemm(gemm));
+        let label = format!("{} {ty}", n.op.name());
+        for part in few_rows(gemm) {
+            self.push(src, label.clone(), KernelBody::Gemm(part));
+        }
         out
     }
 
@@ -3384,6 +3387,30 @@ fn fold_batch(g: &mut Gemm) {
         g.a.batch_stride = 0;
         g.c.batch_stride = 0;
     }
+}
+
+/// The most rows of C that the kernels of every backend compute with the
+/// sums of a single row.
+pub const FEW_ROWS: usize = 8;
+
+/// `g`, or the GEMMs of [`FEW_ROWS`] rows each that it is made of if it is
+/// attention over a KV cache for the few tokens of a checked guess. The query
+/// heads that share a key head are rows too, so the rows of four tokens can
+/// be more than that. The rows of one token are not, and those of four have
+/// to give its bits.
+fn few_rows(g: Gemm) -> Vec<Gemm> {
+    let cached = g.k_limit.is_some() || g.n_limit.is_some();
+    if !cached || g.ta || g.m <= FEW_ROWS || g.m > 4 * FEW_ROWS {
+        return vec![g];
+    }
+    let part = |first: usize| {
+        let mut part = g.clone();
+        part.m = FEW_ROWS.min(g.m - first);
+        part.a.offset += first * g.a.ld;
+        part.c.offset += first * g.c.ld;
+        part
+    };
+    (0..g.m).step_by(FEW_ROWS).map(part).collect()
 }
 
 /// The single stride that walks the flattened batch dims, if there is one.

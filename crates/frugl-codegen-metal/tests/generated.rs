@@ -70,9 +70,10 @@ fn norm_source_is_unchanged() {
 /// filled, also where it computes four products at once.
 #[test]
 fn the_reference_gemm_stops_at_the_filled_positions() {
-    // Attention that is too small for tiles.
+    // Attention that is too small for tiles and has more rows than are split
+    // for a GEMV.
     let src = include_str!("graphs/kv_chunk.fgir")
-        .replace(",128,", ",12,")
+        .replace(",128,", ",36,")
         .replace("200", "24")
         .replace(",32]", ",10]");
     let got = kernels("kv_small", &src);
