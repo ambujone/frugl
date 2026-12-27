@@ -6,8 +6,12 @@ is 1.1. The marks are in [marks.md](marks.md), committed before the count.
 
 Everything here ran on one cloud machine: an Intel Xeon at 2.10 GHz with
 AVX-512, AVX2 and FMA, 4 cores, Ubuntu 24.04, GCC 13.3, Clang and OpenBLAS
-0.3.26. It has no GPU. No timing of this machine is in this file. The T4
-numbers come from the repository's CHANGELOG and docs.
+0.3.26. No timing of this machine is in this file.
+
+**Nothing of this study ran on a GPU.** The times of today's step on a T4 were
+measured earlier and come from the repository's CHANGELOG. Every T4 number for
+defined bits is an estimate from them and from counted launches. The CUDA
+matrix product ran on the processor as C.
 
 ## Where the CUDA step and the C step differ
 
@@ -43,8 +47,8 @@ The rest of the study is about the tiny GPT step in f32.
 ## The matrix product on both sides
 
 Both compute each value of C as one chain of fused multiply-adds over k in
-ascending order. The code is in [kernels.diff](kernels.diff), against the
-base of this branch.
+ascending order. The code is in [kernels.diff](kernels.diff), against
+commit a5e488fe4. It is not applied: frugl has no such option.
 
 **C, AVX2 and FMA.** The portable GEMM keeps its packing and blocking. Its
 micro-kernel of 6 rows by 16 columns does this for each value of k, as GCC
@@ -121,13 +125,14 @@ steps) in 108 launches: 40 cuBLAS GEMMs and 68 loop kernels. That is 4.7 us
 a launch, so the step waits on launches. With defined bits the schedule of
 the C step has 39 GEMMs. Two ways to run the loops:
 
-| Way | Launches | Count |
+| Way | Launches | Estimate, not measured |
 |---|---|---|
 | Kernels joined as today, each sum by one thread of its row | 107 | 0.54 to 0.62 ms: 1.08 to 1.23 times |
 | Kernels not joined | 182 | about 0.85 to 0.95 ms: 1.7 to 1.9 times |
 
 The range comes from how long one thread takes over 128 values in L2, which
-a card has to show. Joined as today, the step meets the mark of 1.5 by the count.
+a card has to show. Joined as today, the step meets the mark of 1.5 by this
+estimate.
 
 ## What a card has to show
 

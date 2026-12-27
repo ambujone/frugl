@@ -9,8 +9,8 @@ index 4e8e6830..744b6a76 100644
 + *   FRUGL_SAME_BITS      the arithmetic that the CUDA backend writes with
 + *                        the same option: the portable GEMM with one fused
 + *                        multiply-add per product, and exp, log, pow, sin
-+ *                        and cos of this header. A step then has the same
-+ *                        bits on every processor and on an NVIDIA GPU.
++ *                        and cos of this header. The aim is a step with the
++ *                        same bits on an NVIDIA GPU. No GPU has run it.
   *
   * The pool has FRUGL_THREADS threads, the caller included, if that
   * environment variable is a positive number. Otherwise it has one thread
@@ -31,8 +31,8 @@ index 4e8e6830..744b6a76 100644
  #define frugl_expf expf
  #endif
  
-+/* The IR's exp, log, pow, sin and cos with the same bits on every processor
-+ * and on an NVIDIA GPU, where the C libraries differ. Each computes in
++/* The IR's exp, log, pow, sin and cos, meant to give the same bits on every
++ * processor and on an NVIDIA GPU, where the C libraries differ. Each computes in
 + * double with adds, multiplies and divides alone and rounds once to float.
 + * Nearly every result is the float closest to the true value: over all
 + * 2^32 inputs exp, log, sin and cos were within 0.5001 units in the last
