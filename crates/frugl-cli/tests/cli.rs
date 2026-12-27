@@ -7269,6 +7269,78 @@ fn an_export_has_the_loops_of_the_program() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl check MODEL.gguf --like ADAPTER` ends well for a merged file and with an error for
+/// one of the base model.
+#[test]
+fn check_says_whether_a_gguf_file_has_the_training() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-kept-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for file in ["train.jsonl", "val.jsonl"] {
+        std::fs::copy(dir.join(file), dir.join("model").join(file)).unwrap();
+    }
+    let (program, tokenizer) = (path("model/lora.frugl"), path("model/tokenizer.json"));
+    let adapter = path("adapter/adapter_model.safetensors");
+    let (merged, base) = (path("merged.gguf"), path("base.gguf"));
+    let ok = |args: &[&str]| {
+        let run = frugl(args);
+        assert!(run.status.success(), "{run:?}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let config = path("model/config.json");
+    let to = ["-o", &program, "--context", "64"];
+    ok(&[&["new", &config, "--chat", "--lora", "2"], &to[..]].concat());
+    let to = [
+        "--backend",
+        "interp",
+        "--f32",
+        "--steps",
+        "3",
+        "--save",
+        &adapter,
+    ];
+    ok(&[&["train", &program, "--tokenizer", &tokenizer], &to[..]].concat());
+    let export = [
+        "export",
+        &program,
+        "--load",
+        &adapter,
+        "--merge-lora",
+        "--gguf",
+    ];
+    ok(&[&export[..], &["--weights", "f16", "-o", &merged]].concat());
+    let export = [
+        "export",
+        &path("export.frugl"),
+        "--load",
+        &path("tiny.ck"),
+        "--gguf",
+    ];
+    ok(&[&export[..], &["-o", &base]].concat());
+
+    let (like, model) = (path("adapter"), path("model"));
+    let found = ok(&["check", &merged, "--like", &like, "--base", &model]);
+    assert!(found.contains("merged.gguf: kept: all "), "{found}");
+    for (args, want) in [
+        (
+            &["--like", &like, "--base", &model][..],
+            "base.gguf: lost\n- None of the ",
+        ),
+        (&[], "write `frugl check "),
+        (&["--like", &model], "has no adapter_model.safetensors"),
+        (
+            &["--like", &like, "--base", "no/such/folder"],
+            "there is no folder",
+        ),
+        (&["--like"], "--like needs a folder"),
+    ] {
+        let run = frugl(&[&["check", &base], args].concat());
+        let err = String::from_utf8(run.stderr).unwrap();
+        assert!(!run.status.success() && err.contains(want), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A pipe gets the bytes of the file and no text, and no folder gets the other
 /// files of the model.
 #[test]

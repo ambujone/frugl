@@ -36,6 +36,16 @@ usage:
                                sees the tokens it has to guess. --like
                                compares the logits and the gradients with
                                those of the model that you wrote it after
+  frugl check MODEL.gguf --like ADAPTER [--base MODEL]
+                               compare a GGUF file with a LoRA adapter and
+                               say if it has what that learned: kept, partly
+                               lost or lost, which tensor and what to do. It
+                               needs no run of the model and exits with 1
+                               if not all is there. Any tool can have made
+                               the file and the adapter, a folder with
+                               adapter_model.safetensors. It takes the base
+                               model from the adapter's config, or --base, an
+                               id or a folder
   frugl fmt FILE.frugl... [--check]
                                write programs in one style: the spaces,
                                the indentation and the columns of tables.

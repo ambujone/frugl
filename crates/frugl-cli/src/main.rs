@@ -40,6 +40,7 @@ mod http;
 mod hub;
 mod interrupt;
 mod job;
+mod kept;
 mod kinds;
 mod lock;
 mod lsp;
