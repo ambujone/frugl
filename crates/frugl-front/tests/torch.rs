@@ -224,7 +224,7 @@ fn a_number_that_gets_a_fraction_late_is_divided_as_one() {
 
 #[test]
 fn what_is_too_long_for_python_is_an_error() {
-    let deep = format!("let y = {}1.0{};", "exp(".repeat(250), ")".repeat(250));
+    let deep = format!("let y = {}1.0{};", "sin(".repeat(250), ")".repeat(250));
     let long = format!("let y = 1.0{};", " + 1.0".repeat(1500));
     let also = format!("if 1 < 2{} {{ }}", " + 1".repeat(1500));
     for body in [deep, long, also] {
@@ -340,4 +340,26 @@ fn a_number_without_an_end_is_written() {
     ));
     let line = "maximum(self.wte[idx], -math.inf) * --math.inf";
     assert!(text.contains(line), "{text}");
+}
+
+/// Python has an exception where frugl computes an infinity or NaN.
+#[test]
+fn a_number_that_python_refuses_is_written_as_its_value() {
+    let consts = "const A = 1.0 / 0.0;\nconst B1 = -1.0 / 0.0;\nconst D = exp(1000.0);\n\
+                  const E = 2.0 ** 5000.0;\nconst F = sqrt(-1.0);\nconst G = recip(0);\n\
+                  const J = 1.0 / 4.0;";
+    let body = "  let y = m.wte[idx] * A * B1 * D * E * F * G * J * (0.0 / 0.0);";
+    let text = written(&tiny_with(consts, body));
+    for line in [
+        "A = math.inf",
+        "B1 = -math.inf",
+        "D = math.inf",
+        "E = math.inf",
+        "F = math.nan",
+        "G = math.inf",
+        "J = 1.0 / 4.0",
+        "* J * math.nan",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
 }

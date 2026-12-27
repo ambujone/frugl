@@ -1659,8 +1659,30 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// The value of the computed number `e` if it is infinite or no number,
+    /// for which Python has an exception.
+    fn not_finite(&self, e: &Expr) -> Option<(String, u8)> {
+        let computed = matches!(
+            e.kind,
+            ExprKind::Binary(..) | ExprKind::Call(..) | ExprKind::Method(..)
+        );
+        let (first, rest) = self.a.values(e.span).split_first().filter(|_| computed)?;
+        let Value::Number(n) = first else { return None };
+        let (text, level) = match n.as_str() {
+            "inf" => ("math.inf", POSTFIX),
+            "-inf" => ("-math.inf", UNARY),
+            "NaN" => ("math.nan", POSTFIX),
+            _ => return None,
+        };
+        let same = |v: &Value| matches!(v, Value::Number(m) if m == n);
+        rest.iter().all(same).then(|| (text.into(), level))
+    }
+
     /// `e` and its precedence.
     fn text(&mut self, e: &'a Expr) -> (String, u8) {
+        if let Some(text) = self.not_finite(e) {
+            return text;
+        }
         let text = match &e.kind {
             ExprKind::Int(v) => v.to_string(),
             ExprKind::Float(v) if v.is_infinite() => "math.inf".into(),
@@ -1875,10 +1897,6 @@ impl<'a> Writer<'a> {
                     format!("{}({})", self.helper(name), self.expr(pos[0])),
                     POSTFIX,
                 ),
-                // `math.log(0.0)` is an error in Python.
-                ("log", true) if matches!(pos[0].kind, ExprKind::Int(0) | ExprKind::Float(0.0)) => {
-                    ("-math.inf".into(), UNARY)
-                }
                 ("abs", true) => (format!("abs({})", self.expr(pos[0])), POSTFIX),
                 (_, true) => (format!("math.{name}({})", self.expr(pos[0])), POSTFIX),
                 _ => (format!("torch.{name}({})", self.expr(pos[0])), POSTFIX),
