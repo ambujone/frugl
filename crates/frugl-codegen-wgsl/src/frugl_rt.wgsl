@@ -117,6 +117,14 @@ fn frugl_sin(x: f32, quarters: u32) -> f32 {
   return select(y, -y, (q & 2u) == 2u);
 }
 
+// As in frugl_rt.h: NaN is 0 and a number that is too large is the nearest
+// i32. The i32(x) of WGSL gives any number for NaN and at most 2^31 - 128.
+fn frugl_int(x: f32) -> i32 {
+  if (frugl_nan(x)) { return 0; }
+  if (x >= 2147483648.0f) { return 2147483647; }
+  return i32(x);
+}
+
 // An index that is out of range sets the first word of the memory, which
 // fails the step, and reads element 0.
 fn frugl_index(i: i32, bound: i32) -> i32 {

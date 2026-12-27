@@ -126,6 +126,9 @@ impl Writer<'_> {
             Inst::Unary(u, x) => unary(*u, x.0),
             Inst::Binary(b, x, y) => binary(*b, regs[x.index()], x.0, y.0),
             Inst::Select(c, x, y) => format!("select(r{}, r{}, r{})", y.0, x.0, c.0),
+            Inst::Cast(x) if (regs[x.index()], to) == (DType::F32, DType::I32) => {
+                format!("frugl_int(r{})", x.0)
+            }
             Inst::Cast(x) => format!("{}(r{})", ty(to), x.0),
             Inst::Random {
                 seed,
