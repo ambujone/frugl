@@ -3379,7 +3379,8 @@ prints the name of any other member that it does not read, once. A
 that would change the reply gets a 400 error that says what to send. So do audio
 and `web_search_options`. Replies are written with thinking off. A message with
 the role `developer` is read as one with the role `system`. `/v1/models` answers
-at once, also while the model writes replies.
+at once, also while the model writes replies, and gives the size of the context as
+`max_model_len`.
 
 Several requests can run together. `--rows N` answers up to N at once with
 models such as Llama, Qwen2.5 and Gemma 3 and `--backend metal`, `cuda` or
