@@ -117,6 +117,14 @@ fn read(j: &Json) -> Result<Config, String> {
     if j.get("rope_scaling").is_some_and(|s| *s != Json::Null) {
         return Err(refused("rope_scaling", "is set"));
     }
+    if let Some(Json::Obj(r)) = rope
+        && let Some((k, _)) = r.iter().find(|m| matches!(m.1, Json::Obj(_)))
+    {
+        return Err(refused(
+            &format!("rope_parameters.{k}"),
+            "gives RoPE for some layers",
+        ));
+    }
     if let Some(kind) = rope.and_then(|r| r.get("rope_type").or_else(|| r.get("type")))
         && kind.as_str() != Some("default")
     {
@@ -592,6 +600,11 @@ mod tests {
                 "rope_parameters",
                 "{\"type\": \"linear\", \"factor\": 2.0}",
                 "`rope_parameters.rope_type`",
+            ),
+            (
+                "rope_parameters",
+                r#"{"sliding_attention": {"rope_type": "yarn"}}"#,
+                "`rope_parameters.sliding_attention` gives RoPE for some layers",
             ),
             (
                 "quantization_config",
