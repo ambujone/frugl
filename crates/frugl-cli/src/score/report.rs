@@ -4,7 +4,7 @@
 use crate::first_lines;
 use crate::right::{are_labels, come_again, fields, is_short, meaning, most_common, value};
 use frugl_train::json::{Json, quote};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 /// Fewer questions than this give a rough score.
@@ -109,6 +109,9 @@ pub fn labels(train: &[&str], rights: &[&str]) -> bool {
 pub fn few(train: &[&str], rights: &[&str]) -> bool {
     !rights.iter().all(|r| fields(r).is_some()) && come_again(&[train, rights].concat())
 }
+
+/// The name of the model before training.
+const UNTRAINED: &str = "untrained model";
 
 /// Something that the model has to beat.
 struct Rival {
@@ -252,7 +255,7 @@ impl Report<'_> {
         }
         if self.untrained {
             rivals.push(Rival {
-                name: "untrained model".into(),
+                name: UNTRAINED.into(),
                 right: rows.iter().map(|r| r.is_right(&r.untrained)).collect(),
             });
         }
@@ -281,7 +284,11 @@ impl Report<'_> {
         let model: Vec<bool> = all.iter().map(|r| r.is_right(&r.given)).collect();
         writeln!(s, "{} of {n} right", count(&model))?;
         for r in self.rivals(&all) {
-            writeln!(s, "{}: {} of {n}", r.name, count(&r.right))?;
+            write!(s, "{}: {} of {n}", r.name, count(&r.right))?;
+            if labels && r.name == UNTRAINED {
+                self.write_no_label(s, &all)?;
+            }
+            writeln!(s)?;
         }
         if let Some(words) = by_words(&all) {
             let (words, model) = (count(&words), count(&model));
@@ -362,6 +369,26 @@ impl Report<'_> {
             self.write_verdict(s, rows, sentences)?;
         }
         Ok(())
+    }
+
+    /// Why the model before training is right so rarely, which looks broken where
+    /// half would be right by chance: it does not answer with a label.
+    fn write_no_label(&self, s: &mut String, rows: &[&Row]) -> std::fmt::Result {
+        let labels: HashSet<String> = (self.train.iter().copied())
+            .chain(rows.iter().map(|r| r.right.as_str()))
+            .map(meaning)
+            .collect();
+        let given = rows.iter().filter_map(|r| r.untrained.as_deref());
+        let other: Vec<&str> = given.filter(|a| !labels.contains(&meaning(a))).collect();
+        match other[..] {
+            [first, ..] if other.len() * 2 > rows.len() => write!(
+                s,
+                ", as {} of its answers are no label, such as {}",
+                other.len(),
+                quoted(first)
+            ),
+            _ => Ok(()),
+        }
     }
 
     fn write_skipped(&self, s: &mut String) -> std::fmt::Result {
@@ -565,7 +592,7 @@ impl Report<'_> {
             })
             .collect();
         let than = |name: &str| match name {
-            "untrained model" => "than the model before training".to_string(),
+            UNTRAINED => "than the model before training".to_string(),
             always => format!("than always answering {}", &always["always ".len()..]),
         };
         if self.own && right == n {
@@ -871,7 +898,7 @@ mod tests {
             text,
             "39 of 40 right\n\
              always \"a\": 30 of 40\n\
-             untrained model: 0 of 40\n\
+             untrained model: 0 of 40, as 40 of its answers are no label, such as \"what\"\n\
              Most frequent mistakes, as right answer -> given answer:\n  b -> a: 1\n\
              It learned: 9 more right than always answering \"a\" and 39 more right than the \
              model before training.\n\
