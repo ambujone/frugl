@@ -93,7 +93,7 @@ pub use hf::{
     Lora, NewOptions, Tune, Vision, hf_config_of, hf_config_of_floats, hf_image_program,
     hf_is_mixture, hf_knows, hf_longest, hf_lora_targets, hf_program, hf_text_config,
 };
-pub use kv::{Kv, prefill_chunk};
+pub use kv::{GUESSES, Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
 pub use modelfile::{modelfile, runs_in_ollama};
 pub use native::{
@@ -1256,6 +1256,7 @@ impl Trainer {
             graphs.extend(&kv.draw);
             graphs.extend(&kv.sorted);
             graphs.extend(&kv.short);
+            graphs.extend(&kv.check);
         }
         let dtypes = frozen_dtypes(&graphs, &options.frozen, weights);
         let step = store_frozen(step, &dtypes);
@@ -1267,6 +1268,7 @@ impl Trainer {
             draw: (kv.draw).map(|g| store_frozen(g, &dtypes)),
             sorted: (kv.sorted).map(|g| store_frozen(g, &dtypes)),
             short: (kv.short).map(|g| store_frozen(g, &dtypes)),
+            check: (kv.check).map(|g| store_frozen(g, &dtypes)),
             chunk: kv.chunk,
             recurrent: kv.recurrent,
             window: kv.window,
@@ -2730,6 +2732,17 @@ impl<F: Float> Predict for Cached<'_, F> {
         }
     }
 
+    fn check(&mut self, tokens: &[u32], pos: usize) -> Result<Vec<Vec<f64>>, String> {
+        let g = (self.kv.check.as_ref()).ok_or("internal error: no model checks guesses")?;
+        let idx: Vec<f64> = tokens.iter().map(|&k| k as f64).collect();
+        let all = self.run(g, &idx, pos + idx.len() - 1, pos)?;
+        Ok(rows_of_logits(all, idx.len()))
+    }
+
+    fn checks(&self) -> bool {
+        self.kv.check.is_some()
+    }
+
     fn save(&mut self, slot: usize) -> Result<bool, String> {
         let states = self.kv.step.states.iter().zip(&self.env.states);
         let copy: Vec<_> = (states.enumerate())
@@ -2762,6 +2775,11 @@ impl<F: Float> Predict for Cached<'_, F> {
     fn show(&mut self, placed: &[Placed]) -> Result<(), String> {
         pictures::show(&mut self.shown, placed)
     }
+}
+
+/// The `n` rows of the logits `all`.
+fn rows_of_logits(all: Vec<f64>, n: usize) -> Vec<Vec<f64>> {
+    all.chunks(all.len() / n).map(<[f64]>::to_vec).collect()
 }
 
 /// The name of the forward graph's logits output.

@@ -8,7 +8,7 @@ use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf, TensorType};
 use frugl_plan::{Plan, Report, cache_tables, fmt_bytes, prepare, quantizable, store_params};
-use frugl_sched::{ALIGN, BufKind, KernelProgram, Table, Target};
+use frugl_sched::{ALIGN, BufKind, FEW_ROWS, Kernel, KernelBody, KernelProgram, Table, Target};
 use std::borrow::Cow;
 
 /// How a model stores the params it only reads: every param of the models
@@ -631,6 +631,23 @@ pub(crate) fn plan_sorted(
     plan_extra(fwd, kv, kv.as_ref().ok()?.sorted.as_ref()?, target, weights)
 }
 
+/// As [`plan_greedy`], for the graph of `kv` that checks guesses. None if a
+/// matmul of it has more rows than get the bits of a single one.
+pub(crate) fn plan_check(
+    fwd: &Graph,
+    kv: &Result<Kv, String>,
+    target: Target,
+    weights: Weights,
+) -> Option<(KernelProgram, Plan)> {
+    let planned = plan_extra(fwd, kv, kv.as_ref().ok()?.check.as_ref()?, target, weights)?;
+    let few = |k: &Kernel| match &k.body {
+        KernelBody::Gemm(g) => g.m <= FEW_ROWS,
+        KernelBody::Loop(_) => true,
+        _ => false,
+    };
+    planned.0.kernels.iter().all(few).then_some(planned)
+}
+
 /// As [`plan_greedy`], for the short prefill of `kv`.
 pub(crate) fn plan_short(
     fwd: &Graph,
@@ -1068,6 +1085,25 @@ pub trait Predict {
 
     /// Frees the copy in `slot`, if it holds one.
     fn free(&mut self, _slot: usize) {}
+
+    /// Reads `tokens` from position `pos` on, [`crate::kv::GUESSES`] and
+    /// one more, and gives the logits after each: those that
+    /// [`Feed::Next`] gives for one after another, to the bit. The cache
+    /// then holds them all. Only for a model that [`Predict::checks`].
+    fn check(&mut self, _tokens: &[u32], _pos: usize) -> Result<Vec<Vec<f64>>, String> {
+        Err("internal error: no model checks guesses".into())
+    }
+
+    /// Whether the model has [`Predict::check`].
+    fn checks(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Predict::steps`] draws the tokens that the host would draw
+    /// with `draw`. A GPU that draws them itself rounds in another way.
+    fn draws_alike(&self, _draw: &Draw) -> bool {
+        true
+    }
 
     /// Generates up to `steps` tokens with a model that keeps a KV cache:
     /// feeds `token` at position `pos`, and then each new token at the

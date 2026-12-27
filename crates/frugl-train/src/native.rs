@@ -36,7 +36,8 @@ use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
-    Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
+    Each, Weights, host_steps, plan_check, plan_draw, plan_greedy, plan_models, plan_short,
+    plan_sorted, stored,
 };
 use crate::save::{all_finite, trained};
 use crate::{
@@ -686,6 +687,8 @@ const GREEDY: &str = "frugl_train_greedy";
 const DRAW: &str = "frugl_train_draw";
 const SORTED: &str = "frugl_train_sorted";
 const SHORT: &str = "frugl_train_short";
+/// The model of [`Kv::check`].
+const GUESSED: &str = "frugl_train_guessed";
 const PREFILL_ROWS: &str = "frugl_train_prefill_rows";
 const NEXT_ROWS: &str = "frugl_train_next_rows";
 const SHORT_ROWS: &str = "frugl_train_short_rows";
@@ -1389,6 +1392,15 @@ impl Trainer {
             let target = device.target();
             if rows.is_none() {
                 more.extend(plan_short(&self.fwd, &self.kv, target, weights));
+                // It takes no more memory than the plan has. Four rows can
+                // pick more experts than there is room for, and Accelerate
+                // may round them in another way than one.
+                let most = a.transient_bytes.max(b.transient_bytes);
+                let same = device != Device::Cpu || cfg!(not(target_os = "macos"));
+                if same && self.experts == 0 {
+                    let check = plan_check(&self.fwd, &self.kv, target, weights);
+                    more.extend(check.filter(|c| c.1.layout.transient_bytes <= most));
+                }
             }
             // The host brings experts to the GPU while a step runs, so no step
             // can be queued with them.
@@ -2328,6 +2340,9 @@ struct Decoder<'a> {
     /// The prefill of [`crate::kv::SHORT`] tokens, if `models` had it, and
     /// where it gives its logits.
     short: Option<(Model<'a>, usize)>,
+    /// The model that checks guesses, if `models` had it, and where it
+    /// gives its logits.
+    check: Option<(Model<'a>, usize)>,
     /// Where the prefill and next-token models give their logits.
     outs: [usize; 2],
     /// The tokens of a prefill.
@@ -2368,16 +2383,20 @@ impl<'a> Decoder<'a> {
         };
         let (mut prefill, next) = (model(0)?, model(1)?);
         prefill.clear_states(&models[0]);
-        let (mut greedy, mut draw, mut sorted, mut short) = (None, None, None, None);
+        let (mut greedy, mut draw, mut sorted) = (None, None, None);
+        let (mut short, mut check) = (None, None);
         for k in 2..models.len() {
             let m = model(k)?;
             match names[k].0 {
                 GREEDY => greedy = Some(Feeding::new(lib, GREEDY, m, &models[k])?),
                 DRAW => draw = Some(Feeding::new(lib, DRAW, m, &models[k])?),
                 SORTED => sorted = Some(Feeding::new(lib, SORTED, m, &models[k])?),
-                _ => {
+                name => {
                     let out = m.logits()?;
-                    short = Some((m, out));
+                    match name {
+                        GUESSED => check = Some((m, out)),
+                        _ => short = Some((m, out)),
+                    }
                 }
             }
         }
@@ -2408,6 +2427,7 @@ impl<'a> Decoder<'a> {
             draw,
             sorted,
             short,
+            check,
             idx: vec![0; kv.chunk],
             recurrent: kv.recurrent.then_some(t.shape[1]),
             running: (models[1].persistent.iter().enumerate())
@@ -2490,6 +2510,27 @@ impl Predict for Decoder<'_> {
 
     fn show(&mut self, placed: &[Placed]) -> Result<(), String> {
         pictures::show(&mut self.shown, placed)
+    }
+
+    fn check(&mut self, tokens: &[u32], pos: usize) -> Result<Vec<Vec<f64>>, String> {
+        let (m, out) = (self.check.as_mut()).ok_or("internal error: no model checks guesses")?;
+        let idx: Vec<i32> = tokens.iter().map(|&k| k as i32).collect();
+        let last = pos + idx.len() - 1;
+        m.run_tokens(&idx, &[last as i32], pos, None, &[])?;
+        let all = m.output_data(*out).iter().map(|&v| v as f64).collect();
+        Ok(crate::rows_of_logits(all, idx.len()))
+    }
+
+    fn checks(&self) -> bool {
+        self.check.is_some()
+    }
+
+    fn draws_alike(&self, draw: &Draw) -> bool {
+        draw.temperature == 0.0
+            || match crate::draw::sorts(draw) {
+                true => self.sorted.is_none(),
+                false => self.draw.is_none() || !crate::draw::makes(draw),
+            }
     }
 
     fn save(&mut self, slot: usize) -> Result<bool, String> {
@@ -2747,7 +2788,7 @@ struct Ahead<'d, 'a> {
     /// The other models of the arena.
     _idle: (
         [&'d mut Model<'a>; 2],
-        Option<&'d mut Model<'a>>,
+        [Option<&'d mut Model<'a>>; 2],
         [Option<&'d mut Feeding<'a>>; 2],
     ),
     /// The position that the oldest queued step feeds, or the next step
@@ -2776,6 +2817,7 @@ impl<'d, 'a> Ahead<'d, 'a> {
             draw,
             sorted,
             short,
+            check,
             ..
         } = d;
         let (g, other) = match draws {
@@ -2804,7 +2846,7 @@ impl<'d, 'a> Ahead<'d, 'a> {
             g,
             _idle: (
                 [prefill, next],
-                short.as_mut().map(|s| &mut s.0),
+                [short, check].map(|m| m.as_mut().map(|m| &mut m.0)),
                 other.map(Option::as_mut),
             ),
             pos,
@@ -2946,7 +2988,8 @@ fn places<'b>(
 
 /// The names and inputs of the models of a [`Sampler`]. Of the models
 /// after the prefill and next-token models, the short prefill is the one
-/// with inputs. Of those without them, the sorted model has a state
+/// with inputs, or the model that checks guesses if it reads their number of
+/// tokens. Of those without them, the sorted model has a state
 /// [`SORTS`], the draw model a state [`UNIFORM`] and the greedy model
 /// neither.
 fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'static str])> {
@@ -2954,10 +2997,13 @@ fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'sta
         return vec![(FWD, BATCH)];
     };
     let has = |p: &KernelProgram, name| (p.persistent.iter()).any(|&b| p.buffer(b).name == name);
+    let width = crate::kv::GUESSES + 1;
+    let checks = |p: &KernelProgram| p.inputs.iter().any(|&b| p.buffer(b).elems == width);
     let more = more.iter().map(|p| match p.inputs.is_empty() {
         true if has(p, SORTS) => (SORTED, &[][..]),
         true if has(p, UNIFORM) => (DRAW, &[][..]),
         true => (GREEDY, &[][..]),
+        false if checks(p) => (GUESSED, TOKENS),
         false => (SHORT, TOKENS),
     });
     [(PREFILL, TOKENS), (NEXT, TOKENS)]

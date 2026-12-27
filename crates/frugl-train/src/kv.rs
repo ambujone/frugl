@@ -22,6 +22,10 @@
 //!   computes all `W` rows, so a prompt of 40 tokens costs as much as one
 //!   of `W`.
 //!
+//! - `check` reads [`GUESSES`] and one more tokens at once, as `short` does,
+//!   and gives the logits after each of them, so that one pass shows which
+//!   of the guessed tokens a run of steps would have picked.
+//!
 //! - `greedy` is `step` feeding itself: it reads its token and position
 //!   from states instead of inputs, takes the first most likely token and
 //!   writes it and the next position back, so a run of steps needs nothing
@@ -102,6 +106,10 @@ pub struct Kv {
     /// The prefill that reads [`SHORT`] tokens at once, if `prefill` reads
     /// at least twice as many.
     pub short: Option<Graph>,
+    /// The prefill that reads [`GUESSES`] and one more tokens at once and
+    /// gives the logits after each. A cache that cannot go back, pictures and
+    /// n-grams have none.
+    pub check: Option<Graph>,
     /// The tokens that `prefill` reads at once, its `W`.
     pub chunk: usize,
     /// Whether a state holds a sum over the tokens read so far. Then each
@@ -144,6 +152,11 @@ impl Cache {
 /// The tokens that the short prefill reads at once: one tile of rows of
 /// the Metal backend's GEMM.
 pub const SHORT: usize = 64;
+
+/// The most tokens that are guessed at once. With the one before them they
+/// are four rows, which every backend multiplies with the weights in one go
+/// and with the sums of one row, so each row has the bits of a step.
+pub const GUESSES: usize = 3;
 
 /// What the names of the states of a [`Kv::recurrent`] model start with
 /// that hold no value for every position.
@@ -219,7 +232,8 @@ impl Kv {
         // chunk, whose first query reads the window before it, for going
         // back and for the steps that a GPU runs ahead of the host.
         let spare = chunk.clamp(1, t) + BACK + crate::native::AHEAD;
-        let build = |mode, step, spare| build(fwd, &axes, logits, mode, step, spare, cache);
+        let build =
+            |mode, step, spare| build(fwd, &axes, logits, (mode, false), step, spare, cache);
         let last = (t <= FAR).then(|| build(Mode::Step, None, Some(spare)).ok());
         // A value that is also read whole, or through another window, is
         // cached once.
@@ -235,6 +249,8 @@ impl Kv {
             Some(step) => (step, Some(spare)),
             None => (build(Mode::Step, None, None)?, None),
         };
+        let every = (Mode::Prefill(GUESSES + 1), true);
+        let check = self::build(fwd, &axes, logits, every, Some(&step), spare, cache);
         let build = |mode| build(mode, Some(&step), spare);
         let recurrent = step.1.iter().any(|h| !matches!(h, Held::Cache(_)));
         let window = (step.0.states.iter()).any(|s| s.name.starts_with(WINDOW));
@@ -259,6 +275,10 @@ impl Kv {
                 false => draw(&step.0, t, true).ok(),
             },
             short,
+            check: (check.ok().map(|c| c.0)).filter(|g| {
+                let one = pictures::channels(g).is_none() && !grams::reads(g);
+                one && !recurrent && t > GUESSES
+            }),
             step: step.0,
             chunk,
             recurrent,
@@ -370,6 +390,7 @@ impl Kv {
             short: (self.short.as_ref())
                 .map(|g| crate::rows::rows(g, r.prompts, r.each))
                 .transpose()?,
+            check: None,
             chunk: self.chunk,
             recurrent: false,
             window: self.window,
@@ -1147,12 +1168,13 @@ enum Lazy {
 }
 
 /// Builds the graph of `mode` with a cache stored as `cache`. A prefill
-/// graph writes the states of the step graph `step`.
+/// graph writes the states of the step graph `step`. With `every` it gives
+/// the logits after each token of its chunk.
 fn build(
     g: &Graph,
     axes: &[Vec<Ax>],
     logits: NodeId,
-    mode: Mode,
+    (mode, every): (Mode, bool),
     step: Option<&(Graph, Vec<Held>)>,
     spare: Option<usize>,
     cache: DType,
@@ -1232,6 +1254,7 @@ fn build(
         .iter()
         .map(|x| match x {
             Ax::Row => Sel::At(0),
+            Ax::Pos if every => Sel::Chunk,
             Ax::Pos => Sel::Pos,
             _ => Sel::All,
         })
