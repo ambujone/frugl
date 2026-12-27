@@ -2942,6 +2942,10 @@ fn a_repaired_line_compiles() {
         ),
         // Flax's are the same as frugl's.
         ("nn.gelu(x)", "gelu(x)"),
+        ("jax.nn.gelu(x)", "gelu(x)"),
+        ("jax.nn.softmax(x)", "softmax(x)"),
+        ("jax.nn.silu(x)", "x / (1.0 + exp(min(-x, 80.0)))"),
+        ("jax.numpy.matmul(x, w)", "x @ w"),
         (
             "x + F.leaky_relu(x @ w)",
             "x + where(x @ w > 0.0, x @ w, 0.01 * (x @ w))",
