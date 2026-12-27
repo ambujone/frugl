@@ -117,6 +117,7 @@ impl Check {
                 temperature: 0.0,
                 seed: 0,
                 stops: stops.clone(),
+                logprob: false,
             });
         }
         prompts.retain(|p| !left.contains(&p.line));

@@ -143,15 +143,20 @@ pub struct TokenSampling {
     /// draws and leaves it out. A reply stops at those of
     /// [`crate::Template::stops`].
     pub stops: Vec<u32>,
+    /// Whether to add up how likely each token was, which takes some time.
+    pub logprob: bool,
 }
 
 /// The tokens generated after a prompt, and why they ended.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Sampled {
     /// The new tokens, without the token that ended them.
     pub tokens: Vec<u32>,
     /// Why they ended.
     pub stop: Stop,
+    /// The sum of the log probabilities of the tokens, before the
+    /// temperature, or 0 without [`TokenSampling::logprob`].
+    pub logprob: f64,
 }
 
 /// Why generating ended.
@@ -372,10 +377,12 @@ impl Trainer {
             // The rows that still draw, in order.
             let mut live: Vec<usize> = (0..group.len()).filter(|&r| group[r].tokens > 0).collect();
             let mut stop = vec![Stop::Length; group.len()];
+            let mut logprobs = vec![0.0; group.len()];
             if live.is_empty() {
                 let empty = |stop| Sampled {
                     tokens: Vec::new(),
                     stop,
+                    logprob: 0.0,
                 };
                 each(stop.into_iter().map(empty).collect())?;
                 continue;
@@ -393,7 +400,7 @@ impl Trainer {
                 for &at in &given {
                     check_numbers(&out[at * width..][..n])?;
                 }
-                let mut picked = vec![0; live.len()];
+                let mut picked = vec![(0, 0.0); live.len()];
                 let mut draws: Vec<Option<&mut Rng>> = rngs.iter_mut().map(Some).collect();
                 let tasks = picked
                     .iter_mut()
@@ -401,22 +408,31 @@ impl Trainer {
                     .zip(&given)
                     .map(|((p, &r), &at)| {
                         let rng = draws[r].take().expect("a row draws once");
-                        (p, &out[at * width..][..n], group[r].temperature, rng)
+                        (p, &out[at * width..][..n], &group[r], rng)
                     });
-                let draw = |(p, row, temperature, rng): (&mut u32, &[f64], f64, &mut Rng)| {
-                    *p = pick(row, temperature, rng) as u32;
+                type Task<'a> = (
+                    &'a mut (u32, f64),
+                    &'a [f64],
+                    &'a TokenSampling,
+                    &'a mut Rng,
+                );
+                let draw = |(p, row, s, rng): Task| {
+                    let next = pick(row, s.temperature, rng);
+                    let logprob = if s.logprob { logprob(row, next) } else { 0.0 };
+                    *p = (next as u32, logprob);
                 };
                 match live.len() * n < PARALLEL {
                     true => tasks.for_each(draw),
                     false => in_parallel(tasks, draw),
                 }
                 let mut feeds = Vec::with_capacity(live.len());
-                for (&r, next) in live.iter().zip(picked) {
+                for (&r, (next, logprob)) in live.iter().zip(picked) {
                     if group[r].stops.contains(&next) {
                         stop[r] = Stop::Token(next);
                         continue;
                     }
                     tokens[r].push(next);
+                    logprobs[r] += logprob;
                     let pos = tokens[r].len() - 1 - first[r];
                     if tokens[r].len() - prompts[r] < group[r].tokens && pos < t {
                         feeds.push((r, next, pos));
@@ -430,9 +446,15 @@ impl Trainer {
                 out = logits(Feeds::Live(&feeds))?;
             }
             let mut done = Vec::with_capacity(group.len());
-            for ((mut tokens, start), stop) in tokens.into_iter().zip(prompts).zip(stop) {
+            let ends = stop.into_iter().zip(logprobs);
+            for ((mut tokens, start), (stop, logprob)) in tokens.into_iter().zip(prompts).zip(ends)
+            {
                 let tokens = tokens.split_off(start);
-                done.push(Sampled { tokens, stop });
+                done.push(Sampled {
+                    tokens,
+                    stop,
+                    logprob,
+                });
             }
             each(done)?;
         }
@@ -488,6 +510,7 @@ impl Trainer {
                 temperature: s.temperature,
                 seed: s.seed,
                 stops: stops.to_vec(),
+                logprob: false,
             });
             texts.push(text);
         }
@@ -1250,10 +1273,22 @@ fn check_temperature(temperature: f64) -> Result<(), String> {
 
 /// The log of the softmax of `logits`: the log of each token's probability.
 pub fn log_softmax(logits: &[f64]) -> Vec<f64> {
+    let (max, log) = scale(logits);
+    logits.iter().map(|&l| l - max - log).collect()
+}
+
+/// What [`log_softmax`] takes from each of `logits`: the largest one and the
+/// log of the sum of the exponentials of the rest.
+fn scale(logits: &[f64]) -> (f64, f64) {
     let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let sum: f64 = logits.iter().map(|&l| (l - max).exp()).sum();
-    let log = sum.ln();
-    logits.iter().map(|&l| l - max - log).collect()
+    (max, sum.ln())
+}
+
+/// The log of the probability of token `k`, that of [`log_softmax`].
+fn logprob(logits: &[f64], k: usize) -> f64 {
+    let (max, log) = scale(logits);
+    logits[k] - max - log
 }
 
 /// Fails if a model gives NaN, from which no token can be drawn. The text
@@ -1319,6 +1354,7 @@ mod tests {
         // Logits whose exp would overflow.
         let p = log_softmax(&[1000.0, 999.0]);
         assert!((sum(&p) - 1.0).abs() < 1e-12, "{p:?}");
+        assert_eq!([0, 1].map(|k| logprob(&[1000.0, 999.0], k)), p[..]);
     }
 
     #[test]

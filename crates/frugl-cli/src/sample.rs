@@ -9,6 +9,7 @@ use frugl_front::Module;
 use frugl_interp::Env;
 use frugl_train::{Message, Role};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
@@ -230,7 +231,8 @@ pub fn with_row_logits<R>(
 }
 
 /// Draws a reply to every prompt of `all`, `rows` at once. Gives `each` the
-/// replies of a group of rows as soon as they are done.
+/// replies of a group of rows as soon as they are done. Returns how long they
+/// took, without the time to compile the model.
 pub fn reply_rows(
     o: &Common,
     t: &frugl_train::Trainer,
@@ -239,10 +241,16 @@ pub fn reply_rows(
     rows: usize,
     all: &[frugl_train::TokenSampling],
     each: impl FnMut(Vec<frugl_train::Sampled>) -> Result<(), String>,
-) -> Result<(), String> {
-    with_rows(o, t, params, weights, rows, |model| match model {
-        Rows::Compiled(sampler, params) => t.sample_tokens_from(sampler, params, o.seed, all, each),
-        Rows::Interp(env) => t.sample_tokens(env, all, rows, each),
+) -> Result<Duration, String> {
+    with_rows(o, t, params, weights, rows, |model| {
+        let start = Instant::now();
+        match model {
+            Rows::Compiled(sampler, params) => {
+                t.sample_tokens_from(sampler, params, o.seed, all, each)?
+            }
+            Rows::Interp(env) => t.sample_tokens(env, all, rows, each)?,
+        }
+        Ok(start.elapsed())
     })
 }
 
@@ -307,6 +315,7 @@ fn sample_prompts(
                 temperature: o.temperature,
                 seed: o.seed + all.len() as u64,
                 stops: stops.clone(),
+                logprob: false,
             });
         }
     }
