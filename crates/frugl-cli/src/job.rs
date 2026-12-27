@@ -982,7 +982,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         write_file(&o.out, "job.frugl", &src)?;
         let program = o.out.join("job.frugl").display().to_string();
-        tune::set_up(&program, tune::ROWS / batch, steps)
+        tune::set_up(&program, tune::ROWS / batch, steps, kept.len())
     })?;
     let plain = |r: &&Row| {
         let q = &r.question;
