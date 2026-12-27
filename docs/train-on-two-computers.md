@@ -2,7 +2,8 @@
 
 **Train one model 1.78 times as fast with a second computer. Both end with the same file.** We measured that on two
 machines with 4 CPU cores each in one data centre. The longer a step takes, the closer you get to twice the speed.
-Add `--host` to your command on the first computer:
+`--host` comes with frugl 0.5.15. Until then install frugl [from source](guide.md#from-source) on both.
+Add it to your command on the first computer:
 
 ```
 frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.ck --host
