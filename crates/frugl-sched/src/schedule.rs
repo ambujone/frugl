@@ -11,7 +11,7 @@ use crate::kir::{
 use crate::shared::share;
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
-    TensorType, UnaryOp, contiguous_strides, dropout,
+    TensorType, UnaryOp, Update, contiguous_strides, dropout,
 };
 use std::fmt;
 use std::rc::Rc;
@@ -3117,10 +3117,15 @@ impl Sched<'_> {
     /// the persistent buffers at the end of the step.
     fn updates(&mut self) {
         let g = self.g;
-        // A put in place already wrote its state.
-        let updates: Vec<_> = (g.updates.iter())
-            .filter(|u| !self.in_place[u.value.index()])
-            .collect();
+        // A put in place already wrote its state, but no other one that gets
+        // the same value.
+        let written = |u: &Update| {
+            let put = g.node(u.value);
+            let state = |i| u.target == Persistent::State(i);
+            self.in_place[u.value.index()]
+                && matches!(g.node(put.args[0]).op, Op::State(i) if state(i))
+        };
+        let updates: Vec<_> = g.updates.iter().filter(|u| !written(u)).collect();
         let srcs: Vec<(BufferId, Src, String)> = updates
             .iter()
             .map(|u| {

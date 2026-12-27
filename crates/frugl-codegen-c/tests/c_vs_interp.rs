@@ -689,6 +689,24 @@ fn put_along_axis() {
     });
 }
 
+/// The put writes its state in place and the other state gets the same value.
+#[test]
+fn two_states_take_the_value_of_one_put() {
+    check(Case {
+        name: "put_twice",
+        src: "state a: f32[2,3] = zeros\nstate b: f32[2,3] = zeros\n\
+              input at: i32[2,1]\ninput v: f32[2,1]\n\
+              %a = state(a) : f32[2,3]\n%at = input(at) : i32[2,1]\n\
+              %v = input(v) : f32[2,1]\n\
+              %n = put_along_axis(%a, %at, %v, axis=1) : f32[2,3]\n\
+              update a = %n\nupdate b = %n\n",
+        steps: 3,
+        seed: 0,
+        int_bounds: &[("at", 3)],
+        scalars: &[],
+    });
+}
+
 /// Dropout at a fixed step, like every other op.
 #[test]
 fn dropout_at_one_step() {
