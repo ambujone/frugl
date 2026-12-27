@@ -5017,6 +5017,24 @@ fn new_warns_of_a_class_that_no_test_ran() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A message shows the control characters of a file and does not send them.
+#[test]
+fn a_message_writes_out_control_characters() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-control-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (config, out) = (dir.join("config.json"), dir.join("m.frugl"));
+    std::fs::write(&config, r#"{"architectures": ["A\u001b[1mB"]}"#).unwrap();
+    let run = frugl(&["new", config.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+    assert!(!run.status.success(), "{run:?}");
+    let said = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        said.contains(r"`architectures` is A\u{1b}[1mB."),
+        "{said:?}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn new_writes_a_program_for_a_hugging_face_config() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));

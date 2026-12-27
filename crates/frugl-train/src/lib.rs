@@ -645,7 +645,22 @@ pub(crate) fn read_jsonl(path: &Path) -> std::io::Result<Vec<u8>> {
 /// would end frugl.
 pub fn tell(line: &str) -> std::io::Result<()> {
     use std::io::Write;
+    let line = printable(line);
     reward::os::without_sigpipe(|| writeln!(std::io::stderr(), "{line}"))
+}
+
+/// `text` for a terminal: lines and tabs stay, `\r` is left out and any other
+/// control character is written as its escape, such as `\u{1b}`.
+pub fn printable(text: impl std::fmt::Display) -> String {
+    let mut out = String::new();
+    for c in text.to_string().chars() {
+        match c {
+            '\r' => {}
+            c if c.is_control() && !matches!(c, '\n' | '\t') => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The message of `e` without the OS error code that std adds to it, nor
@@ -3139,6 +3154,16 @@ fn set<F: Float>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_for_a_terminal_has_no_control_characters() {
+        let plain = "caf\u{e9} \u{1f600}\n\tx";
+        assert_eq!(printable(plain), plain);
+        assert_eq!(
+            printable("a\u{1b}[1mb\u{7}\u{9b}c\r\n"),
+            "a\\u{1b}[1mb\\u{7}\\u{9b}c\n"
+        );
+    }
 
     /// A model would learn the zero bytes between the letters as text.
     #[test]

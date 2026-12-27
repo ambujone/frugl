@@ -519,7 +519,7 @@ fn talk(
         let mut wrote = false;
         let mut write = |s: &str| {
             wrote |= !s.is_empty();
-            print!("{s}");
+            print!("{}", crate::for_stdout(s));
             let _ = out.flush();
         };
         let reply = match dialog.say(line, logits, cache, &mut write) {

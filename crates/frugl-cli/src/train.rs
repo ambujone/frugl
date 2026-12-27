@@ -1669,7 +1669,8 @@ fn train_with(
         }
         if let Some(text) = &l.sample {
             for line in format!("{}{text}", s.prompt).lines() {
-                say!("{}", format!("      | {line}").trim_end());
+                let line = format!("      | {line}");
+                say!("{}", crate::for_stdout(line.trim_end()));
             }
         }
         if l.step > 0 && untold.get() {
@@ -1871,7 +1872,7 @@ fn train_with(
     }
     if let Some(Ok(text)) = &sampled {
         say!("sample at temperature {}:", s.temperature);
-        say!("{}{text}", s.prompt);
+        say!("{}{}", s.prompt, crate::for_stdout(text));
     }
     if let Some(Save { path, saves, .. }) = &save {
         let path = path.display();
