@@ -1381,7 +1381,7 @@ impl Template {
             let k = reply.tool_calls.len() + 1;
             let read = |text: &str| match self.tags() {
                 Some(_) => qwen3_5::read_call(text, tools),
-                None => (Json::parse(text.as_bytes()).map_err(|e| format!("not JSON: {e}")))
+                None => (Json::parse_reply(text.as_bytes()).map_err(|e| format!("not JSON: {e}")))
                     .and_then(|v| tool_call(&v)),
             };
             // An argument can hold the text of the end too, so the call

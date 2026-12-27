@@ -391,7 +391,7 @@ mod tests {
             let name = to.strip_prefix("#/$defs/").unwrap();
             return valid(v, root.get("$defs").and_then(|d| d.get(name)).unwrap());
         }
-        if let Some(Json::Arr(any)) = schema.get("anyOf") {
+        if let Some(Json::Arr(any)) = schema.get("anyOf").or(schema.get("oneOf")) {
             return any.iter().any(|s| valid(v, s));
         }
         if let Some(Json::Arr(list)) = schema.get("enum") {
@@ -405,20 +405,30 @@ mod tests {
             Some(kind) => vec![kind.clone()],
             None => return true,
         };
+        let limit = |name: &str| schema.get(name).and_then(Json::as_f64);
+        let bounded = |x: f64| {
+            limit("minimum").is_none_or(|y| x >= y)
+                && limit("maximum").is_none_or(|y| x <= y)
+                && limit("exclusiveMinimum").is_none_or(|y| x > y)
+                && limit("exclusiveMaximum").is_none_or(|y| x < y)
+        };
+        let long = |n: usize, least: &str, most: &str| {
+            limit(least).is_none_or(|y| n as f64 >= y) && limit(most).is_none_or(|y| n as f64 <= y)
+        };
         kinds.iter().any(|kind| match (kind.as_str().unwrap(), v) {
-            ("string", Json::Str(_)) | ("boolean", Json::Bool(_)) | ("null", Json::Null) => true,
-            ("integer", Json::Num(n)) => n.parse::<i64>().is_ok_and(|n| {
-                let bound = |name: &str| schema.get(name).and_then(Json::as_f64);
-                bound("minimum").is_none_or(|x| n as f64 >= x)
-                    && bound("maximum").is_none_or(|x| n as f64 <= x)
-            }),
-            ("number", Json::Num(_)) => v.as_f64().is_some_and(f64::is_finite),
+            ("string", Json::Str(s)) => long(s.chars().count(), "minLength", "maxLength"),
+            ("boolean", Json::Bool(_)) | ("null", Json::Null) => true,
+            ("integer", Json::Num(n)) => n.parse::<i64>().is_ok_and(|n| bounded(n as f64)),
+            ("number", Json::Num(_)) => v.as_f64().is_some_and(|x| x.is_finite() && bounded(x)),
             ("array", Json::Arr(list)) => {
-                (schema.get("items")).is_none_or(|items| list.iter().all(|v| valid(v, items)))
+                long(list.len(), "minItems", "maxItems")
+                    && (schema.get("items")).is_none_or(|i| list.iter().all(|v| valid(v, i)))
             }
             ("object", Json::Obj(members)) => {
                 let Some(Json::Obj(known)) = schema.get("properties") else {
-                    return true;
+                    let values = schema.get("additionalProperties");
+                    let values = values.filter(|v| matches!(v, Json::Obj(_)));
+                    return values.is_none_or(|s| members.iter().all(|m| valid(&m.1, s)));
                 };
                 let required = match schema.get("required") {
                     Some(Json::Arr(r)) => &r[..],
@@ -511,6 +521,21 @@ mod tests {
         "age": {"type": "integer", "minimum": 0, "maximum": 150}},
         "required": ["name", "year", "age"], "additionalProperties": false}"#;
 
+    /// What agents send for a list of notes and a search with limits.
+    const LIMITS: &str = r#"{"type": "object", "properties": {
+        "notes": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "object",
+            "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 6},
+                "words": {"type": "array", "items": {"type": "string", "maxLength": 2},
+                    "minItems": 2}},
+            "required": ["name", "words"], "additionalProperties": false}},
+        "query": {"type": "string", "minLength": 3},
+        "cursor": {"type": "string", "maxLength": 14},
+        "heat": {"type": "number", "minimum": 0, "maximum": 2},
+        "share": {"type": "number", "exclusiveMinimum": -1, "exclusiveMaximum": 1},
+        "none": {"type": "array", "maxItems": 0}},
+        "required": ["notes", "query", "cursor", "heat", "share", "none"],
+        "additionalProperties": false}"#;
+
     /// Whatever the model prefers, a reply is JSON of the schema, however
     /// few tokens it may have, as long as the shortest one fits.
     #[test]
@@ -527,6 +552,7 @@ mod tests {
             ),
             (r#"{"type": "object", "properties": {}}"#, 2),
             (ZOD, 40),
+            (LIMITS, 120),
         ] {
             let shape = Shape {
                 schema: Some(json(schema)),
@@ -543,7 +569,12 @@ mod tests {
             }
         }
         // Any object, with any JSON in it.
-        for schema in [r#"{"type": "object"}"#, r#"{"type": "array"}"#, "{}"] {
+        for schema in [
+            r#"{"type": "object"}"#,
+            r#"{"type": "array"}"#,
+            r#"{"type": "object", "additionalProperties": {"type": "integer", "minimum": 5}}"#,
+            "{}",
+        ] {
             let shape = Shape {
                 schema: Some(json(schema)),
                 ..Shape::default()
@@ -606,8 +637,9 @@ mod tests {
             format!(r#"{{"type": "function", "function": {{"name": "order", "parameters": {ORDER}}}}}"#),
             r#"{"type": "function", "function": {"name": "stop", "parameters": {"type": "object", "properties": {}}}}"#.into(),
             format!(r#"{{"type": "function", "function": {{"name": "trip", "strict": true, "parameters": {PYDANTIC}}}}}"#),
+            format!(r#"{{"type": "function", "function": {{"name": "note", "parameters": {LIMITS}}}}}"#),
         ];
-        let (order, trip) = (json(ORDER), json(PYDANTIC));
+        let (order, trip, note) = (json(ORDER), json(PYDANTIC), json(LIMITS));
         for template in [
             Template::Qwen3,
             Template::Qwen3_5 { json: false },
@@ -625,6 +657,7 @@ mod tests {
                 let choice = match seed % 4 {
                     0 => Choice::Named("order".into()),
                     1 => Choice::Named("trip".into()),
+                    2 => Choice::Named("note".into()),
                     _ => Choice::Required,
                 };
                 // The schema is that of a reply without a call.
@@ -644,6 +677,7 @@ mod tests {
                 match call.name.as_str() {
                     "order" => assert!(valid(&arguments, &order), "{text}"),
                     "trip" => assert!(valid(&arguments, &trip), "{text}"),
+                    "note" => assert!(valid(&arguments, &note), "{text}"),
                     "stop" => assert_eq!(arguments, Json::Obj(Vec::new())),
                     name => panic!("{name}"),
                 }
@@ -746,11 +780,8 @@ mod tests {
                 for seed in 0..5 {
                     let (text, end) = reply(&template, &tools, &required, 400, seed);
                     assert_eq!(end, End::Stop, "{text}");
-                    match template.read_reply(&text, &tools) {
-                        Ok(m) => assert_eq!(m.tool_calls.len(), 1, "{text}"),
-                        // A model may write a name twice where any may come.
-                        Err(e) => assert!(e.contains("twice"), "{e}: {text}"),
-                    }
+                    let m = template.read_reply(&text, &tools).unwrap();
+                    assert_eq!(m.tool_calls.len(), 1, "{text}");
                 }
             }
             let tools = [tool("tangled", true, &tangled)];
@@ -880,8 +911,20 @@ mod tests {
         };
         for (text, want) in [
             (
-                r#"{"type": "string", "minLength": 2}"#,
-                "`minLength` is not a part of JSON Schema",
+                r#"{"type": "string", "format": "date"}"#,
+                "`format` is not a part of JSON Schema",
+            ),
+            (
+                r#"{"type": "string", "maxLength": 5000}"#,
+                "frugl counts up to 4096 for `maxLength`",
+            ),
+            (
+                r#"{"type": "array", "minItems": 2, "maxItems": 1}"#,
+                "`minItems` is above `maxItems`",
+            ),
+            (
+                r#"{"type": "string", "pattern": "a(?=b)"}"#,
+                "frugl does not keep to a group that starts with `(?` in the `pattern` a(?=b)",
             ),
             (
                 r#"{"type": "object", "properties": {"a": {"type": "array", "items": {"allOf": []}}}}"#,
@@ -900,12 +943,12 @@ mod tests {
             ),
             (r#"{"type": "date"}"#, "the type \"date\" is not one of"),
             (
-                r#"{"type": "object", "properties": {"a": {"type": "number", "minimum": 0}}}"#,
-                "the property a: frugl keeps to `minimum` only for the type integer",
+                r#"{"type": "object", "properties": {"a": {"type": "number", "minimum": 2, "maximum": 1}}}"#,
+                "the property a: no number of up to 18 digits is within its bounds",
             ),
             (
                 r#"{"type": "integer", "enum": [1, 9], "maximum": 5}"#,
-                "frugl keeps to `maximum` only for the type integer without `enum`",
+                "frugl does not keep to `maximum` next to `enum` or `const`",
             ),
             (
                 r#"{"type": "string", "enum": [1]}"#,
