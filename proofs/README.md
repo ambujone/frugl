@@ -1,52 +1,72 @@
-# 82 of 126 rewrites, checked by machine
+# 123 of 137 rewrites, checked by machine
 
 A compiler takes shortcuts with your model: it skips work that cannot count,
-joins loops, moves values and writes the gradients. 82 of 126 rewrites are
-checked by machine, on models written by hand, 47 of them in real numbers and
-not in floats. Try it:
+joins loops, moves values and writes the gradients. A machine checks 123 of the
+137 rewrites listed here beyond single examples. For 33 of them the compiler's
+own code runs on numbers that nobody knows. Try it:
+
+```sh
+cargo test -p frugl-train --test rewrites
+```
+
+That is part of the tests that run on every change. Where both sides end with
+the same formula they give the same bits for every input of that shape. Each
+rule also gets mistakes planted in the kernels or the graph and has to refuse
+some. [One shortcut and its check](../docs/checked-shortcuts.md) shows how
+that works.
+
+The other two checks run when a proof or the code of one changes:
 
 ```sh
 pip install z3-solver==5.5.0
 cargo build --release
 python3 proofs/prove.py
-```
-
-That takes a few seconds and prints what was proved and which planted mistakes
-were refused. The numbers that one f32 decides take two minutes on 4 cores:
-
-```sh
 cargo test --release -p frugl-codegen-c -- --ignored every
 ```
 
-Only these commands need Z3. frugl does not.
+Only `prove.py` needs Z3. frugl does not.
 
-## What is proved
+## What is checked
 
 [rules.txt](rules.txt) lists the rewrites, each with its promise, its side condition,
 its code and what shows it:
 
-| Promise | Proved by Z3 | Every input tried | Open |
-|---|---|---|---|
-| The same bits | 35 | 7 | 21 |
-| The gradient, in real numbers | 47 | | 7 |
-| Close, such as on NVIDIA or in fewer bits | | | 9 |
+| Promise | Z3, all sizes | Every input tried | All shapes up to a size | Examples |
+|---|---|---|---|---|
+| The same bits | 35 | 8 | 18 | 9 |
+| The gradient, in real numbers | 47 | | 7 | |
+| Close, such as on NVIDIA or in fewer bits | | | 8 | 5 |
 
-A proof is about a model of the rewrite in [prove.py](prove.py), written by
-hand from the code. For 36 of the gradients the script reads what `frugl grad`
-prints instead. The open rules have tests of examples. For some of them both
-sides are one formula, where a solver would show nothing.
-[What frugl checks, tests and trusts](../docs/trust.md) has the rest.
+- **Z3, all sizes.** A proof is about a model of the rewrite in
+  [prove.py](prove.py), written by hand from the code. For 36 of the gradients
+  the script reads what `frugl grad` prints instead.
+- **Every input tried.** One f32, or a code and a scale, decides the result, so
+  a test runs them all.
+- **All shapes up to a size.**
+  [tests/rewrites](../crates/frugl-train/tests/rewrites/main.rs) runs the
+  interpreter and the kernels on symbols. The shapes have axes of 1 to 3, with
+  random larger ones after them. Whole steps run on small models of a few
+  layouts. A NaN counts as any other NaN. A rule that promises only closeness is
+  compared as formulas of real numbers, where rounding is nothing, at random
+  points of a field of 2^61 - 1 numbers.
+- **Examples.** Tests compare numbers on chosen programs.
+
+This is about the graphs and the kernels, not about the text of the C, CUDA or
+Metal code that is written from them. [What frugl checks, tests and
+trusts](../docs/trust.md) has the rest.
 
 ## When you change a rewrite
 
-The job `proofs` names the rules whose code changed and the functions that are
-new in the scheduler, the planner, the gradients or the loops of the C code. It
-only warns. `cargo test -p frugl-ir --test proofs -- --ignored` shows the same
-and needs no solver.
+A new function in the scheduler, the planner, the gradients, the loops of the C
+code or the files that join GPU kernels fails the test `every_rewrite_has_an_entry`
+until [rules.txt](rules.txt) names it. The job `proofs` warns when the code of a
+proved rule changed. `cargo test -p frugl-ir --test proofs -- --ignored` shows
+that too and needs no solver.
 
 1. Name the new function in `rules.txt`: under its rule or under `no-rewrite`.
-2. Write the proof of a new rule in `prove.py`, with a `wrong` that plants a
-   mistake in it. If the code of an old rule changed, read its proof again.
-3. Run `python3 proofs/prove.py`.
+2. Check a new rule: write its proof in `prove.py`, with a `wrong` that plants a
+   mistake in it, or add programs on which it acts to `tests/rewrites`. If the
+   code of an old rule changed, read its proof again.
+3. Run `python3 proofs/prove.py` and `cargo test -p frugl-train --test rewrites`.
 4. Run `FRUGL_BLESS=1 cargo test -p frugl-ir --test proofs -- --ignored`, which
    writes `code.txt`.
