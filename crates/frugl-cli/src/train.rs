@@ -1070,10 +1070,15 @@ pub fn chat_command<'a>(
 /// The `frugl {cmd}` command for the model that a run of program `path` with
 /// the options `o` saved to `load`.
 pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
+    let pictures =
+        match ["chat", "score"].contains(&cmd) && o.image_tokens != crate::pictures::TOKENS {
+            true => format!(" --image-tokens {}", o.image_tokens),
+            false => String::new(),
+        };
     if o.data.is_none()
         && let Some(short) = folder::command(cmd, path, load, o.tokenizer)
     {
-        return short;
+        return short + &pictures;
     }
     let mut command = format!("frugl {cmd} {}", shell_arg(path));
     // A model of conversations needs no data to answer.
@@ -1088,10 +1093,7 @@ pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
             command += &format!(" {name} {}", shell_arg(&file.display().to_string()));
         }
     }
-    if ["chat", "score"].contains(&cmd) && o.image_tokens != crate::pictures::TOKENS {
-        command += &format!(" --image-tokens {}", o.image_tokens);
-    }
-    command
+    command + &pictures
 }
 
 /// What a run reports besides the losses it prints.

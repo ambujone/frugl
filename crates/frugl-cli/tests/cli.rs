@@ -13625,6 +13625,11 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
         let ask = command_of(&said, "chat");
         assert!(ask.ends_with(" < out/question.txt"), "{ask}");
         assert!(paste(&dir, ask).ends_with('\n'));
+        let trained = paste(&dir, "frugl train out --steps 1 --image-tokens 80");
+        assert!(
+            trained.contains("score it: frugl score out --image-tokens 80"),
+            "{trained}"
+        );
         // These read only texts.
         std::fs::write(dir.join("new.txt"), "a text\n").unwrap();
         for (args, want) in [
