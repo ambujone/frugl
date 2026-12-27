@@ -251,7 +251,7 @@ fn score_counts_the_right_answers_from_lines() {
     let text = stdout(score(&prog, &ck, &[]));
     assert!(
         text.starts_with(
-            "3 of 3 right\nuntrained model: 0 of 3\nThese are the lines it trained on"
+            "3 of 3 right\nbefore training: 0 of 3. It had not learned your answers yet.\nThese are the lines it trained on"
         ),
         "{text}"
     );

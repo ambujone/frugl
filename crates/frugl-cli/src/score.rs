@@ -1740,7 +1740,7 @@ fn score_text(
             test.display()
         );
         if let Some(loss) = untrained {
-            s += &format!("untrained model: {loss:.4}\n");
+            s += &format!("before training: {loss:.4}\n");
         }
         return print(&(s + &format!("more text: {more}\n")));
     }
@@ -1749,7 +1749,7 @@ fn score_text(
         test.display()
     );
     if let Some(loss) = untrained {
-        s += &format!("untrained model: {loss:.4}\n");
+        s += &format!("before training: {loss:.4}\n");
     }
     s += &format!(
         "The table guesses each letter from the one before it, as often as they come together in \

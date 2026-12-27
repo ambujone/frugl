@@ -2612,7 +2612,7 @@ frugl score job.frugl --load learned.safetensors
 ```
 49 of 54 right
 always "play": 8 of 54
-untrained model: 0 of 54
+before training: 0 of 54. It had not learned your answers yet.
 Most frequent mistakes, as right answer -> given answer:
   question -> news: 1
   news -> question: 1
@@ -2635,8 +2635,8 @@ test. It is one run with one seed.
   `train.jsonl`, next to the count of your model and its gain in points. If it gets as
   many right as your model, these questions do not show that the job needs a model.
   frugl leaves it out for a file so large that the count would take long.
-- `untrained model` is the model before your training. `--no-untrained` leaves
-  it out and takes about half the time.
+- `before training` is the model as it was before it learned from your rows, so 0 is
+  normal. `--no-untrained` leaves it out and takes about half the time.
 - An answer is right if it is the same as in the file but for capitals, the
   spaces around it and a period at its end. JSON objects are compared by their
   values and each field also gets a count of its own.
@@ -2647,8 +2647,8 @@ test. It is one run with one seed.
   them too. Such a pair shares 7 of 10 of its words and has the same answer.
 - `It is much worse on "refund" (0 of 7 right)` names a label that the model gets wrong
   far more often than the others.
-- `Too few test questions to judge` names the labels with fewer than 5 questions and says
-  how many more you need. Give frugl a larger file with `--test FILE`.
+- `The test has too few rows of 2 labels` names the labels with fewer than 5 questions. Add
+  rows with them to your file and train again or give frugl a larger test with `--test FILE`.
 - If most right answers are sentences you see the first five to read, as the same
   answer in other words counts as wrong.
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
@@ -2710,7 +2710,7 @@ frugl score tables
 
 ```
 50 of 69 right
-untrained model: 0 of 69
+before training: 0 of 69. It had not learned your answers yet.
 1 test question is nearly the same as one in tables/train.jsonl (line 38 of tables/val.jsonl). On the 68 new ones it has 49 right.
 Each field on its own:
   kind: 65 of 69 right, always "restaurant": 24
