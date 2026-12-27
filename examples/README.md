@@ -85,7 +85,7 @@ server with 4 processor cores and no graphics card.</sub>
 
 ## Forecast tomorrow's power demand
 
-**2.3% error against 4.5% of the grid operators' own forecasts.** A model of 124 KB forecasts the 20
+**2.3% error against 4.3% of the grid operators' own forecasts.** A model of 124 KB forecasts the 20
 largest operators of the United States, hour by hour. Train it on a CPU or give it your own meters.
 
 ```sh
@@ -96,7 +96,7 @@ python3 examples/grid/grid.py tomorrow
 
 [Forecast your own demand](grid) or
 [make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html). The one for
-[30 countries of Europe](europe) misses 28% less than the grid operators and takes any place on earth.
+[30 countries of Europe](europe) misses 28% less than the grid operators and takes places in Africa and the Americas too.
 
 ## Fit a model in 324 bytes of RAM
 

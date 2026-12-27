@@ -17,9 +17,11 @@ python3 examples/europe/europe.py tomorrow                                      
 `python3 examples/europe/europe.py score` prints the error of the test year for each country, next
 to the operator's own forecast.
 
-## Your own place, anywhere on earth
+## Your own place
 
-The weather forecast covers the whole globe. Give a table of your demand and a table of your places:
+It works for every place whose standard time is between UTC-6 and UTC+3: Europe, nearly all of
+Africa and much of the Americas. The weather forecast covers all of them. Give a table of your
+demand and a table of your places:
 
 ```sh
 python3 examples/europe/europe.py fetch mine.csv places.csv

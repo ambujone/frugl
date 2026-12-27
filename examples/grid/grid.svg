@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" fill="#191919">
 <rect width="1200" height="630" fill="#fff"/>
-<text x="54" y="82" font-size="48" font-weight="700">Half the error of the grid operators</text>
+<text x="54" y="82" font-size="48" font-weight="700">47% less error than the grid operators</text>
 <text x="54" y="134" font-size="26" fill="#666">Power demand of tomorrow, hour by hour, for the 20 largest US grid operators</text>
 <path d="M450 172V552" stroke="#c8c8cc" stroke-width="1.5"/>
-<g fill="#b9bcc4"><path d="M451 184h597a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 261h290a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 338h165a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 415h171a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/></g>
+<g fill="#b9bcc4"><path d="M451 184h597a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 261h275a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 338h160a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 415h171a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/></g>
 <path fill="#f47230" d="M451 492h145a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/>
 <g font-size="26" text-anchor="end"><text x="438" y="217">Same hour of last week</text><text x="438" y="294">The operators' own forecast</text><text x="438" y="371">Operators, usual miss taken off</text><text x="438" y="448">Boosted trees (LightGBM)</text><text x="438" y="525" font-weight="700">This model, 30,896 weights</text></g>
-<g font-size="26"><text x="1062" y="217">9.1%</text><text x="755" y="294">4.5%</text><text x="630" y="371">2.6%</text><text x="636" y="448">2.7%</text><text x="610" y="528" font-size="34" font-weight="700">2.3%</text></g>
+<g font-size="26"><text x="1062" y="217">9.1%</text><text x="741" y="294">4.3%</text><text x="626" y="371">2.5%</text><text x="636" y="448">2.7%</text><text x="610" y="528" font-size="34" font-weight="700">2.3%</text></g>
 <text x="54" y="596" font-size="19" fill="#666">Error in percent of the demand, December 2025 to November 2026, a year that the model never saw. Data: EIA, NOAA.</text>
 </svg>
