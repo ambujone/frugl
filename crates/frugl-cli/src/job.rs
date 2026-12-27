@@ -964,7 +964,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
          never learns them.",
         kept.len()
     ));
-    if let Some((right, of)) = crate::score::by_words(&train, &val) {
+    if let Some(words) = crate::score::by_words(&train, &val) {
+        let (right, of) = (words.right, words.of);
         let so = match right == of {
             true => "No model can do better on them, so this job may not need one.",
             false => "Train a model only if you need more than that.",
@@ -972,6 +973,17 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         say.push(format!(
             "Counting words, a plain method without a model, gets {right} of these {of} right. {so}"
         ));
+        let mixed: Vec<String> = (words.mixed.iter().take(NAMED))
+            .map(|(right, given, n)| format!("{given:?} for {right:?} {n} times"))
+            .collect();
+        if !mixed.is_empty() {
+            let mixed: Vec<&str> = mixed.iter().map(String::as_str).collect();
+            say.push(format!(
+                "It said {}. Read some rows of these labels before you train. Some may have the \
+                 wrong label or two labels may mean the same.",
+                crate::list(&mixed)
+            ));
+        }
     }
     let steps = o.steps.unwrap_or_else(|| tune::steps_for(learned));
     fill(o, || {
