@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""The simple methods for examples/grid, from the same table as the model.
+"""The simple methods for examples/grid and examples/europe, from the same table as the model.
 
     pip install numpy safetensors lightgbm
-    python3 bench/specialists/grid_simple.py validation
-    python3 bench/specialists/grid_simple.py test model0.safetensors ...
+    python3 bench/specialists/grid_simple.py grid validation
+    python3 bench/specialists/grid_simple.py europe test model0.safetensors ...
 
-`validation` learns from the days before 2024-12-01 and scores the year after.
-`test` learns from the days before 2025-12-01 and scores the sealed year, together
-with the trained models. That was done once, see MARKS.md.
+`test` learns from the days before the sealed year and scores that year, together
+with the trained models. That was done once for each, see MARKS.md. `validation`
+does the same for the year before. For models of that year it writes the rows to
+learn from to the folder data/validation.
 """
 import datetime as dt, pathlib, sys
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "examples" / "grid"))
+sys.path[:0] = [str(ROOT / "examples" / "grid"), str(ROOT / "examples" / "europe")]
+import europe
 import grid
+
+# Chosen on the validation year of each job
+TREES = {"grid": dict(objective="l2", num_leaves=255, learning_rate=0.04),
+         "europe": dict(objective="l1", num_leaves=255, learning_rate=0.03)}
 
 
 def shift(x, days):
@@ -24,14 +30,19 @@ def shift(x, days):
 
 
 def main():
-    what, *models = sys.argv[1:]
-    start = {"validation": dt.date(2024, 12, 1), "test": grid.SEALED}[what]
-    end = dt.date(start.year + 1, 12, 1)
-    folder = grid.HERE / "data"
-    t = grid.table(folder)
+    job, what, *models = sys.argv[1:]
+    module = {"grid": grid, "europe": europe}[job]
+    folder = module.HERE / "data"
+    t = module.table(folder)
+    if what == "validation":
+        t.end, t.sealed = t.sealed, dt.date(t.sealed.year - 1, t.sealed.month, 1)
+        folder = folder / "validation"
+        folder.mkdir(exist_ok=True)
+        grid.write(t, folder)
+    start, end = t.sealed, t.end
     load, truth, wx = t.demand, t.truth, t.weather
     days = np.array(t.days)
-    past, now = (days >= dt.date(2020, 7, 4)) & (days < start), (days >= start) & (days < end)
+    past, now = (days >= t.first + dt.timedelta(45)) & (days < start), (days >= start) & (days < end)
     counted = np.isfinite(t.operator) & np.isfinite(truth)
     y = np.where(counted, truth, np.nan)
 
@@ -44,7 +55,7 @@ def main():
               f"   rows {np.isfinite((g - y)[:, now]).sum()}", flush=True)
         return each
 
-    print(f"{'error in percent of the demand':34s} {'all MWh':>7s} {'mean of 20':>12s} {'sum of 20':>11s}")
+    print(f"{'error in percent of the demand':34s} {'all MWh':>7s} {'mean of them':>12s} {'sum of them':>11s}")
     operator = report("operators", t.operator)
     miss = t.operator - truth
     off = np.full_like(miss, np.nan)
@@ -70,12 +81,13 @@ def main():
     x["trend"] = s / shift(s, 7)
     x |= {f"weather {v}": wx[..., v] for v in range(8)}
     x |= {"hottest": heat.max(-1, keepdims=True), "coldest": heat.min(-1, keepdims=True)}
-    kind = np.array([grid.holiday(d) for d in days])
+    kind, none = t.kind, np.full((len(load), 7), -1)
     week = np.array([d.weekday() for d in days])
-    calendar = {"weekday": week, "holiday": kind, "after": np.r_[-1, kind[:-1]], "before": np.r_[kind[1:], -1],
-                "holiday 7": np.r_[[-1] * 7, kind[:-7]], "holiday 2": np.r_[-1, -1, kind[:-2]],
+    calendar = {"weekday": week, "holiday": kind, "after": np.c_[none[:, :1], kind[:, :-1]],
+                "before": np.c_[kind[:, 1:], none[:, :1]], "holiday 7": np.c_[none, kind[:, :-7]],
+                "holiday 2": np.c_[none[:, :2], kind[:, :-2]],
                 "season": [d.timetuple().tm_yday for d in days], "day": np.arange(len(days))}
-    x |= {k: np.asarray(v, float)[None, :, None] for k, v in calendar.items()}
+    x |= {k: np.atleast_2d(np.asarray(v, float))[..., None] for k, v in calendar.items()}
     x |= {"hour": np.arange(24.0), "place": np.arange(len(load), dtype=float)[:, None, None]}
     names = list(x)
     table = np.stack([np.broadcast_to(v, load.shape).astype("f4") for v in x.values()], -1)
@@ -85,7 +97,7 @@ def main():
     cool, warm = (heat - 65).clip(0), (50 - heat).clip(0)
     more = [cool, cool ** 2 / 20, warm] + [z - shift(z, k) for z in (cool, warm) for k in (2, 7)]
     more += [np.broadcast_to((week == k)[None, :, None], load.shape) for k in range(7)]
-    more += [np.broadcast_to((calendar[k] >= 0)[None, :, None], load.shape) for k in ("holiday", "before", "holiday 7")]
+    more += [np.broadcast_to((calendar[k] >= 0)[..., None], load.shape) for k in ("holiday", "before", "holiday 7")]
     linear = np.nan_to_num(np.concatenate([table[..., :-8], np.stack(more, -1)], -1).astype("f8"))
     ridge = np.full_like(load, np.nan)
     for b in range(len(load)):
@@ -98,10 +110,10 @@ def main():
     report("ridge, one for each hour", ridge)
 
     import lightgbm as lgb
-    weight = np.sqrt(np.broadcast_to(s / np.nanmean(s), load.shape))
+    weight = np.broadcast_to(np.sqrt(s / np.nanmean(s)) if job == "grid" else 1.0, load.shape)
     data = lgb.Dataset(table[fit], ratio[fit], weight=weight[fit], feature_name=[n.replace(" ", "_") for n in names],
                        categorical_feature=["place", "weekday"])
-    trees = lgb.train(dict(objective="l2", num_leaves=255, learning_rate=0.04, min_data_in_leaf=60, feature_fraction=0.3,
+    trees = lgb.train(dict(**TREES[job], min_data_in_leaf=60, feature_fraction=0.3,
                            bagging_fraction=0.8, bagging_freq=1, max_bin=127, cat_smooth=20, num_threads=4, seed=0,
                            verbose=-1), data, 1200)
     guess = np.full_like(load, np.nan)
@@ -112,8 +124,8 @@ def main():
     if models:
         rows = grid.load_file(folder / "test.safetensors")
     for file in models:
-        each = report(pathlib.Path(file).name, t.back(rows, grid.predict(folder, folder / "test.safetensors", file)))
-        print(" " * 34, sum(a < b for a, b in zip(each, operator)), "of 20 operators beaten")
+        each = report(pathlib.Path(file).name, t.back(rows, grid.predict(t.program, folder, folder / "test.safetensors", file)))
+        print(" " * 34, sum(a < b for a, b in zip(each, operator)), "of", len(each), "operators beaten")
 
 
 if __name__ == "__main__":
