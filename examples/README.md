@@ -82,11 +82,10 @@ examples/injection-test/run.sh mail.csv    # your own table
 <sub>Sources: each folder has the numbers with the model and the test. The minutes are from a Linux
 server with 4 processor cores and no graphics card.</sub>
 
-## Put a model on a 5 dollar chip
+## Fit a model in 324 bytes of RAM
 
-**Your own model in 324 bytes of RAM.** It tells from six readings if a machine fails. You train on
-your laptop and get one C file for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. The
-RAM was measured in an emulator.
+**It tells from six readings if a machine fails.** You train on your laptop and get one C file for a
+Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. The RAM was measured in an emulator.
 
 ```sh
 python3 examples/chip/data.py machine

@@ -1,8 +1,9 @@
-# Your own AI on a 5 dollar chip
+# Fit your own AI in 324 bytes of RAM
 
-**A model that writes text needs 174 KB of RAM and one that watches a machine 324 bytes, stack
-included.** You train it on your laptop and get one C file for the chip. frugl places every value
-before the run, so you know if it fits before you buy the chip:
+**A model that watches a machine needs 324 bytes of RAM and one that writes text 174 KB, stack
+included.** Both were measured in an emulator of the chip. You train on your laptop and get one C file
+for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. frugl places every value before the
+run, so you know if it fits before you buy the chip:
 
 ```
 frugl build machine/machine.frugl --target c --budget 256KB -o chip
