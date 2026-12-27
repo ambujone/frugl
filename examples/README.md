@@ -94,7 +94,9 @@ frugl train examples/grid/grid.frugl --save examples/grid/grid.safetensors
 python3 examples/grid/grid.py tomorrow
 ```
 
-[Forecast your own demand](grid)
+[Forecast your own demand](grid) or
+[make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html). The one for
+[30 countries of Europe](europe) misses 28% less than the grid operators and takes any place on earth.
 
 ## Fit a model in 324 bytes of RAM
 
