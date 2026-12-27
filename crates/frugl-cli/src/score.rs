@@ -1203,8 +1203,8 @@ fn write_rows(out: &Path, rows: &str) -> Result<(), String> {
             return Ok(());
         }
         if is_open(out, "stderr", std::io::stderr()) {
-            eprint!("{rows}");
-            return Ok(());
+            // Not with `eprint`, as these are the bytes of a file.
+            return (std::io::stderr().write_all(rows.as_bytes())).map_err(|e| file_error(out, &e));
         }
     }
     frugl_train::write_bytes(out, rows.as_bytes())
@@ -1330,7 +1330,7 @@ fn alone(rows: &[Row], wrong: f64) -> (String, Option<sure::Cut>) {
 }
 
 fn print(text: &str) -> Result<(), String> {
-    (std::io::stdout().write_all(text.as_bytes()))
+    (std::io::stdout().write_all(crate::for_stdout(text).as_bytes()))
         .map_err(|e| format!("stdout: {}", frugl_train::io_message(&e)))
 }
 

@@ -1133,7 +1133,9 @@ impl Hub {
             let got = std::fs::metadata(part).map_or(0, |m| m.len());
             let pct = size.map_or(String::new(), |n| format!(", {}%", got * 100 / n));
             let line = format!("  {file}: {}{total}{pct}", megabytes(got));
-            eprint!("\r{line:shown$}{end}");
+            let line = frugl_train::printable(line);
+            // Not with `eprint`, which leaves out the `\r`.
+            let _ = write!(std::io::stderr(), "\r{line:shown$}{end}");
             shown = line.len();
         };
         loop {

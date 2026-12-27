@@ -3,11 +3,13 @@ use help::{COMMANDS, SHORT_USAGE, USAGE, command_usage};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// Prints a note to the standard error. No full disk there ends a command.
+/// Prints a note to the standard error, as [`frugl_train::printable`] writes
+/// it. No full disk there ends a command.
 macro_rules! eprint {
     ($($text:tt)*) => {{
         use std::io::Write;
-        let _ = write!(std::io::stderr(), $($text)*);
+        let text = frugl_train::printable(format_args!($($text)*));
+        let _ = write!(std::io::stderr(), "{text}");
     }};
 }
 
@@ -15,7 +17,8 @@ macro_rules! eprint {
 macro_rules! eprintln {
     ($($text:tt)*) => {{
         use std::io::Write;
-        let _ = writeln!(std::io::stderr(), $($text)*);
+        let text = frugl_train::printable(format_args!($($text)*));
+        let _ = writeln!(std::io::stderr(), "{text}");
     }};
 }
 
@@ -353,6 +356,16 @@ fn dir_of(path: &Path) -> &Path {
     match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
+    }
+}
+
+/// The `text` that a model wrote for the standard output. A terminal gets it as
+/// [`frugl_train::printable`] writes it, a file or a pipe as it is.
+fn for_stdout(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::io::IsTerminal;
+    match std::io::stdout().is_terminal() {
+        true => frugl_train::printable(text).into(),
+        false => text.into(),
     }
 }
 

@@ -78,7 +78,7 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     } else {
         t.sample(&interp_env(&o, &t, params, weights)?, &s)?
     };
-    println!("{}{text}", s.prompt);
+    println!("{}{}", s.prompt, crate::for_stdout(&text));
     Ok(())
 }
 
@@ -120,7 +120,7 @@ fn sample_rows(
         if k > 0 {
             println!("---");
         }
-        println!("{}{text}", s.prompt);
+        println!("{}{}", s.prompt, crate::for_stdout(&text));
     }
     Ok(())
 }
