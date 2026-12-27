@@ -41,9 +41,10 @@ const MODULES: [(&str, &str); 12] = [
 ];
 
 /// The keys of `adapter_config.json` that [`read`] uses, that the tensors
-/// show or that do not change what the adapter computes. Another key that is
+/// show or that do not change what the adapter computes. `qalora_group_size`
+/// counts only with `use_qalora`, which is refused. Another key that is
 /// set asks for something that frugl does not do.
-const KNOWN: [&str; 15] = [
+const KNOWN: [&str; 16] = [
     "r",
     "lora_alpha",
     "use_rslora",
@@ -59,6 +60,7 @@ const KNOWN: [&str; 15] = [
     "peft_version",
     "megatron_core",
     "ensure_weight_tying",
+    "qalora_group_size",
 ];
 
 /// What to do with an adapter of the model `base` that frugl does not run.
@@ -213,7 +215,8 @@ fn read(file: &Path, st: &SafeTensors<File>) -> Result<Found, String> {
         ("bias", Json::Str(s)) => s != "none",
         ("revision", Json::Str(s)) => s != "main",
         (key, _) if KNOWN.contains(&key) => false,
-        (_, Json::Null | Json::Bool(false) | Json::Num(_)) => false,
+        (_, Json::Null | Json::Bool(false)) => false,
+        (_, Json::Num(_)) => v.as_f64() != Some(0.0),
         (_, Json::Str(s)) => !s.is_empty(),
         (_, Json::Arr(v)) => !v.is_empty(),
         (_, Json::Obj(v)) => !v.is_empty(),
@@ -328,9 +331,11 @@ fn rank_and_alpha(j: &Json) -> Result<(usize, f64), String> {
     let alpha =
         (j.get("lora_alpha").and_then(Json::as_f64)).filter(|&a| a > 0.0 && (a as f32).is_finite());
     let mut alpha = alpha.ok_or("it needs a \"lora_alpha\" above 0 that fits in f32")?;
-    if let Some(Json::Bool(true)) = j.get("use_rslora") {
+    match j.get("use_rslora") {
+        None | Some(Json::Bool(false)) => {}
         // rsLoRA scales by alpha / sqrt(r).
-        alpha *= (rank as f64).sqrt();
+        Some(Json::Bool(true)) => alpha *= (rank as f64).sqrt(),
+        Some(_) => return Err("\"use_rslora\" is not true or false".into()),
     }
     Ok((rank, alpha))
 }

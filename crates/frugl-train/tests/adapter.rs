@@ -298,6 +298,16 @@ fn an_adapter_that_frugl_cannot_run_gets_the_reason() {
             "\"init_lora_weights\": \"pissa\"",
         ),
         (r#""bias": "none""#, r#""bias": "all""#, "\"bias\": \"all\""),
+        (
+            r#""use_dora": false"#,
+            r#""use_dora": false, "output_scale": 2.5"#,
+            "\"output_scale\": 2.5",
+        ),
+        (
+            r#""use_rslora": true"#,
+            r#""use_rslora": 1"#,
+            "\"use_rslora\" is not true or false",
+        ),
         (r#""r": 4"#, r#""r": 8"#, "not of the rank 8"),
         (
             r#""lora_alpha": 6"#,
