@@ -681,7 +681,7 @@ impl<'a> Writer<'a> {
                         true => self.needs.get(c).copied().unwrap_or_default(),
                         false => Needs {
                             training: c == "dropout",
-                            device: matches!(c, "arange" | "zeros" | "ones"),
+                            device: matches!(c, "arange" | "zeros" | "ones" | "rand" | "randn"),
                             ..Needs::default()
                         },
                     };
@@ -2024,11 +2024,12 @@ impl<'a> Writer<'a> {
                 let n = self.expr(pos[0]);
                 format!("torch.arange({n}, device={}).float()", self.device)
             }
-            "zeros" | "ones" => {
+            "zeros" | "ones" | "rand" | "randn" => {
                 let sizes: Vec<String> = pos.iter().map(|e| self.expr(e)).collect();
                 let device = &self.device;
                 format!("torch.{name}({}, device={device})", sizes.join(", "))
             }
+            "stop_gradient" => format!("{}.detach()", self.prec(pos[0], POSTFIX)),
             _ => {
                 let helper = self.helper(name);
                 let mut given = Vec::new();
