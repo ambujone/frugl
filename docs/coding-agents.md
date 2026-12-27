@@ -1,0 +1,100 @@
+# Your coding agent on your own computer
+
+**Claude Code, Codex, OpenCode and 15 other clients call their tools on a model that you run
+yourself.** You copy one line and pay for no call. Start a model in one terminal:
+
+```
+frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4 --context 32768
+```
+
+[Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) came out on
+December 20, 2026 and fits in 8 GiB of memory this way. With an NVIDIA GPU add `--backend cuda` and on a
+Mac `--backend metal`. Once the terminal says `serving`, copy the line of
+your agent into another terminal in the folder of your project.
+
+## Claude Code
+
+```
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=none CLAUDE_CODE_AUTO_COMPACT_WINDOW=32768 claude
+```
+
+## Codex
+
+```
+codex -c model_provider=frugl -c 'model_providers.frugl={name="frugl",base_url="http://127.0.0.1:8080/v1"}' -c model_context_window=32768 -m any
+```
+
+## OpenCode
+
+```
+OPENCODE_CONFIG_CONTENT='{"model":"frugl/any","provider":{"frugl":{"npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://127.0.0.1:8080/v1"},"models":{"any":{"limit":{"context":32768,"output":4096}}}}}}' opencode
+```
+
+## pi
+
+```
+mkdir -p ~/.pi/frugl && echo '{"providers":{"frugl":{"baseUrl":"http://127.0.0.1:8080/v1","api":"openai-completions","apiKey":"none","models":[{"id":"any","contextWindow":32768,"maxTokens":4096}]}}}' > ~/.pi/frugl/models.json && PI_CODING_AGENT_DIR=~/.pi/frugl pi --provider frugl --model any
+```
+
+## Qwen Code
+
+```
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none OPENAI_MODEL=any qwen --auth-type openai
+```
+
+## Crush
+
+```
+echo '{"providers":{"frugl":{"type":"openai-compat","base_url":"http://127.0.0.1:8080/v1","api_key":"none","models":[{"id":"any","name":"any","context_window":32768,"default_max_tokens":4096}]}},"models":{"large":{"model":"any","provider":"frugl"},"small":{"model":"any","provider":"frugl"}}}' > .crush.json && crush
+```
+
+## Continue
+
+```
+printf 'name: frugl\nversion: 0.0.1\nschema: v1\nmodels:\n  - {name: any, provider: openai, model: any, apiBase: "http://127.0.0.1:8080/v1", apiKey: none, capabilities: [tool_use]}\n' > ~/frugl-continue.yaml && cn --config ~/frugl-continue.yaml
+```
+
+## Aider
+
+```
+aider --openai-api-base http://127.0.0.1:8080/v1 --openai-api-key none --model openai/any
+```
+
+## mini-swe-agent
+
+```
+OPENAI_API_BASE=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none MSWEA_COST_TRACKING=ignore_errors MSWEA_CONFIGURED=1 mini -c mini.yaml -c model.context_window=32768 -m openai/any
+```
+
+## Your own agent
+
+Apps made with the OpenAI SDK, OpenAI's Agents SDK, LangChain, LangGraph or Pydantic AI read the
+address from the environment:
+
+```
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none OPENAI_AGENTS_DISABLE_TRACING=1 python app.py
+```
+
+Apps made with Anthropic's SDK read theirs:
+
+```
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=none python app.py
+```
+
+In smolagents write `OpenAIServerModel("any", api_base="http://127.0.0.1:8080/v1", api_key="none")` and in Vercel's
+AI SDK `createOpenAICompatible({ name: "frugl", baseURL: "http://127.0.0.1:8080/v1" })("any")`.
+
+## What your agent gets
+
+- **Every tool call fits the schema of its tool.** The model can only write a tool that your agent has, with
+  its names, types, choices and lengths. [Which rules it keeps](guide.md#serving).
+- **It reads your prompt once.** The next request of a session reads only what is new, also while two
+  agents take turns.
+- **No file is cut in half.** If the context is full, your agent hears that and makes its history shorter.
+- **It speaks all three APIs**: chat completions and Responses of OpenAI and Messages of Anthropic.
+
+Any model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 or Granite 4.2
+calls tools.
+Take the largest one that [`frugl fit`](will-it-fit.md) says your computer holds.
+
+<sub>[The test](https://github.com/ambujone/frugl/blob/main/bench/agents/MARKS.md) runs these lines.</sub>

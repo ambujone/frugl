@@ -491,8 +491,10 @@ do yet](docs/guide.md#limits) before you plan on it.
 
 ## Docs
 
-- [Guide](docs/guide.md): every command, the data formats and [Claude Code on your own
-  model](docs/claude-code.md)
+- [Guide](docs/guide.md): every command and the data formats
+- [Your coding agent on your own computer](docs/coding-agents.md): one line to copy for Claude
+  Code, Codex, OpenCode and others, then [Claude Code and Anthropic's SDK](docs/claude-code.md) in
+  detail
 - [Language](docs/language.md): how to write a model and its training run
 - [How it works](docs/how-it-works.md): one line followed from source to C, then [how the memory
   is planned](docs/memory-planning.md)
