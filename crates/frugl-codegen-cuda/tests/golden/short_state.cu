@@ -13,7 +13,7 @@ FRUGL_CUDA_KERNEL void frugl_87c267240b9a8c8d(uint8_t *A_, long o0, long o1)
     b1[i0 * 12 + i1] = r2;
 }
 
-FRUGL_CUDA_KERNEL void frugl_7042cd9ac3a01303(uint8_t *A_, long o0, long o1, long o2, long o3)
+FRUGL_CUDA_KERNEL void frugl_1993f5d2209ea0e1(uint8_t *A_, long o0, long o1, long o2, long o3)
 {
     unsigned t_ = (unsigned)blockIdx.x * 64u + threadIdx.x;
     if (t_ >= 24u)
@@ -27,41 +27,39 @@ FRUGL_CUDA_KERNEL void frugl_7042cd9ac3a01303(uint8_t *A_, long o0, long o1, lon
     float b4[2] = {0};
     for (long i2 = 0; i2 < 12; i2++) {
         float r2 = 0.0f;
-        float r4 = 0.0f;
         {
             float r0 = b0[i0 * 12 + i2];
             float r1 = expf(r0);
-            float r3 = b1[i0 * 96 + i1 + i2 * 8];
             r2 = r2 + r1;
-            r4 = r4 + r3;
         }
-        float r14 = 0.0f;
+        float r12 = 0.0f;
         {
             for (long i3 = 0; i3 < 2; i3++) {
-                float r5 = b4[i3];
-                float r6 = r5 * r2;
-                int32_t r7 = (int32_t)i2;
-                int32_t r8 = 0;
-                int r9 = r7 == r8;
-                float r10 = 0.0f;
-                float r11 = r9 ? r10 : r6;
-                float r12 = b2[i0 * 24 + i2 * 2 + i3];
-                float r13 = r12 * r11;
-                r14 = r14 + r13;
-                b4[i3] = r11;
+                float r3 = b4[i3];
+                float r4 = r3 * r2;
+                int32_t r5 = (int32_t)i2;
+                int32_t r6 = 0;
+                int r7 = r5 == r6;
+                float r8 = 0.0f;
+                float r9 = r7 ? r8 : r4;
+                float r10 = b1[i0 * 24 + i2 * 2 + i3];
+                float r11 = r10 * r9;
+                r12 = r12 + r11;
+                b4[i3] = r9;
             }
         }
-        float r16 = 0.0f;
+        float r15 = 0.0f;
         {
-            float r15 = r4 - r14;
-            r16 = r16 + r15;
-            b3[i0 * 96 + i1 + i2 * 8] = r15;
+            float r13 = b2[i0 * 96 + i1 + i2 * 8];
+            float r14 = r13 - r12;
+            r15 = r15 + r14;
+            b3[i0 * 96 + i1 + i2 * 8] = r14;
         }
         {
             for (long i3 = 0; i3 < 2; i3++) {
-                float r17 = b2[i0 * 24 + i2 * 2 + i3];
-                float r18 = r17 * r16;
-                b4[i3] = b4[i3] + r18;
+                float r16 = b1[i0 * 24 + i2 * 2 + i3];
+                float r17 = r16 * r15;
+                b4[i3] = b4[i3] + r17;
             }
         }
     }
@@ -113,7 +111,7 @@ FRUGL_CUDA_KERNEL void frugl_b2a64f7d13439168(uint8_t *A_, long o0, long o1, lon
     }
 }
 
-FRUGL_CUDA_KERNEL void frugl_25215f762ce008ab(uint8_t *A_, long o0, long o1, long o2, long o3)
+FRUGL_CUDA_KERNEL void frugl_0877e13f2dbdd397(uint8_t *A_, long o0, long o1, long o2, long o3)
 {
     unsigned t_ = (unsigned)blockIdx.x * 64u + threadIdx.x;
     if (t_ >= 24u)
@@ -127,41 +125,39 @@ FRUGL_CUDA_KERNEL void frugl_25215f762ce008ab(uint8_t *A_, long o0, long o1, lon
     float b4[2] = {0};
     for (long i2 = 0; i2 < 12; i2++) {
         float r2 = 0.0f;
-        float r4 = 0.0f;
         {
             float r0 = b0[i0 * 12 + i2 * -1];
             float r1 = expf(r0);
-            float r3 = b1[i0 * 96 + i1 + i2 * -8];
             r2 = r2 + r1;
-            r4 = r4 + r3;
         }
-        float r14 = 0.0f;
+        float r12 = 0.0f;
         {
             for (long i3 = 0; i3 < 2; i3++) {
-                float r5 = b4[i3];
-                float r6 = r5 * r2;
-                int32_t r7 = (int32_t)i2;
-                int32_t r8 = 0;
-                int r9 = r7 == r8;
-                float r10 = 0.0f;
-                float r11 = r9 ? r10 : r6;
-                float r12 = b2[i0 * 24 + i2 * -2 + i3];
-                float r13 = r12 * r11;
-                r14 = r14 + r13;
-                b4[i3] = r11;
+                float r3 = b4[i3];
+                float r4 = r3 * r2;
+                int32_t r5 = (int32_t)i2;
+                int32_t r6 = 0;
+                int r7 = r5 == r6;
+                float r8 = 0.0f;
+                float r9 = r7 ? r8 : r4;
+                float r10 = b1[i0 * 24 + i2 * -2 + i3];
+                float r11 = r10 * r9;
+                r12 = r12 + r11;
+                b4[i3] = r9;
             }
         }
-        float r16 = 0.0f;
+        float r15 = 0.0f;
         {
-            float r15 = r4 - r14;
-            r16 = r16 + r15;
-            b3[i0 * 96 + i1 + i2 * -8] = r15;
+            float r13 = b2[i0 * 96 + i1 + i2 * -8];
+            float r14 = r13 - r12;
+            r15 = r15 + r14;
+            b3[i0 * 96 + i1 + i2 * -8] = r14;
         }
         {
             for (long i3 = 0; i3 < 2; i3++) {
-                float r17 = b2[i0 * 24 + i2 * -2 + i3];
-                float r18 = r17 * r16;
-                b4[i3] = b4[i3] + r18;
+                float r16 = b1[i0 * 24 + i2 * -2 + i3];
+                float r17 = r16 * r15;
+                b4[i3] = b4[i3] + r17;
             }
         }
     }
@@ -184,11 +180,11 @@ float short_state_step_v(short_state_model *model, const void *const *inputs, co
     /* k0: abs+neg f32[3,12] */
     FRUGL_LAUNCH(m_, frugl_87c267240b9a8c8d, 1, 256, 1, (A_, 4992L, 5184L));
     /* k1: decay_solve f32[3,12,8] */
-    FRUGL_LAUNCH(m_, frugl_7042cd9ac3a01303, 1, 64, 1, (A_, 5184L, 64L, 4672L, 1216L));
+    FRUGL_LAUNCH(m_, frugl_1993f5d2209ea0e1, 1, 64, 1, (A_, 5184L, 4672L, 64L, 1216L));
     /* k2: decay_mul f32[3,12,8] */
     FRUGL_LAUNCH(m_, frugl_b2a64f7d13439168, 1, 64, 1, (A_, 5184L, 1216L, 4672L, 2368L));
     /* k3: decay_solve f32[3,12,8] */
-    FRUGL_LAUNCH(m_, frugl_25215f762ce008ab, 1, 64, 1, (A_, 5228L, 416L, 4760L, 3872L));
+    FRUGL_LAUNCH(m_, frugl_0877e13f2dbdd397, 1, 64, 1, (A_, 5228L, 4760L, 416L, 3872L));
     return frugl_cuda_end(m_, H_, 0);
 }
 
