@@ -1,6 +1,6 @@
 //! Offset assignment for transient buffers.
 
-use crate::live::{Interval, Liveness, aligned, liveness};
+use crate::live::{Interval, Liveness, liveness};
 use frugl_sched::{Arena, BufferId, KernelProgram, Layout, Target};
 
 /// A layout and the liveness it was planned from.
@@ -40,7 +40,11 @@ pub const GPU_GAP: usize = 8;
 /// after its last use. Small buffers are those of a model that decodes one
 /// token at a time, whose kernels are short and mostly wait for each other,
 /// and the memory this keeps is a few KiB.
+///
+/// A chip has little memory and no wide loads, so there a size is rounded up
+/// to 4 bytes only.
 pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
+    let aligned = |n: u64| n.next_multiple_of(target.align());
     let liveness = liveness(p);
     let mut layout = Layout::no_reuse(p);
     let root = |mut b: usize| {
@@ -62,7 +66,7 @@ pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
             });
         }
     }
-    if target.gpu() {
+    if target.gpu() && target != Target::Chip {
         for (b, iv) in span.iter_mut().enumerate() {
             if let Some(iv) = iv
                 && aligned(p.buffers[b].bytes()) <= GPU_SMALL

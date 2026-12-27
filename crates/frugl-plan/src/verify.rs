@@ -2,7 +2,8 @@
 //! planner, so that a mistake there does not hide itself here.
 
 use frugl_sched::{
-    ALIGN, Access, Arena, BufferId, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass,
+    Access, Arena, BufferId, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass,
+    Target,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -23,7 +24,7 @@ impl std::error::Error for VerifyError {}
 /// - every buffer has a place, params that wait in host memory in the host
 ///   arena, other persistent buffers in the persistent arena and all others
 ///   in the transient arena.
-/// - every offset is a multiple of [`ALIGN`] and every buffer fits in its
+/// - every offset is a multiple of [`Target::align`] and every buffer fits in its
 ///   arena.
 /// - no two buffers of the persistent or the host arena share a byte.
 /// - every kernel that reads a transient buffer runs after one that wrote it
@@ -43,6 +44,12 @@ impl std::error::Error for VerifyError {}
 ///
 /// Returns the first problem found.
 pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
+    verify_for(p, layout, Target::Cpu)
+}
+
+/// As [`verify`], for a layout that [`plan_for`](crate::plan_for) made for
+/// `target`: on a chip a multiple of 4 is aligned.
+pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<(), VerifyError> {
     let err = |m: String| Err(VerifyError(m));
     if layout.place.len() != p.buffers.len() {
         return err(format!(
@@ -71,7 +78,7 @@ pub fn verify(p: &KernelProgram, layout: &Layout) -> Result<(), VerifyError> {
         if arena != want {
             return err(format!("{} is in the {arena:?} arena", name()));
         }
-        if off % ALIGN != 0 {
+        if off % target.align() != 0 {
             return err(format!("{} is at offset {off}, not aligned", name()));
         }
         let end = off + buf.bytes();
