@@ -867,7 +867,25 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                     param.expect("a declared param").exact = true;
                 }
             }
-            Some(frozen_storage(a)?)
+            let dtype = frozen_storage(a)?;
+            // The params that `except` names are in bf16, unless the clause
+            // stores all in another type that does not quantize.
+            if let ([first, .., last] | [first @ last], DType::F16 | DType::F32) =
+                (&exact[..], dtype)
+            {
+                let names: Vec<&str> = exact.iter().map(|p| &*p.name).collect();
+                let (d, names) = (dtype.name(), names.join(", "));
+                let what = format!(
+                    "`except` keeps params out of q8 and q4 only, so these are stored in {d} too"
+                );
+                let fix = format!(
+                    "write `store {d} for frozen;`, or `store q4 for frozen except {names};` to \
+                     store the others in 4 bits. With `--weights q8` or `q4` the names count"
+                );
+                let at = first.span.to(last.span);
+                (lw.warnings).push(Diagnostic::new(at, what).with_note(None, fix));
+            }
+            Some(dtype)
         }
         _ => None,
     };

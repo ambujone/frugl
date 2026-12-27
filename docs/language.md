@@ -1146,8 +1146,9 @@ Training LoRA on such a model is QLoRA. The forward pass and the backward
 pass read the same quantized values, and the params that train stay f32.
 `frugl train --weights` and `frugl plan --weights` override the clause.
 `store q4 for frozen except router_w, *_gate;` never quantizes the params that it
-names, also with `--weights q8` or `q4`, and stores them in bf16 then. `*`
-matches any run of characters, as in `freeze`.
+names, also with `--weights q8` or `q4`, and stores them in bf16 then. With
+f16 or f32 in the clause it stores them like the others and `frugl check`
+warns. `*` matches any run of characters, as in `freeze`.
 
 **`clip_grad_norm MAX;`** clips the gradients by their global norm, as
 `torch.nn.utils.clip_grad_norm_` does. The norm is the square root of the

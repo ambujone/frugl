@@ -2533,6 +2533,33 @@ fn unused_params_get_a_warning() {
     assert!(warnings(&src.replace("SGD(lr = 0.1);", "SGD(lr = 0.1); freeze b;")).is_empty());
 }
 
+/// f16 and f32 store the params that `except` names like the others. In a
+/// clause with bf16 they are in bf16, as they are with q8 and q4.
+#[test]
+fn an_except_that_changes_nothing_gets_a_warning() {
+    let with = |dtype: &str, names: &str| {
+        let clause = format!("SGD(lr = 0.1);\n  store {dtype} for frozen{names};");
+        let src = train("SGD(lr = 0.1);", &clause);
+        let warnings = compile(&src).unwrap().warnings;
+        (render_all(&warnings, "t.frugl", &src), warnings.len())
+    };
+    for dtype in ["f16", "f32"] {
+        let (text, n) = with(dtype, " except w");
+        assert_eq!(n, 1, "{text}");
+        for part in [
+            format!("so these are stored in {dtype} too"),
+            format!("write `store {dtype} for frozen;`, or `store q4 for frozen except w;`"),
+            format!("store {dtype} for frozen except w;\n"),
+        ] {
+            assert!(text.contains(&part), "{text}");
+        }
+        assert_eq!(with(dtype, "").1, 0);
+    }
+    for dtype in ["bf16", "q8", "q4"] {
+        assert_eq!(with(dtype, " except w").1, 0);
+    }
+}
+
 /// The first value of an argument counts, so a second one does nothing.
 #[test]
 fn an_optimizer_argument_given_twice_gets_a_warning() {
