@@ -141,7 +141,7 @@ use frugl_autodiff::{
 };
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, TensorType, dropout};
+use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, ScalarInfo, TensorType, dropout};
 use frugl_plan::{Planner, quantizable, store_params};
 use frugl_sched::{SchedError, Target, schedule_for};
 use pictures::Shown;
@@ -1871,7 +1871,7 @@ impl Trainer {
             && done == 0
             && let Some(e) = &self.eval
         {
-            let val = self.eval_on(engine, e)?;
+            let val = self.eval_on(engine, e, 0)?;
             log(&Log {
                 step: 0,
                 loss: f64::NAN,
@@ -2321,22 +2321,23 @@ impl Trainer {
     ) -> Result<(Option<f64>, Option<String>), String> {
         Ok(match &self.eval {
             Some(e) if k.is_multiple_of(e.every) => (
-                Some(self.eval_on(engine, e)?),
+                Some(self.eval_on(engine, e, k)?),
                 s.map(|s| engine.sample(s)).transpose()?,
             ),
             _ => (None, None),
         })
     }
 
-    /// The loss on what `e` evaluates on. An error names the rows of columns.
-    fn eval_on(&self, engine: &mut dyn Engine, e: &Eval) -> Result<f64, String> {
+    /// The loss on what `e` evaluates on after step `k`. An error names the
+    /// rows of columns.
+    fn eval_on(&self, engine: &mut dyn Engine, e: &Eval, k: u64) -> Result<f64, String> {
         let batches = self.eval_inputs(e);
-        engine.eval(&batches).map_err(|x| {
+        engine.eval(k, &batches).map_err(|x| {
             let source = self.sources.iter().find(|s| s.0 == e.on);
             let Some((name, Source::Columns(all))) = source else {
                 return x;
             };
-            let bad = |b: &Inputs| engine.eval(std::slice::from_ref(b)).is_err();
+            let bad = |b: &Inputs| engine.eval(k, std::slice::from_ref(b)).is_err();
             let j = batches.iter().position(bad).unwrap_or(0);
             let rows = self.eval_rows(e, all.len(), j);
             format!("eval on {}", rows_of(&rows, name, &x))
@@ -2474,13 +2475,17 @@ impl Trainer {
 
     /// The forward graph's environment with the trained params of `env`.
     /// Root params have the same index in the forward and step graphs.
+    /// An environment of the forward model with the params of `env`. A model
+    /// that reads the step number or random numbers reads step 0 and the
+    /// seed 0, as the C model does, until an evaluation sets them.
     fn forward_env<F: Float>(&self, env: &Env<F>) -> Env<F> {
         let n = self.fwd.params.len();
+        let at_start = |s: &ScalarInfo| (s.name == self.t || s.name == dropout::SEED).then_some(F::ZERO);
         Env {
             params: env.params[..n].to_vec(),
             states: Vec::new(),
             inputs: vec![None; self.fwd.inputs.len()],
-            scalars: vec![None; self.fwd.scalars.len()],
+            scalars: self.fwd.scalars.iter().map(at_start).collect(),
         }
     }
 
@@ -3073,7 +3078,9 @@ trait Engine {
     /// number between them for the others.
     fn step(&mut self, k: u64, j: usize, micro: f64, batch: &Inputs) -> Result<f64, String>;
     /// The mean forward loss over `batches` with the current params.
-    fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String>;
+    /// The mean loss of `batches` after step `k`. A loss that reads the
+    /// step number or random numbers reads those of step `k`.
+    fn eval(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, String>;
     /// Text generated with the current params.
     fn sample(&mut self, s: &Sampling) -> Result<String, String>;
     /// Tokens generated with the current params for each of `s`, given to
@@ -3194,9 +3201,11 @@ impl<F: Float> Engine for Interp<'_, F> {
         Ok(outs[self.t.loss].data[0].to_f64())
     }
 
-    fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
+    fn eval(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, String> {
         let g = self.t.evaluates();
         let mut fenv = self.t.forward_env(self.env);
+        set_scalar(g, &mut fenv, &self.t.t, k as f64)?;
+        set_scalar(g, &mut fenv, dropout::SEED, dropout::run_seed(self.seed).into())?;
         let mut sum = 0.0;
         for batch in batches {
             self.t.set_inputs(g, &mut fenv, batch)?;
