@@ -339,7 +339,8 @@ fn time(a: &Args, step: &CSource, plan: u64, dir: &Path) -> Result<(), String> {
     }
     if a.emulate {
         let mut args = EMULATE_FLAGS.to_vec();
-        args.extend(["-O2", "-std=gnu99", "times.cu", "-o", "times", "-lm"]);
+        args.extend(["-DFRUGL_GEMM_PORTABLE", "-O2", "-std=gnu99"]);
+        args.extend(["times.cu", "-o", "times", "-lm"]);
         run_in(dir, "cc", &args)?;
     } else {
         let args = ["-O1", "--fmad=false", "times.cu", "-o", "times", "-lcublas"];
