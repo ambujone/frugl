@@ -190,13 +190,8 @@ fn qwen3_moe() -> Trainer {
 /// The Llama example with the two halves of RoPE joined by `concat`, as
 /// most Llama implementations do, instead of kept apart.
 fn llama_concat() -> Trainer {
-    let apart = "\
-  let s = rope_lo(q, ct, st) @ rope_lo(k, ct, st).T
-        + rope_hi(q, ct, st) @ rope_hi(k, ct, st).T;";
-    let joined = "\
-  let rq = concat(rope_lo(q, ct, st), rope_hi(q, ct, st), axis = -1);
-  let rk = concat(rope_lo(k, ct, st), rope_hi(k, ct, st), axis = -1);
-  let s = rq @ rk.T;";
+    let apart = "(q_lo @ k_lo.T + q_hi @ k_hi.T)";
+    let joined = "(concat(q_lo, q_hi, axis = -1) @ concat(k_lo, k_hi, axis = -1).T)";
     assert!(
         LLAMA.contains(apart),
         "the Llama example no longer has its RoPE"

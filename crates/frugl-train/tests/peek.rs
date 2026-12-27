@@ -628,7 +628,7 @@ fn programs_need_their_mask() {
         ("docs/teach/names.frugl", "softmax(abs(query @ key.T"),
         (
             "crates/frugl-train/tests/models/llama.frugl",
-            "softmax(abs(s",
+            "softmax(abs((q_lo",
         ),
         (
             "crates/frugl-train/tests/models/smollm2.frugl",
