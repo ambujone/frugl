@@ -666,11 +666,12 @@ fn byte_level_meta(b: ByteLevel, len: usize) -> Result<Metadata, String> {
         }
     };
     let mut tokens = b.texts;
-    tokens.truncate(len);
-    let types = types(&tokens, b.added, b.special);
+    // A merge can have a token that is left out.
     let merges = (b.merges.iter())
         .map(|&(x, y)| format!("{} {}", tokens[x as usize], tokens[y as usize]))
         .collect();
+    tokens.truncate(len);
+    let types = types(&tokens, b.added, b.special);
     Ok(vec![
         ("tokenizer.ggml.model".into(), Value::Str("gpt2".into())),
         ("tokenizer.ggml.pre".into(), Value::Str(pre.into())),
@@ -2900,5 +2901,37 @@ mod tests {
         assert!(
             error("small", &small, &list).contains("the tokenizer has 7 tokens, more than the 6")
         );
+    }
+
+    /// The file of a model without a row for the token of an image leaves that
+    /// token out, also if a merge has it.
+    #[test]
+    fn a_merge_can_have_a_token_that_is_left_out() {
+        let dir = std::env::temp_dir().join(format!("frugl-merge-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = r#"{"architectures": ["Qwen3ForCausalLM"], "hidden_size": 16, "head_dim": 8,
+            "intermediate_size": 32, "num_attention_heads": 2, "num_key_value_heads": 1,
+            "num_hidden_layers": 2, "rms_norm_eps": 1e-06, "vocab_size": 8}"#;
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        let tokenizer = r#"{"added_tokens": [
+                {"id": 4, "content": "<|endoftext|>", "special": true},
+                {"id": 5, "content": "<|im_start|>", "special": true},
+                {"id": 6, "content": "<|im_end|>", "special": true},
+                {"id": 8, "content": "<image_soft_token>", "special": true}],
+            "normalizer": {"type": "NFC"},
+            "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+            "decoder": {"type": "ByteLevel"},
+            "model": {"type": "BPE", "vocab": {"h": 0, "i": 1, "hi": 2, "<image_soft_token>h": 3,
+                "t": 7, "<image_soft_token>": 8}, "merges": ["h i", "<image_soft_token> h"]}}"#;
+        std::fs::write(dir.join("tokenizer.json"), tokenizer).unwrap();
+        let (_, meta) = metadata(&dir, true).unwrap();
+        let strings = |key: &str| match meta.iter().find(|m| m.0 == key) {
+            Some((_, Value::Strs(s))) => s.clone(),
+            _ => panic!("no {key}"),
+        };
+        let merges = strings("tokenizer.ggml.merges");
+        assert_eq!(merges, ["h i", "<image_soft_token> h"]);
+        assert_eq!(strings("tokenizer.ggml.tokens").len(), 8);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
