@@ -817,3 +817,69 @@ fn a_learned_file_needs_its_base_and_program() {
     assert_eq!(t2.open_from(&learned).unwrap().len(), t2.fwd.params.len());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `models/adapters.py split` cuts the LoRA of several adapters into files
+/// that the program for one adapter loads. It runs with a Python that has
+/// numpy and safetensors, which `FRUGL_PYTHON` can name.
+#[test]
+fn a_split_adapter_loads_in_the_program_for_one() {
+    let python = std::env::var_os("FRUGL_PYTHON").unwrap_or("python3".into());
+    let run = |args: &[&str], dir: &Path| {
+        let mut run = std::process::Command::new(&python);
+        run.args(args).current_dir(dir).output()
+    };
+    let dir = temp_dir("split");
+    let has = run(&["-c", "import numpy, safetensors"], &dir);
+    if !have_cc() || !has.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no `cc` or no Python with numpy and safetensors");
+        return;
+    }
+    let src = program(CONFIGS[0], 2, "all");
+    write_base(&dir, &src, &["_lora_"], 7);
+    let t = trainer(&dir, &src, Weights::F32);
+    let one = dir.join("one.safetensors");
+    let ck = train(&t, &dir, Device::Cpu, &one);
+    let lora: Vec<_> = (ck.params.iter().filter(|p| p.name.contains("_lora_"))).collect();
+    assert_eq!(lora.len(), 14);
+    // Two adapters in one file, [L, K, ..], as adapters.frugl saves them. The
+    // second one has twice the values of the first.
+    let both: Vec<_> = (lora.iter())
+        .map(|p| {
+            let layers = p.data.to_f32();
+            let layer = layers.len() / p.shape[0];
+            let twice = |l: &[f32]| l.iter().map(|x| 2.0 * x).collect::<Vec<_>>();
+            let values: Vec<f32> = (layers.chunks(layer))
+                .flat_map(|l| [l.to_vec(), twice(l)].concat())
+                .collect();
+            frugl_train::safetensors::Out {
+                name: p.name.clone(),
+                shape: [&p.shape[..1], &[2], &p.shape[1..]].concat(),
+                data: Box::new(move || Ok(values.clone().into())),
+            }
+        })
+        .collect();
+    let st = SafeTensors::open(&one).unwrap();
+    let meta = [
+        ("format", "pt"),
+        ("frugl.base", st.meta("frugl.base").unwrap()),
+    ];
+    let mut file = std::fs::File::create(dir.join("learned.safetensors")).unwrap();
+    frugl_train::safetensors::write(&mut file, &meta, &both).unwrap();
+
+    // The LoRA of this program is scaled by 3.
+    let script = include_str!("models/adapters.py").replace("SCALE = 16 / 8", "SCALE = 3");
+    std::fs::write(dir.join("adapters.py"), script).unwrap();
+    let out = run(&["adapters.py", "split", "learned.safetensors"], &dir).unwrap();
+    let e = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{e}");
+    for (k, by) in [(0, 1.0), (1, 2.0)] {
+        let params = t.load_from(&dir.join(format!("adapter-{k}.safetensors")));
+        let params = params.unwrap();
+        for p in &lora {
+            let got = params.iter().find(|q| q.name == p.name).unwrap();
+            let want: Vec<f32> = p.data.to_f32().iter().map(|x| by * x).collect();
+            assert!(got.data.to_f32()[..] == want[..], "adapter {k}, {}", p.name);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

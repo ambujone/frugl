@@ -19,6 +19,13 @@ from safetensors import safe_open
 from safetensors.numpy import save_file
 
 T = 128  # as in adapters.frugl
+SCALE = 16 / 8  # ALPHA / RANK, as in adapters.frugl
+# The layer of the model that each LoRA adapts. frugl reads an adapter by the
+# names of PEFT, with a tensor for each layer.
+MODULES = {
+    **{k: f"self_attn.{k}_proj" for k in ["q", "k", "v", "o"]},
+    **{k: f"mlp.{k}_proj" for k in ["gate", "up", "down"]},
+}
 
 
 def read(file):
@@ -61,9 +68,16 @@ def split(file):
         params = {name: f.get_tensor(name) for name in f.keys()}
         # This tells frugl to read the rest from the model's own file.
         about = f.metadata()
+    # frugl loads no LoRA without its scale.
+    about["frugl.lora_scale"] = str(SCALE)
     for k in range(next(iter(params.values())).shape[1]):
         out = f"adapter-{k}.safetensors"
-        one = {name: x[:, k].copy() for name, x in params.items()}
+        one = {}
+        for name, x in params.items():
+            module, side = name.split("_lora_")
+            for i, layer in enumerate(x[:, k]):
+                to = f"base_model.model.model.layers.{i}.{MODULES[module]}.lora_{side.upper()}.weight"
+                one[to] = layer.copy()
         save_file(one, out, about)
         print(out)
 
