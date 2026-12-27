@@ -4,11 +4,12 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
-- Get answers from Qwen4-35B-A3B on one 16 GB GPU: `frugl serve --backend cuda` keeps the experts of a model that is larger than the GPU in the computer's memory and those used last on the GPU. On a T4 it wrote 36 tokens a second in place of 3.2 on the CPU next to it. The [guide](docs/guide.md#qwen4-35b-a3b) has the command.
+- Get answers from Qwen4-35B-A3B on one 16 GB GPU: `frugl serve --backend cuda` keeps the experts of a model that is larger than the GPU in the computer's memory and those used last on the GPU. On a T4 it wrote 36 tokens a second in place of 3.2 on the CPU next to it. [The newest models](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu) have the command.
 - `frugl serve` reads as many pictures as you send without filling your NVIDIA GPU: 28 receipts took 228 MiB that it never gave back and now take none.
 - `frugl chat` answers with a Qwen3.5 model on a T4. It stopped with "too many resources requested for launch".
 - Train one model on two computers: add `--host` on one and run the line it prints on the other. Both end with the same file. If one leaves, the other goes on alone from the same step. The [guide](docs/train-on-two-computers.md) has the commands.
 - Weights that wait in the memory of the computer are copied to the NVIDIA GPU while it computes. Of the token embedding only the rows of the batch are copied. `frugl plan` estimates how long the GPU waits. With Qwen3-8B in q4 at 4x512 tokens on a T4 it waits 3 ms a step in place of 113 ms.
+- Your training on an NVIDIA GPU starts sooner, the first time and each time after it. On a T4 the first loss of GPT-2 124M comes after 3.4 s in place of 5.3 s. frugl reads the weights faster and all CPU cores compile the step. The numbers are the same bit for bit.
 - A step that takes more than is free on your NVIDIA GPU now trains without a `--budget` from you: `frugl train --backend cuda` picks one that fits and prints it, so you can repeat the run exactly. The command that goes on after a stop names it too.
 - Write a call as in PyTorch, NumPy or JAX and `frugl check` shows you the whole repaired line to paste: `torch.matmul(x, w) * 0.5` gives `(x @ w) * 0.5`. The [language guide](docs/language.md#write-it-as-in-pytorch-and-get-the-repaired-line) shows it.
 - Models with a sliding window need less memory for a long chat: frugl keeps only the keys and values that a layer still reads. At a context of 32,768 tokens the planned KV cache of Muse Glimmer takes 0.99 GiB in place of 3.25 GiB and that of Gemma 3 270M 216 MiB in place of 1.12 GiB. On a T4 a chat of 15,000 tokens with Gemma 3 270M got a token in 5.1 ms in place of 7.8 ms and took 1,300 MiB at its peak in place of 1,778 MiB, with the same answers. If you go back to an early turn, frugl may read the chat again from the start.
@@ -145,7 +146,6 @@ Install frugl with `pip install frugl` and train on an NVIDIA GPU without the CU
 - `frugl train` and `frugl build` no longer hang on names such as `rate_` or `long`.
 - frugl trains where its cache folder cannot hold the compiled step and says how to set another one.
 - Training on a CPU is faster for models that train the weight of a norm such as RMSNorm.
-- Your training on an NVIDIA GPU starts sooner, the first time and each time after it. frugl reads the weights faster and all CPU cores compile the step. The numbers are the same bit for bit.
 - On an NVIDIA GPU training starts sooner after you edit your model: only the GPU code that changed is compiled again.
 - The test of `frugl app` never asks a question that the training data has in other letters or spacing.
 - Training starts again after a system update that removed a library of a cached step: frugl compiles the step again.
