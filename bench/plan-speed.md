@@ -55,3 +55,19 @@ main at `cdea77f9` a plan is ready.
 4. Passed: one clippy lint in the tests of `quantized.rs` fails on main too.
 
 The sentence is not used.
+
+### Measured again on other computers
+
+The same commands on two other computers, with programs from `frugl new` without `--chat`, in turns, three or five
+rounds, median. On the runner 475 plans of the examples, Dory and Qwen3 for the CPU, CUDA and Metal were the
+same as with main at `121bfe6d`, with their C or CUDA code. 186 of them end with an error, which was the same too.
+
+| Plan at 14 GiB | GitHub Linux runner, 4 cores | Container on Modal, 8 cores |
+|---|---|---|
+| Dory 2.0 4B lora 1k | 1.5 | 0.9 |
+| Dory 2.0 4B lora 8k | 2.1 | 1.3 |
+| Dory 2.0 4B full 1k | 1.9 | 1.2 |
+| Qwen3-1.7B full 1k | 1.0 | 0.8 |
+
+So the gain depends on the computer. In the container every plan took about three times as long as on the
+runner, with main too, and short searches got slower.
