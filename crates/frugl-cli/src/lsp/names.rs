@@ -235,17 +235,23 @@ impl<'a> Finder<'a> {
         for s in &b.stmts {
             match &s.kind {
                 StmtKind::Let {
-                    name, ty, value, ..
+                    name,
+                    more,
+                    ty,
+                    value,
+                    ..
                 } => {
                     ty.iter().for_each(|t| self.ty(t));
                     self.expr(value);
-                    self.declare(name, None);
+                    std::iter::once(name)
+                        .chain(more)
+                        .for_each(|n| self.declare(n, None));
                 }
                 StmtKind::Assign { name, value } => {
                     self.name(&name.name, name.span);
                     self.expr(value);
                 }
-                StmtKind::Return(e) => self.expr(e),
+                StmtKind::Return(es) => es.iter().for_each(|e| self.expr(e)),
                 StmtKind::For { var, lo, hi, body } => {
                     self.expr(lo);
                     self.expr(hi);

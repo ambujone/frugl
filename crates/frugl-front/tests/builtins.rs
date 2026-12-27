@@ -209,7 +209,7 @@ fn topk_errors() {
     fails(
         &f("let (v, i) = topk(s, 2);\n  return v;"),
         "(v",
-        "`let` takes one name, write a line for each value",
+        "write the names without parentheses, as in `let a, b = f(x);`",
     );
     fails(
         &f("return topk(s as i32, 2).values as f32;"),

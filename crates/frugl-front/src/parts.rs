@@ -15,10 +15,12 @@ use crate::diag::Span;
 use crate::parse::parse_at;
 
 /// The parts by name, with their source.
-pub const PARTS: [(&str, &str); 5] = [
+pub const PARTS: [(&str, &str); 7] = [
     ("linear", include_str!("../parts/linear.frugl")),
     ("norm", include_str!("../parts/norm.frugl")),
+    ("layernorm", include_str!("../parts/layernorm.frugl")),
     ("gelu", include_str!("../parts/gelu.frugl")),
+    ("silu", include_str!("../parts/silu.frugl")),
     ("attention", include_str!("../parts/attention.frugl")),
     ("AdamW", include_str!("../parts/AdamW.frugl")),
 ];

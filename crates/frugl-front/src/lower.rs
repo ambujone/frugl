@@ -107,6 +107,8 @@ pub(crate) enum Val {
     Model(usize),
     /// A training batch: named i32 inputs.
     Batch(Vec<(String, NodeId)>),
+    /// The values of a function that returns more than one.
+    Many(Vec<Val>),
 }
 
 struct Local {
@@ -183,7 +185,7 @@ pub(crate) struct Lowerer<'a> {
     pub step_name: Option<String>,
     /// The reads of the step number and of the run's seed, once a dropout
     /// has needed them.
-    step: Option<[NodeId; 2]>,
+    pub(crate) step: Option<[NodeId; 2]>,
     /// Dropouts emitted so far. Each gets the next number as its seed.
     dropouts: u32,
     /// The inputs of [`LAZY_FIELDS`] that the loss has read.
@@ -466,6 +468,13 @@ impl<'a> Lowerer<'a> {
         Ok(self.leaf(Op::Scalar(i), span))
     }
 
+    /// Takes away the last binding of `name`.
+    pub(crate) fn unbind(&mut self, name: &str) {
+        if let Some(i) = self.locals.iter().rposition(|l| l.name == name) {
+            self.locals.remove(i);
+        }
+    }
+
     pub fn bind(&mut self, name: &str, val: Val, kind: Binding) {
         self.locals.push(Local {
             name: name.into(),
@@ -483,7 +492,7 @@ impl<'a> Lowerer<'a> {
             .map(|l| &l.val)
     }
 
-    fn describe(&self, v: &Val) -> String {
+    pub(crate) fn describe(&self, v: &Val) -> String {
         match v {
             Val::Num(n) => format!("the number {n}"),
             Val::Bool(b) => format!("the condition {b}"),
@@ -491,7 +500,12 @@ impl<'a> Lowerer<'a> {
             Val::Model(m) => format!("model `{}`", self.cx.models[*m].decl.name.name),
             Val::Batch(fields) => format!(
                 "a batch, write one of its tensors, as in `batch.{}`",
-                fields[0].0
+                fields.first().map_or("step", |f| &f.0)
+            ),
+            Val::Many(vs) => format!(
+                "{} values, name each, as in `let {} = ...;`",
+                vs.len(),
+                ["a", "b", "c", "d", "e", "f"][..vs.len().min(6)].join(", ")
             ),
         }
     }
@@ -583,7 +597,7 @@ impl<'a> Lowerer<'a> {
                     names: (0..ty.rank()).map(name).collect(),
                 }
             }
-            Val::Model(_) | Val::Batch(_) => return,
+            Val::Model(_) | Val::Batch(_) | Val::Many(_) => return,
         };
         // A kind of value that comes late still counts: whether all are
         // integers says how PyTorch divides them.
@@ -888,7 +902,10 @@ impl<'a> Lowerer<'a> {
             (Val::Num(n), Val::Tensor(y)) => (self.constant(n, self.ty(y).clone(), sa)?, y),
             (Val::Tensor(x), Val::Tensor(y)) => (x, y),
             (a, b) => {
-                let bad = if matches!(a, Val::Model(_) | Val::Batch(_) | Val::Bool(_)) {
+                let bad = if matches!(
+                    a,
+                    Val::Model(_) | Val::Batch(_) | Val::Bool(_) | Val::Many(_)
+                ) {
                     a
                 } else {
                     b
@@ -1098,6 +1115,13 @@ impl<'a> Lowerer<'a> {
                 self.write_type(n, &model.decl.params[i].ty);
                 Ok(Val::Tensor(n))
             }
+            Val::Batch(_) if self.phase == Phase::Update && name.name != "step" => err(
+                name.span,
+                format!(
+                    "an optimizer value reads only `batch.step` of the batch, leave `batch.{}` out",
+                    name.name
+                ),
+            ),
             Val::Batch(_) if name.name == "step" => {
                 let [step, _] = self.step_number(name.span)?;
                 Ok(Val::Tensor(step))
@@ -1914,14 +1938,18 @@ impl<'a> Lowerer<'a> {
             }
             "stop_gradient" => {
                 if self.phase == Phase::Update {
-                    return err(f.span, "`step` takes no gradient, leave `stop_gradient` out");
+                    return err(
+                        f.span,
+                        "`step` takes no gradient, leave `stop_gradient` out",
+                    );
                 }
                 self.arity(f, args, 1, 1, &[])?;
                 match self.expr(pos[0])? {
                     Val::Num(n) => Ok(Val::Num(n)),
                     v => {
                         let x = self.want_float(v, pos[0].span, "`stop_gradient`")?;
-                        self.emit(Op::StopGradient, &[x], None, span).map(Val::Tensor)
+                        self.emit(Op::StopGradient, &[x], None, span)
+                            .map(Val::Tensor)
                     }
                 }
             }
@@ -2410,44 +2438,61 @@ impl<'a> Lowerer<'a> {
                 format!("`{}` does not return a value", f.name.name),
             );
         };
-        let Some(ret) = &f.ret else {
-            return Ok(v);
-        };
-        let want = self.eval_type(ret, &packs).map_err(in_call)?;
-        let got = match v {
-            Val::Num(n) if want.rank() == 0 => {
-                self.constant(n, want.clone(), vspan).map_err(in_call)?
+        let (vals, spans) = match (v, f.ret.len()) {
+            (v, 0) => return Ok(v),
+            (Val::Many(vs), n) if vs.len() == n => (vs, vec![vspan; n]),
+            (v, 1) => (vec![v], vec![vspan]),
+            (v, n) => {
+                let msg = format!(
+                    "`{}` returns {}, expected {n} values",
+                    f.name.name,
+                    self.describe(&v)
+                );
+                return Err(in_call(Diagnostic::new(vspan, msg)));
             }
-            Val::Tensor(t) => t,
-            v => {
-                // A function that gives a condition has no return type.
-                let fix = match v {
-                    Val::Bool(_) => format!(", leave out `-> {}`", print::ty(ret)),
-                    _ => String::new(),
-                };
+        };
+        let mut out = Vec::new();
+        for ((ret, v), vspan) in f.ret.iter().zip(vals).zip(spans) {
+            let want = self.eval_type(ret, &packs).map_err(in_call)?;
+            let got = match v {
+                Val::Num(n) if want.rank() == 0 => {
+                    self.constant(n, want.clone(), vspan).map_err(in_call)?
+                }
+                Val::Tensor(t) => t,
+                v => {
+                    // A function that gives a condition has no return type.
+                    let fix = match v {
+                        Val::Bool(_) => format!(", leave out `-> {}`", print::ty(ret)),
+                        _ => String::new(),
+                    };
+                    return Err(in_call(Diagnostic::new(
+                        vspan,
+                        format!(
+                            "`{}` returns {}, expected {want}{fix}",
+                            f.name.name,
+                            self.describe(&v)
+                        ),
+                    )));
+                }
+            };
+            if *self.ty(got) != want {
                 return Err(in_call(Diagnostic::new(
                     vspan,
                     format!(
-                        "`{}` returns {}, expected {want}{fix}",
+                        "`{}` returns {} but its signature says {}{}",
                         f.name.name,
-                        self.describe(&v)
+                        self.ty(got),
+                        says(ret, &want),
+                        self.one_axis(got, &want)
                     ),
                 )));
             }
-        };
-        if *self.ty(got) != want {
-            return Err(in_call(Diagnostic::new(
-                vspan,
-                format!(
-                    "`{}` returns {} but its signature says {}{}",
-                    f.name.name,
-                    self.ty(got),
-                    says(ret, &want),
-                    self.one_axis(got, &want)
-                ),
-            )));
+            out.push(Val::Tensor(got));
         }
-        Ok(Val::Tensor(got))
+        Ok(match out.len() {
+            1 => out.remove(0),
+            _ => Val::Many(out),
+        })
     }
 
     /// Checks the arguments of a call of `f` and binds its parameters.
@@ -2698,6 +2743,7 @@ impl<'a> Lowerer<'a> {
             match &s.kind {
                 StmtKind::Let {
                     name,
+                    more,
                     mutable,
                     ty,
                     value,
@@ -2706,15 +2752,58 @@ impl<'a> Lowerer<'a> {
                     if let Some(ty) = ty {
                         v = self.annotated(name, ty, v, value.span)?;
                     }
-                    self.note(name.span, &v);
+                    let vals = match v {
+                        Val::Many(vs) if vs.len() == more.len() + 1 => vs,
+                        v if more.is_empty() && !matches!(v, Val::Many(_)) => vec![v],
+                        v => {
+                            let what = match &v {
+                                Val::Many(vs) => format!("{} values", vs.len()),
+                                _ => "one value".into(),
+                            };
+                            let msg = format!(
+                                "this gives {what}, name {}",
+                                match &v {
+                                    Val::Many(vs) => format!(
+                                        "{} as in `let {} = ...;`",
+                                        vs.len(),
+                                        ["a", "b", "c", "d", "e", "f"][..vs.len().min(6)]
+                                            .join(", ")
+                                    ),
+                                    _ => "one, as in `let a = ...;`".into(),
+                                }
+                            );
+                            return err(value.span, msg);
+                        }
+                    };
                     let kind = if *mutable { Binding::Var } else { Binding::Let };
-                    self.bind(&name.name, v, kind);
+                    for (name, v) in std::iter::once(name).chain(more).zip(vals) {
+                        self.note(name.span, &v);
+                        self.bind(&name.name, v, kind);
+                    }
                 }
                 StmtKind::Assign { name, value } => {
                     let v = self.expr(value)?;
                     self.assign(name, v, value.span)?;
                 }
-                StmtKind::Return(e) => return Ok(Some((self.expr(e)?, e.span))),
+                StmtKind::Return(es) => {
+                    let mut vs = Vec::new();
+                    for e in es {
+                        match self.expr(e)? {
+                            Val::Many(_) => {
+                                let msg =
+                                    "this gives more than one value, name each with `let` first";
+                                return err(e.span, msg);
+                            }
+                            v => vs.push(v),
+                        }
+                    }
+                    let span = es[0].span.to(es[es.len() - 1].span);
+                    let v = match vs.len() {
+                        1 => vs.remove(0),
+                        _ => Val::Many(vs),
+                    };
+                    return Ok(Some((v, span)));
+                }
                 StmtKind::For { var, lo, hi, body } => {
                     let (a, b) = (self.int(lo)?, self.int(hi)?);
                     for i in a..b {

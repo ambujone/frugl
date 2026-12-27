@@ -1071,16 +1071,20 @@ impl<'a> Parser<'a> {
         })?;
         let ret = if self.eat("->") {
             if self.is("(") {
-                let msg = "a function returns one value, write its type without parentheses, \
-                           as in `-> f32[B, C]`, and one function for each value";
+                let msg = "write the types without parentheses, as in `-> f32[B, C]` or, for \
+                           two values, `-> f32[B, C], f32[]`";
                 return Err(Diagnostic::new(self.span(), msg));
             }
-            Some(self.ty()?)
+            let mut ret = vec![self.ty()?];
+            while self.eat(",") {
+                ret.push(self.ty()?);
+            }
+            ret
         } else if self.is(":") {
             let msg = "the type of the result comes after `->`, as in `-> f32[B, C] {`";
             return Err(Diagnostic::new(self.span(), msg));
         } else {
-            None
+            Vec::new()
         };
         let body = self.block()?;
         Ok(FnDecl {
@@ -1448,15 +1452,17 @@ impl<'a> Parser<'a> {
             if self.is("(") {
                 return Err(Diagnostic::new(
                     self.span(),
-                    format!("`{word}` takes one name, write a line for each value"),
+                    format!("write the names without parentheses, as in `{word} a, b = f(x);`"),
                 ));
             }
             let name = self.binder()?;
-            if self.is(",") {
-                return Err(Diagnostic::new(
-                    self.span(),
-                    format!("`{word}` takes one name, write a line for each value"),
-                ));
+            let mut more = Vec::new();
+            while self.eat(",") {
+                more.push(self.binder()?);
+            }
+            if !more.is_empty() && self.is(":") {
+                let msg = "the function says the types of its values, leave the type out here";
+                return Err(Diagnostic::new(self.span(), msg));
             }
             if name.name == "mut"
                 && let Tok::Ident(x) = self.peek()
@@ -1492,24 +1498,23 @@ impl<'a> Parser<'a> {
             self.expect(";")?;
             StmtKind::Let {
                 name,
+                more,
                 mutable,
                 ty,
                 value,
             }
         } else if self.eat_kw("return") {
-            let e = self.expr()?;
+            let mut values = vec![self.expr()?];
+            while self.eat(",") {
+                values.push(self.expr()?);
+            }
             if self.is_kw("if") {
-                let mut d = self.if_after("out", &e, true);
+                let mut d = self.if_after("out", &values[0], true);
                 d.message = format!("{} and `return out;`", d.message);
                 return Err(d);
             }
-            if self.is(",") {
-                let msg = "a function returns one value, call it once for each value, as in \
-                           `let q = rotate(q, c, s);` and `let k = rotate(k, c, s);`";
-                return Err(Diagnostic::new(self.span(), msg));
-            }
             self.expect(";")?;
-            StmtKind::Return(e)
+            StmtKind::Return(values)
         } else if self.eat_kw("for") {
             if self.is("(") {
                 return Err(Diagnostic::new(self.span(), FOR));

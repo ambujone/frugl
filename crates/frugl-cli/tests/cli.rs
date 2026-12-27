@@ -822,7 +822,7 @@ fn parts_are_listed_and_printed() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains(
-            "no part is called `relu`, there are linear, norm, gelu, attention and AdamW"
+            "no part is called `relu`, there are linear, norm, layernorm, gelu, silu, attention and AdamW"
         ),
         "{stderr}"
     );
