@@ -39,6 +39,7 @@ use frugl_sched::{
 };
 use run::{compare, interpret, scalar, sums_are_exact};
 use std::collections::HashSet;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -598,6 +599,74 @@ fn quantized_matrix_vector_products() {
         GEMM_TOL,
     );
     assert_eq!(n.gemm, 10);
+}
+
+/// The rows of a pass that checks guessed tokens have the bits of a step for
+/// each token, with weights as wide as those of a real model. So the
+/// threads add the products of four rows in the order of those of one, also
+/// where they take several of its lanes.
+#[test]
+fn four_rows_have_the_bits_of_four_steps() {
+    let mut src = String::from("input x: f32[4,2560]\n%x = input(x) : f32[4,2560]\n");
+    let mut names = Vec::new();
+    for ty in ["f32", "bf16", "f16", "q8", "q4"] {
+        // Of 20 columns each has threads of its own and of 259 some share.
+        for n in [20, 259] {
+            let w = format!("{ty}_{n}");
+            writeln!(src, "param {w}: {ty}[{n},2560] = normal(1.0)").unwrap();
+            writeln!(src, "%p{w} = param({w}) : {ty}[{n},2560]").unwrap();
+            writeln!(src, "%w{w} = cast(%p{w}) : f32[{n},2560]").unwrap();
+            writeln!(src, "%a{w} = matmul(%x, %w{w}, tb) : f32[4,{n}]").unwrap();
+            writeln!(src, "output a{w} = %a{w}").unwrap();
+            for i in 0..4 {
+                let (r, end) = (format!("r{i}{w}"), i + 1);
+                writeln!(
+                    src,
+                    "%x{r} = slice(%x, start=[{i},0], end=[{end},2560]) : f32[1,2560]"
+                )
+                .unwrap();
+                writeln!(src, "%{r} = matmul(%x{r}, %w{w}, tb) : f32[1,{n}]").unwrap();
+                writeln!(src, "output {r} = %{r}").unwrap();
+            }
+            names.push(w);
+        }
+    }
+    let src: &'static str = src.leak();
+    let case = Case {
+        name: "four_rows",
+        src,
+        steps: 1,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let g = text::parse(src).unwrap();
+    let p = schedule_for(&g, Target::Cuda).unwrap();
+    let layout = frugl_plan::plan_for(&p, Target::Cuda).layout;
+    if !have_cc() {
+        eprintln!("four_rows: not run, no `cc` found");
+        return;
+    }
+    let dir = scratch("four_rows");
+    let files = emit(&p, &layout, &options("four_rows")).unwrap().files;
+    let feeds = [gen_feed(&g, &case, &mut Rng(7))];
+    std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
+    let bytes = build_and_dump(&dir, "four_rows", &files, 1, 5, &[]);
+    let got = parse_dump(&p, &bytes, 1);
+    let of = |name: &str| {
+        let o = p.outputs.iter().position(|(n, _)| n == name).unwrap();
+        &got[p.persistent.len() + o]
+    };
+    for w in names {
+        let steps: Vec<f64> = (0..4)
+            .flat_map(|i| of(&format!("r{i}{w}")).clone())
+            .collect();
+        assert!(
+            *of(&format!("a{w}")) == steps,
+            "{w}: four rows round in another way"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// As values_with_names_of_c in c_vs_interp.rs.

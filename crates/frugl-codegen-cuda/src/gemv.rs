@@ -73,6 +73,13 @@ const ALONE: usize = 32;
 /// Qwen3-0.6B, and 4 were faster for some and slower for others.
 const ROW_LANES: usize = 64;
 
+/// Most rows of C that get the bits which each would get in a GEMV of its
+/// own: as many as a pass that checks guessed tokens has. A thread that
+/// takes several lanes of a single row then keeps a sum for each (see
+/// [`along_rows`]). More rows would fill the shared memory of a T4 with
+/// these sums, so they add in the order of [`ROW_LANES`] lanes.
+const ALIKE: usize = 4;
+
 /// The fewest blocks of a GEMV whose lanes share the loads of A between
 /// columns of C, so that it still spreads over the GPU.
 const MIN_GRID: usize = 32;
@@ -346,7 +353,9 @@ fn vector(addr: &[u64], g: &Gemm) -> usize {
 /// theirs in order and the first lane of the column adds those in order.
 /// The lanes of a quantized B split its blocks instead, and may take
 /// several columns of C at once (see [`block_sums`] and [`shared`]). One
-/// thread takes a column whose row of B is short (see [`alone`]).
+/// thread takes a column whose row of B is short (see [`alone`]). Of
+/// several rows a thread may take `turns` lanes of the `order` that a single
+/// row has: its own, the one `lanes` further and so on.
 /// Returns the blocks, the threads of a block and the phases.
 fn along_rows(
     w: &mut String,
@@ -362,19 +371,21 @@ fn along_rows(
     let quantized = g.b.dtype.is_quantized();
     let vec = if quantized { 1 } else { vector(addr, g) };
     let chunks = if quantized { 0 } else { k / vec };
-    let lanes = match quantized {
+    let order = match quantized {
         true => lanes(k / QBLOCK),
         false => lanes(chunks.max(k % vec)),
     };
-    if !quantized && (2..=ALONE).contains(&chunks) && chunks == lanes && k.is_multiple_of(vec) {
+    if !quantized && (2..=ALONE).contains(&chunks) && chunks == order && k.is_multiple_of(vec) {
         return alone(w, addr, g, offsets, vec);
     }
-    let share = if quantized { shared(g, lanes) } else { 1 };
+    let share = if quantized { shared(g, order) } else { 1 };
     // Rows of C whose lanes take one column each (see [`ROW_LANES`]).
     let lanes = match share {
-        1 if m > 1 => lanes.min(ROW_LANES),
-        _ => lanes,
+        1 if m > 1 => order.min(ROW_LANES),
+        _ => order,
     };
+    let order = if m > ALIKE { lanes } else { order };
+    let turns = order / lanes;
     // Groups of lanes of a block.
     let mut cols = (BLOCK / lanes).min(outs.div_ceil(share).next_power_of_two());
     while cols > 1 && outs.div_ceil(cols * share) < GRID {
@@ -385,8 +396,9 @@ fn along_rows(
     // With several, one more than a block keeps the lanes that add them up
     // on different banks of shared memory.
     let stride = if m * share > 1 { block + 1 } else { block };
+    let kept = m * share * turns;
     if lanes > 1 {
-        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * share * stride).unwrap();
+        writeln!(w, "    FRUGL_SHARED float pf_[{}];", kept * stride).unwrap();
     }
     let first = match share {
         1 => format!("blockIdx.x * {cols}u + t_ / {lanes}u"),
@@ -431,21 +443,29 @@ fn along_rows(
     // chunk, or for each column with a quantized B.
     let sums = if quantized { share } else { vec };
     for i in 0..m {
-        let s: Vec<String> = (0..sums).map(|e| format!("s{i}_{e} = 0.0f")).collect();
+        let s: Vec<String> = (0..sums * turns)
+            .map(|e| format!("s{i}_{e} = 0.0f"))
+            .collect();
         writeln!(w, "{pad}float {};", s.join(", ")).unwrap();
     }
-    if quantized {
-        block_sums(w, addr, g, lanes, share, pad);
+    // The lane that a thread runs in each of its turns.
+    let lane = |t: usize| match t {
+        0 => "l_".to_string(),
+        _ => format!("(l_ + {}u)", t * lanes),
+    };
+    for t in (0..turns).filter(|_| quantized) {
+        block_sums(w, addr, g, (&lane(t), order, t), share, pad);
     }
     // A may be loaded four elements at a time if its rows are aligned
     // and run along k.
     let a4 = vec >= 4 && !g.ta && aligned(addr, &g.a);
-    if chunks > 0 {
+    for t in (0..turns).filter(|_| chunks > 0) {
         writeln!(
             w,
-            "{pad}for (unsigned q = l_ * {vec}u; q < {}u; q += {}u) {{",
+            "{pad}for (unsigned q = {} * {vec}u; q < {}u; q += {}u) {{",
+            lane(t),
             chunks * vec,
-            lanes * vec
+            order * vec
         )
         .unwrap();
         let ys: Vec<String> = match vec {
@@ -479,34 +499,39 @@ fn along_rows(
                 (0..vec).map(|e| x(g, i, &format!("q + {e}"))).collect()
             };
             for (e, (xv, yv)) in xs.iter().zip(&ys).enumerate() {
+                let e = t * vec + e;
                 writeln!(w, "{pad}    s{i}_{e} = s{i}_{e} + {xv} * {yv};").unwrap();
             }
         }
         writeln!(w, "{pad}}}").unwrap();
     }
-    if !k.is_multiple_of(vec) {
+    for t in (0..turns).filter(|_| !k.is_multiple_of(vec)) {
         writeln!(
             w,
-            "{pad}for (unsigned q = {}u + l_; q < {k}u; q += {lanes}u) {{",
-            chunks * vec
+            "{pad}for (unsigned q = {}u + {}; q < {k}u; q += {order}u) {{",
+            chunks * vec,
+            lane(t)
         )
         .unwrap();
         writeln!(w, "{pad}    float y = {};", y(g, "q")).unwrap();
         for i in 0..m {
-            writeln!(w, "{pad}    s{i}_0 = s{i}_0 + {} * y;", x(g, i, "q")).unwrap();
+            let e = t * vec;
+            writeln!(w, "{pad}    s{i}_{e} = s{i}_{e} + {} * y;", x(g, i, "q")).unwrap();
         }
         writeln!(w, "{pad}}}").unwrap();
     }
-    // What a group of lanes adds up and stores: a lane's sum, its
-    // element of C and what the store waits for, if anything.
-    let mut slots: Vec<(String, String, Option<String>)> = Vec::new();
+    // What a group of lanes adds up and stores: a thread's sums, one for
+    // each turn, their element of C and what the store waits for, if anything.
+    let mut slots: Vec<(Vec<String>, String, Option<String>)> = Vec::new();
     for i in 0..m {
-        let s: Vec<String> = (0..sums).map(|e| format!("s{i}_{e}")).collect();
+        let s: Vec<String> = (0..sums * turns).map(|e| format!("s{i}_{e}")).collect();
         if !quantized {
-            slots.push((pairwise(&s), format!("c[{} + j_]", i * g.c.ld), None));
+            let s = s.chunks(vec).map(pairwise).collect();
+            slots.push((s, format!("c[{} + j_]", i * g.c.ld), None));
             continue;
         }
-        for (c, s) in s.into_iter().enumerate() {
+        for c in 0..share {
+            let s = s.iter().skip(c).step_by(share).cloned().collect();
             let at = format!("c[{} + j_]", i * g.c.ld + c);
             slots.push((s, at, (c > 0).then(|| format!("if (live{c}_) "))));
         }
@@ -514,9 +539,12 @@ fn along_rows(
     let when = |live: &Option<String>| live.clone().unwrap_or_default();
     for (o, (v, at, live)) in slots.iter().enumerate() {
         if lanes > 1 {
-            writeln!(w, "{pad}pf_[{} + t_] = {v};", o * stride).unwrap();
+            for (t, v) in v.iter().enumerate() {
+                let o = o * turns + t;
+                writeln!(w, "{pad}pf_[{} + t_] = {v};", o * stride).unwrap();
+            }
         } else {
-            let v = out(g, at, &format!("({v})"));
+            let v = out(g, at, &format!("({})", v[0]));
             writeln!(w, "{pad}{}{at} = {v};", when(live)).unwrap();
         }
     }
@@ -532,12 +560,11 @@ fn along_rows(
     // The sums left for the first lane of a column and how far apart.
     let (mut left, mut step) = (lanes, 1);
     // Each of the first lanes adds one sum of the block, if they are enough.
-    let spread = slots.len() <= lanes.min(FOLD);
+    let spread = kept <= lanes.min(FOLD);
     if lanes > FOLD {
         wait(w);
         if spread {
-            let some = slots.len();
-            writeln!(w, "        if (live_ && l_ % {FOLD}u < {some}u) {{").unwrap();
+            writeln!(w, "        if (live_ && l_ % {FOLD}u < {kept}u) {{").unwrap();
             writeln!(
                 w,
                 "            unsigned o_ = l_ % {FOLD}u, at_ = o_ * {stride}u + t_ - o_;"
@@ -549,11 +576,11 @@ fn along_rows(
             writeln!(w, "            pf_[at_] = v;").unwrap();
         } else {
             writeln!(w, "        if (live_ && l_ % {FOLD}u == 0) {{").unwrap();
-            for o in 0..slots.len() {
+            for o in 0..kept {
                 writeln!(w, "            float v{o} = pf_[{} + t_];", o * stride).unwrap();
             }
             writeln!(w, "            for (unsigned q = 1; q < {FOLD}u; q++) {{").unwrap();
-            for o in 0..slots.len() {
+            for o in 0..kept {
                 writeln!(
                     w,
                     "                v{o} = v{o} + pf_[{} + t_ + q];",
@@ -562,7 +589,7 @@ fn along_rows(
                 .unwrap();
             }
             writeln!(w, "            }}").unwrap();
-            for o in 0..slots.len() {
+            for o in 0..kept {
                 writeln!(w, "            pf_[{} + t_] = v{o};", o * stride).unwrap();
             }
         }
@@ -572,10 +599,21 @@ fn along_rows(
     wait(w);
     if spread {
         writeln!(w, "        if (live_ && l_ < {}u) {{", slots.len()).unwrap();
-        writeln!(w, "            unsigned at_ = l_ * {stride}u + t_ - l_;").unwrap();
+        let row = turns * stride;
+        writeln!(w, "            unsigned at_ = l_ * {row}u + t_ - l_;").unwrap();
         writeln!(w, "            float v = pf_[at_];").unwrap();
-        writeln!(w, "            for (unsigned q = 1; q < {left}u; q++)").unwrap();
-        writeln!(w, "                v = v + pf_[at_ + q * {step}u];").unwrap();
+        for t in 0..turns {
+            let (first, at) = match t {
+                0 => (1, "at_".to_string()),
+                _ => (0, format!("at_ + {}u", t * stride)),
+            };
+            writeln!(
+                w,
+                "            for (unsigned q = {first}; q < {left}u; q++)"
+            )
+            .unwrap();
+            writeln!(w, "                v = v + pf_[{at} + q * {step}u];").unwrap();
+        }
         for (o, (_, at, live)) in slots.iter().enumerate() {
             let v = out(g, at, "v");
             let live = match live {
@@ -591,18 +629,26 @@ fn along_rows(
     } else {
         writeln!(w, "        if (live_ && l_ == 0) {{").unwrap();
         for o in 0..slots.len() {
-            writeln!(w, "            float v{o} = pf_[{} + t_];", o * stride).unwrap();
+            let at = o * turns * stride;
+            writeln!(w, "            float v{o} = pf_[{at} + t_];").unwrap();
         }
-        writeln!(w, "            for (unsigned q = 1; q < {left}u; q++) {{").unwrap();
-        for o in 0..slots.len() {
-            let at = o * stride;
+        for t in 0..turns {
+            let first = usize::from(t == 0);
             writeln!(
                 w,
-                "                v{o} = v{o} + pf_[{at} + t_ + q * {step}u];"
+                "            for (unsigned q = {first}; q < {left}u; q++) {{"
             )
             .unwrap();
+            for o in 0..slots.len() {
+                let at = (o * turns + t) * stride;
+                writeln!(
+                    w,
+                    "                v{o} = v{o} + pf_[{at} + t_ + q * {step}u];"
+                )
+                .unwrap();
+            }
+            writeln!(w, "            }}").unwrap();
         }
-        writeln!(w, "            }}").unwrap();
         for (o, (_, at, live)) in slots.iter().enumerate() {
             let v = out(g, at, &format!("v{o}"));
             writeln!(w, "            {}{at} = {v};", when(live)).unwrap();
@@ -716,17 +762,17 @@ fn alone(
 /// the codes of that block in the row of B of each column, so most of
 /// what it loads is B. On a Tesla T4 that runs about 2.7 times as fast as
 /// one column per group. The elements of A for a block stay in registers,
-/// so only a C of one row or two shares them, and a small GEMM keeps
+/// so only a C of up to [`ALIKE`] rows shares them, and a small GEMM keeps
 /// [`MIN_GRID`] blocks or more. The columns of a group are of one batch,
 /// since another batch has another A and may have another B, so with
 /// batches the group's size divides n. A limit along n, which no weights have, is
 /// checked for one column.
 fn shared(g: &Gemm, lanes: usize) -> usize {
-    if g.m > 2 || g.n_limit.is_some() {
+    if g.m > ALIKE || g.n_limit.is_some() {
         return 1;
     }
     let outs = g.batch * g.n;
-    let mut share = ROWS / g.m;
+    let mut share = (ROWS / g.m).max(4);
     while share > 1
         && (g.batch > 1 && !g.n.is_multiple_of(share)
             || (outs * lanes).div_ceil(BLOCK * share) < MIN_GRID)
@@ -736,8 +782,8 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
     share
 }
 
-/// The loop of a lane over its blocks of a transposed B in q8 or q4: lane
-/// `l` takes blocks `l`, `l + lanes`, ... of the rows of B of its `share`
+/// The loop of a lane over its blocks of a transposed B in q8 or q4, in
+/// one turn of a thread: lane `l` of `lanes` takes blocks `l`, `l + lanes`, ... of the rows of B of its `share`
 /// columns in order. It first loads the codes and the scale of the block
 /// of every column, each block's codes at once, and then the block of A.
 /// Then for each column it adds the products of the codes and A in pairs
@@ -751,10 +797,21 @@ fn shared(g: &Gemm, lanes: usize) -> usize {
 /// 16 bytes, since a buffer starts at one of [`frugl_sched::ALIGN`] and a
 /// block has 16 bytes of codes in q4 and 32 in q8. A q4 block keeps code
 /// `r` in the low half of byte `r` and code `r + 16` in the high half.
-fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize, pad: &str) {
+fn block_sums(
+    w: &mut String,
+    addr: &[u64],
+    g: &Gemm,
+    (lane, lanes, turn): (&str, usize, usize),
+    share: usize,
+    pad: &str,
+) {
     const WORD: [&str; 4] = ["x", "y", "z", "w"];
     let nb = g.k / QBLOCK;
-    writeln!(w, "{pad}for (unsigned q = l_; q < {nb}u; q += {lanes}u) {{").unwrap();
+    writeln!(
+        w,
+        "{pad}for (unsigned q = {lane}; q < {nb}u; q += {lanes}u) {{"
+    )
+    .unwrap();
     // The codes of a block, in 16 bytes of q4 or 32 of q8, and byte `r` of
     // them shifted down to bit `bit` of it.
     let bytes = g.b.dtype.code_bytes(QBLOCK) as usize;
@@ -821,6 +878,7 @@ fn block_sums(w: &mut String, addr: &[u64], g: &Gemm, lanes: usize, share: usize
                     format!("{xv} * y{r}_")
                 })
                 .collect();
+            let c = turn * share + c;
             writeln!(
                 w,
                 "{pad}        s{i}_{c} = s{i}_{c} + ({}) * e;",
