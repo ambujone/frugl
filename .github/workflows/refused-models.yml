@@ -1,0 +1,22 @@
+name: refused models
+
+# The new text models of Hugging Face that `frugl new` does not take, each Monday.
+# The table is the summary of the run.
+on:
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    if: github.repository == 'ambujone/frugl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p frugl-cli
+      - run: python3 scripts/refused-models.py >> "$GITHUB_STEP_SUMMARY"
