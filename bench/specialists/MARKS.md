@@ -120,6 +120,10 @@ numbers as above for all other rows. The marks hold: 47% below the operators and
 of 20 beaten. For the sum of all 20, the operators without their mean miss are now
 better than the model. Public texts use the corrected numbers.
 
+On every 6th day of the test year (29,081 hours), chronos-3-synth-small gets 3.451
+without training on these rows, the trees 2.704, the operators 4.282 and the model
+2.248 to 2.283.
+
 ## The third job: the power use of European countries
 
 Written on 2026-12-27 before any of its data was read. It takes the place of the
