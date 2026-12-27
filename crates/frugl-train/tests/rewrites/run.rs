@@ -11,7 +11,7 @@ use frugl_interp::{Float, Tensor, compute};
 use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, ReduceOp, TensorType};
 use frugl_sched::{
     Access, Arena, Attention, BufKind, BufferId, Conv, ConvOf, Fetch, Gemm, Inst, Kernel,
-    KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix, Pass,
+    KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix, Pass, Way,
 };
 use std::collections::HashMap;
 
@@ -119,6 +119,9 @@ pub fn run(g: &Graph, p: &KernelProgram, layout: &Layout, known: Known) -> Resul
     for k in p.refresh.iter().chain(&p.kernels) {
         m.kernel(k).map_err(|e| format!("`{}`: {e}", k.label))?;
     }
+    if !m.on_way.is_empty() {
+        return Err("nothing waits for a copy to host memory".into());
+    }
     let outputs = p.outputs.iter().map(|(n, b)| (n.clone(), *b));
     let kept = frugl_interp::persistents(g).zip(&p.persistent);
     let all = outputs.chain(kept.map(|((q, ..), b)| (name(g, q).to_string(), *b)));
@@ -218,6 +221,8 @@ struct Machine<'a> {
     limits: bool,
     outer: Races,
     inner: Races,
+    /// The copies back to host memory that go on, `(from, to)`.
+    on_way: Vec<(BufferId, BufferId)>,
 }
 
 /// Every index over `extents`, the last one fastest.
@@ -256,6 +261,7 @@ impl<'a> Machine<'a> {
             limits,
             outer: Races::default(),
             inner: Races::default(),
+            on_way: Vec::new(),
         }
     }
 
@@ -328,7 +334,21 @@ impl<'a> Machine<'a> {
         Ok(v.clamp(0.0, n as f64) as usize)
     }
 
+    /// Whether two buffers share memory.
+    fn shares(&self, a: BufferId, b: BufferId) -> bool {
+        let end = |x: BufferId| self.addr[x.index()] + self.p.buffer(x).bytes();
+        self.addr[a.index()] < end(b) && self.addr[b.index()] < end(a)
+    }
+
     fn kernel(&mut self, k: &Kernel) -> Result<(), String> {
+        for &(from, to) in &self.on_way {
+            let (reads, writes) = (k.reads(), k.writes());
+            let touches = |of: &[BufferId], b| of.iter().any(|&x| self.shares(x, b));
+            let lands = matches!(&k.body, KernelBody::Fetch(f) if f.way == Way::Landed);
+            if !lands && (touches(&writes, from) || touches(&reads, to) || touches(&writes, to)) {
+                return Err("uses what a copy to host memory still moves".into());
+            }
+        }
         match &k.body {
             KernelBody::Loop(l) => self.nest(l),
             KernelBody::Gemm(g) => self.gemm(g),
@@ -534,11 +554,7 @@ impl<'a> Machine<'a> {
                 self.write(g.c.buf, e as isize, junk())?;
             }
         }
-        let shares = |a: BufferId, b: BufferId| {
-            let end = |x: BufferId| self.addr[x.index()] + self.p.buffer(x).bytes();
-            self.addr[a.index()] < end(b) && self.addr[b.index()] < end(a)
-        };
-        if [g.a.buf, g.b.buf].iter().any(|&x| shares(x, g.c.buf)) {
+        if [g.a.buf, g.b.buf].iter().any(|&x| self.shares(x, g.c.buf)) {
             return Err("C shares memory with an operand".into());
         }
         Ok(())
@@ -570,6 +586,25 @@ impl<'a> Machine<'a> {
     }
 
     fn fetch(&mut self, f: &Fetch) -> Result<(), String> {
+        match f.way {
+            Way::ToGpu => {}
+            Way::ToHost => {
+                self.on_way.push((f.from, f.to));
+                for i in 0..self.p.buffer(f.from).elems {
+                    let v = self.read(f.from, i as isize)?;
+                    self.write(f.to, (f.first + i) as isize, v)?;
+                }
+                return Ok(());
+            }
+            Way::Landed => {
+                let n = self.on_way.len();
+                self.on_way.retain(|&c| c != (f.from, f.to));
+                return match self.on_way.len() < n {
+                    true => Ok(()),
+                    false => Err("no such copy is on its way".into()),
+                };
+            }
+        }
         let n = self.p.buffer(f.to).elems;
         let Some(rows) = f.rows else {
             for i in 0..n {

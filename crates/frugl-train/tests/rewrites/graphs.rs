@@ -12,13 +12,15 @@ use frugl_ir::{
     UnaryOp, text,
 };
 use frugl_plan::{
-    Allow, Fit, FitError, fit_for, plan_for, prepare, rewrite, store_params, update_in_place,
+    Allow, Fit, FitError, fit_for, plan_for, prepare, prepare_waiting, rewrite, store_params,
+    update_in_place,
 };
-use frugl_sched::{Iota, KernelBody, KernelProgram, Target, fuse_attention, schedule_for};
+use frugl_sched::{Iota, KernelBody, KernelProgram, Layout, Target, fuse_attention, schedule_for};
 use frugl_train::{Kv, Replies, Weights, step_options};
 use std::sync::Arc;
 
 /// The sizes of a small model and what is special about it.
+
 #[derive(Clone, Copy, Debug)]
 struct Model {
     batch: usize,
@@ -640,6 +642,12 @@ fn weights_in_bf16() {
                 let p = schedule_for(&stored, t).map_err(|e| e.to_string())?;
                 let got = run::run(&stored, &p, &plan_for(&p, t).layout, &how.known)?;
                 want.retain(|x| got.iter().any(|y| y.0 == x.0));
+                // A param that trains is rounded again where the step stores it.
+                for (_, new) in want.iter_mut().filter(|x| small(&x.0) && !plant) {
+                    for x in new {
+                        *x = term::cast(DType::F32, DType::BF16, *x);
+                    }
+                }
                 how.same(&g, &want, &got)
                     .map_err(|e| format!("{t:?} {m:?}: {e}"))?;
                 Ok(g.params.iter().any(|p| small(&p.name)))
@@ -671,12 +679,20 @@ fn weights_in_bf16() {
     rule.end();
 }
 
-/// Fails unless the kernels of `after` leave the bits that those of `before`
-/// do, the same step without a value in main memory.
+/// Fails unless the kernels of `after`, whose values wait in main memory,
+/// leave the bits that those of `before` do, also with copies that start
+/// early and land late.
 fn moved(how: &How, g: &Graph, before: &Fit, after: &Fit) -> Result<(), String> {
     term::start(how.rules);
-    let run = |f: &Fit| run::run(g, &f.program, &f.plan.layout, &how.known);
-    how.same(g, &run(before)?, &run(after)?)
+    let want = run::run(g, &before.program, &before.plan.layout, &how.known)?;
+    let same = |p: &KernelProgram, layout: &Layout| {
+        how.same(g, &want, &run::run(g, p, layout, &how.known)?)
+    };
+    same(&after.program, &after.plan.layout)?;
+    let names = frugl_plan::waiting(&after.program);
+    let early = prepare_waiting(&after.graph, Target::Cuda, &names, 1 << 30);
+    let (p, _, plan) = early.map_err(|e| e.to_string())?;
+    same(&p, &plan.layout).map_err(|e| format!("early: {e}"))
 }
 
 /// Frozen weights that wait in host memory are those that the kernels read.
