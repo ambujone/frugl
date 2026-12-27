@@ -548,8 +548,18 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         Job::Fields => ("text", "fields"),
         Job::Answers | Job::Tiny => ("question", "answer"),
     };
-    let mut rows = Vec::new();
+    let decided = match o.job {
+        Job::Answers | Job::Tiny => decisions(&table, text, &labels),
+        Job::Labels | Job::Fields => None,
+    };
+    let (mut rows, mut refused) = (Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
+        if let Some((_, _, yes)) = &decided
+            && !yes.contains(line)
+        {
+            refused.push(*line);
+            continue;
+        }
         let mut problem = |what: String| bad.push(Bad { line: *line, what });
         if cells.iter().all(|c| cell(c).is_some_and(|c| c.is_empty())) {
             problem("the row is empty".into());
@@ -584,27 +594,117 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
     }
     let shown: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let mut from = format!(
+        "the {asked} from {:?}, the {given} from {}",
+        table.names[text],
+        crate::list(&shown)
+    );
     // A file with one sheet leaves no doubt.
-    let mut place = match table.sheet {
-        Some((name, 1..)) => format!(". This is the sheet {name:?}"),
-        _ => String::new(),
-    };
+    if let Some((name, 1..)) = &table.sheet {
+        from += &format!(". This is the sheet {name:?}");
+    }
     if let Some(line) = table.names_at {
-        place += &format!(". Line {line} names the columns, so nothing above it is a row");
+        from += &format!(". Line {line} names the columns, so nothing above it is a row");
+    }
+    if let (Some((column, good, yes)), false) = (decided, refused.is_empty()) {
+        let name = &table.names[column];
+        if yes.is_empty() {
+            return Err(format!(
+                "{name:?} accepts no row of {}, so there is no answer to learn. Write {good} \
+                 there for the good ones, or take the column out to learn every row",
+                o.data
+            ));
+        }
+        from += &format!(
+            ". Left out {} that {name:?} does not accept",
+            super::rows_on(&refused)
+        );
     }
     Ok(Found {
         rows,
         bad,
         over: table.over,
-        from: format!(
-            "the {asked} from {:?}, the {given} from {}{place}",
-            table.names[text],
-            crate::list(&shown)
-        ),
+        from,
         system: None,
         fields: names.iter().map(|n| n.to_string()).collect(),
         others: table.names.len() > labels.len() + 1,
     })
+}
+
+/// Names of a column that says yes or no to an answer, and what a yes in it
+/// means.
+const DECISIONS: [(&str, bool); 8] = [
+    ("accepted", true),
+    ("accept", true),
+    ("approved", true),
+    ("approve", true),
+    ("rejected", false),
+    ("reject", false),
+    ("refused", false),
+    ("declined", false),
+];
+
+/// The column of `table` that says which answers were accepted, the word for
+/// a good one and the lines of the accepted rows. Its name says it and cells
+/// are yes or no, or cells of any column such as `status` are both `approved`
+/// and `rejected`. A row with another word, such as `pending`, is not accepted.
+fn decisions<'a>(
+    table: &'a Table,
+    text: usize,
+    labels: &[usize],
+) -> Option<(usize, &'a str, HashSet<usize>)> {
+    let word = |list: &[(&str, bool)], cell: &str| {
+        (list.iter())
+            .find(|w| w.0.eq_ignore_ascii_case(cell))
+            .map(|w| w.1)
+    };
+    let plain = [
+        ("yes", true),
+        ("y", true),
+        ("true", true),
+        ("1", true),
+        ("1.0", true),
+        ("no", false),
+        ("n", false),
+        ("false", false),
+        ("0", false),
+        ("0.0", false),
+    ];
+    let column = |c: usize| {
+        let named = word(&DECISIONS, &table.names[c]);
+        let (mut yes, mut no, mut filled) = (HashSet::new(), false, 0);
+        let (mut others, mut counts) = (HashSet::new(), false);
+        for (line, cells) in &table.rows {
+            let cell = cell(&cells[c]).unwrap_or_else(|| cells[c].tojson());
+            if cell.is_empty() {
+                continue;
+            }
+            filled += 1;
+            let plain = || Some(word(&plain, &cell)? == named?);
+            match word(&DECISIONS, &cell).or_else(plain) {
+                Some(true) => _ = yes.insert(*line),
+                Some(false) => no = true,
+                None => {
+                    counts |= cell.parse::<f64>().is_ok();
+                    others.insert(cell);
+                }
+            }
+        }
+        // A column `rejected` can hold the worse answer, one of them "No", and
+        // `accepted` can count people.
+        let is = match named {
+            Some(_) => (no || !yes.is_empty()) && !counts && others.len() * 2 < filled,
+            None => no && (others.is_empty() || !yes.is_empty()),
+        };
+        let good = match named {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "approved",
+        };
+        is.then_some((c, good, yes))
+    };
+    let free = |c: &usize| *c != text && !labels.contains(c);
+    (0..table.names.len()).filter(free).find_map(column)
 }
 
 /// The JSON object of a row's fields. An empty one is "".
