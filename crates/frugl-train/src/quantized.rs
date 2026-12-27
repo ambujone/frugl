@@ -117,9 +117,19 @@ fn groups(v: &Json) -> impl Iterator<Item = &Json> {
     groups.iter().map(|g| &g.1)
 }
 
+/// Whether the weights are stored after a rotation, as SpinQuant and QuIP do.
+/// The model undoes it with matrices that are not part of its weights.
+fn transformed(v: &Json) -> bool {
+    v.get("transform_config")
+        .is_some_and(|t| groups(t).next().is_some())
+}
+
 /// The name that `v`, the field of a config that [`known`] refuses, gives the
 /// format of its weights.
 pub(crate) fn format_name(v: &Json) -> Option<&str> {
+    if transformed(v) {
+        return Some("compressed-tensors with a `transform_config`");
+    }
     let odd = groups(v).find(|g| !float_group(g));
     let names = ["format", "quant_algo", "quant_method", "mode"];
     (odd.and_then(|g| g.get("format")?.as_str()))
@@ -134,7 +144,8 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
     if let Some(method) = v.get("quant_method") {
         // Inkling 2 gives no groups.
         if matches!(method.as_str(), Some("modelopt" | "compressed-tensors")) {
-            return groups(v).all(float_group)
+            return !transformed(v)
+                && groups(v).all(float_group)
                 && (groups(v).next().is_some()
                     || v.get("quant_algo").and_then(Json::as_str) == Some("NVFP4"));
         }
@@ -1104,6 +1115,22 @@ mod tests {
                     "config_groups": {{"a": {{{four}}}, "b": {{{ints}}}}}"#
                 ),
                 Some("pack-quantized"),
+            ),
+            (
+                format!(
+                    r#""quant_method": "compressed-tensors", "transform_config": {{}},
+                    "config_groups": {{"a": {{{eight}}}}}"#
+                ),
+                None,
+            ),
+            // The matrices that turn the weights back are not among them.
+            (
+                format!(
+                    r#""quant_method": "compressed-tensors", "transform_config":
+                    {{"config_groups": {{"u": {{"type": "hadamard", "apply": []}}}}}},
+                    "config_groups": {{"a": {{{eight}}}}}"#
+                ),
+                Some("compressed-tensors with a `transform_config`"),
             ),
             (
                 r#""quant_method": "compressed-tensors""#.into(),
