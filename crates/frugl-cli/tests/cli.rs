@@ -9233,16 +9233,20 @@ fn export_check_ends_all_that_llama_server_started() {
     );
     let late = std::thread::spawn(|| std::fs::read_to_string(late).unwrap());
     std::fs::write(&script, text).unwrap();
+    fake_program(&dir, "ollama", r#"echo "$@" >> "$0.log""#);
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let search = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .env("PATH", search)
         .args(["export", &path("export.frugl"), "--load", &path("tiny.ck")])
-        .args(["-o", &path("tiny.gguf"), "--gguf"])
+        .args(["-o", &path("tiny.gguf"), "--ollama"])
         .args(["--check", &path("prompts.jsonl")])
         .output()
         .unwrap();
     let e = String::from_utf8(run.stderr).unwrap();
+    // Ollama does not get a file that failed.
+    let asked = std::fs::read_to_string(dir.join("ollama.log")).unwrap_or_default();
+    assert!(!asked.contains("create"), "{asked}");
     let want = "error: llama-server stopped with exit status 3. Its last lines:\nno such model\n";
     assert!(e.ends_with(want), "{e}");
     // The pipe closes when the last process that has it ends.

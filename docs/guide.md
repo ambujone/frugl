@@ -3887,7 +3887,7 @@ Things to know:
 
 - frugl computes in f32 and the file holds f16 or less. llama.cpp also rounds what
   it multiplies with matrices in bf16, q8 and q4. That is where the rounding
-  comes from. With `--ollama` frugl answers with the values in the small file, so
+  comes from. frugl answers with the values in the file, so
   the check compares the two programs and the score says what the rounding costs.
 - frugl asks llama.cpp for replies without thinking and with the date in
   Llama 3's template, as `frugl chat` writes them. On its own `llama-server`

@@ -243,24 +243,22 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             say(&format!("merged {line}"));
         }
         say(&format!("wrote {}", out.display()));
+        let loads = modelfile.as_ref().map(|m| m.0).filter(|_| ollama);
         if let Some((path, text)) = modelfile {
             match named {
                 true => frugl_train::write_bytes(path, text.as_bytes())?,
                 false => frugl_train::write_own(path, text.as_bytes())?,
             }
             say(&format!("wrote {}", path.display()));
-            if ollama {
-                say(&ollama::load(&ollama_name(&stem(out)), path));
-            }
         }
-        // What the small file holds, for as long as each needs it.
+        // What the file holds, for as long as each needs it.
         let held = |bf16| t.gguf_params(t.open_from(load)?, merge, &gguf, out, bf16);
         if let Some(check) = check {
-            let params = match bits.is_some() {
-                true => held(false)?,
-                false => crate::sample::open_params(&t, load)?,
-            };
-            check.run(&t, params, out, weights)?;
+            check.run(&t, held(false)?, out, weights)?;
+        }
+        // Ollama gets no file that failed the check.
+        if let Some(path) = loads {
+            say(&ollama::load(&ollama_name(&stem(out)), path));
         }
         // Last, so that Ctrl-C leaves out nothing else.
         if ollama {
