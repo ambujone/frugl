@@ -6,7 +6,7 @@ use crate::help::unknown_option;
 use crate::job::{ends_in, lines, read_text};
 use crate::options::{Common, check_output, check_writable};
 use crate::program::program_dir;
-use crate::right::{label_tokens, meaning, reply_tokens};
+use crate::right::{fields, label_tokens, meaning, reply_tokens};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
 use crate::{file_error, list, score, shell_arg};
 use frugl_front::Module;
@@ -401,6 +401,17 @@ impl Progress {
             eprintln!("{} of {} texts are done", self.done, self.of);
         }
     }
+}
+
+/// Whether the answers of `chats` are all labels or all fields and each stands
+/// after one message. The model then knows a new text only by itself.
+pub fn alone(chats: &[Conversation]) -> bool {
+    let users = |c: &Conversation| c.messages.iter().filter(|m| m.role == Role::User).count();
+    let answers: Vec<&str> = (chats.iter())
+        .filter_map(|c| Some(last_learned(&c.messages)?.0.content.as_str()))
+        .collect();
+    chats.iter().all(|c| users(c) == 1)
+        && (crate::right::are_labels(&answers) || answers.iter().all(|a| fields(a).is_some()))
 }
 
 /// The context for prompts of the lengths `prompts` with an answer of up to

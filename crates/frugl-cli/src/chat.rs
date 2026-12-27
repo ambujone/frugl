@@ -5,7 +5,7 @@ use crate::help::unknown_option;
 use crate::options::{Backend, Common, num, parse_image_tokens};
 use crate::program::program_dir;
 use crate::sample::{open_params, with_logits};
-use crate::{file_error, first_lines, hub, kinds, partner, pictures, serve};
+use crate::{file_error, first_lines, hub, kinds, partner, pictures, predict, serve};
 use frugl_front::Module;
 use frugl_train::Device;
 use std::path::Path;
@@ -111,6 +111,9 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
     };
     let params = open_params(&t, &m.load)?;
     let (temperature, seed, device) = (o.temperature, o.seed, o.device());
+    // A model that sorts texts or pulls fields out of them learned each by
+    // itself, so the texts before must not sway its answer.
+    let alone = template.is_some() && learned_alone(&m.program, &m.module, o.data);
     let mut dialog: Box<dyn partner::Partner> = match &template {
         Some(template) => {
             Box::new(t.dialog(template, system, temperature, seed, tokens, device)?)
@@ -143,7 +146,7 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
-        let one = talk(&mut *dialog, logits, cache, t.shape[1], &show)?;
+        let one = talk(&mut *dialog, logits, cache, (t.shape[1], alone), &show)?;
         if let (Some(n), Some(_)) = (one, &template) {
             eprintln!(
                 "note: the model read {n} lines of stdin as one conversation, as each line is a \
@@ -155,6 +158,50 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
     };
     with_logits(&o, &t, params, weights, run)
 }
+
+/// Whether the training file of `program` says that its model reads each text
+/// by itself. A model without such a file reads a conversation.
+fn learned_alone(program: &str, m: &Module, data: Option<&Path>) -> bool {
+    let Some((_, file)) = m.train.as_ref().and_then(|t| t.data.first()) else {
+        return false;
+    };
+    let file = frugl_train::data_path(program_dir(program), data, 0, file);
+    file.is_file() && frugl_train::read_chats(&file).is_ok_and(|c| predict::alone(&c))
+}
+
+/// What a line of the chat is.
+#[derive(PartialEq, Debug)]
+enum Typed<'a> {
+    Message(&'a str),
+    Nothing,
+    Reset,
+    Exit,
+    Help,
+    Image(&'a str),
+    /// No command that there is.
+    Unknown(&'a str),
+}
+
+/// Reads `line`. A person at a terminal gets help for a command that does not
+/// exist and leaves by the words of other programs. From a pipe those are texts.
+fn typed(line: &str, terminal: bool) -> Typed<'_> {
+    let word = |l: &str| l[1..].chars().all(|c| c.is_ascii_alphabetic());
+    match line {
+        "" => Typed::Nothing,
+        "/exit" => Typed::Exit,
+        "/reset" => Typed::Reset,
+        "/help" | "/?" | "help" if terminal => Typed::Help,
+        "/quit" | "/bye" | "exit" | "quit" if terminal => Typed::Exit,
+        _ => match line.strip_prefix("/image ") {
+            Some(file) => Typed::Image(file),
+            None if terminal && line.starts_with('/') && word(line) => Typed::Unknown(line),
+            None => Typed::Message(line),
+        },
+    }
+}
+
+/// The commands of the chat.
+const HELP: &str = "/reset starts over, /exit or Ctrl-D ends the chat.";
 
 /// What the text model reads for `picture`, from `file`. Says so if it was
 /// made smaller.
@@ -393,11 +440,12 @@ impl ChatModel {
 /// gets no answer, such as one too long for the model, gets an empty line
 /// and the error is returned after the last message. Gives the length of
 /// the longest conversation if it came from a pipe and has several messages.
+/// With `alone` each message starts over.
 fn talk(
     dialog: &mut dyn partner::Partner,
     logits: &mut frugl_train::Logits,
     cache: bool,
-    context: usize,
+    (context, alone): (usize, bool),
     look: &dyn Fn(&Path) -> Result<std::sync::Arc<frugl_train::Picture>, String>,
 ) -> Result<Option<usize>, String> {
     use std::io::{BufRead, IsTerminal, Write};
@@ -405,10 +453,16 @@ fn talk(
     let terminal = stdin.is_terminal();
     let mut out = std::io::stdout();
     let io = |e: std::io::Error| format!("stdout: {}", frugl_train::io_message(&e));
+    let help = match alone {
+        true => "/exit or Ctrl-D ends the chat.",
+        false => HELP,
+    };
     if terminal {
-        eprintln!(
-            "Type a message and press Enter. /reset starts over, /exit or Ctrl-D ends the chat."
-        );
+        let what = match alone {
+            true => "text and press Enter. It reads each one by itself.",
+            false => "message and press Enter.",
+        };
+        eprintln!("Type a {what} {help}");
     }
     let mut lines = stdin.lock().lines();
     let (mut at, mut asked, mut unanswered) = (0, 0, Vec::new());
@@ -424,26 +478,38 @@ fn talk(
         at += 1;
         // Notepad starts a file with this mark.
         let line = line.trim_start_matches('\u{feff}').trim();
-        match line {
-            "" => continue,
-            "/exit" => break,
-            "/reset" => {
+        let line = match typed(line, terminal) {
+            Typed::Message(text) => text,
+            Typed::Nothing => continue,
+            Typed::Exit => break,
+            Typed::Reset => {
                 dialog.reset();
                 since = 0;
                 continue;
             }
-            _ => {}
-        }
-        if let Some(file) = line.strip_prefix("/image ") {
-            let shown = look(&pictures::typed_path(file)).and_then(|p| dialog.show(p));
-            match shown {
-                Ok(()) => continue,
-                Err(e) if terminal => {
-                    eprintln!("error: {e}");
-                    continue;
-                }
-                Err(e) => return Err(e),
+            Typed::Help => {
+                eprintln!("{help}");
+                continue;
             }
+            Typed::Unknown(name) => {
+                eprintln!("There is no {name}. {help}");
+                continue;
+            }
+            Typed::Image(file) => {
+                let shown = look(&pictures::typed_path(file)).and_then(|p| dialog.show(p));
+                match shown {
+                    Ok(()) => continue,
+                    Err(e) if terminal => {
+                        eprintln!("error: {e}");
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        };
+        if alone {
+            dialog.reset();
+            since = 0;
         }
         asked += 1;
         since += 1;
@@ -500,4 +566,38 @@ fn talk(
         ));
     }
     Ok(Some(most).filter(|&n| !terminal && n > 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_gets_help_and_a_pipe_gets_answers() {
+        for (line, person, pipe) in [
+            ("/exit", Typed::Exit, Typed::Exit),
+            ("/reset", Typed::Reset, Typed::Reset),
+            (
+                "/image a b.png",
+                Typed::Image("a b.png"),
+                Typed::Image("a b.png"),
+            ),
+            ("/help", Typed::Help, Typed::Message("/help")),
+            ("exit", Typed::Exit, Typed::Message("exit")),
+            ("/clear", Typed::Unknown("/clear"), Typed::Message("/clear")),
+            (
+                "/etc/hosts",
+                Typed::Message("/etc/hosts"),
+                Typed::Message("/etc/hosts"),
+            ),
+            (
+                "exit the car",
+                Typed::Message("exit the car"),
+                Typed::Message("exit the car"),
+            ),
+        ] {
+            assert_eq!(typed(line, true), person);
+            assert_eq!(typed(line, false), pipe);
+        }
+    }
 }
