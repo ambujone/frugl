@@ -149,6 +149,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
         return Ok(());
     }
+    // The text would be part of the file in a pipe.
+    let stream = is_stream(out);
+    let say = |line: &str| match stream {
+        true => eprintln!("{line}"),
+        false => println!("{line}"),
+    };
     // A file under Hugging Face's names, with only the model's tensors,
     // gets the files of the model it started from, so that the directory
     // loads as that model in transformers, Ollama and `frugl chat`, or a
@@ -211,21 +217,21 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         // One tensor of it is in memory at a time.
         let gguf = t.write_gguf(&mut t.open_from(load)?, merge, &model, out, small)?;
         for line in &gguf.merged {
-            println!("merged {line}");
+            say(&format!("merged {line}"));
         }
-        println!("wrote {}", out.display());
+        say(&format!("wrote {}", out.display()));
         if let Some((path, text)) = modelfile {
             match named {
                 true => frugl_train::write_bytes(path, text.as_bytes())?,
                 false => frugl_train::write_own(path, text.as_bytes())?,
             }
-            println!("wrote {}", path.display());
+            say(&format!("wrote {}", path.display()));
             if ollama {
-                println!(
+                say(&format!(
                     "load it in Ollama: ollama create {} -f {}",
                     ollama_name(&stem(out)),
                     crate::app::in_terminal(path)
-                );
+                ));
             }
         }
         // What the small file holds, for as long as each needs it.
@@ -244,12 +250,14 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
                 crate::score::exported(path, src, m, [load, out], o.data, held(true)?)
             };
             match score() {
-                Ok(text) => println!("{text}"),
+                Ok(text) => say(&text),
                 Err(e) => eprintln!("note: the file has no score: {e}"),
             }
         }
         return Ok(());
     }
+    // No folder of a model holds a pipe.
+    let model = model.filter(|_| !stream);
     let params = t.load_from(load)?;
     let mut looped = None;
     // Its other files are not those of a model either.
@@ -263,12 +271,12 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     if merge {
         for line in t.write_merged(&params, out, bf16 == Some(true))? {
-            println!("merged {line}");
+            say(&format!("merged {line}"));
         }
     } else {
         t.write_safetensors(&params, out, hf)?;
     }
-    println!("wrote {}", out.display());
+    say(&format!("wrote {}", out.display()));
     if let Some(model) = model.as_ref().filter(|_| other) {
         eprintln!(
             "note: copied no config.json or tokenizer, because {} is not the config of a model",
@@ -299,6 +307,13 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Whether `out` is no file in a folder, but a pipe, a device or the output of
+/// this command.
+fn is_stream(out: &Path) -> bool {
+    let own = ["/dev/stdout", "/dev/fd", "/proc"];
+    own.iter().any(|p| out.starts_with(p)) || out.metadata().is_ok_and(|m| !m.is_file())
 }
 
 /// Fails if the memory of this computer does not hold the model that a score
