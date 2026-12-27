@@ -3963,20 +3963,21 @@ fn split_bytes(device: Device, linux: bool) -> usize {
 /// `$FRUGL_JOBS` if it is a positive number, or one per performance core,
 /// at most [`MAX_JOBS`].
 pub(crate) fn jobs() -> usize {
-    let given = std::env::var("FRUGL_JOBS")
-        .ok()
-        .and_then(|s| s.parse().ok());
-    match given {
-        Some(n) if n > 0 => n,
-        _ => performance_cores().min(MAX_JOBS),
-    }
+    asked("FRUGL_JOBS").unwrap_or_else(|| performance_cores().min(MAX_JOBS))
+}
+
+/// The environment variable `name` if it is a positive number. Spaces around
+/// it do not count.
+fn asked(name: &str) -> Option<usize> {
+    let n = std::env::var(name).ok()?.trim().parse().ok()?;
+    (n > 0).then_some(n)
 }
 
 /// The threads for large kernels, chosen as `frugl_rt.h` does.
 fn threads() -> usize {
-    let asked = std::env::var("FRUGL_THREADS").ok();
-    let asked = asked.and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0);
-    asked.unwrap_or_else(performance_cores).min(64)
+    asked("FRUGL_THREADS")
+        .unwrap_or_else(performance_cores)
+        .min(64)
 }
 
 /// The performance cores of a Mac, or the CPUs this process may use
@@ -5730,13 +5731,8 @@ impl Fill<'_> {
 /// takes the next task when it is done with one.
 pub(crate) fn in_parallel<T: Send>(tasks: impl Iterator<Item = T>, f: impl Fn(T) + Sync) {
     let tasks: Vec<T> = tasks.collect();
-    let given = std::env::var("FRUGL_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok());
-    let threads = match given {
-        Some(n) if n > 0 => n,
-        _ => std::thread::available_parallelism().map_or(1, |n| n.get()),
-    };
+    let threads = asked("FRUGL_THREADS")
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
     let threads = threads.min(tasks.len());
     let tasks = Mutex::new(tasks.into_iter());
     let next = || tasks.lock().unwrap().next();
@@ -6107,7 +6103,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     /// `--threads 2` sets `FRUGL_THREADS`, which a process of its own reads
-    /// here, since other tests run in this one.
+    /// here, since other tests run in this one. A space before the number
+    /// changes nothing, as in the C.
     #[test]
     fn tasks_run_on_the_threads_that_are_asked_for() {
         const NAME: &str = "native::tests::tasks_run_on_the_threads_that_are_asked_for";
@@ -6115,7 +6112,7 @@ mod tests {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", NAME, "--nocapture"])
                 .env("FRUGL_TEST_COUNTS_THREADS", "1")
-                .env("FRUGL_THREADS", "2")
+                .env("FRUGL_THREADS", " 2")
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
