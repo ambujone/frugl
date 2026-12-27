@@ -21,6 +21,7 @@
 use crate::Attention;
 use frugl_ir::{BinaryOp, CROSS, DType, Init, NodeId, Origin, ReduceOp, UnaryOp};
 use std::fmt;
+use std::sync::Arc;
 
 /// Index of a buffer in [`KernelProgram::buffers`].
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -588,7 +589,9 @@ impl Kernel {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct KernelProgram {
     pub buffers: Vec<Buffer>,
-    pub kernels: Vec<Kernel>,
+    /// Shared, so that a copy of a program copies no kernel. A pass that
+    /// changes one of them copies that one ([`KernelProgram::kernel_mut`]).
+    pub kernels: Vec<Arc<Kernel>>,
     /// Buffer of each graph input, in declaration order.
     pub inputs: Vec<BufferId>,
     /// Buffer of each runtime scalar, in declaration order.
@@ -604,7 +607,7 @@ pub struct KernelProgram {
     /// runs them before its kernels if anything but its own updates wrote a
     /// persistent buffer since the last one. None in steps for other
     /// backends than CUDA.
-    pub refresh: Vec<Kernel>,
+    pub refresh: Vec<Arc<Kernel>>,
     /// The params that wait in host memory and have no place on the GPU. Only
     /// a [`Fetch`] reads them, or with a `cache` only GEMMs that pick
     /// matrices of them. None in steps for other backends than CUDA.
@@ -682,6 +685,11 @@ impl KernelProgram {
         batches.max().unwrap_or(0)
     }
 
+    /// Kernel `i` to change. Other programs that share it keep it as it is.
+    pub fn kernel_mut(&mut self, i: usize) -> &mut Kernel {
+        Arc::make_mut(&mut self.kernels[i])
+    }
+
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
     }
@@ -694,7 +702,7 @@ impl KernelProgram {
         let mut all: Vec<Crossing> = Vec::new();
         for &buf in &self.inputs {
             if let Some(id) = id(&self.buffer(buf).name) {
-                let reads = |k: &Kernel| k.reads().contains(&buf);
+                let reads = |k: &Arc<Kernel>| k.reads().contains(&buf);
                 let at = self.kernels.iter().position(reads);
                 all.push(Crossing {
                     at: at.unwrap_or(self.kernels.len()),
@@ -706,7 +714,7 @@ impl KernelProgram {
         }
         for (name, buf) in &self.outputs {
             if let Some(id) = id(name) {
-                let writes = |k: &Kernel| k.writes().contains(buf);
+                let writes = |k: &Arc<Kernel>| k.writes().contains(buf);
                 all.push(Crossing {
                     at: self.kernels.iter().rposition(writes).map_or(0, |k| k + 1),
                     takes: false,

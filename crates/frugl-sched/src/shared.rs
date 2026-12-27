@@ -25,6 +25,7 @@ use crate::{BufKind, BufferId, Gemm, Kernel, KernelBody, KernelProgram};
 use frugl_ir::{DType, Graph, Node, NodeId, Op, Phase};
 use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
+use std::sync::Arc;
 
 /// Stores the activations that frozen weights multiply in f16 after the loop
 /// that computes them, and lets the GEMMs read them there. `p` is the program of
@@ -83,7 +84,7 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
         after[maker].extend(kernels);
         let mut made: Vec<([f32; 2], BufferId)> = Vec::new();
         for (i, o) in gemms {
-            let KernelBody::Gemm(m) = &mut p.kernels[i].body else {
+            let KernelBody::Gemm(m) = &mut p.kernel_mut(i).body else {
                 unreachable!("kernel {i} is a GEMM")
             };
             let operand = if o == 0 { &mut m.a } else { &mut m.b };
@@ -97,7 +98,7 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
                 made.push((by, f));
                 f
             });
-            if let KernelBody::Gemm(m) = &mut p.kernels[i].body {
+            if let KernelBody::Gemm(m) = &mut p.kernel_mut(i).body {
                 m.factors = Some(f);
             }
         }
@@ -105,7 +106,7 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
     let kernels = std::mem::take(&mut p.kernels);
     for (k, after) in kernels.into_iter().zip(after) {
         p.kernels.push(k);
-        p.kernels.extend(after);
+        p.kernels.extend(after.into_iter().map(Arc::new));
     }
 }
 

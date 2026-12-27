@@ -11,6 +11,7 @@ use frugl_sched::{
     ALIGN, Access, Arena, BufKind, BufferId, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Layout, Limit, LoopNest, Pass, Pick, Reg, Target, schedule, schedule_for,
 };
+use std::sync::Arc;
 
 const GRAPHS: &[(&str, &str)] = &[
     ("mlp", include_str!("../../../docs/compiler/mlp.fgir")),
@@ -224,7 +225,7 @@ fn over_its_operand(body: &str) -> (KernelProgram, Layout, BufferId, BufferId) {
 
 /// The loops of kernel `k`.
 fn loops(p: &mut KernelProgram, k: usize) -> &mut LoopNest {
-    match &mut p.kernels[k].body {
+    match &mut p.kernel_mut(k).body {
         KernelBody::Loop(l) => l,
         _ => panic!("k{k} is no loop"),
     }
@@ -328,7 +329,7 @@ fn verifier_rejects_a_kernel_that_reads_what_it_wrote_over() {
     let mut store = loops(&mut q, 1).passes[0].stores[0].clone();
     store.access.buf = twin;
     loops(&mut q, 1).passes[0].stores.push(store);
-    let KernelBody::Gemm(g) = &mut q.kernels[2].body else {
+    let KernelBody::Gemm(g) = &mut q.kernel_mut(2).body else {
         panic!("a matmul is a GEMM")
     };
     g.a.buf = twin;
@@ -359,7 +360,7 @@ fn verifier_rejects_uses_of_a_buffer_that_was_written_over() {
     ];
     for set in uses {
         let mut q = p.clone();
-        let KernelBody::Gemm(g) = &mut q.kernels[2].body else {
+        let KernelBody::Gemm(g) = &mut q.kernel_mut(2).body else {
             panic!("a matmul is a GEMM")
         };
         set(g, limit, pick);
@@ -370,7 +371,7 @@ fn verifier_rejects_uses_of_a_buffer_that_was_written_over() {
     let mut q = p.clone();
     loads(&mut q, |a| a.buf = y);
     let mut again = q.kernels.remove(1);
-    let KernelBody::Loop(l) = &mut again.body else {
+    let KernelBody::Loop(l) = &mut Arc::make_mut(&mut again).body else {
         panic!("an exp is a loop")
     };
     l.passes[0].limit = Some(limit);
@@ -457,7 +458,7 @@ fn verifier_rejects_a_sum_into_a_buffer_that_nothing_filled() {
 
     // A GEMM that adds to its result.
     let (mut p, layout, ..) = over_its_operand("%y = exp(%h) : f32[8,8]\n");
-    let KernelBody::Gemm(g) = &mut p.kernels[2].body else {
+    let KernelBody::Gemm(g) = &mut p.kernel_mut(2).body else {
         panic!("a matmul is a GEMM")
     };
     g.beta = 1.0;
@@ -854,7 +855,7 @@ fn only_copies_read_host_memory() {
         .unwrap();
 
     let mut past = p.clone();
-    let KernelBody::Fetch(f) = &mut past.kernels[copy].body else {
+    let KernelBody::Fetch(f) = &mut past.kernel_mut(copy).body else {
         unreachable!()
     };
     let window = f.to;
@@ -865,7 +866,7 @@ fn only_copies_read_host_memory() {
     let mut direct = p.clone();
     let w = p.host[0];
     for k in &mut direct.kernels[copy + 1..] {
-        k.rename(window, w);
+        Arc::make_mut(k).rename(window, w);
     }
     let e = verify(&direct, &plan.layout).unwrap_err();
     assert!(e.0.contains("waits on the host"), "{e}");
@@ -973,7 +974,7 @@ fn rows_copied_from_host_memory_are_those_of_the_schedule() {
     let (from, ..) = prepare(&g, Target::Cuda).unwrap();
     let (p, ..) = prepare_waiting(&g, Target::Cuda, &["e".into()], 0).unwrap();
     verify_order(&p, &from).unwrap();
-    let copy = |k: &Kernel| matches!(&k.body, KernelBody::Fetch(f) if f.rows.is_some());
+    let copy = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.rows.is_some());
     let at = p.kernels.iter().position(copy).unwrap();
     let KernelBody::Fetch(fetch) = &p.kernels[at].body else {
         unreachable!()
@@ -988,7 +989,7 @@ fn rows_copied_from_host_memory_are_those_of_the_schedule() {
         let mut r = rows;
         change(&mut r);
         move |q: &mut KernelProgram| {
-            let KernelBody::Fetch(f) = &mut q.kernels[at].body else {
+            let KernelBody::Fetch(f) = &mut q.kernel_mut(at).body else {
                 unreachable!()
             };
             f.rows = Some(r);
@@ -1000,7 +1001,7 @@ fn rows_copied_from_host_memory_are_those_of_the_schedule() {
     refused("the rows of another input", &with(&|r| r.at = other));
     let reader = next(&p, at, to, false);
     refused("the row after", &|q| {
-        let KernelBody::Loop(l) = &mut q.kernels[reader].body else {
+        let KernelBody::Loop(l) = &mut q.kernel_mut(reader).body else {
             unreachable!()
         };
         let mut reads = l.passes.iter_mut().flat_map(Pass::accesses_mut);
@@ -1018,7 +1019,7 @@ fn a_state_that_keeps_its_value_is_taken() {
     let from = schedule(&text::parse(src).unwrap()).unwrap();
     let mut p = from.clone();
     update_in_place(&mut p);
-    let own = |k: &Kernel| !k.reads().is_empty() && k.reads() == k.writes();
+    let own = |k: &Arc<Kernel>| !k.reads().is_empty() && k.reads() == k.writes();
     assert!(p.kernels.iter().any(own));
     verify_order(&p, &from).unwrap();
 }
@@ -1044,7 +1045,7 @@ fn an_update_that_loads_the_old_value_too_late_is_refused() {
                %y = softmax(%x) : f32[4]\nupdate s = %y\n";
     let mut from = schedule(&text::parse(src).unwrap()).unwrap();
     let s = from.persistent[0];
-    let KernelBody::Loop(l) = &mut from.kernels[0].body else {
+    let KernelBody::Loop(l) = &mut from.kernel_mut(0).body else {
         panic!("a softmax is a loop")
     };
     // The last pass loads the state in place of the exps.
@@ -1058,7 +1059,7 @@ fn an_update_that_loads_the_old_value_too_late_is_refused() {
     load.unwrap().buf = s;
     let mut p = from.clone();
     let y = p.kernels[0].writes()[0];
-    p.kernels[0].rename(y, s);
+    p.kernel_mut(0).rename(y, s);
     p.kernels.truncate(1);
     let e = verify_order(&p, &from).unwrap_err();
     assert!(e.0.contains("k0 `softmax"), "{e}");
@@ -1076,7 +1077,7 @@ fn two_stores_in_one_state_are_refused() {
     let t = BufferId(from.buffers.len() as u32);
     let y = from.kernels[0].writes()[0];
     from.buffers.push(from.buffer(y).clone());
-    let KernelBody::Loop(l) = &mut from.kernels[0].body else {
+    let KernelBody::Loop(l) = &mut from.kernel_mut(0).body else {
         panic!("a softmax is a loop")
     };
     // The exps have a buffer of their own and the result is stored in
@@ -1093,7 +1094,7 @@ fn two_stores_in_one_state_are_refused() {
     }
     for loads in [true, false] {
         if !loads {
-            let KernelBody::Loop(l) = &mut from.kernels[0].body else {
+            let KernelBody::Loop(l) = &mut from.kernel_mut(0).body else {
                 unreachable!()
             };
             for (_, inst) in &mut l.passes[2].insts {
@@ -1103,10 +1104,10 @@ fn two_stores_in_one_state_are_refused() {
             }
         }
         let mut p = from.clone();
-        p.kernels[0].rename(y, s);
+        p.kernel_mut(0).rename(y, s);
         p.kernels.truncate(1);
         verify_order(&p, &from).unwrap();
-        p.kernels[0].rename(t, s);
+        p.kernel_mut(0).rename(t, s);
         let e = verify_order(&p, &from).unwrap_err();
         assert!(e.0.contains("k0 `softmax"), "loads: {loads}, {e}");
     }

@@ -25,6 +25,7 @@ use frugl_sched::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use support::*;
 
 /// Largest relative error accepted between C and the interpreter.
@@ -1329,7 +1330,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
     assert_eq!(limited(&p), 3);
     let mut full = p.clone();
     for k in &mut full.kernels {
-        match &mut k.body {
+        match &mut Arc::make_mut(k).body {
             KernelBody::Gemm(g) => (g.n_limit, g.k_limit) = (None, None),
             KernelBody::Loop(l) => l.passes.iter_mut().for_each(|pass| pass.limit = None),
             KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {}
@@ -2035,7 +2036,7 @@ fn thread_count_does_not_change_results() {
     // Kernels that run the same loops on other buffers share a function.
     let pooled = c.matches("frugl_parallel(").count();
     assert!(pooled > 20, "{pooled}");
-    let loops = |k: &&Kernel| matches!(k.body, KernelBody::Loop(_));
+    let loops = |k: &&Arc<Kernel>| matches!(k.body, KernelBody::Loop(_));
     let (kernels, functions) = (
         p.kernels.iter().filter(loops).count(),
         (c.lines())

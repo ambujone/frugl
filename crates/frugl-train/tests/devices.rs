@@ -15,6 +15,7 @@ use frugl_train::{
     COptions, Checkpoint, Device, Keep, Log, Run, RunOptions, Saves, Trainer, Weights,
 };
 use std::path::Path;
+use std::sync::Arc;
 use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -371,7 +372,8 @@ fn attention_in_parts_trains_on_two_devices_as_on_one() {
     let new = || mute(Trainer::from_texts(&m, &[&text]).unwrap());
     // The matmuls that run for two of the four heads.
     let parts = |p: &frugl_sched::KernelProgram| {
-        let two = |k: &&frugl_sched::Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.batch == 2);
+        let two =
+            |k: &&Arc<frugl_sched::Kernel>| matches!(&k.body, KernelBody::Gemm(g) if g.batch == 2);
         p.kernels.iter().filter(two).count()
     };
     let copies = on(new(), 2).fit_for(None, Cuda).unwrap();
@@ -581,7 +583,7 @@ fn a_batch_runs_the_gemms_of_the_step() {
     let gemms = |g: &frugl_ir::Graph| {
         let (p, ..) = frugl_plan::prepare(g, Target::Cuda).unwrap();
         (p.kernels.into_iter())
-            .filter_map(|k| match k.body {
+            .filter_map(|k| match &k.body {
                 KernelBody::Gemm(g) => {
                     let shape = (g.batch, g.m, g.n, g.k, g.ta, g.tb, g.alpha, g.beta);
                     Some(format!(
@@ -618,7 +620,7 @@ fn a_batch_sums_each_gradient_when_it_is_made() {
         Target::Cuda,
     )
     .unwrap();
-    let sums = |k: &frugl_sched::Kernel| {
+    let sums = |k: &Arc<frugl_sched::Kernel>| {
         (k.writes().iter()).any(|b| p.buffer(*b).name.starts_with("accumulate.grad."))
     };
     let first = p.kernels.iter().position(sums).unwrap();

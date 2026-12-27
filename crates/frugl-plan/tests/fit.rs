@@ -11,6 +11,7 @@ use frugl_plan::{
 use frugl_sched::{BufKind, Kernel, KernelBody, KernelProgram, Target, schedule};
 use std::borrow::Cow;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 fn step(src: &str) -> Graph {
@@ -794,7 +795,7 @@ fn updates_wait_for_gradients_that_are_joined_for_cuda() {
     cuda.graph.validate().unwrap();
     assert_eq!(cuda.in_place.done, cuda.in_place.total);
     let gemms = |f: &Fit| {
-        let gemm = |k: &&Kernel| matches!(k.body, KernelBody::Gemm(_));
+        let gemm = |k: &&Arc<Kernel>| matches!(k.body, KernelBody::Gemm(_));
         f.program.kernels.iter().filter(gemm).count()
     };
     // Each layer saves 2 of the 3 products with the matrices, 2 of their
@@ -802,7 +803,7 @@ fn updates_wait_for_gradients_that_are_joined_for_cuda() {
     assert_eq!(gemms(&gpu) - gemms(&cuda), 2 * 6);
     let kernels = &cuda.program.kernels;
     for layer in ["1", "0"] {
-        let of = |k: &Kernel| {
+        let of = |k: &Arc<Kernel>| {
             let scope = &k.origin.scope;
             scope.starts_with("update/a") && scope.ends_with(&format!(".{layer}"))
         };

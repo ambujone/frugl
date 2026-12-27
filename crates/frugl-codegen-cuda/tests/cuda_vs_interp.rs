@@ -41,6 +41,7 @@ use run::{compare, interpret, scalar, sums_are_exact};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use support::*;
 
@@ -1160,7 +1161,7 @@ fn a_prompt_runs_its_attention_as_one_kernel() {
         let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
         let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
         assert_eq!(p.kernels.iter().filter(|k| fused(k)).count(), 1, "{name}");
-        let gemm = |k: &Kernel| matches!(k.body, KernelBody::Gemm(_));
+        let gemm = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Gemm(_));
         assert!(!p.kernels.iter().any(gemm), "{name}");
         check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
     }
@@ -1214,7 +1215,7 @@ fn a_prompt_keeps_the_small_weights_beside_a_large_one() {
         let g = text::parse(case.src).unwrap();
         g.validate().unwrap();
         let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
-        let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
+        let fused = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Attention(_));
         assert!(p.kernels.iter().any(fused), "{name}");
         check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
     }
@@ -1235,7 +1236,7 @@ fn a_prompt_over_a_param_keeps_its_kernels() {
     g.validate().unwrap();
     for wait in [&[][..], &["v".to_string()]] {
         let (p, ..) = prepare_waiting(&g, Target::Cuda, wait, 0).unwrap();
-        let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
+        let fused = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Attention(_));
         assert!(!p.kernels.iter().any(fused));
     }
 }
@@ -2083,7 +2084,7 @@ fn copies_from_host_memory_arrive_in_time() {
         let g = text::parse(src).unwrap();
         let names = ["e", "w"].map(String::from);
         let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 1 << 20).unwrap();
-        let rows = |k: &Kernel| match &k.body {
+        let rows = |k: &Arc<Kernel>| match &k.body {
             KernelBody::Fetch(f) => f.rows.map(|r| (r.bound, p.buffer(f.to).elems)),
             _ => None,
         };
@@ -2918,11 +2919,13 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         strides: vec![1],
         index: None,
     };
-    let kernel = |body, label: &str| Kernel {
-        body,
-        label: label.into(),
-        origin: Default::default(),
-        nodes: Vec::new(),
+    let kernel = |body, label: &str| {
+        Arc::new(Kernel {
+            body,
+            label: label.into(),
+            origin: Default::default(),
+            nodes: Vec::new(),
+        })
     };
     p.kernels.push(kernel(
         KernelBody::Loop(LoopNest {
@@ -3404,7 +3407,7 @@ fn gemms_stop_at_limits_from_inputs() {
             let buf = BufferId(p.buffers.len() as u32 - 1);
             p.inputs.push(buf);
             let limit = Some(Limit { buf, offset: 1 });
-            let KernelBody::Gemm(g) = &mut p.kernels.last_mut().unwrap().body else {
+            let KernelBody::Gemm(g) = &mut Arc::make_mut(p.kernels.last_mut().unwrap()).body else {
                 unreachable!()
             };
             if along_k {

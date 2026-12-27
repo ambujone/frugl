@@ -11,6 +11,7 @@
 use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{BufKind, Buffer, BufferId, KernelBody, KernelProgram, Pick};
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// The tables of a program in host memory as C, and the calls that bring what
 /// its GEMMs pick to the GPU.
@@ -107,9 +108,10 @@ pub fn through_cache(p: &mut KernelProgram, addr: &mut Vec<u64>) -> Cache {
     // The picks whose slots the GPU holds.
     let mut now: Option<(Pick, usize, usize)> = None;
     for (i, k) in p.kernels.iter_mut().enumerate() {
-        if let KernelBody::Gemm(g) = &mut k.body
+        if let KernelBody::Gemm(g) = &k.body
             && let Some(at) = tables.iter().position(|t| t.buf == g.b.buf)
             && let Some(pick) = g.pick
+            && let KernelBody::Gemm(g) = &mut Arc::make_mut(k).body
         {
             let first = g.b.offset / tables[at].elems;
             let this = (pick, g.batch, first);

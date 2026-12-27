@@ -10,6 +10,7 @@ use frugl_sched::{
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Bytes before the persistent arena. The first `int` is the step status.
 const HEADER_BYTES: u64 = 64;
@@ -576,7 +577,7 @@ impl<'a> Model<'a> {
         )
         .unwrap();
         // Only a model with convolutions compiles their code.
-        let conv = |k: &Kernel| matches!(k.body, KernelBody::Conv(_));
+        let conv = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Conv(_));
         let conv = match self.p.kernels.iter().any(conv) {
             true => "#define FRUGL_CONV\n",
             false => "",

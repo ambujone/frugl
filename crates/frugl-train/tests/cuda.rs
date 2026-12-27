@@ -20,6 +20,7 @@ use frugl_train::{
     Batch, COptions, Device, Draw, Feed, Kv, Log, Lora, NewOptions, Rng, Run, RunOptions, Sampler,
     Sampling, Saved, SavedData, TokenSampling, Trainer, Weights, hf_program,
 };
+use std::sync::Arc;
 use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -634,7 +635,7 @@ fn a_prefill_stores_no_zeros_past_the_cache() {
     };
     assert_eq!(zeros(&p), 0);
     for k in &mut p.kernels {
-        if let frugl_sched::KernelBody::Gemm(g) = &mut k.body {
+        if let frugl_sched::KernelBody::Gemm(g) = &mut Arc::make_mut(k).body {
             g.k_limit = None;
         }
     }
@@ -761,8 +762,9 @@ fn a_prompt_reads_shared_heads_and_windows_in_one_kernel() {
         let kv = t.kv.as_ref().unwrap();
         let count = |g| {
             let (p, ..) = frugl_plan::prepare(g, Target::Cuda).unwrap();
-            let one =
-                |k: &&frugl_sched::Kernel| matches!(k.body, frugl_sched::KernelBody::Attention(_));
+            let one = |k: &&Arc<frugl_sched::Kernel>| {
+                matches!(k.body, frugl_sched::KernelBody::Attention(_))
+            };
             p.kernels.iter().filter(one).count()
         };
         (count(&kv.prefill), count(&kv.step))
@@ -1982,7 +1984,8 @@ fn joined_adapters_train_as_in_c() {
     let gathered = ("  steps", "  accumulate 2;\n  clip_grad_norm 1.0;\n  steps");
     let gemms = |t: &Trainer, target: Target| {
         let p = frugl_sched::schedule_for(&t.step, target).unwrap();
-        let gemm = |k: &&frugl_sched::Kernel| matches!(k.body, frugl_sched::KernelBody::Gemm(_));
+        let gemm =
+            |k: &&Arc<frugl_sched::Kernel>| matches!(k.body, frugl_sched::KernelBody::Gemm(_));
         p.kernels.iter().filter(gemm).count()
     };
     // The first layer has no gradient of the value, as the embeddings are

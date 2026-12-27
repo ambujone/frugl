@@ -4,6 +4,7 @@
 use frugl_ir::{BinaryOp, DType, Origin, ReduceOp};
 use frugl_kernels::Step;
 use frugl_sched::*;
+use std::sync::Arc;
 
 fn at(buf: u32, offset: usize, strides: &[isize]) -> Access {
     Access {
@@ -65,12 +66,12 @@ fn run(nest: LoopNest, threads: usize, data: &[Vec<f32>]) -> Vec<Vec<f32>> {
     };
     let program = KernelProgram {
         buffers: data.iter().map(buffer).collect(),
-        kernels: vec![Kernel {
+        kernels: vec![Arc::new(Kernel {
             body: KernelBody::Loop(nest),
             label: String::new(),
             origin: Origin::default(),
             nodes: Vec::new(),
-        }],
+        })],
         inputs: Vec::new(),
         scalars: Vec::new(),
         outputs: Vec::new(),

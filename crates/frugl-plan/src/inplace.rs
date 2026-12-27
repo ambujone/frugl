@@ -2,6 +2,7 @@
 
 use frugl_sched::{Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, Limit, Matrix};
 use std::fmt;
+use std::sync::Arc;
 
 /// How many updates [`update_in_place`] made in place.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
@@ -326,7 +327,7 @@ fn retarget(p: &mut KernelProgram, copy: &UpdateCopy, users: &[usize]) {
         }
     };
     for &k in users {
-        match &mut p.kernels[k].body {
+        match &mut p.kernel_mut(k).body {
             KernelBody::Loop(l) => {
                 l.passes
                     .iter_mut()
@@ -382,7 +383,7 @@ fn drop_buffers(p: &mut KernelProgram, dropped: &[BufferId]) {
         *b = new[b.index()];
     };
     for k in p.kernels.iter_mut().chain(&mut p.refresh) {
-        match &mut k.body {
+        match &mut Arc::make_mut(k).body {
             KernelBody::Loop(l) => {
                 l.passes
                     .iter_mut()

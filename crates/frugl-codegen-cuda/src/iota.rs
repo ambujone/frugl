@@ -14,6 +14,7 @@
 
 use frugl_ir::DType;
 use frugl_sched::{Inst, Iota, Kernel, KernelBody, KernelProgram, LoopNest, Reg};
+use std::sync::Arc;
 
 /// True if `l` touches the buffer of `io` only in loads that [`Iota::walks`]
 /// folds, into registers of the type it stores.
@@ -61,7 +62,7 @@ fn folded(io: &Iota, l: &LoopNest) -> LoopNest {
 
 /// `p` without the iotas that every reader can take from a loop index.
 pub fn fold(p: &KernelProgram) -> KernelProgram {
-    let mut kernels: Vec<Option<Kernel>> = p.kernels.iter().cloned().map(Some).collect();
+    let mut kernels: Vec<Option<Arc<Kernel>>> = p.kernels.iter().cloned().map(Some).collect();
     for (at, k) in p.kernels.iter().enumerate() {
         let Some(io) = Iota::of(p, k) else { continue };
         // A kernel before the iota would read what an earlier step left.
@@ -86,7 +87,8 @@ pub fn fold(p: &KernelProgram) -> KernelProgram {
             if let KernelBody::Loop(l) = &other.body
                 && other.reads().contains(&io.buf)
             {
-                other.body = KernelBody::Loop(folded(&io, l));
+                let body = KernelBody::Loop(folded(&io, l));
+                Arc::make_mut(other).body = body;
             }
         }
         kernels[at] = None;

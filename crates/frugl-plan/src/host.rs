@@ -21,6 +21,7 @@ use frugl_sched::{
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// What waits in host memory in a planned step.
 #[derive(Clone, PartialEq, Debug)]
@@ -205,7 +206,7 @@ pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
                     origin: k.origin.clone(),
                     ..from.clone()
                 });
-                p.kernels.push(Kernel {
+                p.kernels.push(Arc::new(Kernel {
                     label: format!("fetch {}", p.buffers[b.index()].name),
                     body: KernelBody::Fetch(Fetch {
                         from: b,
@@ -215,13 +216,14 @@ pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
                     }),
                     origin: k.origin.clone(),
                     nodes: Vec::new(),
-                });
+                }));
                 *window = Some((read, rows, to));
             }
             let (w, _, to) = window.as_ref().unwrap();
+            let k = Arc::make_mut(&mut k);
             match (&mut k.body, rows) {
                 (KernelBody::Loop(l), Some(r)) => read_in_order(l, b, r.at),
-                _ => shift(&mut k, b, w.start),
+                _ => shift(k, b, w.start),
             }
             k.rename(b, *to);
         }

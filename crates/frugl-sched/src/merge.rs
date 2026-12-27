@@ -14,6 +14,7 @@
 //! moments and then the param in three such kernels, becomes one.
 
 use crate::{Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pass};
+use std::sync::Arc;
 
 /// The loads and stores of a kernel, with true for stores.
 type Accesses<'k> = Vec<(&'k Access, bool)>;
@@ -26,7 +27,7 @@ pub fn merge(
     addr: &[u64],
     elementwise: impl Fn(&Kernel) -> bool,
 ) -> KernelProgram {
-    let mut kernels: Vec<Kernel> = Vec::new();
+    let mut kernels: Vec<Arc<Kernel>> = Vec::new();
     // Extents of the last merged kernel and the accesses of its parts.
     let mut open: Option<(Vec<usize>, Accesses)> = None;
     for k in &p.kernels {
@@ -43,7 +44,7 @@ pub fn merge(
                 })
             })
         {
-            let last = kernels.last_mut().unwrap();
+            let last = Arc::make_mut(kernels.last_mut().unwrap());
             if let KernelBody::Loop(l) = &last.body
                 && !l.passes[0].inner.is_empty()
             {

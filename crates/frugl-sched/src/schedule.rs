@@ -1600,12 +1600,13 @@ impl Sched<'_> {
     }
 
     fn push(&mut self, src: &Src, label: String, body: KernelBody) {
-        self.p.kernels.push(Kernel {
+        let k = Kernel {
             body,
             label,
             origin: src.origin.clone(),
             nodes: src.nodes.clone(),
-        });
+        };
+        self.p.kernels.push(k.into());
     }
 
     /// An elementwise kernel over `ty.shape`: `body` computes the value of

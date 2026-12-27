@@ -74,9 +74,9 @@ pub fn fuse_attention(p: &mut KernelProgram) -> bool {
             let mut nodes = Vec::new();
             // From the last on, so that each index stays right.
             for &i in &scores {
-                nodes.splice(..0, p.kernels.remove(i).nodes);
+                nodes.splice(..0, p.kernels.remove(i).nodes.iter().copied());
             }
-            let k = &mut p.kernels[at - scores.len()];
+            let k = p.kernel_mut(at - scores.len());
             nodes.append(&mut k.nodes);
             k.label = format!("attention f32[{},{},{}]", a.batch, a.m, a.n);
             k.nodes = nodes;
