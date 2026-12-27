@@ -1426,6 +1426,22 @@ $ frugl train digits.frugl
 error: train.safetensors: row 42 of `label`, counted from 0, holds 10, but `cross_entropy` has 10 classes. Write a number from 0 to 9
 ```
 
+`frugl predict` asks the trained model about new rows:
+
+```
+frugl predict line.frugl --load line.ck new.safetensors -o out.safetensors
+```
+
+`out.safetensors` gets one `f32` array, `predicted`, with a row for each row of
+`new.safetensors` in the same order. The prediction is the value that the loss compares
+with a column: the logits of a `cross_entropy` or what the loss subtracts from the
+column. So the new file needs `x` and no `y`. A weight for each row, a `where`, a
+quantile loss or the loss for several labels changes nothing about that. If the loss
+reads parts of one array, such as a mean and a variance, you get the whole array.
+Dropout is off and every row counts, also if `B` does not divide their number: the
+first rows of the file fill the last batch. A model that mixes the rows of a batch, as a
+batch norm does, gives answers that depend on the other rows in it.
+
 [Your own columns](guide.md#your-own-columns) in the guide has the columns and the
 loss of ten common tasks.
 
