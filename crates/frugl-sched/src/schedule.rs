@@ -1489,10 +1489,10 @@ fn check_dtypes(g: &Graph, target: Target) -> Result<(), SchedError> {
             return unsupported(format!("`{}`", p.name), &p.ty);
         }
     }
-    // Optimizer state may be stored in i8, as codes the step reads back, the
-    // rest of a param in bf16 and a KV cache in f16.
+    // Optimizer state may be stored in i8, as codes the step reads back, and
+    // the rest of a param in bf16 and a KV cache in f16.
     for s in &g.states {
-        if narrow(s.ty.dtype) && !matches!(s.ty.dtype, DType::I8 | DType::F16 | DType::BF16) {
+        if narrow(s.ty.dtype) && !matches!(s.ty.dtype, DType::I8 | DType::F16) {
             return unsupported(format!("`{}`", s.name), &s.ty);
         }
     }
