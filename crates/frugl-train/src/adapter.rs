@@ -397,11 +397,15 @@ impl Trainer {
         let at = |e: String| Err(format!("{}: {e}", path.display()));
         let updates = updates(&self.fwd).unwrap_or_default();
         let Some(saved) = st.meta(SCALE_KEY) else {
-            return match is_peft(st) {
+            let own = |u: &Update| st.get(&self.fwd.params[u.a.param].name).is_some();
+            return match is_peft(st) || updates.iter().any(own) {
                 false => Ok(()),
                 true => at(format!(
-                    "its metadata has no `{SCALE_KEY}`, which says how its run scaled LoRA. \
-                     Train it again and save it with this frugl"
+                    "frugl 0.5.13 or older saved this LoRA without its scale (`{SCALE_KEY}` in \
+                     the metadata), so this frugl does not load it. Train it again, or write the \
+                     whole model with frugl 0.5.14: `frugl export PROGRAM --load {} -o \
+                     whole.safetensors`",
+                    path.display()
                 )),
             };
         };
