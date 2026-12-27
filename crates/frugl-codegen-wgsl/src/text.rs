@@ -85,11 +85,12 @@ pub fn kernel(p: &KernelProgram, addr: &[u64], l: &LoopNest, launch: Launch) -> 
         places: 0,
     };
     match launch {
-        Launch::Each => w.in_order(&[&l.outer[..], &l.passes[0].inner[..]].concat(), 0),
+        Launch::Each => w.in_order(&[&l.outer[..], &l.passes[0].inner[..]].concat()),
         Launch::Rows => w.rows(),
         Launch::Scatter => w.scatter(),
-        Launch::Threads => w.in_order(&l.outer, 0),
-        Launch::Serial => w.in_order(&[], l.outer.len()),
+        Launch::Threads => w.in_order(&l.outer),
+        Launch::Scan => w.in_order(&l.outer[..l.outer.len() - l.ordered]),
+        Launch::Serial => w.in_order(&[]),
     }
     (w.w, at)
 }
@@ -269,9 +270,8 @@ impl Writer<'_> {
     }
 
     /// One invocation per iteration of `split`, which are the first loops. It
-    /// runs `outer` more loops, the passes and what is left of their inner
-    /// loops in order.
-    fn in_order(&mut self, split: &[usize], outer: usize) {
+    /// runs the other loops and the passes in order.
+    fn in_order(&mut self, split: &[usize]) {
         let l = self.l;
         self.main(split.iter().product(), true);
         self.digits("  ", "t", split, 0);
@@ -280,7 +280,7 @@ impl Writer<'_> {
             writeln!(w, "{pad}for (var i{k} = 0; i{k} < {n}; i{k}++) {{").unwrap();
             pad.push_str("  ");
         };
-        for (k, &n) in l.outer.iter().enumerate().take(outer) {
+        for (k, &n) in l.outer.iter().enumerate().skip(split.len()) {
             open(&mut self.w, &mut pad, k, n);
         }
         for pass in &l.passes {
