@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks models of 82 of the 139 rewrites of frugl with Z3.
+"""Checks models of 82 of the 140 rewrites of frugl with Z3.
 
     pip install z3-solver==5.5.0
     cargo build --release
@@ -642,8 +642,16 @@ def _(inside=True):
     ok = [first >= 0, p != q, p >= 0, q >= 0, first <= x, x <= last, first <= y, y <= last]
     ok += [last < size] if inside else [size >= 1]
     b, stride, off = ints("b stride off")
+    far1, a1, d1, d2, step, part = ints("far1 a1 d1 d2 step part")
     return [
         ("parts are apart", ok, p * size + x != q * size + y),
+        (
+            # Loops that divide into d1 and d2 parts: `Reach::of` looks at how
+            # far apart the parts of each loop are, `step` for the last one.
+            "parts are equally far apart",
+            [far1 == a1 * step, part == d1 * a1 + d2],
+            d1 * far1 + d2 * step == part * step,
+        ),
         ("a batch of a part", [n >= 1] + within((b, n)), off + (p * n) * stride + b * stride == off + (p * n + b) * stride),
         (
             "every batch is in one part",

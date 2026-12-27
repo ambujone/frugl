@@ -121,7 +121,7 @@ softmax-keeps-exps bits shapes
 
 scatter-by-place bits shapes
   if: on a GPU
-  code: crates/frugl-sched/src/schedule.rs added_to
+  code: crates/frugl-sched/src/schedule.rs node
   test: crates/frugl-train/tests/rewrites/kernels.rs scatter_by_place
 
 scatter-by-matmul close shapes
@@ -162,6 +162,7 @@ scale-by-matmul close shapes
 
 f16-operands close shapes
   if: on CUDA with f16 matmuls
+  code: crates/frugl-sched/src/shared.rs args in_f16
   code: crates/frugl-sched/src/half.rs copy factors first fit fits halve keep kept kernel new_reg of
   code: crates/frugl-sched/src/half.rs scale_of stored stores temp tops_in tops_name tops_of value
   code: crates/frugl-sched/src/half.rs weights
@@ -170,6 +171,7 @@ f16-operands close shapes
 
 move-a-kernel bits proved
   if: the kernels that it passes neither make what it reads nor touch what it stores
+  code: crates/frugl-plan/src/inplace.rs copy_early
   code: crates/frugl-sched/src/near.rs gather of
   test: crates/frugl-sched/tests/schedule.rs kernels_that_read_the_same_values_are_neighbors_on_cuda
 
@@ -192,8 +194,10 @@ rows-in-one-kernel bits proved
 
 attention-in-parts bits proved
   if: a part starts at 0, ends before the next part and all parts are equally far apart
+  code: crates/frugl-sched/src/parts.rs digits gcd inner inside iterations runs_in ways
   code: crates/frugl-sched/src/parts.rs split large of part extents loops shift matrices in_parts never_in_parts scores
   test: crates/frugl-sched/tests/schedule.rs the_heads_of_one_sequence_are_split_on_cuda
+  test: crates/frugl-sched/src/parts.rs parts_run_each_iteration_once
 
 one-copy-for-two bits shapes
   if: only copies in the same order read the value after the first
@@ -227,7 +231,7 @@ rows-in-pieces bits proved
   test: crates/frugl-train/tests/pieces.rs a_loss_read_twice_in_pieces_is_exact
 
 weights-in-bf16 close shapes
-  if: each param is rounded to bf16 where it is stored, only when asked for or to fit a budget
+  if: each param is rounded to bf16 where it is stored, also after its update, only when asked for or to fit a budget
   code: crates/frugl-plan/src/lower.rs lower push replay store_params quantizable
   test: crates/frugl-train/tests/rewrites/graphs.rs weights_in_bf16
 
@@ -238,6 +242,7 @@ state-in-8-bits close open
   test: crates/frugl-plan/tests/int8.rs codes_match_the_step
 
 values-in-main-memory bits shapes
+  code: crates/frugl-plan/src/host.rs copied fetch land_late like put_back states
   code: crates/frugl-plan/src/host.rs by_cost elems fmt index_load may_wait names of operations
   code: crates/frugl-plan/src/host.rs picked read_in_order seconds shift start_early tables
   code: crates/frugl-plan/src/host.rs wait_on_host waits
@@ -460,6 +465,11 @@ sums-in-two-levels close shapes
   if: a sum of more than 4096 squares
   code: crates/frugl-autodiff/src/gather.rs sum_squares
   test: crates/frugl-train/tests/rewrites/graphs.rs sums_in_two_levels
+
+param-with-its-rest close open
+  if: params stored in bf16 with what that rounds off in f16, which `frugl new --weights bf16` writes
+  code: crates/frugl-autodiff/src/template.rs build_template_step_with
+  test: crates/frugl-train/tests/full.rs the_rest_keeps_small_updates
 
 two-cards bits shapes
   code: crates/frugl-autodiff/src/cards.rs backward card_graph cut hold homes read
@@ -736,3 +746,11 @@ no-rewrite
   code: crates/frugl-codegen-metal/src/lib.rs columns describe emit emit_with groups inner launch
   code: crates/frugl-codegen-metal/src/lib.rs launches placement scatters
   code: crates/frugl-codegen-wgsl/src/lib.rs emit inner launch prelude scatters workgroups
+  code: crates/frugl-codegen-cuda/src/lib.rs free_slot
+  code: crates/frugl-plan/src/bound.rs close of
+  code: crates/frugl-plan/src/fit.rs drop fit_with learn loaded_bytes look no_larger transient up_to
+  code: crates/frugl-plan/src/host.rs waiting
+  code: crates/frugl-plan/src/pack.rs add best layout least new of root smallest_gap
+  code: crates/frugl-plan/src/remat.rs without_scope
+  code: crates/frugl-sched/src/kir.rs each_read each_write kernel_mut
+  code: crates/frugl-sched/src/schedule.rs values
