@@ -83,6 +83,19 @@ examples/injection-test/run.sh mail.csv    # your own table
 <sub>Sources: each folder has the numbers with the model and the test. The minutes are from a Linux
 server with 4 processor cores and no graphics card.</sub>
 
+## Forecast tomorrow's power demand
+
+**2.3% error against 4.5% of the grid operators' own forecasts.** A model of 124 KB forecasts the 20
+largest operators of the United States, hour by hour. Train it on a CPU or give it your own meters.
+
+```sh
+python3 examples/grid/grid.py fetch
+frugl train examples/grid/grid.frugl --save examples/grid/grid.safetensors
+python3 examples/grid/grid.py tomorrow
+```
+
+[Forecast your own demand](grid)
+
 ## Fit a model in 324 bytes of RAM
 
 **It tells from six readings if a machine fails.** You train on your laptop and get one C file for a

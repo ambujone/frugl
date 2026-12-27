@@ -10,7 +10,7 @@ Every forecast is made at 7:00 in the morning of the day before, in local
 standard time. It reads the demand up to 5:00 and the weather forecast that was
 public then. Needs numpy and safetensors.
 """
-import csv, datetime as dt, http.client, io, os, pathlib, queue, re, subprocess, sys, threading, time, urllib.request
+import csv, datetime as dt, http.client, io, os, pathlib, queue, re, shutil, subprocess, sys, threading, time, urllib.request
 import numpy as np
 from safetensors.numpy import load_file, save_file
 
@@ -28,8 +28,19 @@ HEAD = re.compile(rb"(?m)^ ?(\S+) +NBM +(?:V\S+ +)?NBS GUIDANCE")
 
 # ---- the data ----
 
+def check(file, columns):
+    """Stops with the line to write if a table has other columns."""
+    with open(file, newline="", encoding="utf-8-sig") as f:
+        head = next(csv.reader(f), [])
+    if not set(columns) <= set(head):
+        sys.exit(f"{file}, line 1: write {','.join(columns)} and not {','.join(head)}")
+
+
 def places(file):
+    check(file, ["name", "hours", "stations"])
     rows = list(csv.DictReader(open(file, newline="", encoding="utf-8-sig")))
+    if len(rows) > 20:
+        sys.exit(f"{file} has {len(rows)} places. Write up to 20, or a larger N in grid.frugl and here")
     return [(r["name"], int(r["hours"]), r["stations"].split()) for r in rows]
 
 
@@ -315,28 +326,35 @@ def write(folder, sealed=SEALED, end=END):
 # ---- the results ----
 
 def predict(folder, rows, load):
-    frugl, out = os.environ.get("FRUGL", "frugl"), folder / "predicted.safetensors"
-    subprocess.run([frugl, "predict", str(HERE / "grid.frugl"), "--load", str(load), str(rows), "-o", str(out)], check=True)
+    frugl, out = shutil.which(os.environ.get("FRUGL", "frugl")), folder / "predicted.safetensors"
+    if not frugl:
+        sys.exit("frugl is not installed or not on the path. Install it or write FRUGL=/path/to/frugl before the command")
+    if not os.path.exists(load):
+        sys.exit(f"{load} is missing. Train it: frugl train {HERE / 'grid.frugl'} --save {load}")
+    subprocess.run([frugl, "predict", str(HERE / "grid.frugl"), "--load", str(load), str(rows), "-o", str(out)], check=True,
+                   stdout=subprocess.DEVNULL)
     return load_file(out)["predicted"]
 
 
 def error(guess, truth, days):
     e, t = np.abs(guess - truth)[:, days], truth[:, days]
     ok = np.isfinite(e)
-    return 100 * e[ok].sum() / t[ok].sum()
+    return 100 * e[ok].sum() / t[ok].sum() if ok.any() else np.nan
 
 
 def score(folder, load):
     t = table(folder)
     days = np.array([SEALED <= d < END for d in t.days])
     guess = t.back(load_file(folder / "test.safetensors"), predict(folder, folder / "test.safetensors", load))
-    ok = np.isfinite(guess) & np.isfinite(t.truth) & np.isfinite(t.operator)
+    ok = np.isfinite(guess) & np.isfinite(t.truth)
+    if np.isfinite(t.operator).any():   # the same hours for both
+        ok &= np.isfinite(t.operator)
     truth, last = np.where(ok, t.truth, np.nan), np.full(t.demand.shape, np.nan)
     last[:, 7:] = t.demand[:, :-7]
     print("error in percent of the demand   model  operator  last week")
-    for b, name in enumerate(t.names):
-        print(f"{name:30s} {error(guess[b:b+1], truth[b:b+1], days):7.2f} {error(t.operator[b:b+1], truth[b:b+1], days):9.2f} {error(last[b:b+1], truth[b:b+1], days):10.2f}")
-    print(f"{'all of them':30s} {error(guess, truth, days):7.2f} {error(t.operator, truth, days):9.2f} {error(last, truth, days):10.2f}")
+    for name, b in [(n, slice(b, b + 1)) for b, n in enumerate(t.names)] + [("all of them", slice(None))]:
+        m, o, w = (error(x[b], truth[b], days) for x in (guess, t.operator, last))
+        print(f"{name:30s} {m:7.2f} {o:9.2f} {w:10.2f}".replace("nan", "  -"))
 
 
 def tomorrow(folder, load):
@@ -365,6 +383,7 @@ def main():
         (folder / "places.csv").write_text(pathlib.Path(where).read_text())
         w = places(folder / "places.csv")
         if rest:
+            check(rest[0], ["time", "name", "demand"])
             (folder / "demand.csv").write_text(pathlib.Path(rest[0]).read_text())
         else:
             fetch_demand({p[0] for p in w}, folder / "demand.csv")
