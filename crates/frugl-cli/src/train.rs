@@ -214,14 +214,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
     };
     let steps = steps.ok_or("the train block has no `steps`, pass --steps N")?;
-    let link = match (hosts, joins) {
-        (true, _) => Some(together::host(|to| say_join(path, args, to))?),
-        (_, Some(to)) => Some(together::join(to)?),
-        _ => None,
-    };
-    if link.is_some() {
-        say!("the other computer is here");
-    }
     // The checks of a sealed run come before any data is read.
     let seal = match sealed {
         Some(file) => {
@@ -558,9 +550,14 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         None => what(resume.as_mut().map(|r| &mut r.params))?,
         Some(_) => Saves::All,
     };
-    // Open the log before the long part, so that a bad path fails first.
+    // Open the log before the long part, so that a bad path fails first. The
+    // log that is there stays until the run starts.
     let log = log
-        .map(|p| std::fs::File::create(p).map_err(|e| file_error(p, &e)))
+        .map(|p| {
+            let mut to = std::fs::OpenOptions::new();
+            let to = to.write(true).create(true).truncate(false).open(p);
+            to.map_err(|e| file_error(p, &e))
+        })
         .transpose()?;
     let ends = starts.iter().skip(1).copied().chain([args.len()]);
     let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
@@ -619,6 +616,22 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             }
             _ => None,
         };
+        // Both read their files first. So a missing one is named before somebody
+        // walks to the other computer, and does not use up the code.
+        let link = match (hosts, joins) {
+            (true, _) => Some(together::host(|to| say_join(path, args, to))?),
+            (_, Some(to)) => Some(together::join(to)?),
+            _ => None,
+        };
+        if link.is_some() {
+            say!("the other computer is here");
+        }
+        // A pipe has no length.
+        if let Some(log) = &report.log
+            && log.metadata().is_ok_and(|m| m.is_file())
+        {
+            (log.set_len(0)).map_err(|e| format!("--log: {}", frugl_train::io_message(&e)))?;
+        }
         let engine = if native {
             Engine::Native(&o, rows)
         } else if f32 {
