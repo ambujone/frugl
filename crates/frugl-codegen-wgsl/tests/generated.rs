@@ -3,18 +3,19 @@
 //! rewrite the golden file. The tests of `frugl build --target webgpu` in
 //! `frugl-cli` run the kernels.
 
-use frugl_codegen_wgsl::emit;
+use frugl_codegen_wgsl::{emit, prelude, spirv};
 use frugl_ir::text;
 use frugl_plan::prepare;
 use frugl_sched::Target;
 use std::fmt::Write;
 use std::path::Path;
+use std::process::Command;
 
 #[test]
 fn a_step_with_momentum_is_unchanged() {
     let src = include_str!("../../frugl-codegen-metal/tests/graphs/momentum.fgir");
     let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
-    let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
+    let gpu = emit(&p, &plan.layout);
     let mut got = String::new();
     for k in &gpu.kernels {
         let (pipeline, workgroups) = (k.pipeline, k.workgroups);
@@ -42,7 +43,7 @@ fn a_large_i32_is_exact() {
     let src = "input a: i32[2]\n%a = input(a) : i32[2]\n%n = const(16777217.0) : i32[2]\n\
                %e = eq(%a, %n) : bool[2]\n%y = cast(%e) : f32[2]\noutput y = %y\n";
     let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
-    let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
+    let gpu = emit(&p, &plan.layout);
     assert!(gpu.pipelines.concat().contains("i32(16777217)"));
 }
 
@@ -52,11 +53,57 @@ fn a_float_becomes_an_i32_as_in_c() {
     let src = "input a: f32[2]\n%a = input(a) : f32[2]\n%i = cast(%a) : i32[2]\n\
                %y = cast(%i) : f32[2]\noutput y = %y\n";
     let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
-    let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
+    let gpu = emit(&p, &plan.layout);
     let text = gpu.pipelines.concat();
     let main = &text[text.find("fn main").unwrap()..];
     assert!(
         main.contains("frugl_int(r") && main.contains("= f32(r"),
         "{main}"
     );
+}
+
+/// Every kernel of a program with each kind of kernel and of helper is SPIR-V
+/// that `spirv-val` accepts, for the version of Vulkan that frugl asks for.
+#[test]
+fn the_validator_accepts_the_spirv() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = std::env::temp_dir();
+    let graphs = [
+        "momentum",
+        "norm",
+        "rows",
+        "tanh",
+        "kv_write",
+        "kv_chunk_f16",
+        "quant_tiles",
+    ]
+    .map(|g| format!("frugl-codegen-metal/tests/graphs/{g}.fgir"))
+    .into_iter()
+    .chain(
+        ["quant", "xent_narrow", "picked"]
+            .map(|g| format!("frugl-codegen-c/tests/graphs/{g}.fgir")),
+    );
+    for (g, path) in graphs.enumerate() {
+        let src = &std::fs::read_to_string(crates.join(path)).unwrap();
+        let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+        for (i, text) in emit(&p, &plan.layout).pipelines.iter().enumerate() {
+            let words = spirv::compile(&format!("{}{text}", prelude(4)));
+            let path = dir.join(format!("frugl-{}-{g}-{i}.spv", std::process::id()));
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            std::fs::write(&path, bytes).unwrap();
+            let out = Command::new("spirv-val")
+                .args(["--target-env", "vulkan1.1"])
+                .arg(&path)
+                .output();
+            std::fs::remove_file(&path).unwrap();
+            match out {
+                Ok(out) => assert!(
+                    out.status.success(),
+                    "{}\n{text}",
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                Err(_) => return eprintln!("skipped, needs `spirv-val` of spirv-tools"),
+            }
+        }
+    }
 }

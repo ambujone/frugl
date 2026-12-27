@@ -431,6 +431,7 @@ pub fn step_name(device: Device) -> &'static str {
     match device {
         Device::Cpu => "C",
         Device::Metal => "Metal",
+        Device::Vulkan => "Vulkan",
         Device::Cuda | Device::CudaEmulated => "CUDA",
     }
 }

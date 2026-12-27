@@ -321,7 +321,7 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
             f.program.persistent.iter().map(of).collect()
         };
         assert_eq!(all(&step), all(&fit), "both steps keep the same tensors");
-        sections.push(("gpu".into(), gpu_step(&fit, src, opt)?.into_bytes()));
+        sections.push(("gpu".into(), gpu_step(&fit, opt).into_bytes()));
     }
     let mut files = vec![
         ("web.h".to_string(), h),
@@ -357,17 +357,9 @@ fn not_on_gpu(src: &str, origin: &Origin, what: &str, instead: &str) -> String {
     format!("{line}--target webgpu does not support {what}: write {instead}")
 }
 
-/// The step `f` for `web/open_gpu.js`, as JSON. `src` is the program.
-fn gpu_step(f: &Fit, src: &str, opt: &Step) -> Result<String, String> {
-    let gpu = frugl_codegen_wgsl::emit(&f.program, &f.plan.layout).map_err(|e| {
-        let instead = match e.dtype {
-            Some(DType::BF16 | DType::F16 | DType::Q8 | DType::Q4) => {
-                "`store f32 for frozen;` in the train block"
-            }
-            _ => "`--target web` instead",
-        };
-        not_on_gpu(src, &e.origin, &e.what, instead)
-    })?;
+/// The step `f` for `web/open_gpu.js`, as JSON.
+fn gpu_step(f: &Fit, opt: &Step) -> String {
+    let gpu = frugl_codegen_wgsl::emit(&f.program, &f.plan.layout);
     let list = |all: Vec<String>| format!("[{}]", all.join(","));
     let at = |b: &BufferId| gpu.addr[b.index()];
     let inputs = (f.graph.inputs.iter().zip(&f.program.inputs))
@@ -394,7 +386,7 @@ fn gpu_step(f: &Fit, src: &str, opt: &Step) -> Result<String, String> {
     });
     let kept = &f.program.persistent;
     let end = |b| (at(b) + f.program.buffer(*b).bytes()).next_multiple_of(4);
-    Ok(format!(
+    format!(
         "{{\"bytes\":{},\"keeps\":{},\"kept\":{},\"inputs\":{},\"scalars\":{},\"loss\":{},\"slots\":{slots},\
          \"prelude\":{},\"pipelines\":{},\"kernels\":{}}}",
         gpu.bytes.next_multiple_of(4),
@@ -406,7 +398,7 @@ fn gpu_step(f: &Fit, src: &str, opt: &Step) -> Result<String, String> {
         quote(&frugl_codegen_wgsl::prelude(slots)),
         list(gpu.pipelines.iter().map(|s| quote(s)).collect()),
         list(kernels.collect()),
-    ))
+    )
 }
 
 /// Tells programs apart in saved models: 16 hex digits of the hash of the

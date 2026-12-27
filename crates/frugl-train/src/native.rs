@@ -45,6 +45,7 @@ use crate::weights::{self, Kept};
 use crate::{
     Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng, RowLogits,
     Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
+    vulkan,
 };
 use frugl_autodiff::MICRO;
 use frugl_codegen_c::{
@@ -194,6 +195,12 @@ fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
         dev if dev.is_null() => Err("this Mac has no Metal device".into()),
         dev => Ok((h, dev)),
     }
+}
+
+/// The graphics card that runs the steps of [`Device::Vulkan`] and the bytes
+/// of its memory, or why there is none.
+pub fn check_vulkan() -> Result<(&'static str, u64), String> {
+    vulkan::card().map(|c| (c.name.as_str(), c.memory))
 }
 
 /// Checks that this machine can build and run the steps of
@@ -409,6 +416,9 @@ pub enum Device {
     /// On an NVIDIA GPU, with CUDA. `nvcc` compiles the step, or NVRTC and
     /// `cc` if there is no `nvcc`.
     Cuda,
+    /// On a graphics card, through Vulkan. The driver of the card compiles the
+    /// kernels, so this needs no other compiler.
+    Vulkan,
     /// The CUDA step compiled as C, which runs the threads of every kernel
     /// one after another on the CPU. It tests the CUDA backend on a machine
     /// without CUDA.
@@ -431,16 +441,16 @@ impl Device {
     pub fn target(self) -> Target {
         match self {
             Device::Cpu => Target::Cpu,
-            Device::Metal => Target::Gpu,
+            Device::Metal | Device::Vulkan => Target::Gpu,
             Device::Cuda | Device::CudaEmulated => Target::Cuda,
         }
     }
 
     /// The dtype that a model serving text keeps its KV cache in: f16 on a
     /// GPU, whose GEMMs read an f16 cache, in half the memory of f32. The C
-    /// GEMMs read only an f32 cache.
+    /// GEMMs read only an f32 cache, and so do those of Vulkan.
     pub fn kv_cache(self) -> DType {
-        match self.target().gpu() {
+        match self.target().gpu() && self != Device::Vulkan {
             true => DType::F16,
             false => DType::F32,
         }
@@ -797,6 +807,7 @@ impl Trainer {
         }
         match device {
             Device::Metal => Err("Metal trains on one GPU".into()),
+            Device::Vulkan => Err("--backend vulkan trains on one graphics card".into()),
             Device::Cuda => {
                 let gpus = cuda_gpus()?.1;
                 // `nvcc` makes code that the driver compiles for any GPU.
@@ -858,9 +869,14 @@ impl Trainer {
         rows: Option<Replies>,
         compiling: Compiling,
     ) -> Result<Compiled, String> {
-        if let (Device::Metal, Some(o)) = (device, &self.typed) {
+        if let (Device::Metal | Device::Vulkan, Some(o)) = (device, &self.typed) {
+            let name = if device == Device::Metal {
+                "Metal"
+            } else {
+                "Vulkan"
+            };
             return Err(format!(
-                "the `step` of optimizer `{o}` declares the type of its param and the Metal backend does not run such a step yet, train with --backend c or --backend cuda"
+                "the `step` of optimizer `{o}` declares the type of its param and the {name} backend does not run such a step yet, train with --backend c or --backend cuda"
             ));
         }
         check_device(device)?;
@@ -870,7 +886,7 @@ impl Trainer {
         {
             let name = |t| match t {
                 Target::Cpu => "the C backend",
-                Target::Gpu => "Metal",
+                Target::Gpu => "Metal and Vulkan",
                 Target::Cuda => "CUDA",
                 Target::CudaF16 { .. } => "CUDA with matmuls in f16",
                 Target::Chip => "a chip",
@@ -941,7 +957,7 @@ impl Trainer {
         // takes seconds for each, so they compile while a GPU trains. On a
         // CPU that would slow the steps down, so the first text waits for them.
         let f16_matmuls = self.f16_matmuls;
-        let later = device != Device::Metal;
+        let later = !matches!(device, Device::Metal | Device::Vulkan);
         let update_model = update.iter().map(|(p, plan)| (UPDATE, p, plan));
         let models = (models.chain(short_models))
             .chain(update_model)
@@ -2960,6 +2976,7 @@ fn check_device(device: Device) -> Result<(), String> {
     match device {
         Device::Metal => check_metal(),
         Device::Cuda => check_cuda(),
+        Device::Vulkan => check_vulkan().map(drop),
         Device::Cpu | Device::CudaEmulated => Ok(()),
     }
 }
@@ -3091,6 +3108,11 @@ fn load<'p>(
         };
         let programs = own::Programs::new(&models, threads(), blas);
         return Ok((Library::Own(programs), false, gemm_lib));
+    }
+    if device == Device::Vulkan {
+        compiling();
+        let programs = vulkan::Programs::new(&models, jobs())?;
+        return Ok((Library::Vulkan(programs), false, GemmLib::Portable));
     }
     let names: Vec<_> = models.iter().map(|m| m.0).collect();
     // The C of a CUDA step runs no GEMM.
@@ -5264,6 +5286,8 @@ enum Code<'a> {
         _lib: PhantomData<&'a Library>,
     },
     Own(&'a Step),
+    /// A step on a graphics card and its commands for the arena.
+    Vulkan(&'a vulkan::Program, vulkan::Recorded),
 }
 
 impl<'a> Model<'a> {
@@ -5324,6 +5348,10 @@ impl<'a> Model<'a> {
                     }
                 }
                 Library::Own(programs) => Code::Own(&programs.get(name)?.step),
+                Library::Vulkan(programs) => {
+                    let p = programs.get(name)?;
+                    Code::Vulkan(p, p.on(arena.on_card()?)?)
+                }
             };
             // The first model makes the CUDA copy of the arena as large as
             // the largest model takes, so that a larger model that shares it later does
@@ -5417,6 +5445,7 @@ impl<'a> Model<'a> {
             // SAFETY: as in `persistent`.
             Code::C { read, .. } => unsafe { read(self.arena.ptr.cast(), i as c_int) },
             Code::Own(step) => self.arena.at(step.persistent()[i]),
+            Code::Vulkan(p, _) => (self.arena).from_card(p.persistent[i], self.persistent[i]),
         };
         self.arena.check(p, self.persistent[i]);
         // SAFETY: as in `persistent`.
@@ -5447,6 +5476,15 @@ impl<'a> Model<'a> {
             // SAFETY: the function is one of the model's, whose arena this is.
             Code::C { data, .. } => unsafe { data(self.arena.ptr.cast(), i as c_int) },
             Code::Own(step) => self.arena.at(step.persistent()[i]),
+            Code::Vulkan(p, _) => {
+                let (at, bytes) = (p.persistent[i], self.persistent[i]);
+                if self.arena.written.get() != Some((at, bytes)) {
+                    self.arena.to_card().unwrap_or_else(|e| panic!("{e}"));
+                }
+                let p = self.arena.from_card(at, bytes);
+                self.arena.written.set(Some((at, bytes)));
+                p
+            }
         };
         self.arena.check(p, self.persistent[i]);
         // SAFETY: the bytes lie in the arena, which starts as zeros and lives
@@ -5470,6 +5508,11 @@ impl<'a> Model<'a> {
     fn move_part(&mut self, i: usize, parts: usize, to: usize, from: usize) -> Result<(), String> {
         let bytes = self.persistent[i] / parts;
         assert!(to < parts && from < parts && to != from);
+        if let Code::Vulkan(p, _) = &self.code {
+            self.arena.to_card()?;
+            let at = |part: usize| p.persistent[i] + (part * bytes) as u64;
+            return self.arena.on_card()?.copy_within(at(from), at(to), bytes);
+        }
         let Some(moves) = self.moves else {
             let part = from * bytes..(from + 1) * bytes;
             self.persistent(i).copy_within(part, to * bytes);
@@ -5604,6 +5647,7 @@ impl<'a> Model<'a> {
             // SAFETY: the function is one of the model's, whose arena this is.
             Code::C { output, .. } => unsafe { output(self.arena.ptr.cast(), i as c_int) },
             Code::Own(step) => self.arena.at(step.outputs()[i]),
+            Code::Vulkan(p, _) => self.arena.from_card(p.outputs[i], bytes),
         };
         self.arena.check(p, bytes);
         // SAFETY: the bytes lie in the arena, aligned. Any four are an f32.
@@ -5697,6 +5741,11 @@ impl<'a> Model<'a> {
                     return (step.run(self.arena.ptr, &inputs, &self.scalars))
                         .map(|loss| loss as f64)
                         .map_err(|_| "the step failed: a token index is out of range".into());
+                }
+                Code::Vulkan(p, commands) => {
+                    self.arena.to_card()?;
+                    let memory = self.arena.on_card()?;
+                    return (p.run(memory, commands, &inputs, &self.scalars)).map(|l| l as f64);
                 }
             };
             let m = self.arena.ptr.cast();
@@ -5992,6 +6041,13 @@ struct Arena {
     /// Frees the copy of the arena in CUDA device memory, which every model
     /// in the arena shares, so the arena frees it and not a model.
     device_copy: Cell<Option<ReleaseFn>>,
+    /// The arena of a graphics card that runs the models through Vulkan.
+    card: OnceCell<vulkan::Memory>,
+    /// The tensor that the caller may have written since, and the card has
+    /// not. All others are on the card.
+    written: Cell<Option<(u64, usize)>>,
+    /// Whether pages hold tensors that came from the card.
+    read: Cell<bool>,
 }
 
 impl Arena {
@@ -6034,6 +6090,9 @@ impl Arena {
             bytes,
             asked,
             device_copy: Cell::new(None),
+            card: OnceCell::new(),
+            written: Cell::new(None),
+            read: Cell::new(false),
         })
     }
 
@@ -6051,6 +6110,45 @@ impl Arena {
             room.is_some_and(|room| bytes <= room) && p.cast::<f32>().is_aligned(),
             "a tensor of the C step is not in its arena"
         );
+    }
+
+    /// The arena on the graphics card, made by the first model that asks.
+    fn on_card(&self) -> Result<&vulkan::Memory, String> {
+        if self.card.get().is_none() {
+            let _ = self.card.set(vulkan::Memory::new(self.asked)?);
+        }
+        Ok(self.card.get().expect("it was just set"))
+    }
+
+    /// Passes the tensor that the caller wrote to the card and gives back the
+    /// pages of the arena, which hold nothing that the card does not.
+    fn to_card(&self) -> Result<(), String> {
+        if let Some((at, bytes)) = self.written.take() {
+            // SAFETY: the bytes lie in the arena and no caller holds them.
+            let from = unsafe { std::slice::from_raw_parts(self.at(at).cast(), bytes) };
+            self.on_card()?.upload(at, from)?;
+            self.discard(at as usize, bytes);
+        }
+        if self.read.take() {
+            self.discard(0, self.bytes);
+        }
+        Ok(())
+    }
+
+    /// The `bytes` at `at` as they are on the card, or as the caller wrote
+    /// them last. The card stopped if it cannot give them.
+    fn from_card(&self, at: u64, bytes: usize) -> *mut c_void {
+        let p = self.at(at);
+        self.check(p, bytes);
+        if self.written.get() != Some((at, bytes)) {
+            // SAFETY: the bytes lie in the arena. Slices of them that a caller
+            // holds came from here since the last step, so they do not change.
+            let to = unsafe { std::slice::from_raw_parts_mut(p.cast(), bytes) };
+            let got = self.on_card().and_then(|c| c.download(at, to));
+            got.unwrap_or_else(|e| panic!("{e}"));
+            self.read.set(true);
+        }
+        p
     }
 
     fn release_device_copy(&self) {
@@ -6171,6 +6269,8 @@ enum Library {
     Loaded(Loaded),
     /// Programs that frugl's own kernels run.
     Own(own::Programs),
+    /// Programs that a graphics card runs through Vulkan.
+    Vulkan(vulkan::Programs),
 }
 
 impl Library {
@@ -6183,7 +6283,9 @@ impl Library {
         match self {
             // SAFETY: the caller vouches for the type.
             Library::Loaded(lib) => unsafe { lib.sym(model, name) },
-            Library::Own(_) => Err(format!("internal error: `{model}` has no `{name}`")),
+            Library::Own(_) | Library::Vulkan(_) => {
+                Err(format!("internal error: `{model}` has no `{name}`"))
+            }
         }
     }
 
@@ -6191,7 +6293,7 @@ impl Library {
     fn take_copies(&mut self) -> Vec<Library> {
         match self {
             Library::Loaded(lib) => (lib.copies.drain(..)).map(Library::Loaded).collect(),
-            Library::Own(_) => Vec::new(),
+            Library::Own(_) | Library::Vulkan(_) => Vec::new(),
         }
     }
 
@@ -6204,6 +6306,7 @@ impl Library {
                 lib.sym::<ArenaBytesFn>(name, "arena_bytes").map(|f| f())
             },
             Library::Own(programs) => Ok(programs.get(name)?.arena_bytes),
+            Library::Vulkan(programs) => Ok(programs.get(name)?.arena_bytes),
         }
     }
 }
