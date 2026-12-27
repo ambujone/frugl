@@ -623,6 +623,9 @@ const MAX_TOP_LOGPROBS: u64 = 20;
 /// part of the reply.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long it may take to send the headers. Others may wait for its place.
+const HEADERS: Duration = Duration::from_secs(10);
+
 /// The most parts of a response that wait for a client to take them, besides
 /// what the system keeps. A client that is further behind is dropped.
 const BEHIND: usize = 1024;
@@ -830,7 +833,7 @@ fn accept(
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
     let _ = conn.set_nodelay(true);
-    let (mut held, end) = (None, Cell::new(Instant::now() + TIMEOUT));
+    let (mut held, end) = (None, Cell::new(Instant::now() + HEADERS));
     let mut timed = Timed {
         conn: &mut conn,
         end: &end,
@@ -2066,11 +2069,13 @@ fn prepare<'m>(
         e.code = Some("context_length_exceeded");
         e
     };
-    let texts = r.messages.iter().map(|m| {
-        let calls = (m.tool_calls.iter()).map(|c| c.name.len() + c.arguments.len());
-        m.content.len() + calls.sum::<usize>()
-    });
-    let bytes = texts.chain(r.tools.iter().map(String::len)).sum::<usize>();
+    let listed = &r.tools[..r.listed];
+    // The template leaves out some of what the messages have, such as earlier
+    // thoughts and spaces around a text.
+    let bytes = match model.template.render(&r.messages, listed, true) {
+        Ok(pieces) => pieces.iter().map(|p| p.0.len()).sum::<usize>(),
+        Err(e) => return refuse(ApiError::new(400, e)),
+    };
     let longest = model.tk.tokens.iter().map(Vec::len).max().unwrap_or(1);
     if !r.count && bytes / longest >= size {
         return refuse(too_long(bytes / longest, " or more"));
@@ -2080,7 +2085,8 @@ fn prepare<'m>(
         let e = format!("frugl serve has no memory left to find the tokens of {bytes} bytes");
         return refuse(ApiError::new(413, e).param("messages"));
     }
-    let listed = &r.tools[..r.listed];
+    // Nothing here learns from the replies.
+    r.messages.iter_mut().for_each(|m| m.learned = false);
     let prompt = match model.accepts().pictures {
         Ok(mark) => {
             // The text around the pictures is made plain here, since what
@@ -2984,6 +2990,10 @@ pub fn fit_serving(
         ]);
         let fits = limit.map_or(String::new(), |b| format!(", fits in {}", budget.text(b)));
         let mut notes = format!("memory plan: {summary}{fits}");
+        if !compiled {
+            notes += "\nnote: --backend interp takes more than this plan, which is that of \
+                      --backend c";
+        }
         if let Some(longest) = longest {
             let why = fit::why(t, longest, limit.is_some());
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
@@ -4215,6 +4225,13 @@ mod tests {
         );
         let out = answer_with(&model, &mut context, &mut Vec::new(), &body, "");
         assert!(out.contains(" tokens or more"), "{out}");
+        // The template leaves out an earlier thought, so it does not count.
+        let body = format!(
+            r#"{{"max_tokens": 1, "messages": [{{"role": "user", "content": "a"}}, {{"role": "assistant", "content": "<think>\n{words}\n</think>\n\nb"}}, {{"role": "user", "content": "c"}}]}}"#
+        );
+        let mut context = Context::new(400, 400, tk.len(), Device::Cpu);
+        let out = answer_with(&model, &mut context, &mut Vec::new(), &body, "");
+        assert!(!out.contains("context_length_exceeded"), "{out}");
     }
 
     /// A reply that may take more tokens than any computer counts ends with
