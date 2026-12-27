@@ -526,3 +526,56 @@ pub fn scores(g: &Graph) -> Vec<bool> {
     }
     marked
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every nest of up to 3 loops of 1 to 4 iterations in up to 16 parts:
+    /// the parts run each iteration once, and [`Reach::of`] finds exactly the
+    /// accesses whose parts are equally far apart.
+    #[test]
+    fn parts_run_each_iteration_once() {
+        let (mut split, mut equal, mut other) = (0, 0, 0);
+        for outer in (0..64).map(|i| [i / 16 + 1, i / 4 % 4 + 1, i % 4 + 1]) {
+            let l = LoopNest {
+                outer: outer.to_vec(),
+                parallel: true,
+                ordered: 0,
+                regs: Vec::new(),
+                passes: Vec::new(),
+            };
+            for parts in 2..=16 {
+                let Some(own) = digits(&l, parts) else {
+                    continue;
+                };
+                split += 1;
+                let all: Vec<_> = (0..parts).map(|p| loops(&l, parts, p).unwrap()).collect();
+                let mut runs = vec![0; outer.iter().product()];
+                for part in &all {
+                    let [a, b, c] = [0, 1, 2].map(|k| part[k].0..part[k].0 + part[k].1);
+                    for (i, j) in a.flat_map(|i| b.clone().map(move |j| (i, j))) {
+                        c.clone()
+                            .for_each(|k| runs[(i * outer[1] + j) * outer[2] + k] += 1);
+                    }
+                }
+                assert!(runs.iter().all(|&n| n == 1), "{outer:?} in {parts}");
+                let dims: Vec<usize> = own.iter().map(|d| d.own).collect();
+                for s in 0..13 * 13 * 13 {
+                    let a = Access {
+                        buf: BufferId(0),
+                        offset: 0,
+                        strides: [s / 169, s / 13 % 13, s % 13].map(|s| s - 4).to_vec(),
+                        index: None,
+                    };
+                    let at = |p: usize| shift(&a, &all[p]);
+                    let step = (0..parts).all(|p| at(p) == p as isize * at(1));
+                    let found = Reach::of(&a, &own, &dims).map(|r| r.step);
+                    assert_eq!(found, step.then(|| at(1)), "{outer:?} in {parts}: {a:?}");
+                    *if step { &mut equal } else { &mut other } += 1;
+                }
+            }
+        }
+        assert!(split > 100 && equal > 1000 && other > 1000);
+    }
+}
