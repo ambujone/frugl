@@ -410,7 +410,7 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
                 Op::Conv2dInputBwd { .. } => (g.ty(n.args[0]), g.ty(n.args[1])),
                 _ => (g.ty(n.args[0]), &n.ty),
             };
-            2 * (y.elems() * w.elems() / w.shape[0]) as u64
+            2 * (y.elems() * (w.elems() / w.shape[0])) as u64
         }
         Op::Softmax | Op::SoftmaxBwd => 5 * out,
         Op::Reduce { .. } => arg(0),
