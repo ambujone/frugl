@@ -8454,6 +8454,53 @@ fn serve_picks_a_context_that_fits() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Where no Ollama answers, so that a test gives no model to that of the
+/// person who runs it.
+const NO_OLLAMA: &str = "127.0.0.1:1";
+
+/// `export --ollama` gives the model to an Ollama that runs and has none of that
+/// name. The line that comes next is the last one to type.
+#[cfg(unix)]
+#[test]
+fn export_gives_the_model_to_ollama() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-create-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    std::fs::remove_file(dir.join("val.jsonl")).unwrap();
+    let list = r#"[ "$1" = list ] && printf 'NAME ID\nTaken:latest 1\n' && exit
+echo "$@" >> "$0.log"
+[ "$2" != bad ] || { echo "Error: no space left" >&2; exit 1; }"#;
+    fake_program(&dir.join("bin"), "ollama", list);
+    let export = |name: &str| {
+        let run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .current_dir(&dir)
+            .args(["export", "export.frugl", "--load", "tiny.ck", "--ollama"])
+            .args(["-o", &format!("{name}.gguf")])
+            .env("PATH", path_with(&dir.join("bin")))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let [out, err] = [run.stdout, run.stderr].map(|t| String::from_utf8(t).unwrap());
+        (out.lines().last().unwrap().to_string(), err)
+    };
+    assert_eq!(export("good").0, "talk to it: ollama run good");
+    for (name, why) in [
+        ("taken", "it has a model of that name already"),
+        ("bad", "Error: no space left"),
+    ] {
+        let (line, err) = export(name);
+        let want = format!("load it in Ollama: ollama create {name} -f {name}.Modelfile");
+        assert_eq!(line, want);
+        let note = format!("note: Ollama did not get the model {name}: {why}\n");
+        assert!(err.contains(&note), "{err}");
+    }
+    let log = std::fs::read_to_string(dir.join("bin/ollama.log")).unwrap();
+    assert_eq!(
+        log,
+        "create good -f good.Modelfile\ncreate bad -f bad.Modelfile\n"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--ollama` writes the GGUF file and its Modelfile and says how to load
 /// them. The Modelfile has all tokens that end a reply in `frugl chat`.
 #[test]
@@ -8465,6 +8512,7 @@ fn export_writes_a_model_for_ollama() {
             .current_dir(&dir)
             .args(["export", "export.frugl", "--load", "tiny.ck", "--ollama"])
             .args(more)
+            .env("OLLAMA_HOST", NO_OLLAMA)
             .output()
             .unwrap()
     };
@@ -8523,6 +8571,7 @@ fn export_writes_a_model_for_ollama() {
             .current_dir(&dir)
             .args(["export", "job.frugl", "--load", "tiny.ck", "--ollama"])
             .args(["-o", "job.gguf"])
+            .env("OLLAMA_HOST", NO_OLLAMA)
             .output()
             .unwrap()
     };
@@ -8572,7 +8621,7 @@ fn export_writes_a_model_for_ollama() {
         let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
         c.current_dir(&dir);
         c.args(["export", "export.frugl", "--load", "tiny.ck", "--ollama"]);
-        c.args(["-o", name]);
+        c.args(["-o", name]).env("OLLAMA_HOST", NO_OLLAMA);
         c
     };
     let mut run = many("u.gguf");
@@ -8967,7 +9016,8 @@ fn export_checks_a_gguf_file_in_llama_cpp() {
     let export = |search: Option<&str>, more: &[&str]| {
         let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
         run.args(["export", &prog, "--load", &ck, "-o", &gguf])
-            .args(more);
+            .args(more)
+            .env("OLLAMA_HOST", NO_OLLAMA);
         if let Some(search) = search {
             run.env("PATH", search);
         }

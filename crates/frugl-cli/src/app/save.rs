@@ -9,10 +9,10 @@
 use super::App;
 use super::chat::changed;
 use super::run::{self, LEARNED, Phase, SYSTEM};
+use crate::export::ollama;
 use crate::http::HttpError;
 use frugl_train::json::{Json, quote};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// The folder of the copies, next to those of the runs.
 const FOLDER: &str = "models";
@@ -244,10 +244,8 @@ fn write_for_ollama(
     system: bool,
     name: &str,
 ) -> Result<Done, String> {
-    let names = ollama_models();
-    if let Ok(names) = &names
-        && names.iter().any(|n| n.eq_ignore_ascii_case(name))
-    {
+    let names = ollama::models();
+    if names.as_ref().is_ok_and(|names| ollama::has(names, name)) {
         return Err(format!(
             "Ollama has a model with the name {name} already. Pick another name."
         ));
@@ -286,23 +284,6 @@ fn write_for_ollama(
             })
         }
     }
-}
-
-/// The names of the models that Ollama has here, or why it does not say.
-fn ollama_models() -> Result<Vec<String>, &'static str> {
-    let list = Command::new("ollama")
-        .arg("list")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| "missing")?;
-    if !list.status.success() {
-        return Err("stopped");
-    }
-    let names = String::from_utf8_lossy(&list.stdout);
-    let names = names.lines().filter_map(|l| l.split_whitespace().next());
-    Ok(names
-        .map(|n| n.strip_suffix(":latest").unwrap_or(n).to_string())
-        .collect())
 }
 
 /// Shows the folder of the last copy in the program of the system for files.

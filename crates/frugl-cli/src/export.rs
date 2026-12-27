@@ -2,6 +2,7 @@
 
 mod check;
 mod llama;
+pub mod ollama;
 
 use crate::chat::CHAT_TEMPERATURE;
 use crate::help::unknown_option;
@@ -249,11 +250,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             }
             say(&format!("wrote {}", path.display()));
             if ollama {
-                say(&format!(
-                    "load it in Ollama: ollama create {} -f {}",
-                    ollama_name(&stem(out)),
-                    crate::app::in_terminal(path)
-                ));
+                say(&ollama::load(&ollama_name(&stem(out)), path));
             }
         }
         // What the small file holds, for as long as each needs it.
