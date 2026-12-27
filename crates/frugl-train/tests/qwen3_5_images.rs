@@ -399,9 +399,10 @@ fn page_trainer(dir: &Path, chats: &str, images: bool) -> (frugl_front::Module, 
         &o,
     );
     let mut src = src.unwrap();
+    let rate = if images { "lr = 2e-4" } else { "lr = 1e-3" };
     for (from, to) in [
         ("every 50 on val batches 10", "every 2 on val batches 2"),
-        ("lr = 1e-3", "lr = 1e-2"),
+        (rate, "lr = 1e-2"),
     ] {
         assert!(src.contains(from), "the program has no `{from}`");
         src = src.replace(from, to);

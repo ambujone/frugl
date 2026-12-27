@@ -36,7 +36,9 @@
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
 use super::{EXPERT, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
-use super::{grouped, lora_consts, moe_fns, readable_weights, refused, shared_params, train_block};
+use super::{
+    grouped, lora_consts, lora_rate, moe_fns, readable_weights, refused, shared_params, train_block,
+};
 use crate::json::Json;
 use crate::quantized::{self, Reads};
 
@@ -1071,7 +1073,17 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}) ->
         (None, Some(_)) => [", grams = P, eos = EOS", ", batch.grams"],
         (None, None) => ["", ""],
     };
-    s += &train_block(model, w.weights, frozen, o.tune, more);
+    let adapts = frozen.is_some();
+    let train = train_block(model, w.weights, frozen, o.tune, more);
+    s += &match c.image {
+        // At 1e-3 the first step on a receipt doubles the loss of the next one
+        // with the 0.8B, in PyTorch too.
+        Some(_) if adapts => {
+            let usual = format!("lr = {}", lora_rate(o.tune));
+            train.replacen(&usual, "lr = 2e-4", 1)
+        }
+        _ => train,
+    };
     s
 }
 
@@ -1362,6 +1374,12 @@ mod tests {
             ("at", &[1, 128, 3]),
         ];
         assert_eq!(inputs, want);
+        let tuned = NewOptions {
+            lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
+            ..opts()
+        };
+        let src = hf_image_program(text.as_bytes(), &tuned).unwrap();
+        assert!(src.contains("AdamW(lr = 2e-4);"), "{src}");
         for (from, to, want) in [
             (
                 "[11, 11, 10]",
