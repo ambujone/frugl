@@ -519,6 +519,10 @@ pub fn hf_image_program(config: &[u8], o: &NewOptions) -> Result<String, String>
     }
 }
 
+/// The field of a config with the fields that differ in single layers, by the
+/// number of the layer.
+const PER_LAYER: &str = "per_layer_config";
+
 /// The program for the text model of `config`.
 fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     let head = o.lora.as_ref().is_some_and(|l| l.adapts(HEAD));
@@ -530,11 +534,14 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
                 .into(),
         );
     }
-    if gemma3::is_gemma3(config) {
-        return gemma3::program(config, o);
-    }
     if gemma4::is_gemma4(config) {
         return gemma4::program(config, o);
+    }
+    if matches!(config.get(PER_LAYER), Some(Json::Obj(own)) if !own.is_empty()) {
+        return Err(refused(PER_LAYER, "gives some layers fields of their own"));
+    }
+    if gemma3::is_gemma3(config) {
+        return gemma3::program(config, o);
     }
     if qwen3_5::is_qwen3_5(config) {
         return qwen3_5::program(config, o);
