@@ -3826,7 +3826,7 @@ frugl new krill.gguf --chat --lora 16 -o krill/chat.frugl
 `krill` then has the program, the weights, the tokenizer and the chat template. Put your
 `train.jsonl` and `val.jsonl` there and train as with any other model. For Krill-0.8B, whose bf16
 file `convert_hf_to_gguf.py` made, all 320 tensors are those of the model on Hugging Face, bit for
-bit. The file can be in f32, bf16, f16, Q8_0, Q5_0 or Q4_0.
+bit. The file can be in f32, bf16, f16, Q8_0 or the blocks of a name such as Q4_K_M, Q6_K or IQ4_XS.
 
 ### The chat format and the settings
 

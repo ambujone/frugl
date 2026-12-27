@@ -205,8 +205,8 @@ usage:
                                the same for a Qwen 3.5 in a GGUF file, whose
                                weights, tokenizer and chat template go next
                                to the program. The file must be in f32, f16,
-                               bf16, Q8_0, Q5_0 or Q4_0, such as those of
-                               frugl export
+                               bf16, Q8_0 or the blocks of a name such as
+                               Q4_K_M, Q6_K or IQ4_XS
   frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
                                write a program and the weights next to it
                                for another text or image model of Hugging
