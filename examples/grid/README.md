@@ -1,11 +1,11 @@
 # Tomorrow's power demand
 
-**This 124 KB model forecasts tomorrow's power demand of the 20 largest US grid operators with half
-the error of their own forecasts: 2.3% against 4.5%.** That holds for the year from December 2025 to
+**This 124 KB model forecasts tomorrow's power demand of the 20 largest US grid operators with 47%
+less error than their own forecasts: 2.3% against 4.3%.** That holds for the year from December 2025 to
 November 2026, which it never saw. You train it yourself on a CPU or
 [make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html).
 
-![Error of last week's value 9.1%, of the operators' own forecast 4.5%, of the operators with their usual miss taken off 2.6%, of boosted trees 2.7% and of this model 2.3%](grid.svg)
+![Error of last week's value 9.1%, of the operators' own forecast 4.3%, of the operators with their usual miss taken off 2.5%, of boosted trees 2.7% and of this model 2.3%](grid.svg)
 
 ```sh
 pip install numpy safetensors
@@ -49,13 +49,14 @@ Error in percent of the demand, over 173,676 hours. All rows are for the same ho
 | | Error |
 |---|---|
 | the same hour of last week | 9.15% |
-| the operators' own forecast | 4.47% |
+| the operators' own forecast | 4.27% |
 | a linear model for each operator and hour | 3.12% |
 | boosted trees (LightGBM) with the same inputs | 2.66% |
-| the operators, with their mean miss of the last 28 days taken off | 2.57% |
+| the operators, with their mean miss of the last 28 days taken off | 2.52% |
 | **this model, five trainings** | **2.25% to 2.27%** |
 
-It beats the operator's own forecast for 16 of the 20, in each of five trainings.
+It beats the operator's own forecast for 16 of the 20, in each of five trainings. The forecast of PJM
+counts one hour later than it is filed, because that is where it fits in every year.
 
 Each forecast is made at 7:00 in the morning of the day before. It reads the demand up to 5:00 and
 the weather forecast that was public then. `python3 examples/grid/test_grid.py grid` changes every later
