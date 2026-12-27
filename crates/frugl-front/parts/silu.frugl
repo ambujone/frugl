@@ -1,0 +1,6 @@
+// Lets numbers above 0 pass and holds the others back, smoothly.
+// This is x * sigmoid(x), as in Llama, written with tanh so that it never
+// overflows.
+fn silu[..S](x: f32[..S]) -> f32[..S] {
+  return x * (0.5 + 0.5 * tanh(0.5 * x));
+}

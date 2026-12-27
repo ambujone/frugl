@@ -39,8 +39,9 @@ fn print_item(out: &mut String, item: &Item) {
                 .map(|p| format!("{}: {}", p.name.name, ty(&p.ty)))
                 .collect();
             write!(out, "({})", ps.join(", ")).unwrap();
-            if let Some(r) = &f.ret {
-                write!(out, " -> {}", ty(r)).unwrap();
+            if !f.ret.is_empty() {
+                let rs: Vec<String> = f.ret.iter().map(ty).collect();
+                write!(out, " -> {}", rs.join(", ")).unwrap();
             }
             out.push(' ');
             block(out, &f.body, 0);
@@ -181,6 +182,7 @@ fn stmt(out: &mut String, s: &Stmt, depth: usize) {
     match &s.kind {
         StmtKind::Let {
             name,
+            more,
             mutable,
             ty: t,
             value,
@@ -190,12 +192,19 @@ fn stmt(out: &mut String, s: &Stmt, depth: usize) {
                 .as_ref()
                 .map(|t| format!(": {}", ty(t)))
                 .unwrap_or_default();
-            writeln!(out, "{kw} {}{t} = {};", name.name, expr(value)).unwrap();
+            let names: Vec<&str> = std::iter::once(name)
+                .chain(more)
+                .map(|n| &*n.name)
+                .collect();
+            writeln!(out, "{kw} {}{t} = {};", names.join(", "), expr(value)).unwrap();
         }
         StmtKind::Assign { name, value } => {
             writeln!(out, "{} = {};", name.name, expr(value)).unwrap()
         }
-        StmtKind::Return(e) => writeln!(out, "return {};", expr(e)).unwrap(),
+        StmtKind::Return(es) => {
+            let es: Vec<String> = es.iter().map(expr).collect();
+            writeln!(out, "return {};", es.join(", ")).unwrap()
+        }
         StmtKind::For { var, lo, hi, body } => {
             write!(out, "for {} in {}..{} ", var.name, expr(lo), expr(hi)).unwrap();
             block(out, body, depth);

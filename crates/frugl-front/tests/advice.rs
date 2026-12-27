@@ -699,7 +699,7 @@ fn functions_of_pytorch_say_code_that_compiles() {
         ),
         ("softplus", "max(x, 0.0) + log(1.0 + exp(-abs(x)))"),
         ("mish", "x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x))))"),
-        ("swish", "x / (1.0 + exp(min(-x, 80.0)))"),
+        ("swish", "silu(x)"),
         ("erf", "gelu(x)"),
         ("one_hot", "table[idx]"),
         ("index_select", "table[idx]"),
@@ -748,16 +748,16 @@ fn functions_of_pytorch_say_code_that_compiles() {
 }
 
 /// The functions of PyTorch that get advice of their own.
-const TORCH: &str = "relu sigmoid silu transpose t swapaxes matmul bmm mm dot einsum view flatten \
+const TORCH: &str = "relu sigmoid transpose t swapaxes matmul bmm mm dot einsum view flatten \
     squeeze unsqueeze expand repeat expand_as split chunk size len numel clone copy pow clamp clip \
     embedding tril triu masked_fill to float type long int zeros_like ones_like log_softmax cat \
     concatenate stack roll maximum tan sinh cosh log2 log10 log1p exp2 expm1 sign std var argmax \
-    sort argsort rand randn randint rand_like randn_like uniform lerp leaky_relu elu softplus mish \
+    sort argsort randint rand_like randn_like uniform lerp leaky_relu elu softplus mish \
     swish glu erf layer_norm rms_norm LayerNorm RMSNorm scaled_dot_product_attention \
     MultiheadAttention one_hot gather index_select take mse_loss MSELoss l1_loss L1Loss nll_loss \
     NLLLoss CrossEntropyLoss binary_cross_entropy_with_logits BCEWithLogitsLoss \
     binary_cross_entropy BCELoss max_pool2d avg_pool2d adaptive_avg_pool2d conv1d detach \
-    stop_gradient no_grad full full_like linspace range outer square ceil round logsumexp cuda cpu \
+    no_grad full full_like linspace range outer square ceil round logsumexp cuda cpu \
     contiguous item requires_grad_ numpy tolist checkpoint f32 bf16 f16 i32 Linear Embedding \
     Parameter Dropout GELU ReLU Sequential ModuleList minimum add sub subtract mul \
     multiply div divide true_divide neg negative relu6";
@@ -786,6 +786,7 @@ fn every_code_that_is_shown_for_a_function_compiles() {
                 "outer" => "let a = reshape(x[0:1], 4);\n  let b = a;",
                 "cat" | "concatenate" => "let n = 1;",
                 "roll" => "let n = 1;\n  let k = 1;",
+                "layer_norm" | "rms_norm" | "LayerNorm" | "RMSNorm" => "let bias = scale;",
                 _ => "",
             };
             let src = format!(
@@ -993,8 +994,8 @@ fn an_optimizer_of_pytorch_says_what_to_write() {
         (
             "AdamW(lr = 1e-3 * t)",
             31,
-            "a value here is one number for the whole run, a schedule goes in the `step` of an \
-             optimizer, which gets the step number `t`",
+            "`t` is the step number only in `step`, here write `batch.step`, as in \
+             `lr = 1e-3 * where(batch.step < 100, batch.step / 100, 1.0)`",
         ),
         (
             "AdamW(lr = RATE)",
@@ -1009,11 +1010,21 @@ fn an_optimizer_of_pytorch_says_what_to_write() {
             msg,
         );
     }
+    // Outside of `step`, `t` is the constant.
     let src = train(&format!("{LOSS}\n  optimizer AdamW(lr = t);"));
+    compile(&format!("const t = 1e-3;\n{src}")).unwrap();
+    // A schedule reads the step number of the batch.
+    let warm = "where(batch.step < 10, batch.step / 10, 1.0)";
+    compile(&train(&format!(
+        "{LOSS}\n  optimizer AdamW(lr = 1e-3 * {warm}, b1 = 0.9 * {warm});"
+    )))
+    .unwrap();
     says(
-        &format!("const t = 1e-3;\n{src}"),
-        (12, 24),
-        "`t` is the step number here and not the constant, give the constant another name",
+        &train(&format!(
+            "{LOSS}\n  optimizer AdamW(lr = 1e-3 * batch.idx);"
+        )),
+        (11, 37),
+        "an optimizer value reads only `batch.step` of the batch, leave `batch.idx` out",
     );
     compile(&train(&format!(
         "{LOSS}\n  optimizer AdamW(lr = 1e-3, b1 = 0.9, b2 = 0.95);"

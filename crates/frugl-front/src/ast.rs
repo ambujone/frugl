@@ -106,7 +106,9 @@ pub struct FnDecl {
     pub name: Ident,
     pub generics: Vec<Generic>,
     pub params: Vec<FnParam>,
-    pub ret: Option<TypeExpr>,
+    /// The types it returns, as in `-> f32[B, T], f32[]`: none for a
+    /// function that gives a condition.
+    pub ret: Vec<TypeExpr>,
     pub body: Block,
 }
 
@@ -138,17 +140,17 @@ impl OptDecl {
         let ty = self.param_ty.clone()?;
         let p = self.step_params.first()?.clone();
         let ret = Stmt {
-            kind: StmtKind::Return(Expr {
+            kind: StmtKind::Return(vec![Expr {
                 kind: ExprKind::Name(p.name.clone()),
                 span: p.span,
-            }),
+            }]),
             span: p.span,
         };
         Some(FnDecl {
             name: self.name.clone(),
             generics: self.generics.clone(),
             params: vec![FnParam { name: p, ty }],
-            ret: None,
+            ret: Vec::new(),
             body: Block {
                 stmts: vec![ret],
                 span: self.step_span,
@@ -270,9 +272,11 @@ pub struct Stmt {
 #[derive(Clone, PartialEq, Debug)]
 pub enum StmtKind {
     /// `let x = e;` or, with `mutable`, `var x = e;`. `let x: f32[B, T] = e;`
-    /// checks the type of `e`.
+    /// checks the type of `e`. `let a, b = f(x);` names the values of a
+    /// function that returns more than one: `more` holds `b`.
     Let {
         name: Ident,
+        more: Vec<Ident>,
         mutable: bool,
         ty: Option<TypeExpr>,
         value: Expr,
@@ -281,7 +285,8 @@ pub enum StmtKind {
         name: Ident,
         value: Expr,
     },
-    Return(Expr),
+    /// `return x;`, or `return a, b;` in a function that returns two values.
+    Return(Vec<Expr>),
     /// `for l in 0..L { ... }`, unrolled at compile time.
     For {
         var: Ident,

@@ -1924,14 +1924,13 @@ fn syntax_from_python() {
         ),
         (
             f("let a, b = split(x, 2); return x;"),
-            ", b",
-            "`let` takes one name, write a line for each value",
+            "split",
+            "unknown function `split`, slice each part, as in `x[:, 0:n]`",
         ),
         (
             f("return x, x;"),
-            ", x;",
-            "a function returns one value, call it once for each value, as in \
-             `let q = rotate(q, c, s);` and `let k = rotate(k, c, s);`",
+            "return x, x;",
+            "`f` returns 2 values but its signature says 1",
         ),
         (
             "fn norm(x: f32[2, 3], eps: f32 = 1e-6) -> f32[2, 3] { return x * eps; }".into(),
@@ -2638,7 +2637,7 @@ fn python_habits() {
     fails(
         "fn f(x: f32[2]) -> (f32[2], f32[2]) { return x; }",
         "(f32",
-        "a function returns one value, write its type without parentheses, as in `-> f32[B, C]`, and one function for each value",
+        "write the types without parentheses, as in `-> f32[B, C]` or, for two values, `-> f32[B, C], f32[]`",
     );
     for (stmt, at, msg) in [
         (
@@ -2702,9 +2701,9 @@ fn the_place_and_the_advice_are_right() {
             "unknown name `C`, write `const C = ...;` above to give it a value",
         ),
         (
-            "fn f(x: f32[2]) -> f32[2] { return silu(x); }",
+            "fn f(x: f32[2]) -> f32[2] { return swish(x); }",
             (1, 36),
-            "unknown function `silu`, write `x / (1.0 + exp(min(-x, 80.0)))`",
+            "unknown function `swish`, write `silu(x)`",
         ),
         // A part of an axis and two joined ones do not have its size.
         (
@@ -2813,7 +2812,7 @@ fn hints_say_what_to_write_for_this_call() {
     hints("relu()", "write `max(x, 0.0)`");
     hints("x.view(2, -1)", "write `reshape(x, ...)` with every size");
     hints("clamp(x)", "write `min(max(x, lo), hi)`");
-    hints("x.detach()", "the gradient always flows");
+    hints("x.detach()", "write `stop_gradient(x)`");
 }
 
 #[test]
@@ -2978,7 +2977,7 @@ fn a_repaired_line_compiles() {
         ("nn.gelu(x)", "gelu(x)"),
         ("jax.nn.gelu(x)", "gelu(x)"),
         ("jax.nn.softmax(x)", "softmax(x)"),
-        ("jax.nn.silu(x)", "x / (1.0 + exp(min(-x, 80.0)))"),
+        ("jax.nn.silu(x)", "silu(x)"),
         ("jax.numpy.matmul(x, w)", "x @ w"),
         (
             "x + F.leaky_relu(x @ w)",
@@ -2992,10 +2991,8 @@ fn a_repaired_line_compiles() {
             "2.0 * F.mish(x)",
             "2.0 * (x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x)))))",
         ),
-        (
-            "1.0 - nn.swish(x)",
-            "1.0 - (x / (1.0 + exp(min(-x, 80.0))))",
-        ),
+        ("1.0 - nn.swish(x)", "1.0 - silu(x)"),
+        ("x + (x * x).detach()", "x + stop_gradient(x * x)"),
     ] {
         let line = |v: &str| format!("let y = {v};");
         let src = |l: &str| {
@@ -3069,9 +3066,7 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "torch.einsum(\"ij->ji\", x)",
         "x * float(\"-inf\")",
         // Two calls of `dropout` drop different elements.
-        "F.silu(dropout(x, 0.1))",
-        // The gradient would flow.
-        "x + (x * x).detach()",
+        "F.mish(dropout(x, 0.1))",
         "np.clip(x, 0, a_max = 1)",
         "torch.clamp(min = 0, input = x, max = 1)",
         // An axis or a count in the place of a size or a tensor.

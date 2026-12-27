@@ -270,29 +270,31 @@ pub(crate) fn lower_step(
     let gn = lw.input(&g.name, ty.clone(), g.span)?;
     lw.bind(&g.name, Val::Tensor(gn), Binding::Gradient);
     let tn = lw.scalar(how.t.unwrap_or(&t.name), t.span)?;
-    lw.bind(&t.name, Val::Tensor(tn), Binding::StepNumber);
+    // A value of the optimizer reads the step number as `batch.step`.
+    // Only `batch.step` is there, and `dropout` and `rand` cannot be, so
+    // the seed of the run is never read.
+    lw.step = Some([tn, tn]);
+    lw.bind("batch", Val::Batch(Vec::new()), Binding::Train);
     let mut values = Vec::new();
     for hp in &o.params {
         let v = match (&hp.default, given(&hp.name.name)) {
-            (Some(d), a) => {
-                let e = a.map_or(d, |a| &a.value);
-                Val::Num(Num::Float(setting(&mut lw, e, &t.name)?))
-            }
+            (Some(d), a) => match setting(&mut lw, a.map_or(d, |a| &a.value), &t.name)? {
+                Val::Num(n) => Val::Num(Num::Float(n.to_f64())),
+                v => v,
+            },
             (None, a) => {
                 let mut scalar = hp.name.name.clone();
                 if let Some(k) = how.own {
                     scalar = format!("{scalar}.{k}");
                 }
-                match (in_group(&hp.name.name), a, group) {
+                let value = match (in_group(&hp.name.name), a, group) {
                     (Some(a), _, Some((k, _))) => {
                         scalar = format!("{scalar}.{k}");
-                        values.push((scalar.clone(), setting(&mut lw, &a.value, &t.name)?));
+                        Some(setting(&mut lw, &a.value, &t.name)?)
                     }
-                    (_, Some(a), None) => {
-                        values.push((scalar.clone(), setting(&mut lw, &a.value, &t.name)?));
-                    }
+                    (_, Some(a), None) => Some(setting(&mut lw, &a.value, &t.name)?),
                     // The call's value, which the step without a group returns.
-                    (_, Some(_), Some(_)) => {}
+                    (_, Some(_), Some(_)) => None,
                     (_, None, _) => {
                         if let Some((_, site)) = call {
                             return err(
@@ -304,13 +306,24 @@ pub(crate) fn lower_step(
                                 ),
                             );
                         }
+                        None
                     }
+                };
+                match value {
+                    // A schedule is computed in the step.
+                    Some(Val::Tensor(n)) => Val::Tensor(n),
+                    Some(Val::Num(n)) => {
+                        values.push((scalar.clone(), n.to_f64()));
+                        Val::Tensor(lw.scalar(&scalar, hp.name.span)?)
+                    }
+                    _ => Val::Tensor(lw.scalar(&scalar, hp.name.span)?),
                 }
-                Val::Tensor(lw.scalar(&scalar, hp.name.span)?)
             }
         };
         lw.bind(&hp.name.name, v, Binding::Hyper);
     }
+    lw.unbind("batch");
+    lw.bind(&t.name, Val::Tensor(tn), Binding::StepNumber);
     lw.stmts(&o.body.stmts)?;
     let updated = |lw: &Lowerer, name: &str, leaf| match lw.local(name) {
         Some(Val::Tensor(n)) if *n != leaf => Some(*n),
@@ -333,26 +346,32 @@ pub(crate) fn lower_step(
     })
 }
 
-/// The number that an optimizer gets for `e`. `t` is the name of the step
-/// number in its `step`.
-fn setting(lw: &mut Lowerer, e: &Expr, t: &str) -> R<f64> {
-    lw.num(e).map(Num::to_f64).map_err(|d| {
+/// The value that an optimizer gets for `e`: a number, or a number for
+/// each step that `e` computes from `batch.step`. `t` is the name of the
+/// step number in its `step`.
+fn setting(lw: &mut Lowerer, e: &Expr, t: &str) -> R<Val> {
+    let v = lw.expr(e).map_err(|d| {
         let mut used = Vec::new();
         names_in(e, &mut used);
-        let Some((_, span)) = used.into_iter().find(|(n, _)| *n == t) else {
-            return d;
-        };
-        let msg = match lw.cx.consts.contains_key(t) {
-            true => format!(
-                "`{t}` is the step number here and not the constant, give the constant another name"
+        match used.into_iter().find(|(n, _)| *n == t) {
+            Some((_, span)) => Diagnostic::new(
+                span,
+                format!(
+                    "`{t}` is the step number only in `step`, here write `batch.step`, as in \
+                     `lr = 1e-3 * where(batch.step < 100, batch.step / 100, 1.0)`"
+                ),
             ),
-            false => format!(
-                "a value here is one number for the whole run, a schedule goes in the `step` of \
-                 an optimizer, which gets the step number `{t}`"
-            ),
-        };
-        Diagnostic::new(span, msg)
-    })
+            None => d,
+        }
+    })?;
+    match v {
+        Val::Num(_) => Ok(v),
+        Val::Tensor(n) if lw.ty(n).shape.is_empty() => Ok(v),
+        v => err(
+            e.span,
+            format!("an optimizer value is one number, got {}", lw.describe(&v)),
+        ),
+    }
 }
 
 /// Whether the `step` of `o`, which declares its param's type, takes a
