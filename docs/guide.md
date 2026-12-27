@@ -295,10 +295,10 @@ on your computer and your app can call it as it calls OpenAI:
 
 ```
 frugl new training.jsonl --job answers -o my-model
-frugl train my-model/job.frugl --tokenizer my-model/tokenizer.json --save my-model/learned.safetensors --detach
-frugl status my-model/learned.safetensors --wait 60
-frugl score my-model/job.frugl --load my-model/learned.safetensors --tokenizer my-model/tokenizer.json
-frugl serve my-model/job.frugl --load my-model/learned.safetensors --tokenizer my-model/tokenizer.json
+frugl train my-model --detach
+frugl status my-model --wait 60
+frugl score my-model
+frugl serve my-model
 ```
 
 Run `frugl status` again as long as it says `running`. If each reply is one label of
@@ -1763,7 +1763,7 @@ for the four new params, so they start from their initializers and
 
 ```
 starting from model.safetensors
-params not in the file start from their init: q_a, q_b, v_a, v_b
+new params on top of those in the file: q_a, q_b, v_a, v_b
 ```
 
 `q_b` and `v_b` start at zero, so training starts from the downloaded
@@ -2264,7 +2264,8 @@ A directory with the model's `config.json`, `model.safetensors`,
 comes first when its name is spelled like an id.
 
 Type a message and press Enter. The reply appears as the model writes it.
-`/reset` starts the conversation over and `/exit` or Ctrl-D ends it.
+`/reset` starts the conversation over, `/help` shows the commands and `/exit` or
+Ctrl-D ends it. A model that learned labels or fields reads each message by itself.
 frugl chat reads one message a line from stdin, so it also answers in a
 pipe:
 
@@ -2645,7 +2646,7 @@ two public data sets frugl named it in 20 of 20 runs and raised no false alarm i
 ones. Score a model that you made with `--job fields`:
 
 ```
-frugl score tables/job.frugl --load tables/learned.safetensors --tokenizer tables/tokenizer.json
+frugl score tables
 ```
 
 ```

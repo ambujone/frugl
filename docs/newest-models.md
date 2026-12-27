@@ -64,8 +64,8 @@ Take the id of your model from its `frugl chat` line and the budget from the tab
 
 ```
 frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-new-ai
-frugl train my-new-ai/job.frugl --tokenizer my-new-ai/tokenizer.json --save my-new-ai/learned.safetensors --weights q4 --backend cuda --budget 10GiB
-frugl chat my-new-ai/job.frugl --load my-new-ai/learned.safetensors --tokenizer my-new-ai/tokenizer.json --weights q4
+frugl train my-new-ai --weights q4 --backend cuda --budget 10GiB
+frugl chat my-new-ai --weights q4
 ```
 
 ## See the memory before the download
