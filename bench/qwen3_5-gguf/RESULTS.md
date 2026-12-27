@@ -1,8 +1,7 @@
 # Qwen 3.5 in Ollama and llama.cpp: the results
 
-**STOP for the claim, because mark 1 is missed.** The other five are met, but for `--check`, which q8 passes
-and q4 does not. All numbers were measured on
-2026-12-27 on a computer with 4 CPU cores and no GPU, with the marks in [MARKS.md](MARKS.md).
+**STOP for the claim, because mark 1 is missed.** Marks 2 to 6 are met. `--check`, which q8 and q4 had to
+pass, passes for q8 and not for q4. All numbers were measured on 2026-12-27 on a computer with 4 CPU cores and no GPU, with the marks in [MARKS.md](MARKS.md).
 
 The model is SovereignStudio/Krill-0.8B (2026-12-25) with a LoRA of rank 16 that frugl trained for 60 steps
 on made-up support tickets, merged.
