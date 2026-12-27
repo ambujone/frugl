@@ -2106,7 +2106,8 @@ fn lora_rate(tune: Tune) -> &'static str {
 fn store_except(block: &str, lora: Option<&Lora>, exact: &str) -> String {
     let store = lora.and_then(|l| l.weights).unwrap_or_default().dtype();
     let store = format!(
-        "  store     {store} for frozen except {exact};   // q8 and q4 round these too much\n"
+        "  store     {store} for frozen except {exact};   {} these too much\n",
+        frugl_front::EXCEPT_NOTE
     );
     block.replacen("  steps ", &(store + "  steps "), 1)
 }

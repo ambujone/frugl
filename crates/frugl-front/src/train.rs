@@ -892,10 +892,16 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 }
             }
             let dtype = frozen_storage(a)?;
+            let src = lw.cx.src;
+            let told = |last: &Ident| {
+                let rest = src.get(last.span.hi as usize..).unwrap_or("");
+                (rest.lines().next()).is_some_and(|l| l.contains(EXCEPT_NOTE))
+            };
             // The params that `except` names are in bf16, unless the clause
             // stores all in another type that does not quantize.
             if let ([first, .., last] | [first @ last], DType::F16 | DType::F32) =
                 (&exact[..], dtype)
+                && !told(last)
             {
                 let names: Vec<&str> = exact.iter().map(|p| &*p.name).collect();
                 let (d, names) = (dtype.name(), names.join(", "));
@@ -1112,6 +1118,10 @@ fn params_matching(declared: &[&Ident], pat: &Ident, model: &str) -> R<Vec<usize
     }
     Ok(found)
 }
+
+/// The start of the comment that `frugl new` puts after an `except`. It says
+/// what the names are for, so such a line gets no warning.
+pub const EXCEPT_NOTE: &str = "// q8 and q4 round";
 
 /// The buffers that `allow store` can name.
 const CLASSES: [&str; 4] = ["activations", "optimizer", "params", "grads"];
