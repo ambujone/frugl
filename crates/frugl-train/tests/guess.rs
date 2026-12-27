@@ -146,16 +146,19 @@ fn compiled(config: &str, device: Device, kernels: &[(bool, bool)]) {
     }
 }
 
-/// The generated C and frugl's own kernels, with the portable GEMM and with
-/// the library of this computer.
-fn on_the_cpu(config: &str) {
-    if !ON_CPU {
-        return;
-    }
-    if have_cc() {
+/// The generated C, with the portable GEMM and with the library of this
+/// computer.
+fn in_c(config: &str) {
+    if ON_CPU && have_cc() {
         compiled(config, Device::Cpu, &[(true, false), (false, false)]);
     }
-    compiled(config, Device::Cpu, &[(true, true), (false, true)]);
+}
+
+/// As [`in_c`] with frugl's own kernels.
+fn on_own_kernels(config: &str) {
+    if ON_CPU {
+        compiled(config, Device::Cpu, &[(true, true), (false, true)]);
+    }
 }
 
 /// The generated CUDA code, emulated on the CPU.
@@ -167,20 +170,38 @@ fn on_cuda(config: &str) {
 
 // Slow: it compiles the steps and the check for each way to keep the weights.
 #[test]
+fn rows_of_grouped_queries_are_steps_in_c() {
+    in_c(QWEN3);
+}
+
+// Slow: it runs each position for each way to keep the weights.
+#[test]
 fn rows_of_grouped_queries_are_steps() {
-    on_the_cpu(QWEN3);
+    on_own_kernels(QWEN3);
 }
 
 // Slow: it compiles the steps and the check for each way to keep the weights.
+#[test]
+fn rows_of_sliding_windows_are_steps_in_c() {
+    in_c(GEMMA3);
+}
+
+// Slow: it runs each position for each way to keep the weights.
 #[test]
 fn rows_of_sliding_windows_are_steps() {
-    on_the_cpu(GEMMA3);
+    on_own_kernels(GEMMA3);
 }
 
 // Slow: it compiles the steps and the check for each way to keep the weights.
 #[test]
+fn rows_of_experts_are_steps_in_c() {
+    in_c(QWEN3_MOE);
+}
+
+// Slow: it runs each position for each way to keep the weights.
+#[test]
 fn rows_of_experts_are_steps() {
-    on_the_cpu(QWEN3_MOE);
+    on_own_kernels(QWEN3_MOE);
 }
 
 // Slow: it compiles the steps and the check for each way to keep the weights.
