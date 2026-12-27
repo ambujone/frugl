@@ -3251,17 +3251,24 @@ void counted_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, 
 /// The builds of a test that counts those calls. frugl multiplies a prompt
 /// itself with FMA on x86 Linux, which some compilers use without a flag. So
 /// one build leaves every product to the library, and one for each width of
-/// vectors that this processor has expects frugl's own kernel.
+/// vectors that this processor has expects frugl's own kernel. The products
+/// with AMX have a test of their own.
 fn counted_builds() -> Vec<Vec<&'static str>> {
     #[cfg(target_arch = "x86_64")]
     {
-        let mut builds = vec![vec!["-mno-fma"]];
-        let own = ["-DOWN_KERNEL", "-mavx2", "-mfma", "-mavx512f"];
+        let mut builds = vec![vec!["-DFRUGL_NO_AMX", "-mno-fma"]];
+        let own = [
+            "-DFRUGL_NO_AMX",
+            "-DOWN_KERNEL",
+            "-mavx2",
+            "-mfma",
+            "-mavx512f",
+        ];
         if cfg!(target_os = "linux")
             && is_x86_feature_detected!("avx2")
             && is_x86_feature_detected!("fma")
         {
-            builds.push(own[..3].to_vec());
+            builds.push(own[..4].to_vec());
             if is_x86_feature_detected!("avx512f") {
                 builds.push(own.to_vec());
             }
@@ -3608,7 +3615,7 @@ int main(void)
     std::fs::write(dir.join("prompt.c"), MAIN).unwrap();
     std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
     let _slot = slot();
-    let mut wide = vec!["-mavx2", "-mfma"];
+    let mut wide = vec!["-DFRUGL_NO_AMX", "-mavx2", "-mfma"];
     for next in ["", "-mavx512f"] {
         let has = match next {
             "" => is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"),
@@ -3690,6 +3697,138 @@ int main(void)
     let _slot = slot();
     build_model(&dir, &[], &["columns.c", "count.c"], "columns", &lib);
     run(Command::new(dir.join("columns")).env("FRUGL_THREADS", "3"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With a CBLAS library and AMX a product with bf16 weights runs in tiles,
+/// without a flag for the compiler. Each is right up to the rounding of f32
+/// sums, for sizes that end inside a tile, two tiles and a packed block, both
+/// ways to store B and an alpha. Infinite values stay so. It writes nothing past a
+/// row of C and 1 and 3 threads give the same bits. The library multiplies what
+/// AMX does not take: an A that is transposed, a C that counts, a run without
+/// memory to pack in and a processor without AMX. The same program runs there.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_bf16_product_runs_in_the_tiles_of_amx() {
+    const MAIN: &str = r#"
+#include <stdlib.h>
+#include <cpuid.h>
+#if defined(NO_MEMORY)
+#define malloc(size) ((void)(size), NULL)
+#endif
+#if defined(OLD_PROCESSOR)
+#define __get_cpuid_count(leaf, sub, a, b, c, d) 0
+#endif
+#define cblas_sgemm counted_sgemm
+#include "frugl_rt.h"
+#undef malloc
+extern int calls;
+FRUGL_POOL(pool)
+enum { M = 70, N = 101, K = 2085, SIZES = 9 };
+static float a[M * K], wide[N * K], c[M * (N + 3)], one[M * (N + 3)];
+static uint16_t half[N * K];
+int main(void)
+{
+    static const int sizes[SIZES][3] = {{9, 1, 1},     {16, 16, 32},   {17, 33, 31},
+                                        {32, 32, 64},  {33, 101, 33},  {70, 48, 1024},
+                                        {48, 65, 1025}, {70, 101, 2085}, {31, 17, 100}};
+#if defined(FRUGL_AMX) && !defined(NO_MEMORY)
+    int tiles = frugl_amx_ready();
+#else
+    int tiles = 0;
+#endif
+    uint32_t x = 1;
+    int s, way, i, j, l;
+    for (i = 0; i < M * K; i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+    }
+    for (i = 0; i < N * K; i++) {
+        x = x * 1664525u + 1013904223u;
+        half[i] = frugl_bf16_store((float)(int32_t)x / 1e9f);
+        wide[i] = frugl_bf16_load(half[i]);
+    }
+    for (s = 0; s < SIZES; s++)
+        for (way = 0; way < 6; way++) {
+            /* B as it is and transposed, then the same with A transposed and
+               with a beta. */
+            int m = sizes[s][0], n = sizes[s][1], k = sizes[s][2], tb = way & 1, ta = way / 2 == 1;
+            int ldb = tb ? k : n, lda = ta ? m : k, ldc = n + 3, on;
+            float beta = way / 2 == 2 ? 0.5f : 0.0f;
+            for (on = 0; on < 2; on++) {
+                for (i = 0; i < m * ldc; i++)
+                    c[i] = i % ldc >= n || beta != 0.0f ? 7.0f : NAN;
+                calls = 0;
+                frugl_sgemm_bf16_split(on ? &pool : NULL, ta, tb, m, n, k, 2.0f, a, lda, half, ldb,
+                                       beta, c, ldc);
+                if (tiles && way < 2 && calls != 0) {
+                    printf("%d by %d of %d, way %d: %d calls of the library\n", m, n, k, way,
+                           calls);
+                    return 1;
+                }
+                if (!on)
+                    memcpy(one, c, sizeof c);
+                else if (tiles && way < 2 && memcmp(one, c, sizeof(float) * (size_t)(m * ldc))) {
+                    printf("%d by %d of %d, way %d: the threads change C\n", m, n, k, way);
+                    return 1;
+                }
+                for (i = 0; i < m; i++)
+                    for (j = 0; j < ldc; j++) {
+                        double want = 7.0 * beta, size = fabs(want);
+                        float got = c[i * ldc + j];
+                        for (l = 0; l < k && j < n; l++) {
+                            double t = 2.0 * (double)a[ta ? l * m + i : i * k + l] *
+                                       (double)wide[tb ? j * k + l : l * n + j];
+                            want += t, size += fabs(t);
+                        }
+                        if (j >= n ? got != 7.0f : !(fabs(got - want) <= 1e-6 * size)) {
+                            printf("%d by %d of %d, way %d: C[%d][%d] is %g, not %g\n", m, n, k, way,
+                                   i, j, got, want);
+                            return 1;
+                        }
+                    }
+            }
+        }
+    /* Rows of an infinite value, the largest one and three others. */
+    for (i = 0; i < 12; i++)
+        a[i] = i == 0 ? INFINITY : i == 1 ? 3.4e38f : 1.0f / (float)i;
+    half[0] = frugl_bf16_store(0.5f);
+    frugl_sgemm_bf16(0, 0, 12, 1, 1, 1.0f, a, 1, half, 1, 0.0f, c, 1);
+    for (i = 0; i < 12; i++)
+        if (i != 1 ? c[i] != 0.5f * a[i] : !(c[i] >= 1.7e38f)) {
+            printf("half of %g is %g\n", a[i], c[i]);
+            return 1;
+        }
+    printf("%d\n", tiles);
+    return 0;
+}
+"#;
+    let Some(lib) = cblas() else {
+        eprintln!("amx: skipped, no CBLAS library found");
+        return;
+    };
+    let dir = frugl_codegen_c::new_temp_dir("c-amx").unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("amx.c"), MAIN).unwrap();
+    std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
+    let _slot = slot();
+    for flags in [
+        &[][..],
+        &["-DFRUGL_NO_THREADS"],
+        &["-DOLD_PROCESSOR"],
+        &["-DNO_MEMORY"],
+    ] {
+        build_model(&dir, flags, &["amx.c", "count.c"], "amx", &lib);
+        let out = Command::new(dir.join("amx"))
+            .env("FRUGL_THREADS", "3")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{flags:?}: {out:?}");
+        let tiles = String::from_utf8_lossy(&out.stdout).trim() == "1";
+        let never = flags == ["-DOLD_PROCESSOR"] || flags == ["-DNO_MEMORY"];
+        assert!(!(never && tiles), "{flags:?}");
+        eprintln!("amx: right values with {flags:?}, tiles {tiles}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -3856,7 +3995,10 @@ int main(int argc, char **argv)
     std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
     std::fs::write(dir.join("one.c"), MAIN).unwrap();
     let _slot = slot();
-    for flags in [&[][..], &["-DFRUGL_NO_THREADS"]] {
+    for flags in [
+        &["-DFRUGL_NO_AMX"][..],
+        &["-DFRUGL_NO_AMX", "-DFRUGL_NO_THREADS"],
+    ] {
         build_model(&dir, flags, &["one.c"], "one", &GemmLib::Cblas(lib.clone()));
         for product in ["f32", "half", "quantized"] {
             let out = Command::new(dir.join("one")).arg(product).output().unwrap();

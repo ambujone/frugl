@@ -326,6 +326,14 @@ GEMM. Its threads share one packed block of the second matrix and take small
 tiles of the output one after another. On x86-64 Linux it uses AVX2 or AVX-512
 when the C is compiled for them.
 
+Next to a library, a product with bf16 weights, as those of a frozen model, runs
+in the tiles of AMX if the processor has them (`frugl_amx_run`). An AMX
+instruction multiplies bf16 by bf16. The weights are exact in it. Each value of
+the other matrix becomes the sum of three bf16 values, which hold all 24 bits of a
+float. So the products are exact and the sums are those of f32.
+The program asks the processor at the first such product, so the same file runs on
+one without AMX. `-DFRUGL_NO_AMX` leaves the tiles out.
+
 `conv2d` and its two gradients read the pixels where they lie. A small kernel
 keeps the sums of 14 outputs in registers, or of 6 without AVX-512 on x86-64,
 each for two vectors of channels. Each sum adds in the order of the

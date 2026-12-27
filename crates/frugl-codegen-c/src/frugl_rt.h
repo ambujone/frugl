@@ -18,6 +18,9 @@
  *                        of their loops, and large portable GEMMs their tiles
  *                        of C, over a thread pool (link with -pthread where
  *                        needed).
+ *   FRUGL_NO_AMX         multiply bf16 weights as on a processor without AMX.
+ *                        Otherwise, with FRUGL_GEMM_CBLAS on x86-64 Linux, the
+ *                        program asks the processor when it runs.
  *   FRUGL_GEMM_EXTERN    only declare the GEMMs, which another file of the
  *                        program defines: one that defines
  *                        FRUGL_GEMM_DEFINE before it includes this header
@@ -1768,7 +1771,8 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
  *
  * Most GEMMs that the pool splits for a library other than Accelerate run
  * in frugl_narrow_runs, and the blocks only where it returns 0. With FMA
- * those of a prompt run in frugl_prompt_run instead. */
+ * those of a prompt run in frugl_prompt_run instead. On a processor with
+ * AMX frugl_amx_run takes all of these with B in bf16. */
 #define FRUGL_BF16_DOT_ROWS 8
 #define FRUGL_BF16_LANES 16
 #if defined(FRUGL_GEMM_BLAS) && !defined(FRUGL_GEMM_CBLAS)
@@ -2349,12 +2353,325 @@ static inline int frugl_prompt_run(frugl_pool *pool, frugl_gemm *g)
 }
 #endif
 
+/* FRUGL_AMX: a compiler that knows the tiles of AMX. frugl_amx_ready says
+ * whether the processor and the system have them too. */
+#if defined(FRUGL_GEMM_BLAS) && defined(FRUGL_GEMM_CBLAS) && defined(__x86_64__) &&              \
+    defined(__linux__) && !defined(__CUDACC__) && !defined(FRUGL_NO_AMX) &&    \
+    (defined(__clang__) ? __clang_major__ >= 12 : defined(__GNUC__) && __GNUC__ >= 11)
+#define FRUGL_AMX 1
+#include <cpuid.h>
+#include <immintrin.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#if !defined(__cplusplus)
+/* unistd.h leaves it out with -std=c99. */
+long syscall(long number, ...);
+#endif
+#endif
+
+#if defined(FRUGL_AMX)
+/* C = alpha * op(A) * op(B) for a B in bf16 with the AMX of a processor, whose
+ * instruction adds the products of 16 rows of A, 16 columns of B and 32 values
+ * of k. It takes both in bf16 and the sums are floats. B is exact. Each value of
+ * alpha * op(A) becomes the sum of three bf16 values: the nearest one, the
+ * nearest to what that leaves and the rest. Each takes 8 bits or more of the 24
+ * of a float, so the sum is exact too. With the first one alone, as in the bf16
+ * autocast of PyTorch, the loss of SmolLM2-135M moved by 0.5% before the first
+ * step. The instruction takes a value under 2^-126 as 0.
+ *
+ * For every FRUGL_AMX_KC values of k the pool first packs op(A) in panels of
+ * 16 rows. Then each thread takes blocks of 32 columns of C, packs those of
+ * op(B), which stay in its cache, and multiplies them with all of op(A). The
+ * weights are packed again for each product: that takes a few percent of its
+ * time and a packed copy that stays would need memory outside the plan. */
+#define FRUGL_AMX_KC 1024
+#define FRUGL_AMX_PARTS 3
+#define FRUGL_AMX_FN                                                                         \
+    static __attribute__((target("avx512f,avx512bw,avx512vl,avx512bf16,amx-tile,amx-bf16")))
+
+/* Whether the processor has AMX with bf16 and AVX-512 with bf16 and the system
+ * lets this process use the tiles, which Linux wants to be asked for. */
+static inline int frugl_amx_ready(void)
+{
+    static int known; /* 0 before the first call, then 1 or 2 */
+    int ready = __atomic_load_n(&known, __ATOMIC_RELAXED);
+    if (ready == 0) {
+        /* The states that the system saves: AVX, AVX-512 and the tiles. */
+        const unsigned states = 0x600e6;
+        unsigned a = 0, b = 0, c = 0, d = 0, a1 = 0, b1, c1, d1, low = 0, high;
+        if (__get_cpuid(1, &a, &b, &c, &d) && (c >> 27 & 1))
+            __asm__("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
+        a = b = c = d = 0;
+        if (__get_cpuid_count(7, 0, &a, &b, &c, &d) && a >= 1)
+            __cpuid_count(7, 1, a1, b1, c1, d1);
+        ready = 1;
+        /* AVX512F, BW and VL, AMX-BF16 and its tiles, AVX512-BF16. The call is
+         * arch_prctl(ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA). */
+        if ((low & states) == states && (b >> 16 & 1) && (b >> 30 & 1) && (b >> 31 & 1) &&
+            (d >> 22 & 1) && (d >> 24 & 1) && (a1 >> 5 & 1) &&
+            syscall(SYS_arch_prctl, 0x1023, 18) == 0)
+            ready = 2;
+        __atomic_store_n(&known, ready, __ATOMIC_RELAXED);
+    }
+    return ready == 2;
+}
+
+/* Values [k0, k0 + kc) of k of the GEMM g. ap has op(A) for them, with zeros up
+ * to kp values, a multiple of 32, and up to a multiple of 16 rows. Each value
+ * takes FRUGL_AMX_PARTS of bf16. */
+typedef struct {
+    int status; /* first, as in frugl_gemm */
+    const frugl_gemm *g;
+    int k0, kc, kp;
+    uint16_t *ap;
+} frugl_amx;
+
+/* The 32 values of two registers in bf16. */
+FRUGL_AMX_FN inline __m512i frugl_amx_round(__m512 low, __m512 high)
+{
+    __m512bh both = _mm512_cvtne2ps_pbh(high, low);
+    __m512i v;
+    memcpy(&v, &both, sizeof v);
+    return v;
+}
+
+/* 16 bf16 values as floats. */
+FRUGL_AMX_FN inline __m512 frugl_amx_widen(__m256i v)
+{
+    return _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_cvtepu16_epi32(v), 16));
+}
+
+/* v without the bf16 values near, and 0 where they are infinite. */
+FRUGL_AMX_FN inline __m512 frugl_amx_rest(__m512 v, __m256i near)
+{
+    __m512 w = frugl_amx_widen(near);
+    __mmask16 finite = _mm512_cmp_ps_mask(_mm512_abs_ps(w), _mm512_set1_ps(INFINITY), _CMP_LT_OQ);
+    return _mm512_maskz_sub_ps(finite, v, w);
+}
+
+/* Packs panels [lo, hi) of 16 rows of alpha * A. A tile is 16 rows of 32
+ * values. A panel has FRUGL_AMX_PARTS tiles for every 32 values of k. */
+FRUGL_AMX_FN void frugl_amx_pack_a(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_amx *x = (const frugl_amx *)args;
+    const frugl_gemm *g = x->g;
+    const __m512 alpha = _mm512_set1_ps(g->alpha);
+    ptrdiff_t i;
+    int l, part;
+    (void)status;
+    for (i = lo * 16; i < hi * 16; i++) {
+        uint16_t *to = x->ap + i / 16 * 16 * FRUGL_AMX_PARTS * x->kp + i % 16 * 32;
+        const float *a = g->a + (i < g->m ? i : 0) * g->lda + x->k0;
+        for (l = 0; l < x->kp; l += 32) {
+            int n = i >= g->m ? 0 : x->kc - l < 32 ? x->kc - l : 32;
+            __mmask32 some = n == 32 ? 0xffffffffu : (1u << n) - 1;
+            __m512 low = _mm512_mul_ps(alpha, _mm512_maskz_loadu_ps((__mmask16)some, a + l));
+            __m512 high = _mm512_mul_ps(
+                alpha, _mm512_maskz_loadu_ps((__mmask16)(some >> 16), a + l + 16));
+            FRUGL_UNROLL for (part = 0; part < FRUGL_AMX_PARTS; part++, to += 512) {
+                __m512i near = frugl_amx_round(low, high);
+                _mm512_storeu_si512(to, near);
+                low = frugl_amx_rest(low, _mm512_castsi512_si256(near));
+                high = frugl_amx_rest(high, _mm512_extracti64x4_epi64(near, 1));
+            }
+        }
+    }
+}
+
+/* Transposes the 16 x 16 pairs of values in v. */
+FRUGL_AMX_FN inline void frugl_amx_turn(__m512i *v)
+{
+    __m512i t[16];
+    int i;
+    for (i = 0; i < 16; i += 2) {
+        t[i] = _mm512_unpacklo_epi32(v[i], v[i + 1]);
+        t[i + 1] = _mm512_unpackhi_epi32(v[i], v[i + 1]);
+    }
+    for (i = 0; i < 16; i += 4) {
+        v[i] = _mm512_unpacklo_epi64(t[i], t[i + 2]);
+        v[i + 1] = _mm512_unpackhi_epi64(t[i], t[i + 2]);
+        v[i + 2] = _mm512_unpacklo_epi64(t[i + 1], t[i + 3]);
+        v[i + 3] = _mm512_unpackhi_epi64(t[i + 1], t[i + 3]);
+    }
+    for (i = 0; i < 4; i++) {
+        t[i] = _mm512_shuffle_i32x4(v[i], v[i + 4], 0x88);
+        t[i + 4] = _mm512_shuffle_i32x4(v[i], v[i + 4], 0xdd);
+        t[i + 8] = _mm512_shuffle_i32x4(v[i + 8], v[i + 12], 0x88);
+        t[i + 12] = _mm512_shuffle_i32x4(v[i + 8], v[i + 12], 0xdd);
+    }
+    for (i = 0; i < 8; i++) {
+        v[i] = _mm512_shuffle_i32x4(t[i], t[i + 8], 0x88);
+        v[i + 8] = _mm512_shuffle_i32x4(t[i], t[i + 8], 0xdd);
+    }
+}
+
+/* Packs nr <= 16 columns of op(B) from j on, with zeros up to 16. A row of a
+ * tile has the values of k two by two for each column. */
+FRUGL_AMX_FN void frugl_amx_pack_b(const frugl_amx *x, int j, int nr, uint16_t *to)
+{
+    const frugl_gemm *g = x->g;
+    const uint16_t *b = g->bh + (g->tb ? (ptrdiff_t)j * g->ldb + x->k0
+                                       : (ptrdiff_t)x->k0 * g->ldb + j);
+    const __mmask16 cols = (__mmask16)((1u << nr) - 1);
+    __m512i v[16];
+    int l, r;
+    for (l = 0; l < x->kp; l += 32, to += 512) {
+        int n = x->kc - l < 32 ? x->kc - l : 32;
+        __mmask32 some = n == 32 ? 0xffffffffu : (1u << n) - 1;
+        for (r = 0; r < 16; r++) {
+            const uint16_t *at = b + (ptrdiff_t)(l + 2 * r) * g->ldb;
+            v[r] = _mm512_setzero_si512();
+            if (g->tb && r < nr)
+                v[r] = _mm512_maskz_loadu_epi16(some, b + (ptrdiff_t)r * g->ldb + l);
+            if (!g->tb && 2 * r < n)
+                v[r] = _mm512_cvtepu16_epi32(_mm256_maskz_loadu_epi16(cols, at));
+            if (!g->tb && 2 * r + 1 < n) {
+                __m256i next = _mm256_maskz_loadu_epi16(cols, at + g->ldb);
+                v[r] = _mm512_or_si512(v[r], _mm512_slli_epi32(_mm512_cvtepu16_epi32(next), 16));
+            }
+        }
+        if (g->tb)
+            frugl_amx_turn(v);
+        memcpy(to, v, sizeof v);
+    }
+}
+
+/* Adds the products of na panels of A and nb of B, one or two each, to the
+ * block of 16 * na rows and 16 * nb columns at c. The first pass starts from
+ * 0. The numbers of the tiles have to be constants. */
+FRUGL_AMX_FN inline void frugl_amx_block(int na, int nb, int first, int kp, const uint16_t *a,
+                                         const uint16_t *b, float *c, ptrdiff_t ldc)
+{
+    ptrdiff_t row = ldc * (ptrdiff_t)sizeof(float), next = 16 * (ptrdiff_t)kp, t;
+    float *down = c + 16 * ldc;
+    _tile_zero(0);
+    _tile_zero(1);
+    _tile_zero(2);
+    _tile_zero(3);
+    if (!first) {
+        _tile_loadd(0, c, row);
+        if (nb > 1)
+            _tile_loadd(1, c + 16, row);
+        if (na > 1)
+            _tile_loadd(2, down, row);
+        if (na > 1 && nb > 1)
+            _tile_loadd(3, down + 16, row);
+    }
+    for (t = 0; t < next; t += 512) {
+        int part;
+        _tile_loadd(6, b + t, 64);
+        if (nb > 1)
+            _tile_loadd(7, b + next + t, 64);
+        FRUGL_UNROLL for (part = 0; part < FRUGL_AMX_PARTS; part++) {
+            const uint16_t *at = a + FRUGL_AMX_PARTS * t + part * 512;
+            _tile_loadd(4, at, 64);
+            _tile_dpbf16ps(0, 4, 6);
+            if (nb > 1)
+                _tile_dpbf16ps(1, 4, 7);
+            if (na < 2)
+                continue;
+            _tile_loadd(5, at + FRUGL_AMX_PARTS * next, 64);
+            _tile_dpbf16ps(2, 5, 6);
+            if (nb > 1)
+                _tile_dpbf16ps(3, 5, 7);
+        }
+    }
+    _tile_stored(0, c, row);
+    if (nb > 1)
+        _tile_stored(1, c + 16, row);
+    if (na > 1)
+        _tile_stored(2, down, row);
+    if (na > 1 && nb > 1)
+        _tile_stored(3, down + 16, row);
+}
+
+/* Computes blocks [lo, hi) of 32 columns of C. */
+FRUGL_AMX_FN void frugl_amx_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_amx *x = (const frugl_amx *)args;
+    const frugl_gemm *g = x->g;
+    /* The configuration of the tiles: each has 16 rows of 64 bytes. */
+    struct {
+        uint8_t palette, start, zero[14];
+        uint16_t bytes[16];
+        uint8_t rows[16];
+    } tiles = {1, 0, {0}, {64, 64, 64, 64, 64, 64, 64, 64}, {16, 16, 16, 16, 16, 16, 16, 16}};
+    __attribute__((aligned(64))) uint16_t bp[2 * 16 * FRUGL_AMX_KC];
+    __attribute__((aligned(64))) float part[32][32];
+    int first = x->k0 == 0, i, r;
+    ptrdiff_t t;
+    (void)status;
+    _tile_loadconfig(&tiles);
+    for (t = lo; t < hi; t++) {
+        int j = (int)t * 32, nr = g->n - j < 32 ? g->n - j : 32, nb = nr > 16 ? 2 : 1;
+        frugl_amx_pack_b(x, j, nr < 16 ? nr : 16, bp);
+        if (nb > 1)
+            frugl_amx_pack_b(x, j + 16, nr - 16, bp + 16 * x->kp);
+        for (i = 0; i < g->m; i += 32) {
+            int mr = g->m - i < 32 ? g->m - i : 32, na = mr > 16 ? 2 : 1;
+            const uint16_t *ap = x->ap + FRUGL_AMX_PARTS * (ptrdiff_t)i * x->kp;
+            float *c = g->c + (ptrdiff_t)i * g->ldc + j;
+            if (mr % 16 == 0 && nr % 16 == 0) {
+                frugl_amx_block(na, nb, first, x->kp, ap, bp, c, g->ldc);
+                continue;
+            }
+            memset(part, 0, sizeof part);
+            for (r = 0; !first && r < mr; r++)
+                memcpy(part[r], c + r * (ptrdiff_t)g->ldc, sizeof(float) * (size_t)nr);
+            frugl_amx_block(na, nb, first, x->kp, ap, bp, part[0], 32);
+            for (r = 0; r < mr; r++)
+                memcpy(c + r * (ptrdiff_t)g->ldc, part[r], sizeof(float) * (size_t)nr);
+        }
+    }
+    _tile_release();
+}
+
+/* As frugl_gemm_each. */
+static inline void frugl_amx_each(frugl_pool *pool, frugl_rows_fn fn, frugl_amx *x,
+                                  ptrdiff_t count, int each)
+{
+    if (pool && count > 1)
+        frugl_parallel_in(pool, fn, (uint8_t *)x, count, each);
+    else
+        fn((uint8_t *)x, 0, count, &x->status);
+}
+
+/* Runs the GEMM g with AMX. Returns 0 and does nothing without it, for another
+ * shape than that of a weight and without memory for op(A). */
+static inline int frugl_amx_run(frugl_pool *pool, const frugl_gemm *g)
+{
+    frugl_amx x;
+    void *base;
+    ptrdiff_t panels = ((ptrdiff_t)g->m + 15) / 16;
+    int most = g->k < FRUGL_AMX_KC ? (g->k + 31) / 32 * 32 : FRUGL_AMX_KC;
+    if (!g->bh || g->ta || g->beta != 0.0f || g->n < 1 || g->k < 1 || !frugl_amx_ready())
+        return 0;
+    x.status = FRUGL_OK, x.g = g;
+    x.ap = (uint16_t *)frugl_gemm_room(panels * 8 * FRUGL_AMX_PARTS * most, &base);
+    if (!x.ap)
+        return 0;
+    for (x.k0 = 0; x.k0 < g->k; x.k0 += FRUGL_AMX_KC) {
+        x.kc = g->k - x.k0 < FRUGL_AMX_KC ? g->k - x.k0 : FRUGL_AMX_KC;
+        x.kp = (x.kc + 31) / 32 * 32;
+        frugl_amx_each(pool, frugl_amx_pack_a, &x, panels, 1);
+        frugl_amx_each(pool, frugl_amx_cols, &x, ((ptrdiff_t)g->n + 31) / 32,
+                       FRUGL_TILES_PER_THREAD);
+    }
+    free(base);
+    return 1;
+}
+#endif
+
 /* Runs the GEMM g whose B is in bf16, q8 or q4, split over the pool's threads
  * if there is a pool. */
 static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
 {
 #if defined(FRUGL_GEMM_BLAS)
 #if defined(FRUGL_GEMM_CBLAS)
+#if defined(FRUGL_AMX)
+    if (g->m > FRUGL_BF16_DOT_ROWS && frugl_amx_run(pool, g))
+        return;
+#endif
 #if defined(FRUGL_FMA)
     if (frugl_prompt_run(pool, g))
         return;
