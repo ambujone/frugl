@@ -320,8 +320,15 @@ impl Drop for Wire {
             let _ = sends.join();
         }
         let _ = self.closed.get_mut().unwrap().recv_timeout(CLOSE);
-        let _ = self.conn.shutdown(Shutdown::Both);
+        close(&self.conn);
     }
+}
+
+/// Ends both sides of `conn`, whoever else holds it. macOS refuses to end both
+/// at once if the other computer has closed its side, and then ends none.
+fn close(conn: &TcpStream) {
+    let _ = conn.shutdown(Shutdown::Write);
+    let _ = conn.shutdown(Shutdown::Read);
 }
 
 /// The address of this computer in its network. It asks the system which one
@@ -368,13 +375,13 @@ fn admit(listener: &TcpListener, code: &str) -> Result<Wire, String> {
             if guests.len() > GUESTS
                 && let Some(oldest) = guests.pop_front()
             {
-                let _ = oldest.shutdown(Shutdown::Both);
+                close(&oldest);
             }
             let (joined, code) = (joined.clone(), code.to_string());
             std::thread::spawn(move || match meet(&mut conn, &code, true) {
                 Ok(ways) => _ = joined.send((conn, ways)),
                 // `guests` has it too, so to drop it does not close it.
-                Err(_) => _ = conn.shutdown(Shutdown::Both),
+                Err(_) => close(&conn),
             });
         }
         if let Ok((conn, ways)) = waiting.recv_timeout(wait) {
