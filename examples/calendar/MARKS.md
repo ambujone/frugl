@@ -38,3 +38,23 @@ How it is counted:
   of a rule or a prompt reads them. Choices use other rows.
 
 If no job passes, the answer is STOP with the table.
+
+## The job that is counted
+
+Written on 2026-12-27 after the paper round, a look at rows to learn from and
+simple methods on rows to learn from. No model has answered a row and nothing
+has read the sealed ones.
+
+A request to a calendar assistant, such as "Cancel the dinner with Ann on
+Friday", becomes the program that does it. The data is SMCalFlow 2.0 under
+CC BY-SA 4.0. [prepare.py](prepare.py) says which rows are in it and holds the
+checksums: 11,997 requests to learn from, of which 11,008 are short enough for
+the training, 100 rows for choices (dev) and 300 sealed rows (test).
+[score.py](score.py) says if an answer is right: the whole program is the same.
+The order in a list of conditions does not count.
+
+- The simple methods are those of `score.py --simple`, on the 300 sealed rows.
+- The small model is
+  [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16),
+  created 2026-12-20, with q4 weights on a CPU, the task and the 4 examples of
+  `data/prompts.json`, on the 100 dev rows.
