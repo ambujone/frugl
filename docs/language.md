@@ -1312,14 +1312,13 @@ greedy decoding while it fits in `T`, and it comes in fewer passes.
 on code that it never saw:
 
 ```frugl
-fn both(m: Blocks, idx: i32[B, T], tgt: i32[B, T]) -> f32 {
-  let logits = forward(m, idx);         // [B, 2 * T, V]: next tokens, then guesses
-  return mean(cross_entropy(logits[:, :T], tgt)) + mean(cross_entropy(logits[:, T:], idx));
+// The two halves of the logits: the next tokens, then the guesses.
+fn both[B, T, V](next: f32[B, T, V], guesses: f32[B, T, V], idx: i32[B, T], tgt: i32[B, T]) -> f32 {
+  return mean(cross_entropy(next, tgt)) + mean(cross_entropy(guesses, idx));
 }
 ```
 
 ```frugl
-  loss      both(model, batch.idx, batch.tgt);
   draft     16;
 ```
 
