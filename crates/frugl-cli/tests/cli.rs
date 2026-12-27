@@ -10440,6 +10440,61 @@ fn a_killed_download_goes_on() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Hugging Face answers 429 after many downloads from one network. frugl waits
+/// for a moment and goes on.
+#[test]
+fn a_busy_hub_is_asked_again() {
+    use std::io::{BufRead, BufReader, Write};
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-busy-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let config = std::fs::read_to_string(dir.join("model/config.json")).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut busy = true;
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            lines
+                .map(|l| l.unwrap())
+                .take_while(|l| !l.is_empty())
+                .count();
+            let size = config.len();
+            let (status, body) = match first.contains(" /api/") {
+                true => (
+                    "200 OK",
+                    format!(
+                        r#"{{"sha": "c0ffee", "siblings": [{{"rfilename": "config.json", "size": {size}}}]}}"#
+                    ),
+                ),
+                false if std::mem::take(&mut busy) => ("429 Too Many Requests", "busy".into()),
+                false => ("200 OK", config.clone()),
+            };
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}", body.len());
+            let _ = write!(stream, "{head}\r\nConnection: close\r\n\r\n{body}");
+        }
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["new", "owner/tiny", "-o", "tiny.frugl"])
+        .current_dir(&dir)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("HF_ENDPOINT", &url)
+        .env_remove("HF_TOKEN")
+        .env_remove("HF_HOME")
+        .env_remove("HF_HUB_CACHE")
+        .output()
+        .unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{err}");
+    let wait = "  the server is busy, so frugl goes on in 20 seconds\n";
+    assert!(err.contains(wait), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl chat` given a Hugging Face id downloads the model to the cache
 /// and uses it from there. A download that stops resumes where it
 /// stopped, a directory named like the id comes first, and a gated or
@@ -10564,8 +10619,10 @@ fn a_hugging_face_id_downloads_the_model() {
         "{err}"
     );
     assert!(err.contains("\nThe weights are "), "{err}");
-    assert!(err.contains("  model.safetensors stopped: "), "{err}");
-    assert!(err.contains(". Resuming\n"), "{err}");
+    // That is no failure and does not read like one.
+    let on = " are here and the rest follows over a new connection\n";
+    assert!(err.contains(on), "{err}");
+    assert!(!err.contains("stopped"), "{err}");
     assert!(err.contains(", resuming at "), "{err}");
     let half = std::fs::metadata(model.join("model.safetensors"))
         .unwrap()
@@ -10806,7 +10863,7 @@ fn an_http_error_is_not_resumed() {
         .unwrap();
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(err.contains("error: owner/gated is gated: "), "{err}");
-    assert!(!err.contains("Resuming"), "{err}");
+    assert!(!err.contains("new connection"), "{err}");
     let asked = log.lock().unwrap().clone();
     let files = asked.iter().filter(|r| r.contains("/resolve/")).count();
     assert_eq!(files, 1, "{asked:?}");
