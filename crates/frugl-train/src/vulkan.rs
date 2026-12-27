@@ -233,7 +233,8 @@ calls!(OfDevice {
         Object, u32, Handle, u32, u32, *const Handle, u32, *const u32),
     push = c"vkCmdPushConstants":
         unsafe extern "system" fn(Object, Handle, u32, u32, u32, *const c_void),
-    dispatch = c"vkCmdDispatch": unsafe extern "system" fn(Object, u32, u32, u32),
+    dispatch = c"vkCmdDispatchBase":
+        unsafe extern "system" fn(Object, u32, u32, u32, u32, u32, u32),
     copy = c"vkCmdCopyBuffer":
         unsafe extern "system" fn(Object, Handle, Handle, u32, *const vk::BufferCopy),
     fill = c"vkCmdFillBuffer": unsafe extern "system" fn(Object, Handle, u64, u64, u32),
@@ -246,6 +247,7 @@ calls!(OfDevice {
     wait = c"vkWaitForFences":
         unsafe extern "system" fn(Object, u32, *const Handle, u32, u64) -> Code,
     reset = c"vkResetFences": unsafe extern "system" fn(Object, u32, *const Handle) -> Code,
+    idle = c"vkDeviceWaitIdle": unsafe extern "system" fn(Object) -> Code,
 });
 
 /// `VkPhysicalDeviceProperties` with the limits that frugl needs.
@@ -334,6 +336,9 @@ struct Queue {
     lost: bool,
 }
 
+const NO_CARD: &str =
+    "Vulkan finds no graphics card. Install the newest driver of AMD, Intel or NVIDIA";
+
 fn check(what: &str, code: Code) -> Result<(), String> {
     match code {
         0 => Ok(()),
@@ -345,7 +350,8 @@ fn check(what: &str, code: Code) -> Result<(), String> {
             "the graphics card stopped during the {what}. If the system log says that it was \
              reset, update its driver"
         )),
-        // No bufferDeviceAddress.
+        // No driver of Vulkan 1.2, or one without bufferDeviceAddress.
+        -9 => Err(NO_CARD.into()),
         -8 => Err("the driver of the graphics card is too old. Install its newest driver".into()),
         e => Err(format!("Vulkan failed at the {what} (error {e})")),
     }
@@ -426,17 +432,25 @@ impl Card {
                 (d, p)
             });
             // The fastest kind first, and of two the first that Vulkan gives.
-            let best = cards.filter(|(_, p)| p.api() >= 1 << 22 | 2 << 12);
-            let best = best.min_by_key(|(_, p)| match p.kind() {
+            let mut cards: Vec<_> = cards
+                .filter(|(_, p)| p.api() >= 1 << 22 | 2 << 12)
+                .collect();
+            cards.sort_by_key(|(_, p)| match p.kind() {
                 2 => 0,
                 1 => 1,
                 3 => 2,
                 _ => 3,
             });
-            let (physical, p) = best.ok_or(
-                "Vulkan finds no graphics card. Install the newest driver of AMD, Intel or NVIDIA",
-            )?;
-            Card::start(&i, physical, &p)
+            // An old card may start without what frugl needs.
+            let mut why = Err(NO_CARD.to_string());
+            for (k, (physical, p)) in cards.iter().enumerate() {
+                match Card::start(&i, *physical, p) {
+                    Err(e) if k == 0 => why = Err(e),
+                    Err(_) => {}
+                    card => return card,
+                }
+            }
+            why
         }
     }
 
@@ -770,7 +784,12 @@ impl Card {
             }
         };
         let done = go();
-        q.lost = done.is_err();
+        if done.is_err() {
+            q.lost = true;
+            // What was submitted before may still use the arena.
+            // SAFETY: the queue is locked.
+            unsafe { (self.f.idle)(self.device) };
+        }
         done
     }
 }
@@ -1037,9 +1056,64 @@ impl Programs {
     }
 }
 
+/// Rows of workgroups of the kernel number `kernel`, each of `x` groups.
+#[derive(Debug, PartialEq)]
+struct Part {
+    kernel: usize,
+    x: usize,
+    first: usize,
+    rows: usize,
+}
+
+/// The kernels of each submission, of which one with much work has several, on a
+/// card with at most `groups` workgroups along an axis.
+fn parts(kernels: &[Dispatch], groups: usize) -> Vec<Vec<Part>> {
+    let mut all = vec![Vec::new()];
+    let mut work = 0;
+    for (kernel, d) in kernels.iter().enumerate() {
+        let n = d.workgroups.max(1);
+        // A row has the groups of one submission, or more if the card
+        // could not count the rows otherwise.
+        let each = (d.work / n as u64).max(1);
+        let most = usize::try_from(AT_ONCE / each).unwrap_or(usize::MAX).max(1);
+        let x = most.max(n.div_ceil(groups)).min(groups).min(n);
+        let y = n.div_ceil(x);
+        let at_once = (most / x).max(1);
+        for first in (0..y).step_by(at_once) {
+            let rows = at_once.min(y - first);
+            let more = each * (x * rows) as u64;
+            if work > 0 && work + more > AT_ONCE {
+                all.push(Vec::new());
+                work = 0;
+            }
+            work += more;
+            let part = Part {
+                kernel,
+                x,
+                first,
+                rows,
+            };
+            all.last_mut().expect("it starts with one").push(part);
+        }
+    }
+    all
+}
+
 impl Program {
     fn new(p: &KernelProgram, layout: &Layout, threads: usize) -> Result<Program, String> {
         let card = card()?;
+        // A kernel counts the elements of a tensor with 31 bits. The words of
+        // the others are few enough in an arena of `card.range` bytes.
+        let long = |b: &&frugl_sched::Buffer| b.elems > i32::MAX as usize && b.dtype.bytes(4) < 16;
+        if let Some(b) = p.buffers.iter().find(long) {
+            return Err(format!(
+                "`{}` has {} values and --backend vulkan reads at most {} of one tensor: write it \
+                 as two params",
+                b.name,
+                b.elems,
+                i32::MAX
+            ));
+        }
         let gpu = frugl_codegen_wgsl::emit(p, layout);
         let slots = gpu.kernels.iter().map(|k| k.at.len().div_ceil(4)).max();
         let slots = slots.unwrap_or(1).max(1);
@@ -1106,41 +1180,31 @@ impl Program {
     /// Records its kernels to run on `memory`.
     pub fn on(&self, memory: &Memory) -> Result<Recorded, String> {
         let card = self.card;
-        // The kernels of each submission.
-        let mut parts: Vec<&[Dispatch]> = Vec::new();
-        let (mut start, mut work) = (0, 0);
-        for (k, d) in self.kernels.iter().enumerate() {
-            if k > start && work + d.work > AT_ONCE {
-                parts.push(&self.kernels[start..k]);
-                (start, work) = (k, 0);
-            }
-            work += d.work;
-        }
-        parts.push(&self.kernels[start..]);
-        let q = card.lock();
-        let r = Recorded {
+        let parts = parts(&self.kernels, card.groups as usize);
+        // It drops after the queue, which it locks to free its commands.
+        let mut r = Recorded {
             card,
-            commands: card.record(&q, parts.len())?,
+            commands: Vec::new(),
         };
-        let mut k = 0;
+        let q = card.lock();
+        r.commands = card.record(&q, parts.len())?;
         for (i, (&c, part)) in r.commands.iter().zip(&parts).enumerate() {
             card.recorded(c, false, || {
                 let address = (&raw const memory.address).cast();
                 // SAFETY: `c` is being recorded, and this copies the address.
                 unsafe { (card.f.push)(c, card.layout, COMPUTE, 0, 8, address) };
-                for d in *part {
-                    let x = d.workgroups.min(card.groups as usize);
-                    let y = d.workgroups.div_ceil(x.max(1));
-                    let table = (self.table + k * self.each) as u32;
+                for p in part {
+                    let pipeline = self.pipelines[self.kernels[p.kernel].pipeline];
+                    let table = (self.table + p.kernel * self.each) as u32;
+                    let [x, first, rows] = [p.x, p.first, p.rows].map(|n| n as u32);
                     // SAFETY: `c` is being recorded. The pipeline, the layout
                     // and the set are of this card and outlive the commands.
                     unsafe {
-                        (card.f.bind_pipeline)(c, 1, self.pipelines[d.pipeline]);
+                        (card.f.bind_pipeline)(c, 1, pipeline);
                         (card.f.bind_sets)(c, 1, card.layout, 0, 1, &card.set, 1, &table);
-                        (card.f.dispatch)(c, x as u32, y as u32, 1);
+                        (card.f.dispatch)(c, 0, first, 0, x, rows, 1);
                     }
                     card.barrier(c, COMPUTE_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
-                    k += 1;
                 }
                 if i + 1 == parts.len() {
                     let result = RESULT as u64;
@@ -1271,7 +1335,8 @@ impl Card {
             let info = vk::ComputePipelineCreateInfo {
                 kind: 29,
                 next: null(),
-                flags: 0,
+                // A dispatch may start at any group.
+                flags: 0x10,
                 stage: vk::StageCreateInfo {
                     kind: 18,
                     next: null(),
