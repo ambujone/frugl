@@ -3627,6 +3627,72 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The pool gives a library blocks of rows of C, or of columns if C has too
+/// few rows for all threads, as the gradient of a LoRA factor does. Each is
+/// the product for both ways to store A and B, an alpha and a beta, and writes
+/// nothing past a row of C.
+#[test]
+fn a_product_of_few_rows_is_split_by_columns() {
+    const MAIN: &str = r#"
+#define cblas_sgemm counted_sgemm
+#include "frugl_rt.h"
+extern int calls;
+FRUGL_POOL(pool)
+enum { M = 200, N = 600, K = 40, SIZES = 6 };
+static float a[M * K], b[N * K], c[M * (N + 3)];
+int main(void)
+{
+    /* Rows and columns of C and the calls for 3 threads. */
+    static const int sizes[SIZES][3] = {{16, 600, 3}, {1, 50, 3}, {17, 33, 2},
+                                        {30, 20, 1},  {200, 5, 3}, {48, 600, 3}};
+    int s, way, i, j, l;
+    for (i = 0; i < M * K; i++)
+        a[i] = (float)(i % 37 - 18);
+    for (i = 0; i < N * K; i++)
+        b[i] = (float)(i % 41 - 20);
+    for (s = 0; s < SIZES; s++)
+        for (way = 0; way < 8; way++) {
+            int m = sizes[s][0], n = sizes[s][1], ta = way & 1, tb = way >> 1 & 1, ldc = n + 3;
+            float beta = way >> 2 ? 0.5f : 0.0f;
+            for (i = 0; i < m * ldc; i++)
+                c[i] = i % ldc >= n || way >> 2 ? 7.0f : NAN;
+            calls = 0;
+            frugl_sgemm_split(&pool, ta, tb, m, n, K, 2.0f, a, ta ? m : K, b, tb ? K : n, beta, c,
+                              ldc);
+            if (calls != sizes[s][2]) {
+                printf("%d by %d, way %d: %d calls of the library\n", m, n, way, calls);
+                return 1;
+            }
+            for (i = 0; i < m; i++)
+                for (j = 0; j < ldc; j++) {
+                    /* Whole numbers and halves, so every sum is exact. */
+                    float want = 7.0f * beta;
+                    for (l = 0; l < K && j < n; l++)
+                        want += 2.0f * a[ta ? l * m + i : i * K + l] * b[tb ? j * K + l : l * n + j];
+                    if (c[i * ldc + j] != (j < n ? want : 7.0f)) {
+                        printf("%d by %d, way %d: C[%d][%d] is %g, not %g\n", m, n, way, i, j,
+                               c[i * ldc + j], want);
+                        return 1;
+                    }
+                }
+        }
+    return 0;
+}
+"#;
+    let Some(lib) = cblas() else {
+        eprintln!("split_columns: skipped, no CBLAS library found");
+        return;
+    };
+    let dir = frugl_codegen_c::new_temp_dir("c-split-columns").unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("columns.c"), MAIN).unwrap();
+    std::fs::write(dir.join("count.c"), COUNTED_SGEMM).unwrap();
+    let _slot = slot();
+    build_model(&dir, &[], &["columns.c", "count.c"], "columns", &lib);
+    run(Command::new(dir.join("columns")).env("FRUGL_THREADS", "3"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The portable GEMM does what `frugl_rt.h` says for every alpha and beta,
 /// which the C backend's own kernels leave at 1 and 0: each element of C
 /// starts from beta * C and adds the products in the order of k. With a
