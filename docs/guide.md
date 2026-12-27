@@ -2669,7 +2669,8 @@ frugl score mail --wrong 5
 - `Counting words` is the same promise for the plain method that needs no model.
 - `--sort NEW.csv -o SORTED.csv` sorts new texts by the cut-off. `frugl predict` gives every text its
   label, sure or not. `--text COLUMN` names the column with the texts. A text that is empty or too
-  long for the model goes to a person.
+  long for the model goes to a person. If your training texts all have the same words before or after
+  them, put those around each new text too. frugl stops and names them if one is missing.
 - `-o FILE` without `--sort` writes how `sure` the model is of each answer.
 
 **A model that makes up values is caught in one line.** In a test with planted faults on
