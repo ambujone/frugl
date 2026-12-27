@@ -420,7 +420,17 @@ fn read_values(
             for b in bytes.chunks_exact(size) {
                 let (v, x) = match number(b) {
                     Number::Float(v) => (v, v as f32),
-                    Number::Int(v) => (v as f64, v as f32),
+                    Number::Int(v) => {
+                        let x = v as f32;
+                        if bad.is_none() && x as i128 != v {
+                            let why = format!(
+                                "{v}, which f32 rounds to {x}. Read it as i32 or, if rounded \
+                                 numbers do, write `{name}.astype(\"float32\")` to the file"
+                            );
+                            bad = Some((out.len(), why));
+                        }
+                        (v as f64, x)
+                    }
                 };
                 if bad.is_none() && !x.is_finite() {
                     let why = match v.is_finite() {
