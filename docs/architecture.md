@@ -15,7 +15,8 @@ it, stores activations in bf16 or f16 and optimizer state in int8 to fit
 a budget. `frugl train` runs the generated C by default, frugl's own kernels
 on a computer without a C compiler, the interpreter
 with `--backend interp`, on Apple silicon the GPU with
-`--backend metal` and an NVIDIA GPU with `--backend cuda`. Metal runs
+`--backend metal`, an NVIDIA GPU with `--backend cuda` and a Vulkan
+driver with `--backend vulkan`. Metal runs
 every example. It is faster than the C backend on the 3.2M-param GPT and
 GPT-2 124M and slower on the tiny model.
 
@@ -90,6 +91,9 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
 - `frugl-codegen-wgsl`: the WebGPU backend for web pages. It writes the
   kernels as WGSL and a table of what to run in order, and
   `frugl build --target webgpu` puts both in the `.wasm` file of the model.
+  Its `spirv` module compiles the same WGSL to SPIR-V for `--backend vulkan`,
+  where a kernel reaches the arena by its address. `frugl-train` opens the
+  Vulkan driver when the program runs.
 - `frugl build --target c` writes the model that predicts as one C file for a
   microcontroller, in `chip.rs` of `frugl-codegen-c`. It keeps the kernels of
   the C backend and leaves out the thread pool, the packing of GEMMs and the
@@ -173,6 +177,8 @@ The roadmap items that are done, in order:
    GPT-2 124M included.
 8. A CUDA backend for NVIDIA GPUs, checked on a Tesla T4 with the tiny
    model, the 3.2M-param GPT and a GPT-2 124M step.
+9. A Vulkan backend, checked on Mesa's driver for the processor with the
+   examples of transformers and scans. No graphics card has run it yet.
 
 ## What is next
 
