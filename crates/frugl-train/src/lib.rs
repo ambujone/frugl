@@ -112,7 +112,8 @@ pub use rows::Replies;
 use sample::Each;
 pub use sample::{
     Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
-    TokenSampling, Weights, log_softmax, plan_sampling, plan_sampling_by, sampling_models,
+    TokenSampling, Weights, check_numbers, log_softmax, plan_sampling, plan_sampling_by,
+    sampling_models,
 };
 use save::Keeper;
 pub use save::{Keep, Saves, check_save};

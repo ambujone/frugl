@@ -36,7 +36,7 @@ use frugl_train::json::{Json, quote};
 use frugl_train::{
     AgentRun, Choice, Context, Device, Draw, End, Feeds, Guide, Kv, Lead, Logits, Message, Picture,
     Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
-    log_softmax, message_of, tools_of,
+    check_numbers, log_softmax, message_of, tools_of,
 };
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -536,6 +536,9 @@ impl<'m> Running<'_, 'm> {
         let (end, drawn) = match c.call.written == c.draw.max {
             true => (Some(End::Length), false),
             false => {
+                if let Err(e) = check_numbers(row) {
+                    return call.take().unwrap().call.fail(e);
+                }
                 let most = (c.draw.max - c.call.written).min(self.size - tokens.len());
                 let kept = match &mut c.guide {
                     Some(g) => match g.keep(row, &self.model.stops, most) {

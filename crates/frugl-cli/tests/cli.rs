@@ -6949,6 +6949,7 @@ fn tiny_chat_model_of(dir: &Path, config: &str) -> String {
 /// The scores of a model with broken weights are no numbers, and then the first
 /// choice of each question must not count as the one it picked.
 #[test]
+#[cfg(unix)]
 fn score_does_not_count_the_choices_of_a_broken_model() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-score-nan-{}", std::process::id()));
     tiny_chat_model(&dir);
@@ -6969,6 +6970,18 @@ fn score_does_not_count_the_choices_of_a_broken_model() {
     assert!(!run.status.success() && run.stdout.is_empty(), "{err}");
     let want = "the scores of the choices on line 1 of ";
     assert!(err.contains(want) && err.contains("(NaN)"), "{err}");
+    // It writes no reply either.
+    let sh = format!(
+        "echo ping | '{}' chat '{model}' --backend interp --temperature 0",
+        env!("CARGO_BIN_EXE_frugl")
+    );
+    let run = Command::new("sh").args(["-c", &sh]).output().unwrap();
+    let (out, err) = (run.stdout, String::from_utf8(run.stderr).unwrap());
+    assert!(
+        !run.status.success() && out.trim_ascii().is_empty(),
+        "{err}"
+    );
+    assert!(err.contains("the model computes NaN"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -2,7 +2,7 @@
 //! that the caller keeps between replies.
 
 use crate::chat::End;
-use crate::sample::{pick, pick_at};
+use crate::sample::{check_numbers, pick, pick_at};
 use crate::{Device, Feed, Guide, Kv, Logits, Placed, Rng};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
@@ -742,6 +742,7 @@ impl Context {
             // The tokens that still fit.
             let left = start.saturating_add(draw.max).min(self.t) - self.tokens.len();
             let drawn = &row[..self.classes.min(row.len())];
+            check_numbers(drawn)?;
             let next = match &mut guide {
                 Some(g) => draw.pick(&g.keep(drawn, stops, left)?, rng),
                 None => draw.pick(drawn, rng),
