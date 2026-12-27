@@ -54,7 +54,7 @@ pub(super) fn is_qwen3_5(config: &Json) -> bool {
 }
 
 /// The architecture of `config` if it is one of these.
-fn arch(config: &Json) -> Option<&'static str> {
+pub(super) fn arch(config: &Json) -> Option<&'static str> {
     match config.get("architectures") {
         Some(Json::Arr(a)) => match &a[..] {
             [name] => [ARCH, MOE_ARCH, QWEN4_ARCH]
@@ -119,30 +119,30 @@ type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 /// What the program needs from a config.
 #[derive(Debug)]
-struct Config {
+pub(super) struct Config {
     arch: &'static str,
-    vocab: u64,
-    hidden: u64,
-    heads: u64,
-    kv_heads: u64,
-    head: u64,
+    pub vocab: u64,
+    pub hidden: u64,
+    pub heads: u64,
+    pub kv_heads: u64,
+    pub head: u64,
     /// Channels inside the MLP, or inside each expert of a mixture.
-    mlp: u64,
+    pub mlp: u64,
     /// The mixture of experts that each layer has for an MLP, if any.
     moe: Option<Moe>,
     /// Whether each layer has full attention rather than a Gated DeltaNet.
-    full: Vec<bool>,
+    pub full: Vec<bool>,
     /// Channels of a head that RoPE turns.
-    rotary: u64,
-    theta: f64,
-    eps: f64,
-    tied: bool,
+    pub rotary: u64,
+    pub theta: f64,
+    pub eps: f64,
+    pub tied: bool,
     /// The Gated DeltaNet's key heads and their channels.
-    key: [u64; 2],
+    pub key: [u64; 2],
     /// Its value heads and their channels.
-    value: [u64; 2],
+    pub value: [u64; 2],
     /// The tokens that its convolution reads.
-    conv: u64,
+    pub conv: u64,
     /// The function that gates its output: `silu`, or `sigmoid` where
     /// Qwen4's `output_gate_type` asks for it.
     gate: &'static str,
@@ -220,7 +220,7 @@ fn check_axes(text: &Json, pairs: u64) -> Result<(), String> {
 /// Reads `config` as transformers' `Qwen3_5TextConfig` or
 /// `Qwen3_5MoeTextConfig` does, with its defaults for the fields that a
 /// config leaves out.
-fn read(j: &Json) -> Result<Config, String> {
+pub(super) fn read(j: &Json) -> Result<Config, String> {
     let arch = arch(j).unwrap_or(ARCH);
     let (experts, qwen4) = (arch != ARCH, arch == QWEN4_ARCH);
     let layers = count(j, "num_hidden_layers", if experts { 40 } else { 32 })?;

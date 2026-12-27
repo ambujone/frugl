@@ -10,7 +10,7 @@ use crate::options::{Common, check_output, keep_data, parse_weights};
 use crate::program::program_dir;
 use crate::{dir_of, file_error, list};
 use frugl_front::Module;
-use frugl_train::{Saved, Trainer, same_file};
+use frugl_train::{Saved, Trainer, Weights, same_file};
 use std::path::{Path, PathBuf};
 
 pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
@@ -215,7 +215,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let modelfile = modelfile.transpose()?;
         let check = check.map(|file| check::Check::new(file, &model, &t));
         let check = check.transpose()?;
-        let small = ollama.then(|| frugl_train::Weights::of(m));
+        let weights = if ollama { Weights::Q4 } else { Weights::F16 };
         if ollama {
             eprintln!(
                 "rounding the model to 4 and 5 bits a value for {}",
@@ -223,7 +223,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             );
         }
         // One tensor of it is in memory at a time.
-        let gguf = t.write_gguf(&mut t.open_from(load)?, merge, &model, out, small)?;
+        let trained = Weights::of(m);
+        let mut params = t.open_from(load)?;
+        let gguf = t.write_gguf(&mut params, merge, &model, out, weights, trained)?;
+        drop(params);
         for line in &gguf.merged {
             say(&format!("merged {line}"));
         }
