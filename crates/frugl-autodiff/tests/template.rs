@@ -210,10 +210,8 @@ fn steps_with_non_scalar_values_are_rejected() {
 /// The optimizer reads its learning rate by name.
 #[test]
 fn a_param_with_the_name_of_a_number_of_the_step_is_rejected() {
-    let src = TINY
-        .replace("param wte:", "param lr:")
-        .replace("m.wte", "m.lr");
-    let m = frugl_front::compile(&src).unwrap();
+    let mut m = frugl_front::compile(TINY).unwrap();
+    m.graph.params[0].name = "lr".into();
     let e = build_template_step(&m.graph, "loss", &m.step.unwrap().graph).unwrap_err();
     assert_eq!(
         e.message,

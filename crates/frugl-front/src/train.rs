@@ -676,6 +676,24 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             at: s.at,
         });
     }
+    // The training step finds these numbers by name among the params.
+    let graphs = (std::iter::once((&step.graph, &step.at)))
+        .chain(step.groups.iter().map(|g| (&g.graph, &g.at)));
+    for g in graphs.flat_map(|(g, at)| std::iter::once(g).chain(at)) {
+        let args = || g.nodes.iter().flat_map(|n| &n.args);
+        let read = args().filter_map(|&a| match g.node(a).op {
+            Op::Scalar(s) => Some(&g.scalars[s as usize].name),
+            _ => None,
+        });
+        for name in read {
+            if let Some(p) = declared.iter().find(|p| p.name == *name) {
+                return err(
+                    p.span,
+                    format!("the optimizer reads a number `{name}`, give the param another name"),
+                );
+            }
+        }
+    }
     let frozen: Vec<String> = (declared.iter().zip(frozen))
         .filter(|x| x.1)
         .map(|x| x.0.name.clone())

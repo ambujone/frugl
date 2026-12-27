@@ -667,7 +667,8 @@ pub const NO_TEXT: &str = "the program reads `columns`, so its model writes no t
 /// Fails if there is not one row for each token of a batch or if they are in
 /// another order.
 pub(crate) fn stride(fwd: &Graph) -> Result<usize, String> {
-    if fwd.lookup("idx").is_none() {
+    // A program that reads columns may have a param `idx`.
+    if !matches!(fwd.lookup("idx"), Some(Leaf::Input(_))) {
         return Err(NO_TEXT.into());
     }
     let [b, t] = context(fwd);
@@ -716,7 +717,9 @@ fn sampling_graphs<'a>(fwd: &'a Graph, kv: &'a Result<Kv, String>) -> Vec<(Strin
             (format!("prefill, {} tokens at once", kv.chunk), &kv.prefill),
             ("next token".to_string(), &kv.step),
         ],
-        Err(_) if fwd.lookup("idx").is_none() => vec![("whole forward model".into(), fwd)],
+        Err(_) if !matches!(fwd.lookup("idx"), Some(Leaf::Input(_))) => {
+            vec![("whole forward model".into(), fwd)]
+        }
         Err(_) => {
             let [b, t] = context(fwd);
             vec![(format!("whole forward model on {b} x {t} tokens"), fwd)]
