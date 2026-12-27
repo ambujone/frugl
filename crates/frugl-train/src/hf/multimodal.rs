@@ -154,7 +154,18 @@ pub(super) fn text_model(config: &Json) -> Result<Option<(String, Json)>, String
     // transformers before version 5 ties the LM head as `text_config` says
     // and later ones as the whole config says. Both tie it by default.
     let ties = config.get("tie_word_embeddings");
-    let ties = ties.filter(|t| **t == Json::Bool(false) || given("tie_word_embeddings").is_none());
+    let own = given("tie_word_embeddings");
+    // Around another model's text model it depends on the class.
+    let outer = config.get("model_type").and_then(Json::as_str);
+    let foreign = whole.is_none() && outer.is_none_or(|o| kind != format!("{o}_text"));
+    if foreign && ties.is_some() && own.is_some() && ties != own {
+        return Err(
+            "`tie_word_embeddings` is not `text_config.tie_word_embeddings`. Write true for both \
+             if the weights have no `lm_head.weight` and false for both if they have one"
+                .into(),
+        );
+    }
+    let ties = ties.filter(|t| **t == Json::Bool(false) || own.is_none());
     if let Some(ties) = ties {
         set("tie_word_embeddings", ties.clone());
     }
@@ -231,5 +242,33 @@ pub(crate) fn whole_name(name: &str) -> String {
     match name.strip_prefix("model.") {
         Some(rest) => format!("{NEW_PREFIX}{rest}"),
         None => name.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::hf_program;
+    use super::super::tests::opts;
+
+    /// transformers ties the LM head of some of these classes as the whole config says
+    /// and that of others as the text model's does.
+    #[test]
+    fn a_config_that_ties_the_lm_head_in_one_place_only_is_refused() {
+        let of = |outer: bool, own: bool| {
+            let config = format!(
+                r#"{{"architectures": ["LlavaOnevisionForConditionalGeneration"],
+                "model_type": "llava_onevision", "tie_word_embeddings": {outer}, "text_config":
+                {{"model_type": "qwen2", "hidden_size": 64, "intermediate_size": 128,
+                "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2,
+                "tie_word_embeddings": {own}, "vocab_size": 512}}}}"#
+            );
+            hf_program(config.as_bytes(), &opts())
+        };
+        assert!(!of(true, true).unwrap().contains("lm_head"));
+        assert!(of(false, false).unwrap().contains("lm_head"));
+        for (outer, own) in [(true, false), (false, true)] {
+            let e = of(outer, own).unwrap_err();
+            assert!(e.contains("Write true for both if the weights"), "{e}");
+        }
     }
 }
