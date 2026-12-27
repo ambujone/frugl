@@ -40,12 +40,13 @@ pub(crate) fn rows<V: Copy + Into<f64>>(
 impl Trainer {
     /// Generates up to `s.tokens` tokens after `s.prompt` by blocks, with
     /// `model`, which reads a window of tokens with [`crate::Predict::window`].
-    /// Gives the text and the number of passes of the model.
+    /// Gives the text, the number of tokens it wrote and the number of passes
+    /// of the model.
     pub(crate) fn decode_blocks(
         &self,
         s: &Sampling,
         model: &mut Logits,
-    ) -> Result<(String, usize), String> {
+    ) -> Result<(String, usize, usize), String> {
         let n = self.draft.expect("a program with a `draft` clause");
         let (mut tokens, text) = self.start(s)?;
         let (classes, stops) = self.draws();
@@ -100,7 +101,7 @@ impl Trainer {
             };
         }
         let (prompt, new) = tokens.split_at(start);
-        Ok((text.decode(prompt, new), passes))
+        Ok((text.decode(prompt, new), new.len(), passes))
     }
 }
 
