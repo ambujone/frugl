@@ -10,6 +10,7 @@ use crate::Template;
 use crate::chat::written;
 use crate::json::{Json, quote};
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// The members of a schema that say nothing about what is valid.
 const NOTES: [&str; 11] = [
@@ -68,6 +69,8 @@ const MAX_PARTS: usize = 1 << 14;
 const MAX_STATES: usize = 1 << 18;
 
 const CALL: &str = "<tool_call>";
+/// How a call starts in tags, after [`CALL`] and a newline.
+pub(crate) const BARE: &str = "<function=";
 const CALL_END: &str = "</tool_call>";
 /// The end of an argument as Qwen 3.5 and later write it.
 const END: &str = "</parameter>";
@@ -188,16 +191,23 @@ impl Automaton {
             // Free text, or the schema, comes before calls only if the
             // model may also not call a tool.
             let free = shape.choice == Choice::Auto && shape.schema.is_none();
-            let (text, open) = match free {
-                true => a.until(start, CALL.as_bytes()),
-                false => (start, a.text(start, CALL)),
+            // Models of Qwen 3.5's kind often leave `<tool_call>` out. A line
+            // that goes on as a call does is one too.
+            let line = format!("\n{BARE}");
+            let ends = match template.tags() {
+                Some(_) => vec![CALL.as_bytes(), line.as_bytes()],
+                None => vec![CALL.as_bytes()],
             };
-            if free {
-                for s in text..open {
-                    a.states[s as usize].ends = true;
-                    a.states[s as usize].free = true;
-                }
+            let (text, after) = match free {
+                // The reply starts a line.
+                true => a.until_one(start, b"\n", &ends),
+                false => (start..start, vec![a.text(start, CALL)]),
+            };
+            for s in text.clone() {
+                a.states[s as usize].ends = true;
+                a.states[s as usize].free = true;
             }
+            let (text, open, bare) = (text.start, after[0], after.get(1));
             let close = a.state();
             let tools: Vec<Json> = (tools.iter())
                 .map(|t| Json::parse(t.as_bytes()))
@@ -210,6 +220,10 @@ impl Automaton {
                     continue;
                 }
                 let at = a.word(open, &opening(template, name))?;
+                if let Some(&bare) = bare {
+                    let named = a.word(bare, &format!("{name}>\n"))?;
+                    a.skip(named, at);
+                }
                 calls.push((f, name, at));
             }
             if let (Choice::Named(n), true) = (&shape.choice, calls.is_empty()) {
@@ -292,33 +306,54 @@ impl Automaton {
         Ok(self.text(from, text))
     }
 
-    /// Reads any bytes up to the first `end` and that. Returns the first of
-    /// the states before the end, which follow each other, and the state
+    /// Reads any bytes up to the first `end` and that. Returns the state
     /// after it.
-    fn until(&mut self, from: u32, end: &[u8]) -> (u32, u32) {
+    fn until(&mut self, from: u32, end: &[u8]) -> u32 {
+        self.until_one(from, b"", &[end]).1[0]
+    }
+
+    /// Reads any bytes up to the first of `ends`, none of which is in another,
+    /// and that, as if `before` came before them. Returns the states before an
+    /// end, of which the first is where none has begun, and those after each.
+    fn until_one(&mut self, from: u32, before: &[u8], ends: &[&[u8]]) -> (Range<u32>, Vec<u32>) {
+        // In the state of each of these the last bytes are the start of an end.
+        let mut starts: Vec<&[u8]> = Vec::new();
+        for end in ends {
+            for i in 0..end.len() {
+                if !starts.contains(&&end[..i]) {
+                    starts.push(&end[..i]);
+                }
+            }
+        }
         let first = self.states.len() as u32;
-        for _ in 0..=end.len() {
+        let after = first + starts.len() as u32;
+        for _ in 0..starts.len() + ends.len() {
             self.state();
         }
-        self.skip(from, first);
-        // In state `i` the last `i` bytes are the first of `end`.
-        for i in 0..end.len() {
-            let mut low = 0;
-            let mut marks: Vec<u8> = end[..=i].to_vec();
+        let to = |seen: &[u8]| {
+            let ended = ends.iter().position(|end| seen.ends_with(end));
+            let longest = (starts.iter().enumerate())
+                .filter(|(_, start)| seen.ends_with(start))
+                .max_by_key(|(_, start)| start.len());
+            ended.map_or(first + longest.unwrap().0 as u32, |i| after + i as u32)
+        };
+        self.skip(from, to(before));
+        for (i, start) in starts.iter().enumerate() {
+            // Another byte than these begins no end and goes on with none.
+            let mut marks: Vec<u8> = ends.concat();
             marks.sort_unstable();
             marks.dedup();
+            let mut low = 0;
             for b in marks {
-                let seen = [&end[..i], &[b]].concat();
-                let k = (0..=i + 1).rfind(|&k| seen.ends_with(&end[..k]));
                 if b > low {
                     self.byte(first + i as u32, low, b - 1, first);
                 }
-                self.byte(first + i as u32, b, b, first + k.unwrap_or(0) as u32);
+                self.byte(first + i as u32, b, b, to(&[start, &[b][..]].concat()));
                 low = b + 1;
             }
             self.byte(first + i as u32, low, 255, first);
         }
-        (first, first + end.len() as u32)
+        (first..after, (after..after + ends.len() as u32).collect())
     }
 
     /// Reads a JSON string of UTF-8 text.
@@ -628,7 +663,7 @@ impl Automaton {
                 self.byte(name, first, last, name);
             }
             let value = self.text(name, ">\n");
-            let (_, end) = self.until(value, END.as_bytes());
+            let end = self.until(value, END.as_bytes());
             let end = self.text(end, "\n");
             self.skip(end, from);
             return Ok(from);
@@ -654,7 +689,7 @@ impl Automaton {
             let value = match &way {
                 // Text without quotes, up to the end of the tag.
                 Way::Any | Way::Type("string", _) => {
-                    let (_, end) = self.until(from, END.as_bytes());
+                    let end = self.until(from, END.as_bytes());
                     let end = self.text(end, "\n");
                     self.skip(end, close);
                     continue;
@@ -1044,6 +1079,46 @@ mod tests {
         assert_eq!(e, "no integer of up to 18 digits is within its bounds");
         let e = built(r#""minimum": "3""#).unwrap_err();
         assert_eq!(e, "`minimum` must be a number");
+    }
+
+    /// Models leave `<tool_call>` out, and what follows is still a call.
+    #[test]
+    fn a_line_that_starts_as_a_call_is_one() {
+        fn skips(a: &Automaton, mut from: Vec<u32>) -> Vec<u32> {
+            let mut all = Vec::new();
+            while let Some(s) = from.pop() {
+                if !all.contains(&s) {
+                    all.push(s);
+                    from.extend(&a.states[s as usize].skips);
+                }
+            }
+            all
+        }
+        let reads = |a: &Automaton, text: &str| {
+            let end = text.bytes().fold(skips(a, vec![0]), |at, b| {
+                let bytes = at.iter().flat_map(|&s| &a.states[s as usize].bytes);
+                let to = bytes.filter(|(first, last, _)| (first..=last).contains(&&b));
+                skips(a, to.map(|x| x.2).collect())
+            });
+            end.iter().any(|&s| a.states[s as usize].ends)
+        };
+        let shape = Shape::default();
+        let tools = [r#"{"function": {"name": "add", "parameters": {"properties": {"a": {"type": "integer"}}, "required": ["a"]}}}"#.to_string()];
+        let template = Template::Qwen3_5 { json: true };
+        let a = Automaton::new(&template, &tools, &shape).unwrap().unwrap();
+        let call = "<function=add>\n<parameter=a>\n7\n</parameter>\n</function>\n</tool_call>";
+        for (text, want) in [
+            (call.to_string(), true),
+            (format!("<tool_call>\n{call}"), true),
+            (format!("Text.\n{call}\n<tool_call>\n{call}\n{call}"), true),
+            // It stays text inside a line.
+            (format!("Text {call}"), true),
+            ("<function=add>".into(), false),
+            ("Text\n<function=sub>".into(), false),
+            (call.replace('7', "x"), false),
+        ] {
+            assert_eq!(reads(&a, &text), want, "{text}");
+        }
     }
 
     /// A small schema that stands for a large automaton is refused before

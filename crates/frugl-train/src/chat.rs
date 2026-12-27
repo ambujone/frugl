@@ -6,6 +6,7 @@
 use crate::generate::{Context, Draw};
 use crate::json::Json;
 use crate::pictures::{Picture, Placed, place};
+use crate::schema::BARE;
 use crate::{Rows, Tokenizer};
 use std::path::Path;
 use std::sync::Arc;
@@ -693,6 +694,21 @@ impl Template {
         *self == Template::Mistral
     }
 
+    /// Whether it takes a system message only at the start, and refuses or
+    /// leaves out another one.
+    pub fn one_system(&self) -> bool {
+        matches!(
+            self,
+            Template::Qwen3_5 { .. }
+                | Template::Qwen3_8
+                | Template::Qwen4
+                | Template::Qwen3Vl
+                | Template::SmolLm3
+                | Template::Mistral
+                | Template::Nanbeige { .. }
+        )
+    }
+
     /// The text that follows the content of a reply.
     pub fn close(&self) -> &'static str {
         match self {
@@ -1316,6 +1332,17 @@ impl Template {
         }
     }
 
+    /// The texts that end the content of a reply and start its calls, if the
+    /// content follows a newline.
+    pub fn call_starts(&self) -> Vec<String> {
+        let gap = self.before_calls().unwrap_or_default();
+        let mut starts = vec![format!("{gap}<tool_call>"), "<tool_call>".into()];
+        if self.tags().is_some() {
+            starts.extend([format!("\n\n{BARE}"), format!("\n{BARE}")]);
+        }
+        starts
+    }
+
     /// The reply that a model wrote as `text`, with the tool calls in it.
     /// Qwen3 writes each call as `<tool_call>`, a JSON object with the
     /// tool's `name` and its `arguments`, and `</tool_call>`, after the
@@ -1324,7 +1351,8 @@ impl Template {
     /// calls is left out, as vLLM does: the model wrote it before it saw
     /// what the tools return. Qwen 3.5, 3.6 and 3.8 write a blank line
     /// before the calls and each argument in a tag, whose type is in the
-    /// request's `tools`. Qwen 4 writes the same calls right after the
+    /// request's `tools`. These models often leave the `<tool_call>` out, so a
+    /// line that starts with `<function=` starts a call too. Qwen 4 writes the same calls right after the
     /// content. Other templates write no tool calls, so with them
     /// the whole text is the content.
     pub fn read_reply(&self, text: &str, tools: &[String]) -> Result<Message, String> {
@@ -1332,13 +1360,24 @@ impl Template {
         let Some(gap) = self.before_calls() else {
             return Ok(reply);
         };
-        let Some(at) = text.find("<tool_call>") else {
+        // Where the next call starts, and where what is in it does.
+        let next = |text: &str| {
+            let whole = text
+                .find("<tool_call>")
+                .map(|i| (i, i + "<tool_call>".len()));
+            let mut lines = text.match_indices(BARE).map(|(i, _)| (i, i));
+            let starts = |i: usize| i == 0 || text[..i].ends_with('\n');
+            let bare = lines.find(|&(i, _)| self.tags().is_some() && starts(i));
+            whole.into_iter().chain(bare).min()
+        };
+        let Some((at, _)) = next(text) else {
             return Ok(reply);
         };
         let content = &text[..at];
         reply.content = content.strip_suffix(gap).unwrap_or(content).to_string();
         let mut rest = &text[at..];
-        while let Some((_, call)) = rest.split_once("<tool_call>") {
+        while let Some((_, start)) = next(rest) {
+            let call = &rest[start..];
             let k = reply.tool_calls.len() + 1;
             let read = |text: &str| match self.tags() {
                 Some(_) => qwen3_5::read_call(text, tools),
