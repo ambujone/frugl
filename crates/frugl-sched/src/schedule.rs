@@ -1223,7 +1223,7 @@ fn sums(g: &Graph, plain: &[bool], joins: &Joins, passed: &[Option<NodeId>]) -> 
 }
 
 /// The value and the constant whose product a node is (see [`scales`]).
-type Scaled = (NodeId, f32);
+pub(crate) type Scaled = (NodeId, f32);
 
 /// For each node, its other operand and the constant if it is a value
 /// times a constant that only matmuls read, as it is or through views. For
@@ -1233,7 +1233,7 @@ type Scaled = (NodeId, f32);
 /// its output, is read that way by the two matmuls of the layer's
 /// gradients. As for [`sums`], the last bits differ from those of the
 /// product stored.
-fn scales(g: &Graph) -> Vec<Option<Scaled>> {
+pub(crate) fn scales(g: &Graph) -> Vec<Option<Scaled>> {
     // Whether only matmuls read each node, found for a node's readers
     // before the node itself.
     let mut matmuls = vec![true; g.nodes.len()];
