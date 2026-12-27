@@ -27,6 +27,8 @@ A table (CSV) with a question and its answer in each row works too. Start with 2
 begin with a `system` message that says what the task is. A reply with `"weight": 0` is read and not
 learned.
 
+Want to see the words it will learn? [One command shows them](see-what-it-learns.md).
+
 ## Train it, test it, talk to it
 
 `frugl new` prints these lines with the names of your files:
