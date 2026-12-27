@@ -28,6 +28,17 @@ examples/requests/run.sh mail.csv    # your own table
 [in your browser](https://colab.research.google.com/github/ambujone/frugl/blob/main/examples/quickstart/frugl-quickstart.ipynb)
 with nothing to install. You need a Google account.
 
+## Show your boss what it saves
+
+**One command gives you the page that you show your boss.** It has the right answers out of the
+cases that the AI never learned from, every mistake and the cost of a million cases at your prices.
+
+```sh
+examples/score-page/run.sh tickets
+```
+
+[Make the page of your own AI](score-page)
+
 ## Hide private data before you ask ChatGPT
 
 **211 of 250 new texts blacked out exactly right and 67 before the training.** Names, addresses and
