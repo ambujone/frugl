@@ -615,12 +615,13 @@ fn event(name: &str, members: &str, seq: &mut usize) -> String {
     format!("event: {name}\ndata: {{\"type\":\"{name}\",\"sequence_number\":{n},{members}}}\n\n")
 }
 
-/// The event that ends a stream with the error `message`.
-pub(super) fn failed(message: &str, code: &str) -> String {
+/// The event that ends the stream of the response `id` with the error
+/// `message`. It is the `n`th event.
+pub(super) fn failed(id: &str, message: &str, code: &str, mut n: usize) -> String {
     let now = now();
     let error = format!(r#"{{"code":{},"message":{}}}"#, quote(code), quote(message));
     let body = format!(
-        r#""response":{{"id":"resp_{now}","object":"response","created_at":{now},"status":"failed","error":{error},"incomplete_details":null,"output":[],"usage":null}}"#
+        r#""response":{{"id":"{id}","object":"response","created_at":{now},"status":"failed","error":{error},"incomplete_details":null,"output":[],"usage":null}}"#
     );
-    event("response.failed", &body, &mut 0)
+    event("response.failed", &body, &mut n)
 }
