@@ -105,6 +105,11 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     program_name(out)?;
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
     let id = path;
+    let unpacked = match kind.eq_ignore_ascii_case("gguf") {
+        true => Some(from_gguf(folder, out)?),
+        false => None,
+    };
+    let path = unpacked.as_deref().unwrap_or(path);
     let model = adapter.as_ref().map_or(Ok(path), |a| base_model(path, a))?;
     let path = &hub::config(model)?;
     // Larger models split their weights across several files with an
@@ -151,6 +156,20 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     crate::warn_unseen(&config);
     eprintln!("{}", new_next(out, &o, further));
     Ok(())
+}
+
+/// Writes the model in the GGUF file `path` next to the program `out`, as the
+/// files that it trains from. Gives the path of its `config.json`.
+fn from_gguf(path: &Path, out: &Path) -> Result<String, String> {
+    let dir = dir_of(out);
+    std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
+    println!(
+        "writing the model in {} to {}",
+        path.display(),
+        dir.display()
+    );
+    frugl_train::import_gguf(path, dir)?;
+    Ok(dir.join("config.json").display().to_string())
 }
 
 /// Makes the program `src` for `out` train the adapter `a` of `model` further,

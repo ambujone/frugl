@@ -34,8 +34,9 @@
 //! experts are those of DeepSeek-V3. Any program may add LoRA to the linear layers that
 //! [`Lora`] picks. In a mixture of experts those are the layers of the
 //! attention: the experts and the router stay frozen.
-//! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3 or Gemma 3 as a GGUF file
-//! for llama.cpp, Ollama and LM Studio.
+//! [`gguf`] writes a trained Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 or
+//! Gemma 3 as a GGUF file for llama.cpp, Ollama and LM Studio and reads a
+//! Qwen 3.5 from one.
 
 use crate::Weights;
 use crate::json::Json;
@@ -62,6 +63,7 @@ mod smollm3;
 use kinds::{Kinds, Yarn};
 
 pub(crate) use gemma4::unread_key;
+pub use gguf::import_gguf;
 pub(crate) use gguf::{Block, Small, known_gguf, write_gguf};
 pub(crate) use gpt2::full_names;
 pub(crate) use multimodal::{keep_text, other_part, text_name, whole_name};
