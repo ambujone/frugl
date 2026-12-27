@@ -250,7 +250,7 @@ fn a_check_that_passed_is_not_made_again() {
     let switch = dir.join("fault");
     let compiler = |when: &str| {
         let text = format!(
-            "case \" $* \" in *' -O0 '*) {when} || for f in *.c; do \
+            "case \" $* \" in *' -O0 '*) sleep 1; {when} || for f in *.c; do \
              sed 's/sqrtf(/1.5f * sqrtf(/g' \"$f\" > new && mv new \"$f\"; done;; esac\n\
              PATH='{real}' exec {CC} \"$@\""
         );
@@ -264,13 +264,34 @@ fn a_check_that_passed_is_not_made_again() {
     std::fs::write(&switch, "").unwrap();
     assert_eq!(run(&path, &[], &[]), "before");
 
+    // Another processor compiles the step again too: it is built for one.
+    let steps = || {
+        let files = std::fs::read_dir(cache.join("frugl")).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        names.filter(|n| n.starts_with("step-")).count()
+    };
+    let built = steps();
+    let moved = [("PROCESSOR_IDENTIFIER", "another")];
+    assert_eq!(run(&path, &[], &moved), "wrong");
+    assert_eq!(steps(), 2 * built);
+    // Another `nvcc` counts, but a run that needs none does not start it: it may
+    // hang.
+    let asked = dir.join("asked");
+    fake_program(&bin, "nvcc", &format!("> '{}'", asked.display()));
+    assert_eq!(run(&path, &[], &[]), "wrong");
+    assert!(!asked.exists());
+    std::fs::remove_file(bin.join("nvcc")).unwrap();
+
     // One change at a time. None of these runs leaves a record.
     let start = std::fs::read_to_string(&path).unwrap();
     let changed = path.replace(".frugl", "_2.frugl");
     std::fs::write(&changed, format!("{start}\n// Changed.\n")).unwrap();
     type Change<'a> = (&'a str, &'a [&'a str], &'a [(&'a str, &'a str)]);
-    let changes: [Change; 5] = [
+    let changes: [Change; 8] = [
         (&path, &[], &[("CPATH", "/none")]),
+        (&path, &[], &[("CCC_OVERRIDE_OPTIONS", "")]),
+        (&path, &[], &[("NIX_CFLAGS_COMPILE", "-w")]),
+        (&path, &[], &[("CUDA_VISIBLE_DEVICES", "1")]),
         (&path, &[], &[("LD_LIBRARY_PATH", "/none")]),
         (&path, &["--portable-gemm"], &[]),
         (&path, &["--threads", "3"], &[]),
