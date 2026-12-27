@@ -337,6 +337,7 @@ impl ChatModel {
                 Err(_) => frugl_train::hf_program(&bytes, &new),
             }
             .map_err(|e| format!("{}: {e}", config.display()))?;
+            crate::warn_unseen(&bytes);
             eyes = vision.map(|vision| pictures::Eyes {
                 vision,
                 weights: weights.clone(),

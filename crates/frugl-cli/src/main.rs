@@ -294,6 +294,13 @@ fn deep(work: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> 
     })
 }
 
+/// Says so if frugl's tests never ran the class of the model with this `config`.
+fn warn_unseen(config: &[u8]) {
+    if let Some(word) = frugl_train::hf_unseen(config) {
+        eprintln!("warning: {word}");
+    }
+}
+
 /// `path` and what went wrong reading or writing it.
 fn file_error(path: &Path, e: &std::io::Error) -> String {
     format!("{}: {}", path.display(), frugl_train::io_message(e))

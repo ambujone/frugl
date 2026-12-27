@@ -4989,6 +4989,34 @@ fn new_asks_python_for_a_model_of_another_family() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A multimodal class that no test of frugl ran gives a program and a warning.
+#[test]
+fn new_warns_of_a_class_that_no_test_ran() {
+    let dir = std::env::temp_dir().join(format!("frugl-new-unseen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (config, out) = (dir.join("config.json"), dir.join("m.frugl"));
+    let new = |class: &str| {
+        let text = format!(
+            r#"{{"architectures": ["{class}"], "model_type": "other", "text_config":
+            {{"model_type": "qwen2", "hidden_size": 64, "intermediate_size": 128,
+            "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2,
+            "tie_word_embeddings": true, "vocab_size": 512}}}}"#
+        );
+        std::fs::write(&config, text).unwrap();
+        let run = frugl(&["new", config.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+        assert!(run.status.success(), "{run:?}");
+        String::from_utf8(run.stderr).unwrap()
+    };
+    let said = new("BrandNewForConditionalGeneration");
+    assert!(
+        said.contains("warning: frugl knows the text model inside BrandNew"),
+        "{said}"
+    );
+    let said = new("MiniCPMOcrForConditionalGeneration");
+    assert!(!said.contains("warning"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn new_writes_a_program_for_a_hugging_face_config() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));

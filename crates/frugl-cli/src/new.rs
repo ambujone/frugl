@@ -148,6 +148,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     frugl_train::write_bytes(out, src.as_bytes())?;
     println!("wrote {}", out.display());
     // On stderr, as scripts read what was written.
+    crate::warn_unseen(&config);
     eprintln!("{}", new_next(out, &o, further));
     Ok(())
 }
