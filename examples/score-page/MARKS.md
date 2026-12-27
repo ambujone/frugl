@@ -37,3 +37,9 @@ that is missed ends the claim. Nothing here is tried again with other settings.
 | 9 | Text of the user cannot run | A page of texts with tags, quotes and scripts shows them as text and runs none |
 
 No time or memory from the machine of this test is published as the speed of frugl.
+
+## Changed after the measurement
+
+Mark 7 was measured with the line of conformal risk control that the page had first. The same day
+`frugl score --wrong` came with a stricter promise: of the answers that go out alone, in 90 of 100
+tests. The page now makes that promise, so that both say the same.
