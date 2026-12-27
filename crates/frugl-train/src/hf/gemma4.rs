@@ -21,8 +21,8 @@
 
 use super::gemma3::{count, flag, full_layers, positive};
 use super::{
-    LORA_FN, Lora, NewOptions, RANK_FN, WeightFiles, adapted_block, comment, grouped, lora_consts,
-    lora_rate,
+    LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
+    grouped, lora_consts, lora_rate,
 };
 use super::{readable_weights, refused, train_block, usage};
 use crate::json::Json;
@@ -96,12 +96,23 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// defaults for the fields that a config leaves out.
 fn read(j: &Json) -> Result<Config, String> {
     let layers = count(j, "num_hidden_layers", 30)?;
+    let full = match full_layers(j, layers, "sliding_attention")? {
+        Some(full) => full,
+        None => (1..=layers).map(|i| i % 6 == 0).collect(),
+    };
+    // transformers changes the last layer of such a config.
+    if full.last() != Some(&true) {
+        return Err(refused("layer_types", "does not end with full_attention"));
+    }
     let heads = count(j, "num_attention_heads", 8)?;
     let joined = flag(j, "attention_k_eq_v", false)?;
     let local = ("num_key_value_heads", count(j, "num_key_value_heads", 4)?);
+    let head = count(j, "head_dim", 256)?;
+    let of_full = of_full_layers(j, &full, [head, local.1])?;
     let field = "num_global_key_value_heads";
-    let global = match j.get(field) {
-        Some(n) if joined && *n != Json::Null => (field, count(j, field, 0)?),
+    let global = match (of_full, j.get(field)) {
+        (Some([_, n]), _) => (local.0, n),
+        (None, Some(n)) if joined && *n != Json::Null => (field, count(j, field, 0)?),
         _ => local,
     };
     for (name, n) in [local, global] {
@@ -111,10 +122,10 @@ fn read(j: &Json) -> Result<Config, String> {
             ));
         }
     }
-    let head = [
-        count(j, "head_dim", 256)?,
-        count(j, "global_head_dim", 512)?,
-    ];
+    let head = match of_full {
+        Some([n, _]) => [head, n],
+        None => [head, count(j, "global_head_dim", 512)?],
+    };
     for (name, n) in ["head_dim", "global_head_dim"].iter().zip(head) {
         if !n.is_multiple_of(2) {
             return Err(format!(
@@ -173,14 +184,6 @@ fn read(j: &Json) -> Result<Config, String> {
         return Err(refused("vocab_size_per_layer_input", "is not `vocab_size`"));
     }
 
-    let full = match full_layers(j, layers, "sliding_attention")? {
-        Some(full) => full,
-        None => (1..=layers).map(|i| i % 6 == 0).collect(),
-    };
-    // transformers changes the last layer of such a config.
-    if full.last() != Some(&true) {
-        return Err(refused("layer_types", "does not end with full_attention"));
-    }
     let shared = match j.get("num_kv_shared_layers").map(Json::as_u64) {
         None => 0,
         Some(Some(n)) if n < layers => n,
@@ -256,6 +259,41 @@ fn read(j: &Json) -> Result<Config, String> {
         eps: positive(j, "", "rms_norm_eps", 1e-6)?,
         tied: flag(j, "tie_word_embeddings", true)?,
     })
+}
+
+/// The channels of a head and the key/value heads of the layers with full
+/// attention, if `j` gives them in [`PER_LAYER`]. transformers 5.27 saves them
+/// there, by the number of the layer, and leaves out `global_head_dim` and
+/// `num_global_key_value_heads`. `local` are those of the other layers.
+fn of_full_layers(j: &Json, full: &[bool], local: [u64; 2]) -> Result<Option<[u64; 2]>, String> {
+    let Some(Json::Obj(own)) = j.get(PER_LAYER) else {
+        return Ok(None);
+    };
+    let mut sizes = vec![local; full.len()];
+    for (layer, fields) in own {
+        let at = format!("{PER_LAYER}.{layer}");
+        let (Some(size), Json::Obj(fields)) = (
+            layer.parse().ok().and_then(|i: usize| sizes.get_mut(i)),
+            fields,
+        ) else {
+            return Err(refused(&at, "is not a layer of the model"));
+        };
+        for (field, n) in fields {
+            let name = format!("{at}.{field}");
+            match field.as_str() {
+                "head_dim" => size[0] = count_of(&name, n)?,
+                "num_key_value_heads" => size[1] = count_of(&name, n)?,
+                _ => return Err(refused(&name, "is set")),
+            }
+        }
+    }
+    let of = |kind| (sizes.iter().zip(full)).filter_map(move |(s, f)| (*f == kind).then_some(*s));
+    let global = of(true).next().unwrap_or(local);
+    if of(true).any(|s| s != global) || of(false).any(|s| s != local) {
+        let why = "gives layers of one kind heads of different sizes";
+        return Err(refused(PER_LAYER, why));
+    }
+    Ok(Some(global))
 }
 
 /// A run of layers of one kind that the program writes one loop for.
@@ -1271,6 +1309,43 @@ mod tests {
                 assert!(src.contains(&format!("AdamW(lr = {lr});")), "{params}");
             }
         }
+    }
+
+    /// transformers 5.27 saves the sizes of the layers with full attention for
+    /// each of them. The program is that of the config on the Hub.
+    #[test]
+    fn reads_the_sizes_that_a_saved_config_gives_for_each_layer() {
+        let with = |types: &str, sizes: &str| {
+            let config = format!(
+                r#"{{"architectures": ["{types}"], "attention_k_eq_v": true, "head_dim": 256,
+                "hidden_size": 3840, "intermediate_size": 15360, "num_attention_heads": 16,
+                "num_hidden_layers": 12, "num_key_value_heads": 8, {sizes}}}"#
+            );
+            hf_program(config.as_bytes(), &opts())
+        };
+        let gemma = |sizes: &str| with(ARCHS[1], sizes);
+        let hub = gemma(r#""global_head_dim": 128, "num_global_key_value_heads": 1"#).unwrap();
+        let one = r#"{"head_dim": 128, "num_key_value_heads": 1}"#;
+        let own = |a: &str, b: &str| format!(r#""per_layer_config": {{"05": {a}, "11": {b}}}"#);
+        assert_eq!(gemma(&own(one, one)), Ok(hub));
+        for (sizes, want) in [
+            (own(one, "{}"), "heads of different sizes"),
+            (
+                own(one, r#"{"sliding_window": 4}"#),
+                "11.sliding_window` is set",
+            ),
+            (
+                own(one, one).replace("05", "04"),
+                "heads of different sizes",
+            ),
+            (own(one, one).replace("11", "12"), "12` is not a layer"),
+        ] {
+            let e = gemma(&sizes).unwrap_err();
+            assert!(e.contains("`per_layer_config") && e.contains(want), "{e}");
+        }
+        // No other family has such layers.
+        let e = with("LlamaForCausalLM", &own(one, one)).unwrap_err();
+        assert!(e.contains("`per_layer_config` gives some layers"), "{e}");
     }
 
     /// Only the keys and values of a layer with queries and no keys in the
