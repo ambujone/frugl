@@ -12,7 +12,7 @@ use frugl_ir::{
     UnaryOp, text,
 };
 use frugl_plan::{
-    Allow, FitError, fit_for, plan_for, prepare, rewrite, store_params, update_in_place,
+    Allow, Fit, FitError, fit_for, plan_for, prepare, rewrite, store_params, update_in_place,
 };
 use frugl_sched::{Iota, KernelBody, KernelProgram, Target, fuse_attention, schedule_for};
 use frugl_train::{Kv, Replies, Weights, step_options};
@@ -671,6 +671,14 @@ fn weights_in_bf16() {
     rule.end();
 }
 
+/// Fails unless the kernels of `after` leave the bits that those of `before`
+/// do, the same step without a value in main memory.
+fn moved(how: &How, g: &Graph, before: &Fit, after: &Fit) -> Result<(), String> {
+    term::start(how.rules);
+    let run = |f: &Fit| run::run(g, &f.program, &f.plan.layout, &how.known);
+    how.same(g, &run(before)?, &run(after)?)
+}
+
 /// Frozen weights that wait in host memory are those that the kernels read.
 // Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
@@ -715,22 +723,21 @@ fn values_in_main_memory() {
         let g = b.g;
         rule.checks.push(Box::new(move |plant| {
             let f = fit_for(&g, None, Allow::default(), Target::Cuda);
-            let f = f.map_err(|e| e.to_string())?;
-            let Some(f) = f.all_waiting().map_err(|e| e.to_string())? else {
+            let before = f.map_err(|e| e.to_string())?;
+            let Some(f) = before.all_waiting().map_err(|e| e.to_string())? else {
                 return Ok(false);
             };
             if plant {
                 return Ok(false);
             }
             for seed in 0..3 {
-                let mut how = How::new(Rules::Real);
+                let mut how = How::new(Rules::Bits);
                 for (at, i) in g.inputs.iter().enumerate() {
                     let pick = |k| (term::mix(seed * 2 + at as u64, k) % 9) as f64;
                     let v = (0..i.ty.elems() as u64).map(pick).collect();
                     how.known.push((i.name.clone(), v));
                 }
-                (how.kernels(&g, &f.program, &f.plan.layout))
-                    .map_err(|e| format!("{e}\n{}", text::print(&g)))?;
+                moved(&how, &g, &before, &f).map_err(|e| format!("{e}\n{}", text::print(&g)))?;
             }
             Ok(true)
         }));
@@ -745,8 +752,8 @@ fn values_in_main_memory() {
         let g = m.step_with(Weights::Bf16);
         rule.checks.push(Box::new(move |plant| {
             let f = fit_for(&g, None, Allow::default(), Target::Cuda);
-            let f = f.map_err(|e| e.to_string())?;
-            let Some(mut f) = f.all_waiting().map_err(|e| e.to_string())? else {
+            let before = f.map_err(|e| e.to_string())?;
+            let Some(mut f) = before.all_waiting().map_err(|e| e.to_string())? else {
                 return Ok(false);
             };
             if plant {
@@ -766,13 +773,13 @@ fn values_in_main_memory() {
             }
             // The tokens are known: a copy takes the rows that they pick.
             for seed in 0..3 {
-                let mut how = batch(1, Rules::Real);
+                let mut how = batch(1, Rules::Bits);
                 for i in g.inputs.iter().filter(|i| i.ty.dtype == DType::I32) {
                     let pick = |k| (term::mix(seed, k) % 3) as f64;
                     let v = (0..i.ty.elems() as u64).map(pick).collect();
                     how.known.push((i.name.clone(), v));
                 }
-                (how.kernels(&g, &f.program, &f.plan.layout)).map_err(|e| format!("{m:?}: {e}"))?;
+                moved(&how, &g, &before, &f).map_err(|e| format!("{m:?}: {e}"))?;
             }
             Ok(true)
         }));
@@ -855,7 +862,7 @@ fn kv_cache() {
             rule.checks.push(Box::new(move |plant| {
                 // The mask multiplies the tokens to come by 0, which takes
                 // finite ones.
-                let real = m.window || !m.more.is_empty();
+                let real = m.context > 9 || m.more.contains("decay");
                 let rules = if real { Rules::Real } else { Rules::Finite };
                 term::start(rules);
                 let how = batch(1, rules);
