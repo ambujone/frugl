@@ -3,9 +3,9 @@ designs, for the check in crates/frugl-train/tests/families.rs.
 
     python designs_reference.py > designs_golden.json
 
-Needs torch and transformers. The code of Nanbeige, LFM3 and LFM3-VL comes from
-their pages on the Hub: transformers has no Nanbeige and its LFM3 turns every
-channel of a head with full attention, whatever `partial_rotary_factor` says. No model
+Needs torch and transformers. The code of Aion, Nanbeige, LFM3 and LFM3-VL comes
+from their pages on the Hub: transformers has no Aion and no Nanbeige and its LFM3
+turns every channel of a head with full attention, whatever `partial_rotary_factor` says. No model
 needs a weights file: value i of a tensor is `value(name, i)` of
 qwen3_moe_reference.py.
 
@@ -50,6 +50,11 @@ QWEN = {
 }
 # The classes whose code is on the Hub: the file, the model and its commit.
 ON_HUB = {
+    "AionInstructForCausalLM": (
+        "modeling_aion_instruct",
+        "microsoft/Aion-1.0-Instruct-2.3B",
+        "f0323e118c5b811e53e48601a887d40d00e4acf9",
+    ),
     "NanbeigeForCausalLM": (
         "modeling_nanbeige",
         "Nanbeige/Nanbeige4.3-3B",

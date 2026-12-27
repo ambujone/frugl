@@ -28,6 +28,14 @@ SMALL = {
     "vocab_size": V,
 }
 
+YARN = {
+    "beta_fast": 32.0,
+    "beta_slow": 1.0,
+    "factor": 4.0,
+    "original_max_position_embeddings": 4096,
+    "rope_type": "yarn",
+}
+
 # The name of a model, the class that computes it and its config.json.
 MODELS = {
     "granite": (
@@ -69,6 +77,39 @@ MODELS = {
             "architectures": ["Olmo2ForCausalLM"],
             "model_type": "olmo2",
             "tie_word_embeddings": False,
+        },
+    ),
+    # YaRN blends the frequencies of two of the 8 pairs of a head. Every fourth layer
+    # has full attention.
+    "olmo3": (
+        "Olmo3ForCausalLM",
+        {
+            **SMALL,
+            "architectures": ["Olmo3ForCausalLM"],
+            "head_dim": 16,
+            "model_type": "olmo3",
+            "num_hidden_layers": 4,
+            "rope_scaling": {**YARN, "attention_factor": 1.25},
+            "rope_theta": 100.0,
+            "sliding_window": 5,
+            "tie_word_embeddings": False,
+        },
+    ),
+    "aion": (
+        "AionInstructForCausalLM",
+        {
+            **{k: v for k, v in SMALL.items() if not k.startswith("rope_")},
+            "architectures": ["AionInstructForCausalLM"],
+            "head_dim": 16,
+            "layer_types": ["sliding_attention", "full_attention", "sliding_attention"],
+            "model_type": "aion_instruct",
+            "num_hidden_layers": 3,
+            "rope_parameters": {
+                "full_attention": {**YARN, "rope_theta": 100.0},
+                "sliding_attention": {"rope_theta": 500.0, "rope_type": "default"},
+            },
+            "sliding_window": 5,
+            "tie_word_embeddings": True,
         },
     ),
 }

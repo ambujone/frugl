@@ -46,6 +46,7 @@ mod gguf;
 mod gpt2;
 mod granite;
 mod inkling2;
+mod kinds;
 mod lfm3;
 mod multimodal;
 mod muse_glimmer;
@@ -54,6 +55,8 @@ mod olmo2;
 mod qwen3_5;
 mod qwen3_5_vision;
 mod smollm3;
+
+use kinds::{Kinds, Yarn};
 
 pub(crate) use gemma4::unread_key;
 pub(crate) use gguf::{Block, Small, known_gguf, write_gguf};
@@ -368,10 +371,12 @@ enum Arch {
     Granite,
     SmolLm3,
     Olmo2,
+    Olmo3,
+    Aion,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 10] = [
+    const ALL: [(&str, Arch); 12] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
@@ -382,6 +387,8 @@ impl Arch {
         ("GraniteForCausalLM", Arch::Granite),
         ("SmolLM3ForCausalLM", Arch::SmolLm3),
         ("Olmo2ForCausalLM", Arch::Olmo2),
+        ("Olmo3ForCausalLM", Arch::Olmo3),
+        ("AionInstructForCausalLM", Arch::Aion),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -400,6 +407,8 @@ impl Arch {
             Arch::Granite => "Granite",
             Arch::SmolLm3 => "SmolLM3",
             Arch::Olmo2 => "Olmo2",
+            Arch::Olmo3 => "Olmo3",
+            Arch::Aion => "Aion",
         }
     }
 }
@@ -425,6 +434,10 @@ struct Config {
     theta: f64,
     /// RoPE scaling with `rope_type` llama3, if the config asks for it.
     llama3: Option<Llama3Rope>,
+    /// RoPE scaling with `rope_type` yarn, if the config asks for it.
+    yarn: Option<Yarn>,
+    /// The layers of a model of which some have a sliding window.
+    kinds: Option<Kinds>,
     eps: f64,
     tied: bool,
     /// The tokens of its sliding window, if it has one.
@@ -459,6 +472,9 @@ struct Moe {
     joined: bool,
 }
 
+/// The `sliding_window` and the `rope_theta` of an Aion config that gives none.
+const AION_WINDOWS: (u64, f64) = (2048, 32_000.0);
+
 /// The fields of a `rope_type` llama3 RoPE scaling. transformers'
 /// `_compute_llama3_parameters` divides the frequency of a pair by
 /// `factor` where its wavelength is above `old / low`, keeps it where the
@@ -469,6 +485,13 @@ struct Llama3Rope {
     low: f64,
     high: f64,
     old: f64,
+}
+
+/// What a config's `rope_type` asks for beyond plain RoPE.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Scaling {
+    Llama3(Llama3Rope),
+    Yarn(Yarn),
 }
 
 /// Checks what every program needs of `o`.
@@ -793,6 +816,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
+                     Olmo3ForCausalLM, AionInstructForCausalLM, \
                      Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
@@ -918,17 +942,34 @@ fn read(j: &Json) -> Result<Config, String> {
     // Llama 3 scales it. Newer configs give the base and the kind in
     // `rope_parameters`.
     let mut theta = number(j, "rope_theta")?;
-    let rope_kind = |field: &str, v: &Json| -> Result<Option<Llama3Rope>, String> {
+    let usual = match arch {
+        Arch::SmolLm3 => smollm3::THETA,
+        _ => 10000.0,
+    };
+    let (mut kinds, mut own) = (None, None);
+    if let Some((default, pattern)) = match arch {
+        Arch::Olmo3 => Some((olmo2::WINDOWS, true)),
+        Arch::Aion => Some((AION_WINDOWS, false)),
+        _ => None,
+    } {
+        let (k, rope) = kinds::read(j, layers, default, pattern)?;
+        (kinds, own) = (Some(k), Some(rope));
+    }
+    let rope_kind = |field: &str, v: &Json, theta: Option<f64>| {
         let kind = v.get("rope_type").or_else(|| v.get("type"));
         match kind.map(Json::as_str) {
             None | Some(Some("default")) => Ok(None),
-            Some(Some("llama3")) => llama3_rope(field, v).map(Some),
+            Some(Some("llama3")) => llama3_rope(field, v).map(|r| Some(Scaling::Llama3(r))),
+            Some(Some("yarn")) => {
+                let theta = theta.filter(|t| *t > 1.0).unwrap_or(usual);
+                Yarn::read(field, v, head, theta).map(|y| Some(Scaling::Yarn(y)))
+            }
             Some(Some(k)) => Err(refused(&format!("{field}.rope_type"), &format!("is {k}"))),
             Some(None) => Err(refused(&format!("{field}.rope_type"), "is not a name")),
         }
     };
-    let mut llama3 = None;
-    if let Some(p) = j.get("rope_parameters") {
+    let mut scaling = None;
+    if let Some(p) = own.as_ref().or(j.get("rope_parameters")) {
         let Json::Obj(members) = p else {
             return Err(refused("rope_parameters", "is not an object"));
         };
@@ -938,28 +979,26 @@ fn read(j: &Json) -> Result<Config, String> {
                 "gives RoPE for some layers",
             ));
         }
-        llama3 = rope_kind("rope_parameters", p)?;
         theta = number(p, "rope_theta")?.or(theta);
+        scaling = rope_kind("rope_parameters", p, theta)?;
         if number(p, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
             return Err(refused("rope_parameters.partial_rotary_factor", "is not 1"));
         }
     }
     // transformers takes `rope_scaling` over `rope_parameters` unless it
     // is null. Both must then give the same scaling.
-    if let Some(s) = j.get("rope_scaling").filter(|s| **s != Json::Null) {
-        let scaling = rope_kind("rope_scaling", s)?;
-        if j.get("rope_parameters").is_some() && scaling != llama3 {
+    let given = j.get("rope_scaling").filter(|_| kinds.is_none());
+    if let Some(s) = given.filter(|s| **s != Json::Null) {
+        let given = rope_kind("rope_scaling", s, theta)?;
+        if j.get("rope_parameters").is_some() && given != scaling {
             return Err(refused("rope_scaling", "differs from `rope_parameters`"));
         }
-        llama3 = scaling;
+        scaling = given;
     }
     if number(j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
         return Err(refused("partial_rotary_factor", "is not 1"));
     }
-    let theta = theta.unwrap_or(match arch {
-        Arch::SmolLm3 => smollm3::THETA,
-        _ => 10000.0,
-    });
+    let theta = theta.unwrap_or(usual);
     if theta <= 1.0 {
         return Err(refused("rope_theta", "is not above 1"));
     }
@@ -985,6 +1024,8 @@ fn read(j: &Json) -> Result<Config, String> {
     readable_weights(j, |v| quantized::known(reads, v))?;
     let sliding = match arch {
         Arch::Llama | Arch::Nanbeige | Arch::Granite | Arch::Olmo2 => false,
+        // The program applies the window.
+        Arch::Olmo3 | Arch::Aion => false,
         Arch::Mistral => true,
         Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe | Arch::SmolLm3 => {
             let layer_types = match j.get("layer_types") {
@@ -1002,7 +1043,7 @@ fn read(j: &Json) -> Result<Config, String> {
         },
     };
     let eps = number(j, "rms_norm_eps")?.unwrap_or(match arch {
-        Arch::Olmo2 => olmo2::EPS,
+        Arch::Olmo2 | Arch::Olmo3 => olmo2::EPS,
         _ => 1e-6,
     });
     if eps <= 0.0 {
@@ -1033,11 +1074,19 @@ fn read(j: &Json) -> Result<Config, String> {
         mlp,
         moe,
         theta,
-        llama3,
+        llama3: match scaling {
+            Some(Scaling::Llama3(r)) => Some(r),
+            _ => None,
+        },
+        yarn: match scaling {
+            Some(Scaling::Yarn(y)) => Some(y),
+            _ => None,
+        },
+        kinds,
         eps,
         // transformers ties those of a SmolLM3 unless the config says not to.
         tied: match j.get("tie_word_embeddings") {
-            None => arch == Arch::SmolLm3,
+            None => matches!(arch, Arch::SmolLm3 | Arch::Aion),
             Some(_) => flag("tie_word_embeddings")?,
         },
         window,
@@ -1172,7 +1221,12 @@ impl Config {
 
     /// Whether each query and key head goes through RMSNorm before RoPE.
     fn qk_norm(&self) -> bool {
-        matches!(self.arch, Arch::Qwen3 | Arch::Qwen3Moe)
+        matches!(self.arch, Arch::Qwen3 | Arch::Qwen3Moe | Arch::Aion)
+    }
+
+    /// Whether the norms are after attention and the MLP, as in an OLMo 2.
+    fn norms_after(&self) -> bool {
+        matches!(self.arch, Arch::Olmo2 | Arch::Olmo3)
     }
 
     fn params(&self) -> u64 {
@@ -1180,7 +1234,7 @@ impl Config {
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
         let bias = if self.biases() { qc + 2 * kc } else { 0 };
         let norms = match self.arch {
-            Arch::Olmo2 => qc + kc,
+            _ if self.norms_after() => qc + kc,
             _ if self.qk_norm() => 2 * self.head,
             _ => 0,
         };
@@ -1241,12 +1295,12 @@ fn program(c: &Config, o: &NewOptions) -> String {
     } else {
         "no biases"
     };
-    let norms = match c.arch {
-        Arch::Olmo2 => {
+    let norms = match c.qk_norm() {
+        _ if c.norms_after() => {
             " after attention and the MLP (also on the queries and the keys before RoPE)"
         }
-        _ if c.qk_norm() => " (also on each query and key head before RoPE)",
-        _ => "",
+        true => " (also on each query and key head before RoPE)",
+        false => "",
     };
     let lm_head = if c.tied {
         "an LM head tied to the embedding"
@@ -1259,6 +1313,14 @@ fn program(c: &Config, o: &NewOptions) -> String {
             "RoPE with base {} scaled as Llama 3 scales it (factor {})",
             c.theta, r.factor
         ),
+    };
+    let rope = match c.yarn {
+        Some(y) => format!("{rope} scaled by YaRN (factor {})", y.factor),
+        None => rope,
+    };
+    let rope = match &c.kinds {
+        Some(k) => rope + &k.describe(),
+        None => rope,
     };
     let rope = match c.no_rope {
         Some(n) => format!("{rope} except in every layer whose number divides by {n}"),
@@ -1340,6 +1402,12 @@ fn program(c: &Config, o: &NewOptions) -> String {
              const OLD = {:?};   // rope_scaling: original_max_position_embeddings\n",
             r.factor, r.low, r.high, r.old
         );
+    }
+    if let Some(y) = c.yarn {
+        s += &y.consts();
+    }
+    if let Some(k) = &c.kinds {
+        s += &k.consts();
     }
     if let Some(m) = c.multipliers {
         s += &m.consts();
@@ -1471,7 +1539,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
             ),
         ]),
     }
-    if c.arch == Arch::Olmo2 {
+    if c.norms_after() {
         params.retain(|p| !["attn_norm", "mlp_norm"].contains(&p.0));
         params.extend(olmo2::NORMS.map(|(name, ty, w)| (name, ty, "ones", layer(w))));
     }
@@ -1501,7 +1569,16 @@ fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
 }
 "#;
     }
+    if c.yarn.is_some() {
+        s += Yarn::FREQ_FN;
+    }
     let freq = match c.llama3 {
+        None if c.yarn.is_some() => {
+            s += r#"
+// RoPE as in Hugging Face's Llama: the pair (x[i], x[i+R]) of a head turns
+// by the angle pos * rope_freq()[i]."#;
+            "rope_freq()"
+        }
         None => {
             s += r#"
 // RoPE as in Hugging Face's Llama: the pair (x[i], x[i+R]) of a head turns
@@ -1533,7 +1610,7 @@ fn rope_freq() -> f32[R] {
             Some(_) => "ATTENTION",
             None => "(1.0 / sqrt(HS))",
         },
-        false,
+        c.kinds.is_some(),
     );
     if lora.is_some() {
         s += LORA_FN;
@@ -1571,6 +1648,7 @@ fn rope_freq() -> f32[R] {
     };
     let (angles, pick, turn) = match c.no_rope {
         Some(_) => (smollm3::ANGLES, smollm3::PICK, "c, s"),
+        None if c.kinds.is_some() => (Kinds::ANGLES, "", "ct, st, window"),
         None => ("", "", "ct, st"),
     };
     let times = |op: &str, name: &str| c.multipliers.map_or(String::new(), |m| m.term(op, name));
@@ -1598,7 +1676,7 @@ fn rope_freq() -> f32[R] {
         format!("m.lm_head.T{scale};")
     };
     let layers = match c.arch {
-        Arch::Olmo2 => olmo2::layers(lora),
+        _ if c.norms_after() => olmo2::layers(lora, turn),
         _ => format!(
             "  for l in 0..L {{
 {pick}    let h = rmsnorm(x, m.attn_norm[l]);
@@ -1608,6 +1686,14 @@ fn rope_freq() -> f32[R] {
   }}
 "
         ),
+    };
+    let layers = match &c.kinds {
+        Some(k) => {
+            let (layer, loops) = k.split(m, &layers);
+            s += &layer;
+            loops
+        }
+        None => layers,
     };
     let (layers, x) = match c.loops {
         1 => (layers, "rmsnorm(x, m.norm_w)"),
@@ -1629,12 +1715,13 @@ fn rope_freq() -> f32[R] {
         false => format!("  return {x} @ {head}"),
     };
     let embedding = times("*", "EMBEDDING");
+    let scaled = if c.yarn.is_some() { " * TURN" } else { "" };
     s += &format!(
         "
 fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
   let angle = arange(T).reshape(T, 1) * {freq};   // [T, R]
-  let ct = cos(angle);
-  let st = sin(angle);
+  let ct = cos(angle){scaled};
+  let st = sin(angle){scaled};
 {angles}  var x = m.wte[idx]{embedding};
 {layers}{logits}
 }}

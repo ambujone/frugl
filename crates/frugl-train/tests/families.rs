@@ -501,6 +501,25 @@ fn olmo2() {
     files(&m, |n| n.into(), &[]);
 }
 
+/// The layers of an OLMo 2, three of four with a sliding window. The others turn
+/// RoPE as YaRN scales it.
+#[test]
+fn olmo3() {
+    let m = Model::new("olmo3");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
+/// Each kind of layer has a base of RoPE of its own and one of them YaRN.
+#[test]
+fn aion() {
+    let m = Model::new("aion");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
 #[test]
 fn gemma4_experts() {
     let m = Model::new("gemma4_experts");
