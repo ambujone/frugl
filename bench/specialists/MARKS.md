@@ -55,3 +55,30 @@ that are older than every file of the test.
 
 A forecasting model from Hugging Face is measured only if it was created in
 December 2026. Its date and size stand next to its name.
+
+## The grid job, before its test period is opened
+
+Written on 2026-12-27 after the choices on the validation year and before a
+program read a value of the test year.
+
+- **Job.** The demand of each hour of a day for the 20 largest grid operators of
+  the United States. Each forecast is made at 7:00 local standard time of the
+  day before, from the demand up to 5:00 and the weather bulletin of 07:00 UTC.
+- **Rows.** Learn: 2020-05-25 to 2025-11-30. Test: 2025-12-01 to 2026-11-30.
+  Every choice used 2024-12-01 to 2025-11-30 with models that learned from the
+  days before it.
+- **Error.** The sum of all misses in MW divided by the sum of the demand, over
+  all operators and hours for which the operator filed a forecast. The demand is
+  the value that EIA adjusted.
+- **Operator's number.** The day-ahead forecast in the same EIA file.
+- **Simple methods.** Last week, two days ago, the mean of four same weekdays, a
+  ridge model for each operator and hour and gradient boosted trees (LightGBM),
+  which read the lags, the weather, the calendar and the operator. The trees are
+  the best of three settings on the validation year.
+- **Also reported, not a mark.** The operator's forecast after its mean error of
+  the 28 days before is taken off, for each hour. Many operators file a forecast
+  that counts something else than the demand they file, so this is the harder
+  opponent. And the error of the sum of all 20.
+
+On the validation year: last week 9.12%, ridge 2.98%, trees 2.55%, operators
+3.86%, operators without their offset 2.25%, the model 2.08% (seed 0).
