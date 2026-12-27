@@ -20,7 +20,7 @@ in MARKS.md or takes longer than its limit:
 It ends itself after 345 minutes. The model, the answers and the scores go to
 /kaggle/working/qwen4.
 """
-import json, math, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
+import json, math, os, re, shutil, signal, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOBS = os.path.join(os.path.dirname(HERE), "jobs")
@@ -28,6 +28,7 @@ sys.path[:0] = [JOBS, os.path.join(JOBS, "assistant")]
 import prepare
 from lib import download, rows, shuffled
 from run import messages
+from t4 import Serve, edit, gpu, install, left, losses, machine, memory, sh, stop
 
 if sys.argv[1:]:
     sys.exit(__doc__)
@@ -35,7 +36,6 @@ MODEL = "Qwen/Qwen4-35B-A3B-FP8"
 WIKITEXT = "https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip"
 OUT = "/kaggle/working/qwen4"
 GPUS = ["--backend", "cuda", "--budget", "13GiB"]
-PORT = 8099
 
 # The marks. MARKS.md gives the reason for each.
 DISK, MEMORY, FREE = 66, 26, 1024  # GB, GiB and MiB
@@ -59,111 +59,6 @@ STEPS, FEWEST = 900, 300
 USED, TEST, EXAMPLES = 400, 150, 4  # test rows of earlier jobs, new ones and examples in the prompt
 LONGEST = 130  # letters of a request and its answer, which fit in 128 tokens with the prompt
 WEAK = 50  # percent
-
-
-def stop(why):
-    sys.exit(f"STOPPED: {why}")
-
-
-def left(until):
-    return max(until - time.time(), 1)
-
-
-def memory(what="MemAvailable"):
-    with open("/proc/meminfo") as f:
-        return int(re.search(what + r":\s+(\d+)", f.read())[1]) / 2**20
-
-
-def gpu(what):
-    """What nvidia-smi says of the first GPU, the only one that the run takes."""
-    out = subprocess.run(["nvidia-smi", f"--query-gpu={what}", "--format=csv,noheader,nounits"], capture_output=True, text=True, check=True, timeout=30)
-    return out.stdout.strip().split("\n")[0]
-
-
-def sh(*command, limit, end=None, least=None):
-    """Runs a command for at most `limit` seconds and returns what it prints. After `end` seconds it gets a Ctrl-C.
-    `least` gets the least free memory of the computer in GiB and of the GPU in MiB."""
-    print("$", *command, flush=True)
-    run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    why, start = [], time.time()
-
-    def watch():
-        told, lost = False, 0
-        while run.poll() is None:
-            took = time.time() - start
-            if least is not None:
-                try:
-                    now, lost = [memory(), int(gpu("memory.free"))], 0
-                    least[:] = [min(a, b) for a, b in zip(least or now, now)]
-                except (subprocess.SubprocessError, ValueError):
-                    lost += 1
-            if took > limit or lost > 5 or (least and least[0] < 0.7):
-                why.append(f"took over {limit / 60:.0f} minutes" if took > limit else "ran while nvidia-smi gave no answer, so its memory is not known"
-                           if lost > 5 else "left less than 0.7 GiB of memory")
-                os.killpg(run.pid, signal.SIGKILL)
-                return
-            if end and took > end and not told:
-                told = True
-                run.send_signal(signal.SIGINT)
-            time.sleep(1)
-
-    threading.Thread(target=watch, daemon=True).start()
-    out = []
-    try:
-        for text in run.stdout:
-            out.append(text)
-            print(text, end="", flush=True)
-    except BaseException:  # The time for everything is over.
-        os.killpg(run.pid, signal.SIGKILL)
-        raise
-    code = run.wait()
-    if code or why:
-        stop(f"`{' '.join(command)[:120]}` {why[0] if why else f'ended with exit code {code}'}")
-    return "".join(out)
-
-
-def machine():
-    """Stops on a machine that is too small and returns the folder for the model."""
-    if not shutil.which("nvidia-smi"):
-        stop("this needs a GPU. Pick the accelerator GPU T4 x2")
-    if "T4" not in gpu("name"):
-        stop(f"the marks are for a T4 and this is a {gpu('name')}. Pick the accelerator GPU T4 x2, of which the run takes one")
-    print("GPU", gpu("name,memory.total,memory.free"))
-    places = [p for p in ("/kaggle/temp", "/tmp", "/root") if os.path.isdir(p) or not os.makedirs(p, exist_ok=True)]
-    place = max(places, key=lambda p: shutil.disk_usage(p).free)
-    free = shutil.disk_usage(place).free / 1e9
-    print(f"{free:.0f} GB of disk are free in {place} and {memory():.1f} GiB of memory", flush=True)
-    if free < DISK:
-        stop(f"the model needs {DISK} GB of disk. Start a new session to get another machine")
-    if memory() < MEMORY:
-        stop(f"the run needs {MEMORY} GiB of free memory")
-    return place
-
-
-def install(place):
-    os.environ["XDG_CACHE_HOME"] = f"{place}/cache"
-    os.environ["CARGO_TARGET_DIR"] = f"{place}/target"
-    os.environ["PATH"] = f"{place}/target/release:{os.path.expanduser('~/.cargo/bin')}:/usr/local/cuda/bin:" + os.environ["PATH"]
-    os.environ["RUSTUP_INIT_SKIP_PATH_CHECK"] = "yes"  # The Rust of the machine can be too old.
-    script = f"""cd {HERE}
-curl -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y -q --profile minimal
-command -v nvcc || python3 -m pip install -q nvidia-cublas-cu12
-ldconfig -p | grep -q libopenblas || (apt-get -qq update && apt-get -qq install -y libopenblas-dev) >/dev/null 2>&1
-cargo build -q --release -p frugl-cli
-frugl --version
-frugl train ../tiny/tiny.frugl --backend cuda --steps 2 --sample 0 --save {place}/tiny.safetensors"""
-    sh("bash", "-ec", script, limit=900)
-
-
-def edit(path, changes):
-    with open(path) as f:
-        text = f.read()
-    for old, new in changes:
-        if text.count(old) != 1:
-            stop(f"{path} has no single `{old}`")
-        text = text.replace(old, new)
-    with open(path, "w") as f:
-        f.write(text)
 
 
 def programs(place):
@@ -218,50 +113,6 @@ def data(home):
     return test, prompts
 
 
-class Serve:
-    """Answers on the CPU, where the whole model fits. `Serve(...)(messages)` gives the text."""
-
-    def __init__(self, *model, until):
-        command = ["frugl", "serve", *model, "--weights", "q4", "--port", str(PORT)]
-        print("$", *command, flush=True)
-        self.log = open(f"{OUT}/serve.log", "a")
-        self.run = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT)
-        try:
-            while True:
-                try:
-                    urllib.request.urlopen(f"http://127.0.0.1:{PORT}/v1/models", timeout=5).read()
-                    break
-                except OSError:
-                    if self.run.poll() is not None or time.time() > until:
-                        stop(f"frugl serve did not start. The reason is in {OUT}/serve.log")
-                    time.sleep(1)
-        except BaseException:
-            self.run.kill()
-            raise
-
-    def __call__(self, chat, tokens=60):
-        body = json.dumps({"messages": chat, "temperature": 0, "max_tokens": tokens}).encode()
-        ask = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions", body, {"Content-Type": "application/json"})
-        with urllib.request.urlopen(ask, timeout=900) as reply:
-            return json.load(reply)["choices"][0]["message"]["content"] or ""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.run.terminate()
-        self.run.wait()
-        self.log.close()
-
-
-def losses(path):
-    """The losses in a --log file, and those on the rows kept back. frugl writes null for a loss that is not a number."""
-    log = rows(path)
-    if any(r["loss"] is None for r in log[1:]) or log[0]["val"] is None:
-        stop(f"a loss in {path} is not a number")
-    return [r["loss"] for r in log if r["loss"] is not None], [r["val"] for r in log if r["val"] is not None], log
-
-
 def peaks(least):
     """Stops if a run took more memory than its marks allow."""
     used, host = int(gpu("memory.total")) / 1024 - least[1] / 1024, memory("MemTotal") - least[0]
@@ -302,7 +153,7 @@ def check(place, home, program, first):
     peaks(least)
     print(f"RESULT loss on WikiText-2: {val[0]:.4f} before and {val[-1]:.4f} after 20 steps. The known one is {KNOWN:.4f}")
     print(f"RESULT one step of 1,024 tokens: {took[len(took) // 2]:.2f} s", flush=True)
-    with Serve(home, "--context", "2048", until=until) as ask:
+    with Serve(home, "--context", "2048", log=f"{OUT}/serve.log", until=until) as ask:
         right = 0
         for question, want in FACTS:
             text = ask([{"role": "user", "content": question + " Answer in a few words."}], 30)
@@ -342,7 +193,7 @@ def job(home, program, longer):
                 json.dump(answers, f, indent=1, ensure_ascii=False)
         print(f"{arm}: {len(answers[arm])} of {len(test)} rows", flush=True)
 
-    with Serve(home, "--context", "2048", until=start + 1200) as ask:
+    with Serve(home, "--context", "2048", log=f"{OUT}/serve.log", until=start + 1200) as ask:
         ask_all(ask, "untrained", "instructions")
         ask_all(ask, "4 examples", "examples")
     score = [sys.executable, f"{HERE}/score.py", OUT]
@@ -357,7 +208,7 @@ def job(home, program, longer):
     print(f"RESULT {len(loss)} steps, loss on the rows kept back {val}", flush=True)
     if len(loss) < FEWEST:
         stop(f"fewer than {FEWEST} steps")
-    with Serve(longer, "--load", lora, "--tokenizer", f"{home}/tokenizer.json", until=start + JOB) as ask:
+    with Serve(longer, "--load", lora, "--tokenizer", f"{home}/tokenizer.json", log=f"{OUT}/serve.log", until=start + JOB) as ask:
         ask_all(ask, "trained", "taught")
     if time.time() > start + JOB:
         stop("the job took over 4 hours")
@@ -373,7 +224,7 @@ def main():
     signal.alarm(ALL)
     os.makedirs(OUT, exist_ok=True)
     os.chdir(os.path.join(JOBS, "assistant"))
-    place = machine()
+    place = machine(DISK, MEMORY)
     install(place)
     made = programs(place)
     home = sh("frugl", "download", MODEL, limit=3600).strip().split("\n")[-1]
