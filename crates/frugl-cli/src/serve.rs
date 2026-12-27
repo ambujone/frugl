@@ -2494,7 +2494,8 @@ pub fn fit_serving(
     };
     let mut fitted = fit::pick(&contexts, limit, |t, chunk| bytes(weights, t, chunk))?;
     let whole = fitted.is_some();
-    if let Some(b) = limit.filter(|_| !whole) {
+    // On other devices no expert waits, so nothing more fits.
+    if let Some(b) = limit.filter(|_| !whole && device == Device::Cuda) {
         // A short prefill picks few experts at once.
         for &t in &contexts {
             if least(weights, t, fit::SHORTEST)? <= b {
@@ -2527,16 +2528,24 @@ pub fn fit_serving(
         let first = p.report(0);
         let row = p.total_bytes() + seeing(t) - first.params_bytes - first.cache_bytes();
         let spare = limit.map(|b| b.saturating_sub(total));
+        let asked = rows;
         let rows = match spare {
             Some(spare) => rows.min((spare / row.max(1)) as usize),
             None => rows,
         };
+        let experts = p.slots();
+        if experts == 0 {
+            return Ok((m, chunk, notes, (rows.max(1), row, spare, 0)));
+        }
+        if let Some(e) = memory_bytes().and_then(|m| too_many_experts(p.waiting_bytes(), m)) {
+            return Err(e);
+        }
         // The calls at once would share the slots of the experts.
-        let (rows, experts) = match p.slots() {
-            0 => (rows.max(1), 0),
-            n => (1, n),
-        };
-        return Ok((m, chunk, notes, (rows, row, spare, experts)));
+        if asked > 1 {
+            notes += "\n--rows has no effect: with experts in the computer's memory one call \
+                      runs at a time";
+        }
+        return Ok((m, chunk, notes, (1, row, spare, experts)));
     };
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),
@@ -2560,6 +2569,19 @@ pub fn fit_serving(
         s += "\n  --budget SIZE sets another limit";
     }
     Err(s)
+}
+
+/// Why a model whose experts take `waiting` bytes cannot keep them in the
+/// `memory` of this computer, if it cannot. Without this the system stops
+/// frugl while it loads the weights, after the download.
+fn too_many_experts(waiting: u64, memory: u64) -> Option<String> {
+    (waiting >= memory).then(|| {
+        format!(
+            "the model does not fit: its experts take {} in the computer's memory, which has {}",
+            frugl_plan::fmt_bytes(waiting),
+            frugl_plan::fmt_bytes(memory)
+        )
+    })
 }
 
 /// The most tokens that the model in directory `dir` takes, if its config
@@ -2727,6 +2749,37 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(limits, [Some(4000), Some(3000), Some(2000), None]);
         assert_eq!(container, Some(1000));
+    }
+
+    /// Experts that take more than the memory of the computer are refused
+    /// before the weights are read.
+    #[test]
+    fn experts_have_to_fit_in_the_computers_memory() {
+        assert_eq!(too_many_experts(16 << 30, 32 << 30), None);
+        let dir = std::env::temp_dir().join(format!("frugl-huge-experts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The experts take about 6.75 TiB in q4 and a layer picks a quarter of them.
+        let config = r#"{"architectures": ["Qwen3MoeForCausalLM"], "model_type": "qwen3_moe",
+            "decoder_sparse_step": 1, "head_dim": 16, "hidden_act": "silu", "hidden_size": 16384,
+            "intermediate_size": 64, "max_position_embeddings": 256, "mlp_only_layers": [],
+            "moe_intermediate_size": 65536, "norm_topk_prob": true, "num_attention_heads": 4,
+            "num_experts": 1024, "num_experts_per_tok": 4, "num_hidden_layers": 4,
+            "num_key_value_heads": 2, "rms_norm_eps": 1e-06, "rope_theta": 1000000,
+            "tie_word_embeddings": false, "vocab_size": 259}"#;
+        std::fs::write(dir.join("config.json"), config).unwrap();
+        // The plan needs these two to be there and does not read them.
+        for file in ["tokenizer.json", "tokenizer_config.json"] {
+            std::fs::write(dir.join(file), "{}").unwrap();
+        }
+        let mut o = Common::new();
+        o.backend = Some(Backend::Cuda);
+        o.weights = Some(frugl_train::Weights::Q4);
+        let budget = fit::Budget::given(Some(3 << 40));
+        let path = dir.to_str().unwrap();
+        let e = fit_serving(path, &o, Some(256), &budget, 0, 1, false).err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let e = e.expect("the experts do not fit");
+        assert!(e.contains("in the computer's memory, which has"), "{e}");
     }
 
     /// Pictures come as `data:` URLs, in the form of OpenAI's chat API or

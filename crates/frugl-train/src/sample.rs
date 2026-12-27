@@ -804,6 +804,12 @@ impl SamplePlan {
         self.models[0].1.cache
     }
 
+    /// The bytes of the weights that wait in the computer's memory.
+    pub fn waiting_bytes(&self) -> u64 {
+        let (_, p, _) = &self.models[0];
+        p.host.iter().map(|&b| p.buffer(b).bytes()).sum()
+    }
+
     /// The bytes of the arena: the persistent memory, which every model
     /// shares, and the largest transient memory.
     pub fn total_bytes(&self) -> u64 {
@@ -912,7 +918,7 @@ impl SamplePlan {
                 p.cache,
                 t.count,
                 fmt_bytes(p.cache_bytes()),
-                fmt_bytes(p.host.iter().map(|&b| p.buffer(b).bytes()).sum())
+                fmt_bytes(self.waiting_bytes())
             ),
         };
         format!(
