@@ -811,6 +811,10 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         return reply_error(&mut conn, &e, api);
     }
     match (request.method.as_str(), path) {
+        // Claude Code asks this way whether the server is there.
+        ("HEAD", "/api/hello") => {
+            let _ = respond(&mut conn, 200, "");
+        }
         ("GET", path) if path == "/v1/models" || path.starts_with("/v1/models/") => {
             let model = format!(
                 r#"{{"id":{},"object":"model","created":{},"owned_by":"frugl"}}"#,
@@ -3401,7 +3405,7 @@ mod tests {
 
     /// A tokenizer whose tokens are the 256 bytes, as GPT-2's byte-level
     /// tokenizer writes them, and the special tokens of Qwen3's template.
-    fn byte_tokenizer() -> Tokenizer {
+    pub fn byte_tokenizer() -> Tokenizer {
         let printable = |b: u8| matches!(b, b'!'..=b'~' | 0xa1..=0xac | 0xae..=0xff);
         let mut other = 0;
         let vocab: Vec<String> = (0..=255u8)
@@ -3448,7 +3452,7 @@ mod tests {
     }
 
     /// What takes the parts of a response to the client of `conn`.
-    fn out_to(conn: TcpStream) -> mpsc::SyncSender<Vec<u8>> {
+    pub fn out_to(conn: TcpStream) -> mpsc::SyncSender<Vec<u8>> {
         let (out, parts) = mpsc::sync_channel(BEHIND);
         std::thread::spawn(move || write_parts(conn, parts, true, None));
         out
@@ -4719,6 +4723,8 @@ mod tests {
         );
         assert!(get("/v1/models/%6d").starts_with("HTTP/1.1 200"));
         assert!(get("/v1/models").contains(&format!(r#""data":[{model}"#)));
+        let there = accepted("HEAD /api/hello", "Host: 127.0.0.1:PORT\r\n").0;
+        assert!(there.starts_with("HTTP/1.1 200") && there.ends_with("\r\n\r\n"));
         let out = get("/v1/models/a%2Fb");
         assert!(out.starts_with("HTTP/1.1 404"), "{out}");
         assert!(out.contains("no model `a/b`: frugl serves `m`"), "{out}");
