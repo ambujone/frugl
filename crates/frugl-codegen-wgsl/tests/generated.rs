@@ -92,7 +92,7 @@ fn the_validator_accepts_the_spirv() {
             let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
             std::fs::write(&path, bytes).unwrap();
             let out = Command::new("spirv-val")
-                .args(["--target-env", "vulkan1.1"])
+                .args(["--target-env", "vulkan1.2"])
                 .arg(&path)
                 .output();
             std::fs::remove_file(&path).unwrap();
