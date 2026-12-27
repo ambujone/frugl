@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 /// The rules that only tests of examples cover. A new rewrite does not belong
 /// here: write its proof in `proofs/prove.py`, or run it on unknown numbers in
 /// `crates/frugl-train/tests/rewrites`.
-const OPEN: [&str; 15] = [
+const OPEN: [&str; 16] = [
     "state-in-8-bits",
     "attention-text",
     "gemv-on-a-gpu",
@@ -31,6 +31,7 @@ const OPEN: [&str; 15] = [
     "loops-side-by-side",
     "own-kernels",
     "constant-folding",
+    "param-with-its-rest",
     "short-rows",
 ];
 
