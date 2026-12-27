@@ -4,7 +4,7 @@
 use super::{Job, Options, file_arg, free};
 use crate::datafile::{
     self, INSIDE, LABELS, ORDER, Quotes, TEXTS, chat, chat_line, names_again, object, one_line,
-    records, shared_system,
+    picture_line, records, shared_system,
 };
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
@@ -31,6 +31,8 @@ pub struct Row {
     /// The tools that the model may call. Rows that differ in them ask the
     /// same, but the model learns from each.
     pub offered: String,
+    /// The tokens of the picture that the question names, if it is one.
+    pub picture: usize,
 }
 
 impl Row {
@@ -43,14 +45,21 @@ impl Row {
             chat: None,
             tools: false,
             offered: String::new(),
+            picture: 0,
         }
     }
 
-    /// The line of the row in a file of conversations.
-    pub fn line_of(&self, system: Option<&str>) -> String {
+    /// The line of the row in a file of conversations. `task` says what to do:
+    /// with a picture the user does, and the system message with a text.
+    pub fn line_of(&self, task: Option<&str>) -> String {
         match &self.chat {
             Some(json) => json.clone(),
-            None => chat_line(system, &self.question, &self.answer),
+            None if self.picture > 0 => picture_line(
+                &format!("{}/{}", super::PICTURES, self.question),
+                task.unwrap_or_default(),
+                &self.answer,
+            ),
+            None => chat_line(task, &self.question, &self.answer),
         }
     }
 }
@@ -76,6 +85,8 @@ pub struct Found {
     pub system: Option<String>,
     /// The names of the fields for [`Job::Fields`].
     pub fields: Vec<String>,
+    /// Whether the questions are the names of picture files.
+    pub pictures: bool,
 }
 
 /// Named columns and the rows with a value for each.
@@ -355,6 +366,7 @@ fn chats(
         },
         system,
         fields: Vec::new(),
+        pictures: false,
     })
 }
 
@@ -604,6 +616,8 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         Job::Fields => ("text", "fields"),
         Job::Answers | Job::Tiny => ("question", "answer"),
     };
+    let pictures = o.job == Job::Fields && has_pictures(&table, text);
+    let asked = if pictures { "picture" } else { asked };
     let mut rows = Vec::new();
     for (line, cells) in &table.rows {
         let mut problem = |what: String| bad.push(Bad { line: *line, what });
@@ -636,7 +650,12 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
                 }
             },
         };
-        rows.push(Row::new(*line, question, answer));
+        let mut row = Row::new(*line, question, answer);
+        if pictures {
+            // Two spaces in the name of a file are not one.
+            row.key.clone_from(&row.question);
+        }
+        rows.push(row);
     }
     let shown: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
     let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
@@ -651,7 +670,17 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         ),
         system: None,
         fields: names.iter().map(|n| n.to_string()).collect(),
+        pictures,
     })
+}
+
+/// Whether the column `c` of `table` holds the names of picture files.
+fn has_pictures(table: &Table, c: usize) -> bool {
+    let names = table.rows.iter().filter_map(|r| cell(&r.1[c]));
+    let names: Vec<String> = names.filter(|name| !name.is_empty()).collect();
+    let pictures = names.iter().filter(|name| super::is_picture(name)).count();
+    // A few without an ending are rows with a problem.
+    pictures * 2 > names.len()
 }
 
 /// The JSON object of a row's fields. An empty one is "".
@@ -695,7 +724,10 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
     let two: Vec<usize> = (0..names.len()).filter(named).collect();
     let other = |c: usize| (two.len() == 2).then(|| two[(two[0] == c) as usize]);
     if o.job == Job::Fields {
-        text = text.or_else(|| known(&TEXTS, &labels));
+        let picture = |c: &usize| !labels.contains(c) && has_pictures(table, *c);
+        text = text
+            .or_else(|| (0..names.len()).find(picture))
+            .or_else(|| known(&TEXTS, &labels));
         if labels.is_empty() {
             labels = (two.iter().copied()).filter(|&c| Some(c) != text).collect();
         }
@@ -922,6 +954,7 @@ pub fn lines(text: &str) -> Option<Found> {
         from: format!("a question and its answer on each line with {sep:?} between them"),
         system: None,
         fields: Vec::new(),
+        pictures: false,
     })
 }
 

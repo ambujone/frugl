@@ -138,6 +138,17 @@ pub fn chat_line(system: Option<&str>, question: &str, answer: &str) -> String {
     format!(r#"{{"messages": [{}]}}"#, messages.join(", "))
 }
 
+/// The line of a file of conversations with one question about the picture
+/// `file` and its answer.
+pub fn picture_line(file: &str, question: &str, answer: &str) -> String {
+    format!(
+        r#"{{"messages": [{{"role": "user", "content": [{{"type": "image_url", "image_url": {{"url": {}}}}}, {{"type": "text", "text": {}}}]}}, {{"role": "assistant", "content": {}}}]}}"#,
+        quote(file),
+        quote(question),
+        quote(answer)
+    )
+}
+
 /// The system message that all of `chats` start with, if they do.
 pub fn shared_system<'a>(chats: impl IntoIterator<Item = &'a [Message]>) -> Option<String> {
     let system = |c: &'a [Message]| {

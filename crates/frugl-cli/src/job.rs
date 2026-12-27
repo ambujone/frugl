@@ -1,12 +1,13 @@
 //! `frugl new DATA --job JOB -o FOLDER`: from a file of examples to a folder
 //! with all that training needs, for the jobs that people have most. It
-//! checks the data first and says what to fix.
+//! checks the data first and says what to fix. DATA can also be a folder of
+//! pictures with one table of the right answers.
 
 mod rows;
 mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
-use crate::{hub, shell_arg, tune};
+use crate::{hub, pictures, shell_arg, tune};
 use frugl_train::Rng;
 use frugl_train::json::Json;
 use rows::{Bad, Found, Over, Row};
@@ -15,6 +16,15 @@ use std::path::{Path, PathBuf};
 
 /// The model that learns a job without `--model`.
 const MODEL: &str = "HuggingFaceTB/SmolLM2-135M-Instruct";
+
+/// The model that learns to read pictures without `--model`. Created on
+/// December 24, 2026, Apache 2.0.
+const READS_PICTURES: &str = "inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1";
+
+/// The folder of the pictures in the folder of a job, and the file with what
+/// the model is asked about each.
+const PICTURES: &str = "pictures";
+const QUESTION: &str = "question.txt";
 
 /// A small model whose chat template writes tools.
 const WITH_TOOLS: &str = "Qwen/Qwen3-0.6B";
@@ -47,7 +57,7 @@ const JOBS: [(Job, &str, &str); 4] = [
     (
         Job::Fields,
         "fields",
-        "pull fields out of texts, one column for each",
+        "pull fields out of texts or pictures, one column for each",
     ),
     (
         Job::Answers,
@@ -235,6 +245,15 @@ pub fn is_data(path: &str) -> bool {
     ends_in(path, &["csv", "tsv", "jsonl", "txt"])
 }
 
+/// Whether `name` is that of a picture. frugl says what to do with a kind that
+/// it does not read.
+fn is_picture(name: &str) -> bool {
+    let kinds = [
+        "png", "jpg", "jpeg", "heic", "webp", "gif", "tif", "tiff", "bmp", "pdf",
+    ];
+    ends_in(name, &kinds)
+}
+
 /// `path` for a printed command that is not frugl's own, which would take a
 /// leading dash for an option.
 fn file_arg(path: &str) -> String {
@@ -246,16 +265,59 @@ fn file_arg(path: &str) -> String {
 
 /// The error for data without a job.
 pub fn choose(data: &str) -> String {
-    let name = |e: std::fs::DirEntry| e.file_name().to_string_lossy().into_owned();
-    let chats = std::fs::read_dir(data)
-        .is_ok_and(|all| (all.flatten()).any(|e| ends_in(&name(e), &["json", "jsonl"])));
-    let job = if chats { "answers" } else { "labels" };
+    let files = names_in(data);
+    let job = match () {
+        _ if files.iter().any(|f| is_picture(f)) => "fields",
+        _ if files.iter().any(|f| ends_in(f, &["json", "jsonl"])) => "answers",
+        _ => "labels",
+    };
     format!(
         "{data} is data, so say with --job what the model has to learn:\n{}\nSuch as:\n  frugl new \
          {} --job {job} -o my-{job}",
         jobs(),
         shell_arg(data)
     )
+}
+
+/// The names of the files in the folder `dir`, in order. None if it is no
+/// folder.
+fn names_in(dir: &str) -> Vec<String> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut all: Vec<String> = all
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
+}
+
+/// The table in the folder of pictures that `o` names.
+fn table_in(o: &Options) -> Result<String, String> {
+    let files = names_in(&o.data);
+    let path = |name: &str| Path::new(&o.data).join(name).display().to_string();
+    // macOS leaves files like ._answers.csv on other disks.
+    let table = |f: &&String| ends_in(f, &["csv", "tsv", "jsonl"]) && !f.starts_with('.');
+    let tables: Vec<&str> = files.iter().filter(table).map(String::as_str).collect();
+    match (&tables[..], files.iter().find(|f| is_picture(f))) {
+        ([one], _) => Ok(path(one)),
+        ([], None) => Err(folder(o)),
+        ([], Some(picture)) => Err(format!(
+            "{} has pictures and no table of the right answers. Write one with the name of each \
+             picture and a column for each field, such as {}:\n  file,date,total\n  \
+             {picture},2026-12-24,45.50",
+            o.data,
+            path("answers.csv")
+        )),
+        ([first, ..], _) => Err(format!(
+            "{} has the tables {}. Give frugl the one with the right answers:\n  {}",
+            o.data,
+            crate::list(&tables),
+            Options {
+                data: path(first),
+                ..o.clone()
+            }
+            .command()
+        )),
+    }
 }
 
 /// Writes the file `name` in the folder `dir`.
@@ -312,6 +374,8 @@ struct Next {
     lines: bool,
     /// Whether the model answers.
     answers: bool,
+    /// A picture to ask the model about, a file of the folder.
+    picture: Option<String>,
 }
 
 /// The error for a folder in place of a file.
@@ -326,7 +390,10 @@ fn folder(o: &Options) -> String {
             o.written("data.jsonl")
         ),
         Job::Fields => {
-            format!("{what}, such as a CSV file with a column for the text and one for each field")
+            format!(
+                "{what}, such as a CSV file with a column for the text and one for each field. It \
+                 also reads a folder of PNG and JPEG files with such a file next to them"
+            )
         }
         Job::Answers => format!(
             "{what}, such as a CSV file with the columns question and answer. If the folder has \
@@ -366,10 +433,20 @@ pub fn read_text<'a>(data: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
 }
 
 pub fn command(data: &str, args: &[String]) -> Result<(), String> {
-    let o = Options::parse(data, args)?;
+    let mut o = Options::parse(data, args)?;
     if Path::new(data).is_dir() {
-        return Err(folder(&o));
+        o.data = match o.job {
+            Job::Fields => table_in(&o)?,
+            _ => return Err(folder(&o)),
+        };
     }
+    if is_picture(&o.data) {
+        return Err(format!(
+            "{data} is one picture. Put your pictures in a folder with a table of the right \
+             answers and give frugl the folder"
+        ));
+    }
+    let data = o.data.as_str();
     let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
     let text = read_text(data, &bytes)?;
     if text.trim().is_empty() {
@@ -494,7 +571,11 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
                 "the same text has the label {:?} here and {:?} on line {}",
                 r.answer, other.answer, other.line
             ),
-            Job::Fields => format!("the same text has other fields on line {}", other.line),
+            Job::Fields => format!(
+                "the same {} has other fields on line {}",
+                if found.pictures { "picture" } else { "text" },
+                other.line
+            ),
             Job::Answers | Job::Tiny => format!(
                 "the same question has another answer on line {}",
                 other.line
@@ -747,7 +828,8 @@ fn fair_part(mut once: Vec<usize>, labels: &[&str], most: usize) -> HashSet<usiz
     once.into_iter().collect()
 }
 
-/// The system message of a job on rows that have none.
+/// What the model has to do on rows that do not say it: the system message, or
+/// what the user asks about each picture.
 fn task(o: &Options, found: &Found) -> Option<String> {
     match o.job {
         Job::Labels => {
@@ -765,9 +847,10 @@ fn task(o: &Options, found: &Found) -> Option<String> {
             ))
         }
         Job::Fields => Some(format!(
-            "Read the text and give these fields: {}. Answer with one JSON object only. A field \
-             that is not in the text is \"\".",
-            found.fields.join(", ")
+            "Read the {what} and give these fields: {}. Answer with one JSON object only. A field \
+             that is not in the {what} is \"\".",
+            found.fields.join(", "),
+            what = if found.pictures { "picture" } else { "text" }
         )),
         Job::Answers | Job::Tiny => None,
     }
@@ -795,6 +878,46 @@ fn no_tools(o: &Options, model: &str, at: &[usize]) -> String {
     )
 }
 
+/// Reads the pictures that `rows` name, for the model in `dir`.
+/// Takes out those that it cannot read and gives why.
+fn see(o: &Options, rows: &mut Vec<Row>, model: &str, dir: &Path) -> Result<Vec<Bad>, String> {
+    let config = dir.join("config.json");
+    let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
+    let vision = frugl_train::Vision::new(&bytes).map_err(|e| {
+        format!(
+            "{} names pictures and {model} reads none: {e}. Leave out --model for \
+             {READS_PICTURES}, or name a model that reads pictures",
+            o.data
+        )
+    })?;
+    let from = Path::new(&o.data).parent().unwrap_or(Path::new(""));
+    let tokens = |name: &str| {
+        use std::path::Component;
+        let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+        if !Path::new(name).components().all(inside) {
+            return Err(format!(
+                "{name:?} is no name of a file in the folder of the table. Put the picture there \
+                 and write its name without the folder"
+            ));
+        }
+        let picture = pictures::read(&from.join(name))?;
+        let size = vision.size(&picture, pictures::TOKENS)?;
+        Ok(size.iter().map(|n| n / vision.cell()).product())
+    };
+    let mut unread = Vec::new();
+    rows.retain_mut(|r| match tokens(&r.question) {
+        Ok(n) => {
+            r.picture = n;
+            true
+        }
+        Err(what) => {
+            unread.push(Bad { line: r.line, what });
+            false
+        }
+    });
+    Ok(unread)
+}
+
 /// Writes the folder of a job for an open model.
 fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let mut say = clean(o, &mut found)?;
@@ -810,7 +933,12 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             say.push(format!("{empty} empty fields are \"\" in the answers."));
         }
     }
-    let model = o.model.as_deref().unwrap_or(MODEL);
+    let default = if found.pictures {
+        READS_PICTURES
+    } else {
+        MODEL
+    };
+    let model = o.model.as_deref().unwrap_or(default);
     let from = hub::local(model, hub::Need::Model)?;
     let dir = Path::new(&from);
     if dir.is_file() || !dir.try_exists().unwrap_or(true) {
@@ -821,7 +949,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         };
         return Err(format!(
             "--model {model} {what}. Give the folder that has the model's files or a Hugging Face \
-             model's id, such as {MODEL}"
+             model's id, such as {default}"
         ));
     }
     hub::whole(dir, hub::Need::Model)?;
@@ -832,6 +960,13 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         return Err(format!(
             "--context {t} is more than the {most} tokens that {model} reads"
         ));
+    }
+    if found.pictures {
+        let unread = see(o, &mut found.rows, model, dir)?;
+        if !unread.is_empty() {
+            say.push(left_out(o, &unread, &found.over)?);
+            enough(o, &found.rows, FEWEST)?;
+        }
     }
     let tools: Vec<usize> = (found.rows.iter())
         .filter(|r| r.tools)
@@ -854,9 +989,13 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     }
     let tokens = |rows: &[Row], system: Option<&str>| {
         let chats: Vec<String> = rows.iter().map(|r| r.line_of(system)).collect();
-        let chats = frugl_train::parse_chats(chats.join("\n").as_bytes())
+        let chats = frugl_train::parse_shown_chats(chats.join("\n").as_bytes())
             .map_err(|e| format!("{}{e}", o.data))?;
-        tune::each_length(&dir.join("tokenizer.json"), &chats)
+        let lengths = tune::each_length(&dir.join("tokenizer.json"), &chats)?;
+        // A picture is one token there.
+        let whole =
+            |(n, r): (Result<usize, String>, &Row)| n.map(|n| n + r.picture.saturating_sub(1));
+        Ok::<_, String>(lengths.into_iter().zip(rows).map(whole).collect::<Vec<_>>())
     };
     // Mail and old files have control characters that have no token. The
     // system message can name such a label, so the rows are read without it.
@@ -882,12 +1021,13 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let system = shared.clone().or_else(|| task(o, &found));
     let lengths = tokens(&found.rows, system.as_deref())?;
     let lengths = lengths.into_iter().collect::<Result<Vec<usize>, _>>()?;
-    let context = match (o.context, reads) {
-        (Some(t), _) => t,
-        (None, Some(most)) => tune::context_of(&lengths).0.min(most),
-        (None, None) => tune::context_of(&lengths).0,
-    };
     let longest = lengths.iter().copied().max().unwrap_or(0);
+    // A picture of a page alone can take more than the most of a text.
+    let fits = match found.pictures {
+        true => (longest - 1).next_multiple_of(64),
+        false => tune::context_of(&lengths).0,
+    };
+    let context = o.context.unwrap_or(fits.min(reads.unwrap_or(fits)));
     say.push(format!(
         "The longest row has {longest} tokens with the model's chat template. T is {context}."
     ));
@@ -964,7 +1104,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
          never learns them.",
         kept.len()
     ));
-    if let Some((right, of)) = crate::score::by_words(&train, &val) {
+    let words = (!found.pictures).then(|| crate::score::by_words(&train, &val));
+    if let Some((right, of)) = words.flatten() {
         let so = match right == of {
             true => "No model can do better on them, so this job may not need one.",
             false => "Train a model only if you need more than that.",
@@ -980,10 +1121,32 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         write_file(&o.out, "val.jsonl", &val)?;
         if let Some(system) = &system {
             // Programs send the file as it is, so it ends where the message does.
-            write_file(&o.out, "system.txt", system)?;
+            let name = if found.pictures {
+                QUESTION
+            } else {
+                "system.txt"
+            };
+            write_file(&o.out, name, system)?;
+        }
+        if found.pictures {
+            let from = Path::new(&o.data).parent().unwrap_or(Path::new(""));
+            for r in &found.rows {
+                let to = o.out.join(PICTURES).join(&r.question);
+                let error = |e| crate::file_error(&to, &e);
+                std::fs::create_dir_all(to.parent().unwrap_or(&o.out)).map_err(error)?;
+                std::fs::copy(from.join(&r.question), &to).map_err(error)?;
+            }
         }
         let path = o.out.join("config.json");
-        let config = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
+        // The copy says only how the model reads text.
+        let config = match found.pictures {
+            true => dir.join("config.json"),
+            false => path.clone(),
+        };
+        let config = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
+        if found.pictures {
+            frugl_train::write_own(&path, &config)?;
+        }
         let targets = frugl_train::hf_lora_targets(&config);
         let batch = tune::batch(context);
         let new = frugl_train::NewOptions {
@@ -994,8 +1157,11 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             lora: Some(frugl_train::Lora::new(16, targets)),
             tune: frugl_train::Tune::Chat,
         };
-        let src = frugl_train::hf_program(&config, &new)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let program = match found.pictures {
+            true => frugl_train::hf_image_program,
+            false => frugl_train::hf_program,
+        };
+        let src = program(&config, &new).map_err(|e| format!("{}: {e}", path.display()))?;
         crate::warn_unseen(&config);
         write_file(&o.out, "job.frugl", &src)?;
         let program = o.out.join("job.frugl").display().to_string();
@@ -1005,19 +1171,28 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         let q = &r.question;
         !q.is_empty() && q.chars().count() <= ASKED && !q.contains(['\'', '\\', '\n', '\r'])
     };
-    let mut kept_rows = (found.rows.iter().enumerate()).filter(|(i, _)| kept.contains(i));
-    let ask = kept_rows
-        .find(|(_, r)| plain(r))
-        .map(|(_, r)| r.question.clone());
+    let mut kept_rows = (found.rows.iter().enumerate())
+        .filter(|(i, _)| kept.contains(i))
+        .map(|(_, r)| r);
+    let (ask, picture) = match found.pictures {
+        true => (
+            None,
+            kept_rows
+                .next()
+                .map(|r| format!("{PICTURES}/{}", r.question)),
+        ),
+        false => (kept_rows.find(plain).map(|r| r.question.clone()), None),
+    };
     Ok(Next {
         say,
         steps,
         open: true,
-        system: system.is_some(),
+        system: system.is_some() && !found.pictures,
         scored: format!("the {} rows that it did not learn", kept.len()),
         ask,
         lines: found.rows.iter().any(|r| r.question.contains('\n')),
         answers: true,
+        picture,
     })
 }
 
@@ -1063,6 +1238,7 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
         answers,
         ask,
         lines: false,
+        picture: None,
     })
 }
 
@@ -1076,7 +1252,7 @@ fn report(o: &Options, next: &Next) {
     let folder = shell_arg(&o.out.display().to_string());
     let steps = next.steps;
     println!("\nNext, train it for {steps} steps:\n  frugl train {folder}");
-    if next.answers {
+    if next.answers && next.picture.is_none() {
         // What a person wants from it comes first.
         println!(
             "Then put new texts in new.txt, one on each line. Or take a table (CSV), with --text \
@@ -1119,18 +1295,32 @@ fn report(o: &Options, next: &Next) {
         (None, true) => "tr '\\n' ' ' < YOUR_TEXT.txt | ".to_string(),
         (None, false) => String::new(),
     };
-    println!("Talk to it:\n  {ask}frugl chat {folder}");
+    let look = match &next.picture {
+        Some(file) => format!(" --image {} < {}", at(file), at(QUESTION)),
+        None => String::new(),
+    };
+    println!("Talk to it:\n  {ask}frugl chat {folder}{look}");
     if !next.open {
         println!("{give}\n{agents}");
         return;
     }
     println!("Or let a program that calls OpenAI's API ask it:");
-    println!("  frugl serve {folder}");
+    let pictures = match &next.picture {
+        Some(_) => format!(" --image-tokens {}", pictures::TOKENS),
+        None => String::new(),
+    };
+    println!("  frugl serve {folder}{pictures}");
     print!("Give the program the base URL http://127.0.0.1:8080/v1 and any API key.");
     if next.system {
         print!(
             " Send the text of {} as the system message, as the model learned with it.",
             at("system.txt")
+        );
+    }
+    if next.picture.is_some() {
+        print!(
+            " Send a picture with the text of {}, as the model learned with it.",
+            at(QUESTION)
         );
     }
     println!("\n{agents}");
