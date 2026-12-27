@@ -482,9 +482,9 @@ fn conversations_of_a_recurrent_model_take_turns() {
         got
     };
     let turns = run(&[0, 1], 1 << 30);
-    for k in 0..2 {
-        assert_eq!(turns[k], run(&[k], 0)[k], "conversation {k}");
-        let held: Vec<usize> = turns[k].iter().map(|t| t.0).collect();
+    for (k, turn) in turns.iter().enumerate() {
+        assert_eq!(*turn, run(&[k], 0)[k], "conversation {k}");
+        let held: Vec<usize> = turn.iter().map(|t| t.0).collect();
         let first = 100 - 10 * k;
         assert_eq!(held, [0, first + 4, first + 29, first + 54]);
     }

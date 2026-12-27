@@ -110,6 +110,8 @@ pub struct Shape {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub(crate) struct Automaton {
     pub states: Vec<State>,
+    /// How many states were built and are not among them.
+    pub lost: usize,
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -175,6 +177,13 @@ enum Way<'a> {
     /// It has this type and what the schema says of values of the type.
     Type(&'a str, &'a Json),
     Any,
+}
+
+impl Way<'_> {
+    /// Whether it takes any text.
+    fn is_text(&self) -> bool {
+        matches!(self, Way::Any | Way::Type("string", _))
+    }
 }
 
 type Ways<'a> = Vec<(Way<'a>, Within<'a>)>;
@@ -260,7 +269,7 @@ impl Automaton {
                     }
                 }
                 spent += a.states.len() - size;
-                a.states.truncate(size);
+                a.back_to(size);
                 a.states[at as usize] = State::default();
                 a.skip(at, any);
             }
@@ -284,6 +293,12 @@ impl Automaton {
             true => Err("the schema is too large".into()),
             false => Ok(()),
         }
+    }
+
+    /// Forgets all but the first `size` states.
+    pub(crate) fn back_to(&mut self, size: usize) {
+        self.lost += self.states.len() - size;
+        self.states.truncate(size);
     }
 
     pub(crate) fn state(&mut self) -> u32 {
@@ -654,11 +669,11 @@ impl Automaton {
             Way::Type(kind, schema) => (*kind, schema),
         };
         match kind {
-            "string" => match self.limited(from, schema, None) {
-                Ok(Some(end)) => Ok(end),
-                Err(e) if within.unknown == Unknown::Refuse => Err(e),
-                _ => Ok(self.string(from)),
-            },
+            "string" => {
+                let strict = within.unknown == Unknown::Refuse;
+                let end = self.limited(from, schema, None, strict)?;
+                Ok(end.unwrap_or_else(|| self.string(from)))
+            }
             "integer" | "number" => match bounds(schema) {
                 Ok(Some(b)) if kind == "integer" && b.least <= b.most => {
                     Ok(self.integer_within(from, b.least, b.most))
@@ -694,7 +709,7 @@ impl Automaton {
                 let limits = limits.unwrap_or(any);
                 let mut end = self.array(start, schema, within, limits);
                 if end.is_err() && limits != any {
-                    self.states.truncate(size + 1);
+                    self.back_to(size + 1);
                     self.states[start as usize] = State::default();
                     end = self.array(start, schema, within, any);
                 }
@@ -821,22 +836,23 @@ impl Automaton {
     /// end of its tag.
     fn argument(&mut self, from: u32, schema: &Json, within: &Within, json: bool) -> Built {
         let close = self.state();
-        for (way, within) in ways(schema, &within.deeper()?)? {
+        let ways = ways(schema, &within.deeper()?)?;
+        let text = ways.iter().any(|(w, _)| w.is_text());
+        for (way, within) in ways {
             let value = match &way {
+                // The `5` of a text or number is read as text.
+                Way::Type(kind, _) if text && !["string", "null"].contains(kind) => continue,
                 // Text without quotes, up to the end of the tag.
                 Way::Any | Way::Type("string", _) => {
+                    let strict = within.unknown == Unknown::Refuse;
                     let limited = match &way {
-                        Way::Type(_, schema) => self.limited(from, schema, Some(END)),
-                        _ => Ok(None),
+                        Way::Type(_, schema) => self.limited(from, schema, Some(END), strict)?,
+                        _ => None,
                     };
-                    match limited {
-                        Ok(Some(value)) => {
-                            let end = self.text(value, &format!("\n{END}\n"));
-                            self.skip(end, close);
-                            continue;
-                        }
-                        Err(e) if within.unknown == Unknown::Refuse => return Err(e),
-                        _ => {}
+                    if let Some(value) = limited {
+                        let end = self.text(value, &format!("\n{END}\n"));
+                        self.skip(end, close);
+                        continue;
                     }
                     let end = self.until(from, END.as_bytes());
                     let end = self.text(end, "\n");
@@ -1103,8 +1119,7 @@ pub(crate) fn argument(parameters: &Json, name: &str, text: &str) -> Option<Json
     if null && ways.iter().any(|(w, _)| matches!(w, Way::Type("null", _))) {
         return Some(Json::Null);
     }
-    let is_text = |way: &Way| matches!(way, Way::Any | Way::Type("string", _));
-    known.or_else(|| (ways.iter().any(|(w, _)| is_text(w))).then(|| Json::Str(text.into())))
+    known.or_else(|| (ways.iter().any(|(w, _)| w.is_text())).then(|| Json::Str(text.into())))
 }
 
 /// The name of a property, its schema and whether it is required.
@@ -1344,6 +1359,57 @@ mod tests {
             let e = Automaton::new(&Template::Qwen3, &[], &shape).unwrap_err();
             assert_eq!(e, "the schema is too large");
         }
+    }
+
+    /// Limits that take too many states are left out after some work and not
+    /// built again for each item around them.
+    #[test]
+    fn large_limits_take_bounded_work() {
+        let item = r#"{"properties": {"a": {"type": "number"}}, "required": ["a"]}"#;
+        let list = |of: &str| format!(r#"{{"type": "array", "maxItems": 4096, "items": {of}}}"#);
+        let texts: Vec<String> = (0..200)
+            .map(|i| format!(r#""p{i}": {{"type": "string", "pattern": "^(.{{4096}}){{4096}}$"}}"#))
+            .collect();
+        for schema in [
+            list(&list(&list(item))),
+            format!(r#"{{"properties": {{{}}}}}"#, texts.join(", ")),
+        ] {
+            let schema = Json::parse(schema.as_bytes()).unwrap();
+            let mut a = Automaton::default();
+            let start = a.state();
+            a.value(start, &schema, &Within::new(&schema, Unknown::Open))
+                .unwrap();
+            let built = a.states.len() + a.lost;
+            assert!(built <= 8 * MAX_STATES, "{built} states");
+        }
+    }
+
+    /// Without `strict` a limit that frugl cannot keep to leaves the others,
+    /// and an argument that is read as text keeps to those of a text.
+    #[test]
+    fn keeps_the_limits_that_it_can() {
+        for (limits, yes, no) in [
+            (r#""minLength": 1, "maxLength": 10000"#, "a", ""),
+            (r#""minLength": 1, "pattern": "^[a-z]*$""#, "a", "A"),
+            (r#""minLength": 1, "pattern": "(?=a)""#, "a", ""),
+        ] {
+            let schema = format!(r#"{{"type": "string", {limits}}}"#);
+            let schema = Json::parse(schema.as_bytes()).unwrap();
+            let mut a = Automaton::default();
+            let start = a.state();
+            let within = Within::new(&schema, Unknown::Open);
+            let end = a.value(start, &schema, &within).unwrap();
+            a.states[end as usize].ends = true;
+            assert!(a.reads(&quote(yes)) && !a.reads(&quote(no)), "{limits}");
+        }
+        let both = r#"{"type": ["integer", "string"], "minLength": 3}"#;
+        let schema = Json::parse(both.as_bytes()).unwrap();
+        let mut a = Automaton::default();
+        let start = a.state();
+        let within = Within::new(&schema, Unknown::Open);
+        let end = a.argument(start, &schema, &within, true).unwrap();
+        a.states[end as usize].ends = true;
+        assert!(a.reads("555\n</parameter>\n") && !a.reads("5\n</parameter>\n"));
     }
 
     /// Each required name is looked up once.

@@ -140,6 +140,24 @@ mod tests {
     const TOOL: &str = r#"{"type": "function", "function": {"name": "f", "parameters": {"properties":
         {"s": {"type": "string"}, "n": {"type": "integer"}, "b": {"type": "boolean"}, "l": {"type": "array"}}}}}"#;
 
+    /// What stays of a reply that was cut in a call starts with what a stream
+    /// has shown, which keeps back only what a call starts with.
+    #[test]
+    fn leaves_a_cut_call_out() {
+        let template = Template::Qwen3_5 { json: true };
+        for (text, want) in [
+            ("Hm.\n<tool_ca", Some("Hm.\n")),
+            ("Hm.\n<tool_call>\n<function=f>\n<para", Some("Hm.\n")),
+            ("Hm.\n\n<tool_call>\n<function=f>\n<para", Some("Hm.")),
+            ("Hm.\n<function=f>\n<para", Some("Hm.")),
+            ("Hm.\n\n<function=f>", Some("Hm.")),
+            ("<function=f>\n", Some("")),
+            ("if a <", None),
+        ] {
+            assert_eq!(template.before_cut(text, &[TOOL.into()]), want, "{text}");
+        }
+    }
+
     /// A value has the type that the tool gives its parameter, and is text
     /// without one or when it does not read as that type. What the
     /// template writes for the calls reads back as them.
