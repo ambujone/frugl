@@ -2,7 +2,8 @@
 
 **This 124 KB model forecasts tomorrow's power demand of the 20 largest US grid operators with half
 the error of their own forecasts: 2.3% against 4.5%.** That holds for the year from December 2025 to
-November 2026, which it never saw. You train it yourself on a CPU.
+November 2026, which it never saw. You train it yourself on a CPU or
+[make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html).
 
 ![Error of last week's value 9.1%, of the operators' own forecast 4.5%, of the operators with their usual miss taken off 2.6%, of boosted trees 2.7% and of this model 2.3%](grid.svg)
 
@@ -57,10 +58,12 @@ Error in percent of the demand, over 173,676 hours. All rows are for the same ho
 It beats the operator's own forecast for 16 of the 20, in each of five trainings.
 
 Each forecast is made at 7:00 in the morning of the day before. It reads the demand up to 5:00 and
-the weather forecast that was public then. `python3 examples/grid/test_grid.py` changes every later
+the weather forecast that was public then. `python3 examples/grid/test_grid.py grid` changes every later
 value and checks that no forecast moves. The marks were
 [written down before the first measurement](../../bench/specialists/MARKS.md) and the test year was
 opened once.
+
+For places outside the United States, take [examples/europe](../europe).
 
 ## How it works
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" fill="#191919">
+<rect width="1200" height="630" fill="#fff"/>
+<text x="54" y="82" font-size="48" font-weight="700">28% less error than the grid operators</text>
+<text x="54" y="134" font-size="26" fill="#666">Power demand of tomorrow, hour by hour, for 30 countries of Europe</text>
+<path d="M450 172V552" stroke="#c8c8cc" stroke-width="1.5"/>
+<g fill="#b9bcc4"><path d="M451 184h595a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 261h291a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 338h259a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/><path d="M451 415h249a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/></g>
+<path fill="#f47230" d="M451 492h207a4 4 0 0 1 4 4v40a4 4 0 0 1-4 4H451z"/>
+<g font-size="26" text-anchor="end"><text x="438" y="217">Same hour of last week</text><text x="438" y="294">The operators' own forecast</text><text x="438" y="371">Operators, usual miss taken off</text><text x="438" y="448">Boosted trees (LightGBM)</text><text x="438" y="525" font-weight="700">This model, 234 KB</text></g>
+<g font-size="26"><text x="1061" y="217">6.2%</text><text x="757" y="294">3.1%</text><text x="725" y="371">2.7%</text><text x="715" y="448">2.6%</text><text x="673" y="528" font-size="34" font-weight="700">2.2%</text></g>
+<text x="54" y="596" font-size="19" fill="#666">Error in percent of the demand, October 2025 to September 2026. The model never saw it. Data: Energy-Charts, NOAA.</text>
+</svg>
