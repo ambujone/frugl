@@ -93,7 +93,8 @@ with at most 5 of 100 wrong, take about 900.
 
 1. `counting words` is about as good: you need no AI. Rules, as in a mail filter, can do the job.
 2. Your file has the same case filled in two ways: make those rows alike or join the labels.
-3. You have few examples: add rows like the ones that it got wrong.
+3. You have few examples: add rows like those that come in. [Compare the two
+   versions](train-on-your-spreadsheet.md#make-the-next-version-better-and-see-it).
 4. Take a bigger model: `--model HuggingFaceTB/SmolLM2-360M-Instruct` after `frugl new`.
 
 <sub>The reviews are from [Sentiment Labelled Sentences](https://doi.org/10.24432/C57604) by Kotzias and others (2015), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The open model is SmolLM2-135M-Instruct, under Apache 2.0.</sub>

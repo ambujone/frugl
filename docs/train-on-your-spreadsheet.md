@@ -59,6 +59,37 @@ which says `nobody` or `a person`. frugl also prints a report for whoever decide
 texts it answers alone, how many of those can be wrong at most and how many more it answers if you
 allow more. [How the promise works](guide.md#how-many-texts-can-it-answer-alone).
 
+## Make the next version better and see it
+
+**Every mistake that is gone and every new one, in one command.** Correct wrong labels in your file, add the
+rows that came in since and make the next version from the whole file:
+
+```
+frugl new mail.csv --job labels --last mail -o mail2
+frugl train mail2
+frugl score mail2 --last mail
+```
+
+```
+Next to the last version in mail: 28 of 40 right now and 20 before
+Old mistakes: 10 fixed and 10 still there. New mistakes: 2.
+  new: I have have multiple charges for one transaction.
+    right: transaction_charged_twice, before: transaction_charged_twice, now: card_linking
+  still there: I want to use a cheque to pay.
+    right: top_up_by_cash_or_cheque, before: card_linking, now: card_linking
+...
+The new version has 8 more right. That is more than luck.
+```
+
+- `--last mail` keeps the test fair. A row that was kept back stays back, also with a corrected label, and one that
+  was learned is learned again. Of the new rows one in ten joins the test, picked by its text.
+- Without it a longer file is split again. Of 2,000 support tickets with 300 more 155 of the 200 test
+  rows were rows that the first version had learned. With `--last` it was none of 227.
+- Keep the names of the labels. The last version cannot give a label with a new name, so it would count as wrong.
+- Add all rows that you checked and not only the wrong ones. The model learns from both.
+- The next version after this one is `--last mail2 -o mail3`.
+- `-o answers.jsonl` after `frugl score` writes every question with both answers.
+
 ## Then
 
 - [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).
@@ -119,4 +150,6 @@ the command that trains the rest.
 answers](from-questions-to-chat.md).
 
 <sub>The 467 of 500: SmolLM2-135M-Instruct, which `frugl new` takes without `--model`
-([the test](own-your-ai.md)).</sub>
+([the test](own-your-ai.md)). The two versions: [SLM4ALL-v1](https://huggingface.co/slm4all/SLM4ALL-v1)
+(2026-12-10) on 240 and then 400 tickets of [Banking77](https://github.com/PolyAI-LDN/task-specific-datasets) (CC BY 4.0) after
+21 and 90 steps.</sub>
