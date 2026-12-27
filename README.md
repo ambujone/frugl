@@ -15,24 +15,23 @@ You get     6 | TWIST DONUT | 54000
             total | 63000
 ```
 
-**Now build your own.** A small LLM learned to sort customer reviews from 60 examples in about
-2 minutes without a graphics card. The last line tests yours on 500 reviews that it never saw:
+**Now build your own.** Yours learns to sort customer reviews from 60 examples in 4 to 6 minutes
+on a Mac, the download included. Then put your own text between the quotes of the last line:
 
 ```
 brew install ambujone/tap/frugl
 curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
 frugl new reviews.csv --job labels -o reviews
 frugl train reviews/job.frugl --tokenizer reviews/tokenizer.json --save reviews/learned.safetensors
-curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
-frugl score reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --test new-reviews.csv
+echo "The food was cold and nobody said sorry." | frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0
 ```
 
 ```
-467 of 500 right
-always "happy": 257 of 500
-untrained model: 0 of 500
-counting words: 281 of 500, your model: 467 of 500, +37.2 points
+unhappy
 ```
+
+It got 467 of 500 new reviews right and counting words got 281. [Test yours or give it a whole
+list](docs/own-your-ai.md).
 
 On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one. On Windows
 [install it like this](docs/guide.md#windows) and write `curl.exe` in PowerShell.
@@ -59,8 +58,7 @@ Star the repo to find it again.
 <sub>The full tests: [receipts](examples/jobs/README.md#receipt), where Claude Opus 5.5 got 169 of
 the 187, [papers](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl) and
 [reviews](docs/own-your-ai.md). The bill is at the list price of December 20, 2026 without
-discounts. The 2 minutes are 115 seconds on a Linux server without a GPU, download
-included.</sub>
+discounts. The 4 to 6 minutes are two runs with frugl 0.5.14, one on a MacBook Air.</sub>
 
 ## Quickstarts
 

@@ -47,6 +47,13 @@ it and a program that only counts words. Your AI is the folder `reviews`. Copy i
 frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0
 ```
 
+**Give it a whole list.** Put a text on each line of `new.txt`. You get the labels in the same
+order in `labels.txt`:
+
+```
+awk 'NF { print; print "/reset" }' new.txt | frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0 > labels.txt
+```
+
 **Give your app an address.** This answers like OpenAI's API at `http://127.0.0.1:8080/v1`.
 It prints a line that you can paste to try it and the system message that your app sends.
 
