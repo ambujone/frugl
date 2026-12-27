@@ -47,8 +47,9 @@ model learned with it.
 curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Where should I go on holiday?"}], "temperature": 0}'
 ```
 
-- **Claude Code and apps with Anthropic's SDK:** [two lines](claude-code.md).
-- **Open WebUI, OpenCode and LangChain:** [the settings for each](guide.md#with-open-webui-opencode-and-langchain).
+- **Claude Code, Codex, OpenCode and other coding agents:** [one line for each](coding-agents.md).
+- **Apps with Anthropic's SDK:** [the address to set](claude-code.md#apps-with-anthropics-sdk).
+- **Open WebUI and LangChain:** [the settings for each](guide.md#with-open-webui-and-langchain).
 - **LiteLLM:** [the settings](guide.md#with-litellm).
 
 ## Get JSON that always fits your schema
