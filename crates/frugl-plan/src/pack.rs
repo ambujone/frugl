@@ -91,24 +91,11 @@ pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
             top = top.max(aligned(buf.bytes()));
         }
     }
-    // (offset, end, live interval) of each placed buffer, by offset and end.
-    let mut placed: Vec<(u64, u64, Interval)> = Vec::with_capacity(order.len());
+    let mut taken = Taken::new(liveness.exit + 1 + GPU_GAP);
     for (size, iv, b) in order {
-        let (mut best, mut best_gap, mut prev) = (None, u64::MAX, 0);
-        for &(off, end, _) in placed.iter().filter(|x| x.2.overlaps(iv)) {
-            if off >= prev + size && off - prev < best_gap {
-                (best, best_gap) = (Some(prev), off - prev);
-                // No other gap is smaller.
-                if best_gap == size {
-                    break;
-                }
-            }
-            prev = prev.max(end);
-        }
-        let off = best.unwrap_or(prev);
+        let off = taken.best(size, iv);
+        taken.add(off, off + size, iv);
         layout.place[b.index()] = (Arena::Transient, off);
-        let at = placed.partition_point(|x| (x.0, x.1) <= (off, off + size));
-        placed.insert(at, (off, off + size, iv));
         top = top.max(off + size);
     }
     for b in 0..p.buffers.len() {
@@ -119,4 +106,123 @@ pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
     }
     layout.transient_bytes = top;
     Plan { layout, liveness }
+}
+
+/// The times of one [`Block`].
+const BLOCK: usize = 128;
+
+/// The memory that the placed buffers take, by the time that they take it.
+/// Most buffers live for a few kernels, so where one fits depends only on the
+/// blocks of time that it lives in.
+struct Taken {
+    blocks: Vec<Block>,
+    /// The offset, the end and the times of each buffer, by offset.
+    all: Vec<(u64, u64, Interval)>,
+}
+
+/// What the placed buffers take during [`BLOCK`] times.
+#[derive(Clone, Default)]
+struct Block {
+    /// The memory that is taken all that time, in order. No two of these touch.
+    whole: Vec<(u64, u64)>,
+    /// The buffers that take memory for only some of it.
+    some: Vec<(u64, u64, Interval)>,
+}
+
+impl Taken {
+    fn new(times: usize) -> Taken {
+        Taken {
+            blocks: vec![Block::default(); times.div_ceil(BLOCK)],
+            all: Vec::new(),
+        }
+    }
+
+    /// The start of the smallest gap of at least `size` bytes, the first of
+    /// several, that is free at all times of `iv`, or the end of what is
+    /// taken then.
+    fn best(&self, size: u64, iv: Interval) -> u64 {
+        let (first, last) = (iv.first / BLOCK, iv.last / BLOCK);
+        // Many blocks hold a long buffer many times.
+        if last - first > 3 {
+            let all = self.all.iter().filter(|x| x.2.overlaps(iv));
+            return smallest_gap(size, all.map(|x| (x.0, x.1)));
+        }
+        let mut taken: Vec<(u64, u64)> = Vec::new();
+        for block in &self.blocks[first..=last] {
+            taken.extend(&block.whole);
+            let some = block.some.iter().filter(|x| x.2.overlaps(iv));
+            taken.extend(some.map(|x| (x.0, x.1)));
+        }
+        taken.sort_unstable();
+        smallest_gap(size, taken.into_iter())
+    }
+
+    fn add(&mut self, off: u64, end: u64, iv: Interval) {
+        let at = self.all.partition_point(|x| x.0 <= off);
+        self.all.insert(at, (off, end, iv));
+        let (first, last) = (iv.first / BLOCK, iv.last / BLOCK);
+        for (b, block) in (first..).zip(&mut self.blocks[first..=last]) {
+            if iv.first > b * BLOCK || iv.last < (b + 1) * BLOCK - 1 {
+                block.some.push((off, end, iv));
+                continue;
+            }
+            // Those that touch it become one with it.
+            let whole = &mut block.whole;
+            let from = whole.partition_point(|x| x.1 < off);
+            let to = whole.partition_point(|x| x.0 <= end);
+            let touch = &whole[from..to];
+            let off = touch.first().map_or(off, |x| x.0.min(off));
+            let end = touch.last().map_or(end, |x| x.1.max(end));
+            whole.splice(from..to, [(off, end)]);
+        }
+    }
+}
+
+/// The start of the smallest gap of at least `size` bytes between `taken`,
+/// which come by offset, the first of several, or the end of them all.
+fn smallest_gap(size: u64, taken: impl Iterator<Item = (u64, u64)>) -> u64 {
+    let (mut best, mut best_gap, mut prev) = (None, u64::MAX, 0);
+    for (off, end) in taken {
+        if off >= prev + size && off - prev < best_gap {
+            (best, best_gap) = (Some(prev), off - prev);
+            // No other gap is smaller.
+            if best_gap == size {
+                break;
+            }
+        }
+        prev = prev.max(end);
+    }
+    best.unwrap_or(prev)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The blocks of time only save work: each buffer goes where a look at
+    /// every buffer placed before it puts it.
+    #[test]
+    fn blocks_of_time_change_no_offset() {
+        let mut seed = 1u64;
+        let mut random = |below: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        for times in [BLOCK / 2, 3 * BLOCK, 20 * BLOCK + 7] {
+            let mut taken = Taken::new(times);
+            for i in 0..1500 {
+                let long = if i % 5 == 0 { times } else { 40 };
+                let first = random(times);
+                let last = (first + random(long)).min(times - 1);
+                let iv = Interval { first, last };
+                let size = 16 * (1 + random(if i % 3 == 0 { 400 } else { 9 })) as u64;
+                let all = taken.all.iter().filter(|x| x.2.overlaps(iv));
+                let off = smallest_gap(size, all.map(|x| (x.0, x.1)));
+                assert_eq!(taken.best(size, iv), off, "buffer {i} of {times} times");
+                taken.add(off, off + size, iv);
+            }
+        }
+    }
 }
