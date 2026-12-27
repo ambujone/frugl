@@ -6059,6 +6059,9 @@ and Ubuntu). The environment variable `FRUGL_BLAS` picks the GEMM: `auto`,
 `openblas`. frugl sets OpenBLAS to one thread and splits large matrix
 products over its own pool, so `--threads` and `FRUGL_THREADS` apply and
 `OPENBLAS_NUM_THREADS` has no effect.
+On x86-64 Linux with OpenBLAS and a processor with AMX, such as an Intel Xeon of the
+4th generation or later, frugl multiplies by bf16 weights in the tiles of AMX.
+That needs no flag: the program asks the processor itself. It needs GCC 11 or Clang 12.
 A matrix product of at most 8 rows whose second matrix is transposed and
 whose first is not, such as a linear layer on the one token of a
 generation step, does not go to OpenBLAS if you have a C compiler: frugl computes it as dot products
