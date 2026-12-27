@@ -325,7 +325,9 @@ fn a_run_that_goes_on_takes_the_steps_of_the_whole() {
         return;
     }
     let dir = folder("whole");
-    let program = "const V = 64; const B = 64; const T = 64; const C = 512;
+    // The step for short lines pays later on macOS (see `compile_flops`).
+    let width = if cfg!(target_os = "macos") { 512 } else { 144 };
+    let program = "const V = 64; const B = 64; const T = 64; const C = WIDTH;
 model M {
   param wte:  f32[V, C] = normal(0.5);
   param up:   f32[C, C] = normal(0.05);
@@ -339,6 +341,7 @@ train wide {
   optimizer SGD(lr = 0.1);
 }
 ";
+    let program = program.replace("WIDTH", &width.to_string());
     std::fs::write(dir.join("wide.frugl"), program).unwrap();
     let line = |i: usize| match i % 8 {
         0 => format!("{} > x\n", "ab".repeat(25)),
