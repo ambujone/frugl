@@ -1,8 +1,9 @@
 # Your language model as a chip
 
 Train a character model of 45,440 weights on any text. One command turns it
-into the layout of a chip that writes 2,689 characters a second and into a
-bitstream for an FPGA board.
+into the layout of a chip of its own and into a bitstream for an FPGA board.
+In simulation it takes 3,718 clocks to write a character, which is 2,689
+characters a second at the 10 MHz of the layout.
 
 ```sh
 examples/silicon/chip.sh stories.txt stories_val.txt out
@@ -18,8 +19,8 @@ examples/silicon/chip.sh stories.txt stories_val.txt out
 - `out/chip.png`: a picture of the layout.
 - `out/ulx3s.bit`: the same model on a ULX3S board with an ECP5 45F.
   Load it with `openFPGALoader -b ulx3s out/ulx3s.bit` and open the
-  serial port at 115200 baud. It writes text and a key you type changes
-  where it goes.
+  serial port at 115200 baud. Text comes there and a key you type changes
+  where it goes. Be the first to try it on a real board.
 - `out/ref`: the model as whole numbers in C. `out/ref write 500` writes
   500 characters.
 
@@ -40,9 +41,8 @@ The same command on Shakespeare gives:
 
 1. The chip and the C program give the same characters and numbers inside
    on 10,000 characters.
-2. A solver proves that each kind of arithmetic block (the sums, the
-   rounding, the gate and the memory) computes its definition for every
-   input.
+2. A solver proves for every input that the sums, the rounding, the gate and
+   the memory compute their definitions.
 3. The layout meets its timing and passes DRC and LVS.
 
 ## Tools
@@ -53,4 +53,6 @@ One shell has all the free tools:
 nix develop github:librelane/librelane/3.1.1 --command nix shell nixpkgs#nextpnr nixpkgs#trellis nixpkgs#bitwuzla
 ```
 
-The layout takes a few hours on four cores.
+The layout takes a few hours on four cores. No chip has been made from it yet.
+[MARKS.md](MARKS.md) has every number and what is left to do before a factory
+takes it.

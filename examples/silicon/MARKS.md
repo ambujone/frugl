@@ -79,11 +79,14 @@ step with `librelane --from`.
 | Verilator equals C on 10,000 characters | the same tokens and integers, for both models of part 4 | yes |
 | Each kind of block proven | dot16, both roundings, gate and memory proven by SymbiYosys with Bitwuzla | yes |
 | At most 1,500 lines, no dependency | 1,135 lines in all, 985 of them code. No change to the crates but one test | yes |
-| Layout: no timing violation at the chosen clock | 10 MHz: no setup or hold violation in all 9 corners. Worst slack 21.3 ns setup, 0.11 ns hold | yes |
+| Layout: no timing violation at the chosen clock | missed at 16.7 MHz, the first clock with a finished layout, by 14 ns in the slow corner. At 10 MHz, chosen after that: no setup or hold violation in all 9 corners, worst slack 21.3 ns setup and 0.11 ns hold | no at first, yes at 10 MHz |
 | Layout: DRC and LVS clean | DRC 0 (Magic), 0 (KLayout), LVS 0 on a die of 4.40 mm2 | yes |
 | A second text through the same command | Shakespeare, no line changed: Verilator equals C, proofs pass, bitstream at 20.2 MHz, layout 4.41 mm2 with no setup or hold violation in 9 corners (worst 30.4 ns), DRC 0, LVS 0 | yes |
 
-The tables of weights and biases, the sequencer, xorshift and the choice of
+No chip was made and no board ran the bitstream. The speeds are clocks
+counted in Verilator times the clock of the timing report.
+
+The tables of weights and biases, the adder of the bias, the sequencer, xorshift and the choice of
 the next character are checked by simulation only. Not proven.
 
 The layout of the stories also has 54,842 pins over the slew limit and 918
