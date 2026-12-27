@@ -217,7 +217,9 @@ impl Tokenizer {
     /// `tokenizer.json`, which starts with `{`. Next to a tokenizer.json,
     /// a `generation_config.json` may name more tokens that end a document
     /// with `eos_token_id`, as Qwen3's `<|im_end|>`. Sampling stops at them
-    /// too, as transformers' `generate` does.
+    /// too, as transformers' `generate` does. The `added_tokens_decoder` of a
+    /// `tokenizer_config.json` there may list tokens that the tokenizer.json
+    /// lacks, as Qwen2.5's fine-tunes do with `<think>`.
     pub fn read(path: &Path) -> Result<Tokenizer, String> {
         let err = |e: String| format!("{}: {e}", path.display());
         let bytes = std::fs::read(path).map_err(|e| {
@@ -233,7 +235,9 @@ impl Tokenizer {
         if !json {
             return Tokenizer::parse(&bytes).map_err(err);
         }
-        let mut tk = Tokenizer::parse_json(&bytes).map_err(err)?;
+        let own = std::fs::read(path.with_file_name("tokenizer_config.json")).ok();
+        let own = own.and_then(|b| Json::parse(&b).ok()).unwrap_or(Json::Null);
+        let mut tk = Tokenizer::parse_with(&bytes, &own).map_err(err)?;
         let config = path.with_file_name("generation_config.json");
         let err = |e: String| format!("{}: {e}", config.display());
         match std::fs::read(&config) {
@@ -354,6 +358,14 @@ impl Tokenizer {
     /// puts the special tokens of its `single` template, also inside a
     /// `Sequence`.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
+        Tokenizer::parse_with(text, &Json::Null)
+    }
+
+    /// The tokenizer with what only its tokenizer_config.json says: the tokens
+    /// that it lacks and which tokens start and end a document if frugl does
+    /// not know their names. transformers gives each token the next free id, so
+    /// one with another id is left out.
+    fn parse_with(text: &[u8], config: &Json) -> Result<Tokenizer, String> {
         let unsupported = |what: &str| {
             format!(
                 "{what}: frugl reads a tokenizer.json with a byte-level BPE model, as GPT-2's, \
@@ -564,6 +576,28 @@ impl Tokenizer {
                 }
             }
         }
+        if let Some(Json::Obj(more)) = config.get("added_tokens_decoder") {
+            let mut more: Vec<(u64, &Json)> = (more.iter())
+                .filter_map(|(id, a)| Some((id.parse().ok()?, a)))
+                .collect();
+            more.sort_by_key(|m| m.0);
+            let last = |ids: &mut dyn Iterator<Item = u64>| ids.max().map_or(0, |id| id + 1);
+            let mut next = last(&mut vocab.iter().filter_map(|v| v.1.as_u64()))
+                .max(last(&mut added.iter().map(|a| a.1)));
+            for (id, a) in more {
+                let Some(text) = a.get("content").and_then(Json::as_str) else {
+                    continue;
+                };
+                let plain = ["single_word", "lstrip", "rstrip"];
+                if id == next && !text.is_empty() && plain.iter().all(|f| is(a, f, false)) {
+                    added.push((text.to_string(), id, flag(a, "normalized")?));
+                    if flag(a, "special")? {
+                        special_ids.insert(id as u32);
+                    }
+                    next += 1;
+                }
+            }
+        }
         // Every id below the largest has a token, so an id is below the
         // number of tokens. A larger one would ask for room for them all.
         let most = vocab.len() + added.len();
@@ -635,6 +669,11 @@ impl Tokenizer {
             None => tokens.into_iter().flatten().collect(),
         };
         let added_id = |text: &str| added.iter().find(|a| a.0 == text).map(|a| a.1 as u32);
+        // The value is the text or an object with it.
+        let named = |key: &str| {
+            let v = config.get(key)?;
+            added_id(v.as_str().or_else(|| v.get("content")?.as_str())?)
+        };
         let (start, stops) = if let Some(eot) = added_id("<|endoftext|>") {
             (eot, vec![eot])
         } else if let (Some(start), Some(end)) =
@@ -658,6 +697,8 @@ impl Tokenizer {
             added_id("<｜end▁of▁sentence｜>"),
         ) {
             (start, vec![end])
+        } else if let Some(end) = named("eos_token") {
+            (named("bos_token").unwrap_or(end), vec![end])
         } else {
             return Err(unsupported(
                 "no added token `<|endoftext|>`, `<|end_of_text|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
@@ -2910,6 +2951,38 @@ mod tests {
             assert!(e.contains("generation_config.json: "), "{e}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tokenizer_config_json_adds_tokens() {
+        let token = |id: u32, text: &str| {
+            format!(r#""{id}": {{"content": "{text}", "normalized": false, "special": false}}"#)
+        };
+        let of = |list: &[String]| {
+            let config = format!(r#"{{"added_tokens_decoder": {{{}}}}}"#, list.join(", "));
+            let config = Json::parse(config.as_bytes()).unwrap();
+            Tokenizer::parse_with(json("bytes").as_bytes(), &config).unwrap()
+        };
+        // Token 0 is there already and 20 does not follow 14.
+        let tk = of(&[
+            token(14, "</think>"),
+            token(0, "<|endoftext|>"),
+            token(13, "<think>"),
+            token(20, "<far>"),
+        ]);
+        assert_eq!(tk.len(), 15);
+        assert_eq!(tk.added("<far>"), None);
+        assert_eq!(
+            tk.encoder().encode("a<think>b</think>"),
+            Ok(vec![1, 13, 2, 14])
+        );
+        assert_eq!(tk.decode(&[13, 1]), "<think>a");
+        // Names that frugl does not know.
+        let other = json("bytes").replace("<|endoftext|>", "<end:a>");
+        let config = Json::parse(br#"{"eos_token": {"content": "<end:a>"}}"#).unwrap();
+        let tk = Tokenizer::parse_with(other.as_bytes(), &config).unwrap();
+        assert_eq!((tk.start, tk.stops), (0, vec![0]));
+        assert!(Tokenizer::parse_json(other.as_bytes()).is_err());
     }
 
     /// GPT-2's own file is older: its model has no type, its suffixes are
