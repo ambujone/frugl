@@ -22,6 +22,24 @@ converter uses, is off by one step in 8 of the 288 values of this model.
 llama.cpp's server lists the end token of a reply with an empty text and frugl leaves it out. The first count
 took that for another reply. The second one, from the same recorded replies, does not.
 
+## The way back
+
+`frugl new krill.gguf --chat --lora 16 -o new/chat.frugl`, from the bf16 file of `convert_hf_to_gguf.py`:
+
+| | Mark | Result | |
+|---|---|---|---|
+| 1 | Every tensor bit for bit that of the model on Hugging Face | 320 of 320 | met |
+| 2 | The same tokens for the rows and the guide | all 108,917 | met |
+| 3 | The same loss in 3 steps | the saved LoRA is the same file, byte for byte | met |
+
+A q8 file of frugl gives the values that llama.cpp's own Python library reads from it, in the 4 tensors
+that we compared.
+
+## A mixture of experts
+
+A Qwen3 MoE with random weights, 2 layers and 4 experts, gives all 27 tensors of `convert_hf_to_gguf.py` in
+bf16 and in f16. No released one was exported.
+
 ## `--check`
 
 51 prompts of up to 40 tokens on Krill-0.8B without the LoRA:
