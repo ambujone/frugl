@@ -8577,10 +8577,10 @@ fn serve_picks_a_context_that_fits() {
         out.contains("for 8192 tokens, working memory ") && out.contains(" to read 256 tokens"),
         "{out}"
     );
-    let out = start(&["--memory", "103MiB"]);
+    let out = start(&["--memory", "113MiB"]);
     let want = "context: 768 tokens, to fit in memory. --context T sets it\nmemory plan: ";
     assert!(out.starts_with(want), "{out}");
-    let out = start(&["--memory", "103MiB", "--context", "512"]);
+    let out = start(&["--memory", "113MiB", "--context", "512"]);
     assert!(out.starts_with("memory plan: "), "{out}");
     // More rows take more memory, so no backend has them without --rows.
     let help = String::from_utf8(frugl(&["help", "serve"]).stdout).unwrap();
@@ -8598,30 +8598,30 @@ fn serve_picks_a_context_that_fits() {
     if have_cc() {
         let out = start(&["--rows", "8", "--context", "64", "--backend", "c"]);
         assert!(out.contains(", 8 calls at once "), "{out}");
-        // The model takes 2.38 MiB and the server 98.07 MiB with one row. Each
+        // The model takes 2.38 MiB and the server 108.07 MiB with one row. Each
         // more takes 2.33 MiB and 4 MiB for the schema of its reply.
         let of_8 = ["--rows", "8", "--context", "512", "--backend", "c"];
-        let out = start(&[&of_8[..], &["--memory", "110MiB"]].concat());
+        let out = start(&[&of_8[..], &["--memory", "120MiB"]].concat());
         assert!(out.contains(", 2 calls at once "), "{out}");
         // With --memory it picks the calls too, as many as fit up to 8.
         let picks = |memory| start(&["--context", "512", "--backend", "c", "--memory", memory]);
-        let out = picks("110MiB");
+        let out = picks("120MiB");
         assert!(out.contains(", 2 calls at once "), "{out}");
         let out = picks("1GB");
         assert!(out.contains(", 8 calls at once "), "{out}");
     }
 
-    let out = refuse(&["--memory", "103MiB", "--context", "4096"]);
-    assert!(out.contains("does not fit in 103.00 MiB: "), "{out}");
+    let out = refuse(&["--memory", "113MiB", "--context", "4096"]);
+    assert!(out.contains("does not fit in 113.00 MiB: "), "{out}");
     assert!(out.contains("\n  with --context 512 it fits\n"), "{out}");
-    let out = refuse(&["--memory", "90MiB"]);
-    let want = "does not fit in 90.00 MiB even with a context of 256 tokens: ";
+    let out = refuse(&["--memory", "100MiB"]);
+    let want = "does not fit in 100.00 MiB even with a context of 256 tokens: ";
     assert!(out.contains(want), "{out}");
     assert!(out.contains("\n  with --weights q4 it is "), "{out}");
     // Nothing that is set already is suggested, nor what does not help.
-    let out = refuse(&["--memory", "90MiB", "--weights", "q4"]);
+    let out = refuse(&["--memory", "100MiB", "--weights", "q4"]);
     assert!(out.contains(want) && !out.contains("--"), "{out}");
-    let out = refuse(&["--memory", "90MiB", "--weights", "q4", "--context", "512"]);
+    let out = refuse(&["--memory", "100MiB", "--weights", "q4", "--context", "512"]);
     assert!(!out.contains("--"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -11478,7 +11478,7 @@ fn a_hugging_face_id_downloads_the_model() {
         "owner/tiny",
         "--backend",
         "interp",
-        "--budget",
+        "--memory",
         "1KiB",
     ];
     let (ok, _, err) = run(&small, &url, None);
