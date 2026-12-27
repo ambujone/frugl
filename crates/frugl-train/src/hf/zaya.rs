@@ -83,13 +83,15 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
         if o.tune == Tune::Grpo {
             return Err("ZAYA1.5-8B-Diffusion trains on text or chats. Leave out --grpo".into());
         }
-        if !(o.context as u64).is_multiple_of(d.block) {
+        let context = o.context as u64;
+        if !context.is_multiple_of(d.block) || context < 2 * d.block {
             return Err(format!(
-                "the model guesses blocks of {} tokens, so --context must be a multiple of {}, \
-                 such as {}",
+                "the model guesses blocks of {} tokens after the text before them, so --context \
+                 must be a multiple of {} and at least {}, such as {}",
                 d.block,
                 d.block,
-                (o.context as u64).next_multiple_of(d.block)
+                2 * d.block,
+                context.next_multiple_of(d.block).max(2 * d.block)
             ));
         }
     }
@@ -207,12 +209,12 @@ fn read(j: &Json) -> Result<Config, String> {
         theta,
         pairs: turned as u64 / 2,
         eps: positive(j, "", "rms_norm_eps", 1e-5)?,
-        draft: draft(j)?,
+        draft: draft(j, count(j, "vocab_size", 262_272)?)?,
     })
 }
 
 /// The draft heads that `single_forward` of a config names, if any.
-fn draft(j: &Json) -> Result<Option<Draft>, String> {
+fn draft(j: &Json, vocab: u64) -> Result<Option<Draft>, String> {
     let Some(d) = j.get("single_forward").filter(|v| **v != Json::Null) else {
         return Ok(None);
     };
@@ -234,11 +236,18 @@ fn draft(j: &Json) -> Result<Option<Draft>, String> {
     if block < 2 {
         return Err(refused("single_forward.block_size", "is below 2"));
     }
-    Ok(Some(Draft {
-        block,
-        rank: at("markov_rank", 256)?,
-        mask: at("mask_token_id", 4)?,
-    }))
+    let rank = at("markov_rank", 256)?;
+    if rank == 0 {
+        return Err(refused("single_forward.markov_rank", "is 0"));
+    }
+    let mask = at("mask_token_id", 4)?;
+    if mask >= vocab {
+        return Err(refused(
+            "single_forward.mask_token_id",
+            "is no token of the vocabulary",
+        ));
+    }
+    Ok(Some(Draft { block, rank, mask }))
 }
 
 impl Config {
@@ -864,6 +873,33 @@ mod tests {
         let whole = hf_program(whole.as_bytes(), &opts(None)).unwrap();
         assert!(whole.contains("const R = 64;"), "{whole}");
         frugl_front::compile(&whole).unwrap();
+    }
+
+    /// The draft heads need a token to mask with, a rank and room for the
+    /// text before a block.
+    #[test]
+    fn draft_heads_that_cannot_run_are_refused() {
+        let heads = r#"{"block_size": 16, "draft_head_type": "dspark_markov"}"#;
+        for (with, want) in [
+            (
+                r#""mask_token_id": 262272"#,
+                "`single_forward.mask_token_id` is no token",
+            ),
+            (r#""markov_rank": 0"#, "`single_forward.markov_rank` is 0"),
+        ] {
+            let more = heads.replace('}', &format!(", {with}}}"));
+            let config = zaya("").replace(heads, &more);
+            let e = hf_program(config.as_bytes(), &opts(None)).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+        for (context, want) in [(16, "at least 32, such as 32"), (1000, "such as 1008")] {
+            let o = NewOptions {
+                context,
+                ..opts(None)
+            };
+            let e = hf_program(zaya("").as_bytes(), &o).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
     }
 
     #[test]
