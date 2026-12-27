@@ -167,11 +167,12 @@ def edit(path, changes):
 
 
 def programs(place):
-    """Writes five.frugl for the first steps, text.frugl for the check and job.frugl for the job. Stops if one does not fit."""
+    """Writes five.frugl for the first steps, text.frugl for the check and chats.frugl for the job. Stops if one does not fit."""
+    # None is called job.frugl: with that file next to it the model would count as the folder of a job.
     made = []
     for name, extra, every in (("five", ["--batch", "1", "--context", "512"], "every 5 on val batches 1"),
                                ("text", ["--batch", "1", "--context", "1024"], "every 20 on val batches 32"),
-                               ("job", ["--batch", "4", "--context", "128", "--chat"], "every 300 on val batches 10")):
+                               ("chats", ["--batch", "4", "--context", "128", "--chat"], "every 300 on val batches 10")):
         path = f"{place}/{name}.frugl"
         sh("frugl", "new", MODEL, "--lora", "16", "--weights", "q4", *extra, "-o", path, limit=60)
         edit(path, [("lr = 1e-3", "lr = 2e-4"), ("every 50 on val batches 10", every)])
