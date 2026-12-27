@@ -90,6 +90,13 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     // `frugl fit --task grpo`.
     (o.tune, o.batch) = match (chat, grpo) {
         (true, true) => return Err("--grpo trains on prompts, so it does not take --chat".into()),
+        (false, true) if batch == Some(1) => {
+            return Err(
+                "--grpo learns from how much better a reply is than the others to the same \
+                 prompt, so --batch has to be 2 or more"
+                    .into(),
+            );
+        }
         (true, false) => (frugl_train::Tune::Chat, batch.unwrap_or(4)),
         (false, true) => (frugl_train::Tune::Grpo, batch.unwrap_or(8)),
         (false, false) => (frugl_train::Tune::Text, batch.unwrap_or(4)),
