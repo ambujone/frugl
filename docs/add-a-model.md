@@ -120,6 +120,7 @@ never the limits.
 | `chunk`, `split`, one matrix for q, k and v | slices of one `param`, in the order of the code |
 | `tie_word_embeddings` is true | no `param` for `lm_head`: `x @ m.wte.T` |
 | `conv1d` with left padding | `shift(x, j, axis = 1)` in a loop over the filter, whose last weight is for the newest token |
+| a norm after attention and after the MLP | start its weight from `normal(0.1)`: a deep model of random full-size layers is too rough for the check that `frugl train` makes first. The weights in the file replace it |
 | a buffer, such as the bias of a router | a `param` too, named in `freeze` |
 | `sigmoid`, `silu`, `softplus` | `0.5 + 0.5 * tanh(0.5 * x)`, `x` times that and `max(x, 0.0) + log(1.0 + exp(-abs(x)))` |
 | numbers that multiply the embedding, the residuals or the logits | search the config.json for `scale` and `multiplier` |
