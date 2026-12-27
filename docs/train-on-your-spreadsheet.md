@@ -41,6 +41,20 @@ frugl chat mail/job.frugl --load mail/learned.safetensors --tokenizer mail/token
 `frugl score` asks about the rows that it kept back and counts the right answers. Type `/reset` before
 each new text in the chat.
 
+## Let it answer alone when it is sure
+
+Your AI sorts the texts that it is sure of and a person gets the rest. You say how many of 100
+answers may be wrong and give it the new texts:
+
+```
+frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json --wrong 5 --sort new-mail.csv -o sorted.csv
+```
+
+`sorted.csv` is your table with three more columns: `answer`, how `sure` the AI is and `goes to`,
+which says `nobody` or `a person`. frugl also prints a report for whoever decides: how many of 100
+texts it answers alone, how many of those can be wrong at most and how many more it answers if you
+allow more. [How the promise works](guide.md#how-many-texts-can-it-answer-alone).
+
 ## Then
 
 - [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).

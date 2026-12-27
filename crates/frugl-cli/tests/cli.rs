@@ -7492,7 +7492,8 @@ fn sample_draws_replies_to_a_file_of_prompts() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// `--wrong` says how many texts a model may answer alone.
+/// `--wrong` says how many texts a model may answer alone and `--sort` sorts new
+/// ones by it.
 #[test]
 fn score_says_how_many_texts_a_model_answers_alone() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-alone-{}", std::process::id()));
@@ -7547,30 +7548,65 @@ fn score_says_how_many_texts_a_model_answers_alone() {
         assert_eq!(answers(), given);
     }
 
-    // With no wrong answer 100 rows promise 5 of 100.
+    // With no wrong answer 100 rows promise 5 of 100, and new texts are sorted.
     let said = |i: usize| given[i].get("given").and_then(Json::as_str).unwrap();
     write(&|i| said(i).into());
-    let (ok, text, err) = interp(&common);
+    let new = path("new.csv");
+    let long = "x".repeat(80);
+    std::fs::write(&new, format!("id,text\n1,ping\n2,\"a, b\"\n3,\n4,{long}\n")).unwrap();
+    let sort = ["--sort", &new, "--test", &test, "--wrong", "5", "-o", &out];
+    let (ok, text, err) = interp(&sort);
     assert!(ok, "{text}{err}");
     assert!(
         text.contains("It answers 100 of 100 texts alone and at most 5 of 100 of those are wrong."),
         "{text}"
     );
+    assert!(text.contains("sorted 4 new texts into "), "{text}");
+    assert!(
+        text.contains(": 2 answered alone, 2 for a person\n"),
+        "{text}"
+    );
+    let table = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines[0], "id,text,answer,sure,goes to");
+    assert!(lines[1].starts_with("1,ping,pong,") && lines[1].ends_with(",nobody"));
+    assert!(lines[2].starts_with("2,\"a, b\","), "{table}");
+    assert_eq!(lines[3], "3,,,0.0000,a person");
+    assert_eq!(lines[4], format!("4,{long},,0.0000,a person"));
 
-    // Too few rows promise nothing.
+    // Too few rows promise nothing, so a person gets every text.
     let few = path("few.jsonl");
     std::fs::write(
         &few,
         chat("pin", "pong").repeat(4) + &chat("see", "salt").repeat(4),
     )
     .unwrap();
-    let (ok, text, _) = interp(&["--test", &few, "--wrong", "5"]);
-    assert!(ok && text.contains("Not enough data"), "{text}");
+    let (ok, text, _) = interp(&["--sort", &new, "--test", &few, "--wrong", "5", "-o", &out]);
+    assert!(
+        ok && text.contains(": 0 answered alone, 4 for a person\n"),
+        "{text}"
+    );
     // The same text again is no more data.
     assert!(text.contains("from 2 different rows"), "{text}");
 
-    let (ok, _, err) = interp(&["--wrong", "0"]);
-    assert!(!ok && err.contains("bad --wrong `0`"), "{err}");
+    // New texts are asked as the questions were, so these have to agree.
+    let system = r#"{"messages": [{"role": "system", "content": "s"}, "#;
+    let one = chat("pin", "pong");
+    let other = one.replace(r#"{"messages": ["#, system);
+    std::fs::write(&few, one + &other).unwrap();
+    let (ok, _, err) = interp(&["--sort", &new, "--test", &few, "--wrong", "5", "-o", &out]);
+    assert!(!ok && err.contains("the same system message"), "{err}");
+
+    for (args, why) in [
+        (&["--wrong", "0"][..], "bad --wrong `0`"),
+        (&["--sort", &new, "-o", &out], "--sort needs --wrong"),
+        (&["--sort", &new, "--wrong", "5"], "--sort needs -o"),
+        (&["--text", "a"], "--sort FILE.csv has"),
+        (&["--sort", &new, "--wrong", "5", "-o", &new], "new.csv"),
+    ] {
+        let (ok, _, err) = interp(args);
+        assert!(!ok && err.contains(why), "{args:?}: {err}");
+    }
     // Answers that are no labels have no cut-off.
     let free: String = (0..8)
         .map(|i| chat(&asked(i), &format!("reply {i}")))

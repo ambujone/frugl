@@ -112,8 +112,12 @@ fn not_enough(cuts: &[Cut], n: usize, wrong: f64) -> String {
 }
 
 /// The report on the rows of a model and, if words were counted, on the same
-/// rows of that plain method.
-pub fn report(rows: &[(f64, bool)], words: Option<&[(f64, bool)]>, wrong: f64) -> String {
+/// rows of that plain method. Also the cut-off that keeps the promise.
+pub fn report(
+    rows: &[(f64, bool)],
+    words: Option<&[(f64, bool)]>,
+    wrong: f64,
+) -> (String, Option<Cut>) {
     let n = rows.len();
     let cuts = cuts(rows);
     let mut s =
@@ -121,7 +125,7 @@ pub fn report(rows: &[(f64, bool)], words: Option<&[(f64, bool)]>, wrong: f64) -
     let best = best(&cuts, wrong);
     // Writing to a string cannot fail.
     let _ = write(&mut s, (&cuts, best), words, n, wrong);
-    s
+    (s, best)
 }
 
 fn write(
@@ -219,7 +223,8 @@ mod tests {
         assert_eq!((c[9].alone, c[9].wrong), (1000, 100));
         assert_eq!(best(&c, 5.0), Some(c[8]));
         assert_eq!(best(&c, 20.0), Some(c[9]));
-        let text = report(&rows, Some(&rows), 5.0);
+        let (text, cut) = report(&rows, Some(&rows), 5.0);
+        assert_eq!(cut, Some(c[8]));
         assert!(text.contains("It answers 90 of 100 texts alone"), "{text}");
         assert!(
             text.contains("With --wrong 13 it answers 10 more"),
@@ -231,13 +236,13 @@ mod tests {
     #[test]
     fn rows_that_say_nothing_promise_nothing() {
         // 20 right answers rule out no more than 1 wrong one in 5.
-        let few = report(&[(0.9, true); 20], None, 5.0);
+        let few = report(&[(0.9, true); 20], None, 5.0).0;
         assert!(few.contains("Not enough data"), "{few}");
         assert!(few.contains("it takes about 100: --test"), "{few}");
-        let one = report(&[(0.9, true)], None, 5.0);
+        let one = report(&[(0.9, true)], None, 5.0).0;
         assert!(one.contains("it takes about 90: --test"), "{one}");
         let bad: Vec<(f64, bool)> = (0..500).map(|i| (1.0 + i as f64, i % 5 > 0)).collect();
-        let bad = report(&bad, None, 5.0);
+        let bad = report(&bad, None, 5.0).0;
         assert!(bad.contains("wrong too often"), "{bad}");
         // Texts that the model cannot read are never answered.
         assert!(cuts(&[(0.0, false); 50]).is_empty());

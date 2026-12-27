@@ -6,6 +6,7 @@ pub mod choices;
 mod near;
 mod report;
 mod sure;
+mod table;
 mod words;
 
 use crate::datafile::{one_line, shared_system};
@@ -18,8 +19,8 @@ use crate::train::{chat_command, saved_command};
 use crate::{file_error, folder, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::{
-    Chats, Conversation, End, Params, Role, RunOptions, Source, Stop, Template, TokenSampling,
-    Trainer, Weights, last_learned, question_and_answer,
+    Chats, Conversation, End, Message, Params, Role, RunOptions, Source, Stop, Template,
+    TokenSampling, Trainer, Weights, last_learned, question_and_answer,
 };
 use report::{Report, Row};
 use std::collections::{HashMap, HashSet};
@@ -82,6 +83,8 @@ struct Options<'a> {
     /// How many of 100 answers that it gives alone may be wrong, if the
     /// report says how many those are.
     wrong: Option<f64>,
+    /// New texts to sort with it.
+    new: Option<&'a table::Table>,
 }
 
 /// Which data source of `train` has the questions: `val`, or the one that
@@ -168,6 +171,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let mut o = Common::new();
     o.temperature = 0.0;
     let (mut test, mut out, mut untrained, mut wrong) = (None, None, true, None);
+    let (mut sort, mut text) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -175,6 +179,8 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--no-untrained" => untrained = false,
             "--wrong" => wrong = Some(of_100(rest.next())?),
+            "--sort" => sort = Some(Path::new(rest.next().ok_or("--sort needs a .csv file")?)),
+            "--text" => text = Some(rest.next().ok_or("--text needs the name of a column")?),
             // The answers are the most likely ones to the questions.
             "--temperature" | "--prompt" => return Err(unknown_option("score", a)),
             _ if o.parse(a, &mut rest)? => {}
@@ -185,8 +191,26 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let train = m.train.as_ref().ok_or("the program has no train block")?;
     let files = Files::new(path, train, o.data, test);
     has_answers(train, &files)?;
+    let new = match (sort, wrong, out) {
+        (None, ..) if text.is_some() => {
+            return Err("--text names the column of the texts that --sort FILE.csv has".into());
+        }
+        (None, ..) => None,
+        (Some(_), None, _) => {
+            return Err(
+                "--sort needs --wrong with how many of 100 answers may be wrong, such as --wrong 5"
+                    .into(),
+            );
+        }
+        (Some(_), _, None) => {
+            return Err("--sort needs -o with the .csv file to write".into());
+        }
+        (Some(sort), ..) => Some(table::Table::read(sort, text.map(String::as_str))?),
+    };
     if let Some(out) = out {
-        check_output("-o", out, (path, m), &o, &[load, files.asked()])?;
+        let mut read = vec![load, files.asked()];
+        read.extend(sort);
+        check_output("-o", out, (path, m), &o, &read)?;
         check_writable(out)?;
     }
     let opts = Options {
@@ -194,6 +218,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         out,
         untrained,
         wrong,
+        new: new.as_ref(),
     };
     if let (Some(_), None, Some(asked)) = (o.data, test, &files.test) {
         eprintln!(
@@ -583,8 +608,8 @@ impl Labels {
     }
 
     /// The likeliest label after each of `prompts` and its share of the
-    /// probability of all labels. No label and 0 for a prompt that leaves no
-    /// room for one of them.
+    /// probability of all labels. No label and 0 for a prompt without tokens or
+    /// one that leaves no room for a label.
     fn pick(
         &self,
         o: &Common,
@@ -595,7 +620,7 @@ impl Labels {
         prompts: &[Vec<u32>],
     ) -> Result<Vec<(String, f64)>, String> {
         let longest = self.tokens.iter().map(Vec::len).max().unwrap_or(0);
-        let fits = |p: &[u32]| p.len() + longest <= t.shape[1] + 1;
+        let fits = |p: &[u32]| !p.is_empty() && p.len() + longest <= t.shape[1] + 1;
         let asked: Vec<_> = (prompts.iter().filter(|p| fits(p)))
             .map(|p| (p.to_vec(), self.tokens.clone()))
             .collect();
@@ -626,6 +651,26 @@ fn spelled(learned: &[&str]) -> Vec<String> {
     let mut names: Vec<String> = names.into_iter().map(|(l, _)| l.to_string()).collect();
     names.sort();
     names
+}
+
+/// The tokens that the model reads before it answers the new `text`. None for
+/// an empty text or one with a character that the model does not know, which a
+/// person has to look at.
+fn new_prompt(
+    tk: &frugl_train::Tokenizer,
+    template: &Template,
+    system: Option<&str>,
+    text: &str,
+) -> Vec<u32> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let system = system.map(|s| Message::new(Role::System, s));
+    let messages: Vec<Message> = (system.into_iter())
+        .chain([Message::new(Role::User, text)])
+        .collect();
+    let read = template.tokens(tk, &messages, &[], true);
+    read.map(|(tokens, _)| tokens).unwrap_or_default()
 }
 
 /// The index of the highest of the log probabilities `sums` and its share of
@@ -695,23 +740,48 @@ fn score_chats(
         .collect();
     let mut cut = Chats::new(files.train.display().to_string(), train_chats);
     let weights = o.sampling_weights(m);
-    let (given, untrained, sure) = match opts.wrong {
+    let (given, untrained, sure, sorted) = match opts.wrong {
         None => {
             let ask = |params: Params, what| {
                 questions.ask(&o, &t, params, weights, what, (usize::MAX, None))
             };
             let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
-            (given, untrained, None)
+            (given, untrained, None, Vec::new())
         }
         Some(_) => {
             let labels = Labels::new(&train, &questions.pairs, files, tk, &template)?;
-            let prompts: Vec<Vec<u32>> =
+            let mut prompts: Vec<Vec<u32>> =
                 questions.prompts.iter().map(|p| p.prompt.clone()).collect();
-            let ask = |params: Params, what| labels.pick(&o, &t, params, weights, what, &prompts);
-            let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
+            let kept = prompts.len();
+            if let Some(new) = opts.new {
+                // As the questions, or the promise would not be for these.
+                let starts = || questions.chats.iter().map(|c| &c.messages[..]);
+                let system = shared_system(starts());
+                if system.is_none() && starts().any(|c| c[0].role == Role::System) {
+                    return Err(format!(
+                        "{}: the conversations do not all start with the same system message, so \
+                         frugl cannot tell which one the new texts of --sort need. Give all of \
+                         them the same one or none",
+                        asked.display()
+                    ));
+                }
+                let new = new.texts();
+                prompts.extend(new.map(|text| new_prompt(tk, &template, system.as_deref(), text)));
+            }
+            let ask = |params: Params, what| {
+                // The model before training only stands next to the score.
+                let all = if what == TRAINED {
+                    &prompts[..]
+                } else {
+                    &prompts[..kept]
+                };
+                labels.pick(&o, &t, params, weights, what, all)
+            };
+            let (mut given, untrained) = ask_both(&t, m, files, opts, ask)?;
+            let sorted = given.split_off(kept);
             let (given, sure) = given.into_iter().unzip();
             let untrained = untrained.map(|u| u.into_iter().map(|p| p.0).collect());
-            (given, untrained, Some(sure))
+            (given, untrained, Some(sure), sorted)
         }
     };
 
@@ -751,6 +821,7 @@ fn score_chats(
         asked: questions.asked,
         given,
         sure,
+        sorted,
         untrained,
         skipped: questions.skipped,
         longer,
@@ -955,6 +1026,7 @@ fn score_lines(
         asked,
         given,
         sure: None,
+        sorted: Vec::new(),
         untrained,
         skipped,
         longer,
@@ -1028,6 +1100,8 @@ struct Answered {
     given: Vec<String>,
     /// How sure the model is of each of `given`, if it was asked for that.
     sure: Option<Vec<f64>>,
+    /// The label of each new text to sort and how sure the model is of it.
+    sorted: Vec<(String, f64)>,
     untrained: Option<Vec<String>>,
     skipped: Vec<(usize, String)>,
     longer: Option<String>,
@@ -1159,16 +1233,32 @@ impl Answered {
             tips: self.tips,
         };
         let mut text = report.text();
+        let mut cut = None;
         if let Some(wrong) = opts.wrong {
-            text += &alone(&rows, wrong);
+            let (said, found) = alone(&rows, wrong);
+            text += &said;
+            cut = found;
         }
-        if let Some(out) = opts.out {
-            let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
-            write_rows(out, &lines)?;
-            text += &format!(
-                "wrote every question and its answers to {}\n",
-                out.display()
-            );
+        match (opts.out, opts.new) {
+            (Some(out), Some(new)) => {
+                let (table, alone) = new.sorted(&self.sorted, cut);
+                write_rows(out, &table)?;
+                text += &format!(
+                    "sorted {} new texts into {}: {alone} answered alone, {} for a person\n",
+                    self.sorted.len(),
+                    out.display(),
+                    self.sorted.len() - alone
+                );
+            }
+            (Some(out), None) => {
+                let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
+                write_rows(out, &lines)?;
+                text += &format!(
+                    "wrote every question and its answers to {}\n",
+                    out.display()
+                );
+            }
+            (None, _) => {}
         }
         text += &format!("talk to it: {}\n", self.next);
         print(&text)
@@ -1177,8 +1267,8 @@ impl Answered {
 
 /// The report on what the model can answer alone by `rows`. Those that it
 /// learned, or nearly, promise nothing for new ones. A text that comes again
-/// shows nothing more and counts once.
-fn alone(rows: &[Row], wrong: f64) -> String {
+/// shows nothing more and counts once. Also the cut-off.
+fn alone(rows: &[Row], wrong: f64) -> (String, Option<sure::Cut>) {
     let mut seen = HashSet::new();
     let rows: Vec<&Row> = (rows.iter())
         .filter(|r| !r.in_training && !r.near && seen.insert(same_question(&r.question)))
