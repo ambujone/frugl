@@ -759,7 +759,8 @@ const TORCH: &str = "relu sigmoid silu transpose t swapaxes matmul bmm mm dot ei
     binary_cross_entropy BCELoss max_pool2d avg_pool2d adaptive_avg_pool2d conv1d detach \
     stop_gradient no_grad full full_like linspace range outer square ceil round logsumexp cuda cpu \
     contiguous item requires_grad_ numpy tolist checkpoint f32 bf16 f16 i32 Linear Embedding \
-    Parameter Dropout GELU ReLU Sequential ModuleList minimum";
+    Parameter Dropout GELU ReLU Sequential ModuleList minimum add sub subtract mul \
+    multiply div divide true_divide neg negative relu6";
 
 #[test]
 fn every_code_that_is_shown_for_a_function_compiles() {
