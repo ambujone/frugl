@@ -188,7 +188,10 @@ fn row(label: &str, call: &str) -> (String, f64) {
     };
     // The places of m and of the batch in the arguments.
     let (m, batch) = match callee {
-        "frugl_cuda_gemm" | "frugl_cuda_gemm_half" | "frugl_cuda_gemm_f16" => (4, Some(3)),
+        "frugl_cuda_gemm"
+        | "frugl_cuda_gemm_batch"
+        | "frugl_cuda_gemm_half"
+        | "frugl_cuda_gemm_f16" => (4, Some(3)),
         "frugl_cuda_gemm_narrow" => (6, Some(5)),
         "frugl_cuda_gemm_picked" => (5, Some(4)),
         "frugl_cuda_tiles" => (1, None),

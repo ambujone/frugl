@@ -1057,9 +1057,26 @@ fn gemm(
         )
     };
     if let Some(f) = g.factors {
-        if g.batch != 1 || g.limits().next().is_some() {
+        let both = [&g.a, &g.b].iter().all(|m| m.dtype == DType::F16);
+        if g.batch != 1 && !both || g.limits().next().is_some() {
             return Err(CgError(
-                "a GEMM of a stored f16 operand has one batch and no limit".into(),
+                "a GEMM of one stored f16 operand has one batch, and no such GEMM has a limit"
+                    .into(),
+            ));
+        }
+        if g.batch != 1 {
+            return Ok(format!(
+                "frugl_cuda_gemm_batch(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+                g.ta as u8,
+                g.tb as u8,
+                g.batch,
+                g.m,
+                g.n,
+                g.k,
+                addr[f.index()],
+                operand(&g.a),
+                operand(&g.b),
+                operand(&g.c)
             ));
         }
         let matrix = |m| matrix(addr, m);
