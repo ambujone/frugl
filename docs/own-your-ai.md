@@ -82,7 +82,9 @@ asks which column is which, paste the command that it shows.
 | give short answers | the question and its answer | `frugl new faq.csv --job answers -o faq` |
 
 **How many examples?** Start with 60 if you have two clear labels. Take 20 or more for each
-label if you have several and a few hundred for fields and answers.
+label if you have several and a few hundred for fields and answers. If your AI should
+[sort alone and hand the unsure texts to a person](train-on-your-spreadsheet.md#let-it-answer-alone-when-it-is-sure)
+with at most 5 of 100 wrong, take about 900.
 
 **What does the score mean?** frugl keeps some of your rows back and asks your AI those. So
 `45 of 50 right` means that it gets about 1 in 10 new texts wrong.

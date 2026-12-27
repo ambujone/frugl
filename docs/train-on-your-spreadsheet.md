@@ -43,6 +43,10 @@ each new text in the chat.
 
 ## Let it answer alone when it is sure
 
+**You need about 900 rows for this.** A promise of 5 wrong answers in 100 takes 90 kept rows without a
+wrong answer and frugl keeps a tenth of your file back. With fewer rows give it other labelled ones with
+`--test FILE`, or every text goes to a person.
+
 Your AI sorts the texts that it is sure of and a person gets the rest. You say how many of 100
 answers may be wrong and give it the new texts:
 
