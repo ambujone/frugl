@@ -61,6 +61,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Name how your model's frozen weights are stored once: `frugl new --lora 16 --weights bf16` now writes it into the program. Before, `frugl train --backend cuda` stored them in f16 unless you gave `--weights bf16` again.
 - `frugl score` compares all digits of a number: 12345678901234567.25 no longer counts as 12345678901234567.26.
 - An adapter whose config sets a number that frugl does not know is an error that names it. Before, frugl ignored the number.
+- frugl sees the memory limit of a systemd or Slurm job: `frugl serve` plans with it and `frugl train` warns with it. Before, both counted all memory of the computer.
 
 ## 0.5.14 (2026-12-25)
 
