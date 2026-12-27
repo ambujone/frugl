@@ -461,6 +461,60 @@ pub(crate) fn copy(
     (scale, kernels)
 }
 
+/// Lets kernel `k`, which only copies a value to `b` in another order, store it
+/// in f16 times the scale of [`copy`]. That is known before the kernel runs,
+/// from the value that it reads. So nothing goes over `b` again to round it, and
+/// it keeps the same bits. Returns the buffer of the scale and the kernels to
+/// run before `k`, or `None` if `k` is no such copy.
+pub(crate) fn copy_scaled(
+    p: &mut KernelProgram,
+    k: usize,
+    b: BufferId,
+    origin: &Origin,
+) -> Option<(BufferId, Vec<Kernel>)> {
+    let KernelBody::Loop(l) = &p.kernels[k].body else {
+        return None;
+    };
+    let [pass] = &l.passes[..] else { return None };
+    let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
+        return None;
+    };
+    // Each element of both buffers has one iteration.
+    let dims: Vec<usize> = l.outer.iter().chain(&pass.inner).copied().collect();
+    let all = |a: &Access| {
+        let mut steps: Vec<(isize, usize)> = a.strides.iter().copied().zip(dims.clone()).collect();
+        steps.retain(|(_, n)| *n > 1);
+        steps.sort_unstable();
+        let mut next = 1;
+        let dense = steps.iter().all(|&(stride, n)| {
+            let fits = stride == next;
+            next *= n as isize;
+            fits
+        });
+        dense && (a.offset, &a.index) == (0, &None) && p.buffer(a.buf).elems == next as usize
+    };
+    let whole = all(from) && all(&to.access) && pass.reductions.is_empty();
+    let plain = to.value == *r && !to.accumulate && pass.limit.is_none();
+    if !whole || !plain || to.access.buf != b || p.buffer(from.buf).dtype != DType::F32 {
+        return None;
+    }
+    let (x, from, rank) = (*r, from.buf, dims.len());
+    let name = p.buffer(b).name.clone();
+    let (scale, find) = scale_by(p, from, &name, origin);
+    p.buffers[b.index()].dtype = DType::F16;
+    let KernelBody::Loop(l) = &mut p.kernel_mut(k).body else {
+        unreachable!("kernel {k} is a loop")
+    };
+    let [s, scaled] = [(); 2].map(|_| new_reg(l));
+    let pass = &mut l.passes[0];
+    pass.insts.extend([
+        (s, Inst::Load(access(scale, 0, vec![0; rank]))),
+        (scaled, Inst::Binary(BinaryOp::Mul, x, s)),
+    ]);
+    pass.stores[0].value = scaled;
+    Some((scale, find))
+}
+
 /// A buffer of the alpha and the beta of a GEMM, where alpha makes up for
 /// the scales of its operands, and the kernel that stores both.
 pub(crate) fn factors(
