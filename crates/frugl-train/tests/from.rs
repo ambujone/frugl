@@ -1030,12 +1030,9 @@ fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A small GGUF file keeps a LoRA that is a small part of a step of the q4
-/// weights that it learned next to. What [`Trainer::gguf_params`] reads from
-/// the file has every tensor and row in its place.
-#[test]
-fn a_small_gguf_file_keeps_what_lora_learned() {
-    let dir = temp_dir("smallgguf");
+/// A small Llama with a LoRA on q4 weights that starts at an update of about a
+/// twentieth of a step, next to the config and tokenizer in `dir`.
+fn lora_on_q4(dir: &Path) -> Trainer {
     write_tokens(&dir.join("train.bin"), &pattern(100));
     write_tokens(&dir.join("val.bin"), &pattern(100));
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 256,
@@ -1070,7 +1067,64 @@ fn a_small_gguf_file_keeps_what_lora_learned() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let t = edited(&dir, &src, &[]).unwrap();
+    edited(dir, &src, &[]).unwrap()
+}
+
+/// The bytes of a GGUF file in f16 and of a small one, with LoRA merged, are
+/// those that frugl wrote when it still held the whole model in memory. The
+/// params come from memory and from a file.
+#[test]
+fn a_gguf_file_keeps_its_bytes() {
+    let dir = temp_dir("ggufbytes");
+    let t = lora_on_q4(&dir);
+    let mut p = params(&t, 1);
+    // The same on every computer, unlike the logarithms of `normal`.
+    let mut seed = 1u32;
+    for s in &mut p {
+        let size = if s.name.contains("_lora_b") {
+            0.01
+        } else {
+            1.0
+        };
+        let value = |_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            size * ((seed >> 8) as f32 / (1 << 24) as f32 - 0.5)
+        };
+        s.data = (0..s.data.len()).map(value).collect();
+    }
+    let (saved, path) = (dir.join("saved.safetensors"), dir.join("model.gguf"));
+    t.write_safetensors(&p, &saved, false).unwrap();
+    let written = [None, Some(Weights::Q4)].map(|small| {
+        let [memory, file] = [false, true].map(|file| {
+            let mut from = match file {
+                true => t.open_from(&saved).unwrap(),
+                false => p.clone().into(),
+            };
+            t.write_gguf(&mut from, true, &dir, &path, small).unwrap();
+            std::fs::read(&path).unwrap()
+        });
+        assert!(memory == file);
+        // FNV-1a.
+        let hash = |h: u64, &b: &u8| (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+        (file.len(), file.iter().fold(0xcbf29ce484222325, hash))
+    });
+    assert_eq!(
+        written,
+        [
+            (2382400, 1269507623075887658),
+            (823136, 2160955570062289060)
+        ]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A small GGUF file keeps a LoRA that is a small part of a step of the q4
+/// weights that it learned next to. What [`Trainer::gguf_params`] reads from
+/// the file has every tensor and row in its place.
+#[test]
+fn a_small_gguf_file_keeps_what_lora_learned() {
+    let dir = temp_dir("smallgguf");
+    let t = lora_on_q4(&dir);
     let mut p = params(&t, 1);
     // As a file with only the LoRA leaves the others: not rounded to q4.
     for s in p
