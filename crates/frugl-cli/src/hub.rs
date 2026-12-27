@@ -670,9 +670,15 @@ fn plan<'r>(id: &str, repo: &'r Repo, need: Need) -> Result<(Vec<&'r str>, bool)
         ));
     }
     if !has("config.json") {
+        let original = repo.base.as_ref().map_or(String::new(), |base| {
+            format!(
+                ". Use {base}, which it was made from. With --weights q4 or q8 frugl quantizes \
+                 it for you"
+            )
+        });
         return Err(format!(
             "{id} has no config.json. frugl reads a model's config.json and safetensors \
-             files, as transformers does, and not GGUF files"
+             files, as transformers does, and not GGUF files{original}"
         ));
     }
     let mut files = Vec::new();
@@ -1412,6 +1418,15 @@ mod tests {
             err(&gguf, Need::Config),
             "o/m has no config.json. frugl reads a model's config.json and safetensors files, \
              as transformers does, and not GGUF files"
+        );
+        // The original is the way out, if Hugging Face names one.
+        let mut copy = answer(&gguf);
+        copy.base = Some("o/original".into());
+        assert_eq!(
+            plan("o/m", &copy, Need::Config).unwrap_err(),
+            "o/m has no config.json. frugl reads a model's config.json and safetensors files, \
+             as transformers does, and not GGUF files. Use o/original, which it was made from. \
+             With --weights q4 or q8 frugl quantizes it for you"
         );
         let bin = [("config.json", 1), ("pytorch_model.bin", 1)];
         assert_eq!(
