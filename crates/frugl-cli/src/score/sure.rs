@@ -86,6 +86,11 @@ fn of_100(part: usize, n: usize) -> usize {
 
 /// What to do as no cut-off keeps the promise on the `n` rows.
 fn not_enough(cuts: &[Cut], n: usize, wrong: f64) -> String {
+    if cuts.is_empty() {
+        return "Not enough data: none of these rows is one that the model can read and did not \
+                learn, so every text goes to a person. Give it new ones with --test FILE."
+            .into();
+    }
     // The same rows again and again stand for more rows like these.
     let holds = |times: usize| {
         let more = |c: &Cut| at_most(c.wrong * times, c.alone * times) * 100.0 <= wrong;
@@ -247,6 +252,14 @@ mod tests {
         // Texts that the model cannot read are never answered.
         assert!(cuts(&[(0.0, false); 50]).is_empty());
         assert!(cuts(&[]).is_empty());
+        for none in [&[][..], &[(0.0, false); 50]] {
+            let (text, cut) = report(none, None, 5.0);
+            assert!(
+                text.contains("Not enough data: none of these rows"),
+                "{text}"
+            );
+            assert_eq!(cut, None);
+        }
     }
 
     /// A model that is wrong on 6 of 100 whatever it is surer of keeps no
