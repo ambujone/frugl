@@ -421,7 +421,8 @@ pub fn node_flops(g: &Graph, n: &Node) -> u64 {
         | Op::Where
         | Op::Cast
         | Op::CausalMask { .. }
-        | Op::Dropout { .. } => out,
+        | Op::Dropout { .. }
+        | Op::Random { .. } => out,
         _ => 0,
     }
 }

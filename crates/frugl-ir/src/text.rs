@@ -167,6 +167,7 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                 parts.push(t);
                 parts.push(format!("seed={seed}"));
             }
+            Op::Random { seed } => parts.push(format!("seed={seed}")),
             Op::Unary(_)
             | Op::Binary(_)
             | Op::Where
@@ -174,7 +175,8 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
             | Op::Reshape
             | Op::Broadcast
             | Op::Softmax
-            | Op::SoftmaxBwd => {}
+            | Op::SoftmaxBwd
+            | Op::StopGradient => {}
         }
         write!(s, "{}) : {}", parts.join(", "), n.ty)?;
         write_origin(s, &n.origin)?;
@@ -882,6 +884,16 @@ fn node_op(
                 };
                 Op::Dropout { p: prob, seed }
             }
+            "random" => {
+                let Some(seed) = attrs.ints.remove("seed") else {
+                    return p.error("random needs `seed=`");
+                };
+                let Ok(seed) = u32::try_from(seed) else {
+                    return p.error(format!("random seed {seed} does not fit in 32 bits"));
+                };
+                Op::Random { seed }
+            }
+            "stop_gradient" => Op::StopGradient,
             _ => return p.error(format!("unknown op `{name}`")),
         }
     };

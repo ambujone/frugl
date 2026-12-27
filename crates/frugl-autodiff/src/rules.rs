@@ -45,7 +45,9 @@ pub(crate) fn differentiable(op: &Op, k: usize) -> bool {
         | Op::Input(_)
         | Op::Scalar(_)
         | Op::Const(_)
-        | Op::Iota { .. } => false,
+        | Op::Iota { .. }
+        | Op::Random { .. }
+        | Op::StopGradient => false,
     }
 }
 
@@ -162,6 +164,7 @@ pub(crate) fn vjp(
         // The op is linear in `x`, so its gradient is the same op on `dy`:
         // the same seeds and step make the same mask again.
         Op::Dropout { .. } => out[0] = Some(e.op(n.op.clone(), &[dy, a[1], a[2]])),
+        Op::Random { .. } | Op::StopGradient => {}
         Op::DecayMul { reverse } => decay_mul(e, a, *reverse, y, dy, want, &mut out),
         Op::DecaySolve { reverse } => decay_solve(e, a, *reverse, y, dy, want, &mut out),
         Op::Conv2d { stride } => {
