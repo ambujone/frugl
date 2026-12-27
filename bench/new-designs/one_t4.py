@@ -16,11 +16,12 @@ It runs these parts in order and stops at the first mark of MARKS.md that it mis
 
 It ends itself after 120 minutes. The LoRA and the logs go to /kaggle/working/new-model.
 
-    python3 bench/new-designs/one_t4.py --try DIR
+    python3 bench/new-designs/one_t4.py --try DIR --code
 
 runs every command on a computer without a GPU, with a small random model in the new folder DIR. It
 takes the C backend and the same files, checks the same loss, trains 8 steps and plans the big model
-for the GPU.
+for the GPU. --code says yes to running the Python code of the model's authors on your computer, as of
+the commit REVISION below. Read it first.
 """
 
 import json
@@ -41,7 +42,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 NEW = ROOT / "examples/new-model"
 MODEL, REVISION = "daydreamwarrior/Spark-X2.6-4B", "66731df0e04a86eff699a5191839b5ebead2a6c5"
 PROBLEMS = "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/"
-TRY = sys.argv[1:2] == ["--try"] and len(sys.argv) == 3
+TRY = sys.argv[1:2] == ["--try"] and sys.argv[3:] == ["--code"]
 if sys.argv[1:] and not TRY:
     sys.exit(__doc__)
 OUT = pathlib.Path(sys.argv[2] if TRY else "/kaggle/working/new-model").resolve()
@@ -119,13 +120,16 @@ frugl train examples/tiny/tiny.frugl --backend cuda --steps 2 --sample 0""", min
 
 def fetch():
     """The model in HOME and the problems as chats next to it."""
+    from huggingface_hub import snapshot_download
+
     if TRY:
         big = program("big", "val.bin", "every 50 on val batches 20", small=False)
         for weights, budget in (("bf16", "13GiB"), ("q4", "7GiB")):
             sh("frugl", "plan", big, "--backend", "cuda", "--weights", weights, "--budget", budget, minutes=5)
         fields = [f"{name}={value}" for name, value in SMALL.items()]
-        sh(sys.executable, NEW / "original.py", MODEL, HOME, *fields, "--code", minutes=5)
-    from huggingface_hub import snapshot_download
+        code = OUT / "authors"
+        snapshot_download(MODEL, revision=REVISION, local_dir=code, allow_patterns=["*.py", "config.json"])
+        sh(sys.executable, NEW / "original.py", code, HOME, *fields, "--code", minutes=5)
 
     some = ["*.py", "token*", "*.jinja"] + ([] if TRY else ["config.json", "*.safetensors", "*.index.json"])
     snapshot_download(MODEL, revision=REVISION, local_dir=HOME, allow_patterns=some)
