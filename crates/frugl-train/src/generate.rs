@@ -161,9 +161,10 @@ pub struct Context {
     /// them has a copy of, by their slot and length, the one used last at the
     /// end. All are prefixes of `tokens` that the cache holds.
     saves: Vec<(usize, usize)>,
-    /// The slot of the state at the end of the last prompt, of which one is
-    /// kept, so that a long row of short turns leaves the others.
-    ended: Option<usize>,
+    /// The slots of the states at the end of the last prompt and before its
+    /// `header`. Those of one prompt are kept, so that a long row of short
+    /// turns leaves the others.
+    ended: Vec<usize>,
     /// The slot of the state to put back before the next token is read.
     back: Option<usize>,
     /// Where the tokens last changed, if the model has to read tokens
@@ -171,6 +172,9 @@ pub struct Context {
     split: Option<usize>,
     /// Where the next prompt is expected to leave this one.
     leave: Option<usize>,
+    /// Where the header of the reply starts, which the same prompt with one
+    /// more message does not have.
+    header: Option<usize>,
     /// What replies keep to.
     guide: Option<Guide>,
     /// The tokens of the last prompt of [`Context::turn`] that the next
@@ -214,7 +218,7 @@ impl Parked {
 
 /// The most states of a recurrent model that a [`Context`] keeps copies
 /// of. Those of Qwen3.5-0.8B take about 10 MB each.
-const SAVES: usize = 4;
+const SAVES: usize = 5;
 
 /// The most states that a [`Context`] keeps copies of, for a model that is
 /// `recurrent` or has windows. Those of windows are larger: one is for the
@@ -245,10 +249,11 @@ impl Context {
             window: false,
             top: 0,
             saves: Vec::new(),
-            ended: None,
+            ended: Vec::new(),
             back: None,
             split: None,
             leave: None,
+            header: None,
             guide: None,
             asked: 0,
             room: 0,
@@ -288,6 +293,13 @@ impl Context {
     /// read all of it again to do so.
     pub fn leave_at(&mut self, n: usize) {
         self.leave = (self.recurrent || self.window).then_some(n);
+    }
+
+    /// Says that the header of the reply starts at `n`. A [`Kv::recurrent`]
+    /// model then saves the state there, so that a prompt that is asked again,
+    /// or goes on after a reply that was stopped, is not read again.
+    pub fn reply_at(&mut self, n: usize) {
+        self.header = Some(n);
     }
 
     /// The context of a model of which [`Kv::window`] holds: tokens that
@@ -356,7 +368,7 @@ impl Context {
     /// cache keeps what it holds of them. If it cannot go back to them, it
     /// keeps the longest prefix with a saved state.
     pub fn truncate(&mut self, n: usize) {
-        self.leave = None;
+        (self.leave, self.header) = (None, None);
         self.tokens.truncate(n);
         self.pictures.retain(|x| x.end() <= n);
         self.top = self.top();
@@ -399,7 +411,7 @@ impl Context {
         self.top = 0;
         self.saves.clear();
         self.back = None;
-        self.ended = None;
+        self.ended.clear();
         self.split = None;
     }
 
@@ -610,6 +622,7 @@ impl Context {
     /// saves the state. Also returns whether every token was fed alone.
     fn read_all(&mut self, logits: &mut Logits, cache: bool) -> Result<(Vec<f64>, bool), String> {
         let new = self.tokens.len() - self.fed;
+        let fed = self.fed;
         self.put_back(logits)?;
         // Whether every token was fed alone.
         let mut steps = true;
@@ -620,6 +633,20 @@ impl Context {
                 self.save(logits)?;
             }
         }
+        if self.recurrent && cache {
+            let header = self.header.take();
+            let old =
+                |ended: &[usize], s: &(usize, usize)| ended.contains(&s.0) && Some(s.1) != header;
+            self.saves.retain(|s| !old(&self.ended, s));
+            self.ended.retain(|e| self.saves.iter().any(|s| s.0 == *e));
+            if let Some(at) = header
+                && at > self.fed
+                && at < self.tokens.len()
+            {
+                steps &= self.read(logits, cache, at)?.1;
+                self.save_end(logits)?;
+            }
+        }
         if let Some(at) = self.leave.take().filter(|_| cache)
             && at < self.tokens.len()
         {
@@ -627,7 +654,7 @@ impl Context {
             // before it. Short turns add up until a save is worth it.
             let last = self.saves.iter().map(|s| s.1).max();
             let worth = match self.recurrent {
-                true => at >= self.fed + WORTH,
+                true => at >= fed + WORTH && at > self.fed,
                 false => at >= self.top() && last.is_none_or(|n| at >= n + WORTH),
             };
             if worth {
@@ -641,11 +668,7 @@ impl Context {
         // The next prompt may have the reply in other words, as when a client
         // trims it, and then goes on from here.
         if self.recurrent && cache && self.saves.iter().all(|s| s.1 != self.fed) {
-            let before = self.ended.take();
-            self.saves.retain(|s| Some(s.0) != before);
-            self.save(logits)?;
-            let last = self.saves.last().filter(|s| s.1 == self.fed);
-            self.ended = last.map(|s| s.0);
+            self.save_end(logits)?;
         }
         Ok((row, steps && last))
     }
@@ -748,6 +771,14 @@ impl Context {
         Ok((row, steps))
     }
 
+    /// Saves the state as [`Context::save`] does, until the next prompt.
+    fn save_end(&mut self, logits: &mut Logits) -> Result<(), String> {
+        self.save(logits)?;
+        let last = self.saves.last().filter(|s| s.1 == self.fed);
+        self.ended.extend(last.map(|s| s.0));
+        Ok(())
+    }
+
     /// Saves the state after the tokens that the cache holds, in a free
     /// slot or in that of the save not used for the longest time.
     fn save(&mut self, logits: &mut Logits) -> Result<(), String> {
@@ -761,7 +792,7 @@ impl Context {
         let slot = (0..)
             .find(|k| !used.contains(k))
             .expect("some slot is free");
-        self.ended = self.ended.filter(|&ended| ended != slot);
+        self.ended.retain(|&ended| ended != slot);
         if logits.save(slot)? {
             self.saves.push((slot, self.fed));
         }
@@ -1168,6 +1199,37 @@ mod tests {
             assert_eq!(ctx.tokens(), new.tokens());
             held = talk.len();
             talk.extend([k; 70]);
+        }
+    }
+
+    /// A prompt that is asked again, or goes on after a reply that was
+    /// stopped, is read from the header of the reply.
+    #[test]
+    fn a_recurrent_model_takes_a_prompt_again() {
+        let mut ctx = Context::new(1024, 256, 100, Device::Cpu).recurrent();
+        let mut m = Sum::default();
+        let mut talk: Vec<u32> = (0..300).map(|i| i * 7 % 90).collect();
+        let header = [95, 96, 97];
+        let mut ask = |talk: &[u32]| {
+            let prompt = [talk, &header].concat();
+            let held = ctx.reuse(&prompt);
+            ctx.reply_at(talk.len());
+            ctx.read_new(&mut m).unwrap();
+            assert_eq!(ctx.tokens(), prompt);
+            held
+        };
+        assert_eq!(ask(&talk), 0);
+        for k in 0..4 {
+            // The same prompt, one with a message more and one that keeps the
+            // reply, however short they are.
+            assert_eq!(ask(&talk), talk.len());
+            let held = talk.len();
+            talk.extend([k; 9]);
+            assert_eq!(ask(&talk), held);
+            talk.extend(header);
+            let held = talk.len();
+            talk.extend([k; 9]);
+            assert_eq!(ask(&talk), held);
         }
     }
 
