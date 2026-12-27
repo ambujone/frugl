@@ -2006,8 +2006,12 @@ impl Build<'_> {
                 }
                 false => v,
             };
-            let add = times(self, b, v, true)?;
-            old = self.push(Op::Binary(BinaryOp::Add), &[left, add], None, o)?;
+            // One product, added where `left` is, as the scan adds it.
+            let add = Op::MatMulAdd {
+                ta: true,
+                tb: false,
+            };
+            old = self.push(add, &[b, v, left], None, o)?;
             states.push(old);
             out.push(match solve {
                 true => v,
