@@ -70,10 +70,11 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   difference of 1e-5. Accelerate and OpenBLAS add in another order, so their
   results are close but not the same.
 - **What each kernel touches.** On Linux a test runs the C of 60 random programs
-  and of every graph in `crates/frugl-codegen-c/tests/graphs` and looks up each
+  and of every graph in `crates/frugl-codegen-c/tests/graphs` and watches each
   load and store in the planned memory. A kernel that touches a byte there that
-  belongs to none of its elements stops the test. The C is built at `-O0` with
-  frugl's own matrix multiply and runs on one thread.
+  belongs to none of its elements stops the test. A kernel that mixes up its own
+  elements does not: comparing the results is the test for that. The C is built
+  at `-O0` with frugl's own matrix multiply and runs on one thread.
 - **Memory reuse.** Test models give the same bits with and without reusing
   memory and with and without recomputing values.
 - **Metal.** Over 50 steps the losses of a small GPT stay within 0.01% of the
