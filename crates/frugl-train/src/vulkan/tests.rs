@@ -3,7 +3,7 @@
 //! interpreter. Mesa lavapipe runs them without a card. They pass with a note
 //! where there is no Vulkan driver, unless `FRUGL_REQUIRE_VULKAN=1` is set.
 
-#[allow(dead_code)]
+#[allow(dead_code, clippy::duplicate_mod)]
 #[path = "../../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
 
