@@ -1300,6 +1300,29 @@ exited with an error, its time was up or frugl refused a request. `reward` score
 these runs too. A `response_format` or a `tool_choice` of a request does not bind the
 model while it trains. Check its replies in the agent.
 
+**`draft N;`** makes a model that writes `N` tokens a pass. Its loss
+reads a second set of logits, `[B, T, V]` against `batch.idx`, in which the
+row of each token guesses that token from the tokens before its block of
+`N`. `T` is a multiple of `N`. `frugl sample` and `frugl train` then write
+text by blocks: each pass reads the guesses of the last pass after the text,
+keeps them while the next-token logits agree and guesses the rest of the
+block. So the text is the model's own, at `--temperature 0` the text of
+greedy decoding while it fits in `T`, and it comes in fewer passes.
+[examples/blocks](../examples/blocks/README.md) writes 1.85 letters a pass
+on code that it never saw:
+
+```frugl
+fn both(m: Blocks, idx: i32[B, T], tgt: i32[B, T]) -> f32 {
+  let logits = forward(m, idx);         // [B, 2 * T, V]: next tokens, then guesses
+  return mean(cross_entropy(logits[:, :T], tgt)) + mean(cross_entropy(logits[:, T:], idx));
+}
+```
+
+```frugl
+  loss      both(model, batch.idx, batch.tgt);
+  draft     16;
+```
+
 A model must not see the token it has to guess. Otherwise the loss looks good
 and the text is nonsense. `frugl check` and `frugl train` look for this before
 the first step. They run a model that could do it once with random weights and

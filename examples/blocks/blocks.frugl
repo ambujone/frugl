@@ -1,0 +1,78 @@
+// A tiny diffusion language model that learns to write Rust. One pass reads
+// the code as a GPT does and also guesses the next 16 characters at once.
+// `frugl sample` keeps the guesses that the GPT agrees with, so the text is
+// the GPT's own and comes many characters a pass. The design of
+// ZAYA1.5-8B-Diffusion and of TiDAR (https://arxiv.org/abs/2511.08923).
+const V = 114;  const MASK = V - 1;      // the characters of the code and one more, the mask
+const BLOCK = 16;                        // characters it guesses at once
+const T = 64;  const NB = T / BLOCK;     // characters of a text and its blocks
+const S = 2 * T;                         // rows: the text, then a mask for each character
+const B = 16;  const C = 96;  const L = 3;  const NH = 4;  const HD = C / NH;  const R = HD / 2;
+
+model Blocks {
+  param wte:   f32[V, C]       = normal(0.5);     // what each character means
+  param n1:    f32[L, C]       = ones;
+  param qkv:   f32[L, 3*C, C]  = normal(0.05);    // where to look
+  param out:   f32[L, C, C]    = zeros;
+  param n2:    f32[L, C]       = ones;
+  param up:    f32[L, 4*C, C]  = normal(0.05);    // what to make of it
+  param down:  f32[L, C, 4*C]  = zeros;
+  param n3:    f32[C]          = ones;
+  param head:  f32[V, C]       = zeros;           // a score for each next character
+  param guess: f32[V, C]       = zeros;           // a score for each character of a block
+}
+
+// 1 where row r reads row c. A character reads the text up to itself. The
+// masks of block j read the text before block j and each other.
+fn sees() -> f32[S, S] {
+  let block = (arange(NB).reshape(NB, 1) * ones(NB, BLOCK)).reshape(T);
+  let place = concat(arange(T), arange(T), axis = 0);
+  let b = concat(block, block, axis = 0);
+  let m = concat(zeros(T), ones(T), axis = 0);              // 1 for a mask
+  let pr = place.reshape(S, 1);
+  let br = b.reshape(S, 1);
+  let mr = m.reshape(S, 1);
+  let text = (1.0 - mr) * (place.reshape(1, S) <= pr) as f32 + mr * (b.reshape(1, S) < br) as f32;
+  return (1.0 - m.reshape(1, S)) * text + m.reshape(1, S) * mr * (b.reshape(1, S) == br) as f32;
+}
+
+// RoPE: a mask turns as the character in its place.
+fn rope(x: f32[B, NH, S, HD], ct: f32[S, R], st: f32[S, R]) -> f32[B, NH, S, HD] {
+  return concat(x[:, :, :, :R] * ct - x[:, :, :, R:] * st, x[:, :, :, R:] * ct + x[:, :, :, :R] * st, axis = -1);
+}
+
+fn layer(m: Blocks, x: f32[B, S, C], l: int, ct: f32[S, R], st: f32[S, R], see: f32[S, S]) -> f32[B, S, C] {
+  let h = linear(norm(x, m.n1[l]), m.qkv[l]).reshape(B, S, 3, NH, HD).permute(2, 0, 3, 1, 4);
+  let score = rope(h[0], ct, st) @ rope(h[1], ct, st).T * (1.0 / sqrt(HD));
+  let p = softmax(where(see > 0.5, score, -1e9), -1);
+  let x = x + linear((p @ h[2]).permute(0, 2, 1, 3).reshape(B, S, C), m.out[l]);
+  return x + linear(gelu(linear(norm(x, m.n2[l]), m.up[l])), m.down[l]);
+}
+
+// The scores of the next character after each of the T characters, then
+// those of each character of a block, guessed from the text before it.
+fn forward(m: Blocks, idx: i32[B, T]) -> f32[B, S, V] {
+  let place = concat(arange(T), arange(T), axis = 0).reshape(S, 1);
+  let angle = place * exp(arange(R) * (-log(10000.0) / R));
+  let see = sees();
+  var x = concat(m.wte[idx], m.wte[MASK:MASK + 1] * ones(B, T, 1), axis = 1);
+  for l in 0..L { x = layer(m, x, l, cos(angle), sin(angle), see); }
+  let x = norm(x, m.n3);
+  return concat(linear(x[:, :T], m.head), linear(x[:, T:], m.guess), axis = 1);
+}
+
+fn both(m: Blocks, idx: i32[B, T], tgt: i32[B, T]) -> f32 {
+  let logits = forward(m, idx);
+  return mean(cross_entropy(logits[:, :T], tgt)) + mean(cross_entropy(logits[:, T:], idx));
+}
+
+train blocks {
+  model     Blocks;
+  data      train = tokens("code.txt", B, T),
+            val   = tokens("code_val.txt", B, T);
+  loss      both(model, batch.idx, batch.tgt);
+  draft     BLOCK;
+  optimizer AdamW(lr = 3e-3, wd = 0.05);
+  steps     2000;
+  eval      every 250 on val batches 8;
+}
