@@ -200,7 +200,10 @@ class Load:
 
 
 def memory(pid):
+    """What Linux says of a process, or nothing once it has ended."""
     m = {}
+    if not os.path.exists(f"/proc/{pid}/status"):
+        return m
     with open(f"/proc/{pid}/status") as f:
         for line in f:
             if line.startswith(("VmHWM", "VmRSS", "RssAnon", "RssFile", "Threads")):
@@ -212,6 +215,8 @@ def memory(pid):
 def parts(pid):
     """The memory of each kind of mapping."""
     got, kind = {}, ""
+    if not os.path.exists(f"/proc/{pid}/smaps"):
+        return got
     with open(f"/proc/{pid}/smaps") as f:
         for line in f:
             if m := re.match(r"([0-9a-f]+)-([0-9a-f]+) (\S+) \S+ \S+ \S+\s*(.*)", line):
@@ -255,18 +260,26 @@ def main():
         k += 1
     r["ran"] = time.time() - began
     r["loaded peak"], r["load parts"] = memory(server.pid), parts(server.pid)
+    # The floods can end a server, and this computer with it.
+    r["count"], r["odd"] = load.count, load.odd[:20]
+    json.dump(r, open(out, "w"))
     # One flood at a time, as several would fill this computer.
     with open(os.path.join(tempfile.gettempdir(), "frugl-serve-flood"), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        r["flood"], r["after flood"] = load.flood(), load.answers()
-    r["idle"], r["after idle"] = load.idle(), load.answers()
+        for name in ["flood", "idle"]:
+            try:
+                r[name] = getattr(load, name)()
+                r["after " + name] = load.answers()
+            except (OSError, http.client.HTTPException) as e:
+                r["after " + name] = type(e).__name__
     done.set()
     r["alive"] = server.poll() is None
     if r["alive"]:
         r["end"], r["end parts"] = memory(server.pid), parts(server.pid)
     server.kill()
     r["count"], r["odd"] = load.count, load.odd[:20]
-    json.dump(r, open(out, "w"))
+    json.dump(r, open(out + ".new", "w"))
+    os.replace(out + ".new", out)
 
 
 main()
