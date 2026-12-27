@@ -198,10 +198,10 @@ fn metal_device() -> Result<(*mut c_void, *mut c_void), String> {
     }
 }
 
-/// The graphics card that runs the steps of [`Device::Vulkan`] and the bytes
-/// of its memory, or why there is none.
-pub fn check_vulkan() -> Result<(&'static str, u64), String> {
-    vulkan::card().map(|c| (c.name.as_str(), c.memory))
+/// The graphics card that runs the steps of [`Device::Vulkan`], or why there
+/// is none.
+pub fn check_vulkan() -> Result<&'static vulkan::Card, String> {
+    vulkan::card()
 }
 
 /// Checks that this machine can build and run the steps of
@@ -5518,7 +5518,7 @@ impl<'a> Model<'a> {
             // SAFETY: as in `persistent`.
             Code::C { read, .. } => unsafe { read(self.arena.ptr.cast(), i as c_int) },
             Code::Own(step) => self.arena.at(step.persistent()[i]),
-            Code::Vulkan(p, _) => (self.arena).from_card(p.persistent[i], self.persistent[i]),
+            Code::Vulkan(p, _) => (self.arena).off_card(p.persistent[i], self.persistent[i]),
         };
         self.arena.check(p, self.persistent[i]);
         // SAFETY: as in `persistent`.
@@ -5552,9 +5552,9 @@ impl<'a> Model<'a> {
             Code::Vulkan(p, _) => {
                 let (at, bytes) = (p.persistent[i], self.persistent[i]);
                 if self.arena.written.get() != Some((at, bytes)) {
-                    self.arena.to_card().unwrap_or_else(|e| panic!("{e}"));
+                    self.arena.onto_card().unwrap_or_else(|e| panic!("{e}"));
                 }
-                let p = self.arena.from_card(at, bytes);
+                let p = self.arena.off_card(at, bytes);
                 self.arena.written.set(Some((at, bytes)));
                 p
             }
@@ -5582,7 +5582,7 @@ impl<'a> Model<'a> {
         let bytes = self.persistent[i] / parts;
         assert!(to < parts && from < parts && to != from);
         if let Code::Vulkan(p, _) = &self.code {
-            self.arena.to_card()?;
+            self.arena.onto_card()?;
             let at = |part: usize| p.persistent[i] + (part * bytes) as u64;
             return self.arena.on_card()?.copy_within(at(from), at(to), bytes);
         }
@@ -5720,7 +5720,7 @@ impl<'a> Model<'a> {
             // SAFETY: the function is one of the model's, whose arena this is.
             Code::C { output, .. } => unsafe { output(self.arena.ptr.cast(), i as c_int) },
             Code::Own(step) => self.arena.at(step.outputs()[i]),
-            Code::Vulkan(p, _) => self.arena.from_card(p.outputs[i], bytes),
+            Code::Vulkan(p, _) => self.arena.off_card(p.outputs[i], bytes),
         };
         self.arena.check(p, bytes);
         // SAFETY: the bytes lie in the arena, aligned. Any four are an f32.
@@ -5816,7 +5816,7 @@ impl<'a> Model<'a> {
                         .map_err(|_| "the step failed: a token index is out of range".into());
                 }
                 Code::Vulkan(p, commands) => {
-                    self.arena.to_card()?;
+                    self.arena.onto_card()?;
                     let memory = self.arena.on_card()?;
                     return (p.run(memory, commands, &inputs, &self.scalars)).map(|l| l as f64);
                 }
@@ -6195,7 +6195,7 @@ impl Arena {
 
     /// Passes the tensor that the caller wrote to the card and gives back the
     /// pages of the arena, which hold nothing that the card does not.
-    fn to_card(&self) -> Result<(), String> {
+    fn onto_card(&self) -> Result<(), String> {
         if let Some((at, bytes)) = self.written.take() {
             // SAFETY: the bytes lie in the arena and no caller holds them.
             let from = unsafe { std::slice::from_raw_parts(self.at(at).cast(), bytes) };
@@ -6210,7 +6210,7 @@ impl Arena {
 
     /// The `bytes` at `at` as they are on the card, or as the caller wrote
     /// them last. The card stopped if it cannot give them.
-    fn from_card(&self, at: u64, bytes: usize) -> *mut c_void {
+    fn off_card(&self, at: u64, bytes: usize) -> *mut c_void {
         let p = self.at(at);
         self.check(p, bytes);
         if self.written.get() != Some((at, bytes)) {

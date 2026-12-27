@@ -226,7 +226,7 @@ fn memory(how: Mem) -> String {
     };
     let mut w = format!(
         "@group(0) @binding(0) var<storage, read_write> {name}: array<{ty}>;
-fn get(i: i32) -> u32 {{ return {read}; }}
+fn word(i: i32) -> u32 {{ return {read}; }}
 fn put(i: i32, v: u32) {{ {write}; }}
 "
     );
@@ -246,19 +246,19 @@ fn put_part(i: i32, shift: u32, mask: u32, v: u32) {
 fn narrow(d: DType, words: &str, scales: &str, j: &str) -> String {
     let scaled = |code: String| {
         format!(
-            "f32({code}) * frugl_bf16(get({scales} + {j} / {}), {j} / {QBLOCK})",
+            "f32({code}) * frugl_bf16(word({scales} + {j} / {}), {j} / {QBLOCK})",
             2 * QBLOCK
         )
     };
     match d {
-        DType::Bool => format!("frugl_bool(get({words} + {j} / 4), {j})"),
-        DType::I8 => format!("f32(frugl_i8(get({words} + {j} / 4), {j}))"),
-        DType::BF16 => format!("frugl_bf16(get({words} + {j} / 2), {j})"),
-        DType::F16 => format!("frugl_f16(get({words} + {j} / 2), {j})"),
-        DType::Q8 => scaled(format!("frugl_i8(get({words} + {j} / 4), {j})")),
+        DType::Bool => format!("frugl_bool(word({words} + {j} / 4), {j})"),
+        DType::I8 => format!("f32(frugl_i8(word({words} + {j} / 4), {j}))"),
+        DType::BF16 => format!("frugl_bf16(word({words} + {j} / 2), {j})"),
+        DType::F16 => format!("frugl_f16(word({words} + {j} / 2), {j})"),
+        DType::Q8 => scaled(format!("frugl_i8(word({words} + {j} / 4), {j})")),
         // Byte k of a block has values k and k + 16.
         DType::Q4 => scaled(format!(
-            "frugl_q4(get({words} + {j} / 32 * 4 + {j} % 16 / 4), {j})"
+            "frugl_q4(word({words} + {j} / 32 * 4 + {j} % 16 / 4), {j})"
         )),
         DType::F32 | DType::I32 => unreachable!("{d} fills a word"),
     }

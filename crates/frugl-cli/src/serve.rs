@@ -3119,7 +3119,8 @@ fn fraction(name: &str, v: Option<&String>) -> Result<f64, String> {
 /// The memory that `frugl serve` fits a model in on `device` without
 /// `--memory`. On a CUDA GPU it is [`fit::Budget::cuda`]. Elsewhere it is 3/4 of
 /// this computer's memory, or on a Mac's GPU its largest buffer if that is
-/// less, since a larger plan does not run there.
+/// less, since a larger plan does not run there. On a card that runs Vulkan it is
+/// 3/4 of its memory, or the largest buffer that a kernel sees if that is less.
 pub fn serve_budget(device: Device) -> fit::Budget {
     if device == Device::Cuda {
         return match frugl_train::cuda_memory(0) {
@@ -3128,6 +3129,20 @@ pub fn serve_budget(device: Device) -> fit::Budget {
                 eprintln!("note: {e}, so frugl cannot check that the model fits on the GPU");
                 fit::Budget::given(None)
             }
+        };
+    }
+    if device == Device::Vulkan
+        && let Ok(card) = frugl_train::check_vulkan()
+    {
+        let most = card.memory.min(card.range);
+        return fit::Budget {
+            limit: Some(card.memory / 4 * 3).map(|b| b.min(most)),
+            whence: format!(
+                " (of the {} of {})",
+                frugl_plan::fmt_bytes(card.memory),
+                card.name
+            ),
+            most,
         };
     }
     let buffer = match device {
