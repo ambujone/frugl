@@ -89,7 +89,7 @@ one is the score to beat. If the answers are a few that come again it also print
 back a plain method gets right that only counts words. So you know before you train if you need a model.
 
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to
-`val.jsonl` for the score, with the same share of each label. If you have fewer
+`val.jsonl` for the score. Each row has the same chance, so labels with few rows are tested too. If you have fewer
 than 100 rows it is a fifth of them. The same file always gives the same ones
 and the model never learns them. That goes for facts
 too: put a fact that the model has to know in several rows with other words. A
