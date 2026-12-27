@@ -15,6 +15,7 @@
 | use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
 | train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
+| train a model that came out today | [Add a model in an evening](add-a-model.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](#teach-a-model-facts-from-your-own-text) |
 | know if your model learned something | [Did it learn?](#did-it-learn) |
@@ -3980,7 +3981,7 @@ The search took under a second on an M4 MacBook Air. It took 18 seconds before 0
 LM heads, grouped-query attention and a `head_dim` of its own. It writes a
 program only when the program computes what transformers computes.
 Otherwise it stops and names the config field it cannot follow: a
-`rope_scaling` other than Llama 3's, a `sliding_window` shorter than the
+`rope_scaling` other than Llama 3's and YaRN, a `sliding_window` shorter than the
 context, an activation other than SiLU and extra biases. It also refuses
 other architectures and sizes far above those of any model: more than 1,024
 layers, heads, experts or numbers in a head (`head_dim`), a `hidden_size`
@@ -4003,8 +4004,11 @@ described in [Qwen4-35B-A3B](#qwen4-35b-a3b),
 [LFM3](#lfm3), `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20),
 `NemotronHForCausalLM`, described in [Nemotron 3 and Cascade 3](#nemotron-3-and-cascade-3),
 `GraniteForCausalLM`, described in [Granite](#granite),
-`SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3) and `Olmo2ForCausalLM`,
-described in [OLMo 2](#olmo-2). The
+`SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3), `Olmo2ForCausalLM`,
+described in [OLMo 2](#olmo-2), and `Olmo3ForCausalLM`, `AionInstructForCausalLM` and
+`MiniCPM5MoEForCausalLM`, described in
+[OLMo 3, Aion and MiniCPM5-MoE](#olmo-3-aion-and-minicpm5-moe). For any other design
+[write a page of text](add-a-model.md). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
 [Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too and for every other
@@ -5767,6 +5771,34 @@ tokens and gradients within 2.9e-7 of their norm, also for LoRA. With its own
 weights in bf16, on a text of 153 tokens that went through the KV cache one at
 a time, the logits were within 8.2e-5 and it gave the 120 greedy tokens
 of transformers for three chats.
+
+## OLMo 3, Aion and MiniCPM5-MoE
+
+**Train a model with 15,002,556,640 params on a GPU with 8 GB.** Each token goes through 16 of the
+160 experts of [MiniCPM5-15B-A2.5B-Midtrain](https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain)
+(2026-12-01). A LoRA step on 1,024 tokens is planned at 7.98 GiB:
+
+```
+frugl new ml-resources/MiniCPM5-15B-A2.5B-Midtrain --lora 16 --lora-targets q,k,v,o --weights q4 --batch 1 --context 1024 -o minicpm5.frugl
+frugl plan minicpm5.frugl --backend cuda --budget 8GiB
+```
+
+The first layer has an MLP. The others have experts, as DeepSeek-V3 has them: a sigmoid scores them, a
+bias that only steers the choice picks them and one more expert reads every token. LoRA adapts the attention.
+
+[Olmo-3.1-32B-Think](https://huggingface.co/Syninresearch/Olmo-3.1-32B-Think) (2026-12-04) has
+32,233,522,176 params. Three of four layers see the last 4,096 tokens and the fourth sees all of them,
+with a RoPE that YaRN stretches. The plan to write text with its weights in 4 bits takes 18.00 GiB:
+
+```
+frugl new Syninresearch/Olmo-3.1-32B-Think --lora 16 --weights q4 --batch 1 --context 1024 -o olmo3.frugl
+frugl plan olmo3.frugl --sample --weights q4
+```
+
+`frugl new` takes Microsoft's Aion 1.0 Instruct too, whose layers also have a window and YaRN.
+
+`crates/frugl-train/tests/families.rs` checks a small model of each design with random weights against
+the PyTorch code: logits within 6.7e-6, the same greedy tokens and gradients within 5.1e-7 of their norm.
 
 ## Muse Glimmer 1.5
 
