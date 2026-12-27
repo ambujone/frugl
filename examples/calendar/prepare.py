@@ -15,7 +15,7 @@ its different words with one of them.
 import collections, hashlib, io, json, os, random, re, sys, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(HERE), "jobs"))
+sys.path.append(os.path.join(os.path.dirname(HERE), "jobs"))
 from lib import download
 
 BASE = "https://raw.githubusercontent.com/microsoft/task_oriented_dialogue_as_dataflow_synthesis/bbd16fe69687b1052a7b5937ee7d20b641f2e642/datasets/SMCalFlow-2.0/"
@@ -32,12 +32,8 @@ HEALTH = re.compile(r"\b(doctor|dr|dentist|dental|hospital|clinic|medic\w*|surg\
 SHORT = "Turn the request into a calendar program."
 TASK = """You turn a request to a calendar assistant into a program in Lispress, the language of the SMCalFlow data set. \
 Answer with the program alone, on one line and without an explanation.
-A program is (Yield ...) around nested calls such as CreateCommitEventWrapper, CreatePreflightEventWrapper, \
-UpdateCommitEventWrapper, UpdatePreflightEventWrapper, DeleteCommitEventWrapper, DeletePreflightEventWrapper, \
-FindEventWrapperWithDefaults, QueryEventResponse.results, singleton, Event.id, Event.start, Event.subject_?, \
-Event.start_?, Event.end_?, Event.location_?, Event.attendees_?, DateTime.date_?, DateTime.time_?, EventOnDate, \
-DateAtTimeWithDefaults, AttendeeListHasRecipient, RecipientWithNameLike, PersonName.apply, LocationKeyphrase.apply, \
-NextDOW, Tomorrow, NumberAM and NumberPM. (?= x) means equal to x, (?~= x) means like x and (& a b) means both."""
+A program is (Yield ...) around nested calls. (?= x) means equal to x, (?~= x) means like x and (& a b) means both.
+These calls are in the most programs: """
 
 
 def plain(text):
@@ -79,6 +75,11 @@ def far(rows, kept):
     return out
 
 
+def calls(program):
+    """The names of the calls in a program."""
+    return set(re.findall(r'\((?:\^\S+? |\^\(.*?\) )?([^\s()^"]+)', re.sub(r'"(?:[^"\\]|\\.)*"', '""', program)))
+
+
 def chat(r):
     return {"messages": [{"role": "system", "content": SHORT}, {"role": "user", "content": r["input"]}, {"role": "assistant", "content": r["right"]}]}
 
@@ -104,8 +105,10 @@ def main():
         print(f"{len(rows):6} rows in data/{name}")
         if WRITTEN.get(name) != got:
             sys.exit(f"data/{name} is not the file that the marks name. Its sha256 is {got}")
+    count = collections.Counter(name for r in learn for name in calls(r["right"]))
+    often = [name for name, n in sorted(count.items(), key=lambda c: (-c[1], c[0])) if n >= 0.01 * len(learn)]
     with open(f"{HERE}/data/prompts.json", "w", encoding="utf-8") as f:
-        json.dump({"short": SHORT, "task": TASK, "examples": examples}, f, indent=1, ensure_ascii=False)
+        json.dump({"short": SHORT, "task": TASK + ", ".join(often) + ".", "examples": examples}, f, indent=1, ensure_ascii=False)
 
 
 if __name__ == "__main__":

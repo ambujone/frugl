@@ -8,7 +8,7 @@ A = '(Yield (F (& (a (?= "work (x)")) (& (b (Noon)) (c 3L)))))'
 
 class Score(unittest.TestCase):
     def test_same_program(self):
-        for same in (A, f"```lisp\n{A}\n```", f"<think>so</think>\n{A}\n", A.replace("(F (", "( F\n  ("), '(Yield (F (& (& (c 3L) (a (?= "work (x)"))) (b (Noon)))))'):
+        for same in (A, f"```lisp\n{A}\n```", f"Program: {A}", f"Here it is:\n```\n{A}\n```", f"<think>so</think>\n{A}\n", A.replace("(F (", "( F\n  ("), '(Yield (F (& (& (c 3L) (a (?= "work (x)"))) (b (Noon)))))'):
             self.assertTrue(right(same, A), same)
 
     def test_other_program(self):
