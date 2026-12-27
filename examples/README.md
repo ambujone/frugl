@@ -93,12 +93,14 @@ one.
   118 after. It needs frugl 0.5.15 or newer. `examples/agent/run.sh`
 - [how-many](how-many): see how many examples you need. 300 are enough to sort messages or read
   receipts.
+- [checkers](checkers): score code, JSON and SQL with a program or train toward a higher score.
+- [memsafe](memsafe): about 3,000 C functions with a memory bug and a program that scores each fix.
 - [safety-forms](safety-forms): a 4B model fills in the four official code numbers of a workplace
   safety record. 73.7 of 100 numbers right and 47.6 before the training with similar records in its
   prompt. It trains for two hours on a free Kaggle GPU.
   `KAGGLE_USERNAME=you examples/safety-forms/kaggle.sh`
-- [checkers](checkers): score code, JSON and SQL with a program or train toward a higher score.
-- [memsafe](memsafe): about 3,000 C functions with a memory bug and a program that scores each fix.
+- [medical-papers](jobs/medical-papers.md): sort papers by kind of study. A private AI model is
+  essential for this job and for safety-forms.
 
 **Teach an open model**
 

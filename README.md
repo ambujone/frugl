@@ -5,8 +5,8 @@
 **You teach it your own work and it runs on your computer. This one reads receipts: 154 of 187
 new ones fully right, up from 87 before the training.** A million receipts cost about $9,000
 with Claude Opus. Your own LLM sends no bill. [See every
-answer](https://ambujone.github.io/frugl/receipts.html) or [try an LLM in your
-browser](https://huggingface.co/spaces/ambuj1/medical-paper-sorter).
+answer](https://ambujone.github.io/frugl/receipts.html) or [build a tiny one in
+your browser](https://ambujone.github.io/frugl/teach.html).
 
 ```
 You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
@@ -42,9 +42,9 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
   tokens a second there. Or [train one model on two computers](docs/train-on-two-computers.md). [Get both
   today](#coming-in-0515).
 - **For your team.** Get an LLM for one task on your own computers. [Pilots are free](#for-teams).
-- **Try one in your browser.** [Paste a medical paper](https://huggingface.co/spaces/ambuj1/medical-paper-sorter)
-  and an LLM says what kind of study it is. It got 473 of 500 right and so did Claude Opus. It
-  loads about 350 MB once.
+- **Build one in your browser.** [Press three buttons](https://ambujone.github.io/frugl/teach.html) and
+  a tiny language model learns in front of you. You can add your own lines and nothing gets
+  installed.
 - **Your own work next.** `frugl app` opens a page that takes your spreadsheet. Or [talk to
   your LLM and call it from your app](docs/own-your-ai.md#use-it).
 - **With a coding agent.** Tell it: "Set up frugl from https://github.com/ambujone/frugl and
@@ -58,8 +58,7 @@ On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one
 Star the repo to find it again.
 
 <sub>The full tests: [receipts](examples/jobs/README.md#receipt), where Claude Opus 5.5 got 169 of
-the 187, [papers](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl) and
-[reviews](docs/own-your-ai.md). The bill is at the list price of December 20, 2026 without
+the 187 and [reviews](docs/own-your-ai.md). The bill is at the list price of December 20, 2026 without
 discounts. The 4 to 6 minutes are two runs with frugl 0.5.14, one on a MacBook Air.</sub>
 
 ## Quickstarts
@@ -93,27 +92,6 @@ frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o support
 To sort tickets into kinds use `--job labels` with a text and its label in each
 row. <sub>Test: [400 chats that it had never seen](examples/support/README.md),
 Qwen3-0.6B, Tesla T4.</sub>
-
-### Sort medical papers
-
-**473 of 500 new papers right and 221 before the training.** Claude Opus also got 473. Ask it
-yourself:
-
-```
-echo "Title: Evening walks and blood pressure in older adults. Abstract: We assigned 240 adults over 65 by chance to a 30 minute walk each evening or to their usual routine. After 12 weeks systolic blood pressure had fallen by 6 mmHg in the walking group and by 1 mmHg in the control group." |
-  frugl chat ambuj1/medical-paper-sorter-0.6b-frugl --temperature 0 --system "Sort the medical paper by kind of study. Answer with one of: randomized trial, systematic review, case report, observational study, review."
-```
-
-```
-randomized trial
-```
-
-On Ubuntu run `sudo apt install libopenblas-dev` first for an answer in 7.3 seconds on 4
-processor cores.
-
-<sub>It downloads 1.2 GB. Qwen3-0.6B learned from 5,051 papers with PubMed's labels in 3
-hours and 11 minutes on one Kaggle T4. On the GPU of a MacBook Air a paper took 0.27 seconds.
-[The test](https://huggingface.co/ambuj1/medical-paper-sorter-0.6b-frugl).</sub>
 
 ### Train on your spreadsheet with a few clicks
 
@@ -164,7 +142,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py
 
 ### Cut the bill of the AI that you use now
 
-**The bill fell by 55% on receipts and by 79% on medical papers.** Hard calls still go to
+**The bill fell by 55% on receipts.** Hard calls still go to
 the big AI. Calls that repeat go to a small AI that frugl trains.
 [promptjit](https://github.com/ambujone/promptjit) finds them. See it on sample calls:
 
@@ -175,10 +153,8 @@ brew install ambujone/tap/promptjit && promptjit check --sample
 Then give it your own calls with `promptjit check calls.jsonl` or [drop the file on a
 page](https://ambujone.github.io/promptjit/check/). It stays in your browser.
 
-<sub>Tests: [187 receipts with 167 right against 169](examples/jobs/README.md#together-with-claude-opus)
-and [500 papers with 480 right against
-473](https://github.com/ambujone/promptjit/blob/main/docs/research-lab.md) for Claude Opus
-alone, at list price.</sub>
+<sub>Test: [187 receipts with 167 right against 169](examples/jobs/README.md#together-with-claude-opus)
+for Claude Opus alone, at list price.</sub>
 
 ### Train on an air-gapped computer
 
@@ -194,6 +170,9 @@ Copy `frugl` and the folder `~/.cache/frugl/hf` to the same places on the air-ga
 computer. Start from your own file with `frugl new tickets.csv --job labels -o tickets`. It
 prints the commands to train, score and ask. [This page has every step to paste](docs/air-gapped.md)
 and shows your security team how to check frugl before you bring it in.
+
+Some texts must not go to a company outside, such as [medical papers before they are
+published](examples/jobs/medical-papers.md). A private AI model is essential there.
 
 ### See if a model fits before you train it
 

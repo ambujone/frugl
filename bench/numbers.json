@@ -440,7 +440,7 @@
   "how": "One run. The model's page on Hugging Face has the test.",
   "values": {"hours": "3 hours", "minutes": "11 minutes", "answer": "0.27 seconds"},
   "pages": {
-    "README.md": ["labels in {hours} hours and {minutes} minutes on one Kaggle T4", "of a MacBook Air a paper took {answer} seconds"]
+    "examples/jobs/medical-papers.md": ["labels in {hours} hours and {minutes} minutes on one Kaggle T4", "of a MacBook Air a paper took {answer} seconds"]
   }
 },
 {
@@ -451,7 +451,7 @@
   "how": "One run with the model already there. Without OpenBLAS it took 52 to 61 seconds.",
   "values": {"answer": "7.3 seconds"},
   "pages": {
-    "README.md": ["for an answer in {answer} seconds on 4 processor cores"]
+    "examples/jobs/medical-papers.md": ["for an answer in {answer} seconds on 4 processor cores"]
   }
 },
 {

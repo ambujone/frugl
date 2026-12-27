@@ -2,7 +2,7 @@
 
 **73.7 of 100 code numbers right and 47.6 before the training.** A workplace safety record goes in and its four official
 OIICS 3.0 code numbers come out. The training takes two hours on a free Kaggle GPU. You keep the model and your records
-stay with you.
+stay with you. This is a job where a private AI model is essential.
 
 ```sh
 KAGGLE_USERNAME=you ./kaggle.sh
