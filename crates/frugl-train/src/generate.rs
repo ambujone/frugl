@@ -161,6 +161,9 @@ pub struct Context {
     /// them has a copy of, by their slot and length, the one used last at the
     /// end. All are prefixes of `tokens` that the cache holds.
     saves: Vec<(usize, usize)>,
+    /// The slot of the state at the end of the last prompt, of which one is
+    /// kept, so that a long row of short turns leaves the others.
+    ended: Option<usize>,
     /// The slot of the state to put back before the next token is read.
     back: Option<usize>,
     /// Where the tokens last changed, if the model has to read tokens
@@ -231,6 +234,7 @@ impl Context {
             window: false,
             top: 0,
             saves: Vec::new(),
+            ended: None,
             back: None,
             split: None,
             leave: None,
@@ -602,6 +606,15 @@ impl Context {
             }
         }
         let (row, last) = self.read(logits, cache, self.tokens.len())?;
+        // The next prompt may have the reply in other words, as when a client
+        // trims it, and then goes on from here.
+        if self.recurrent && cache && self.saves.iter().all(|s| s.1 != self.fed) {
+            let before = self.ended.take();
+            self.saves.retain(|s| Some(s.0) != before);
+            self.save(logits)?;
+            let last = self.saves.last().filter(|s| s.1 == self.fed);
+            self.ended = last.map(|s| s.0);
+        }
         Ok((row, steps && last))
     }
 
@@ -711,6 +724,7 @@ impl Context {
             true => (0..most).find(|&k| self.saves.iter().all(|s| s.0 != k)),
             false => Some(self.saves.remove(0).0),
         };
+        self.ended = self.ended.filter(|_| slot != self.ended);
         if let Some(slot) = slot
             && logits.save(slot)?
         {
