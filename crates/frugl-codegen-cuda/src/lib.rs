@@ -293,6 +293,11 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .collect()
 }
 
+/// The kernels that a step launches for `p`: those of `p` joined and grouped.
+pub fn joined_kernels(p: &KernelProgram, layout: &Layout) -> KernelProgram {
+    prepare(p, &addresses(p, layout))
+}
+
 /// Emits the model for `p` with buffers placed by `layout` and GEMMs in
 /// f32.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {

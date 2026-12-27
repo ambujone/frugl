@@ -162,6 +162,12 @@ fn arrange(
     (p, launches)
 }
 
+/// The kernels that a step dispatches for `p`: those of `p` joined and in
+/// order.
+pub fn joined_kernels(p: &KernelProgram, layout: &Layout) -> KernelProgram {
+    arrange(p, &addresses(p, layout), GemmKernel::Tiled).0
+}
+
 /// What each kernel that [`emit_with`] writes for `p` computes and how it
 /// runs, for a table of their times. A GEMM is `batch x m x k x n`.
 pub fn describe(p: &KernelProgram, layout: &Layout, gemm: GemmKernel) -> Vec<String> {
