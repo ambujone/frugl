@@ -8012,6 +8012,18 @@ fn serve_answers_chat_completions() {
     assert!(out.contains(&want), "{out}");
     assert!(out.contains(r#""cached_tokens":69}"#), "{out}");
 
+    // The schema leaves no choice, so the reply is guessed.
+    let schema = r#"{"type": "object", "properties": {"pong": {"const": 7}}, "required": ["pong"], "additionalProperties": false}"#;
+    let out = post(&format!(
+        r#"{{"messages": [{ping}], "response_format": {{"type": "json_schema", "json_schema": {{"name": "p", "schema": {schema}, "strict": true}}}}}}"#
+    ));
+    assert!(out.contains(r#""content":"{\"pong\": 7}""#), "{out}");
+    let right = out.split(r#""accepted_prediction_tokens":"#).nth(1);
+    let right = right.unwrap().split(',').next().unwrap();
+    assert!(right.parse::<usize>().unwrap() >= 6, "{out}");
+    let line = [next_line(), next_line()].concat();
+    assert!(line.contains(" of them guessed ahead"), "{line}");
+
     let out = send("GET /v1/models", "");
     assert!(
         out.contains(r#""data":[{"id":"model","object":"model""#),

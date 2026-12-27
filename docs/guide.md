@@ -3447,6 +3447,14 @@ outside the list above, and its calls keep to the rest of its `parameters`. Set
 `"strict": true` in the tool to get an error that names such a rule instead.
 With other models a request with tools gets a 400 error that says so.
 
+frugl writes several tokens of a reply in one pass where it can guess them: code
+that comes back with a small change, names and numbers copied from a document
+and the fixed parts of a JSON schema. The reply is word for word the one that it
+gives without guesses, also with a temperature and a `seed`. There is nothing to
+set. `frugl chat` does the same.
+`usage.completion_tokens_details.accepted_prediction_tokens` says how many
+tokens were guessed.
+
 frugl keeps the conversation of the last request in the KV cache. With
 `--rows` each row also keeps its last one. A request that joins others takes
 the free row whose conversation starts most like its own. An
