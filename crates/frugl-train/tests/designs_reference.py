@@ -58,6 +58,11 @@ ON_HUB = {
         "microsoft/Aion-1.0-Instruct-2.3B",
         "f0323e118c5b811e53e48601a887d40d00e4acf9",
     ),
+    "Spark2_5ForCausalLM": (
+        "modeling_spark",
+        "daydreamwarrior/Spark-X2.6-4B",
+        "66731df0e04a86eff699a5191839b5ebead2a6c5",
+    ),
     "NanbeigeForCausalLM": (
         "modeling_nanbeige",
         "Nanbeige/Nanbeige4.3-3B",
