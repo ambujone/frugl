@@ -7829,7 +7829,9 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     // is the one next to the program.
     let text = stdout(&[]);
     assert!(
-        text.starts_with("2 of 2 right\nbefore training: 0 of 2. It had not learned your answers yet"),
+        text.starts_with(
+            "2 of 2 right\nbefore training: 0 of 2. It had not learned your answers yet"
+        ),
         "{text}"
     );
     assert!(
@@ -8030,7 +8032,7 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
             "open.jsonl:1: no assistant message",
         ),
         (&["--test", &words], "is tested with a .jsonl file"),
-        (&["--test", &wide], "wide.csv: Line 2: there are 3 columns"),
+        (&["--test", &wide], "wide.csv: Line 2: there are 3 cells"),
         (&["--test", &empty], "empty.csv: no row has a question"),
         (&["--test", "no-such.jsonl"], "no-such.jsonl: "),
         (&["--temperature", "1"], "unknown option `--temperature`"),
@@ -11878,7 +11880,7 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "a.csv",
             b"PK\x03\x04..".to_vec(),
             "labels",
-            &["Excel", "save the table as CSV"],
+            &["the Excel file is damaged"],
         ),
         (
             "a.xls",
@@ -11996,10 +11998,10 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             (good.clone() + ",cat\nx, \n,\na,b,c\n").into(),
             "labels",
             &[
-                "4 rows have a problem in a.csv",
+                // Line 24 has no text in any column, so it is no row.
+                "3 rows have a problem in a.csv",
                 "Line 22: the text is empty.",
                 "Line 23: the label is empty.",
-                "Line 24: the row is empty.",
                 "Line 25: there are 3 cells and line 1 names 2 columns. Put double quotes",
                 "\n  frugl new a.csv --job labels -o out --skip-bad\n",
             ],
@@ -12528,7 +12530,7 @@ fn new_job_labels_trains_and_answers() {
     for part in [
         "Read 126 rows of my data.csv: the text from \"Body\", the label from \"Kind\".",
         "The label \"CAT\" on line 122 is \"cat\" now.",
-        "Left out 1 row (line 125) already in the file.",
+        "Left out 1 row (line 125) with the same text and label as an earlier row",
         "Left out 1 row (line 124) with a problem.",
         "Left out 1 row (line 127) longer than 1024 tokens.",
         "--context 2048 --steps 40 -o 'my job-2048' --skip-bad",
@@ -12536,7 +12538,7 @@ fn new_job_labels_trains_and_answers() {
         "Always saying \"cat\" is right for 50% of the rows.",
         "\"owl\" has 1 row (line 123)",
         "It trains on 103 rows. 20 are kept back",
-        "Counting words, a plain method without a model, gets 20 of these 20 right. No model can",
+        "Counting words, a plain method without a model, gets 20 of these 20 right. These are easy",
     ] {
         assert!(said.contains(part), "no {part:?} in {said}");
     }
@@ -13328,7 +13330,9 @@ fn new_job_fields_and_answers_write_the_rows() {
     let same = format!("{chats}{same}\n");
     let said = stdout(new("same.jsonl", &same, "answers", "same", &[]));
     assert!(
-        said.contains("Left out 1 row (line 21) already in the file."),
+        said.contains(
+            "Left out 1 row (line 21) with the same question and answer as an earlier row"
+        ),
         "{said}"
     );
     // The template of this model writes no tools.

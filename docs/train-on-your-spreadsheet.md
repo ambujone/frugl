@@ -1,14 +1,15 @@
 # Train an LLM on your spreadsheet
 
 **You give it 60 rows and it sorts 467 of 500 new reviews right.** You build an AI that you own from the
-rows that you already have. It runs on your computer and no bill comes for a call. Save your
-spreadsheet as CSV and give it to frugl:
+rows that you already have. It runs on your computer and no bill comes for a call. Give frugl
+your Excel or CSV file:
 
 ```
 frugl new mail.csv --job labels -o mail
 ```
 
-Would you rather click? `frugl app` opens a page that takes your file and does the rest.
+Would you rather click? Run `frugl app`, drop in your spreadsheet, click the column you want filled in
+and train.
 
 No file at hand? Take ours with `curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv` and
 write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is free and open source.
@@ -67,7 +68,9 @@ allow more. [How the promise works](guide.md#how-many-texts-can-it-answer-alone)
 
 ## The rules for your file
 
-**The file.** A table (CSV) names its columns in the first line. A JSONL file has
+**The file.** A table (.xlsx, .csv or .tsv) names its columns in the first line. An empty
+row or a title above that line does no harm. Of an Excel file frugl reads the first sheet with a
+table. A JSONL file has
 one object on each line, with the same names as keys, or one conversation as in
 [Fine-tuning on conversations](guide.md#fine-tuning-on-conversations). For `tiny` a
 `.txt` file also works: one question and its answer on each line with ` > `
@@ -75,7 +78,7 @@ between them. If frugl cannot tell which column is which, name them with
 `--text COLUMN` and `--label COLUMN`. For `fields` you can give `--label` several
 times to pick the fields.
 
-frugl finds out whether commas, semicolons or tabs cut a table. A first line
+frugl finds out whether commas, semicolons, tabs or bars (`|`) cut a table. A first line
 such as `sep=|` names any other character. Put double quotes around a text that
 has the separator or a line end in it and write a double quote inside it twice:
 `"She said ""hi"" to me"`. In a JSONL file write a number as a text, such as
@@ -86,7 +89,8 @@ cell too many, a quote that is not written twice, the names of the columns again
 where two files were joined, the same text with two labels. Repair the file or
 add `--skip-bad` to leave those rows out. A row with a missing quote can take the
 good rows below it with it, so frugl prints the lines of each such row, as in
-`lines 22 to 123`. It leaves out repeated rows and writes labels that differ only
+`lines 22 to 123`. It learns a text once if it comes again
+with the same label, also if a date or an amount next to it differs, and writes labels that differ only
 in capitals, spaces or a hyphen or underscore between two letters the same way.
 For `labels` it prints how many rows each label has. The share of the most common
 one is the score to beat. If the answers are a few that come again it also prints how many of the rows kept
