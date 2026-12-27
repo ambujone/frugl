@@ -4007,7 +4007,10 @@ described in [Qwen4-35B-A3B](#qwen4-35b-a3b),
 described in [OLMo 2](#olmo-2). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
-[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too.
+[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too and for every other
+`ForConditionalGeneration` whose `text_config` is one of these models, whoever
+made it: MiniCPM-V 4.7 and MiniCPM-OCR have the text model of a Qwen 3.5 and
+LFM3-VL and LFM3-Omni have an LFM3.
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:

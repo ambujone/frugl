@@ -517,6 +517,28 @@ fn lfm3() {
     files(&m, |n| n.into(), &[]);
 }
 
+/// The LFM3 in the class of another model.
+#[test]
+fn lfm3_vl_text() {
+    let m = Model::new("lfm3_vl");
+    logits(&m);
+    gradients(&m);
+    files(&m, whole, &["model.multi_modal_projector.linear_1.weight"]);
+}
+
+/// A Qwen 3.5 in the class of another model.
+#[test]
+fn minicpm_ocr_text() {
+    let m = Model::new("minicpm_ocr");
+    logits(&m);
+    gradients(&m);
+    files(
+        &m,
+        whole,
+        &["model.vision_tower.merger.weight", "model.merger.weight"],
+    );
+}
+
 #[test]
 fn gemma4_12b_text() {
     let m = Model::new("gemma4_12b");
