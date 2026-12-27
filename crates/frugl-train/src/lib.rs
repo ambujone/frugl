@@ -66,6 +66,7 @@ mod selfcheck;
 mod short;
 mod sys;
 mod tokenizer;
+mod weights;
 
 pub use adapter::{Adapter, is_adapter};
 pub use agent::{AgentCalls, AgentEnd, AgentProcess, AgentRow, AgentRun, Agents};

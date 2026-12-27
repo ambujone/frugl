@@ -41,6 +41,7 @@ use crate::sample::{
     Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
 };
 use crate::save::{all_finite, trained};
+use crate::weights::{self, Kept};
 use crate::{
     Batch, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng, RowLogits,
     Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies, row_chunks, sys,
@@ -576,6 +577,8 @@ pub struct Sampler {
     /// it.
     pub overlap: bool,
     lib: Library,
+    /// Where the rounded weights of a large model are kept.
+    cache: Option<PathBuf>,
 }
 
 impl Sampler {
@@ -1479,6 +1482,7 @@ impl Trainer {
             device,
             overlap,
             lib,
+            cache: opts.cache.clone(),
         })
     }
 
@@ -1705,17 +1709,52 @@ impl Trainer {
         let (name, inputs) = sampler_names(&sampler.models)[0];
         let p = &sampler.models[0];
         let mut m = Model::new(&sampler.lib, sampler.device, name, p, &arena, inputs)?;
-        let mut start = Start::from(params, seed, self.stored.len());
         // The params come first, in the order of the sampler's params.
-        for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
-            let Persistent::Param(k) = x else { break };
+        let all: Vec<_> = persistents(&self.step)
+            .map_while(|(x, ty, init)| match x {
+                Persistent::Param(k) => Some((k, ty, init)),
+                Persistent::State(_) => None,
+            })
+            .collect();
+        let bytes: u64 = m.persistent[..all.len()].iter().map(|&n| n as u64).sum();
+        let cache = sampler.cache.as_deref();
+        let made_from = cache.and_then(|_| self.weights_key(p, &params, all.len()));
+        let kept =
+            (cache.zip(made_from)).and_then(|(dir, (key, read))| Kept::new(dir, key, bytes, read));
+        if (kept.as_ref()).is_some_and(|kept| kept.read(m.first_persistents(all.len()))) {
+            return Ok(arena);
+        }
+        let mut start = Start::from(params, seed, self.stored.len());
+        for (i, &(k, ty, init)) in all.iter().enumerate() {
             let mut f = m.fill(p, i, ty.elems())?;
             self.start_param(&mut start, k, ty, init, &mut f)?;
             f.finish()?;
         }
         self.finish_start(&start)?;
+        if let Some(kept) = kept {
+            // Not if the files changed while they were read.
+            if self.weights_key(p, &start.params, all.len()) == made_from {
+                kept.write(m.first_persistents(all.len()));
+            }
+        }
         drop(m);
         Ok(arena)
+    }
+
+    /// What the `n` params that model `p` of a sampler stores first are made
+    /// from, as a hash, and the bytes of it, if they are all rounded from
+    /// `params` in files.
+    fn weights_key(&self, p: &KernelProgram, params: &Params, n: usize) -> Option<(u64, u64)> {
+        let stored = || p.persistent[..n].iter().map(|&b| p.buffer(b));
+        if params.len() != n || !stored().any(|b| b.dtype.is_quantized()) {
+            return None;
+        }
+        let mut key = weights::key()?;
+        for b in stored() {
+            key.write(format!("{} {} {}", b.name, b.dtype, b.elems).as_bytes());
+        }
+        let read = params.made_from(&mut key)?;
+        Some((key.0, read))
     }
 
     /// Trains with the compiled C step like [`Trainer::run`] does in the
@@ -5396,6 +5435,16 @@ impl<'a> Model<'a> {
         unsafe { std::slice::from_raw_parts_mut(p.cast(), self.persistent[i]) }
     }
 
+    /// The first `n` persistent tensors.
+    fn first_persistents(&mut self, n: usize) -> Vec<&mut [u8]> {
+        let slices: Vec<_> = (0..n)
+            .map(|i| std::ptr::from_mut(self.persistent(i)))
+            .collect();
+        // SAFETY: the tensors do not overlap, and `self` stays borrowed as
+        // long as the slices.
+        slices.into_iter().map(|p| unsafe { &mut *p }).collect()
+    }
+
     /// Copies part `from` of the `parts` equal parts of persistent tensor `i`
     /// over part `to`, on the GPU if the tensor is there.
     fn move_part(&mut self, i: usize, parts: usize, to: usize, from: usize) -> Result<(), String> {
@@ -6230,6 +6279,7 @@ impl Drop for Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Saved, SavedData};
     use std::time::{Duration, SystemTime};
 
     /// `--threads 2` sets `FRUGL_THREADS`, which a process of its own reads
@@ -6585,6 +6635,102 @@ mod tests {
             .sampler_arena(&sampler, Params::from(Vec::new()), 3)
             .unwrap();
         Some((t, sampler, arena))
+    }
+
+    /// The second start of a model reads the weights as the first one rounded
+    /// them. A file that is not whole is written again, and a model whose file
+    /// changed gets its own.
+    #[test]
+    fn the_second_start_reads_the_rounded_weights() {
+        if Command::new(CC).arg("--version").output().is_err() {
+            eprintln!("skipped, no `cc` found");
+            return;
+        }
+        let src = include_str!("../../../examples/tiny/tiny.frugl");
+        let text = include_str!("../../../examples/tiny/rhymes.txt");
+        let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
+        let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let model = dir.join("model.safetensors");
+        let write = |by: f32| {
+            let params: Vec<Saved> = persistents(&t.step)
+                .filter_map(|(x, ty, _)| match x {
+                    Persistent::Param(k) => Some((&t.step.params[k as usize].name, ty)),
+                    Persistent::State(_) => None,
+                })
+                .map(|(name, ty)| Saved {
+                    name: name.clone(),
+                    shape: ty.shape.clone(),
+                    data: SavedData::F32((0..ty.elems()).map(|i| by * (i % 97) as f32).collect()),
+                })
+                .collect();
+            t.write_safetensors(&params, &model, false).unwrap();
+        };
+        let start = |cache: Option<&Path>| {
+            let opts = COptions {
+                portable_gemm: true,
+                cache: cache.map(Path::to_path_buf),
+                ..COptions::default()
+            };
+            let sampler = t.build_sampler(&opts, Device::Cpu, Weights::Q4, || {});
+            let params = t.open_from(&model).unwrap();
+            let arena = t.sampler_arena(&sampler.unwrap(), params, 3).unwrap();
+            // SAFETY: the arena has these bytes and nothing else uses it.
+            unsafe { std::slice::from_raw_parts(arena.ptr, arena.asked) }.to_vec()
+        };
+        let cache = dir.join("cache");
+        let kept = || -> Vec<PathBuf> {
+            let files = std::fs::read_dir(&cache).unwrap();
+            (files.map(|f| f.unwrap().path()))
+                .filter(|p| p.extension().is_some_and(|e| e == "bin"))
+                .collect()
+        };
+        write(0.01);
+        let first = start(None);
+        assert!(start(Some(&cache)) == first);
+        let [file] = &kept()[..] else {
+            panic!("{:?}", kept())
+        };
+        let good = std::fs::read(file).unwrap();
+        // Only a start that reads the file finds the byte that changed.
+        let mut other = good.clone();
+        other[0] ^= 1;
+        std::fs::write(file, &other).unwrap();
+        assert!(start(Some(&cache)) != first);
+        // Cut short, or without its end after a crash.
+        let end = good.len() - 1;
+        for bad in [&good[..100], &good[..end], &[&good[..end], &[0]].concat()] {
+            std::fs::write(file, bad).unwrap();
+            assert!(start(Some(&cache)) == first);
+            assert!(std::fs::read(file).unwrap() == good);
+        }
+        std::fs::remove_file(file).unwrap();
+        std::thread::scope(|s| {
+            let starts: Vec<_> = (0..3).map(|_| s.spawn(|| start(Some(&cache)))).collect();
+            assert!(starts.into_iter().all(|t| t.join().unwrap() == first));
+        });
+        assert!(std::fs::read(file).unwrap() == good);
+        // A cache that cannot be written does not stop the start.
+        assert!(start(Some(&model)) == first);
+
+        write(0.02);
+        let second = start(None);
+        assert!(second != first && start(Some(&cache)) == second);
+        assert_eq!(kept().len(), 2);
+        // Another end of the file under the old time, as after a copy that
+        // keeps times.
+        if cfg!(unix) {
+            let time = std::fs::metadata(&model).unwrap().modified().unwrap();
+            let mut bytes = std::fs::read(&model).unwrap();
+            let end = bytes.len() - 400;
+            (bytes[end..].iter_mut().skip(3).step_by(4)).for_each(|b| *b ^= 0x80);
+            std::fs::write(&model, &bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&model).unwrap();
+            file.set_modified(time).unwrap();
+            let third = start(None);
+            assert!(third != second && start(Some(&cache)) == third);
+            assert_eq!(kept().len(), 2);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// After each step every device holds the params and optimizer state

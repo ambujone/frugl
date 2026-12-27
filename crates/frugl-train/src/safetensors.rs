@@ -14,6 +14,7 @@
 //! the index.
 
 use crate::json::{Json, quote};
+use crate::native::Fnv;
 use crate::quantized::{self, Packed};
 use frugl_interp::to_bf16;
 use frugl_ir::DType;
@@ -63,6 +64,14 @@ pub struct SafeTensors<R> {
 }
 
 impl TensorInfo {
+    /// The bytes of its values in the file.
+    pub(crate) fn file_bytes(&self) -> u64 {
+        match self.packed.as_deref() {
+            Some(Packed::Stack(parts)) => parts.iter().map(TensorInfo::file_bytes).sum(),
+            _ => self.end - self.start,
+        }
+    }
+
     /// An f32 tensor whose values start at byte `at` of a file that
     /// [`SafeTensors::raw`] opens. Moves `at` to the byte after them, or
     /// gives `None` if no file is that large.
@@ -204,6 +213,27 @@ impl SafeTensors<std::fs::File> {
             at += n;
         }
         Ok(out)
+    }
+
+    /// Adds to `key` what tells these files from others: the size, the time
+    /// of the last change and some of the bytes of each. Tools that copy or
+    /// unpack a file set that time, so on Unix the one that only the system
+    /// sets counts too.
+    pub(crate) fn made_from(&self, key: &mut Fnv) -> std::io::Result<()> {
+        for (file, _) in &self.files {
+            let about = file.metadata()?;
+            key.write(format!("{} {:?}", about.len(), about.modified()?).as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                key.write(format!("{} {}", about.ctime(), about.ctime_nsec()).as_bytes());
+            }
+            let mut some = vec![0; about.len().min(1 << 16) as usize];
+            let middle = (about.len() - some.len() as u64) / 2;
+            crate::sys::read_exact_at(file, &mut some, middle)?;
+            key.write(&some);
+        }
+        Ok(())
     }
 
     /// The files, to read with [`SafeTensors::place`].

@@ -3318,6 +3318,19 @@ its experts then wait in the computer's memory and the GPU holds as many of
 them as fit in the limit. Qwen4-35B-A3B, created on 3 December 2026, plans
 13.00 GiB on the GPU [that way](#qwen4-35b-a3b), also with your LoRA.
 
+A large model starts faster from the second time on. The first start keeps the
+weights as it rounded them, and the next ones read only those: 20 GB in place
+of 38 GB for Qwen4-35B-A3B-FP8, created on 3 December 2026, in q4. frugl does
+this by itself for weights from 4 GiB on that rounding makes at least a third
+smaller, if the disk has room for them twice, and says where the file is. It
+keeps the two models used last in `~/.cache/frugl` and notices when a model
+changes. To see what they take or to free the disk:
+
+```sh
+ls -lh ~/.cache/frugl/weights-*
+rm ~/.cache/frugl/weights-*
+```
+
 A prompt is read in chunks of 256 tokens, or fewer if the context is
 shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
 if enough memory is left.

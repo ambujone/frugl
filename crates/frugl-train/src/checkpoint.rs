@@ -83,7 +83,7 @@ use crate::grams;
 use crate::hf::{Rounded, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
 use crate::lora::{ReadParam, Update, merged};
-use crate::native::in_parallel;
+use crate::native::{Fnv, in_parallel};
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
@@ -265,7 +265,7 @@ impl<'a> Piece<'a> {
 /// run takes their values one tensor at a time with
 /// [`Trainer::start_value`].
 pub(crate) struct Start {
-    params: Params,
+    pub(crate) params: Params,
     /// The optimizer state, or `None` to start from its initial values.
     states: Option<Params>,
     /// The seed of a run that starts from given params. A param that they
@@ -466,6 +466,23 @@ impl Params {
             out.push(Saved { name, shape, data });
         }
         Ok(out)
+    }
+
+    /// Adds to `key` what the params are made from and gives the bytes of it.
+    /// `None` if some are not in files, or are rounded on their way from them.
+    pub(crate) fn made_from(&self, key: &mut Fnv) -> Option<u64> {
+        let mut bytes = 0;
+        for held in &self.held {
+            let Held::File(st, params) = held else {
+                return None;
+            };
+            for p in params {
+                key.write(format!("{} {:?} {:?}", p.name, p.shape, p.tensors).as_bytes());
+                bytes += p.tensors.iter().map(TensorInfo::file_bytes).sum::<u64>();
+            }
+            st.made_from(key).ok()?;
+        }
+        self.frozen.is_none().then_some(bytes)
     }
 
     /// The shape of param `name`.

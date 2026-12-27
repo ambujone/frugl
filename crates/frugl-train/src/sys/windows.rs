@@ -39,6 +39,12 @@ unsafe extern "system" {
     fn LoadLibraryW(path: *const u16) -> *mut c_void;
     fn GetProcAddress(lib: *mut c_void, name: *const c_char) -> *mut c_void;
     fn FreeLibrary(lib: *mut c_void) -> i32;
+    fn GetDiskFreeSpaceExW(
+        dir: *const u16,
+        available: *mut u64,
+        all: *mut u64,
+        free: *mut u64,
+    ) -> i32;
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
@@ -141,6 +147,17 @@ pub fn touch(path: &Path) {
     if let Ok(f) = file {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
+}
+
+/// The bytes that this user can still write to the disk of `dir`, if the
+/// system says.
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    let dir: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let (mut available, none) = (0, std::ptr::null_mut());
+    // SAFETY: the path ends in a zero and the call takes null for what is not
+    // wanted.
+    let ok = unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut available, none, none) };
+    (ok != 0).then_some(available)
 }
 
 /// Maps the first `bytes` bytes of `file` to read them, or gives `None` if
