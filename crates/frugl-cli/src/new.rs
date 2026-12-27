@@ -151,14 +151,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     }
     let mut src = frugl_train::hf_program(&config, &o).map_err(|e| format!("{path}: {e}"))?;
     if whole {
-        let [small, params] = [SMALL, "  store     bf16 for params;"];
-        let allow = SMALL.lines().last().unwrap_or("").replacen("// ", "", 1);
-        tune::swap(
-            &mut src,
-            "the program",
-            small,
-            &format!("{params}\n{allow}"),
-        )?;
+        train_in_bf16(&mut src).map_err(|e| format!("{path}: {e}"))?;
     }
     let further = (adapter.as_ref())
         .map(|a| train_further(&mut src, a, model, out, o.sharded))
@@ -170,6 +163,21 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     crate::warn_unseen(&config);
     eprintln!("{}", new_next(out, &o, further));
     Ok(())
+}
+
+/// Makes the program `src` store the params that it trains in bf16.
+fn train_in_bf16(src: &mut String) -> Result<(), String> {
+    // A train block takes one `store`.
+    if src.lines().any(|l| l.starts_with("  store ")) {
+        return Err(
+            "this model needs some weights in more than 4 or 8 bits, and frugl cannot train every \
+             weight of such a model in bf16 yet. Add --lora 16 to train a LoRA"
+                .into(),
+        );
+    }
+    let allow = SMALL.lines().last().unwrap_or("").replacen("// ", "", 1);
+    let lines = format!("  store     bf16 for params;\n{allow}");
+    tune::swap(src, "the program", SMALL, &lines)
 }
 
 /// Writes the model in the GGUF file `path` next to the program `out`, as the
