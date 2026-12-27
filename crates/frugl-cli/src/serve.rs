@@ -2648,14 +2648,36 @@ pub fn memory_bytes() -> Option<u64> {
         let info = std::fs::read_to_string("/proc/meminfo").ok()?;
         let line = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
         let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
-        // A container may get less: its cgroup, of version 2 or 1, says so.
-        let limits = ["memory.max", "memory/memory.limit_in_bytes"];
-        let limits = limits.iter().filter_map(|f| {
-            let text = std::fs::read_to_string(format!("/sys/fs/cgroup/{f}")).ok()?;
-            text.trim().parse().ok().filter(|&n| n > 0)
-        });
-        limits.chain([kib * 1024]).min()
+        let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let limit = cgroup_limit(std::path::Path::new("/sys/fs/cgroup"), &own);
+        Some(limit.map_or(kib * 1024, |n| n.min(kib * 1024)))
     }
+}
+
+/// The least memory that the cgroups of this process may use, of version 2 or
+/// 1, whose files are in `root`. `own` is the text of `/proc/self/cgroup`. A
+/// limit also counts for the groups below its own.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn cgroup_limit(root: &std::path::Path, own: &str) -> Option<u64> {
+    // A container may see its own group at the root and not under its name.
+    let mut groups = vec![(false, ""), (true, "")];
+    groups.extend(own.lines().filter_map(|line| {
+        let mut parts = line.splitn(3, ':').skip(1);
+        let (kinds, group) = (parts.next()?, parts.next()?);
+        let v1 = kinds.split(',').any(|k| k == "memory");
+        let inside = !group.split('/').any(|p| p == "..");
+        ((v1 || kinds.is_empty()) && inside).then(|| (v1, group.trim_start_matches('/')))
+    }));
+    let files = groups.iter().flat_map(|&(v1, group)| {
+        let (dir, file) = match v1 {
+            true => (root.join("memory"), "memory.limit_in_bytes"),
+            false => (root.to_path_buf(), "memory.max"),
+        };
+        let above = std::path::Path::new(group).ancestors();
+        above.map(move |g| dir.join(g).join(file))
+    });
+    let limits = files.filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse().ok());
+    limits.filter(|&n| n > 0).min()
 }
 
 #[cfg(test)]
@@ -2673,6 +2695,39 @@ mod tests {
         tools: true,
         ..TEXT
     };
+
+    /// A limit counts for all groups below it. A container may see only its
+    /// own group, at the root.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn the_least_limit_of_the_groups_above_counts() {
+        let root = std::env::temp_dir().join(format!("frugl-cgroup-{}", std::process::id()));
+        let write = |file: &str, text: &str| {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        write("a.slice/memory.max", "4000\n");
+        write("a.slice/b.scope/memory.max", "max\n");
+        write("a.slice/c.scope/memory.max", "3000\n");
+        write("memory/job/memory.limit_in_bytes", "2000\n");
+        write(
+            "memory/job/step/memory.limit_in_bytes",
+            "9223372036854771712\n",
+        );
+        let limits = [
+            "0::/a.slice/b.scope\n",
+            "0::/a.slice/c.scope\n",
+            "5:cpu:/x\n4:memory:/job/step\n0::/\n",
+            "0::/\n",
+        ]
+        .map(|own| cgroup_limit(&root, own));
+        write("memory.max", "1000\n");
+        let container = cgroup_limit(&root, "0::/not/seen/here\n");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(limits, [Some(4000), Some(3000), Some(2000), None]);
+        assert_eq!(container, Some(1000));
+    }
 
     /// Pictures come as `data:` URLs, in the form of OpenAI's chat API or
     /// with the URL alone, and only from the user.
