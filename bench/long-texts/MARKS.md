@@ -52,3 +52,40 @@ At most 40 minutes. A step at 3,000 and at 8,000 tokens, 5 steps or more each.
 | Peak memory at 8,000 tokens | at most the plan and 3% |
 | Loss | the mean of the last 5 steps is below the first loss |
 | Time of a step at 8,000 tokens | at most 1.4 times that at 3,000 for each token |
+
+## The results of 2026-12-27
+
+Every size is a plan of `frugl plan`. Nothing ran on a GPU yet.
+
+A step of Dory 2.0 4B on 8,192 tokens plans 13.83 GiB with 38.69% more
+operations. Main at 67d405fd has a smallest plan of 57.75 GiB. Sico-GUI 4B fits
+on main already, with 13.83 GiB and 36.01%, and keeps that plan.
+
+| Mark | Result |
+|---|---|
+| 8,000 tokens under 14 GiB | the plan is 13.83 GiB. With the 512 MiB of CUDA it is 14.33 GiB, so the mark as defined above is missed by 0.33 GiB |
+| Operations for each token | 1.387 times |
+| Programs of the repo | 240 plans of `compare.py`: none larger, all that fitted are the same |
+| Steps that fit on main | the same plan |
+| Planning time | 0.93 times for the programs of the repo, 1.02 for Sico-GUI and 0.41 for Dory at 3,000 tokens. A search that ends without a plan can take 1.5 times |
+| Gradients | the same bits in the interpreter and in C |
+
+`--budget 14GiB` leaves the 512 MiB of CUDA out, so no plan that fills it could
+have met the first mark as defined. The step takes 14.33 GiB of a T4.
+
+The CUDA kernels, run on the CPU, also give the same bits if no two adapters
+read the same value. If they do, the sum of their gradients has other last bits
+in every layer that is recomputed, on main too.
+
+The longest texts that fit, of 1,024, 2,048, 3,072, 4,096, 6,144, 8,192, 10,240,
+12,288, 14,336 and 16,384 tokens, with budgets of 6.5, 10, 14 and 21.5 GiB:
+
+| Model | 8 GB | 12 GB | 16 GB | 24 GB |
+|---|---|---|---|---|
+| microsoft/Sico-GUI-0.8B (2026-12-04) | 8,192 | 10,240 | 12,288 | 16,384 |
+| microsoft/Sico-GUI-4B (2026-12-04) | 6,144 | 8,192 | 10,240 | 14,336 |
+| microsoft/Sico-GUI-9B (2026-12-04) | 4,096 | 6,144 | 10,240 | 12,288 |
+| Dory 2.0 4B (2026-12-20) | 3,072 | 6,144 | 8,192 | 12,288 |
+
+Main fits all of them but the row of Dory, where its smallest plans are 21.93,
+43.37, 57.75 and 88.06 GiB.
