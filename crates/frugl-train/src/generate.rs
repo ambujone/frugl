@@ -6,7 +6,7 @@ use crate::guess::{Guesser, Pace};
 use crate::kv::GUESSES;
 use crate::sample::{check_numbers, pick, pick_at};
 use crate::{Device, Feed, Guide, Kv, Logits, Placed, Rng};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -77,7 +77,8 @@ impl Draw {
         let at = |by: f64| {
             let filters = Draw {
                 top_p: match self.top_p < 1.0 {
-                    true => (self.top_p + by).clamp(0.0, 1.0),
+                    // Below 1, where the order would be another one.
+                    true => (self.top_p + by).clamp(0.0, 1.0 - f64::EPSILON),
                     false => 1.0,
                 },
                 min_p: self.min_p * (1.0 - by),
@@ -778,6 +779,7 @@ impl Context {
         let mut end = End::Length;
         let start = self.tokens.len();
         self.guessed = [0; 2];
+        self.pace.drawing = Duration::ZERO;
         // Only a cache that can go back can read ahead.
         let mut guesser = (cache && logits.checks()).then(Guesser::new);
         // The guesses read ahead that may still be right and the logits after
@@ -828,9 +830,14 @@ impl Context {
                 // Whether the host draws what the device would draw here.
                 let (classes, alike) = (self.classes, !steps || logits.draws_alike(draw));
                 let u = Rng(rng.0).uniform();
-                let sure = |row: &[f64]| alike || draw.is_sure(&row[..classes.min(row.len())], u);
+                let sure = |row: &[f64], pace: &mut Pace| {
+                    let begin = Instant::now();
+                    let sure = alike || draw.is_sure(&row[..classes.min(row.len())], u);
+                    pace.drawing = begin.elapsed();
+                    sure
+                };
                 let read = ahead.pop().filter(|g| g.0 == next);
-                let unsure = read.as_ref().is_some_and(|g| !sure(&g.1));
+                let unsure = read.as_ref().is_some_and(|g| !sure(&g.1, &mut self.pace));
                 if let Some((_, after)) = read.filter(|_| !unsure) {
                     by_device = steps;
                     self.fed = self.tokens.len();
@@ -855,7 +862,7 @@ impl Context {
                     let after = rows.next().expect("a check gives the logits of a step");
                     self.guessed[1] += guess.len();
                     ahead = guess.into_iter().zip(rows).rev().collect();
-                    if sure(&after) {
+                    if sure(&after, &mut self.pace) {
                         by_device = steps;
                         break after;
                     }
@@ -956,6 +963,27 @@ mod tests {
             let mut row = vec![0.0; 100];
             row[(last as usize + 1) % 100] = 1.0;
             Ok(row)
+        }
+    }
+
+    /// A pick is sure only if a slightly larger or smaller `u` gives the same
+    /// token, also with a `top_p` close to 1.
+    #[test]
+    fn a_pick_on_an_edge_is_not_sure() {
+        let logits = [2.51799, 0.97330, 0.47754, 2.68182, 2.73807];
+        for top_p in [0.5, 0.9, 0.995, 1.0] {
+            let mut draw = Draw::new(1.0, 1);
+            draw.top_p = top_p;
+            let mut sure = 0;
+            for i in 0..2000 {
+                let u = i as f64 / 2000.0;
+                let at = |u: f64| draw.pick_at(&logits, u.clamp(0.0, 1.0));
+                if draw.is_sure(&logits, u) {
+                    sure += 1;
+                    assert!(at(u - 1e-3) == at(u + 1e-3), "{top_p} {u}");
+                }
+            }
+            assert!(sure > 1500, "{top_p}: {sure}");
         }
     }
 

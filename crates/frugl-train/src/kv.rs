@@ -231,7 +231,9 @@ impl Kv {
         let t = crate::sample::context(fwd)[1];
         // Beside the window a cache of the last positions has slots for a
         // chunk, whose first query reads the window before it, for going
-        // back and for the steps that a GPU runs ahead of the host.
+        // back and for the steps that a GPU runs ahead of the host. Wrong
+        // guesses write one position more than those steps, and a chunk has
+        // room for it.
         let spare = chunk.clamp(1, t) + BACK + crate::native::AHEAD;
         let build =
             |mode, step, spare| build(fwd, &axes, logits, (mode, false), step, spare, cache);

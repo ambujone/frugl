@@ -632,7 +632,9 @@ pub(crate) fn plan_sorted(
 }
 
 /// As [`plan_greedy`], for the graph of `kv` that checks guesses. None if a
-/// matmul of it has more rows than get the bits of a single one.
+/// matmul of it has more rows than get the bits of a single one: a row for
+/// each token, and up to [`FEW_ROWS`] over a cache, where the heads that share
+/// a key are rows too.
 pub(crate) fn plan_check(
     fwd: &Graph,
     kv: &Result<Kv, String>,
@@ -641,7 +643,10 @@ pub(crate) fn plan_check(
 ) -> Option<(KernelProgram, Plan)> {
     let planned = plan_extra(fwd, kv, kv.as_ref().ok()?.check.as_ref()?, target, weights)?;
     let few = |k: &Kernel| match &k.body {
-        KernelBody::Gemm(g) => g.m <= FEW_ROWS,
+        KernelBody::Gemm(g) => match g.limits().next() {
+            Some(_) => g.m <= FEW_ROWS,
+            None => g.m <= crate::kv::GUESSES + 1,
+        },
         KernelBody::Loop(_) => true,
         _ => false,
     };

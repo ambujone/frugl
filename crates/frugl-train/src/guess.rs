@@ -61,6 +61,9 @@ pub(crate) struct Pace {
     check: Option<Duration>,
     checks: usize,
     step: Option<Duration>,
+    /// What it took last to see that the host draws a token as the device
+    /// does, which each token of a check costs beside the check.
+    pub drawing: Duration,
 }
 
 impl Pace {
@@ -81,7 +84,8 @@ impl Pace {
     fn worth(&self) -> f32 {
         match (self.check, self.step) {
             (Some(check), Some(step)) if self.checks >= TIMED && step >= SHORT => {
-                WORTH.max(check.as_secs_f32() / step.as_secs_f32() - 1.0)
+                let saved = step.saturating_sub(self.drawing).as_secs_f32();
+                WORTH.max(check.as_secs_f32() / saved - 1.0)
             }
             _ => WORTH,
         }
@@ -268,6 +272,10 @@ mod tests {
         assert_eq!(pace.worth(), 4.0);
         pace.checked(ms(15));
         assert_eq!(pace.worth(), WORTH);
+        pace.drawing = ms(5);
+        assert_eq!(pace.worth(), 2.0);
+        pace.drawing = ms(20);
+        assert_eq!(pace.worth(), f32::INFINITY);
     }
 
     /// The last of the longest runs is the one that is gone on with.
