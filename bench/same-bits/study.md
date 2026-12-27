@@ -18,7 +18,7 @@ it, by the code that both include or by IEEE 754.
 | Operation | C step today | CUDA step today | One definition for both | Cost on the processor | Cost on a T4 |
 |---|---|---|---|---|---|
 | f32 matrix products | OpenBLAS or Accelerate, each with its own blocking, or the portable GEMM: one chain over k with a multiply and an add | cuBLAS, whose kernel and split of k depend on the card, the shape and the version. GEMV kernels for few rows. Adds and scales fused into the GEMM | One chain over k from 0, or from beta times C, with one fused multiply-add per product and alpha applied to A. The schedule of the C step, without fused adds and scales | The portable GEMM with FMA: 7.75 M against 7.01 M instructions a step with OpenBLAS (table below) | Own kernel below. The same work as cuBLAS for the tiny shapes, about 3 us more for each of the 13 with k = 128 |
-| f16 matrix products on tensor cores (`--matmul f16`, LoRA on frozen weights) | none | `cublasGemmEx`, HMMA | none exists: NVIDIA does not document the order and rounding of the sums inside HMMA | none | f32 products: a rank-16 LoRA step of Qwen3-0.6B took 475 ms in f32 against 217 ms (docs/guide.md, T4). 2.2 times |
+| f16 matrix products on tensor cores (`--matmul f16`, LoRA on frozen weights) | none | `cublasGemmEx`, HMMA | none exists: NVIDIA does not document the order and rounding of the sums inside HMMA | none | f32 products: a rank-16 LoRA step of Qwen3-0.6B took 433 ms in f32 against 217 ms on a T4 (CHANGELOG). 2.0 times |
 | Sums and maxima in loops (norms, softmax, loss, bias gradients) | one value after another, per output | a row split over threads with a stride, then folded in groups of 16. Columns over warps | the order of the C step | none | one thread per output: about 1 to 6 us more for each of the 14 column sums, and 74 more launches if kernels are not joined (table below) |
 | Sums in f64 (sum of exp in softmax and loss) | f64, one after another | f64, split as above | as above | none | as above |
 | Scatter add (gradient of the token table) | rows one after another | rows split into parts, then the parts added | rows one after another, per column | none | one thread per column, about 1 to 6 us |
@@ -35,7 +35,9 @@ it, by the code that both include or by IEEE 754.
 | Dropout bits | Philox in integers | the same code | Same today | none | none |
 
 LoRA fails on the T4 by itself: its speed comes from f16 products on tensor
-cores, which have no definition, and f32 products take 2.2 times as long.
+cores, which have no definition, and a step with f32 products takes 2.0 times
+as long. The 475 ms in the guide also hold slower small sums, which defined
+bits do not need.
 The rest of the study is about the tiny GPT step in f32.
 
 ## The matrix product on both sides
