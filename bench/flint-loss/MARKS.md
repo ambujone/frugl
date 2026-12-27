@@ -48,6 +48,15 @@ each relative error is below 0.3. The hidden states of the CUDA code as C in q4
 go through all 49 layers next to those of transformers in q4. At the end the
 loss of each of the 4 rows is within 0.5 of the one of transformers.
 
+## The same check for ZAYA1.5 8B
+
+`Zyphra/ZAYA1.5-8B-Diffusion` (2026-12-09) started at 5.49 on a T4 on the same 4
+rows. frugl with the C backend and transformers read the bf16 files, both in q4.
+
+- The token ids are those of the chat template of transformers.
+- The loss of frugl before the first step is within 0.05 of transformers.
+- The 5.49 of the T4 is within 0.5 of transformers.
+
 ## The run on a T4
 
 `one_t4.py` trains the first 4 layers for 3 steps, once with all experts on the
