@@ -38,7 +38,8 @@ impl fmt::Display for InPlace {
 /// so that every kernel reads the old values. The copy can go when:
 ///
 /// - `B` is not an output and one loop kernel `W` writes it, contiguously,
-///   without accumulating and without runtime indices,
+///   without accumulating and without runtime indices. GEMMs after `W` may
+///   add to it,
 /// - no kernel after `W`, other than the copy, reads or writes `R`, so
 ///   nothing needs the old values once `W` has run,
 /// - `W` reads `R` only where it writes the same element in the same
@@ -206,13 +207,15 @@ pub(crate) fn contiguous(a: &Access, extents: &[usize], elems: usize) -> bool {
     a.index.is_none() && want == elems as isize
 }
 
-/// The one loop kernel that writes `copy.src`, if it is the only writer,
-/// comes before the copy and stores contiguously without accumulating.
+/// The one loop kernel that writes `copy.src`, if it stores contiguously
+/// without accumulating and all other writers are GEMMs between it and the
+/// copy that add to what it stored.
 /// `writers` are the kernels that write `copy.src`.
 fn writer(p: &KernelProgram, c: usize, copy: &UpdateCopy, writers: &[usize]) -> Option<usize> {
     let mut ws = writers.iter().copied().filter(|&k| k != c);
     let w = ws.next()?;
-    if ws.next().is_some() || w > c {
+    let adds = |k: usize| matches!(&p.kernels[k].body, KernelBody::Gemm(g) if g.beta == 1.0);
+    if w > c || ws.any(|k| k > c || !adds(k)) {
         return None;
     }
     let KernelBody::Loop(l) = &p.kernels[w].body else {
