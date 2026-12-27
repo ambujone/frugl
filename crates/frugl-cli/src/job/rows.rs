@@ -644,10 +644,10 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
 /// Whether the column `c` of `table` holds the names of picture files.
 fn has_pictures(table: &Table, c: usize) -> bool {
     let names = table.rows.iter().filter_map(|r| cell(&r.1[c]));
-    let names: Vec<String> = names.filter(|name| !name.is_empty()).collect();
-    let pictures = names.iter().filter(|name| super::is_picture(name)).count();
-    // A few without an ending are rows with a problem.
-    pictures * 2 > names.len()
+    let pictures = names.filter(|name| super::is_picture(name)).count();
+    // A few without an ending are rows with a problem. A text can have a
+    // column of attachments that is mostly empty.
+    pictures * 2 > table.rows.len()
 }
 
 /// The JSON object of a row's fields. An empty one is "".
