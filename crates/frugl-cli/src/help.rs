@@ -566,10 +566,12 @@ options for chat:
   --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for sample
-  In the chat, /reset starts the conversation over and /exit, or the end
-  of stdin, ends it. With --image, /image FILE shows another picture with
-  the next message. When the conversation no longer fits in T tokens,
-  its oldest exchanges are left out.
+  In the chat, /reset starts the conversation over, /help shows the
+  commands and /exit, or the end of stdin, ends it. A model that learned
+  labels or fields reads each message by itself. With --image,
+  /image FILE shows another picture with the next message. When the
+  conversation no longer fits in T tokens, its oldest exchanges are left
+  out.
 options for serve:
   --port N                     the port on 127.0.0.1 (default: 8080, or 0
                                for any free port)
