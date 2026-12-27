@@ -526,12 +526,14 @@ fn scan_column(
     });
     let d = lb.un(UnaryOp::Exp, g);
     let d = lb.reduce(ReduceOp::Sum, d);
-    let x = lb.load(x, dt, of_step);
-    let x = lb.reduce(ReduceOp::Sum, x);
+    let kept = (!solve).then(|| {
+        let x = lb.load(x, dt, of_step);
+        lb.reduce(ReduceOp::Sum, x)
+    });
 
     lb.pass(vec![k]);
     let mut s = lb.decayed(state(), d, outer.len() - 1);
-    if !solve {
+    if let Some(x) = kept {
         let b = lb.load(b, dt, of_row);
         let bx = lb.bin(BinaryOp::Mul, b, x);
         s = lb.bin(BinaryOp::Add, s, bx);
@@ -546,6 +548,8 @@ fn scan_column(
         lb.store(y, read, false);
         return lb;
     }
+    // Not through a reduction, whose sum from 0 makes a -0 a 0.
+    let x = lb.load(x, dt, of_step);
     let e = lb.bin(BinaryOp::Sub, x, read);
     lb.store(y, e, false);
     let e = lb.reduce(ReduceOp::Sum, e);

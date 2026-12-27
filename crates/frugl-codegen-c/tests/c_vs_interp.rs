@@ -1944,6 +1944,21 @@ const SHORT_SUMS: &str = "input x: f32[2,3,4,2]\n\
      %b = exp(%t) : f32[3,4,2]\n\
      output a = %a\noutput b = %b\n";
 
+/// The first step of a `decay_solve` gives its `x` as it is, so -0 stays -0
+/// and 1 / -0 is -inf.
+const MINUS_ZERO: &str = "\
+param z: f32[2,2] = zeros
+input a: f32[2,1]
+input g: f32[2]
+%z = param(z) : f32[2,2]
+%a = input(a) : f32[2,1]
+%g = input(g) : f32[2]
+%x = neg(%z) : f32[2,2]
+%y = decay_solve(%a, %a, %x, %g) : f32[2,2]
+%r = recip(%y) : f32[2,2]
+output r = %r
+";
+
 /// Scheduled for a GPU, the kernels that accumulate into memory give each
 /// element to one outer iteration. The C step gives the same bits as
 /// when scheduled for a CPU.
@@ -1970,6 +1985,13 @@ fn gpu_schedule_gives_the_same_bits() {
             &[],
         ),
         ("copies_gpu", copies, 1, 4, &[]),
+        (
+            "minus_zero_gpu",
+            text::parse(MINUS_ZERO).unwrap(),
+            1,
+            1,
+            &[],
+        ),
         ("tiny_gpt_gpu", tiny, 2, classes, &tiny_scalars),
         ("tiny_hvp_gpu", hvp, 1, classes, &[]),
         ("tiny_meta_gpu", meta, 1, classes, &tiny_scalars),
