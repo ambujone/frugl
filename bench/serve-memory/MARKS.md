@@ -57,3 +57,39 @@ A missed mark names the part that is over.
 After the load each server gets what is made to fill its memory: 64 callers that
 each send 30 MB at once and 256 that connect and send nothing. The peak with those
 counts for the first mark too.
+
+## Results
+
+Measured on 2026-12-27 on Linux with 4 processor cores and 16 GB of memory. Before is
+public main at `5b2ef20d`. After is the same load, models and options with this change.
+The plan is the sum of all lines with memory. Sizes are MiB. The peak has the 64 and
+256 callers at the end in it. Growth is that of the 30 minutes before them.
+
+| Model | Plan before | Peak before | Plan after | Peak after | Peak to plan | Growth |
+|---|---|---|---|---|---|---|
+| SLM4ALL-v1 | 10256 | 3513, killed | 869 | 791 | 0.91 | 0.2% |
+| OLMo-2-0425-1B-Instruct-Plato-v4 | 5724 | 7546, killed | 5888 | 5532 | 0.94 | 0.0% |
+| sakthai-context-0.5b-merged-v9 | 10250 | 7797 | 1393 | 1304 | 0.94 | 0.1% |
+| Chefir-1-Lite | 3707 | 3550, killed | 3881 | 3542 | 0.91 | 0.0% |
+| moe-944m-a321m-chat | 10260 | 7360, killed | 2468 | 2404 | 0.97 | -0.1% |
+| MiniIndo-1B-A100M-MoE | 2465 | 6218, killed | 2591 | 2300 | 0.89 | 0.0% |
+| Nemotron-Labs-Dory2.0-4B | 2591 | 2760, stopped | 2939 | 2736 | 0.93 | 0.0% |
+| gemma-3-270m-it-map | 837 | 4369, killed | 1044 | 835 | 0.80 | 0.0% |
+| Sico-GUI-0.8B | 1966 | 6351, killed | 2314 | 2020 | 0.87 | 0.3% |
+| Wrobel-Cwir-1.7B-v0.4 | 3471 | 6993, killed | 3625 | 3513 | 0.97 | 0.0% |
+
+Killed: the kernel ended the server while the 64 callers sent, for lack of memory. It
+shared the computer with one to three others, and its peak is that of the last look
+before. Stopped: this test ended it then, as the computer had less than 0.9 GB left.
+
+After the change all ten servers answered the next request. Every mark holds.
+
+What was over the plan before was the server: bodies of up to 32 MB from any number of
+callers, each read, copied and turned into tokens at once. What was far under it was
+the room for kept conversations, which counted as many as could ever fit. Before the
+floods SLM4ALL-v1 grew by 42% between the last two times of ten minutes and the two
+other models of one row by 12%, from the conversations that they kept.
+
+The bytes of the program and for each token of the tokenizer in the plan were measured
+on SLM4ALL-v1, sakthai, gemma-3-270m and Sico-GUI, so those four are not independent of
+the plan. The other six are.
