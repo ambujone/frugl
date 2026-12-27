@@ -1838,6 +1838,39 @@ static inline void frugl_cuda_gemm_halves(frugl_cuda_model *m, int ta, int tb, i
                      (const uint16_t *)(m->dev + b), ldb, factors + 1, (float *)(m->dev + c), ldc);
 }
 
+/* frugl_cuda_gemm_halves for a batch. */
+static inline void frugl_cuda_gemm_batch(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
+                                         int n, int k, size_t f, size_t a, int lda, long sa,
+                                         size_t b, int ldb, long sb, size_t c, int ldc, long sc)
+{
+    const float *factors = (const float *)(m->dev + f);
+    const uint16_t *pa = (const uint16_t *)(m->dev + a), *pb = (const uint16_t *)(m->dev + b);
+    float *pc = (float *)(m->dev + c);
+#if defined(FRUGL_CUDA_EMULATE)
+    long p;
+    for (p = 0; p < batch; p++)
+        frugl_cuda_hgemm(m, ta, tb, mm, n, k, factors, pa + p * sa, lda, pb + p * sb, ldb,
+                         factors + 1, pc + p * sc, ldc);
+#else
+    cublasStatus_t s;
+    /* cuBLAS documents no batched GEMM with a shared operand. */
+    int one = sa > 0 && sb > 0;
+    long p;
+    if (!frugl_cuda_blas(m))
+        return;
+    s = cublasSetPointerMode(frugl_cublas, CUBLAS_POINTER_MODE_DEVICE);
+    for (p = 0; p < (one ? 1 : batch) && s == CUBLAS_STATUS_SUCCESS; p++)
+        s = cublasGemmStridedBatchedEx(
+            frugl_cublas, tb ? CUBLAS_OP_T : CUBLAS_OP_N, ta ? CUBLAS_OP_T : CUBLAS_OP_N, n, mm, k,
+            factors, pb + p * sb, CUDA_R_16F, ldb, one ? sb : 1, pa + p * sa, CUDA_R_16F, lda,
+            one ? sa : 1, factors + 1, pc + p * sc, CUDA_R_32F, ldc, one ? sc : 1, one ? (int)batch : 1,
+            CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
+    if (s != CUBLAS_STATUS_SUCCESS)
+        frugl_cuda_fail(m, "a cuBLAS GEMM in f16 failed", cublasGetStatusString(s));
+    cublasSetPointerMode(frugl_cublas, CUBLAS_POINTER_MODE_HOST);
+#endif
+}
+
 /* frugl_cuda_gemm_halves for an f32 A, which is rounded to f16 as
  * frugl_cuda_gemm_narrow rounds it. */
 static inline void frugl_cuda_gemm_stored_b(frugl_cuda_model *m, int ta, int tb, int mm, int n,

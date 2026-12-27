@@ -314,6 +314,11 @@ int cublasSgemmStridedBatched(cublasHandle_t handle, int ta, int tb, int m, int 
 int cublasGemmEx(cublasHandle_t handle, int ta, int tb, int m, int n, int k, const void *alpha,
                  const void *a, int a_type, int lda, const void *b, int b_type, int ldb,
                  const void *beta, void *c, int c_type, int ldc, int compute, int algo);
+int cublasGemmStridedBatchedEx(cublasHandle_t handle, int ta, int tb, int m, int n, int k,
+                               const void *alpha, const void *a, int a_type, int lda, long long sa,
+                               const void *b, int b_type, int ldb, long long sb, const void *beta,
+                               void *c, int c_type, int ldc, long long sc, int batch, int compute,
+                               int algo);
 }
 
 #endif

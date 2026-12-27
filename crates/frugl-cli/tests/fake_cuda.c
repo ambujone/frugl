@@ -534,3 +534,10 @@ int cublasGemmEx(void *handle, int ta, int tb, int m, int n, int k, const void *
 {
     return give(a), give(b), give(c), gemm();
 }
+int cublasGemmStridedBatchedEx(void *handle, int ta, int tb, int m, int n, int k,
+                               const void *alpha, ptr a, int at, int lda, long long sa, ptr b,
+                               int bt, int ldb, long long sb, const void *beta, ptr c, int ct,
+                               int ldc, long long sc, int count, int compute, int algorithm)
+{
+    return give(a), give(b), give(c), gemm();
+}
