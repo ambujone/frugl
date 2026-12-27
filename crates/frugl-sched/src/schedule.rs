@@ -2767,7 +2767,7 @@ impl Sched<'_> {
                 ew_view(out)
             }
             // The sums go on in the accumulator's buffer, or in a copy of it
-            // if something else reads it.
+            // if something else may still read it.
             Op::MatMulAdd { .. } => {
                 let acc = (self.dying_temp(n.args[2], &args[2]))
                     .unwrap_or_else(|| self.materialize(&args[2], ty, &src, "matmul_add"));
