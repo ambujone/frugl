@@ -6,7 +6,7 @@
 mod tools;
 
 use frugl_train::{
-    COptions, Device, End, Feed, Message, NewOptions, Role, RunOptions, Source, Template,
+    COptions, Device, End, Feed, Log, Message, NewOptions, Role, RunOptions, Source, Template,
     Tokenizer, Trainer, Weights, hf_program,
 };
 use std::path::PathBuf;
@@ -195,6 +195,41 @@ fn short_conversations_take_a_shorter_step() {
     assert_eq!(got, want);
     assert!(got.iter().all(|l| l.tokens < 2 * 128));
     assert_eq!(native.unwrap().env.params, interp.unwrap().env.params);
+}
+
+/// The evaluation computes only the tokens of the held-out rows and the
+/// logits that count. It gives the bits that all `T` tokens give, in the
+/// interpreter and in C.
+#[test]
+fn short_held_out_rows_take_a_shorter_evaluation() {
+    let whole = trainer("whole", 128);
+    let mut cut = trainer("cut", 128);
+    let fit = cut.fit(None).unwrap();
+    cut.add_short_steps(&program(128), &fit, 0).unwrap();
+    let e = whole.eval.as_ref().unwrap();
+    let tokens = |t: &Trainer| t.eval_batches(e)[0].idx.len();
+    assert!(tokens(&cut) < tokens(&whole));
+    let vals = |t: &Trainer, opts: Option<&COptions>| {
+        let (mut vals, o) = (Vec::new(), RunOptions::new(4, 2));
+        let log = |l: &Log| vals.extend(l.val.map(f64::to_bits));
+        match opts {
+            None => drop(t.run::<f32>(o, log).unwrap()),
+            Some(opts) => drop(t.run_c(&t.build_c(opts).unwrap(), o, log).unwrap()),
+        }
+        vals
+    };
+    let want = vals(&whole, None);
+    assert!(!want.is_empty());
+    assert_eq!(vals(&cut, None), want);
+    if !have_cc() {
+        eprintln!("skipped the C evaluation, no `cc` found");
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    assert_eq!(vals(&cut, Some(&opts)), want);
 }
 
 /// A loss that weighs each target by `batch.adv` reads the weights of the

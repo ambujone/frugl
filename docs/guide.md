@@ -2530,8 +2530,9 @@ that saves more time than compiling it takes and prints the lengths. These
 steps share the memory of the step for T, so the plan and the budget stay as
 they are. `lines` data works the same way. For the replies of
 [GRPO](#training-with-a-reward-grpo) frugl picks up to 5 lengths from your
-prompts and the most tokens of a reply. Evaluation still pads each row to T. So
-does a program with dropout or without a causal mask.
+prompts and the most tokens of a reply. With causal attention, evaluation reads
+only as many tokens as your longest held-out row needs. A step with dropout or
+without a causal mask reads rows of T tokens.
 
 Download the model's files to `examples/chat`, then talk to the model,
 fine-tune it and talk to the result:

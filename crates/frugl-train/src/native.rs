@@ -1169,10 +1169,11 @@ impl Trainer {
         let waiting = waiting_in(step, at);
         let beside_cache = beside_cache(step);
         let kv = self.kv.as_ref().ok().filter(|_| text);
-        let mut graphs = vec![&self.fwd];
+        let evaluates = self.evaluates();
+        let mut graphs = vec![evaluates];
         graphs.extend(kv.iter().flat_map(|kv| [&kv.prefill, &kv.step]));
         let plans = frugl_plan::each(&graphs, |&g| {
-            let room = match std::ptr::eq(g, &self.fwd) {
+            let room = match std::ptr::eq(g, evaluates) {
                 true => &waiting,
                 false => &beside_cache,
             };
@@ -1186,7 +1187,7 @@ impl Trainer {
         // sampler without a KV cache reads them from this model.
         let cut = ((self.kv.is_ok() || !text) && fwd.1.layout.transient_bytes > at.transient_bytes)
             .then(|| {
-                let mut loss = self.inexact.as_ref().unwrap_or(&self.fwd).clone();
+                let mut loss = self.inexact.as_ref().unwrap_or(evaluates).clone();
                 loss.outputs.retain(|o| o.name != LOGITS);
                 let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
                 // It also drops what only the logits needed.
@@ -1904,7 +1905,8 @@ impl Trainer {
 
     /// The loss and the logits of the compiled forward model on `batch`,
     /// with the params of `env`, like [`Trainer::forward`] in the
-    /// interpreter.
+    /// interpreter. After [`Trainer::add_short_steps`] the compiled model may
+    /// only evaluate, on shorter rows and without logits.
     pub fn forward_c(
         &self,
         c: &Compiled,
@@ -4976,7 +4978,13 @@ impl Engine for Native<'_> {
             let grams = self.t.input_grams(batch)?;
             sum += match self.c.second {
                 Some(_) => self.eval_split(batch, &grams)?,
-                None => self.tokens.run(&mut self.fwd, batch, &[], &grams)?,
+                None => {
+                    let counted = match batch {
+                        Inputs::Tokens(b) => replies::of_batch(self.t.evaluates(), b)?,
+                        Inputs::Columns(_) => Vec::new(),
+                    };
+                    (self.tokens).run(&mut self.fwd, batch, &counted, &grams)?
+                }
             };
         }
         Ok(sum / batches.len() as f64)
