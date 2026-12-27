@@ -413,7 +413,7 @@ fn refusals_have_the_words_the_page_looks_for() {
         r#""rope_scaling": {"rope_type": "yarn"}"#,
     ));
     assert!(
-        e.starts_with("`rope_scaling.rope_type` is yarn, which"),
+        e.starts_with("`rope_scaling.rope_type` is yarn without `factor`, which"),
         "{e}"
     );
     let wide = config.replace(
