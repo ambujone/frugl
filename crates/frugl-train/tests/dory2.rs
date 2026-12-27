@@ -8,6 +8,7 @@
 //! from a formula that the script and this test share, so no weights file
 //! is kept. The test writes them under the names of the files on the Hub.
 
+use frugl_ir::Op;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
@@ -167,6 +168,10 @@ fn the_cache_gives_the_logits_of_the_whole_text_for_each_number_of_loops() {
         let kv = t.kv.as_ref().unwrap();
         assert!(kv.recurrent);
         assert_eq!(kv.step.states.len(), 4 * (1 + loops) + 2);
+        // Each scan adds the product of the token to its state in one op.
+        let sums = (kv.step.updates.iter())
+            .filter(|u| matches!(kv.step.node(u.value).op, Op::MatMulAdd { .. }));
+        assert_eq!(sums.count(), 2 + loops);
         steps_give_the_forward_logits::<f32>(&t, &params);
         steps_give_the_forward_logits::<f64>(&t, &params);
         println!("{loops} loops");
