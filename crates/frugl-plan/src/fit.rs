@@ -310,6 +310,16 @@ impl Fit {
         (l.persistent_bytes.saturating_add(work)).saturating_add(self.outside)
     }
 
+    /// The bytes of the params that the GPU holds. The computer has them in its
+    /// memory from their load until the first step, next to what waits there.
+    pub fn loaded_bytes(&self) -> u64 {
+        let p = &self.program;
+        let held = p.persistent.iter().filter(|b| !p.host.contains(b));
+        let params = held.map(|&b| p.buffer(b));
+        let params = params.filter(|b| b.kind == BufKind::Param);
+        params.map(|b| b.bytes()).sum()
+    }
+
     /// The most bytes that every plan of the step has live in a kernel of the
     /// updates: the values of the update of that param, those that all the
     /// updates share, the scalars and the outputs.
