@@ -62,10 +62,10 @@ frugl serve reviews/job.frugl --load reviews/learned.safetensors --tokenizer rev
 ```
 
 **Put it in [Ollama](https://ollama.com/download).** It got 466 of the 500 right there.
+If Ollama runs, the export gives it the model. If not, it prints the line that does.
 
 ```
 frugl export reviews/job.frugl --load reviews/learned.safetensors --merge-lora --ollama -o reviews.gguf
-ollama create reviews -f reviews.Modelfile
 ollama run reviews "The battery died after two days."
 ```
 

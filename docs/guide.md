@@ -3786,7 +3786,8 @@ files of 530 MB, 812 MB and 1.5 GB.
 
 GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3, also
 with a mixture of experts, Qwen 3.5 and Gemma 3. With `--gguf` it writes the matrices
-in f16 and the norms in f32, under llama.cpp's names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
+in f16 and the norms in f32, under llama.cpp's names, as llama.cpp's
+`convert_hf_to_gguf.py` does with `--outtype f16`.
 SmolLM2-135M-Instruct gives the same tensors, tokens and merges, byte for
 byte, as Ollama's `smollm2:135m`. So does Qwen2.5-0.5B-Instruct, compared with
 the f16 file of `bartowski/Qwen2.5-0.5B-Instruct-GGUF`. Gemma 3 270M gives the same tensors

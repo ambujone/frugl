@@ -754,7 +754,7 @@ options for export:
   --gguf                       write -o FILE as a GGUF file instead, with
                                the config, tokenizer and chat template
                                next to the FILE of `model ... from FILE`,
-                               for llama.cpp, Ollama and LM Studio. The
+                               for llama.cpp and Ollama. The
                                model must be a Llama, a Qwen2.5, a Qwen3,
                                a Qwen3 MoE, a Qwen 3.5 or a Gemma 3 and the
                                file must hold only its tensors, as with
