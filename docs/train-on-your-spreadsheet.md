@@ -20,7 +20,11 @@ write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is
 |---|---|---|
 | sort texts into categories | the text and its category | `frugl new mail.csv --job labels -o mail` |
 | pull fields out of texts | the text and a column for each field | `frugl new orders.csv --job fields --text mail --label customer --label item -o orders` |
+| pull fields out of scans and photos | the name of the picture and a column for each field | `frugl new receipts --job fields -o my-receipts` |
 | answer questions | the question and its answer | `frugl new faq.csv --job answers -o faq` |
+
+For scans and photos `receipts` is a folder with your PNG and JPEG files and
+[one table of the right answers](guide.md#train-on-your-scanned-pages).
 
 The first line of the file has the names of the columns. `--text` names the one
 with the text and `--label` the one to learn. Leave them out and frugl finds them or prints the command to
