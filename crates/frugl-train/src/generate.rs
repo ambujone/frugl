@@ -2,10 +2,11 @@
 //! that the caller keeps between replies.
 
 use crate::chat::End;
-use crate::guess::Guesser;
+use crate::guess::{Guesser, Pace};
 use crate::kv::GUESSES;
 use crate::sample::{check_numbers, pick, pick_at};
 use crate::{Device, Feed, Guide, Kv, Logits, Placed, Rng};
+use std::time::Instant;
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -205,6 +206,8 @@ pub struct Context {
     /// The tokens of the last reply that were guessed right and those that
     /// were guessed wrong.
     guessed: [usize; 2],
+    /// What reading guesses ahead costs on this machine.
+    pace: Pace,
 }
 
 /// A copy of the cache of a conversation, which [`Context::turn`] made.
@@ -263,6 +266,7 @@ impl Context {
             parked: Vec::new(),
             base: None,
             guessed: [0; 2],
+            pace: Pace::default(),
         }
     }
 
@@ -838,12 +842,14 @@ impl Context {
                 if !unsure
                     && last + GUESSES < self.t
                     && let Some(g) = &mut guesser
-                    && let Some(guess) = g.next(&self.tokens, guide.as_deref_mut())
+                    && let Some(guess) = g.next(&self.tokens, guide.as_deref_mut(), &self.pace)
                 {
                     // It writes the positions after the last token too, and
                     // the next step or check writes them again before any
                     // reads them.
+                    let begin = Instant::now();
                     let rows = logits.check(&[&[next], &guess[..]].concat(), last)?;
+                    self.pace.checked(begin.elapsed());
                     self.fed = self.tokens.len();
                     let mut rows = rows.into_iter();
                     let after = rows.next().expect("a check gives the logits of a step");
@@ -861,7 +867,8 @@ impl Context {
                     // say or a guess is worth a check, each token fed alone.
                     // The token that ends it is not fed, like the last one of
                     // a reply that takes all its tokens.
-                    let (tokens, fed) = (&mut self.tokens, &mut self.fed);
+                    let (tokens, fed, pace) = (&mut self.tokens, &mut self.fed, &self.pace);
+                    let begin = Instant::now();
                     logits.steps(next, last, self.classes, draw, rng, free, &mut |k| {
                         *fed = tokens.len();
                         if stops.contains(&k) {
@@ -878,10 +885,13 @@ impl Context {
                         let same = at == guide.as_ref().map(|g| g.at());
                         guessed = same
                             && tokens.len() + GUESSES <= self.t
-                            && (guesser.as_mut())
-                                .is_some_and(|g| g.next(tokens, guide.as_deref_mut()).is_some());
+                            && guesser.as_mut().is_some_and(|g| {
+                                g.next(tokens, guide.as_deref_mut(), pace).is_some()
+                            });
                         same && !guessed
                     })?;
+                    self.pace
+                        .stepped(begin.elapsed(), self.tokens.len() - 1 - last);
                     if end == End::Stop {
                         break 'reply;
                     }

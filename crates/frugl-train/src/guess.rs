@@ -13,10 +13,15 @@
 //! tokens. Every guess is compared with what the reply then says, also the
 //! ones that were not read ahead. So a kind of guess that fails is not read
 //! ahead until it is right again, and free text costs nothing.
+//!
+//! What a check costs differs between machines, so it is timed against the
+//! steps where the model runs (see [`Pace`]). That decides how many tokens are
+//! read ahead and never which token a reply has.
 
 use crate::Guide;
 use crate::kv::GUESSES;
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// The fewest tokens that have to be the same before a guess and the most
 /// that are compared.
@@ -26,8 +31,9 @@ const MOST: usize = 8;
 /// The most earlier places that are compared for one guess.
 const PLACES: usize = 32;
 
-/// The guesses are read ahead if as many of them are expected to be right. A
-/// pass over four tokens then writes two and takes less time than two steps.
+/// The guesses are read ahead if as many of them are expected to be right, or
+/// more where a check takes longer than two steps (see [`Pace`]). A pass over
+/// four tokens then writes two and takes less time than two steps.
 const WORTH: f32 = 1.0;
 
 /// How much a new guess counts in the average of its kind.
@@ -36,6 +42,51 @@ const NEW: f32 = 0.25;
 /// The kind of a guess that the schema makes. The others are how many tokens
 /// more than [`LEAST`] are the same.
 const FORCED: usize = MOST - LEAST + 1;
+
+/// The checks that are timed before their time counts, since the first ones
+/// touch memory for the first time.
+const TIMED: usize = 3;
+
+/// The fewest steps in a row whose time counts, since a GPU has some queued.
+const RUN: usize = 8;
+
+/// Steps shorter than this are not compared with checks: most of their time
+/// is not the model's.
+const SHORT: Duration = Duration::from_millis(1);
+
+/// The shortest times of a check and of a step so far. They are of the
+/// machine and the model, so all replies of a [`crate::Context`] share them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Pace {
+    check: Option<Duration>,
+    checks: usize,
+    step: Option<Duration>,
+}
+
+impl Pace {
+    pub fn checked(&mut self, time: Duration) {
+        self.checks += 1;
+        self.check = Some(self.check.map_or(time, |t| t.min(time)));
+    }
+
+    /// Counts `n` steps in a row that took `time`.
+    pub fn stepped(&mut self, time: Duration, n: usize) {
+        if n >= RUN {
+            let time = time / n as u32;
+            self.step = Some(self.step.map_or(time, |t| t.min(time)));
+        }
+    }
+
+    /// The right tokens that a check has to be expected to give.
+    fn worth(&self) -> f32 {
+        match (self.check, self.step) {
+            (Some(check), Some(step)) if self.checks >= TIMED && step >= SHORT => {
+                WORTH.max(check.as_secs_f32() / step.as_secs_f32() - 1.0)
+            }
+            _ => WORTH,
+        }
+    }
+}
 
 /// A guess that the reply was not compared with yet.
 #[derive(Debug)]
@@ -74,14 +125,19 @@ impl Guesser {
 
     /// The [`GUESSES`] tokens that may follow `tokens`, if they are worth
     /// reading ahead. Call it after each token or only after some.
-    pub fn next(&mut self, tokens: &[u32], guide: Option<&mut Guide>) -> Option<Vec<u32>> {
+    pub fn next(
+        &mut self,
+        tokens: &[u32],
+        guide: Option<&mut Guide>,
+        pace: &Pace,
+    ) -> Option<Vec<u32>> {
         self.learn(tokens);
         let forced = guide.map_or_else(Vec::new, Guide::forced);
         let (kind, mut guess) = match forced.is_empty() {
             false => (FORCED, forced),
             true => self.look_up(tokens)?,
         };
-        let worth = self.right[kind] * guess.len() as f32 >= WORTH;
+        let worth = self.right[kind] * guess.len() as f32 >= pace.worth();
         if worth || self.open.is_none() {
             self.open = Some(Open {
                 kind,
@@ -162,7 +218,7 @@ mod tests {
         let mut at = 0;
         while at < text.len() {
             let mut n = 0;
-            if let Some(guess) = g.next(&tokens, None) {
+            if let Some(guess) = g.next(&tokens, None, &Pace::default()) {
                 asked += 1;
                 n = guess
                     .iter()
@@ -195,6 +251,23 @@ mod tests {
     fn guesses_that_fail_are_not_read_ahead() {
         let text: Vec<u32> = (0..100).flat_map(|i| [1, 2, 3, 100 + i]).collect();
         assert_eq!(count(&[], &text), (0, 0));
+    }
+
+    /// Where a check takes as long as five steps no three guesses pay, and
+    /// where it takes as long as two all that are expected to do.
+    #[test]
+    fn a_slow_check_is_not_used() {
+        let ms = Duration::from_millis;
+        let mut pace = Pace::default();
+        pace.stepped(ms(80), 8);
+        pace.stepped(ms(1), 2);
+        pace.checked(ms(900));
+        pace.checked(ms(50));
+        assert_eq!(pace.worth(), WORTH);
+        pace.checked(ms(60));
+        assert_eq!(pace.worth(), 4.0);
+        pace.checked(ms(15));
+        assert_eq!(pace.worth(), WORTH);
     }
 
     /// The last of the longest runs is the one that is gone on with.
