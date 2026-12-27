@@ -616,6 +616,12 @@ impl Params {
         };
         Ok(Some(Param { values, stored }))
     }
+
+    /// Takes the param `name`, which must be there and have `shape`.
+    pub(crate) fn need(&mut self, name: &str, shape: &[usize]) -> Result<Param<'_>, String> {
+        (self.take("param", name, shape)?)
+            .ok_or_else(|| format!("the model file has no param `{name}`"))
+    }
 }
 
 /// What takes the values of a param to store them.
@@ -670,7 +676,7 @@ impl Param<'_> {
         }
     }
 
-    fn into_data(self) -> Result<SavedData, String> {
+    pub(crate) fn into_data(self) -> Result<SavedData, String> {
         match self.values {
             Taken::Data(d) if self.stored.is_empty() => Ok(d),
             Taken::File(st, tensors) if self.stored.is_empty() => read_param(st, tensors),

@@ -3009,7 +3009,7 @@ fn sampler_names(models: &[KernelProgram]) -> Vec<(&'static str, &'static [&'sta
 }
 
 /// `g` with its params stored as `weights`, and the program and plan of it
-/// that [`run_once`] runs on `device`.
+/// that [`with_graph`] runs on `device`.
 pub(crate) fn plan_once(
     g: &Graph,
     device: Device,
@@ -3020,17 +3020,20 @@ pub(crate) fn plan_once(
     Ok((g, p, plan))
 }
 
-/// Compiles `g` for `device`, runs it once on `inputs` with `params`, all of
-/// which it needs, stored as `weights`, and gives its output.
-pub(crate) fn run_once(
+/// Runs a graph on the values of its inputs, in order, and gives its output.
+pub(crate) type RunGraph<'a> = dyn FnMut(&[Values]) -> Result<Vec<f32>, String> + 'a;
+
+/// Compiles `g` for `device` and calls `f` with what runs it with `params`, all
+/// of which it needs, stored as `weights`.
+pub(crate) fn with_graph<R>(
     g: &Graph,
     mut params: Params,
-    inputs: Vec<(&'static str, Values)>,
     opts: &COptions,
     device: Device,
     weights: Weights,
     compiling: Compiling,
-) -> Result<Vec<f32>, String> {
+    f: impl FnOnce(&mut RunGraph) -> Result<R, String>,
+) -> Result<R, String> {
     check_device(device)?;
     let (g, p, plan) = plan_once(g, device, weights)?;
     let (lib, ..) = load(
@@ -3043,20 +3046,21 @@ pub(crate) fn run_once(
         compiling,
     )?;
     let arena = Rc::new(Arena::new(lib.arena_bytes(ONCE)?)?);
-    let names: Vec<&str> = inputs.iter().map(|i| i.0).collect();
+    let names: Vec<&str> = g.inputs.iter().map(|i| i.name.as_str()).collect();
     let mut m = Model::new(&lib, device, ONCE, &p, &arena, &names)?;
     for (i, (x, ty, _)) in persistents(&g).enumerate() {
         let Persistent::Param(k) = x else { break };
-        let name = &g.params[k as usize].name;
-        let mut f = m.fill(&p, i, ty.elems())?;
-        let value = params.take("param", name, &ty.shape)?;
-        let value = value.ok_or_else(|| format!("the model file has no param `{name}`"))?;
-        value.store(&mut f)?;
-        f.finish()?;
+        let mut to = m.fill(&p, i, ty.elems())?;
+        params
+            .need(&g.params[k as usize].name, &ty.shape)?
+            .store(&mut to)?;
+        to.finish()?;
     }
-    let data: Vec<Input> = inputs.iter().map(|(_, v)| v.into()).collect();
-    m.run(&data)?;
-    Ok(m.output_data(0).to_vec())
+    f(&mut |inputs| {
+        let data: Vec<Input> = inputs.iter().map(Input::from).collect();
+        m.run(&data)?;
+        Ok(m.output_data(0).to_vec())
+    })
 }
 
 /// What to call just before a step compiles. The functions that take one from

@@ -3,8 +3,12 @@
 
 use crate::encoder::Values;
 use crate::learned::same_file;
+use crate::native::{RunGraph, with_graph};
 use crate::safetensors::{SafeTensors, TensorInfo, bf16_to_f32, f16_to_f32};
-use frugl_ir::{DType, Graph, NodeId, Op, TensorType, contiguous_strides};
+use crate::{COptions, Device, Params, Trainer, Weights, dtypes, rows_of, set, store};
+use frugl_autodiff::StepOptions;
+use frugl_interp::{Env, Tensor, eval_graph, round_values};
+use frugl_ir::{DType, Graph, NodeId, Op, Persistent, TensorType, contiguous_strides};
 use std::path::Path;
 
 impl Values {
@@ -450,6 +454,73 @@ fn read_values(
             at / width
         )),
         None => Ok(values),
+    }
+}
+
+impl Trainer {
+    /// The values that `g`, a part of [`Trainer::fwd`] with one output, gives for
+    /// every row of the safetensors file `path`, which needs only the columns that
+    /// `g` reads, and how many rows it has. The rows run in batches of the
+    /// program's size. If the last one is not full the first rows of the file
+    /// fill it, and what `g` gives for them again is left out. The frozen params
+    /// are stored as `weights`, as in training. It runs compiled for the device
+    /// in `on` or without one in the interpreter.
+    pub fn each_row(
+        &self,
+        g: &Graph,
+        path: &Path,
+        mut params: Params,
+        weights: Weights,
+        on: Option<(&COptions, Device)>,
+        compiling: impl FnOnce(),
+    ) -> Result<(Vec<f32>, usize), String> {
+        let types: Vec<(String, TensorType)> = (g.inputs.iter())
+            .map(|i| {
+                let name = i.name.strip_prefix("batch.").unwrap_or(&i.name);
+                (name.to_string(), i.ty.clone())
+            })
+            .collect();
+        let all = Columns::read(path, &columns(g, &types))?;
+        let frozen = StepOptions {
+            frozen: self.frozen.clone(),
+            ..StepOptions::default()
+        };
+        let g = store(
+            g.clone(),
+            &dtypes(&[&self.step, &self.fwd], &frozen, weights),
+        );
+        let (b, n) = (self.shape[0], all.len());
+        let each = |run: &mut RunGraph| {
+            let mut out = Vec::new();
+            for first in (0..n).step_by(b) {
+                let rows: Vec<usize> = (first..first + b).map(|r| r % n).collect();
+                let y = run(&all.batch(&rows));
+                let y = y.map_err(|e| rows_of(&rows, &path.display().to_string(), &e))?;
+                out.extend(&y[..y.len() / b * b.min(n - first)]);
+            }
+            Ok((out, n))
+        };
+        if let Some((opts, device)) = on {
+            let compiling = Box::new(compiling);
+            return with_graph(&g, params, opts, device, Weights::F32, compiling, each);
+        }
+        let mut env = Env::<f32>::try_from_fn(&g, |p, ty, _| {
+            let Persistent::Param(k) = p else {
+                return Err("internal error: a forward graph has a state".into());
+            };
+            let x = params.need(&g.params[k as usize].name, &ty.shape)?;
+            let x = round_values(ty.dtype, x.into_data()?.into_f32());
+            Ok::<_, String>(Tensor::new(ty.shape.clone(), x))
+        })?;
+        each(&mut |inputs| {
+            for (i, v) in g.inputs.iter().zip(inputs) {
+                set(&g, &mut env, &i.name, i.ty.shape.clone(), &v.to_f64())?;
+            }
+            Ok(eval_graph(&g, &mut env)
+                .map_err(|e| e.0)?
+                .swap_remove(0)
+                .data)
+        })
     }
 }
 
