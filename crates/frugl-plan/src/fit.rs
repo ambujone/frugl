@@ -1251,7 +1251,14 @@ impl<'a> Planner<'a> {
     /// Computes what [`Planner::work`] keeps.
     fn count(&self, k: usize, s: Store) -> u64 {
         let p = &self.plans[k];
-        let mut g = rewrite_mapped(self.step(p.pieces).0, &p.marks, &p.twice, self.target).0;
+        let mut g = rewrite_mapped(
+            self.step(p.pieces).0,
+            &p.marks,
+            &p.twice,
+            false,
+            self.target,
+        )
+        .0;
         if let Some(d) = s.activations {
             g = lower(&g, d).0;
         }
@@ -1374,7 +1381,12 @@ impl<'a> Planner<'a> {
             let least = each(&new, |&k| {
                 let bound = self.bounds[self.plans[k].pieces as usize].as_ref();
                 let bound = bound.expect("the bound of its step is made");
-                bound.transient(&self.plans[k].marks, &self.plans[k].twice, activations)
+                bound.transient(
+                    &self.plans[k].marks,
+                    &self.plans[k].twice,
+                    false,
+                    activations,
+                )
             });
             let keys = new.into_iter().map(|k| (k, activations));
             self.transient.extend(keys.zip(least));
@@ -1397,7 +1409,7 @@ impl<'a> Planner<'a> {
             let p = &self.plans[k];
             let bound = self.bounds[p.pieces as usize].as_ref();
             let bound = bound.expect("the bound of its step is made");
-            bound.close(&p.marks, &p.twice, activations, self.target)
+            bound.close(&p.marks, &p.twice, false, activations, self.target)
         });
         self.close.extend(new.into_iter().zip(close));
     }
@@ -1714,7 +1726,7 @@ fn persistent_bytes(g: &Graph) -> u64 {
 /// says in lower precision.
 fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitError> {
     let recompute = &known.recompute;
-    let graph = rewrite_mapped(g, &known.marks, &known.twice, target).0;
+    let graph = rewrite_mapped(g, &known.marks, &known.twice, false, target).0;
     let recomputed = graph
         .nodes
         .iter()
