@@ -7,6 +7,7 @@ mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
 use crate::{hub, shell_arg, tune};
+use frugl_train::Rng;
 use frugl_train::json::Json;
 use rows::{Bad, Found, Over, Row};
 use std::collections::{HashMap, HashSet};
@@ -707,31 +708,43 @@ fn label_table(rows: &[Row]) -> Vec<String> {
 }
 
 /// The rows to keep back. One that asks the same as another is never among
-/// them, as the model learns the other. Each label has about the same share
-/// of them as of all rows, and keeps half its rows or more for training.
+/// them, as the model learns the other.
 fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
-    let mut of_label: HashMap<&str, usize> = HashMap::new();
-    for r in rows {
-        *of_label.entry(&r.answer).or_default() += 1;
-    }
     let n = rows.len();
     let most = (n / 10).max(KEPT.0.min(n / 5)).min(KEPT.1);
-    let mut once = shuffled(asked_once(rows.iter().map(|r| &r.key)));
-    if o.job == Job::Labels {
-        // How far into its label each row is, so that the first ones of all
-        // rows have as much of every label.
-        let mut taken: HashMap<&str, usize> = HashMap::new();
-        let mut part = vec![0.0; n];
-        for &i in &once {
-            let label = rows[i].answer.as_str();
-            let taken = taken.entry(label).or_default();
-            part[i] = (*taken as f64 + 0.5) / of_label[label] as f64;
-            *taken += 1;
-        }
-        once.retain(|&i| part[i] < 0.5);
-        once.sort_by(|&a, &b| part[a].total_cmp(&part[b]));
+    let once = shuffled(asked_once(rows.iter().map(|r| &r.key)));
+    let labels: Vec<&str> = rows.iter().map(|r| &r.answer[..]).collect();
+    match o.job {
+        Job::Labels => fair_part(once, &labels, most),
+        _ => once.into_iter().take(most).collect(),
     }
-    once.into_iter().take(most).collect()
+}
+
+/// About `most` of the rows `once`, which are in a random order. Every row has
+/// the same chance, or the score would not be that of new texts: a file can
+/// have many labels with a few rows each and the model is often wrong on them.
+/// So this takes every k-th row in the order of the `labels`, from a random
+/// one of the first k. Each label then has its share, to the next whole row.
+fn fair_part(mut once: Vec<usize>, labels: &[&str], most: usize) -> HashSet<usize> {
+    let most = most.min(once.len() / 2);
+    let mut order: Vec<&str> = once.iter().map(|&i| labels[i]).collect();
+    order.sort_unstable();
+    let every = once.len() as f64 / most.max(1) as f64;
+    // With the 1 the examples of the docs keep the rows of their scores.
+    let start = Rng(once.len() as u64 + 1).uniform();
+    let mut take: HashMap<&str, usize> = HashMap::new();
+    for i in 0..most {
+        let at = ((start + i as f64) * every) as usize;
+        *take.entry(order[at.min(order.len() - 1)]).or_default() += 1;
+    }
+    once.retain(|&i| match take.get_mut(labels[i]) {
+        Some(left) if *left > 0 => {
+            *left -= 1;
+            true
+        }
+        _ => false,
+    });
+    once.into_iter().collect()
 }
 
 /// The system message of a job on rows that have none.
@@ -1210,6 +1223,57 @@ mod tests {
             .collect();
         let say = same_labels(&mut rows);
         (rows.into_iter().map(|r| r.answer).collect(), say)
+    }
+
+    /// How many rows of each label are kept back, for labels with that many.
+    fn kept(rows: &[(&str, usize)], most: usize) -> HashMap<String, usize> {
+        let labels: Vec<&str> = (rows.iter())
+            .flat_map(|&(l, n)| std::iter::repeat_n(l, n))
+            .collect();
+        let mut kept = HashMap::new();
+        for i in fair_part(shuffled((0..labels.len()).collect()), &labels, most) {
+            *kept.entry(labels[i].to_string()).or_default() += 1;
+        }
+        kept
+    }
+
+    /// 12 of 100 rows have a label with only 20 rows. If none of them were kept
+    /// back a model that is wrong on all of them would get a perfect score.
+    #[test]
+    fn rows_of_rare_labels_are_tested_too() {
+        let rare: Vec<String> = (0..60).map(|i| format!("rare {i}")).collect();
+        let mut rows: Vec<(&str, usize)> = vec![("a", 5000), ("z", 3800)];
+        rows.extend(rare.iter().map(|l| (&l[..], 20)));
+        let kept = kept(&rows, 200);
+        let common = kept["a"] + kept["z"];
+        assert_eq!(kept.values().sum::<usize>(), 200);
+        assert!((23..=25).contains(&(200 - common)), "{kept:?}");
+    }
+
+    /// The scores in docs/own-your-ai.md and examples/requests are of models
+    /// that did not learn these rows.
+    #[test]
+    fn the_examples_keep_the_same_rows_back() {
+        let reviews = kept(&[("happy", 39), ("unhappy", 21)], 12);
+        assert_eq!((reviews["happy"], reviews["unhappy"]), (8, 4));
+        let rows = [
+            ("calendar", 40, 4),
+            ("email", 39, 4),
+            ("home", 27, 3),
+            ("list", 16, 1),
+            ("news", 21, 2),
+            ("play", 40, 4),
+            ("question", 40, 4),
+            ("recipe", 12, 1),
+            ("weather", 19, 2),
+        ];
+        let requests = kept(&rows.map(|r| (r.0, r.1)), 25);
+        for (label, _, want) in rows {
+            assert_eq!(requests[label], want, "{label}");
+        }
+        // Rows that ask the same as others leave few to choose from.
+        assert_eq!(kept(&[("a", 2), ("b", 2)], 20).values().sum::<usize>(), 2);
+        assert!(kept(&[("a", 1)], 20).is_empty());
     }
 
     #[test]
