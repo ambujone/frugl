@@ -3,7 +3,9 @@
 `run.py` gives eight coding agents and fourteen uses of an SDK or a framework a
 task of ten tool calls. It starts them with the lines of
 [docs/coding-agents.md](../../docs/coding-agents.md) and records what they send
-and get. The marks and results are in [MARKS.md](MARKS.md).
+and get. A script writes the replies in place of the model, so each run tests
+the client and the server and not the model. The marks and results are in
+[MARKS.md](MARKS.md).
 
 Install the clients in a folder of their own:
 
