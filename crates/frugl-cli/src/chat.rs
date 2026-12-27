@@ -469,6 +469,11 @@ fn talk(
     // The messages since the last /reset and the most between two.
     let (mut since, mut most) = (0, 0);
     loop {
+        // Not before the next message, which would drop the picture for it.
+        if alone && since > 0 {
+            dialog.reset();
+            since = 0;
+        }
         if terminal {
             print!("> ");
             out.flush().map_err(io)?;
@@ -507,10 +512,6 @@ fn talk(
                 }
             }
         };
-        if alone {
-            dialog.reset();
-            since = 0;
-        }
         asked += 1;
         since += 1;
         most = most.max(since);
