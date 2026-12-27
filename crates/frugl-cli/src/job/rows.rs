@@ -559,7 +559,10 @@ fn no_table(o: &Options, what: &str) -> String {
             "{data} {what} and frugl needs questions with their answers. It reads a table (CSV) \
              like this:\n  question,answer\n  \"Is it late?\",\"Why, it is always tea time.\"\n\
              A model learns the voice of a text from answers in that voice. --job tiny learns to \
-             go on with a text in a .txt file and does not chat"
+             go on with a text in a .txt file and does not chat. Questions about a text of some \
+             pages need no training:\n  frugl chat Nanbeige/Nanbeige4.3-3B --weights q4 --system \
+             \"$(cat {})\"",
+            file_arg(data)
         ),
         Job::Tiny => format!(
             "{data} {what}. For questions with their answers it needs the columns question and \
@@ -729,6 +732,15 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
         }
     };
     let what = format!("frugl cannot tell which column of {} {what}", o.data);
+    // A guess would teach a language model the number of a customer.
+    if text.is_none() && of_numbers(table) {
+        return Err(format!(
+            "{} is a table of numbers and short words and has no column with texts, which this job \
+             reads. A small model of numbers learns from such a table: \
+             https://github.com/ambujone/frugl/blob/main/docs/guide.md#from-a-csv-table-to-a-model",
+            o.data
+        ));
+    }
     // The command keeps the column that is known.
     let name = |c: usize| names[c].clone();
     let known = Options {
@@ -737,6 +749,22 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
         ..o.clone()
     };
     Err(ask(&known, table, &what))
+}
+
+/// Whether `table` is wide, several of its columns are numbers and no cell has more than two
+/// words.
+fn of_numbers(table: &Table) -> bool {
+    let cells = |c: usize| table.rows.iter().filter_map(move |r| cell(&r.1[c]));
+    let number = |c: &usize| {
+        let mut some = cells(*c).filter(|t| !t.is_empty()).peekable();
+        some.peek().is_some() && some.all(|t| t.parse::<f64>().is_ok())
+    };
+    let all = 0..table.names.len();
+    all.len() > 3
+        && all.clone().filter(number).count() > 1
+        && all
+            .flat_map(cells)
+            .all(|t| t.split_whitespace().count() < 3)
 }
 
 /// The error `what` about the columns of `table`, with their names and a
