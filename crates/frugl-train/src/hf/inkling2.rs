@@ -877,6 +877,23 @@ mod tests {
         assert_eq!(format!("{ours:?}"), format!("{none:?}"));
     }
 
+    /// The program keeps its `except` for `--weights q4` later, and frugl does
+    /// not warn of a line that it wrote itself.
+    #[test]
+    fn the_program_of_a_lora_has_no_warning_in_any_type() {
+        use crate::Weights;
+        for weights in [Weights::F16, Weights::F32, Weights::Bf16, Weights::Q4] {
+            let mut o = opts(Some("q,k,v,o"));
+            o.lora.as_mut().unwrap().weights = Some(weights);
+            let src = hf_program(mini("").as_bytes(), &o).unwrap();
+            let line = format!("store     {} for frozen except ", weights.dtype());
+            assert!(src.contains(&line), "{src}");
+            let m = frugl_front::compile(&src).unwrap();
+            let warnings = frugl_front::render_all(&m.warnings, "new.frugl", &src);
+            assert!(m.warnings.is_empty(), "{warnings}");
+        }
+    }
+
     #[test]
     fn refusals_name_the_field() {
         for (field, value, want) in [
