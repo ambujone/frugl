@@ -68,7 +68,9 @@ pub fn check(path: &str, args: &[String]) -> Result<(), String> {
                 println!("  group {}{other}: {}", k + 1, gr.params.join(", "));
             }
             if !t.frozen.is_empty() {
-                println!("  frozen: {}", t.frozen.join(", "));
+                let own = g.params.iter().filter(|p| t.frozen.contains(&p.name));
+                let values: u128 = own.map(|p| p.ty.elems() as u128).sum();
+                println!("  frozen: {values} values in {}", t.frozen.join(", "));
             }
             let budget = match t.budget {
                 Some(b) => format!(" and the budget of {}", frugl_plan::fmt_bytes(b)),

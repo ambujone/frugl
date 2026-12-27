@@ -573,6 +573,30 @@ fn spark() {
     files(&m, |n| n.into(), &[]);
 }
 
+/// Gated DeltaNet in four of five layers and attention without positions, in a program
+/// written by hand.
+#[test]
+fn olmicro() {
+    let mut m = Model::example(
+        "olmicro",
+        "olmicro-2.7b.frugl",
+        &[
+            "const V = 32;  const C = 32;  const L = 10;  const H = 48;",
+            "const LA = 2;  const NH = 4;  const NKV = 2;  const G = NH / NKV;  const HD = 12;",
+            "const LD = 8;  const ND = 3;  const HK = 10;  const HV = 14;  const W = 4;",
+            "const EMBED_SCALE = 5.656854249492381;",
+            "const B = 2;  const T = 12;",
+        ],
+    );
+    m.source = m.source.take().map(|src| {
+        src.replace("{4,9,14,19,24,29}", "{4,9}")
+            .replace("{0..4,5..9,10..14,15..19,20..24,25..29}", "{0..4,5..9}")
+    });
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
 #[test]
 fn gemma4_experts() {
     let m = Model::new("gemma4_experts");
