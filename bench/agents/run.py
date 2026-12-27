@@ -274,10 +274,9 @@ def read_reply(r):
     return calls, faults
 
 
-def judge(client, out, code):
-    """The faults of a run that ended with `code`."""
-    said = open(f"{out}/said.txt").read()
-    faults, count = [] if code == 0 else [f"exit {code}"], 0
+def protocol(out):
+    """How many calls the replies of a run have, and their faults."""
+    faults, count = [], 0
     for file in sorted(glob.glob(f"{out}/requests/*.json")):
         r = json.load(open(file))
         if r["status"] != 200 or r["cut"]:
@@ -295,6 +294,14 @@ def judge(client, out, code):
                 jsonschema.validate(json.loads(args), known[space, name])
             except (KeyError, ValueError, jsonschema.ValidationError) as e:
                 faults.append(f"{name}: {str(e)[:200]}")
+    return count, faults
+
+
+def judge(client, out, code):
+    """The faults of a run that ended with `code`."""
+    said = open(f"{out}/said.txt").read()
+    count, faults = protocol(out)
+    faults = ([] if code == 0 else [f"exit {code}"]) + faults
     if count != 10 + (client in ("mini", "smolagents")):
         faults.append(f"{count} calls")
     if client in AGENTS:
@@ -364,6 +371,14 @@ def wait(port):
     raise SystemExit("the server did not start")
 
 
+def clean(clients, home):
+    """An environment with a home of its own and nothing of the caller's agents."""
+    drop = re.compile(r"(?i).*_proxy$|(CLAUDE|ANTHROPIC|OPENAI|CODEX).*")
+    os.makedirs(home, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not drop.match(k)}
+    return {**env, "HOME": home, "PATH": f"{clients}/python/bin:{clients}/node_modules/.bin:{env['PATH']}"}
+
+
 def run(client, out, args, port):
     out = os.path.abspath(out)
     work = f"{out}/work"
@@ -372,11 +387,7 @@ def run(client, out, args, port):
         json.dump(script(client, work, args.template), f, ensure_ascii=False)
     env = {"FRUGL_SCRIPT": f"{out}/script.json", "FRUGL_PORT": str(port), "FRUGL_TEMPLATE": args.template, "FRUGL_CONTEXT": "32768", "FRUGL_TOKENIZER": args.tokenizer}
     server = subprocess.Popen([args.server, "serves_a_script", "--ignored", "--nocapture"], env={**os.environ, **env}, stdout=open(f"{out}/serve.txt", "w"), stderr=subprocess.STDOUT)
-    drop = re.compile(r"(?i).*_proxy$|(CLAUDE|ANTHROPIC|OPENAI|CODEX).*")
-    clean = {k: v for k, v in os.environ.items() if not drop.match(k)}
-    clean["HOME"] = f"{out}/home"
-    clean["PATH"] = f"{args.clients}/python/bin:{args.clients}/node_modules/.bin:{clean['PATH']}"
-    os.makedirs(clean["HOME"])
+    env = clean(args.clients, f"{out}/home")
     proxy = None
     try:
         wait(port)
@@ -386,13 +397,13 @@ def run(client, out, args, port):
                 f.write("# Till\n\nTill adds up the receipts of a shop.\n")
             with open(f"{work}/till.py", "w") as f:
                 f.write("def total(rows):\n    return sum(rows)\n")
-            subprocess.run("git init -q && git add -A && git -c user.name=a -c user.email=a@b commit -qm one", shell=True, cwd=work, env=clean, check=True)
+            subprocess.run("git init -q && git add -A && git -c user.name=a -c user.email=a@b commit -qm one", shell=True, cwd=work, env=env, check=True)
             command = f'{line(client, port + 1)} {AGENTS[client][1]} "Do the task."'
         else:
             start = f"node '{HERE}/sdk.mjs' {client} '{args.clients}'" if client.startswith("js-") else f"python '{HERE}/sdk.py' {client}"
             command = line(client, port + 1).replace("python app.py", start)
         with open(f"{out}/said.txt", "w") as said:
-            agent = subprocess.Popen(["bash", "-c", command], stdout=said, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=clean, cwd=work, start_new_session=True)
+            agent = subprocess.Popen(["bash", "-c", command], stdout=said, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, cwd=work, start_new_session=True)
         try:
             code = agent.wait(timeout=180)
         except subprocess.TimeoutExpired:

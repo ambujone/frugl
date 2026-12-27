@@ -26,3 +26,11 @@ clients/python/bin/python bench/agents/run.py clients out --runs 20 --tokenizer 
 
 `--keep crates/frugl-cli/tests/agents` writes the requests again that the test
 `replays_the_agents` reads. The words of the clients are left out of them.
+
+`tasks.py` gives an agent ten small jobs on a real model that `frugl serve`
+runs and counts those that are done:
+
+```
+frugl serve microsoft/Sico-GUI-0.8B --weights q4 --context 32768
+clients/python/bin/python bench/agents/tasks.py clients jobs --port 8080
+```
