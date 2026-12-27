@@ -1,14 +1,19 @@
 //! The rewrites of whole graphs, on every model of a small family: training
 //! steps and the graphs that write text.
 
+use crate::kernels::other_place;
 use crate::run::{self, After};
 use crate::term::{self, Rules, Sym, cast, leaf};
-use crate::{How, Rule};
-use frugl_autodiff::{MICRO, count_of_batch, is_sum, sums_of_batch, update_of_sums};
+use crate::{B, How, Rule, joined};
+use frugl_autodiff::{MICRO, StepOptions, count_of_batch, is_sum, sums_of_batch, update_of_sums};
 use frugl_interp::{Float, persistents};
-use frugl_ir::{CROSS, DType, Graph, NodeId, Op, Persistent, Phase, TensorType};
-use frugl_plan::{Allow, FitError, fit_for, plan_for, rewrite, store_params, update_in_place};
-use frugl_sched::{KernelBody, Target, schedule_for};
+use frugl_ir::{
+    BinaryOp, CROSS, DType, Graph, NodeId, Op, Persistent, Phase, ReduceOp, TensorType, text,
+};
+use frugl_plan::{
+    Allow, FitError, fit_for, plan_for, prepare, rewrite, store_params, update_in_place,
+};
+use frugl_sched::{Iota, KernelBody, KernelProgram, Target, fuse_attention, schedule_for};
 use frugl_train::{Kv, Replies, Weights, step_options};
 use std::sync::Arc;
 
@@ -34,6 +39,22 @@ struct Model {
     /// The attention reads the last two tokens only.
     window: bool,
 }
+
+/// The smallest one.
+const SMALL: Model = Model {
+    batch: 1,
+    context: 1,
+    width: 2,
+    heads: 1,
+    layers: 1,
+    tied: false,
+    lora: false,
+    masked: false,
+    accumulate: 1,
+    clip: false,
+    graded: false,
+    window: false,
+};
 
 impl Model {
     fn source(&self) -> String {
@@ -354,6 +375,59 @@ fn update_of_the_sums() {
         }));
     }
     rule.end();
+}
+
+/// The norm of a gradient of `n` elements is the root of the sum of all their
+/// squares, however they are grouped to add them up.
+#[test]
+fn sums_in_two_levels() {
+    let mut rule = Rule::new("sums-in-two-levels");
+    let small = SMALL.module();
+    let step = small.step.unwrap();
+    let few = (1..=70)
+        .chain(4090..4110)
+        .chain([5040, 8192, 10_007, 16_384]);
+    for n in few.chain((1..12).map(|k| 4096 + 97 * k * k)) {
+        let mut b = B::default();
+        let [w, z] = [b.param("w", &[n]), b.input("z", DType::F32, &[n])];
+        let y = b.op(Op::Binary(BinaryOp::Mul), &[w, z]);
+        let (axes, keep) = (vec![0], false);
+        let op = ReduceOp::Sum;
+        let loss = b.op(Op::Reduce { op, axes, keep }, &[y]);
+        b.g.add_output("loss", loss);
+        let o = StepOptions {
+            clip_grad_norm: Some(1.0),
+            ..StepOptions::default()
+        };
+        let g = frugl_train::build_step(&b.g, "loss", &step, &o, Weights::F32).unwrap();
+        rule.checks.push(Box::new(move |plant| {
+            term::start(Rules::Real);
+            let got = run::eval(&g, &[])?;
+            // The step by hand, with one sum.
+            let all = |name: &str| -> Vec<Sym> { (0..n).map(|i| leaf(name, i)).collect() };
+            let (w, m, z, lr) = (all("w"), all("m.w"), all("z"), leaf("lr", 0));
+            let first = plant as usize;
+            let squares = z[first..].iter().fold(Sym::ZERO, |s, &z| s + z * z);
+            let norm = squares.sqrt();
+            let scale = Float::min(term::konst(1.0) / (norm + konst32(1e-6)), Sym::ONE);
+            let m: Vec<Sym> = (0..n).map(|i| konst32(0.9) * m[i] + z[i] * scale).collect();
+            let w: Vec<Sym> = (0..n).map(|i| w[i] - lr * m[i]).collect();
+            let how = How::new(Rules::Real);
+            let want = vec![("w".to_string(), w), ("m.w".to_string(), m)];
+            let got = want
+                .iter()
+                .map(|x| (x.0.clone(), value(&got, &x.0).clone()));
+            how.same(&g, &want, &got.collect())
+                .map_err(|e| format!("{n}: {e}"))?;
+            Ok(n > 4096)
+        }));
+    }
+    rule.end();
+}
+
+/// `v` as a constant of a graph in f32.
+fn konst32(v: f32) -> Sym {
+    term::konst(v as f64)
 }
 
 /// Two cards compute what one does.
@@ -722,6 +796,126 @@ fn rows_of_several_prompts() {
                         }
                     }
                     Ok(n * replies > 1)
+                }));
+            }
+        }
+    }
+    rule.end();
+}
+
+/// A GPU runs several kernels as one, in another order and with the iotas
+/// folded into what reads them.
+fn on_a_gpu(rule: &mut Rule, acts: fn(&KernelProgram, &KernelProgram) -> bool) {
+    let mut check = |g: Graph, how: fn(Rules) -> How| {
+        for t in [Target::Gpu, Target::Cuda] {
+            let g = g.clone();
+            rule.checks.push(Box::new(move |plant| {
+                let (p, _, plan) = prepare(&g, t).map_err(|e| e.to_string())?;
+                let Some(mut new) = joined(&p, &plan.layout, t) else {
+                    return Ok(false);
+                };
+                if plant && !(acts(&p, &new) && other_place(&mut new)) {
+                    return Ok(false);
+                }
+                (how(rules(t)).kernels(&g, &new, &plan.layout))
+                    .map_err(|e| format!("{t:?}: {e}\n{}", text::print(&g)))?;
+                Ok(plant || acts(&p, &new))
+            }));
+        }
+    };
+    for m in models(|m| m.batch == 1 && m.context < 3) {
+        check(m.step(), |rules| batch(1, rules));
+    }
+    for m in writers() {
+        let (g, logits) = m.forward();
+        let kv = Kv::new(&g, logits, 2, DType::F32).unwrap();
+        for g in [kv.step, kv.prefill] {
+            check(g, |rules| How {
+                known: vec![("pos".into(), vec![1.0])],
+                // A limit leaves out keys that a mask multiplies by 0.
+                ..batch(
+                    1,
+                    if rules == Rules::Bits {
+                        Rules::Finite
+                    } else {
+                        rules
+                    },
+                )
+            });
+        }
+    }
+}
+
+#[test]
+fn kernels_in_one_launch() {
+    let mut rule = Rule::new("kernels-in-one-launch");
+    on_a_gpu(&mut rule, |p, new| new.kernels.len() < p.kernels.len());
+    rule.end();
+}
+
+#[test]
+fn iota_in_its_readers() {
+    let mut rule = Rule::new("iota-in-its-readers");
+    on_a_gpu(&mut rule, |p, new| {
+        let n = |p: &KernelProgram| {
+            (p.kernels.iter())
+                .filter(|k| Iota::of(p, k).is_some())
+                .count()
+        };
+        n(new) < n(p)
+    });
+    rule.end();
+}
+
+/// The attention of a prompt that is read into a cache in f16 is one kernel.
+#[test]
+fn attention_in_one_kernel() {
+    let mut rule = Rule::new("attention-in-one-kernel");
+    let all = writers()
+        .into_iter()
+        .filter(|m| m.context == 2 && m.batch == 1);
+    for (m, context) in all.flat_map(|m| [(m, 9), (m, 10)]) {
+        // The kernel reads eight values of a head at a time.
+        let width = 8 * m.heads;
+        let m = Model {
+            context,
+            width,
+            ..m
+        };
+        let (g, logits) = m.forward();
+        let kv = Kv::new(&g, logits, context, DType::F16).unwrap();
+        for rows in [None, Some(2)].into_iter().take(3 - m.heads) {
+            let (kv, n) = match rows {
+                Some(n) => (kv.rows(n).unwrap(), n),
+                None => (kv.clone(), 1),
+            };
+            for pos in [0, context / 2, context - 1] {
+                let g = kv.prefill.clone();
+                rule.checks.push(Box::new(move |plant| {
+                    let mut p = schedule_for(&g, Target::Cuda).map_err(|e| e.to_string())?;
+                    update_in_place(&mut p);
+                    let acts = fuse_attention(&mut p);
+                    if plant {
+                        let scale =
+                            p.kernels
+                                .iter_mut()
+                                .find_map(|k| match &mut Arc::make_mut(k).body {
+                                    KernelBody::Attention(a) => Some(&mut a.scale),
+                                    _ => None,
+                                });
+                        let Some(scale) = scale else { return Ok(false) };
+                        *scale *= 2.0;
+                    }
+                    let mut how = batch(1, Rules::Real);
+                    // The other row is one token behind.
+                    let at = (0..n).map(|r| pos.max(1) as f64 - r as f64).collect();
+                    how.known.push(("pos".into(), at));
+                    if rows.is_some() {
+                        how.known.push(("last".into(), vec![pos.max(1) as f64]));
+                    }
+                    (how.kernels(&g, &p, &plan_for(&p, Target::Cuda).layout))
+                        .map_err(|e| format!("{m:?} at {pos}: {e}"))?;
+                    Ok(acts)
                 }));
             }
         }

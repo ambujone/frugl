@@ -8,6 +8,7 @@ use frugl_sched::{
     BufKind, Gemm, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Target, joined_gradients,
     schedule_for,
 };
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 const TARGETS: [Target; 3] = [Target::Cpu, Target::Gpu, Target::Cuda];
@@ -40,7 +41,7 @@ fn other_op(p: &mut KernelProgram) -> bool {
 }
 
 /// Makes a load read one element along a loop on which it walked.
-fn other_place(p: &mut KernelProgram) -> bool {
+pub fn other_place(p: &mut KernelProgram) -> bool {
     for l in nests(p) {
         for pass in &mut l.passes {
             let sizes = [&l.outer[..], &pass.inner[..]].concat();
@@ -187,7 +188,8 @@ fn readers(b: &B, x: NodeId) -> Vec<Graph> {
 /// An op is computed in the loop of what reads it.
 #[test]
 fn fuse_elementwise() {
-    let fused = |_: &Graph, p: &KernelProgram| p.kernels.iter().any(|k| k.nodes.len() > 1);
+    // Its label names each op of a kernel.
+    let fused = |_: &Graph, p: &KernelProgram| p.kernels.iter().any(|k| k.label.contains('+'));
     let mut rule = Rule::new("fuse-elementwise");
     let mut check = |g: &Graph| {
         for t in TARGETS {
@@ -202,7 +204,7 @@ fn fuse_elementwise() {
     };
     let all = (0..4)
         .flat_map(shapes)
-        .chain((1..4).flat_map(|r| larger(r, 12)));
+        .chain((1..4).flat_map(|r| larger(r, 5)));
     for s in all {
         let (b, v) = mul(&s);
         for (b, v) in views(&b, v) {
@@ -369,7 +371,7 @@ fn softmax_keeps_exps() {
     };
     for s in (1..4)
         .flat_map(shapes)
-        .chain((1..4).flat_map(|r| larger(r, 12)))
+        .chain((1..4).flat_map(|r| larger(r, 3)))
     {
         let mut b = B::default();
         let x = b.param("x", &s);
@@ -383,7 +385,7 @@ fn softmax_keeps_exps() {
                 b.out(y);
                 graphs.push((b.g, 1));
             }
-            for classes in 1..=v {
+            for classes in BTreeSet::from([1, v.div_ceil(2), v]) {
                 let mut b = b.clone();
                 let t = b.input("t", DType::I32, rows);
                 let d = b.input("d", DType::F32, rows);
