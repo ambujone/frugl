@@ -2105,7 +2105,8 @@ fn copies_from_host_memory_arrive_in_time() {
 /// Optimizer states and gradients that go to host memory and come back, in a
 /// step that clips the norm of all gradients, so that the first of them waits
 /// for the last one. The second build ends each copy as late as a GPU may, with
-/// NaNs until then, in both ways.
+/// NaNs until then, in both ways. It takes up to a minute, as `cc` compiles 12
+/// layers. With 6 of them only 8 gradients wait.
 #[test]
 fn copies_back_to_host_memory_land_in_time() {
     let tiny = include_str!("../../../examples/tiny/tiny.frugl")
