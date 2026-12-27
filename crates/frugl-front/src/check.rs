@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 22] = [
+const BUILTINS: [&str; 25] = [
     "sum",
     "mean",
     "max",
@@ -27,6 +27,9 @@ const BUILTINS: [&str; 22] = [
     "softmax",
     "causal_mask",
     "dropout",
+    "rand",
+    "randn",
+    "stop_gradient",
     "cross_entropy",
     "where",
     "floor",
@@ -1081,9 +1084,7 @@ pub(crate) fn unknown_fn<'a>(
         // `log(1.0 + exp(x))` is infinite for an x above 88.
         "softplus" => ", write `max(x, 0.0) + log(1.0 + exp(-abs(x)))`",
         "argmax" => ", write `topk(x, 1).indices`, which keeps the last axis with size 1",
-        "detach" | "stop_gradient" | "no_grad" => {
-            ", the gradient always flows, only `freeze` in the `train` block keeps a param as it is"
-        }
+        "detach" | "no_grad" => ", write `stop_gradient(x)`",
         "to" => ", write `x as f32` to convert, `--backend` picks where the program runs",
         "float" | "type" => ", write `x as f32`",
         "long" | "int" => ", write `x as i32`",
@@ -1113,9 +1114,9 @@ pub(crate) fn unknown_fn<'a>(
         }
         "sort" => ", write `topk(x, n).values`, largest first",
         "argsort" => ", write `topk(x, n).indices`, largest first",
-        "rand" | "randn" | "randint" | "rand_like" | "randn_like" | "uniform" => {
-            ", only a param starts at random, as in `param w: f32[2, 3] = normal(0.02);`"
-        }
+        "rand_like" | "uniform" => ", write `rand(B, T)` with the sizes of the axes",
+        "randn_like" | "normal_like" => ", write `randn(B, T)` with the sizes of the axes",
+        "randint" => ", write `(rand(B, T) * n) as i32` for whole numbers from 0 to n - 1",
         "lerp" => ", write `a + (b - a) * w`",
         "leaky_relu" => ", write `where(x > 0.0, x, 0.01 * x)` for a slope of 0.01",
         // `min(x, 0.0)` has the slope 0.5 at 0.
@@ -1244,6 +1245,9 @@ pub(crate) fn usage(f: &str) -> &'static str {
         "softmax" => "softmax(x)",
         "causal_mask" => "causal_mask(scores)",
         "dropout" => "dropout(x, 0.1)",
+        "rand" => "rand(B, T)",
+        "randn" => "randn(B, T)",
+        "stop_gradient" => "stop_gradient(x)",
         "cross_entropy" => "cross_entropy(logits, targets)",
         "where" => "where(x > 0.0, a, b)",
         "floor" => "floor(a / b)",
