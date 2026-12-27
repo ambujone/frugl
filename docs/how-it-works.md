@@ -326,9 +326,10 @@ backward pass: the set of kept values with the fewest bytes from which
 the backward pass can recompute the rest. The search tries plans in order
 of extra work: cheap ops (everything but matmuls, softmax, the
 cross-entropy and ops like `exp` and `tanh`) in layer 0, then in layers 0
-and 1, then outside the layers, then every op in layer 0 and so on. The
-first plan whose real packed size fits wins. Recomputation gives the
-same bits, so it is always allowed.
+and 1, then outside the layers, then every op in layer 0 and so on. If
+none of them fits, it recomputes a short stretch of a layer at a time, such
+as one sublayer. The first plan whose real packed size fits wins.
+Recomputation gives the same bits, so it is always allowed.
 
 For our piece, the backward pass now keeps the centered input `xc` of
 the layernorm and recomputes the variance, `rsqrt` and `h` right before
@@ -367,9 +368,10 @@ program allows it and no plan with as little extra work fits. From
 | `900KiB` | 882.38 KiB | recomputes cheap ops in layer 1 and outside the layers and the ops of layer 0 that cost up to 16 FLOPs for each byte they free (+2.96%) |
 | `700KiB` | 681.88 KiB | the same and 15 values in bf16 (+2.98% for conversions) |
 | `560KiB` | 528.12 KiB | the same and AdamW's 56 states in int8 (+15.83% to read and store them) |
-| `500KiB` | does not fit | smallest plan 528.12 KiB |
+| `500KiB` | 497.12 KiB | recomputes layer 0 a sublayer at a time, with 11 values in bf16 and the 56 states in int8 (+12.93%, +2.07% and +15.83%) |
+| `490KiB` | does not fit | smallest plan 497.12 KiB |
 
-At 500 KiB, `plan` fails with an itemised report of the smallest plan.
+At 490 KiB, `plan` fails with an itemised report of the smallest plan.
 [memory-planning.md](memory-planning.md) explains the budget search, bf16
 storage and int8 state in more detail. Source:
 [remat.rs](../crates/frugl-plan/src/remat.rs) (order and recomputation),
