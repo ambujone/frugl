@@ -17,11 +17,6 @@ OUT = os.path.join(HERE, "data")
 API = "https://huggingface.co/api/datasets/jjzha/skillspan/parquet"
 SEED = 20261226
 PRACTICE, SEALED = 300, 500
-SYSTEM = (
-    "A sentence from a job advert follows. Write out the parts of it that say what the worker "
-    "has to be able to do, each on its own line and with the words of the sentence. "
-    "Write none if the sentence names no such part."
-)
 PERSONAL = {
     "an email address": re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}", re.I),
     "a telephone number": re.compile(r"(?<![\w-])(?:\+\d{1,3}[ -]?)?\(?\d{3}\)?[ -]\d{3}[ -]?\d{2,4}(?![\w-])"),
@@ -134,7 +129,6 @@ def write(name, rows):
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
     digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
     print(f"{name}: {len(rows)} rows, sha256 {digest}")
-    return digest
 
 
 def main():
@@ -161,8 +155,6 @@ def main():
     for what, rows in found.items():
         print(f"    {what}: {rows[0][:80]}")
 
-    with open(os.path.join(OUT, "system.txt"), "w", encoding="utf-8") as out:
-        out.write(SYSTEM + "\n")
     seen, unique = set(), []
     for row in train:  # The same sentence twice teaches nothing twice.
         if row["question"] not in seen:
@@ -174,15 +166,14 @@ def main():
     without = [row for row in learn if row["answer"] == "none"][: len(with_skill)]
     small = with_skill + without
     order.shuffle(small)
-    digests = [write("train.jsonl", train), write("practice.jsonl", practice), write("sealed.jsonl", sealed)]
+    write("train.jsonl", train)
+    write("practice.jsonl", practice)
+    write("sealed.jsonl", sealed)
     write("train-chat.jsonl", [chat(row) for row in learn])
     write("train-small.jsonl", [chat(row) for row in small])
     write("val-chat.jsonl", [chat(row) for row in loss])
     write("practice-chat.jsonl", [chat(row) for row in practice])
     write("sealed-chat.jsonl", [chat(row) for row in sealed])
-    with open(os.path.join(OUT, "rules.txt"), "w", encoding="utf-8") as out:
-        for name, digest in zip(("train", "practice", "sealed"), digests):
-            out.write(f"{name} data/{name}.jsonl {digest}\n")
     answers = sum(1 for row in train if row["answer"] != "none")
     print(f"{answers} of {len(train)} training rows name at least one skill")
 

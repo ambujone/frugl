@@ -165,7 +165,9 @@ one.
   `examples/overnight/overnight.sh`
 - [research](research): let an AI improve your model overnight and keep it honest.
   `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
-- [screen](screen): before you train, find out whether a job is worth a model. It measures four
-  simple programs on 41 public jobs of real work. `python3 examples/screen/screen.py --only skill-spans`
-- [skills](skills): pull the skills out of a job advert, the hardest of those 41 jobs, with a sealed
-  test of 500 rows and a folder for one free GPU. `python3 examples/skills/prepare.py`
+- [screen](screen): before you train, find out in a minute if a simple program already does your
+  job. It comes with the numbers of 41 public jobs. `pip install numpy pyarrow`, then
+  `python3 examples/screen/screen.py --only skill-spans`
+- [skills](skills): a hard job to try your own model on, pulling the skills out of a job advert. Our
+  model missed its mark there, with 6.5 F1 against 6.3 for a simple program and 14.3 asked for.
+  `python3 examples/skills/prepare.py`

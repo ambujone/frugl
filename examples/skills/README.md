@@ -1,13 +1,13 @@
 # Pull the skills out of a job advert
 
-**A 110M model trained on this job gets 59.7% of the skill phrases right, against 27.8%
-for GPT-4 with five examples in its prompt and 6.3% for the best simple program. This
-folder builds the job, measures the simple programs and trains a model on it.** From this
-directory:
+**You get a hard public job with its rows cut, its baselines measured and a score to beat.
+Our own model missed its mark on it: 6.5 F1 after two hours of training on a CPU, against
+6.3 for the best simple program. The mark was 14.3.** From this directory:
 
 ```sh
+pip install numpy pyarrow
 python3 prepare.py      # builds the job from jjzha/skillspan, CC BY 4.0
-python3 baseline.py     # the four simple programs, about a minute
+python3 baseline.py     # the four simple programs, in seconds
 ```
 
 ```
@@ -18,6 +18,8 @@ python3 baseline.py     # the four simple programs, about a minute
   most frequent    0.0
 the best simple method is known names with 6.3
 ```
+
+The linear number can differ by a point or two on your computer. The others repeat.
 
 ## The job
 
@@ -40,22 +42,14 @@ copies of a training row, says which rows carry something that looks personal, a
 | `prepare.py` | builds `data/` from the dataset: training rows, 300 practice rows, 500 sealed rows |
 | `baseline.py` | the four simple programs of [../screen](../screen/README.md) on this job |
 | `score.py` | the F1 over phrases of a file that `frugl score -o` wrote |
-| `ask.py` | asks any OpenAI-compatible endpoint with the task in words and finished examples |
-| `kaggle.py` | the whole run for one free Kaggle T4: train, score the sealed rows, stop at a missed mark |
-
-Train it yourself, after `prepare.py`:
-
-```sh
-frugl new Nanbeige/Nanbeige4.3-3B --chat --lora 16 --weights q4 --batch 8 --context 256 -o tune.frugl
-frugl train tune.frugl --tokenizer tokenizer.json --save learned.ck
-frugl score tune.frugl --load learned.ck --tokenizer tokenizer.json \
-  --test data/practice-chat.jsonl -o practice.out.jsonl
-python3 score.py practice.out.jsonl
-```
 
 ## The numbers of this run
 
-The marks of the bet and what was measured against them are in [RESULT.md](RESULT.md).
-The published numbers above come from
-[Zhang and others, 2024](https://ar5iv.labs.arxiv.org/html/2402.03832), with the strict
-span F1 that paper uses.
+The marks of the bet, the settings of the run and what was measured are in
+[RESULT.md](RESULT.md). The lead of 0.2 points is less than one phrase, so it says nothing
+about which of the two is better.
+
+Other people have done better on this data:
+[59.7 for JobBERT with 110M weights and 27.8 for GPT-4 with five examples](https://ar5iv.labs.arxiv.org/html/2402.03832).
+Those numbers are strict span F1, a different score, so do not compare them with the ones of
+this folder.
