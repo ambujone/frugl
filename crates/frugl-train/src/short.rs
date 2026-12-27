@@ -95,6 +95,9 @@ impl Trainer {
     /// its targets, unless the program has dropout, whose masks go by the
     /// number of the batch.
     ///
+    /// The evaluation on lines or conversations computes only the tokens up to
+    /// the end of the longest one, and the logits where the loss counts.
+    ///
     /// Nothing changes for other data and for the runs of an agent, whose rows
     /// hold any number of replies. Rows of nearly the same length and
     /// a program that needs all `T` positions (see [`first`]) get no steps
@@ -144,6 +147,7 @@ impl Trainer {
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
         let outside = self.outside(fit.target).map_err(|e| e.0)?;
+        let held = self.shorter_eval(fit, &outside);
         let step_of = |fwd: &Graph| -> Result<Option<Fit>, String> {
             let options = step_options(train);
             let step = build_template_step_with(fwd, "loss", template, &groups, &options)
@@ -239,9 +243,60 @@ impl Trainer {
         short.sort_by_key(|s| s.0);
         self.groups = lengths;
         self.short = short;
+        self.held = held;
         let short = self.short.iter().map(|s| s.0).filter(|&s| 0 < s && s < t);
         Ok(short.chain([t]).collect())
     }
+
+    /// What [`Trainer::held`] is, or `None` if the held-out rows need all `T`
+    /// tokens and logits. The graph runs in the arena of the step that `fit`
+    /// planned and takes no more memory outside it, which `outside` counts.
+    fn shorter_eval(
+        &self,
+        fit: &Fit,
+        outside: &dyn Fn(&KernelProgram) -> u64,
+    ) -> Option<(usize, Graph)> {
+        // Without a KV cache the graph that evaluates writes the text too.
+        let writes = self.kv.is_err() && !self.no_text;
+        let on = (self.eval.as_ref()).and_then(|e| self.sources.iter().find(|s| s.0 == e.on));
+        let (Source::Lines(rows) | Source::Chats(crate::Chats { rows, .. })) = &on?.1 else {
+            return None;
+        };
+        if writes || self.split.is_some() || self.inexact.is_some() {
+            return None;
+        }
+        let [b, t] = self.shape;
+        let end = (0..rows.len()).map(|r| rows.end(r)).max().unwrap_or(t);
+        let s = end.next_multiple_of(unit(t)).min(t);
+        let mut loss = self.fwd.clone();
+        loss.outputs.retain(|o| o.name != crate::LOGITS);
+        let (s, cut) = match first(&loss, s, &[MASK]) {
+            Some(g) => (s, Some(g)),
+            None => (t, None),
+        };
+        let few = replies::counted(
+            cut.as_ref().unwrap_or(&loss),
+            replies::most(rows, b, s),
+            &[MASK],
+        );
+        let g = few.or(cut)?;
+        // As `others` in native.rs: only a step rounds its matmuls to f16.
+        let target = match fit.target.cuda() {
+            true => Target::Cuda,
+            false => fit.target,
+        };
+        let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
+        let room = fit.plan.layout.transient_bytes;
+        let fits = prepare_waiting(&g, target, waiting, room).is_ok_and(|(p, _, plan)| {
+            plan.layout.transient_bytes <= room && outside(&p) <= fit.outside
+        });
+        fits.then_some((s, g))
+    }
+}
+
+/// The lengths of rows are multiples of this.
+fn unit(t: usize) -> usize {
+    t.div_ceil(16).next_power_of_two()
 }
 
 /// The lengths that batches of rows that end at `ends` are cut to, at most
@@ -249,7 +304,7 @@ impl Trainer {
 /// to those before it, which is at least `least` of what they leave. The
 /// first saves the most.
 fn lengths_of(ends: &[usize], t: usize, (most, least): (usize, f64)) -> Vec<(usize, f64)> {
-    let unit = t.div_ceil(16).next_power_of_two();
+    let unit = unit(t);
     // The rows by the number of units they fill.
     let mut filled = vec![0usize; t.div_ceil(unit) + 1];
     for end in ends {
