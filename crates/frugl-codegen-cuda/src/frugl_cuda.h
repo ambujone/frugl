@@ -1357,8 +1357,8 @@ FRUGL_CUDA_KERNEL void frugl_cuda_half_k(const float *a, long ld, unsigned rows,
 
 /* For each j below n, the sums over one tile of a, of `rows` rows of `cols`
  * values, of its columns times column j of b and of its rows times column j
- * of d. A b or a d that is NULL counts as zeros. The 256 sums for j of tile i, first those with b, start at element
- * (i * n + j) * 256 of `sums`. Raises *most as frugl_cuda_top_k does. The
+ * of d. A b or a d that is NULL counts as zeros. The 256 sums for j of tile
+ * i, first those with b, start at element (i * n + j) * 256 of `sums`. Raises *most as frugl_cuda_top_k does. The
  * threads of a block are 16 rows of 16, and each keeps every 16th value of
  * every 16th row of the tile in registers, so a is read once. */
 FRUGL_CUDA_KERNEL void frugl_cuda_tiles_k(const float *a, long lda, unsigned rows, unsigned cols,
