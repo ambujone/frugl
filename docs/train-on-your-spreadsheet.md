@@ -71,7 +71,8 @@ good rows below it with it, so frugl prints the lines of each such row, as in
 `lines 22 to 123`. It leaves out repeated rows and writes labels that differ only
 in capitals, spaces or a hyphen or underscore between two letters the same way.
 For `labels` it prints how many rows each label has. The share of the most common
-one is the score to beat.
+one is the score to beat. If the answers are a few that come again it also prints how many of the rows kept
+back a plain method gets right that only counts words. So you know before you train if you need a model.
 
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to
 `val.jsonl` for the score, with the same share of each label. If you have fewer

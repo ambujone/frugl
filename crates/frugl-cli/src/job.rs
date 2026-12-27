@@ -948,6 +948,15 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
          never learns them.",
         kept.len()
     ));
+    if let Some((right, of)) = crate::score::by_words(&train, &val) {
+        let so = match right == of {
+            true => "No model can do better on them, so this job may not need one.",
+            false => "Train a model only if you need more than that.",
+        };
+        say.push(format!(
+            "Counting words, a plain method without a model, gets {right} of these {of} right. {so}"
+        ));
+    }
     let steps = o.steps.unwrap_or_else(|| tune::steps_for(learned));
     fill(o, || {
         tune::bring_model(dir, &o.out)?;
