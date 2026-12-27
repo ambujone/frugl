@@ -10909,13 +10909,12 @@ fn command_of<'a>(text: &'a str, cmd: &str) -> &'a str {
 #[cfg(unix)]
 fn train_as_told(dir: &Path, said: &str, more: &str) -> String {
     let train = command_of(said, "train");
-    assert!(train.ends_with(" --detach"), "{train}");
-    paste(dir, &format!("{train}{more}"));
+    paste(dir, &format!("{train} --detach{more}"));
     let status = command_of(said, "status");
     while paste(dir, status).starts_with("running") {}
-    let saved = status.strip_prefix("frugl status ").unwrap();
-    let saved = saved.strip_suffix(" --wait 60").unwrap();
-    paste(dir, &format!("cat {saved}.out"))
+    let folder = train.strip_prefix("frugl train ").unwrap();
+    assert_eq!(status, format!("frugl status {folder} --wait 60"));
+    paste(dir, &format!("cat {folder}/*.out"))
 }
 
 /// Runs `command` as a person who pastes it in a shell in `dir`.
@@ -11606,10 +11605,9 @@ fn new_job_labels_trains_and_answers() {
     ] {
         assert!(said.contains(part), "no {part:?} in {said}");
     }
-    assert_eq!(
-        command_of(&said, "serve"),
-        command_of(&said, "score").replace(" score ", " serve ")
-    );
+    for cmd in ["train", "score", "serve"] {
+        assert_eq!(command_of(&said, cmd), format!("frugl {cmd} 'my job'"));
+    }
     // Windows joins paths with a backslash.
     assert!(
         said.replace('\\', "/")
@@ -11672,15 +11670,11 @@ fn new_job_labels_trains_and_answers() {
     assert!(program.contains("\nconst STEPS = 60;\n"), "{program}");
     #[cfg(unix)]
     if have_cc() {
-        let train = command_of(&said, "train");
-        assert!(train.contains("'my job/job.frugl'"), "{train}");
         let trained = train_as_told(&dir, &said, "");
         let score = trained.lines().find_map(|l| l.strip_prefix("score it: "));
         assert_eq!(score, Some(command_of(&said, "score")), "{trained}");
-        let ask = trained.lines().last().unwrap();
-        let ask = ask.strip_prefix("talk to it: ").expect(ask);
-        assert!(ask.contains(" --system 'Give the text one label."), "{ask}");
-        paste(&dir, &format!("echo miau | {ask}"));
+        let last = trained.lines().last().unwrap();
+        assert_eq!(last, "talk to it: frugl chat 'my job'");
         let answer = paste(&dir, command_of(&said, "chat"));
         assert!(answer.ends_with('\n'), "{answer:?}");
     }
@@ -11689,13 +11683,6 @@ fn new_job_labels_trains_and_answers() {
     let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
     let readme = std::fs::read_to_string(readme).unwrap();
     assert!(readme.replace('\r', "").contains(&line), "{line}");
-    let score = command_of(&said, "score");
-    assert_eq!(
-        score,
-        "frugl score 'my job/job.frugl' --load 'my job/learned.safetensors' --tokenizer \
-         'my job/tokenizer.json'"
-            .replace('/', std::path::MAIN_SEPARATOR_STR)
-    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -12177,11 +12164,6 @@ fn new_job_fields_and_answers_write_the_rows() {
         ask.starts_with("tr '\\n' ' ' < YOUR_TEXT.txt | frugl chat "),
         "{ask}"
     );
-    assert!(
-        (said.replace('\\', "/").replace('\'', ""))
-            .contains(" go on later, save to lines/learned.ck instead"),
-        "{said}"
-    );
 
     let json: String = (0..20)
         .map(|i| {
@@ -12241,8 +12223,7 @@ fn new_job_fields_and_answers_write_the_rows() {
         })
         .collect();
     for job in ["answers", "labels"] {
-        let said = stdout(new("c.jsonl", &chats, job, job, &[]));
-        assert!(said.contains("--system \"$(cat "), "{said}");
+        stdout(new("c.jsonl", &chats, job, job, &[]));
         let system = std::fs::read_to_string(dir.join(job).join("system.txt")).unwrap();
         assert_eq!(system, "Be short.");
         assert_eq!(all(job).len(), 20);

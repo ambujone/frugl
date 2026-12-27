@@ -202,7 +202,10 @@ usage:
                                line names its columns or a file with a
                                JSON object on each line. Checks the data
                                first, says what to fix and prints the
-                               commands to train, score and ask
+                               commands to train, score and
+                               chat. Those, and serve, sample, export,
+                               status, check and plan, take FOLDER in
+                               place of the files in it
   frugl fit MODEL [--budget SIZE]
                 [--task finetune|lora|grpo|train|infer]
                                say whether a model fits in memory, and

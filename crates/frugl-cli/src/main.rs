@@ -29,6 +29,7 @@ mod encode;
 mod export;
 mod fit;
 mod fmt;
+mod folder;
 mod graph;
 mod help;
 mod http;
@@ -129,7 +130,7 @@ fn main() -> ExitCode {
     set_signals();
     quiet_print_errors();
     detach::adopt();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = folder::files(std::env::args().skip(1).collect());
     if args.is_empty() {
         eprint!("{SHORT_USAGE}");
         return ExitCode::FAILURE;

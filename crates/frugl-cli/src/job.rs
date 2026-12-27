@@ -300,8 +300,6 @@ fn whole_lines(at: &[usize], over: &Over) -> String {
 struct Next {
     say: Vec<String>,
     steps: u64,
-    /// What `frugl train` saves, as a file of the folder.
-    saved: &'static str,
     open: bool,
     /// Whether the folder has a system.txt.
     system: bool,
@@ -995,7 +993,6 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     Ok(Next {
         say,
         steps,
-        saved: "learned.safetensors",
         open: true,
         system: system.is_some(),
         scored: format!("the {} rows that it did not learn", kept.len()),
@@ -1041,7 +1038,6 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
     Ok(Next {
         say,
         steps: tiny.steps,
-        saved: "mine.ck",
         open: false,
         system: false,
         scored,
@@ -1058,50 +1054,35 @@ fn report(o: &Options, next: &Next) {
     }
     let at = |name: &str| shell_arg(&o.out.join(name).display().to_string());
     println!("Wrote {}.", at("job.frugl"));
-    let (program, saved) = (at("job.frugl"), at(next.saved));
-    let tokenizer = match next.open {
-        true => format!(" --tokenizer {}", at("tokenizer.json")),
-        false => String::new(),
-    };
-    let train = format!("frugl train {program}{tokenizer} --save {saved}");
+    let folder = shell_arg(&o.out.display().to_string());
     let steps = next.steps;
+    println!("\nNext, train it for {steps} steps:\n  frugl train {folder}");
+    println!("Score it on {}:\n  frugl score {folder}", next.scored);
     // Plain Windows has no --detach.
-    if cfg!(windows) {
-        println!(
-            "\nNext, train it for {steps} steps. That can outlast the time limit of a coding agent, \
-             so run it in the background:\n  {train}"
-        );
-    } else {
-        println!(
-            "\nNext, train it for {steps} steps. With --detach that goes on without your shell:\n  \
-             {train} --detach\n\
-             Run this again as long as it says running:\n  frugl status {saved} --wait 60"
-        );
-    }
-    // The small file has no optimizer state.
-    if next.open {
-        println!(
-            "If you want to stop it and go on later, save to {} instead. That file is larger.",
-            at("learned.ck")
-        );
-    }
-    println!("Then score it on {}:", next.scored);
-    println!("  frugl score {program} --load {saved}{tokenizer}");
+    let detach = match cfg!(windows) {
+        true => format!(
+            "The training can outlast the time limit of its shell, so let it run in the \
+             background:\n  frugl train {folder}"
+        ),
+        false => format!(
+            "This trains without its shell. Run the second line again as long as it says \
+             running:\n  frugl train {folder} --detach\n  frugl status {folder} --wait 60"
+        ),
+    };
     let agents = format!(
-        "\nWork with a coding agent? Put this line in your AGENTS.md or CLAUDE.md:\n{}",
+        "\nWork with a coding agent? {detach}\nPut this line in your AGENTS.md or CLAUDE.md:\n{}",
         crate::skill::AGENTS_LINE
     );
     // Its letters are those of the files that it trains on.
     let give = format!(
         "To train it longer run this `frugl new` again with --steps {} and another folder after \
-         -o.\nTo give the model to someone send the whole folder {}. The program reads all of its \
-         files. They need frugl too.",
+         -o.\nTo give the model to someone send the whole folder {folder}. The program reads all of \
+         its files. They need frugl too.",
         steps.saturating_mul(4),
-        shell_arg(&o.out.display().to_string())
     );
     if !next.answers {
         println!("Then let it write. With --prompt 'TEXT' it goes on with your text:");
-        println!("  frugl sample {program} --load {saved}");
+        println!("  frugl sample {folder}");
         println!("{give}\n{agents}");
         return;
     }
@@ -1111,18 +1092,13 @@ fn report(o: &Options, next: &Next) {
         (None, true) => "tr '\\n' ' ' < YOUR_TEXT.txt | ".to_string(),
         (None, false) => String::new(),
     };
-    let system = match next.system {
-        true => format!(" --system \"$(cat {})\"", at("system.txt")),
-        false => String::new(),
-    };
-    println!("Then ask it:");
-    println!("  {ask}frugl chat {program} --load {saved}{tokenizer}{system} --temperature 0");
+    println!("Talk to it:\n  {ask}frugl chat {folder}");
     if !next.open {
         println!("{give}\n{agents}");
         return;
     }
     println!("Or let a program that calls OpenAI's API ask it:");
-    println!("  frugl serve {program} --load {saved}{tokenizer}");
+    println!("  frugl serve {folder}");
     print!("Give the program the base URL http://127.0.0.1:8080/v1 and any API key.");
     if next.system {
         print!(
