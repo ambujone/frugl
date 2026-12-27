@@ -426,7 +426,7 @@ fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
 - `if c { ... } else { ... }` runs one of its blocks, as the next part
   shows.
 - `let a, b = f(x);` names the values of a function that returns two.
-- `return e;` ends a function. `return a, b;` returns two values.
+- `return e;` ends a function. `return a, b;` returns two values and `return f(x);` all the values of `f`.
 
 ### Layers that differ with `if`
 
