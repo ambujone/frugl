@@ -920,7 +920,7 @@ impl Context {
 /// as long as 25 to 40. With 8, chunks of 64 are used from 9 new tokens on.
 fn prefill(device: Device) -> usize {
     match device {
-        Device::Metal | Device::Cuda | Device::CudaEmulated => 8,
+        Device::Metal | Device::Vulkan | Device::Cuda | Device::CudaEmulated => 8,
         Device::Cpu => 4,
     }
 }

@@ -136,6 +136,7 @@ dependencies = [
  "frugl-codegen-c",
  "frugl-codegen-cuda",
  "frugl-codegen-metal",
+ "frugl-codegen-wgsl",
  "frugl-front",
  "frugl-image",
  "frugl-interp",
