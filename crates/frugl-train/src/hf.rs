@@ -521,9 +521,18 @@ pub fn hf_program(config: &[u8], o: &NewOptions) -> Result<String, String> {
             "The config.json is that of a {arch}, which also reads images. This \
              program is its text model. frugl skips the tensors of the other parts."
         ));
+        let word = multimodal::unseen(&arch).map_or(String::new(), |w| comment(&w));
+        let note = note + &word;
         return Ok(format!("{note}//\n{}", text_program(&text, o)?));
     }
     text_program(&j, o)
+}
+
+/// What to tell before the model of `config` runs if it is a multimodal one whose
+/// class frugl's tests have not compared with its own code.
+pub fn hf_unseen(config: &[u8]) -> Option<String> {
+    let model = multimodal::text_model(&Json::parse(config).ok()?).ok()??;
+    multimodal::unseen(&model.0)
 }
 
 const ONLY_QWEN3_5: &str =

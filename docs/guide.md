@@ -4015,7 +4015,9 @@ larger Gemma 3 models also read images. frugl runs
 `ForConditionalGeneration` whose `text_config` is one of these models and whose
 files name its tensors `model.language_model.` or `language_model.`, whoever
 made it: MiniCPM-V 4.7 and MiniCPM-OCR have the text model of a Qwen 3.5 and
-LFM3-VL and LFM3-Omni have an LFM3.
+LFM3-VL and LFM3-Omni have an LFM3. If frugl's tests never ran the class around the
+text model, `frugl new` and `frugl chat` say so and name
+[the comparison](add-a-model.md#4-compare-with-the-original) to run first.
 
 These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
 5.26 in float32:

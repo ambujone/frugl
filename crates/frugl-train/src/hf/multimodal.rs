@@ -75,6 +75,37 @@ const WHOLE: [(&str, &str); 2] = [
     ),
 ];
 
+/// The classes around a text model whose logits frugl's tests compare with those of
+/// their own code, or that only pass text on to it.
+const SEEN: [&str; 13] = [
+    "Qwen2VLForConditionalGeneration",
+    "Qwen2_5_VLForConditionalGeneration",
+    "Qwen3VLForConditionalGeneration",
+    "Gemma3ForConditionalGeneration",
+    "Gemma4ForConditionalGeneration",
+    "Gemma4UnifiedForConditionalGeneration",
+    "Qwen3_5ForConditionalGeneration",
+    "Qwen3_5MoeForConditionalGeneration",
+    "Qwen4MoeForConditionalGeneration",
+    "MuseGlimmerForConditionalGeneration",
+    "Inkling2LoopForConditionalGeneration",
+    "Lfm3VlForConditionalGeneration",
+    "MiniCPMOcrForConditionalGeneration",
+];
+
+/// What to tell about the class `arch` around a text model if frugl's tests have not
+/// compared it with its own code. It could change what the text model computes.
+pub(super) fn unseen(arch: &str) -> Option<String> {
+    (!SEEN.contains(&arch)).then(|| {
+        format!(
+            "frugl knows the text model inside {arch}, but its tests never ran {arch} itself. If \
+             that class changes what its text model computes, frugl gives other numbers. Compare \
+             them first: \
+             https://github.com/ambujone/frugl/blob/main/docs/add-a-model.md#4-compare-with-the-original"
+        )
+    })
+}
+
 /// The modules of those models that are not in the text model. `mtp` is the
 /// draft head of Qwen 3.5 and Qwen 4.
 const OTHER_PARTS: [&str; 10] = [
@@ -247,8 +278,38 @@ pub(crate) fn whole_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::hf_program;
     use super::super::tests::opts;
+    use super::super::{hf_program, hf_unseen};
+
+    /// The text model of a class that no test compared runs, but not without a word.
+    #[test]
+    fn a_class_that_no_test_ran_is_named() {
+        let of = |arch: &str| {
+            format!(
+                r#"{{"architectures": ["{arch}"], "model_type": "other", "text_config":
+                {{"model_type": "qwen2", "hidden_size": 64, "intermediate_size": 128,
+                "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2,
+                "tie_word_embeddings": true, "vocab_size": 512}}}}"#
+            )
+        };
+        let new = of("BrandNewForConditionalGeneration");
+        let said = hf_unseen(new.as_bytes()).unwrap();
+        assert!(said.contains("never ran BrandNewForConditionalGeneration itself"));
+        let program = |config: &str| {
+            let src = hf_program(config.as_bytes(), &opts()).unwrap();
+            src.replace("\n// ", " ")
+        };
+        let src = program(&new);
+        assert!(src.contains("Compare them first"), "{src}");
+        let seen = of("MiniCPMOcrForConditionalGeneration");
+        assert_eq!(hf_unseen(seen.as_bytes()), None);
+        let src = program(&seen);
+        assert!(!src.contains("Compare them first"), "{src}");
+        assert_eq!(
+            hf_unseen(br#"{"architectures": ["LlamaForCausalLM"]}"#),
+            None
+        );
+    }
 
     /// transformers ties the LM head of some of these classes as the whole config says
     /// and that of others as the text model's does.
