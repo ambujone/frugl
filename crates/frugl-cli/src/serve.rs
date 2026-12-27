@@ -24,16 +24,18 @@
 mod agents;
 mod messages;
 mod responses;
+mod room;
 
 use crate::agent::Door;
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
 use crate::help::unknown_option;
 use crate::http::{
-    Foreign, HttpError, Request, accept_each, read_request, read_rest, respond, unescaped,
+    Foreign, HttpError, Request, accept_each, read_request_if, read_rest, respond, unescaped,
 };
 use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens};
 use crate::pictures::{self, Eyes};
 use crate::sample::{interp_env, open_params};
+use crate::sha256::Sha256;
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
@@ -41,6 +43,7 @@ use frugl_train::{
     Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
     check_numbers, log_softmax, message_of, tools_of,
 };
+use room::{Held, Room};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
@@ -160,12 +163,18 @@ pub fn serve(
     let (queue, jobs) = mpsc::channel::<Job>();
     let id = &model.id;
     let (accepts, size) = (model.accepts(), context.size());
+    let places = Room::new(room::CONNECTIONS);
+    let requests = Room::new(room::requests(model.eyes.is_ok()));
     std::thread::scope(|s| {
         s.spawn(move || {
             accept_each(listener.incoming(), |conn| {
-                let queue = queue.clone();
+                let (queue, requests) = (queue.clone(), requests.clone());
+                let place = places.take(1, None);
                 std::thread::Builder::new()
-                    .spawn_scoped(s, move || accept(conn, id, size, accepts, &queue))
+                    .spawn_scoped(s, move || {
+                        let _place = place;
+                        accept(conn, id, size, accepts, &queue, &requests)
+                    })
                     .map(|_| ())
             });
         });
@@ -579,9 +588,7 @@ impl<'m> Running<'_, 'm> {
             true => "in a prefill",
             false => "one at a time",
         };
-        if c.guide.is_some() {
-            self.kept.guide = c.guide;
-        }
+        self.kept.keep(c.guide);
         if let (Some(runs), Some(n)) = (&mut self.kept.runs, c.call.run)
             && let Some((run, _)) = runs.runs.get_mut(&n)
         {
@@ -602,6 +609,8 @@ pub struct Job {
     out: mpsc::SyncSender<Vec<u8>>,
     /// When the request came.
     came: Instant,
+    /// The memory that it may take.
+    held: Option<Held>,
 }
 
 /// The most `top_logprobs`, as in OpenAI's API.
@@ -614,6 +623,10 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 /// The most parts of a response that wait for a client to take them, besides
 /// what the system keeps. A client that is further behind is dropped.
 const BEHIND: usize = 1024;
+
+/// Why a request finds no room.
+const BUSY: &str = "the requests that wait take all the memory that frugl serve has for them. \
+                    Send this one again when some are answered";
 
 /// How often a connection that waits for the first part of its reply is
 /// asked whether the client is still there.
@@ -776,11 +789,31 @@ fn ended(conn: &mut TcpStream) -> std::io::Result<bool> {
 /// Reads the request of `conn`, answers it or, for a chat request, puts
 /// it in the queue and writes the response. Its messages may have what
 /// `accepts` says. The model `id` sees `size` tokens, a prompt with its reply.
-fn accept(mut conn: TcpStream, id: &str, size: usize, accepts: Accepts, queue: &mpsc::Sender<Job>) {
+fn accept(
+    mut conn: TcpStream,
+    id: &str,
+    size: usize,
+    accepts: Accepts,
+    queue: &mpsc::Sender<Job>,
+    room: &Arc<Room>,
+) {
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
     let _ = conn.set_nodelay(true);
-    let request = match read_request(&mut conn) {
+    let mut held = None;
+    let read = read_request_if(&mut conn, |length| {
+        let most = room::longest(accepts.pictures.is_ok());
+        if length > most {
+            let e = format!("the body has {length} bytes and frugl serve reads at most {most}");
+            return Err(HttpError::new(413, e));
+        }
+        held = room.take(room::body(length), Some(TIMEOUT));
+        match held {
+            Some(_) => Ok(()),
+            None => Err(HttpError::new(503, BUSY.into())),
+        }
+    });
+    let request = match read {
         Ok(r) => r,
         Err(e) => {
             reply_error(&mut conn, &e.into(), Api::OpenAi);
@@ -845,15 +878,36 @@ fn accept(mut conn: TcpStream, id: &str, size: usize, accepts: Accepts, queue: &
             "POST",
             path @ ("/v1/chat/completions" | responses::PATH | messages::PATH | messages::COUNT),
         ) => {
-            let request = match api {
+            let (length, values) = (request.body.len(), room::values(&request.body));
+            let (takes, most) = (
+                room::body(length) + values,
+                room::requests(accepts.pictures.is_ok()),
+            );
+            if takes > most {
+                let [takes, most] = [takes, most].map(|n| frugl_plan::fmt_bytes(n as u64));
+                let e = format!(
+                    "the request takes {takes} once it is read, with all its lists and objects, \
+                     and frugl serve has {most} for that"
+                );
+                return refuse(&mut conn, ApiError::new(413, e));
+            }
+            if held.as_mut().is_some_and(|h| !h.set(takes)) {
+                return refuse(&mut conn, ApiError::new(503, BUSY.into()));
+            }
+            let read = match api {
                 Api::OpenAi => parse_chat(&request.body, accepts),
                 Api::Responses => responses::parse(&request.body, accepts),
                 Api::Anthropic => messages::parse(&request.body, accepts, path == messages::COUNT),
             };
-            let request = match request {
+            drop(request.body);
+            let request = match read {
                 Ok(r) => r,
                 Err(e) => return refuse(&mut conn, e),
             };
+            // What is left is no longer than the body.
+            if let Some(held) = &mut held {
+                held.set(length + values);
+            }
             // The model's thread runs until the process ends.
             let came = Instant::now();
             let (out, parts) = mpsc::sync_channel(BEHIND);
@@ -863,6 +917,7 @@ fn accept(mut conn: TcpStream, id: &str, size: usize, accepts: Accepts, queue: &
                 run,
                 out,
                 came,
+                held,
             });
             write_parts(conn, parts, !old, stream);
         }
@@ -911,13 +966,20 @@ pub fn accept_runs(
         runs: None,
     };
     let (id, door): (Arc<str>, _) = (model.id.as_str().into(), door.clone());
+    let (places, requests) = (
+        Room::new(room::CONNECTIONS),
+        Room::new(room::requests(false)),
+    );
     std::thread::spawn(move || {
         accept_each(listener.incoming(), |conn| {
             let (queue, id, door) = (queue.clone(), id.clone(), door.clone());
+            let (place, requests) = (places.take(1, None), requests.clone());
             std::thread::Builder::new()
                 .spawn(move || {
+                    let _place = place;
                     let runs = Some(&*door);
-                    accept(conn, &id, size, Accepts { runs, ..accepts }, &queue)
+                    let accepts = Accepts { runs, ..accepts };
+                    accept(conn, &id, size, accepts, &queue, &requests)
                 })
                 .map(|_| ())
         });
@@ -1657,7 +1719,7 @@ pub struct Kept {
     /// Gives the seeds of requests without one.
     rng: Rng,
     /// The pictures of the last request that had any, each with its file.
-    seen: Vec<(Vec<u8>, Arc<Picture>)>,
+    seen: Vec<([u8; 32], Arc<Picture>)>,
     /// The tokens as a [`Guide`] reads them, once a request needs one.
     pieces: Option<Arc<Pieces>>,
     /// The guide of the last reply that had one, which knows more of the
@@ -1693,6 +1755,14 @@ impl Kept {
         }
     }
 
+    /// Keeps `guide` for the next request with the same schema, unless the
+    /// schema is large.
+    fn keep(&mut self, guide: Option<Guide>) {
+        if guide.is_some() {
+            self.guide = guide.filter(|g| g.bytes() <= Guide::MOST);
+        }
+    }
+
     /// Names each of the `unread` members of the `n`th request that was not
     /// named before.
     fn name(&mut self, unread: &[String], n: usize) {
@@ -1717,14 +1787,17 @@ fn look(
     eyes: &Eyes,
     files: Vec<Vec<u8>>,
     most: usize,
-    seen: &mut Vec<(Vec<u8>, Arc<Picture>)>,
+    seen: &mut Vec<([u8; 32], Arc<Picture>)>,
     n: usize,
 ) -> Result<Vec<Arc<Picture>>, ApiError> {
     let bad = |e: String| ApiError::new(400, e).param("messages");
     let before = std::mem::take(seen);
     let mut tokens = 0;
     for (i, file) in files.into_iter().enumerate() {
-        let known = before.iter().chain(&*seen).find(|x| x.0 == file);
+        let mut hash = Sha256::new();
+        hash.update(&file);
+        let hash = hash.bytes();
+        let known = before.iter().chain(&*seen).find(|x| x.0 == hash);
         let picture = match known {
             Some((_, picture)) => picture.clone(),
             None => {
@@ -1745,7 +1818,7 @@ fn look(
             e.code = Some("context_length_exceeded");
             return Err(e);
         }
-        seen.push((file, picture));
+        seen.push((hash, picture));
     }
     Ok(seen.iter().map(|x| x.1.clone()).collect())
 }
@@ -1786,9 +1859,7 @@ fn answer(
             &mut |k, row| call.token(k, row),
         )
     });
-    if let Some(guide) = context.keep_to(None) {
-        kept.guide = Some(guide);
-    }
+    kept.keep(context.keep_to(None));
     let (end, read) = match result {
         Ok(r) => r,
         Err(e) => return call.fail(e),
@@ -1853,6 +1924,7 @@ fn prepare<'m>(
         run,
         out,
         came,
+        mut held,
     } = job;
     if left(&out) {
         if run.is_none() {
@@ -1902,7 +1974,13 @@ fn prepare<'m>(
             .pieces
             .get_or_insert_with(|| Arc::new(Pieces::new(model.tk)));
         match Guide::new(model.template, &r.tools, &r.shape, pieces) {
-            Ok(new) => guide = new.map(|g| g.or_last(kept.guide.clone())),
+            Ok(Some(new)) => {
+                if held.as_mut().is_some_and(|h| !h.add(new.bytes())) {
+                    return refuse(ApiError::new(503, BUSY.into()));
+                }
+                guide = Some(new.or_last(kept.guide.clone()));
+            }
+            Ok(None) => {}
             Err(e) => {
                 let param = match r.shape.schema {
                     Some(_) if r.shape.choice == Choice::Auto => "response_format",
@@ -1921,6 +1999,38 @@ fn prepare<'m>(
         if let Ok(arguments) = Json::parse(call.arguments.as_bytes()) {
             call.arguments = arguments.tojson();
         }
+    }
+    let too_long = |tokens: usize, least: &str| {
+        let larger = match tokens < model.longest {
+            true => ": start frugl serve with a larger --context",
+            false => "",
+        };
+        let most = size - 1;
+        let e = match api {
+            // Agents look for the words of OpenAI's error and some read the
+            // numbers in it, and then sum the conversation up to go on.
+            Api::OpenAi | Api::Responses => format!(
+                "This model's maximum context length is {most} tokens. However, your messages \
+                 resulted in {tokens} tokens{least}{larger}"
+            ),
+            // Claude Code looks for these words, all of the message, and then
+            // sums the conversation up to go on.
+            Api::Anthropic => {
+                if !larger.is_empty() {
+                    eprintln!("request {n}: it does not fit{larger}");
+                }
+                format!("prompt is too long: {tokens} tokens > {most} maximum")
+            }
+        };
+        let mut e = ApiError::new(400, e).param("messages");
+        e.code = Some("context_length_exceeded");
+        e
+    };
+    // To find the tokens of a text takes many times its bytes.
+    let texts = r.messages.iter().map(|m| m.content.len());
+    let bytes = texts.chain(r.tools.iter().map(String::len)).sum::<usize>();
+    if bytes > size.saturating_mul(room::LONGEST) {
+        return refuse(too_long(bytes / room::LONGEST, " or more"));
     }
     let listed = &r.tools[..r.listed];
     let prompt = match model.accepts().pictures {
@@ -1952,33 +2062,18 @@ fn prepare<'m>(
         return None;
     }
     if prompt.len() >= size {
-        let larger = match prompt.len() < model.longest {
-            true => ": start frugl serve with a larger --context",
-            false => "",
-        };
-        let (tokens, most) = (prompt.len(), size - 1);
-        let e = match api {
-            // Agents look for the words of OpenAI's error and some read the
-            // numbers in it, and then sum the conversation up to go on.
-            Api::OpenAi | Api::Responses => format!(
-                "This model's maximum context length is {most} tokens. However, your messages \
-                 resulted in {tokens} tokens{larger}"
-            ),
-            // Claude Code looks for these words, all of the message, and then
-            // sums the conversation up to go on.
-            Api::Anthropic => {
-                if !larger.is_empty() {
-                    eprintln!("request {n}: it does not fit{larger}");
-                }
-                format!("prompt is too long: {tokens} tokens > {most} maximum")
-            }
-        };
-        let mut e = ApiError::new(400, e).param("messages");
-        e.code = Some("context_length_exceeded");
-        return refuse(e);
+        return refuse(too_long(prompt.len(), ""));
     }
     let d = &model.draw;
     let most = r.max_tokens.map_or(size, |n| n.min(size));
+    // A reply that is not a stream keeps them all until its end.
+    if let (Some(top), false, Some(held)) = (r.logprobs, r.stream, &mut held)
+        && !held.add(most.min(size - prompt.len()) * (top + 1) * room::LOGPROB)
+    {
+        let e = "frugl serve has no memory left for the log probabilities of the reply until it \
+                 ends. Set `stream` to true, or a smaller `max_tokens` or `top_logprobs`";
+        return refuse(ApiError::new(503, e.into()).param("logprobs"));
+    }
     let draw = Draw {
         temperature: r.temperature.unwrap_or(d.temperature),
         top_k: r.top_k.unwrap_or(d.top_k),
@@ -2010,6 +2105,7 @@ fn prepare<'m>(
         run,
         out,
         came,
+        _held: held,
         started,
         id: match api {
             Api::OpenAi => format!("chatcmpl-{}-{n}", now()),
@@ -2063,6 +2159,8 @@ struct Call<'m> {
     out: mpsc::SyncSender<Vec<u8>>,
     /// When the request came and when the model took it.
     came: Instant,
+    /// The memory that the request may take, until it is answered.
+    _held: Option<Held>,
     started: Instant,
     id: String,
     created: u64,
@@ -2483,6 +2581,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     if with_stdin {
         stop_with_stdin();
     }
+    frugl_train::steady_heap();
     draw.temperature = o.temperature;
     draw.check()
         .map_err(|e| format!("{e}, see `frugl help serve`"))?;
@@ -2507,7 +2606,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         })
     })?;
-    let (m, chunk, mut notes, (rows, row, spare, experts)) = match fitted {
+    let (m, fits) = match fitted {
         Some(f) => f,
         None => fit_serving(path, &o, context, &budget, image_tokens, rows, true)?,
     };
@@ -2516,31 +2615,13 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let tokenizer = (m.tokenizer.as_deref()).expect("only frugl chat runs without a tokenizer");
     o.tokenizer = Some(tokenizer);
     let mut t = o.trainer(&m.program, &m.src, &m.module, false)?;
-    t.set_kv(&m.module, chunk, o.device().kv_cache())?;
-    t.experts = experts;
+    t.set_kv(&m.module, fits.chunk, o.device().kv_cache())?;
+    t.experts = fits.experts;
     let tk = t.tokenizer().unwrap();
     let template = frugl_train::Template::find(tokenizer, tk)?;
     let stops = template.stops(tk)?;
-    // Only these get models that run several rows.
-    let rows = match o.backend != Some(Backend::Interp) && t.runs_rows(2) {
-        true => rows,
-        false => 1,
-    };
-    if rows > 1 {
-        let more = frugl_plan::fmt_bytes(rows as u64 * row);
-        notes += &format!("\n{rows} calls at once take about {more} more. --rows N sets it");
-    }
-    // The caches of conversations that take turns get the memory that is
-    // left, or that of 4 rows without a limit.
-    let rows_take = if rows > 1 { rows as u64 * row } else { 0 };
-    let room = spare.map_or(4 * row, |s| s.saturating_sub(rows_take));
-    let parks = t.kv.is_ok();
-    let alone = rows <= 1 && o.device() == Device::Cpu;
-    if room > 0 && parks && alone && o.backend != Some(Backend::Interp) {
-        let room = frugl_plan::fmt_bytes(room);
-        notes += &format!("\nthe caches of conversations that take turns take up to {room} more");
-    }
-    eprintln!("{notes}");
+    frugl_train::trim_heap();
+    eprintln!("{}", fits.notes);
     let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
         let hint = match e.kind() {
             std::io::ErrorKind::AddrInUse => {
@@ -2579,7 +2660,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         },
         eyes: m.eyes,
     };
-    let mut context = t.context(o.device()).with_room(room as usize);
+    let mut context = t.context(o.device()).with_room(fits.kept as usize);
     let mut run = |logits: &mut frugl_train::Logits,
                    cache: bool,
                    rows: Option<&mut frugl_train::RowModels>| {
@@ -2615,7 +2696,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let opts = o.c_options();
         let device = o.device();
         let sampler =
-            t.build_serving_sampler(&opts, device, weights, rows, || o.compiling(&opts))?;
+            t.build_serving_sampler(&opts, device, weights, fits.rows, || o.compiling(&opts))?;
         o.say_no_blas(sampler.device, &sampler.gemm);
         t.with_rows(&sampler, params, o.seed, run)
     } else {
@@ -2671,26 +2752,40 @@ fn stop_with_stdin() {
     });
 }
 
-/// The rows that run at once, the bytes that each takes besides the
-/// weights, what the limit leaves after one row, if there is a limit, and
-/// [`frugl_train::Trainer::experts`].
-type Fits = (usize, u64, Option<u64>, usize);
+/// How a model runs in the memory that [`fit_serving`] planned for it.
+pub struct Fits {
+    /// The tokens that the prefill reads at once.
+    chunk: usize,
+    /// What to say about the context and the memory.
+    notes: String,
+    /// The calls that run at once.
+    rows: usize,
+    /// The bytes that the caches of the conversations that take turns get.
+    kept: u64,
+    /// [`frugl_train::Trainer::experts`].
+    pub experts: usize,
+}
 
-/// The model that `frugl serve` runs, the tokens its prefill reads at once
-/// and what to say about them. A model directory without `--context` gets
-/// the longest context of [`fit::contexts`] that fits in `budget`, with
-/// pictures of up to `image_tokens` tokens if the model reads them. Fails if
-/// the model does not fit. A model directory needs its weights only if
-/// `need_weights`.
+/// The conversations whose caches wait for their next turn, if they fill the
+/// context. More fit if they are shorter.
+const KEPT: u64 = 4;
+
+/// The model that `frugl serve` runs and how. The memory is that of the whole
+/// process. For a CUDA GPU it is that of the model alone, as the rest is not on
+/// the GPU. A model directory without `--context` gets the longest context of
+/// [`fit::contexts`] that fits in `budget`, with pictures of up to
+/// `image_tokens` tokens if the model reads them. As many calls at once as fit
+/// run, up to `most`. Fails if the model does not fit. A model directory needs
+/// its weights only if `need_weights`.
 pub fn fit_serving(
     path: &str,
     o: &Common,
     context: Option<usize>,
     budget: &fit::Budget,
     image_tokens: usize,
-    rows: usize,
+    most: usize,
     need_weights: bool,
-) -> Result<(ChatModel, usize, String, Fits), String> {
+) -> Result<(ChatModel, Fits), String> {
     let device = o.device();
     let limit = budget.limit;
     let dir = Path::new(path).is_dir();
@@ -2714,13 +2809,22 @@ pub fn fit_serving(
     let eyes = first.eyes.ok();
     let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
     let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
-    let bytes = |w, t: usize, chunk: usize| Ok(plan(&find(t)?, w, chunk)?.chat_bytes() + seeing(t));
+    let server = |p: &frugl_train::SamplePlan, rows: usize| match device {
+        Device::Cuda => 0,
+        _ => room::server(p.classes, p.context, rows, eyes.is_some()),
+    };
+    // What takes memory next to the model.
+    let beside = |p: &frugl_train::SamplePlan| seeing(p.context) + server(p, 1);
+    let bytes = |w, t: usize, chunk: usize| {
+        let p = plan(&find(t)?, w, chunk)?;
+        Ok(p.chat_bytes() + beside(&p))
+    };
     // The same with as few experts on the GPU as the model runs with, if
     // the others can wait in the computer's memory.
     let least = |w, t: usize, chunk: usize| {
         let p = plan(&find(t)?, w, chunk)?;
         let few = p.with_experts(0)?;
-        Ok(few.map_or(p.chat_bytes(), |few| few.chat_bytes()) + seeing(t))
+        Ok(few.map_or(p.chat_bytes(), |few| few.chat_bytes()) + beside(&p))
     };
     let (contexts, longest) = match context {
         Some(t) => (vec![t], None),
@@ -2754,43 +2858,72 @@ pub fn fit_serving(
     if !whole && let Some(few) = p.with_experts(limit.map_or(0, |b| b.saturating_sub(seeing(t))))? {
         p = few;
     }
-    let (mut summary, total) = (p.summary(), p.chat_bytes() + seeing(t));
-    if seeing(t) > 0 {
-        let sizes = [seeing(t), total].map(frugl_plan::fmt_bytes);
-        summary += &format!(". With {} to read pictures it takes {}", sizes[0], sizes[1]);
-    }
+    let total = p.chat_bytes() + beside(&p);
     let Some(b) = limit.filter(|_| fitted.is_none()) else {
+        let experts = p.slots();
+        if experts > 0
+            && let Some(e) = memory_bytes().and_then(|m| too_many_experts(p.waiting_bytes(), m))
+        {
+            return Err(e);
+        }
+        let compiled = o.backend != Some(Backend::Interp);
+        // The calls at once would share the slots of the experts.
+        let asked = if compiled && experts == 0 { most } else { 1 };
+        let fits = |bytes: u64| limit.is_none_or(|b| bytes <= b);
+        let (mut rows, mut all, mut arena) = (1, total, p.total_bytes());
+        if asked > 1 {
+            let mut trainer = frugl_train::Trainer::for_plan(&m.module, frugl_train::Weights::F32)?;
+            trainer.set_kv(&m.module, chunk, device.kv_cache())?;
+            // The most rows that fit. What they take grows with their number.
+            let mut over = if trainer.runs_rows(2) { asked + 1 } else { 2 };
+            while rows + 1 < over {
+                let some = if over > asked {
+                    asked
+                } else {
+                    (rows + over) / 2
+                };
+                let bytes = trainer.serving_bytes(device, weights, some)?;
+                let more = bytes.saturating_sub(p.total_bytes()) + server(&p, some) - server(&p, 1);
+                match fits(total + more) {
+                    true => (rows, all, arena) = (some, total + more, bytes),
+                    false => over = some,
+                }
+            }
+        }
+        // Rows keep the conversations in their own caches.
+        let kept = match compiled && rows == 1 {
+            true => limit
+                .map_or(u64::MAX, |b| b - all)
+                .min(KEPT * p.parked_bytes()),
+            false => 0,
+        };
+        let calls = format!("{rows} calls at once");
+        let summary = p.summary_with(&[
+            ("reading pictures", seeing(t)),
+            (&calls, arena.saturating_sub(p.total_bytes())),
+            ("kept conversations", kept),
+            ("server", server(&p, rows)),
+        ]);
         let fits = limit.map_or(String::new(), |b| format!(", fits in {}", budget.text(b)));
         let mut notes = format!("memory plan: {summary}{fits}");
         if let Some(longest) = longest {
             let why = fit::why(t, longest, limit.is_some());
             notes = format!("context: {t} tokens, {why}. --context T sets it\n{notes}");
         }
-        // Each row of the calls that run at once takes about the memory
-        // that one row takes besides the weights. The copies of the windows
-        // are there once, for a request that runs alone.
-        let first = p.report(0);
-        let row = p.total_bytes() + seeing(t) - first.params_bytes - first.cache_bytes();
-        let spare = limit.map(|b| b.saturating_sub(total));
-        let asked = rows;
-        let rows = match spare {
-            Some(spare) => rows.min((spare / row.max(1)) as usize),
-            None => rows,
-        };
-        let experts = p.slots();
-        if experts == 0 {
-            return Ok((m, chunk, notes, (rows.max(1), row, spare, 0)));
-        }
-        if let Some(e) = memory_bytes().and_then(|m| too_many_experts(p.waiting_bytes(), m)) {
-            return Err(e);
-        }
-        // The calls at once would share the slots of the experts.
-        if asked > 1 {
+        if experts > 0 && most > 1 {
             notes += "\n--rows has no effect: with experts in the computer's memory one call \
                       runs at a time";
         }
-        return Ok((m, chunk, notes, (1, row, spare, experts)));
+        let fits = Fits {
+            chunk,
+            notes,
+            rows,
+            kept,
+            experts,
+        };
+        return Ok((m, fits));
     };
+    let summary = p.summary_with(&[("reading pictures", seeing(t)), ("server", server(&p, 1))]);
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),
         None => String::new(),
@@ -2961,6 +3094,11 @@ mod tests {
         tools: true,
         ..TEXT
     };
+
+    /// Room for any request.
+    fn all() -> Arc<Room> {
+        Room::new(usize::MAX)
+    }
 
     /// A limit counts for all groups below it. A container may see only its
     /// own group, at the root.
@@ -3549,6 +3687,7 @@ mod tests {
             request,
             out: out_to(conn),
             came,
+            held: None,
         };
         let mut kept = Kept::new(0);
         answer(model, context, &mut Blind(logits), true, &mut kept, 1, job);
@@ -3660,6 +3799,7 @@ mod tests {
                             run: None,
                             out,
                             came: Instant::now(),
+                            held: None,
                         };
                         m.read = 0;
                         answer(&model, &mut context, &mut m, true, &mut kept, 1, job);
@@ -4734,7 +4874,7 @@ mod tests {
         .unwrap();
         let (queue, jobs) = mpsc::channel();
         let conn = listener.accept().unwrap().0;
-        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue));
+        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue, &all()));
         // The queue closes when the request gets its answer without a job.
         let asked = jobs.recv().is_ok();
         let mut out = String::new();
@@ -4750,7 +4890,7 @@ mod tests {
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let conn = listener.accept().unwrap().0;
         let (queue, _jobs) = mpsc::channel();
-        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue));
+        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue, &all()));
         let head = "POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
         client.write_all(head.as_bytes()).unwrap();
         for _ in 0..64 {
@@ -4759,6 +4899,38 @@ mod tests {
         let mut out = String::new();
         client.read_to_string(&mut out).unwrap();
         assert!(out.starts_with("HTTP/1.1 411"), "{out}");
+    }
+
+    /// A request that no memory is left for is told so, as is one that never
+    /// fits.
+    #[test]
+    fn a_request_without_room_gets_an_answer() {
+        let ask = |room: Arc<Room>, length: usize, body: &str| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let conn = listener.accept().unwrap().0;
+            let (queue, _jobs) = mpsc::channel();
+            std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue, &room));
+            let head = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1";
+            write!(client, "{head}\r\nContent-Length: {length}\r\n\r\n{body}").unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut out = String::new();
+            client.read_to_string(&mut out).unwrap();
+            out
+        };
+        let out = ask(Room::new(10), 60, "");
+        assert!(out.starts_with("HTTP/1.1 503 "), "{out}");
+        assert!(out.contains("when some are answered"), "{out}");
+        let most = room::longest(false);
+        let out = ask(all(), most + 1, "");
+        assert!(out.starts_with("HTTP/1.1 413 "), "{out}");
+        let lists = format!("[{}0]", "[],".repeat(300_000));
+        let out = ask(all(), lists.len(), &lists);
+        assert!(out.starts_with("HTTP/1.1 413 "), "{out}");
+        assert!(
+            out.contains("the request takes 94.") && out.contains("has 33.00 MiB"),
+            "{out}"
+        );
     }
 
     /// The model has a path of its own, also with the `/` of its id escaped.
@@ -5075,6 +5247,7 @@ mod tests {
             request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
             out: out_to(conn),
             came: Instant::now(),
+            held: None,
         };
         (client, job)
     }
@@ -5340,6 +5513,7 @@ mod tests {
                 request: parse_chat(body.as_bytes(), model.accepts()).unwrap(),
                 out: out_to(listener.accept().unwrap().0),
                 came: Instant::now(),
+                held: None,
             });
         }
         let mut calls = 0;
@@ -5604,7 +5778,7 @@ mod tests {
         .unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
         let (queue, jobs) = mpsc::channel();
-        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue));
+        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue, &all()));
         let job = jobs.recv().unwrap();
         std::thread::sleep(3 * LOOK);
         job.out.send(b"b".to_vec()).unwrap();
@@ -5756,6 +5930,7 @@ mod tests {
                 request,
                 out: out_to(conn),
                 came,
+                held: None,
             });
         }
         let (_queue, jobs) = mpsc::channel();

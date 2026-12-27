@@ -356,6 +356,7 @@ fn ask(
         request,
         out: tests::out_to(listener.accept().unwrap().0),
         came: Instant::now(),
+        held: None,
     };
     answer(model, context, script, true, kept, n, job);
     let mut out = String::new();

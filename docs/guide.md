@@ -3409,8 +3409,8 @@ and leaves as soon as its reply ends. On the CPU it also joins a request that
 runs alone. With `--portable-gemm` and a `seed` each reply has the same tokens
 as when its request is the only one. The other replies wait while the model
 reads a new prompt and go on before it reads the next one. All rows share the
-weights and each has a KV cache of its own. The server prints how much memory
-the rows take when it starts. It runs as many as fit in the limit above. With more
+weights and each has a KV cache of its own. The plan says how much memory the
+rows take. As many run as fit in the limit above. With more
 than 8 rows an NVIDIA GPU computes the replies in 16 bits, which is faster and can
 change a word here and there. A request that comes
 when no other runs has the whole model for itself, as with `--rows 1`.
@@ -3543,14 +3543,14 @@ server prints a line for each request with these counts and times.
 Several agents can take turns at one server. On the CPU frugl copies the KV
 cache of the conversation that a request pushes out and puts it back when that
 conversation goes on. Each agent then reads only its new tokens, and its cache
-holds the bytes that it held at its last turn. The copies take the memory that
-the plan leaves within the limit, and the server prints how much that is. The
-copies used longest ago go first when it is full. A request belongs to another
-conversation when its messages differ from those of the last request and at
-least 64 tokens of the cache go. This works for conversations of text, also with
-models that keep a running state, such as Qwen 3.5, Dory 2.0, Nemotron 3 and
-LFM3. With `--rows N` each row keeps its last conversation in place of these
-copies.
+holds the bytes that it held at its last turn. The plan holds memory for four
+full conversations, or for as much of them as the limit leaves, and many more
+fit when they are short. The copies used longest ago go first. A request belongs
+to another conversation when its messages differ from those of the last request
+and at least 64 tokens of the cache go. This works for conversations of text,
+also with models that keep a running state, such as Qwen 3.5, Dory 2.0, Nemotron
+3 and LFM3. With `--rows N` each row keeps its last conversation in place of
+these copies.
 
 A Qwen 3.5, Qwen 4, Dory 2.0 or Nemotron 3 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
