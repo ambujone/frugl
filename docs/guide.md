@@ -3318,7 +3318,8 @@ The limit is 3/4 of the computer's memory, or of what a container on Linux
 may use. With `--backend metal` it is at most the largest buffer that the GPU
 takes. With `--backend cuda` it is the memory the GPU has free less a tenth of
 it or 2 GiB, whichever is less.
-`--budget` sets another limit. On a GPU the KV cache is in f16, which takes
+`--memory 6GB` sets another limit and also picks how many requests run at once, up
+to 8. On a GPU the KV cache is in f16, which takes
 half the memory of f32. On the CPU it is in f32.
 
 The context is the longest conversation that the model can read, with its
@@ -3327,7 +3328,7 @@ many tokens as fit, up to what the model takes and at most 8192. A longer
 context needs more memory and reads prompts more slowly, even short ones,
 so set `--context` for more, or for less to make a small chat faster. If
 config.json does not say how many tokens the model takes, or with
-`--budget none`, the context is 1024. frugl never lowers a `--context`
+`--memory none`, the context is 1024. frugl never lowers a `--context`
 that you set. If it does not fit, `frugl serve` stops and names the
 `--context` or `--weights` that would fit.
 
@@ -5162,7 +5163,7 @@ second and 3.2 on the CPU next to it
 ([the test](../bench/expert-cache/MARKS.md#result-of-part-3-pass)):
 
 ```
-frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024
+frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --memory 13GiB --context 1024
 ```
 
 The computer needs about 20 GB of free memory for it.
@@ -5204,7 +5205,7 @@ The last command also answers on a GPU with 16 GB. Give it the memory that it
 may take there:
 
 ```
-frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --budget 13GiB
+frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --memory 13GiB
 memory plan: q4 weights 1.49 GiB, 6909 of 10240 experts 11.39 GiB while all wait in the computer's memory with 16.88 GiB, KV cache 83.09 MiB for 1024 tokens, working memory 42.27 MiB to read 256 tokens at once, 13.00 GiB in all, fits in 13.00 GiB
 ```
 

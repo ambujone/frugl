@@ -586,15 +586,15 @@ pub fn count(name: &str, v: Option<&String>) -> Result<usize, String> {
         .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
 }
 
-/// Reads a `--budget` value: a size such as `1.5GiB`, `800 MiB` or `2GB`,
+/// Reads the value of option `name`: a size such as `1.5GiB`, `800 MiB` or `2GB`,
 /// a byte count such as `594304` or `none`.
-pub fn parse_budget(v: Option<&String>) -> Result<Option<u64>, String> {
-    let v = v.ok_or("--budget needs a size such as 1.5GiB, a byte count or none")?;
-    let budget = frugl_front::parse_budget(v).map_err(|e| format!("bad --budget `{v}`: {e}"))?;
+pub fn parse_budget(name: &str, v: Option<&String>) -> Result<Option<u64>, String> {
+    let v = v.ok_or_else(|| format!("{name} needs a size such as 1.5GiB, a byte count or none"))?;
+    let budget = frugl_front::parse_budget(v).map_err(|e| format!("bad {name} `{v}`: {e}"))?;
     // No step fits in so few bytes. The unit is missing.
     if budget.is_some_and(|b| b < 1024) && v.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
-            "bad --budget `{v}`: that is {v} bytes, write `{v}GiB`"
+            "bad {name} `{v}`: that is {v} bytes, write `{v}GiB`"
         ));
     }
     Ok(budget)

@@ -8727,7 +8727,7 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
     let serve = |budget: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["serve", model.to_str().unwrap(), "--port", "0"])
-            .args(["--backend", "cuda", "--weights", "q4", "--budget", budget])
+            .args(["--backend", "cuda", "--weights", "q4", "--memory", budget])
             .args(["--rows", "2"])
             .envs(vars.clone())
             .env("XDG_CACHE_HOME", dir.join("cache"))
@@ -8863,22 +8863,22 @@ fn serve_picks_a_context_that_fits() {
         assert!(!run.status.success(), "{run:?}");
         String::from_utf8(run.stderr).unwrap()
     };
-    let out = start(&["--budget", "1GiB"]);
+    let out = start(&["--memory", "1GiB"]);
     let want = "context: 1024 tokens, the default when config.json does not say the longest";
     assert!(out.starts_with(want), "{out}");
 
     std::fs::write(&config, long).unwrap();
-    let out = start(&["--budget", "1GiB"]);
+    let out = start(&["--memory", "1GiB"]);
     let want = "context: 8192 tokens, though the model takes up to 32768";
     assert!(out.starts_with(want), "{out}");
     assert!(
         out.contains("for 8192 tokens, working memory ") && out.contains(" to read 256 tokens"),
         "{out}"
     );
-    let out = start(&["--budget", "103MiB"]);
+    let out = start(&["--memory", "103MiB"]);
     let want = "context: 768 tokens, to fit in memory. --context T sets it\nmemory plan: ";
     assert!(out.starts_with(want), "{out}");
-    let out = start(&["--budget", "103MiB", "--context", "512"]);
+    let out = start(&["--memory", "103MiB", "--context", "512"]);
     assert!(out.starts_with("memory plan: "), "{out}");
     // More rows take more memory, so no backend has them without --rows.
     let help = String::from_utf8(frugl(&["help", "serve"]).stdout).unwrap();
@@ -8899,21 +8899,27 @@ fn serve_picks_a_context_that_fits() {
         // The model takes 2.38 MiB and the server 98.07 MiB with one row. Each
         // more takes 2.33 MiB and 4 MiB for the schema of its reply.
         let of_8 = ["--rows", "8", "--context", "512", "--backend", "c"];
-        let out = start(&[&of_8[..], &["--budget", "110MiB"]].concat());
+        let out = start(&[&of_8[..], &["--memory", "110MiB"]].concat());
         assert!(out.contains(", 2 calls at once "), "{out}");
+        // With --memory it picks the calls too, as many as fit up to 8.
+        let picks = |memory| start(&["--context", "512", "--backend", "c", "--memory", memory]);
+        let out = picks("110MiB");
+        assert!(out.contains(", 2 calls at once "), "{out}");
+        let out = picks("1GB");
+        assert!(out.contains(", 8 calls at once "), "{out}");
     }
 
-    let out = refuse(&["--budget", "103MiB", "--context", "4096"]);
+    let out = refuse(&["--memory", "103MiB", "--context", "4096"]);
     assert!(out.contains("does not fit in 103.00 MiB: "), "{out}");
     assert!(out.contains("\n  with --context 512 it fits\n"), "{out}");
-    let out = refuse(&["--budget", "90MiB"]);
+    let out = refuse(&["--memory", "90MiB"]);
     let want = "does not fit in 90.00 MiB even with a context of 256 tokens: ";
     assert!(out.contains(want), "{out}");
     assert!(out.contains("\n  with --weights q4 it is "), "{out}");
     // Nothing that is set already is suggested, nor what does not help.
-    let out = refuse(&["--budget", "90MiB", "--weights", "q4"]);
+    let out = refuse(&["--memory", "90MiB", "--weights", "q4"]);
     assert!(out.contains(want) && !out.contains("--"), "{out}");
-    let out = refuse(&["--budget", "90MiB", "--weights", "q4", "--context", "512"]);
+    let out = refuse(&["--memory", "90MiB", "--weights", "q4", "--context", "512"]);
     assert!(!out.contains("--"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
