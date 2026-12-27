@@ -349,6 +349,36 @@ fn other_losses_are_averaged_over_the_batches() {
     ));
 }
 
+/// Rows may change their batch only if the loss has no number of the batch but
+/// the count of its targets.
+#[test]
+fn only_a_sum_over_targets_lets_rows_change_their_batch() {
+    let sums = |loss: &str| {
+        let loss = loss.replace("EACH", EACH);
+        let t = trainer(3, "accumulate 4;", &[(LOSS, loss.as_str())]);
+        frugl_autodiff::sums_targets(&t.fwd, "loss")
+    };
+    for loss in [
+        "sum(EACH * batch.adv) / sum(batch.mask);",
+        "sum(EACH * batch.adv) / max(sum(batch.mask), 1.0);",
+        "sum(EACH * batch.adv * batch.mask) / (sum(batch.mask) + 1e-3);",
+        "mean(EACH * where(batch.adv > 0.0, batch.adv, 0.0));",
+        "sum(EACH * batch.adv) / 100.0;",
+    ] {
+        assert!(sums(loss), "{loss}");
+    }
+    for loss in [
+        "mean(EACH * (batch.adv / max(batch.adv)));",
+        "mean(EACH * (batch.adv - sum(batch.adv * batch.mask) / sum(batch.mask)));",
+        "sum(EACH * batch.adv) / sum(batch.mask) + 0.01 * mean(EACH);",
+        "mean(EACH * batch.adv) * (sum(batch.adv * batch.mask) / sum(batch.mask));",
+        "sum(EACH * batch.adv) / sum(batch.mask) * max(batch.adv);",
+        "mean(sum(EACH * batch.adv, 1) / sum(batch.mask, 1));",
+    ] {
+        assert!(!sums(loss), "{loss}");
+    }
+}
+
 /// A program that names a value and reads it twice, 40 times over, is checked
 /// in no time: each value is looked at once and not once for each of the 2^40
 /// ways to it.

@@ -19,6 +19,7 @@ use crate::{
     Batch, Engine, Inputs, Log, Rng, RunOptions, Sampled, Source, Stop, TokenSampling, Trainer,
     tell,
 };
+use frugl_autodiff::sums_targets;
 use frugl_front::{Eval, Grpo};
 use frugl_ir::{BinaryOp, Op, UnaryOp};
 use std::time::{Duration, Instant};
@@ -239,23 +240,33 @@ impl Trainer {
         Ok((batches.into_iter().map(Inputs::Tokens).collect(), grpo))
     }
 
-    /// The batch of each group of replies, with whether the group teaches.
-    fn batches_of_groups(&self, mut groups: Vec<(bool, Vec<Weighted>)>) -> Vec<Batch> {
+    /// The batches of the groups of replies, each group with whether it
+    /// teaches.
+    fn batches_of_groups(&self, groups: Vec<(bool, Vec<Weighted>)>) -> Vec<Batch> {
+        let (b, n) = (self.shape[0], groups.len());
+        let (teach, tied): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| g.0);
+        let [tied, mut teach] =
+            [tied, teach].map(|g| g.into_iter().flat_map(|g| g.1).collect::<Vec<_>>());
+        // A row takes its advantage along, so it may train next to those of
+        // other groups. Next to rows of its length it needs the least padding.
+        // A loss with other numbers of the batch keeps each group by itself.
+        if teach.len() > b && sums_targets(&self.fwd, "loss") {
+            teach.sort_by_key(|w| w.row.tokens.len());
+        }
         // A tied group adds 0 to the sum of the gradients. The graph that only
         // counts its targets reads whole rows. The last batch updates the
         // params and is never only counted, so the groups that teach come last.
         let counts = self.counts_ties();
-        if counts {
-            groups.sort_by_key(|(teaches, _)| *teaches);
-        }
-        (groups.iter().enumerate())
-            .map(|(i, (teaches, rows))| {
+        (tied.chunks(b).map(|rows| (rows, counts)))
+            .chain(teach.chunks(b).map(|rows| (rows, false)))
+            .enumerate()
+            .map(|(i, (rows, counted))| {
                 let longest = rows.iter().map(|w| w.row.tokens.len()).max();
-                let t = match counts && !teaches && i + 1 < groups.len() {
+                let t = match counted && i + 1 < n {
                     true => self.shape[1],
                     false => self.padded(longest.unwrap_or(1) - 1),
                 };
-                batch_of(self.shape[0], t, rows)
+                batch_of(b, t, rows)
             })
             .collect()
     }
@@ -889,7 +900,8 @@ mod tests {
     }
 
     /// 50 steps on one fixed group of replies and on two of different
-    /// lengths end at the weights of TRL's GRPOTrainer.
+    /// lengths, whose rows are sorted by length, end at the weights of TRL's
+    /// GRPOTrainer.
     /// `tests/grpo_reference.py` writes them. TRL divides by
     /// the standard deviation of a sample, with n - 1, and frugl by that of
     /// the group, with n. That scales every gradient by the same factor,
@@ -959,6 +971,7 @@ mod tests {
             let off = |sample: bool| {
                 let (mut idx, mut tgt) = (Vec::new(), Vec::new());
                 let (mut mask, mut weights) = (Vec::new(), Vec::new());
+                let mut scored = Vec::new();
                 for (prompt, replies, rewards) in &groups[..n] {
                     let mut adv = advantages(rewards).unwrap();
                     if sample {
@@ -973,7 +986,14 @@ mod tests {
                             adv,
                         })
                         .collect();
-                    let b = batch_of(4, 16, &rows);
+                    scored.push((true, rows));
+                }
+                let batches = t.batches_of_groups(scored);
+                assert_eq!(batches.len(), n);
+                // Every batch but the last holds the shorter rows.
+                let targets = |b: &Batch| b.mask.iter().flatten().sum::<f64>();
+                assert!(n == 1 || targets(&batches[0]) < targets(&batches[1]));
+                for b in batches {
                     idx.extend(b.idx);
                     tgt.extend(b.tgt);
                     mask.extend(b.mask.unwrap());
