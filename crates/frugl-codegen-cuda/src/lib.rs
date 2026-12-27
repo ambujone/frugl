@@ -57,6 +57,7 @@
 
 mod attention;
 mod cache;
+mod fuse;
 mod gemv;
 mod group;
 mod iota;
@@ -73,6 +74,7 @@ use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Pass,
     Rows, Store,
 };
+use fuse::With;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -329,7 +331,7 @@ pub fn emit_sending(
     let mut addr = addresses(p, layout);
     let arena = frugl_codegen_c::arena_bytes(p, layout);
     let host = emit_host(p, layout, opts)?;
-    let mut p = prepare(p, &addr);
+    let (mut p, with) = fuse::fuse(prepare(p, &addr), &addr);
     let cache = cache::through_cache(&mut p, &mut addr);
     let p = &p;
     let n = &opts.name;
@@ -421,10 +423,14 @@ pub fn emit_sending(
     let mut on_way: Vec<(frugl_sched::BufferId, usize)> = Vec::new();
     for (i, k) in p.kernels.iter().enumerate() {
         cross(&mut body, i);
-        let reads = if on_way.is_empty() {
+        // The kernels that run in the launch of this one.
+        let rest = with[i + 1..].iter().take_while(|w| **w != With::Own);
+        let run_with = &p.kernels[i..=i + rest.count()];
+        let own = with[i] == With::Own;
+        let reads = if on_way.is_empty() || !own {
             Vec::new()
         } else {
-            k.reads()
+            run_with.iter().flat_map(|k| k.reads()).collect()
         };
         on_way.retain(|&(to, slot)| {
             let needed = reads.contains(&to);
@@ -469,6 +475,11 @@ pub fn emit_sending(
             .unwrap();
             unchecked = false;
             launches_only = false;
+        }
+        if !own {
+            gemms += matches!(k.body, KernelBody::Gemm(_)) as usize;
+            send(&mut body, i);
+            continue;
         }
         let k = match &k.body {
             KernelBody::Fetch(f) => {
@@ -525,7 +536,16 @@ pub fn emit_sending(
                     launches_only = false;
                     continue;
                 }
-                gemv::kernel(p, &addr, g, guard)?
+                let mut gemvs: Vec<(&Gemm, Vec<&LoopNest>)> = Vec::new();
+                for k in run_with {
+                    match &k.body {
+                        KernelBody::Gemm(g) => gemvs.push((g, Vec::new())),
+                        KernelBody::Loop(l) => gemvs.last_mut().unwrap().1.push(l),
+                        _ => unreachable!("only GEMVs and loops share a launch"),
+                    }
+                    unchecked |= matches!(&k.body, KernelBody::Gemm(g) if g.pick.is_some());
+                }
+                gemv::kernels(p, &addr, &gemvs, guard)?
             }
             KernelBody::Attention(a) => attention::kernel(&addr, a)?,
         };
@@ -1181,8 +1201,9 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
 /// `p` as it runs: iotas folded, products of a column and a row as loops,
 /// loops over the same elements in one shape, consecutive kernels that run
 /// one thread per element over the same loops merged into one, small kernels
-/// grouped and passes over the same elements joined. No kernel of the result
-/// runs both before and after a value crosses to another card or from it.
+/// grouped and passes over the same elements joined. [`fuse::fuse`] then
+/// says which of them share a launch. No kernel of the result runs
+/// both before and after a value crosses to another card or from it.
 fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let mut p = iota::fold(p);
     let mut rest = std::mem::take(&mut p.kernels);

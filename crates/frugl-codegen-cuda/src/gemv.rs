@@ -18,12 +18,13 @@
 //! memory after a wait. Each element of C adds its products in an order
 //! that depends only on the GEMM, so every run gives the same bits.
 
-use crate::kernel::{GUARD, Kernel};
+use crate::fuse::stored;
+use crate::kernel::{self, GUARD, Kernel, Tail};
 use crate::{BLOCK, MAX_GRID};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::literal;
 use frugl_ir::{DType, QBLOCK};
-use frugl_sched::{Gemm, KernelProgram, Limit, Matrix, Pick};
+use frugl_sched::{Gemm, KernelProgram, Limit, LoopNest, Matrix, Pick};
 use std::fmt::Write;
 
 /// Most rows of C that a GEMV computes. A GEMM with more runs in cuBLAS.
@@ -81,6 +82,9 @@ const MIN_GRID: usize = 32;
 /// that more of them run at once. Mid-size matrices ran at half the speed
 /// of the GPU's memory with fewer, larger blocks.
 const GRID: usize = 256;
+
+/// The start of the line that declares the sums of the lanes of a block.
+const SUMS: &str = "    FRUGL_SHARED float pf_[";
 
 /// True if `g` runs in cuBLAS with its rows sorted by the matrix of B that
 /// their batch picks: there are more than [`ROWS`] in all for each matrix of
@@ -291,9 +295,127 @@ fn pairwise(terms: &[String]) -> String {
     }
 }
 
-/// The function that runs `g` and its launch. With `guard` it first reads
-/// the step status and does nothing after a failure.
-pub fn kernel(p: &KernelProgram, addr: &[u64], g: &Gemm, guard: bool) -> Result<Kernel, CgError> {
+/// True if `g` is a GEMV that can share a launch with others: its blocks have
+/// at most [`BLOCK`] threads.
+pub fn beside(g: &Gemm) -> bool {
+    fits(g) && (g.tb || g.k < LONG)
+}
+
+/// The line that stores `v` in element `j` of row `i` of C, or of the row of
+/// the batch `p_`, if `when` holds, and what `tail` does with it.
+fn put(
+    w: &mut String,
+    g: &Gemm,
+    tail: Option<&Tail>,
+    pad: &str,
+    when: &str,
+    (i, j): (usize, &str),
+    v: &str,
+) {
+    let at = format!("c[{} + {j}]", i * g.c.ld);
+    let v = out(g, &at, v);
+    let Some(tail) = tail else {
+        writeln!(w, "{pad}{when}{at} = {v};").unwrap();
+        return;
+    };
+    writeln!(w, "{pad}{when}{{").unwrap();
+    writeln!(w, "{pad}    float v_ = {v};").unwrap();
+    let batch = match g.batch {
+        1 => String::new(),
+        _ => format!("p_ * {}u + ", g.m * g.n),
+    };
+    writeln!(w, "{pad}    unsigned e_ = {batch}{}u + {j};", i * g.n).unwrap();
+    for line in tail.text.lines() {
+        writeln!(w, "{pad}    {line}").unwrap();
+    }
+    writeln!(w, "{pad}}}").unwrap();
+}
+
+/// The function that runs `gemvs` at the same time, each in blocks of its
+/// own and with the loops of its tail, and its launch.
+pub fn kernels(
+    p: &KernelProgram,
+    addr: &[u64],
+    gemvs: &[(&Gemm, Vec<&LoopNest>)],
+    guard: bool,
+) -> Result<Kernel, CgError> {
+    let mut parts = Vec::new();
+    for (g, tail) in gemvs {
+        parts.push(kernel(p, addr, g, tail, guard && gemvs.len() == 1)?);
+    }
+    if parts.len() == 1 {
+        return Ok(parts.remove(0));
+    }
+    let block = parts.iter().map(|k| k.block).max().unwrap_or(1);
+    let (mut args, mut w, mut offsets, mut grid) = (String::new(), String::new(), Vec::new(), 0);
+    let mut sums = 0;
+    for (i, k) in parts.iter().enumerate() {
+        // The names of the arguments in the text of the part.
+        let (head, body) = k.text.split_once("\n{\n").expect("a kernel has a body");
+        let names = head.trim_matches(['(', ')']).split(", ").skip(1);
+        let other = if i > 0 { "else " } else { "" };
+        writeln!(w, "    {other}if (blockIdx.x < {}u) {{", grid + k.grid).unwrap();
+        writeln!(w, "    unsigned g_ = blockIdx.x - {grid}u;").unwrap();
+        for name in names {
+            let name = name.strip_prefix("long ").expect("an offset is a long");
+            write!(args, ", long a{}", offsets.len()).unwrap();
+            writeln!(w, "    long {name} = a{};", offsets.len()).unwrap();
+            offsets.push(0);
+        }
+        // A block runs one part, so the parts share the memory for sums.
+        let body = match body.split_once(SUMS) {
+            None => body.to_string(),
+            Some((before, rest)) => {
+                let (n, after) = rest.split_once("];\n").expect("a length ends the line");
+                sums = sums.max(n.parse::<usize>().expect("a length is a number"));
+                format!("{before}{after}")
+            }
+        };
+        // Threads past the block of the part have no work.
+        let body = body.replace("blockIdx.x", "g_");
+        let body = match k.block == block {
+            true => body,
+            false => body.replace(
+                "int live_ = ",
+                &format!("int live_ = threadIdx.x < {}u && ", k.block),
+            ),
+        };
+        w.push_str(body.strip_suffix("}\n").expect("a body ends with a brace"));
+        writeln!(w, "    }}").unwrap();
+        grid += k.grid;
+    }
+    if grid > MAX_GRID {
+        return Err(CgError(
+            "GEMVs have too many columns for one CUDA launch".into(),
+        ));
+    }
+    if sums > 0 {
+        w.insert_str(0, &format!("{SUMS}{sums}];\n"));
+    }
+    Ok(Kernel {
+        text: format!("(uint8_t *A_{args})\n{{\n{w}}}\n"),
+        offsets: parts.iter().flat_map(|k| k.offsets.clone()).collect(),
+        grid,
+        block,
+        phases: parts.iter().map(|k| k.phases).max().unwrap_or(1),
+    })
+}
+
+/// The function that runs `g`, with the loops `tail` over the elements of its
+/// C, and its launch. With `guard` it first reads the step status and does
+/// nothing after a failure.
+fn kernel(
+    p: &KernelProgram,
+    addr: &[u64],
+    g: &Gemm,
+    tail: &[&LoopNest],
+    guard: bool,
+) -> Result<Kernel, CgError> {
+    let tail = (tail.first()).map(|l| {
+        let c = stored(g, &l.outer).expect("a tail walks a C without gaps");
+        kernel::tail(p, addr, c, tail)
+    });
+    let tail = tail.as_ref();
     let mut offsets: Vec<i64> = [&g.a, &g.b, &g.c]
         .iter()
         .map(|m| at(addr, m) as i64)
@@ -306,11 +428,15 @@ pub fn kernel(p: &KernelProgram, addr: &[u64], g: &Gemm, guard: bool) -> Result<
     }
     let mut w = String::new();
     let (blocks, block, phases) = if g.tb {
-        along_rows(&mut w, addr, g, &mut offsets)
+        along_rows(&mut w, addr, g, tail, &mut offsets)
     } else {
-        along_columns(&mut w, addr, g, &mut offsets)
+        along_columns(&mut w, addr, g, tail, &mut offsets)
     };
-    let args: String = (0..offsets.len()).map(|k| format!(", long o{k}")).collect();
+    let mut args: String = (0..offsets.len()).map(|k| format!(", long o{k}")).collect();
+    if let Some(tail) = tail {
+        args.extend((0..tail.offsets.len()).map(|k| format!(", long q{k}")));
+        offsets.extend(&tail.offsets);
+    }
     let guard = if guard { GUARD } else { "" };
     let text = format!("(uint8_t *A_{args})\n{{\n{guard}{w}}}\n");
     if blocks > MAX_GRID {
@@ -352,6 +478,7 @@ fn along_rows(
     w: &mut String,
     addr: &[u64],
     g: &Gemm,
+    tail: Option<&Tail>,
     offsets: &mut Vec<i64>,
 ) -> (usize, usize, usize) {
     let (k, n, m) = (g.k, g.n, g.m);
@@ -367,7 +494,7 @@ fn along_rows(
         false => lanes(chunks.max(k % vec)),
     };
     if !quantized && (2..=ALONE).contains(&chunks) && chunks == lanes && k.is_multiple_of(vec) {
-        return alone(w, addr, g, offsets, vec);
+        return alone(w, addr, g, tail, offsets, vec);
     }
     let share = if quantized { shared(g, lanes) } else { 1 };
     // Rows of C whose lanes take one column each (see [`ROW_LANES`]).
@@ -386,7 +513,7 @@ fn along_rows(
     // on different banks of shared memory.
     let stride = if m * share > 1 { block + 1 } else { block };
     if lanes > 1 {
-        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * share * stride).unwrap();
+        writeln!(w, "{SUMS}{}];", m * share * stride).unwrap();
     }
     let first = match share {
         1 => format!("blockIdx.x * {cols}u + t_ / {lanes}u"),
@@ -499,25 +626,28 @@ fn along_rows(
     }
     // What a group of lanes adds up and stores: a lane's sum, its
     // element of C and what the store waits for, if anything.
-    let mut slots: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut slots: Vec<(String, usize, String, Option<String>)> = Vec::new();
     for i in 0..m {
         let s: Vec<String> = (0..sums).map(|e| format!("s{i}_{e}")).collect();
         if !quantized {
-            slots.push((pairwise(&s), format!("c[{} + j_]", i * g.c.ld), None));
+            slots.push((pairwise(&s), i, "j_".into(), None));
             continue;
         }
         for (c, s) in s.into_iter().enumerate() {
-            let at = format!("c[{} + j_]", i * g.c.ld + c);
-            slots.push((s, at, (c > 0).then(|| format!("if (live{c}_) "))));
+            let j = if c > 0 {
+                format!("{c} + j_")
+            } else {
+                "j_".into()
+            };
+            slots.push((s, i, j, (c > 0).then(|| format!("if (live{c}_) "))));
         }
     }
     let when = |live: &Option<String>| live.clone().unwrap_or_default();
-    for (o, (v, at, live)) in slots.iter().enumerate() {
+    for (o, (v, i, j, live)) in slots.iter().enumerate() {
         if lanes > 1 {
             writeln!(w, "{pad}pf_[{} + t_] = {v};", o * stride).unwrap();
         } else {
-            let v = out(g, at, &format!("({v})"));
-            writeln!(w, "{pad}{}{at} = {v};", when(live)).unwrap();
+            put(w, g, tail, pad, &when(live), (*i, j), &format!("({v})"));
         }
     }
     writeln!(w, "        }}\n    }}").unwrap();
@@ -576,17 +706,13 @@ fn along_rows(
         writeln!(w, "            float v = pf_[at_];").unwrap();
         writeln!(w, "            for (unsigned q = 1; q < {left}u; q++)").unwrap();
         writeln!(w, "                v = v + pf_[at_ + q * {step}u];").unwrap();
-        for (o, (_, at, live)) in slots.iter().enumerate() {
-            let v = out(g, at, "v");
+        for (o, (_, i, j, live)) in slots.iter().enumerate() {
             let live = match live {
                 Some(_) => format!(" && live{}_", o % share),
                 None => String::new(),
             };
-            writeln!(
-                w,
-                "            if (l_ == {o}u{live})\n                {at} = {v};"
-            )
-            .unwrap();
+            let when = format!("if (l_ == {o}u{live}) ");
+            put(w, g, tail, pad, &when, (*i, j), "v");
         }
     } else {
         writeln!(w, "        if (live_ && l_ == 0) {{").unwrap();
@@ -603,9 +729,8 @@ fn along_rows(
             .unwrap();
         }
         writeln!(w, "            }}").unwrap();
-        for (o, (_, at, live)) in slots.iter().enumerate() {
-            let v = out(g, at, &format!("v{o}"));
-            writeln!(w, "            {}{at} = {v};", when(live)).unwrap();
+        for (o, (_, i, j, live)) in slots.iter().enumerate() {
+            put(w, g, tail, pad, &when(live), (*i, j), &format!("v{o}"));
         }
     }
     writeln!(w, "        }}\n    }}").unwrap();
@@ -624,6 +749,7 @@ fn alone(
     w: &mut String,
     addr: &[u64],
     g: &Gemm,
+    tail: Option<&Tail>,
     offsets: &mut Vec<i64>,
     vec: usize,
 ) -> (usize, usize, usize) {
@@ -704,8 +830,7 @@ fn alone(
         for q in 1..left {
             writeln!(w, "{pad}v{i} = v{i} + s{i}_{};", q * step).unwrap();
         }
-        let at = format!("c[{} + j_]", i * g.c.ld);
-        writeln!(w, "{pad}{at} = {};", out(g, &at, &format!("v{i}"))).unwrap();
+        put(w, g, tail, pad, "", (i, "j_"), &format!("v{i}"));
     }
     writeln!(w, "        }}\n    }}").unwrap();
     (outs.div_ceil(BLOCK), BLOCK, 1)
@@ -852,6 +977,7 @@ fn along_columns(
     w: &mut String,
     addr: &[u64],
     g: &Gemm,
+    tail: Option<&Tail>,
     offsets: &mut Vec<i64>,
 ) -> (usize, usize, usize) {
     let (k, n, m) = (g.k, g.n, g.m);
@@ -864,7 +990,7 @@ fn along_columns(
     // Blocks of a batch.
     let per = n.div_ceil(cols);
     if slices > 1 {
-        writeln!(w, "    FRUGL_SHARED float pf_[{}];", m * block).unwrap();
+        writeln!(w, "{SUMS}{}];", m * block).unwrap();
     }
     writeln!(
         w,
@@ -908,8 +1034,7 @@ fn along_columns(
         if slices > 1 {
             writeln!(w, "{pad}pf_[{} + t_] = s{i};", i * block).unwrap();
         } else {
-            let at = format!("c[{} + j_]", i * g.c.ld);
-            writeln!(w, "{pad}{at} = {};", out(g, &at, &format!("s{i}"))).unwrap();
+            put(w, g, tail, pad, "", (i, "j_"), &format!("s{i}"));
         }
     }
     writeln!(w, "        }}\n    }}").unwrap();
@@ -932,8 +1057,7 @@ fn along_columns(
     }
     writeln!(w, "            }}").unwrap();
     for i in 0..m {
-        let at = format!("c[{} + j_]", i * g.c.ld);
-        writeln!(w, "            {at} = {};", out(g, &at, &format!("v{i}"))).unwrap();
+        put(w, g, tail, pad, "", (i, "j_"), &format!("v{i}"));
     }
     writeln!(w, "        }}\n    }}").unwrap();
     (g.batch * per, block, 2)

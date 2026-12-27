@@ -870,6 +870,12 @@ impl Touch {
         }
     }
 
+    /// Adds the bytes that `other` touches.
+    pub fn extend(&mut self, other: &Touch) {
+        self.reads.extend(&other.reads);
+        self.writes.extend(&other.writes);
+    }
+
     /// True if a kernel that touches `self` must run after one that
     /// touches `before`: it reads or writes bytes that `before` writes, or
     /// writes bytes that `before` reads.

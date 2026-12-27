@@ -602,6 +602,32 @@ fn quantized_matrix_vector_products() {
     assert_eq!(n.gemm, 10);
 }
 
+/// One token of a small model takes few launches: products that do not need
+/// each other share one, what follows on each element of a product runs in
+/// it, a sum of four values and the kernel after it are one, and the product
+/// of a column and a row is a loop with the add after it.
+#[test]
+fn small_products_share_launches() {
+    let src = include_str!("graphs/one_token.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let layout = frugl_plan::plan(&p).layout;
+    let files = emit(&p, &layout, &options("one_token")).unwrap().files;
+    let (_, cu) = files.iter().find(|(f, _)| f == "one_token.cu").unwrap();
+    assert!(!cu.contains("    frugl_cuda_gemm"));
+    // The three products of x, the gate, the product after it with its
+    // residual and the sums, and the state.
+    assert_eq!(cu.matches("    FRUGL_LAUNCH(m_, ").count(), 4, "{cu}");
+    let n = check(Case {
+        name: "one_token",
+        src,
+        steps: 2,
+        seed: 21,
+        int_bounds: &[],
+        scalars: &[],
+    });
+    assert_eq!((n.gemm, n.serial), (4, 0));
+}
+
 /// A sum of one product starts at zero as any other, so zero times a negative
 /// number does not give a negative zero, which a division would show.
 #[test]
@@ -624,6 +650,48 @@ output y = %y
         int_bounds: &[],
         scalars: &[],
     });
+}
+
+/// The products of a launch declare the memory of a block once, and a launch
+/// passes at most the 4,096 bytes of arguments that every CUDA takes.
+#[test]
+fn products_that_share_a_launch_stay_within_its_limits() {
+    let many = |n: usize, k: usize| {
+        let mut src = String::new();
+        for i in 0..n {
+            src += &format!("param w{i}: f32[{k},{k}] = normal(1.0)\n");
+        }
+        src += &format!("input x: f32[8,{k}]\n%x = input(x) : f32[8,{k}]\n");
+        for i in 0..n {
+            src += &format!("%w{i} = param(w{i}) : f32[{k},{k}]\n");
+            src += &format!("%y{i} = matmul(%x, %w{i}, tb) : f32[8,{k}]\n");
+        }
+        src += &format!("%s0 = add(%y0, %y0) : f32[8,{k}]\n");
+        for i in 1..n {
+            src += &format!("%s{i} = add(%s{}, %y{i}) : f32[8,{k}]\n", i - 1);
+        }
+        src += &format!("output y = %s{}\n", n - 1);
+        let p = schedule_for(&text::parse(&src).unwrap(), Target::Cuda).unwrap();
+        let layout = frugl_plan::plan(&p).layout;
+        let files = emit(&p, &layout, &options("many")).unwrap().files;
+        files.into_iter().find(|(f, _)| f == "many.cu").unwrap().1
+    };
+    let kernels = |cu: &str| -> Vec<String> {
+        cu.split("FRUGL_CUDA_KERNEL void ")
+            .skip(1)
+            .map(String::from)
+            .collect()
+    };
+    let wide = many(8, 1024);
+    let shared = kernels(&wide);
+    assert!(shared.iter().any(|k| k.contains("a23")), "{wide}");
+    for k in shared {
+        assert!(k.matches("FRUGL_SHARED").count() <= 1, "{k}");
+    }
+    let small = many(200, 64);
+    let longs = |k: &String| k.split(')').next().unwrap().matches("long ").count();
+    let most = kernels(&small).iter().map(longs).max().unwrap();
+    assert!((400..=500).contains(&most), "{most}");
 }
 
 /// As values_with_names_of_c in c_vs_interp.rs.
@@ -3203,7 +3271,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
     let cu = check_sweep("gemm_sweep", &cases, [1.0; 2], Widen::F32);
     assert_eq!(cu.matches("    frugl_cuda_gemm_f16(m_, ").count(), 9);
     // One thread for a column of C with a short row of B.
-    assert!(cu.contains("unsigned u_ = blockIdx.x * 256u + threadIdx.x;"));
+    assert!(cu.contains("u_ = g_ * 256u + threadIdx.x;"));
 }
 
 /// GEMMs with a bf16 B in f16, with each transpose flag, batches, alpha

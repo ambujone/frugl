@@ -1,0 +1,34 @@
+// One token of a small model: matrix-vector products with an activation, a
+// residual and a gate between them, the sum of four streams and the update
+// of a state by the product of a column and a row.
+param a: f32[512,256] = normal(1.0)
+param b: f32[512,256] = normal(1.0)
+param c: f32[256,512] = normal(1.0)
+param d: f32[1024,256] = normal(1.0)
+input x: f32[1,256]
+input s: f32[2,64,64]
+input k: f32[2,64,1]
+input v: f32[2,1,64]
+%x = input(x) : f32[1,256]
+%s = input(s) : f32[2,64,64]
+%k = input(k) : f32[2,64,1]
+%v = input(v) : f32[2,1,64]
+%a = param(a) : f32[512,256]
+%b = param(b) : f32[512,256]
+%c = param(c) : f32[256,512]
+%d = param(d) : f32[1024,256]
+%up = matmul(%x, %a, tb) : f32[1,512]
+%gate = matmul(%x, %b, tb) : f32[1,512]
+%wide = matmul(%x, %d, tb) : f32[1,1024]
+%open = tanh(%gate) : f32[1,512]
+%both = mul(%up, %open) : f32[1,512]
+%down = matmul(%both, %c, tb) : f32[1,256]
+%res = add(%down, %x) : f32[1,256]
+%four = reshape(%wide) : f32[1,4,256]
+%sum = reduce_sum(%four, axes=[1]) : f32[1,256]
+%twice = add(%sum, %sum) : f32[1,256]
+%kv = matmul(%k, %v) : f32[2,64,64]
+%next = add(%s, %kv) : f32[2,64,64]
+output y = %res
+output mean = %twice
+output next = %next

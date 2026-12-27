@@ -6,11 +6,14 @@
 //! common subset of C99 and CUDA C++, with the macros of `frugl_cuda.h`
 //! for what only CUDA has.
 
+use crate::passes::passes;
 use crate::{BLOCK, Launch, MAX_GRID, PARTS, SCAN_BLOCK, inner};
 use frugl_codegen_c::CgError;
 use frugl_codegen_c::expr::{element, inst, reg_ty, storage_ty, store};
-use frugl_ir::ReduceOp;
-use frugl_sched::{Access, BufKind, BufferId, Inst, KernelProgram, LoopNest, Pass, Reduction};
+use frugl_ir::{DType, ReduceOp};
+use frugl_sched::{
+    Access, BufKind, BufferId, Inst, KernelProgram, LoopNest, Pass, Reduction, Reg, Store,
+};
 use std::fmt::Write;
 
 /// Partial results that one thread adds up in each of the two steps that
@@ -274,6 +277,63 @@ impl Ptrs {
                 _ => addr[b.index()] as i64 + off as i64 * p.buffer(b).dtype.size() as i64,
             })
             .collect()
+    }
+}
+
+/// What a GEMV does with each element of C that it stores, as text and the
+/// byte offsets in the arena of its pointer arguments `q0`, `q1` and so on.
+pub struct Tail {
+    pub text: String,
+    pub offsets: Vec<i64>,
+}
+
+/// The first instruction of a tail, which stands for the element of C. No
+/// program has a constant with these bits.
+const STORED: u64 = 0x7ff8_6672_7567_6c21;
+
+/// The loops `tail`, one after another, for the thread that stores element
+/// `c` of a C: iteration `e_` of each, with the element in `v_`. The first
+/// pass stores it, so a pass that reads it back has it in a register.
+pub fn tail(p: &KernelProgram, addr: &[u64], c: Access, tail: &[&LoopNest]) -> Tail {
+    let r = Reg(0);
+    let mut l = LoopNest {
+        outer: tail[0].outer.clone(),
+        parallel: true,
+        ordered: 0,
+        regs: vec![DType::F32],
+        passes: vec![Pass {
+            insts: vec![(r, Inst::Const(f64::from_bits(STORED)))],
+            stores: vec![Store {
+                access: c,
+                value: r,
+                accumulate: false,
+                checked: false,
+            }],
+            ..Pass::default()
+        }],
+    };
+    for t in tail {
+        let base = l.regs.len() as u32;
+        l.passes.extend(t.passes.iter().map(|x| x.renumbered(base)));
+        l.regs.extend(&t.regs);
+    }
+    let mut l = passes(p, addr, &l);
+    l.passes[0].insts.remove(0);
+    let ptrs = Ptrs::new(p, &l, false);
+    let mut text = String::new();
+    digits(&mut text, "", "e_", &l.outer, 0, "u");
+    for (k, &(b, _, written)) in ptrs.list.iter().enumerate() {
+        let ty = storage_ty(p.buffer(b).dtype);
+        let q = if written { "" } else { "const " };
+        writeln!(text, "{q}{ty} *b{k} = ({q}{ty} *)(A_ + q{k});").unwrap();
+    }
+    writeln!(text, "float r0 = v_;").unwrap();
+    for pass in &l.passes {
+        iteration(&mut text, "", p, &ptrs, &l, pass, &mut 0);
+    }
+    Tail {
+        text,
+        offsets: ptrs.offsets(p, addr),
     }
 }
 
