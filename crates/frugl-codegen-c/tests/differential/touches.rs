@@ -15,7 +15,7 @@
 
 use crate::program::STEPS;
 use crate::run::{Failure, fail};
-use crate::support::have_cc;
+use crate::support::{have_cc, random_feed};
 use frugl_codegen_c::{CC, Options, addresses, arena_bytes, emit_watched};
 use frugl_ir::{DType, text};
 use frugl_sched::{
@@ -23,6 +23,7 @@ use frugl_sched::{
 };
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAY_LOAD: u8 = 1;
 const MAY_STORE: u8 = 2;
@@ -305,4 +306,31 @@ fn a_kernel_that_leaves_its_bytes_is_found() {
         assert!(e.contains(&format!("touches: {what}")), "{to}: {e}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn every_graph_touches_what_its_kernels_say() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let graphs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/graphs");
+    let files: Vec<_> = (std::fs::read_dir(graphs).unwrap())
+        .map(|f| f.unwrap().path())
+        .collect();
+    assert!(!files.is_empty());
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let dir = frugl_codegen_c::new_temp_dir("frugl-touches").unwrap();
+        while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let g = text::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
+            let (p, _, plan) = frugl_plan::prepare(&g, Target::Cpu).unwrap();
+            let scalars: Vec<_> = g.scalars.iter().map(|s| (s.name.as_str(), 0.5)).collect();
+            let feed = random_feed(&g, STEPS, 2, &scalars);
+            let done = check(&p, &plan.layout, &dir, &feed, str::to_string);
+            done.unwrap_or_else(|f| panic!("{}: {}: {}", file.display(), f.kind, f.detail));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    };
+    std::thread::scope(|s| (0..crate::threads(4)).for_each(|_| _ = s.spawn(work)));
 }
