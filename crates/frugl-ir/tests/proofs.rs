@@ -1,7 +1,8 @@
-//! Which proofs are stale: `proofs/rules.txt` names every function of the
-//! scheduler, the planner and the gradients, and the code of a proved rule is
-//! the code that its proof was written for. This needs no solver. The job
-//! `proofs` runs it and only warns:
+//! `proofs/rules.txt` names every function of the scheduler, the planner, the
+//! gradients and the other files of [`COVERED`], so a new one fails here until
+//! somebody says what checks it. The second test tells which proofs are stale:
+//! the code of a proved rule is the code that its proof was written for. The
+//! job `proofs` runs that one and only warns:
 //!
 //! ```text
 //! cargo test -p frugl-ir --test proofs -- --ignored
@@ -12,55 +13,48 @@ use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The rules that no proof covers. A new rewrite does not belong here: write
-/// its proof in `proofs/prove.py`.
-const OPEN: [&str; 37] = [
-    "fuse-elementwise",
-    "fuse-softmax-gradient",
-    "view-reshape",
-    "view-of-a-constant",
-    "softmax-keeps-exps",
-    "scatter-by-place",
-    "scatter-by-matmul",
-    "scan-by-column",
-    "put-in-place",
-    "conv-by-matmul",
-    "join-matmuls",
-    "add-by-matmul",
-    "scale-by-matmul",
-    "f16-operands",
-    "one-copy-for-two",
-    "compute-again",
-    "weights-in-bf16",
+/// The rules that only tests of examples cover. A new rewrite does not belong
+/// here: write its proof in `proofs/prove.py`, or run it on unknown numbers in
+/// `crates/frugl-train/tests/rewrites`.
+const OPEN: [&str; 14] = [
     "state-in-8-bits",
-    "values-in-main-memory",
+    "attention-text",
+    "gemv-on-a-gpu",
+    "experts-on-demand",
     "powers",
     "same-order",
-    "q8-and-q4-weights",
+    "store-in-q8-and-q4",
+    "conv-in-blocks",
+    "fast-matmuls",
+    "one-file-for-a-chip",
     "loops-side-by-side",
     "own-kernels",
     "constant-folding",
-    "update-of-sums",
-    "sums-in-two-levels",
-    "two-cards",
-    "kv-cache",
-    "rows-of-several-prompts",
-    "d-pad",
-    "d-concat",
-    "d-scan-decay",
-    "d-solve",
-    "d-conv2d",
-    "d-gather-into",
-    "d-many-readers",
+    "short-rows",
 ];
 
 /// Every function in these files and directories has to be named.
-const COVERED: [&str; 5] = [
+const COVERED: [&str; 20] = [
     "crates/frugl-autodiff/src",
+    "crates/frugl-codegen-c/src/chip.rs",
     "crates/frugl-codegen-c/src/emit.rs",
+    "crates/frugl-codegen-c/src/frugl_rt.h",
+    "crates/frugl-codegen-cuda/src/attention.rs",
+    "crates/frugl-codegen-cuda/src/cache.rs",
+    "crates/frugl-codegen-cuda/src/gemv.rs",
+    "crates/frugl-codegen-cuda/src/group.rs",
+    "crates/frugl-codegen-cuda/src/iota.rs",
+    "crates/frugl-codegen-cuda/src/passes.rs",
+    "crates/frugl-codegen-cuda/src/rows.rs",
+    "crates/frugl-codegen-metal/src/group.rs",
+    "crates/frugl-codegen-metal/src/merge.rs",
+    "crates/frugl-codegen-metal/src/order.rs",
     "crates/frugl-plan/src",
     "crates/frugl-sched/src",
+    "crates/frugl-train/src/kv.rs",
     "crates/frugl-train/src/replies.rs",
+    "crates/frugl-train/src/rows.rs",
+    "crates/frugl-train/src/short.rs",
 ];
 
 fn root() -> PathBuf {
@@ -164,7 +158,7 @@ fn rules() -> Vec<Rule> {
                 [] if words[0] == "no-rewrite" => "",
                 [
                     "bits" | "real" | "close",
-                    s @ ("proved" | "inputs" | "open"),
+                    s @ ("proved" | "inputs" | "shapes" | "open"),
                 ] => s,
                 _ => panic!("rules.txt:{}: write `name bits proved`", n + 1),
             };
@@ -190,7 +184,7 @@ fn rules() -> Vec<Rule> {
 /// `dir` or all files with Rust code below it, from the root of the
 /// repository.
 fn sources(dir: &str, out: &mut Vec<String>) {
-    if dir.ends_with(".rs") {
+    if !root().join(dir).is_dir() {
         return out.push(dir.into());
     }
     for e in fs::read_dir(root().join(dir)).unwrap() {
@@ -204,9 +198,20 @@ fn sources(dir: &str, out: &mut Vec<String>) {
     }
 }
 
-#[test]
-#[ignore = "the job proofs runs it and warns"]
-fn every_rewrite_has_its_proof() {
+/// What `proofs/rules.txt` and the code say together.
+struct Listed {
+    /// What is wrong with the list.
+    wrong: Vec<String>,
+    /// The rules of each function that a proof is about.
+    proved: BTreeMap<String, BTreeSet<String>>,
+    /// The hash of each of these.
+    hashes: String,
+    /// The names that several functions of a file have. Only one line of the
+    /// list names them all.
+    many: String,
+}
+
+fn listed() -> Listed {
     let rules = rules();
     let mut wrong = Vec::new();
 
@@ -218,7 +223,8 @@ fn every_rewrite_has_its_proof() {
         .collect();
     for name in open.iter().filter(|n| !OPEN.contains(n)) {
         wrong.push(format!(
-            "the rule {name} has no proof: write one in proofs/prove.py"
+            "the rule {name} has no proof: write one in proofs/prove.py or run it in \
+             crates/frugl-train/tests/rewrites"
         ));
     }
     for name in OPEN.iter().filter(|n| !open.contains(n)) {
@@ -242,7 +248,7 @@ fn every_rewrite_has_its_proof() {
     // those that a proof is about.
     let mut files: BTreeMap<String, BTreeMap<String, (usize, String)>> = BTreeMap::new();
     let mut named: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut proved: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    let mut proved: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for r in &rules {
         for (file, names) in &r.code {
             let all = files.entry(file.clone()).or_insert_with(|| functions(file));
@@ -254,7 +260,7 @@ fn every_rewrite_has_its_proof() {
                         proved
                             .entry(format!("{file} {f}"))
                             .or_default()
-                            .insert(&r.name);
+                            .insert(r.name.clone());
                     }
                     Some(_) => {}
                 }
@@ -262,13 +268,13 @@ fn every_rewrite_has_its_proof() {
             }
         }
     }
-    let (mut covered, mut many) = (Vec::new(), Vec::new());
+    let mut covered = Vec::new();
     COVERED.iter().for_each(|d| sources(d, &mut covered));
+    let mut many = String::new();
     for file in covered {
         for (f, (count, _)) in functions(&file) {
-            // A second function of a name that is there would hide.
             if count > 1 {
-                many.push(format!("{file} {f} is there {count} times"));
+                writeln!(many, "{file} {f} is there {count} times").unwrap();
             }
             if !named.contains(&(file.clone(), f.clone())) {
                 wrong.push(format!(
@@ -278,35 +284,55 @@ fn every_rewrite_has_its_proof() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-
-    let mut now = String::new();
+    let mut hashes = String::new();
     for key in proved.keys() {
         let (file, f) = key.split_once(' ').unwrap();
-        writeln!(now, "{key} {:016x}", hash(&files[file][f].1)).unwrap();
+        writeln!(hashes, "{key} {:016x}", hash(&files[file][f].1)).unwrap();
     }
-    many.iter().for_each(|m| writeln!(now, "{m}").unwrap());
+    Listed {
+        wrong,
+        proved,
+        hashes,
+        many,
+    }
+}
+
+const BLESS: &str = "FRUGL_BLESS=1 cargo test -p frugl-ir --test proofs -- --ignored";
+
+#[test]
+fn every_rewrite_has_an_entry() {
+    let mut now = listed();
+    let old = read("proofs/code.txt");
+    for line in now.many.lines().filter(|&l| !old.lines().any(|o| o == l)) {
+        now.wrong.push(format!(
+            "{line}: does the new one change a graph or a loop? If a rule of proofs/rules.txt \
+             covers it, run\n{BLESS}"
+        ));
+    }
+    assert!(now.wrong.is_empty(), "{}", now.wrong.join("\n"));
+}
+
+#[test]
+#[ignore = "the job proofs runs it and warns"]
+fn every_proof_is_of_the_code_that_is_there() {
+    let now = listed();
+    let all = now.hashes.clone() + &now.many;
     if std::env::var_os("FRUGL_BLESS").is_some() {
-        fs::write(root().join("proofs/code.txt"), &now).unwrap();
+        fs::write(root().join("proofs/code.txt"), all).unwrap();
         return;
     }
     let old = read("proofs/code.txt");
     let old: BTreeSet<&str> = old.lines().collect();
-    for line in now.lines().filter(|l| !old.contains(l)) {
+    let mut wrong = Vec::new();
+    for line in now.hashes.lines().filter(|l| !old.contains(l)) {
         let key = line.rsplit_once(' ').unwrap().0;
-        wrong.push(match proved.get(key) {
-            Some(of) => {
-                let of: Vec<&str> = of.iter().copied().collect();
-                format!("{key} changed: does {} still hold?", of.join(", "))
-            }
-            None => format!("{line}: does the new one change a graph or a loop?"),
-        });
+        let of: Vec<&str> = now.proved[key].iter().map(|r| &r[..]).collect();
+        wrong.push(format!("{key} changed: does {} still hold?", of.join(", ")));
     }
     assert!(
-        wrong.is_empty() && old.len() == now.lines().count(),
+        wrong.is_empty() && old.len() == all.lines().count(),
         "{}\nRead the proofs of these rules in proofs/prove.py, change them if the code does \
-         something else now and run `python3 proofs/prove.py`. Then run\n\
-         FRUGL_BLESS=1 cargo test -p frugl-ir --test proofs -- --ignored",
+         something else now and run `python3 proofs/prove.py`. Then run\n{BLESS}",
         wrong.join("\n")
     );
 }

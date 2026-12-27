@@ -184,7 +184,7 @@ fn is_plus(t: &Term, plus: impl Fn(Sym) -> bool) -> bool {
 
 /// `s` without the additions of 0, which change nothing but a -0 to 0. The
 /// sum of a number that is not -0 and `s` has the same bits with it.
-/// `proofs/prove.py` proves that as `sign-of-zero`.
+/// `proofs/prove.py` proves that under `sum-skips-zeros`.
 fn unsigned(s: Sym) -> Sym {
     if let Some(&s) = ARENA
         .with(|a| a.borrow().unsigned.get(&s).copied())
