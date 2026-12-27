@@ -32,7 +32,7 @@ frugl score reviews/job.frugl --load reviews/learned.safetensors --tokenizer rev
 ```
 467 of 500 right
 always "happy": 257 of 500
-untrained model: 0 of 500
+before training: 0 of 500. It had not learned your answers yet.
 counting words: 281 of 500, your model: 467 of 500, +37.2 points
 ```
 
