@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Train a tiny AI that guesses 16 letters at once and runs on your laptop: add `draft 16;` to a train block and `frugl sample` keeps the guesses that the model itself agrees with. [examples/blocks](examples/blocks/README.md) is one page of frugl.
 - Your training on short texts takes less time on a Linux or Windows computer without a GPU: `frugl train` skips the padding of short rows in shorter runs too. With OpenBLAS the small matrices of a LoRA now use all CPU cores.
 - Label a whole file of your own texts: `frugl predict FOLDER new.csv` gives you your table back with the answer of your model in one more column. A `.txt` file with a text on each line works too.
 - Type less: `frugl train reviews` finds the files in the folder that `frugl new DATA --job` wrote, and so do `score`, `chat`, `serve`, `sample`, `export`, `status`, `check` and `plan`.
