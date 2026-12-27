@@ -1,4 +1,4 @@
-// Warns before a machine fails. Send six readings as a line over USB: type
+// Tells if a machine fails. Send six readings as a line over USB: type
 // (0 low, 1 medium, 2 high), air and process temperature in kelvin, turns a
 // minute, torque in Nm and minutes of wear, such as 0 298.9 309.1 2861 4.6 143
 #include "machine.h"
@@ -17,5 +17,5 @@ void loop() {
   Serial.readStringUntil('\n');
 
   const float *score = machine_predict();
-  Serial.println(score[1] > score[0] ? "will fail" : "runs on");
+  Serial.println(score[1] > score[0] ? "fails" : "runs on");
 }

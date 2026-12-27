@@ -1,19 +1,21 @@
 # Your own AI on a 5 dollar chip
 
-**A model that writes text runs in 174 KB of RAM and one that watches a machine in 260 bytes.** You
-train it on your laptop and get one C file for the chip. frugl counts every byte before the run, so
-you know if it fits before you buy the chip:
+**A model that writes text needs 174 KB of RAM and one that watches a machine 324 bytes, stack
+included.** You train it on your laptop and get one C file for the chip. frugl places every value
+before the run, so you know if it fits before you buy the chip:
 
 ```
 frugl build machine/machine.frugl --target c --budget 256KB -o chip
 ```
 
+The last line it prints:
+
 ```
 260 bytes of RAM in one static buffer, 2188 bytes of weights in flash
 ```
 
-The C file allocates nothing and needs no library. It gives the same bits on the chip as on an
-x86-64 Linux computer.
+The C file allocates nothing and needs no math library. These numbers come from emulators of the chips and
+not from a board: there each model gave the same bits as on an x86-64 Linux computer for 100 inputs.
 
 ## Train it and flash it
 
@@ -24,8 +26,8 @@ You need [frugl](guide.md#install), Python and
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl/examples/chip
 ```
 
-This one learns from 8,000 readings of a machine to warn before it fails. `data.py` downloads them and
-the training takes a few seconds:
+This one learns from 8,000 simulated readings of a machine to tell when it fails. `data.py` downloads
+them and the training takes a few seconds:
 
 ```
 python3 data.py machine
@@ -70,15 +72,15 @@ arduino-cli upload -b BOARD --input-dir flash -p PORT machine
 arduino-cli monitor -p PORT -c baudrate=115200
 ```
 
-Send it a line such as `0 298.9 309.1 2861 4.6 143` and it answers `will fail`. The numbers are the
+Send it a line such as `0 298.9 309.1 2861 4.6 143` and it answers `fails`. The numbers are the
 type of the product, two temperatures, turns a minute, torque and minutes of wear. arduino-cli counts
 its own serial port and system into the memory. The model takes the 260 bytes of `machine.h`.
 
 ## Three models to start from
 
-| Example | It does | RAM | Weights |
+| Example | It does | Static buffer | Weights |
 |---|---|---|---|
-| [`machine`](../examples/chip/machine/machine.frugl) | warns before a machine fails, from six readings | 260 bytes | 2 KB |
+| [`machine`](../examples/chip/machine/machine.frugl) | tells from six readings if a machine fails. It finds 28 of the 68 failures in 2,000 new readings, with 10 false alarms | 260 bytes | 2 KB |
 | [`motion`](../examples/chip/motion/motion.frugl) | tells walking, stairs, sitting, standing and lying apart from a motion sensor. 2,692 of 2,947 new windows right | 3.7 KB | 5 KB |
 | [`story`](../examples/chip/story/story.frugl) | writes little stories with a sum, letter by letter, with 249,600 weights. 320 of 500 new ones end with the right number | 174 KB | 275 KB |
 
