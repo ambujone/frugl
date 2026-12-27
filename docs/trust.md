@@ -127,9 +127,8 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   without a check of their contents. The kernels of CUDA steps are kept there
   too, with a checksum that finds damaged files. So are the rounded weights of
   large models, where frugl finds a file that is cut short but not a changed
-  byte. On Linux and macOS only you can
-  open that folder if frugl created it after 0.5.9. An older one keeps its
-  permissions.
+  byte. On Linux and macOS only you can open that folder if frugl created it
+  after 0.5.9. An older one keeps its permissions.
 
 Wrong numbers and a plan that uses more memory than it says are bugs. Please
 [report them](https://github.com/ambujone/frugl/issues).
