@@ -92,6 +92,8 @@ struct Options<'a> {
     wrong: Option<f64>,
     /// New texts to sort with it.
     new: Option<&'a Texts>,
+    /// The folder of the last version, to ask that one too.
+    last: Option<&'a Path>,
 }
 
 /// Which data source of `train` has the questions: `val`, or the one that
@@ -178,7 +180,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let mut o = Common::new();
     o.temperature = 0.0;
     let (mut test, mut out, mut untrained, mut wrong) = (None, None, true, None);
-    let (mut sort, mut text) = (None, None);
+    let (mut sort, mut text, mut last) = (None, None, None);
     let (mut page, mut other) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -189,6 +191,12 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             "--other" => other = Some(Path::new(rest.next().ok_or("--other needs a file")?)),
             "--no-untrained" => untrained = false,
             "--wrong" => wrong = Some(of_100(rest.next())?),
+            "--last" => {
+                let dir = rest
+                    .next()
+                    .ok_or("--last needs the folder of the last version")?;
+                last = Some(Path::new(dir).components().as_path());
+            }
             "--sort" => sort = Some(rest.next().ok_or("--sort needs a file of new texts")?),
             "--text" => text = Some(rest.next().ok_or("--text needs the name of a column")?),
             // The answers are the most likely ones to the questions.
@@ -201,6 +209,20 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let train = m.train.as_ref().ok_or("the program has no train block")?;
     let files = Files::new(path, train, o.data, test);
     has_answers(train, &files)?;
+    if last.is_some() && wrong.is_some() {
+        return Err(
+            "--last compares two versions and --wrong is about one. Run them one after the other"
+                .into(),
+        );
+    }
+    let old = last.map_or(Vec::new(), |dir| files_of(dir).to_vec());
+    if let Some(gone) = old.iter().find(|f| !f.is_file()) {
+        return Err(format!(
+            "--last needs the folder of the last version with its trained model, and {} is not \
+             there",
+            gone.display()
+        ));
+    }
     let new = match (sort, wrong, out) {
         (None, ..) if text.is_some() => {
             return Err("--text names the column of the texts that --sort FILE has".into());
@@ -219,10 +241,11 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     };
     for (option, out) in [("-o", out), ("--page", page)] {
         if let Some(out) = out {
-            let mut reads = vec![load, files.asked()];
-            reads.extend(other);
-            reads.extend(sort.map(Path::new));
-            check_output(option, out, (path, m), &o, &reads)?;
+            let mut read = vec![load, files.asked()];
+            read.extend(other);
+            read.extend(sort.map(Path::new));
+            read.extend(old.iter().map(PathBuf::as_path));
+            check_output(option, out, (path, m), &o, &read)?;
             check_writable(out)?;
         }
     }
@@ -252,6 +275,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         untrained,
         wrong,
         new: new.as_ref(),
+        last,
     };
     if let (Some(_), None, Some(asked)) = (o.data, test, &files.test) {
         eprintln!(
@@ -308,6 +332,12 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     if kind.as_deref() == Some("jsonl") {
         return score_chats(o, src, m, &files, &opts);
     }
+    if last.is_some() {
+        return Err(format!(
+            "--last compares two folders of `frugl new DATA --job` and {path} learned from {}",
+            files.train.display()
+        ));
+    }
     if wrong.is_some() {
         return Err(format!(
             "--wrong needs a model that sorts texts into labels, and {path} learned from {}. \
@@ -328,6 +358,13 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
 /// how many spaces it has where.
 pub fn same_question(question: &str) -> String {
     one_line(&question.to_lowercase())
+}
+
+/// What `messages` ask before the last reply that a model learns, without the
+/// system message. By this a question is the same one in the files of two
+/// versions.
+pub fn asks(messages: &[Message]) -> String {
+    same_question(&question(last_learned(messages).map_or(messages, |l| l.1)))
 }
 
 /// The question and the right answer of each of the conversations `chats`
@@ -498,6 +535,7 @@ impl Progress {
 
 const TRAINED: &str = "the trained model";
 const BEFORE: &str = "the model before training";
+const LAST: &str = "the last version";
 
 /// Asks the trained model with `ask`, and the one before training unless
 /// `opts` says not to.
@@ -979,6 +1017,9 @@ fn score_chats(
         }
     };
 
+    let last = (opts.last)
+        .map(|dir| by_last(&o, dir, asked, &questions.chats))
+        .transpose()?;
     let context = t.shape[1];
     let mut tips = Vec::new();
     if cut.tokenize(tk, &template, context, usize::MAX).is_ok() && !cut.cut.is_empty() {
@@ -1014,6 +1055,7 @@ fn score_chats(
         train,
         asked: questions.asked,
         both,
+        last,
         sorted,
         other,
         skipped: questions.skipped,
@@ -1042,6 +1084,76 @@ fn read_questions(path: &Path, system: Option<&str>) -> Result<Vec<Conversation>
         );
     }
     Ok(chats)
+}
+
+/// The program, the trained model and the rows of the version in the folder
+/// `dir`.
+fn files_of(dir: &Path) -> [PathBuf; 4] {
+    let at = |name: &str| dir.join(name);
+    [
+        at(folder::PROGRAM),
+        folder::saved(dir),
+        at("train.jsonl"),
+        at("val.jsonl"),
+    ]
+}
+
+/// The answers of the last version in the folder `dir` to `chats`, the
+/// conversations of the file `path`, or `None` for one that it learned. `o` has
+/// the options of the new version.
+fn by_last(
+    o: &Common,
+    dir: &Path,
+    path: &Path,
+    chats: &[Conversation],
+) -> Result<Vec<Option<String>>, String> {
+    let [program, load, ..] = files_of(dir);
+    let program = program.display().to_string();
+    let (src, m) = crate::program::program(&program)?;
+    let train = m.train.as_ref().ok_or("the program has no train block")?;
+    let learned = frugl_train::read_chats(&Files::new(&program, train, None, None).train)?;
+    let known: HashSet<String> = learned.iter().map(|c| asks(&c.messages)).collect();
+    let beside = own_tokenizer(&program, &m)
+        .ok_or_else(|| format!("{} has no tokenizer.json", dir.display()))?;
+    let mut old = Common::new();
+    (old.backend, old.own_kernels, old.weights) = (o.backend, o.own_kernels, o.weights);
+    (old.portable, old.gemm) = (o.portable, o.gemm);
+    old.load = Some(&load);
+    old.tokenizer = Some(&beside);
+    old.temperature = 0.0;
+    let t = old.trainer(&program, &src, &m, false)?;
+    let template = Template::find(&beside, t.tokenizer().ok_or("the model has no tokenizer")?)?;
+    // It is asked with the words that it learned, as a new label is in those of
+    // the new version.
+    let system = shared_system(learned.iter().map(|c| &c.messages[..]));
+    let mut asked: Vec<Conversation> = chats.to_vec();
+    for c in &mut asked {
+        if let (Some(system), Some(first)) = (&system, c.messages.first_mut())
+            && first.role == Role::System
+        {
+            first.content.clone_from(system);
+        }
+    }
+    let new: Vec<bool> = asked
+        .iter()
+        .map(|c| !known.contains(&asks(&c.messages)))
+        .collect();
+    let mut keep = new.iter();
+    asked.retain(|_| keep.next() == Some(&true));
+    let questions = Questions::new(&t, &template, path, asked, false)?;
+    let params = open_params(&t, &load)?;
+    let all = (usize::MAX, None);
+    let given = questions.ask(&old, &t, params, old.sampling_weights(&m), LAST, all)?;
+    let given = given.texts;
+    // A question that is too long for it counts as wrong.
+    let (mut given, mut fits) = (given.into_iter(), questions.asked.into_iter());
+    let answer = |new: &bool| {
+        new.then(|| match fits.next() {
+            Some(true) => given.next().unwrap_or_default(),
+            _ => report::UNASKED.into(),
+        })
+    };
+    Ok(new.iter().map(answer).collect())
 }
 
 /// The most questions that [`exported`] asks.
@@ -1258,6 +1370,7 @@ fn score_lines(
         train,
         asked,
         both,
+        last: None,
         sorted: Vec::new(),
         other,
         skipped,
@@ -1330,6 +1443,9 @@ struct Answered {
     /// were.
     asked: Vec<bool>,
     both: Both,
+    /// The answer of the last version to each question that it did not learn, if
+    /// it was asked.
+    last: Option<Vec<Option<String>>>,
     /// The label of each new text to sort and how sure the model is of it.
     sorted: Vec<(String, f64)>,
     /// The answers of another tool to all questions.
@@ -1474,6 +1590,7 @@ impl Answered {
         let mut sure = replies.sure.into_iter();
         let mut before = self.both.untrained.unwrap_or_default().into_iter();
         let mut other = self.other.into_iter().flatten();
+        let mut last = self.last.into_iter().flatten();
         let rows: Vec<Row> = (self.pairs.into_iter().zip(self.asked))
             .map(|(p, asked)| Row {
                 near: near.next().unwrap_or(false),
@@ -1484,6 +1601,7 @@ impl Answered {
                 given: asked.then(|| given.next()).flatten(),
                 untrained: asked.then(|| before.next()).flatten(),
                 words: words.next(),
+                last: last.next().flatten(),
                 sure: asked.then(|| sure.next()).flatten(),
                 other: other.next(),
             })
@@ -1509,6 +1627,9 @@ impl Answered {
             numbers = made.json();
         }
         let mut text = report.text();
+        if let Some(dir) = opts.last {
+            text += &report::against(&rows, &dir.display().to_string());
+        }
         let mut cut = None;
         if let Some(wrong) = opts.wrong {
             let (said, found) = alone(&rows, wrong);
