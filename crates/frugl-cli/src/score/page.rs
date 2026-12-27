@@ -1069,6 +1069,7 @@ mod tests {
             given: Some(given.into()),
             untrained: Some("what".into()),
             words: None,
+            last: None,
             sure: Some(1.0 / (1.0 + line as f64)),
             other: Some(right.into()),
             in_training: false,
