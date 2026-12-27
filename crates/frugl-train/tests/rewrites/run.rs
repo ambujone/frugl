@@ -10,8 +10,8 @@ use crate::term::{
 use frugl_interp::{Float, Tensor, compute};
 use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, ReduceOp, TensorType};
 use frugl_sched::{
-    Access, Arena, Attention, BufferId, Conv, ConvOf, Fetch, Gemm, Inst, Kernel, KernelBody,
-    KernelProgram, Layout, Limit, LoopNest, Matrix, Pass,
+    Access, Arena, Attention, BufKind, BufferId, Conv, ConvOf, Fetch, Gemm, Inst, Kernel,
+    KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix, Pass,
 };
 use std::collections::HashMap;
 
@@ -122,7 +122,24 @@ pub fn run(g: &Graph, p: &KernelProgram, layout: &Layout, known: Known) -> Resul
     let outputs = p.outputs.iter().map(|(n, b)| (n.clone(), *b));
     let kept = frugl_interp::persistents(g).zip(&p.persistent);
     let all = outputs.chain(kept.map(|((q, ..), b)| (name(g, q).to_string(), *b)));
-    Ok(all.map(|(name, b)| (name, m.all(b))).collect())
+    let all = all.map(|(name, b)| (name, m.all(b))).collect();
+    // The copies of params that stay for the next step are those that it
+    // would make of the new values.
+    let copies: Vec<BufferId> = (0..p.buffers.len() as u32)
+        .map(BufferId)
+        .filter(|&b| p.buffer(b).kind == BufKind::Copy)
+        .collect();
+    let left: Vec<Vec<Sym>> = copies.iter().map(|&b| m.all(b)).collect();
+    for k in &p.refresh {
+        m.kernel(k).map_err(|e| format!("`{}`: {e}", k.label))?;
+    }
+    for (&b, left) in copies.iter().zip(left) {
+        if let Some(i) = m.all(b).iter().zip(&left).position(|(x, y)| x != y) {
+            let name = &p.buffer(b).name;
+            return Err(format!("`{name}`[{i}] is not a copy of the new value"));
+        }
+    }
+    Ok(all)
 }
 
 /// Fails with the first number that differs, in its bits or, as `rules` says,

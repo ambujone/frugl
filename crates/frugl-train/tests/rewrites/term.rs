@@ -704,7 +704,9 @@ impl Trial {
             (Add, Num(_), Inf(_)) => y,
             (Sub, Num(_), Inf(a)) => Inf(!a),
             (Pow, ..) => self.any(3000, &[x, y]),
-            // The sign of a number in a field says nothing.
+            (Mul, Num(1), Inf(_)) => y,
+            (Mul, Inf(_), Num(1)) => x,
+            // The sign of any other number in a field says nothing.
             _ => Nan,
         }
     }

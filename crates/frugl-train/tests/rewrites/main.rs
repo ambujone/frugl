@@ -175,8 +175,8 @@ impl Rule {
     }
 
     /// Checks the gradients that frugl makes for the outputs `ys` of `b`,
-    /// together, for every float leaf. `acts` and `wrong` get the nodes of the
-    /// backward pass.
+    /// together, for every float leaf but those named `still`. `acts` and
+    /// `wrong` get the nodes of the backward pass.
     fn grads(
         &mut self,
         b: &B,
@@ -198,7 +198,13 @@ impl Rule {
         let from = b.g.nodes.len();
         let leaves = b.g.nodes[..from].iter().filter(|n| n.ty.dtype.is_float());
         let mut wrt: Vec<Leaf> = leaves.filter_map(|n| n.op.leaf()).collect();
-        wrt.retain(|&l| b.g.leaf_name(l) != Some("dy"));
+        let moves = |l: Leaf| {
+            let name = b.g.leaf_name(l).unwrap();
+            name != "dy" && !name.starts_with("still")
+        };
+        wrt.retain(|&l| moves(l));
+        let mut known = Vec::new();
+        wrt.retain(|&l| !known.contains(&l) && (known.push(l), true).1);
         let grads = vjp(&mut b.g, y, dy, &wrt).unwrap();
         b.g.add_output("y", y);
         b.g.add_output("dy", dy);
@@ -410,6 +416,7 @@ fn terms_are_the_interpreters_numbers() {
 
 /// Random programs, as the tests against the C code run them, on every
 /// target. A program that is too large for terms is left out.
+// Slow: runs each program on symbols, 200 of them.
 #[test]
 fn random_programs() {
     let mut n = 0;
