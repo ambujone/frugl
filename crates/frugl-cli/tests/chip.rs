@@ -7,7 +7,7 @@
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
 
-use frugl_codegen_c::{CC, new_temp_dir};
+use frugl_codegen_c::{CC, cc_is_gcc, new_temp_dir};
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op, Output};
 use frugl_plan::store_params;
@@ -250,16 +250,18 @@ fn compare(dir: &Path, name: &str, main: &str, want: &[Vec<f32>]) {
     )
     .unwrap();
     let strict = ["-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Werror"];
-    // A compiler that may fuse a product and a sum must not do it here.
-    let fast = match cfg!(target_arch = "x86_64") {
-        true => vec![
-            "-O3",
-            "-std=gnu11",
-            "-march=x86-64-v3",
-            "-ffp-contract=fast",
-        ],
-        false => vec!["-O3", "-std=gnu11"],
+    // A compiler that may fuse a product and a sum must not do it here. The
+    // pragma of the file does not hold Clang, the compiler on Windows, back
+    // from it with `fast`, which the file tells its reader not to use. With
+    // `on` Clang fuses them unless the pragma says no.
+    let contract = match cc_is_gcc() {
+        true => "-ffp-contract=fast",
+        false => "-ffp-contract=on",
     };
+    let mut fast = vec!["-O3", "-std=gnu11", contract];
+    if cfg!(target_arch = "x86_64") {
+        fast.push("-march=x86-64-v3");
+    }
     for flags in [vec!["-Os"], fast] {
         let (strict, all) = (strict.iter(), ["main.c", "print.c", &model]);
         run(Command::new(CC)
