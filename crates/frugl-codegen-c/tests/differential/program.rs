@@ -809,12 +809,19 @@ impl Gen {
         if self.slopes[xy.index()] || self.rng.one_in(2) {
             return Some(xy);
         }
-        // The sums go on from another product, which nothing else may read,
-        // or from any value. This op has no gradient.
+        // The sums go on from another product, which nothing else or only a
+        // matmul may read, or from any value. This op has no gradient.
         let acc = match self.rng.one_in(2) {
             true => xy,
             false => self.input(&self.shape(xy))?,
         };
+        if self.rng.one_in(2) {
+            let read = Op::MatMul {
+                ta: true,
+                tb: false,
+            };
+            self.op(read, &[acc, xy])?;
+        }
         self.op(Op::MatMulAdd { ta, tb }, &[x, y, acc])
     }
 
