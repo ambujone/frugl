@@ -1264,6 +1264,26 @@ fn frozen_weights_wait_only_if_nothing_else_fits() {
     }
 }
 
+/// The memory that a plan with waiting weights is said to take is what the run
+/// takes. Evaluation needs more than the step here, but less than it would if
+/// every frozen weight waited.
+#[test]
+fn a_plan_with_waiting_weights_counts_the_evaluation_beside_it() {
+    let edits = [
+        ("const L = 2; ", "const L = 4; "),
+        ("const Vp = 32;", "const Vp = 2048;"),
+    ];
+    let new = || lora(&[&LARGE[..], &edits].concat(), Weights::Bf16);
+    let least = smallest(&mut new(), Target::Cuda);
+    for more in [0, 160_000, 320_000, 640_000] {
+        let mut t = new();
+        let f = t.fit_for(Some(least + more), Target::Cuda).unwrap();
+        assert!(f.hosted.is_some());
+        let run = t.plan_run(&f, None, false).unwrap().total_bytes();
+        assert_eq!(f.total_bytes(), run, "in {more} bytes more than {least}");
+    }
+}
+
 /// Frozen weights wait in host memory if no plan with all of them on the
 /// GPU fits. The step then gives the bits of the same step with all of them
 /// there, with an evaluation and a text after every second step in the same
