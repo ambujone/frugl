@@ -9,6 +9,7 @@
 | train on a spreadsheet, CSV or sorted texts | [Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) |
 | know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
 | run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
+| ask about long texts | [Long texts](#long-texts) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
 | use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
@@ -843,14 +844,6 @@ prompt, the weights become f16, which the tensor cores of the GPU
 multiply faster, and so does the matmul's input, as in mixed precision.
 Each product is then off by up to 2^-12 of its size. f16 holds every q4
 and bf16 weight but rounds a q8 one, which doubles that.
-
-On an NVIDIA GPU `frugl serve` also reads a prompt's attention on the
-tensor cores, in one kernel per layer that keeps the scores in the GPU's
-registers. On a Tesla T4 a Qwen3 0.6B model with q4 weights and a context
-of 17,408 gives its first token after 4,000 tokens in 0.76 s instead of
-1.88 s and after 16,000 tokens in 5.5 s instead of 24.7 s. It needs
-272 MiB beside its weights and its cache instead of 551 MiB. The kernel
-rounds the queries and the output of the softmax to f16.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
@@ -3493,6 +3486,22 @@ tokens took 0.12 s that way against 2.85 s for the whole prompt. The second
 request, which makes the copy, took 3% longer than without it, and 24%
 longer with a prompt of 940 tokens.
 
+### Long texts
+
+Ask about a text of 4,000 tokens and the answer starts after 0.76 s on a Tesla
+T4, or after 5.5 s for 16,000 tokens. Give `--context` room for your text and
+the answer:
+
+```
+frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda
+```
+
+That is with a Qwen3 0.6B model. Before it took 1.88 s and 24.7 s. The speed
+comes with frugl 0.5.15 and is on main now. One kernel per layer reads the attention of the
+prompt on the tensor cores and keeps the scores in the GPU's registers. It needs
+272 MiB beside the weights and the cache instead of 551 MiB and rounds the
+queries and the output of the softmax to f16.
+
 ### Pictures
 
 With a Qwen 3.5 model a message may hold pictures, in the form that OpenAI's
@@ -4990,12 +4999,24 @@ No model of the Hub has been run.
 
 ### Qwen4-35B-A3B
 
-[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) has the layers of
+Talk to 35 billion params on one 16 GB GPU. On a Tesla T4
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) wrote 36 tokens a
+second and 3.2 on the CPU next to it
+([the test](../bench/expert-cache/MARKS.md#result-of-part-3-pass)):
+
+```
+frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024
+```
+
+This comes with frugl 0.5.15 and is on main now. The computer needs about 20 GB of
+free memory for it.
+
+The model has the layers of
 Qwen 3.5 with a mixture of experts. Its layers read and write 4 streams in
 place of one. The second layer also reads n-gram embeddings: the last two and
 three tokens pick rows of a table of 20 billion values. frugl runs the text
-model, which has 35,024,497,280 params next to that table. Download it, chat
-with it or serve it:
+model, which has 35,024,497,280 params next to that table. On a computer with
+enough memory for all of it, download it, chat with it or serve it:
 
 ```
 frugl download Qwen/Qwen4-35B-A3B
@@ -5008,8 +5029,8 @@ that the tokens pick, so the table takes no GPU memory. With q4 weights the
 plan for a conversation of 2,051 tokens is 18.92 GiB, of which the KV cache
 has 143 MiB. That is the longest context: up to there the model's sparse
 attention reads every token, so the program writes it as a full attention. A
-longer context is an error that names `indexer_budget`. The program was checked
-on a small model with random weights, described below.
+longer context is an error that names `indexer_budget`. The program was compared
+with transformers on a small model with random weights, described below.
 
 A LoRA fine-tune starts from the model's config. The `qwen4` directory holds
 the model's files and the conversations:
@@ -6358,7 +6379,7 @@ write `--join 127.0.0.1:50123/CODE` there.
   Gemma 3 4B and Gemma 4 read only text in frugl and so do Qwen2-VL,
   Qwen2.5-VL and Qwen3-VL. Qwen2-VL, Qwen2.5-VL, Gemma 4 12B and 26B-A4B,
   Qwen4-35B-A3B, Inkling-2-Mini, Muse Glimmer 1.5, Nemotron 3 and Cascade 3 have a program that was checked on
-  a small model with random weights.
+  a small model with random weights. Of these the whole Qwen4-35B-A3B also answered and trained on a T4.
 - Training data is text, conversations or columns of numbers. Chat knows these
   formats (templates): ChatML (SmolLM2, Qwen2.5, Qwen2.5-VL), that of Qwen3-VL,
   those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Gemma 4, Nanbeige 4.3, MiniCPM5 and LFM3

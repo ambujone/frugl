@@ -43,6 +43,20 @@ sed "s/T = 32768/T = 1024/" examples/nemotron/cascade-3.frugl > cascade-lora.fru
 frugl plan cascade-lora.frugl --weights q4 --backend cuda --budget 14GiB
 ```
 
+## Talk to 35 billion parameters on one 16 GB GPU
+
+**Qwen4-35B-A3B writes 36 tokens a second on a Tesla T4 and 3.2 on the processor next to it.** Start it and
+[call it from your app](use-your-llm-in-your-app.md):
+
+```
+frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024
+```
+
+It downloads 60 GB once. The parts that the GPU has no room for wait in the memory of your computer, which
+needs about 20 GB free. This comes with frugl 0.5.15. Until then install it [from source](guide.md#from-source).
+Your NVIDIA GPU needs [three lines once](guide.md#cuda).
+([The test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass))
+
 ## Teach it your work
 
 Put your chats in `chats.jsonl` as in [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md).
@@ -71,7 +85,7 @@ conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has 
 the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and 9.81 GiB for
 Nanbeige 4.3. Dory 2.0, Nanbeige 4.3 and Sico-GUI answered a question in this way on a Linux computer with
-4 processor cores. The three 30B and 35B models have not run whole in frugl. Their programs were
+4 processor cores. Qwen4 answered and trained on a Tesla T4. The two 30B models have not run whole in frugl. The programs of all three were
 compared with transformers:
 [Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
