@@ -58,6 +58,7 @@ use std::io::{self, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+mod blocks;
 mod import;
 pub use import::import_gguf;
 
@@ -1289,14 +1290,24 @@ enum Value {
     Strs(Vec<String>),
 }
 
-/// How a tensor is stored, as the numbers of ggml's types.
+/// How a tensor is stored, as the numbers of ggml's types. frugl writes the
+/// floats, Q4_0, Q5_0 and Q8_0 and reads all of them.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stored {
     F32 = 0,
     F16 = 1,
     Q4_0 = 2,
+    Q4_1 = 3,
     Q5_0 = 6,
+    Q5_1 = 7,
     Q8_0 = 8,
+    Q2K = 10,
+    Q3K = 11,
+    Q4K = 12,
+    Q5K = 13,
+    Q6K = 14,
+    Iq4Nl = 20,
+    Iq4Xs = 23,
     Bf16 = 30,
 }
 
@@ -1304,9 +1315,11 @@ impl Stored {
     /// The one that ggml has the number `n` for.
     fn of(n: u32) -> Option<Stored> {
         use Stored::*;
-        [F32, F16, Q4_0, Q5_0, Q8_0, Bf16]
-            .into_iter()
-            .find(|k| *k as u32 == n)
+        [
+            F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Bf16,
+        ]
+        .into_iter()
+        .find(|k| *k as u32 == n)
     }
 
     /// The values in the bytes `b`.
@@ -1321,24 +1334,44 @@ impl Stored {
                 .collect(),
             Stored::F16 => two(f16_to_f32),
             Stored::Bf16 => two(bf16_to_f32),
-            _ => block_values(self, b),
+            Stored::Q4_0 | Stored::Q5_0 | Stored::Q8_0 => block_values(self, b),
+            _ => blocks::values(self, b),
         }
     }
 
     /// The bytes of `n` values, whole blocks of them.
     fn bytes(self, n: usize) -> usize {
+        n / self.block()
+            * match self {
+                Stored::F32 => 4,
+                Stored::F16 | Stored::Bf16 => 2,
+                Stored::Q4_0 | Stored::Iq4Nl => 18,
+                Stored::Q4_1 => 20,
+                Stored::Q5_0 => 22,
+                Stored::Q5_1 => 24,
+                Stored::Q8_0 => 34,
+                Stored::Q2K => 84,
+                Stored::Q3K => 110,
+                Stored::Q4K => 144,
+                Stored::Q5K => 176,
+                Stored::Q6K => 210,
+                Stored::Iq4Xs => 136,
+            }
+    }
+
+    /// The values that are stored together, with a scale if there are several.
+    fn block(self) -> usize {
+        use Stored::*;
         match self {
-            Stored::F32 => 4 * n,
-            Stored::F16 | Stored::Bf16 => 2 * n,
-            Stored::Q4_0 => n / QBLOCK * 18,
-            Stored::Q5_0 => n / QBLOCK * 22,
-            Stored::Q8_0 => n / QBLOCK * 34,
+            F32 | F16 | Bf16 => 1,
+            Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Iq4Nl => QBLOCK,
+            Q2K | Q3K | Q4K | Q5K | Q6K | Iq4Xs => blocks::LARGE,
         }
     }
 
     /// Whether the values are in blocks with a scale.
     fn in_blocks(self) -> bool {
-        matches!(self, Stored::Q4_0 | Stored::Q5_0 | Stored::Q8_0)
+        self.block() > 1
     }
 
     /// The lowest code of a block.
@@ -2625,6 +2658,21 @@ mod tests {
         assert_eq!(st.read(&t).unwrap()[5], want);
         std::fs::remove_dir_all(&back).unwrap();
         std::fs::create_dir(&back).unwrap();
+        // A file with outer axes of 1, as some tools write them for all tensors. The two
+        // that change are 32 bytes longer, so that the data stays aligned.
+        let mut more = bytes.clone();
+        for name in ["blk.0.attn_norm.weight", "blk.1.attn_norm.weight"] {
+            let at = more.windows(name.len()).position(|w| w == name.as_bytes());
+            let axes = at.unwrap() + name.len();
+            more[axes] = 3;
+            let ones = [1u64; 2].map(u64::to_le_bytes);
+            more.splice(axes + 12..axes + 12, ones.concat());
+        }
+        let more_axes = dir.join("axes.gguf");
+        std::fs::write(&more_axes, more).unwrap();
+        import_gguf(&more_axes, &back).unwrap();
+        std::fs::remove_dir_all(&back).unwrap();
+        std::fs::create_dir(&back).unwrap();
         // An old template there would be read in place of the one of the file.
         let old = back.join("chat_template.jinja");
         std::fs::write(&old, "old").unwrap();
@@ -2648,7 +2696,8 @@ mod tests {
         let rows = set("qwen35.ssm.group_count", 200);
         let head = set("qwen35.attention.key_length", 0);
         let mut other = bytes.clone();
-        other[kind.unwrap() + 11 + 4 + 8] = 12;
+        // IQ2_XXS.
+        other[kind.unwrap() + 11 + 4 + 8] = 16;
         for (bytes, want) in [
             (&bytes[..bytes.len() - 64], "the file ends before `"),
             (&bytes[..100], "the file ends in its header"),
