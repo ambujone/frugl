@@ -129,6 +129,116 @@ fn reads(g: &Graph, fwd: &[bool]) -> Reads {
     Reads { exit, needed }
 }
 
+/// Ways to cut the forward pass into short stretches, so that the backward
+/// pass recomputes one at a time, such as a sublayer in place of a layer. Each
+/// gives the values to keep. `parts` marks the values that a kernel may hold in
+/// parts only.
+///
+/// The forward pass may stop after each node where fewer bytes are live than
+/// just before and no more than just after it, as between two sublayers, where
+/// only the residual stream is. The values that are live at a stop are kept.
+/// While the backward pass goes through a stretch between two stops it holds
+/// about what it needs of that stretch. So for a limit on that, the stops that
+/// keep the fewest bytes are found. Of several limits this gives the one with
+/// the smallest sum of both and the one before it, whose shorter stretches keep
+/// more and repeat less work. It does so once with the kept bytes in full and
+/// once with half of them, as a plan may store them in lower precision.
+pub(crate) fn stops(g: &Graph, parts: &[bool]) -> Vec<Vec<bool>> {
+    let fwd = forward(g);
+    let Reads { exit, needed } = reads(g, &fwd);
+    let n = g.nodes.len();
+    // The value whose memory a view reads.
+    let mut base: Vec<usize> = (0..n).collect();
+    let mut last = vec![0; n];
+    let (mut read, mut out) = (vec![false; n], vec![false; n]);
+    for (i, node) in g.nodes.iter().enumerate().filter(|&(i, _)| fwd[i]) {
+        node.args.iter().for_each(|a| last[base[a.index()]] = i);
+        if is_view(&node.op) {
+            base[i] = base[node.args[0].index()];
+        }
+        read[base[i]] |= needed[i];
+        out[base[i]] |= exit[i];
+    }
+    // What another group reads is kept in any case.
+    let bytes: Vec<u64> = (g.nodes.iter().enumerate())
+        .map(|(i, node)| match fwd[i] && base[i] == i && !out[i] {
+            true if !is_given(g, node) => node.ty.bytes(),
+            _ => 0,
+        })
+        .collect();
+    // The bytes live after each node, and those that the backward pass needs
+    // of all nodes before it.
+    let (mut live, mut held) = (Vec::with_capacity(n), vec![0u64]);
+    let mut dies = vec![0u64; n];
+    let mut now = 0u64;
+    for i in 0..n {
+        if last[i] > i {
+            now = now.saturating_add(bytes[i]);
+            dies[last[i]] = dies[last[i]].saturating_add(bytes[i]);
+        }
+        now = now.saturating_sub(dies[i]);
+        live.push(now);
+        let whole = read[i] && parts.get(i) != Some(&true);
+        held.push(held[i].saturating_add(if whole { bytes[i] } else { 0 }));
+    }
+    // Where it may stop, from before the first node to after the last.
+    let least = |&e: &usize| live[e - 2] > live[e - 1] && live[e] >= live[e - 1];
+    let mut at = vec![0];
+    at.extend((2..n).filter(least));
+    at.push(n);
+    // The values live at each stop, the last made first.
+    let mut values = vec![Vec::new(); at.len()];
+    for i in (0..n).rev().filter(|&i| bytes[i] > 0) {
+        let from = at.partition_point(|&e| e <= i);
+        let to = at.partition_point(|&e| e <= last[i]);
+        (from..to).for_each(|k| values[k].push(i));
+    }
+    let stretch = |j: usize, k: usize| held[at[k]] - held[at[j]];
+    let end = at.len() - 1;
+    let mut limit = (1..=end).map(|k| stretch(k - 1, k)).max().unwrap_or(0);
+    // The bytes kept, the limit and the stops, from the shortest stretches on.
+    let mut found: Vec<(u64, u64, Vec<usize>)> = Vec::new();
+    let sum = |f: &(u64, u64, Vec<usize>), part: u64| (f.0 / part).saturating_add(f.1);
+    // A longer stretch than the smallest sum cannot give a smaller one.
+    while limit > 0 && found.iter().all(|f| sum(f, 1) > limit) {
+        // The fewest bytes kept with a stop at each place and the stop before.
+        let mut best = vec![(0u64, 0usize)];
+        for (k, live) in values.iter().enumerate().skip(1) {
+            let (mut kept, mut next) = (0u64, 0);
+            let mut min = (u64::MAX, k - 1);
+            for j in (0..k).rev().take_while(|&j| stretch(j, k) <= limit) {
+                while let Some(&v) = live.get(next).filter(|&&v| v >= at[j]) {
+                    kept = kept.saturating_add(bytes[v]);
+                    next += 1;
+                }
+                min = min.min((best[j].0.saturating_add(kept), j));
+            }
+            best.push(min);
+        }
+        let before = |&k: &usize| Some(best[k].1).filter(|&j| j > 0);
+        let path: Vec<usize> = std::iter::successors(before(&end), before).collect();
+        if found.last().is_none_or(|f| f.2 != path) {
+            found.push((best[end].0, limit, path));
+        }
+        limit = limit.saturating_add((limit / 4).max(1));
+    }
+    let mut ways: Vec<usize> = Vec::new();
+    for part in [1, 2] {
+        let best = (0..found.len()).min_by_key(|&i| sum(&found[i], part));
+        ways.extend(best.into_iter().flat_map(|i| [i, i.saturating_sub(1)]));
+    }
+    ways.sort_unstable();
+    ways.dedup();
+    let keep = |i: usize| {
+        let mut stops = vec![false; n];
+        let live = found[i].2.iter().flat_map(|&k| &values[k]);
+        live.for_each(|&v| stops[v] = true);
+        stops
+    };
+    let ways = ways.into_iter().map(keep);
+    ways.filter(|s: &Vec<bool>| s.contains(&true)).collect()
+}
+
 const INF: u64 = u64::MAX / 4;
 
 /// A flow network, with Dinic's maximum flow.

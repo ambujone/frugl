@@ -166,20 +166,20 @@ fn plan_reports_the_budget() {
     let (status, json) = plan(p, "100KB", 0);
     assert_eq!(status, 0, "{json}");
     assert!(
-        json.contains(r#""fits":false,"plan":{"total":540800,"#),
+        json.contains(r#""fits":false,"plan":{"total":509056,"#),
         "{json}"
     );
     assert!(
         report(&json).contains(
-            "error: training step does not fit: budget 97.66 KiB, smallest plan 528.12 KiB, \
-             over by 430.47 KiB"
+            "error: training step does not fit: budget 97.66 KiB, smallest plan 497.12 KiB, \
+             over by 399.47 KiB"
         ),
         "{json}"
     );
-    let (status, json) = plan(p, "540800", 0);
+    let (status, json) = plan(p, "509056", 0);
     assert_eq!(status, 0, "{json}");
     assert!(
-        report(&json).contains("budget 528.12 KiB: fits, 0 B to spare\n"),
+        report(&json).contains("budget 497.12 KiB: fits, 0 B to spare\n"),
         "{json}"
     );
 
@@ -284,14 +284,14 @@ fn added_allow_items_are_used() {
     let line = "  allow     store bf16 for activations, store int8 for optimizer;\n";
     assert!(TINY.contains(line), "tiny.frugl no longer has `{line}`");
     let p = plans(&TINY.replace(line, ""));
-    let (status, json) = plan(p, "700KiB", 0);
+    let (status, json) = plan(p, "680KiB", 0);
     assert_eq!(status, 0, "{json}");
     assert!(json.contains(r#""fits":false,"#), "{json}");
     assert!(
         json.contains(r#"{"allow":"allow store int8 for optimizer","fits":true,"#),
         "{json}"
     );
-    let (status, json) = plan(p, "700KiB", frugl_web::ADD_INT8);
+    let (status, json) = plan(p, "680KiB", frugl_web::ADD_INT8);
     assert_eq!(status, 0, "{json}");
     assert!(json.contains(r#""fits":true,"#), "{json}");
     assert!(
