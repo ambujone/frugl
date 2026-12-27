@@ -9145,6 +9145,41 @@ fn export_checks_a_qwen3_5_in_llama_cpp() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The same for a Qwen3 with a mixture of experts.
+#[test]
+fn export_checks_a_qwen3_moe_in_llama_cpp() {
+    if !has_llama_cpp() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-gguf-moe-{}", std::process::id()));
+    let config = r#"{"architectures": ["Qwen3MoeForCausalLM"], "hidden_size": 32,
+        "moe_intermediate_size": 32, "num_experts": 4, "num_experts_per_tok": 2,
+        "norm_topk_prob": true, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "head_dim": 16, "num_hidden_layers": 2, "rms_norm_eps": 1e-06, "rope_theta": 10000,
+        "max_position_embeddings": 128, "tie_word_embeddings": true, "vocab_size": 259}"#;
+    tiny_chat_model_of(&dir, config);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let src = std::fs::read_to_string(path("export.frugl")).unwrap();
+    std::fs::write(path("export.frugl"), src.replace("T = 64;", "T = 128;")).unwrap();
+    let lines = ["ping", "hi", "what is 2 + 2?"].map(|p| format!("{{\"prompt\": \"{p}\"}}\n"));
+    std::fs::write(path("prompts.jsonl"), lines.concat()).unwrap();
+    let run = frugl(&[
+        "export",
+        &path("export.frugl"),
+        "--load",
+        &path("tiny.ck"),
+        "--gguf",
+        "-o",
+        &path("tiny.gguf"),
+        "--check",
+        &path("prompts.jsonl"),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert!(out.contains(" of 3 replies match"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A `llama-server` that is a script stops with an error and leaves a process
 /// that has its output open. `--check` waits for neither and ends that too.
 #[cfg(unix)]

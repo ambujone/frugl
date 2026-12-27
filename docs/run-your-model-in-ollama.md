@@ -27,8 +27,8 @@ If you start Ollama later, give it the model with `ollama create my-ai -f my-ai.
 
 ## Models that go to Ollama
 
-Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 and Llama models such as SmolLM2 and Llama 3.2. Pick one when you
-start:
+Qwen 3.5, Qwen3, Qwen3 MoE, Qwen2.5, Gemma 3 and Llama models such as SmolLM2 and Llama 3.2. Pick one
+when you start:
 
 ```
 frugl new chats.jsonl --job answers --model SovereignStudio/Krill-0.8B -o my-ollama-ai
