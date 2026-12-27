@@ -50,6 +50,11 @@ and STAGES, the checks to run:
     free    `frugl train` while another program holds memory of a GPU: it
             stops before it compiles and the `--budget` it names trains.
             Also the memory that CUDA takes besides the plan.
+    guess   `frugl serve` and `frugl chat` that guess tokens against those of
+            BASE on one GPU, with Nanbeige4.3-3B in q4: the same words, the
+            passes and the time, against the marks of
+            bench/guesses/MARKS.md. It downloads 8 GB, runs alone and ends
+            within 27 minutes of the start.
     q14b    a rank-16 LoRA of Qwen3-14B in q4 on rows of 1024 tokens: the
             tokens a second and the host memory on one GPU and on two. It
             downloads 30 GB.
@@ -98,6 +103,9 @@ BLOCKING = "c74b2b9800babb7cd4cd37150ef0185e5c90ddf6"
 RHYMES = "examples/tiny/rhymes.txt"
 TINY = "examples/tiny/tiny.frugl"
 FRUGL = "target/release/frugl"
+# The same of BASE, for the stage guess.
+FRUGL_BASE = "/tmp/frugl_base"
+GUESS_MODEL = "/tmp/nanbeige"
 EDITS = {
     "one more layer": ("const L = 2; ", "const L = 3; "),
     "ReLU squared": (
@@ -267,6 +275,14 @@ def waits():
     if not ok:
         failed.append("step")
     host_test()
+
+
+def guess():
+    """The build of SHA against that of BASE on the same questions."""
+    minutes = (START + 27 * 60 - time.time()) / 60
+    ask = "python bench/guesses/compare.py"
+    sizes = "--few 3 --rounds 5 --words 40"
+    stage("guess", f"{ask} {FRUGL_BASE} {FRUGL} --backend cuda {sizes} --model {GUESS_MODEL} --minutes {minutes:.1f}")
 
 
 def output(cmd, env=None, code=0):
@@ -637,8 +653,18 @@ def main():
     if "overlap" in stages:
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
         shutil.copy(f"{WORK}/{TRAIN}", TRAIN_BASE)
+    if "guess" in stages:
+        get = ("Nanbeige/Nanbeige4.3-3B", GUESS_MODEL, ["*.json", "*.safetensors"], 900)
+        download = threading.Thread(target=fetch, args=get, daemon=True)
+        download.start()
+        sh("cargo build --release -q -p frugl-cli")
+        shutil.copy(f"{WORK}/{FRUGL}", FRUGL_BASE)
     change()
-    if stages != ["moe"]:
+    if stages == ["guess"]:
+        sh("cargo build --release -q -p frugl-cli")
+        download.join()
+        guess()
+    elif stages != ["moe"]:
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
     if "test" in stages:
         env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
