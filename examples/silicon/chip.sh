@@ -66,7 +66,7 @@ verilator --binary -O3 --timing -Wno-WIDTH -Wno-MULTITOP -Wno-CASEINCOMPLETE --t
 cmp "$out/ref.txt" "$out/sim.txt"
 echo "the same tokens and numbers on $(wc -l < "$out/sim.txt") characters"
 
-step "proofs that each kind of block computes its definition"
+step "proofs of the sums, the rounding, the gate and the memory"
 (cd "$here" && sby -f --prefix "$out/proofs" formal.sby) > "$out/proofs.log" 2>&1 ||
   { tail -20 "$out/proofs.log"; exit 1; }
 grep -E "DONE" "$out/proofs.log" | sed 's/.*proofs_\([a-z0-9]*\)] DONE (\([A-Z]*\).*/\1 \2/'
@@ -93,6 +93,11 @@ print(f"violations: setup {m['timing__setup_vio__count']}, hold {m['timing__hold
       f"slew {m['design__max_slew_violation__count']}, load {m['design__max_cap_violation__count']}")
 n = lambda k: m.get(k, "not run")
 print(f"DRC {n('magic__drc_error__count')} (Magic) {n('klayout__drc_error__count')} (KLayout), LVS {n('design__lvs_error__count')}")
+checks = ["timing__setup_vio__count", "timing__hold_vio__count", "magic__drc_error__count",
+          "klayout__drc_error__count", "design__lvs_error__count"]
+bad = [k for k in checks if m.get(k) != 0]
+if bad:
+    sys.exit("chip.sh: the layout does not pass: " + ", ".join(f"{k} is {n(k)}" for k in bad))
 EOF
 klayout -zz -rd gds="$out/chip.gds" -rd png="$out/chip.png" -r "$here/picture.py"
 
