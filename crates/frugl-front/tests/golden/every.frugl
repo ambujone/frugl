@@ -87,6 +87,8 @@ fn sized[N](x: f32[N, C]) -> f32[N, C] {
 }
 fn noisy[..N](x: f32[..N]) -> f32[..N] { return dropout(x, 0.5); }
 fn noisier[..N](x: f32[..N]) -> f32[..N] { return noisy(x) - x; }
+fn held[..N](x: f32[..N]) -> f32[..N] { return stop_gradient(x); }
+fn noise() -> f32[2, 3] { return rand(2, 3) + randn(2, 3); }
 
 fn block(l: int, m: Odd, x: f32[B, T, C]) -> f32[B, T, C] {
   let half = x @ m.w[l].T;
@@ -152,7 +154,7 @@ fn forward(m: Odd, idx: i32[B, T]) -> f32[B, T, V] {
   }
   x = x + sized(m.half + m.w[0, :5])[0] + sized(m.w[1, 1:4])[0] + norm;
   let s: f32 = 2;
-  x = x + noisier(h) * 0.0 + exp(s) * one() + places(C) + total + other - S;
+  x = x + noisier(h) * 0.0 + held(h) * 0.0 + sum(noise()) * 0.0 + exp(s) * one() + places(C) + total + other - S;
   x = x + hides(m.half, 0.5) + later();
   let range = never(m, _apply(m, x)) * 0.1 + extremes(x * 0.1) + chosen(x * 0.1, idx) + moved(m, x * 0.1) + largest(m, x) * 0.1;
   return (range + h) @ m.wte.T;
