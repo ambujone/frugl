@@ -389,6 +389,19 @@ fn a_model_that_sees_its_targets_is_found() {
 }
 
 /// A large program runs with a smaller batch and context, if it names them.
+/// A single other token seldom moves the largest number of a long text, and
+/// one that the text has already never does.
+#[test]
+fn the_largest_number_of_a_long_text_is_a_leak() {
+    for t in [16, 17, 64, 128] {
+        for pool in ["max(x, axis = 1, keep)", "min(x, axis = 1, keep)"] {
+            let src = program(&format!("let y = x + {pool};"), &format!("mean({LOSS})"))
+                .replace("const T = 6;", &format!("const T = {t};"));
+            assert!(at(&src).is_some(), "{pool} of {t} tokens");
+        }
+    }
+}
+
 #[test]
 fn a_large_model_is_resized() {
     let open = "let y = x + whole(softmax(s, -1) @ v);";
