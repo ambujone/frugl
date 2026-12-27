@@ -91,8 +91,8 @@ def do(client, task, out, args):
         proxy.shutdown()
         proxy.server_close()
     calls, faults = run.protocol(out)
-    # A reply that is still written when the time is up has no end.
-    faults = [f for f in faults if ended and not f.startswith("it ends with ['length']")]
+    # A reply that is still written when the time is up is cut.
+    faults = [f for f in faults if not f.startswith("it ends with ['length']") and (ended or ", cut True" not in f)]
     try:
         good = ended and bool(done(work, read(out, "said.txt")))
     except subprocess.TimeoutExpired:
