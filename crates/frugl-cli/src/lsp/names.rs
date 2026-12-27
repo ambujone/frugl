@@ -184,6 +184,7 @@ impl<'a> Finder<'a> {
                 ClauseKind::Loss(e)
                 | ClauseKind::ClipGradNorm(e)
                 | ClauseKind::Accumulate(e)
+                | ClauseKind::Draft(e)
                 | ClauseKind::Steps(e)
                 | ClauseKind::Budget(Some((e, _))) => self.expr(e),
                 ClauseKind::Eval { every, on, batches } => {

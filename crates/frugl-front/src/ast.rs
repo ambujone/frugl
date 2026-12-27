@@ -209,6 +209,8 @@ pub enum ClauseKind {
     ClipGradNorm(Expr),
     /// `accumulate 4;`
     Accumulate(Expr),
+    /// `draft 16;`
+    Draft(Expr),
     /// `steps 40;`
     Steps(Expr),
     /// `eval every 10 on val batches 5;`

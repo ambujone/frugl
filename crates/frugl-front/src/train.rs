@@ -83,6 +83,12 @@ pub struct Train {
     pub frozen_dtype: Option<DType>,
     /// How GRPO trains, if the block has `reward` and `sample` clauses.
     pub grpo: Option<Grpo>,
+    /// The tokens of a block that the model guesses at once (`draft 16`).
+    /// Its loss then reads a second set of logits, against `batch.idx`,
+    /// whose row of each token guesses that token from the tokens before
+    /// its block. Sampling keeps the guesses that the next-token logits
+    /// agree with. `None` without the clause.
+    pub draft: Option<u64>,
 }
 
 /// How GRPO trains, from the `reward` and `sample` clauses.
@@ -715,6 +721,24 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         Some(ClauseKind::Accumulate(e)) => count(e, "`accumulate`")?,
         _ => 1,
     };
+    let draft = match find("draft").map(|c| &c.kind) {
+        Some(ClauseKind::Draft(e)) => match count(e, "`draft`")? {
+            1 => {
+                return err(
+                    e.span,
+                    "`draft` guesses at least 2 tokens at once, as in `draft 16;`",
+                );
+            }
+            _ if table => {
+                return err(
+                    e.span,
+                    "`draft` guesses tokens, so its data is text, not `columns`",
+                );
+            }
+            n => Some(n),
+        },
+        _ => None,
+    };
     let steps = match find("steps").map(|c| &c.kind) {
         Some(ClauseKind::Steps(e)) => Some(count(e, "`steps`")?),
         _ => None,
@@ -918,6 +942,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             allow,
             frozen_dtype,
             grpo,
+            draft,
         }),
         step,
     })
@@ -1307,6 +1332,7 @@ fn clause_name(c: &ClauseKind) -> &'static str {
         ClauseKind::Freeze(_) => "freeze",
         ClauseKind::ClipGradNorm(_) => "clip_grad_norm",
         ClauseKind::Accumulate(_) => "accumulate",
+        ClauseKind::Draft(_) => "draft",
         ClauseKind::Steps(_) => "steps",
         ClauseKind::Eval { .. } => "eval",
         ClauseKind::Budget(_) => "budget",
