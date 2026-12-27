@@ -179,6 +179,10 @@ pub struct Trainer {
     /// length, the shortest first. A batch takes rows of one group. Empty
     /// if it takes any rows.
     groups: Vec<usize>,
+    /// The forward graph that evaluates and the tokens of its rows, if the
+    /// held-out rows need less than `fwd` computes (see
+    /// [`Trainer::add_short_steps`]).
+    held: Option<(usize, Graph)>,
     /// The batches of one optimizer step.
     pub accumulate: usize,
     /// Name and data of each data source, the training source first.
@@ -1567,6 +1571,7 @@ impl Trainer {
             columns,
             short: Vec::new(),
             groups: Vec::new(),
+            held: None,
             accumulate: train.accumulate as usize,
             sources,
             has_data,
@@ -2329,11 +2334,18 @@ impl Trainer {
             .collect()
     }
 
+    /// The forward graph that evaluates [`Trainer::eval_batches`].
+    fn evaluates(&self) -> &Graph {
+        self.held.as_ref().map_or(&self.fwd, |h| &h.1)
+    }
+
     /// `e.batches` batches of windows, lines or conversations spread evenly
     /// over the source `e.on`. With as many rows as lines or conversations,
-    /// each one is in one batch.
+    /// each one is in one batch. After [`Trainer::add_short_steps`] their rows
+    /// may have fewer than `T` tokens.
     pub fn eval_batches(&self, e: &Eval) -> Vec<Batch> {
         let [b, t] = self.shape;
+        let t = self.held.as_ref().map_or(t, |h| h.0);
         let source = &self.sources.iter().find(|s| s.0 == e.on).unwrap().1;
         let rows = e.batches as usize * b;
         (0..e.batches as usize)
@@ -3111,7 +3123,7 @@ impl<F: Float> Engine for Interp<'_, F> {
     }
 
     fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
-        let g = &self.t.fwd;
+        let g = self.t.evaluates();
         let mut fenv = self.t.forward_env(self.env);
         let mut sum = 0.0;
         for batch in batches {
