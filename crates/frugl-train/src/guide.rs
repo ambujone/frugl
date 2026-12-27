@@ -5,10 +5,14 @@
 //! are found once for each state that a reply comes to and kept, so most
 //! tokens of a reply take one look at a bitset.
 
+use crate::kv::GUESSES;
 use crate::schema::Automaton;
 use crate::{Shape, Template, Tokenizer};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The most bytes that [`Guide::forced`] looks ahead.
+const FORCED: usize = 48;
 
 /// The state that no reply comes back from.
 const DEAD: u32 = u32::MAX;
@@ -58,6 +62,16 @@ impl Pieces {
             special: sorted(true),
             bytes,
         }
+    }
+
+    /// The longest token that `text` starts with.
+    fn longest(&self, text: &[u8]) -> Option<u32> {
+        let find = |n: usize| {
+            let bytes = |k: u32| &self.bytes[k as usize][..];
+            let at = (self.order).binary_search_by(|&(k, _)| bytes(k).cmp(&text[..n]));
+            at.ok().map(|i| self.order[i].0)
+        };
+        (1..=text.len()).rev().find_map(find)
     }
 }
 
@@ -293,6 +307,40 @@ impl Guide {
         }
         let set = &self.sets[self.at as usize];
         (set.states.iter()).any(|&s| !self.automaton.states[s as usize].bytes.is_empty())
+    }
+
+    /// The next tokens where the shape leaves no choice of text, at most
+    /// [`GUESSES`]. The model may cut the text in other tokens.
+    pub(crate) fn forced(&mut self) -> Vec<u32> {
+        let (mut at, mut text) = (self.at, Vec::new());
+        while text.len() < FORCED {
+            let set = &self.sets[at as usize];
+            if set.free || set.left == 0 {
+                break;
+            }
+            let states = set
+                .states
+                .iter()
+                .map(|&s| &self.automaton.states[s as usize]);
+            let mut bytes = states.flat_map(|s| &s.bytes).map(|&(lo, hi, _)| (lo, hi));
+            let Some((b, _)) = bytes.next().filter(|b| b.0 == b.1) else {
+                break;
+            };
+            if bytes.any(|other| other != (b, b)) {
+                break;
+            }
+            text.push(b);
+            at = self.step(at, b);
+        }
+        let mut tokens = Vec::new();
+        let mut text = &text[..];
+        while tokens.len() < GUESSES
+            && let Some(k) = self.pieces.longest(text)
+        {
+            tokens.push(k);
+            text = &text[self.pieces.bytes[k as usize].len()..];
+        }
+        tokens
     }
 
     /// Where the reply is, to compare.

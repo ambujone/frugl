@@ -2,6 +2,8 @@
 //! that the caller keeps between replies.
 
 use crate::chat::End;
+use crate::guess::Guesser;
+use crate::kv::GUESSES;
 use crate::sample::{check_numbers, pick, pick_at};
 use crate::{Device, Feed, Guide, Kv, Logits, Placed, Rng};
 
@@ -67,6 +69,24 @@ impl Draw {
         self.pick_at(logits, rng.uniform())
     }
 
+    /// Whether every device draws the token that the host draws from `logits`
+    /// with `u`, whatever its sums round to. The drawn token comes later in
+    /// its order the larger `u` is and the more tokens pass the filters.
+    fn is_sure(&self, logits: &[f64], u: f64) -> bool {
+        let at = |by: f64| {
+            let filters = Draw {
+                top_p: match self.top_p < 1.0 {
+                    true => (self.top_p + by).clamp(0.0, 1.0),
+                    false => 1.0,
+                },
+                min_p: self.min_p * (1.0 - by),
+                ..*self
+            };
+            filters.pick_at(logits, (u + by).clamp(0.0, 1.0))
+        };
+        at(-ROUNDS) == at(ROUNDS)
+    }
+
     /// Draws a token from `logits` at a temperature above 0 with `u` from
     /// `[0, 1)`. From every token it is the first at which the running sum
     /// of the probabilities passes `u`. Otherwise it is the first such
@@ -109,6 +129,10 @@ impl Draw {
         order[kept - 1]
     }
 }
+
+/// How far the sums of a device that draws in f32 may be from those of the
+/// host, as a share of the probabilities.
+const ROUNDS: f64 = 1.0 / 128.0;
 
 /// How [`Context::generate`] read the tokens that the model had not read,
 /// after those the KV cache held.
@@ -178,6 +202,9 @@ pub struct Context {
     /// what it was, and how many of the first positions the cache still
     /// holds with the bits of that copy.
     base: Option<(usize, usize)>,
+    /// The tokens of the last reply that were guessed right and those that
+    /// were guessed wrong.
+    guessed: [usize; 2],
 }
 
 /// A copy of the cache of a conversation, which [`Context::turn`] made.
@@ -235,6 +262,7 @@ impl Context {
             room: 0,
             parked: Vec::new(),
             base: None,
+            guessed: [0; 2],
         }
     }
 
@@ -366,6 +394,13 @@ impl Context {
     /// last put back.
     pub fn top(&self) -> usize {
         self.top.max(self.fed)
+    }
+
+    /// The tokens of the last reply that were guessed and read ahead: those
+    /// that were right, which took no pass of their own, and those that
+    /// were wrong.
+    pub fn guessed(&self) -> [usize; 2] {
+        self.guessed
     }
 
     /// Whether the cache can go back to its first `n` tokens as it is.
@@ -738,9 +773,18 @@ impl Context {
         };
         let mut end = End::Length;
         let start = self.tokens.len();
-        while self.tokens.len() - start < draw.max {
-            // The tokens that still fit.
-            let left = start.saturating_add(draw.max).min(self.t) - self.tokens.len();
+        self.guessed = [0; 2];
+        // Only a cache that can go back can read ahead.
+        let mut guesser = (cache && logits.checks()).then(Guesser::new);
+        // The guesses read ahead that may still be right and the logits after
+        // each, the next one last.
+        let mut ahead: Vec<(u32, Vec<f64>)> = Vec::new();
+        // Whether the device would have drawn the token of `row`.
+        let mut by_device = false;
+        // The tokens that fit.
+        let most = start.saturating_add(draw.max).min(self.t);
+        'reply: while self.tokens.len() < most {
+            let left = most - self.tokens.len();
             let drawn = &row[..self.classes.min(row.len())];
             check_numbers(drawn)?;
             let next = match &mut guide {
@@ -752,7 +796,11 @@ impl Context {
                 break;
             }
             self.tokens.push(next);
+            let at = guide.as_ref().map(|g| g.at());
             let more = guide.as_mut().is_none_or(|g| g.push(next));
+            // The host draws the token after one of the device that brings the
+            // guide elsewhere.
+            let mut turned = by_device && at != guide.as_ref().map(|g| g.at());
             if !on_token(next, draw.logits.then_some(drawn)) || !more {
                 end = End::Stop;
                 break;
@@ -765,46 +813,97 @@ impl Context {
             if left == 1 {
                 break;
             }
-            let free = (guide.as_mut()).map_or(left - 1, |g| g.free(left - 1));
-            if cache && !draw.logits && free > 0 {
-                // The rest of the reply, or its text until a guide has a
-                // say, each token fed alone. The token that ends it is not
-                // fed, like the last one of a reply that takes all its
-                // tokens.
-                let (tokens, fed) = (&mut self.tokens, &mut self.fed);
-                let pos = tokens.len() - 1;
-                logits.steps(next, pos, self.classes, draw, rng, free, &mut |k| {
-                    *fed = tokens.len();
-                    if stops.contains(&k) {
-                        end = End::Stop;
-                        return false;
+            row = loop {
+                // The tokens that still fit after the last one.
+                let left = most - self.tokens.len();
+                let last = self.tokens.len() - 1;
+                let next = self.tokens[last];
+                let free = (guide.as_mut()).map_or(left, |g| g.free(left));
+                let steps = cache && !draw.logits && free > 0 && !turned;
+                turned = false;
+                // Whether the host draws what the device would draw here.
+                let (classes, alike) = (self.classes, !steps || logits.draws_alike(draw));
+                let u = Rng(rng.0).uniform();
+                let sure = |row: &[f64]| alike || draw.is_sure(&row[..classes.min(row.len())], u);
+                let read = ahead.pop().filter(|g| g.0 == next);
+                let unsure = read.as_ref().is_some_and(|g| !sure(&g.1));
+                if let Some((_, after)) = read.filter(|_| !unsure) {
+                    by_device = steps;
+                    self.fed = self.tokens.len();
+                    self.guessed[0] += 1;
+                    self.guessed[1] -= 1;
+                    break after;
+                }
+                ahead.clear();
+                if !unsure
+                    && last + GUESSES < self.t
+                    && let Some(g) = &mut guesser
+                    && let Some(guess) = g.next(&self.tokens, guide.as_deref_mut())
+                {
+                    // It writes the positions after the last token too, and
+                    // the next step or check writes them again before any
+                    // reads them.
+                    let rows = logits.check(&[&[next], &guess[..]].concat(), last)?;
+                    self.fed = self.tokens.len();
+                    let mut rows = rows.into_iter();
+                    let after = rows.next().expect("a check gives the logits of a step");
+                    self.guessed[1] += guess.len();
+                    ahead = guess.into_iter().zip(rows).rev().collect();
+                    if sure(&after) {
+                        by_device = steps;
+                        break after;
                     }
-                    tokens.push(k);
-                    let at = guide.as_ref().map(|g| g.at());
-                    let more = guide.as_mut().is_none_or(|g| g.push(k));
-                    if !on_token(k, None) || !more {
-                        end = End::Stop;
-                        return false;
+                    ahead.clear();
+                }
+                let mut guessed = false;
+                if steps {
+                    // The rest of the reply, or its text until a guide has a
+                    // say or a guess is worth a check, each token fed alone.
+                    // The token that ends it is not fed, like the last one of
+                    // a reply that takes all its tokens.
+                    let (tokens, fed) = (&mut self.tokens, &mut self.fed);
+                    logits.steps(next, last, self.classes, draw, rng, free, &mut |k| {
+                        *fed = tokens.len();
+                        if stops.contains(&k) {
+                            end = End::Stop;
+                            return false;
+                        }
+                        tokens.push(k);
+                        let at = guide.as_ref().map(|g| g.at());
+                        let more = guide.as_mut().is_none_or(|g| g.push(k));
+                        if !on_token(k, None) || !more {
+                            end = End::Stop;
+                            return false;
+                        }
+                        let same = at == guide.as_ref().map(|g| g.at());
+                        guessed = same
+                            && tokens.len() + GUESSES <= self.t
+                            && (guesser.as_mut())
+                                .is_some_and(|g| g.next(tokens, guide.as_deref_mut()).is_some());
+                        same && !guessed
+                    })?;
+                    if end == End::Stop {
+                        break 'reply;
                     }
-                    at == guide.as_ref().map(|g| g.at())
-                })?;
-                if end == End::Stop {
-                    break;
+                    if self.tokens.len() == self.t {
+                        end = End::Context;
+                        break 'reply;
+                    }
+                    if self.tokens.len() == most {
+                        break 'reply;
+                    }
                 }
-                if self.tokens.len() == self.t {
-                    end = End::Context;
-                    break;
+                if !guessed {
+                    let last = self.tokens.len() - 1;
+                    let after = match cache {
+                        true => logits.logits(Feed::Next(self.tokens[last], last))?,
+                        false => logits.logits(Feed::Window(&self.tokens, 0))?,
+                    };
+                    self.fed = self.tokens.len();
+                    by_device = false;
+                    break after;
                 }
-                if self.tokens.len() - start == draw.max {
-                    break;
-                }
-            }
-            let last = self.tokens.len() - 1;
-            row = match cache {
-                true => logits.logits(Feed::Next(self.tokens[last], last))?,
-                false => logits.logits(Feed::Window(&self.tokens, 0))?,
             };
-            self.fed = self.tokens.len();
         }
         Ok((end, read))
     }

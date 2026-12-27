@@ -3,11 +3,14 @@
 //! weights: grouped queries, sliding windows and experts.
 
 use frugl_ir::DType;
+use frugl_train::json::Json;
 use frugl_train::{
-    COptions, Device, Feed, GUESSES, Kv, Logits, NewOptions, RunOptions, Saved, SavedData, Trainer,
-    Tune, Weights, hf_program,
+    COptions, Context, Device, Draw, Feed, GUESSES, Guide, Kv, Logits, NewOptions, Pieces, Predict,
+    Rng, RunOptions, Saved, SavedData, Shape, Template, Tokenizer, Trainer, Tune, Weights,
+    hf_program,
 };
 use std::path::Path;
+use std::sync::Arc;
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
 mod tools;
@@ -227,5 +230,164 @@ fn rows_are_steps_on_metal() {
         for config in [QWEN3, GEMMA3, QWEN3_MOE] {
             compiled(config, Device::Metal, &[(false, false)]);
         }
+    }
+}
+
+/// A model that checks no guesses.
+struct Plain<'a, 'b>(&'a mut Logits<'b>);
+
+impl Predict for Plain<'_, '_> {
+    fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+        self.0.logits(feed)
+    }
+
+    fn save(&mut self, slot: usize) -> Result<bool, String> {
+        self.0.save(slot)
+    }
+
+    fn restore(&mut self, slot: usize) -> Result<(), String> {
+        self.0.restore(slot)
+    }
+
+    fn steps(
+        &mut self,
+        token: u32,
+        pos: usize,
+        classes: usize,
+        draw: &Draw,
+        rng: &mut Rng,
+        steps: usize,
+        each: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<(), String> {
+        (self.0).steps(token, pos, classes, draw, rng, steps, each)
+    }
+}
+
+/// A tokenizer of the characters from the space to `}`, each a token, and
+/// of the ends of a text and of a message.
+fn characters() -> Tokenizer {
+    let vocab: Vec<String> = (b' '..=b'}')
+        .map(|b| match b {
+            b' ' => "\"\u{120}\": 0".to_string(),
+            b'"' | b'\\' => format!("\"\\{}\": {}", b as char, b - b' '),
+            _ => format!("\"{}\": {}", b as char, b - b' '),
+        })
+        .collect();
+    let mark = |id: u32, text: &str| {
+        format!(
+            r#"{{"id": {id}, "content": "{text}", "single_word": false, "lstrip": false,
+            "rstrip": false, "normalized": false, "special": true}}"#
+        )
+    };
+    let text = format!(
+        r#"{{"added_tokens": [{}, {}],
+        "pre_tokenizer": {{"type": "ByteLevel", "add_prefix_space": false,
+            "trim_offsets": true, "use_regex": true}},
+        "model": {{"type": "BPE", "vocab": {{{}}}, "merges": []}}}}"#,
+        mark(94, "<|endoftext|>"),
+        mark(95, "<|im_end|>"),
+        vocab.join(", ")
+    );
+    Tokenizer::parse_json(text.as_bytes()).unwrap()
+}
+
+const ORDER: &str = r#"{"type": "object", "properties": {
+    "order_number": {"type": "string"}, "paid": {"type": "boolean"},
+    "size": {"enum": ["small", "large"]}, "count": {"type": "integer"}},
+    "required": ["order_number", "paid", "size", "count"], "additionalProperties": false}"#;
+
+/// Ten conversations of two replies each, which go back to a shorter prompt
+/// between them, one in four held to a schema. Half of them are drawn with a
+/// seed. Gives the tokens and how many of them were guessed right.
+fn talks(m: &mut Logits, device: Device) -> (Vec<Vec<u32>>, usize) {
+    let tk = characters();
+    let template = Template::ChatMl { system: None };
+    let pieces = Arc::new(Pieces::new(&tk));
+    let shape = Shape {
+        schema: Some(Json::parse(ORDER.as_bytes()).unwrap()),
+        ..Shape::default()
+    };
+    let mut context = Context::new(T, 16, 96, device);
+    let (mut all, mut right) = (Vec::new(), 0);
+    let text = text(T);
+    for i in 0..10 {
+        let mut draw = Draw::new([0.0, 0.4][i % 2], 24 + i);
+        match i {
+            3 => draw.top_p = 0.9,
+            5 => draw.top_k = 5,
+            7 => draw.min_p = 0.1,
+            _ => {}
+        }
+        let mut rng = Rng(i as u64);
+        let schema = i % 4 == 2;
+        if schema {
+            draw.max = 80;
+        }
+        // The prompt says the same twice.
+        let prompt = [&text[i..i + 12], &text[..8], &text[i..i + 9]].concat();
+        for turn in 0..2 {
+            match turn {
+                0 => context.reuse(&prompt),
+                _ => context.reuse(
+                    &[
+                        &context.tokens()[..34.min(context.tokens().len())].to_vec(),
+                        &text[60..70],
+                    ]
+                    .concat(),
+                ),
+            };
+            if schema && turn == 0 {
+                let guide = Guide::new(&template, &[], &shape, &pieces).unwrap();
+                context.keep_to(guide);
+            }
+            let stops = [95];
+            (context.generate(m, true, &draw, &stops, &mut rng, &mut |_, _| true)).unwrap();
+            context.keep_to(None);
+            right += context.guessed()[0];
+            all.push(context.tokens().to_vec());
+        }
+    }
+    (all, right)
+}
+
+/// Replies are the same with guesses and without.
+fn replies_are_the_same(device: Device, kernels: &[(bool, bool)]) {
+    // Its own 32 tokens cannot write JSON.
+    let experts = QWEN3_MOE.replace("\"vocab_size\": 32", "\"vocab_size\": 96");
+    for config in [QWEN3, GEMMA3, &experts] {
+        let (t, params) = model(config, DType::F32);
+        for &(portable_gemm, own_kernels) in kernels {
+            let opts = COptions {
+                portable_gemm,
+                own_kernels,
+                ..COptions::default()
+            };
+            let sampler = t.build_sampler(&opts, device, Weights::Q4, || {});
+            let run = |m: &mut Logits, _| {
+                let (want, none) = talks(&mut Plain(m), device);
+                let (got, right) = talks(m, device);
+                for (i, (got, want)) in got.iter().zip(&want).enumerate() {
+                    assert_eq!(got, want, "reply {i}, {portable_gemm}, {own_kernels}");
+                }
+                assert!(none == 0 && right > 60, "{right} right");
+                Ok(())
+            };
+            (t.with_sampler(&sampler.unwrap(), params.clone(), 0, run)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn guesses_change_no_reply() {
+    if have_cc() {
+        replies_are_the_same(Device::Cpu, &[(true, false), (false, false)]);
+    }
+    replies_are_the_same(Device::Cpu, &[(true, true), (false, true)]);
+}
+
+#[test]
+fn guesses_change_no_reply_on_cuda() {
+    if have_cc() {
+        replies_are_the_same(Device::CudaEmulated, &[(true, false)]);
     }
 }

@@ -24,7 +24,8 @@
 //!
 //! - `check` reads [`GUESSES`] and one more tokens at once, as `short` does,
 //!   and gives the logits after each of them, so that one pass shows which
-//!   of the guessed tokens a run of steps would have picked.
+//!   of the guessed tokens a run of steps would have picked (see
+//!   [`crate::guess`]).
 //!
 //! - `greedy` is `step` feeding itself: it reads its token and position
 //!   from states instead of inputs, takes the first most likely token and

@@ -34,6 +34,7 @@ mod encoder;
 mod generate;
 mod grams;
 mod grpo;
+mod guess;
 mod guide;
 mod hf;
 pub mod json;
