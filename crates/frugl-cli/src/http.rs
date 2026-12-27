@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 /// The most bytes of a request's line and headers, and of its body.
 const MAX_HEAD: usize = 64 << 10;
-const MAX_BODY: usize = 32 << 20;
+pub const MAX_BODY: usize = 32 << 20;
 
 /// An HTTP request.
 #[derive(Debug, PartialEq)]
@@ -112,6 +112,15 @@ pub fn accept_each<T>(
 /// Reads one request from `conn`: its line, its headers and a body of
 /// `Content-Length` bytes. Says to go on first if the client expects it.
 pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, HttpError> {
+    read_request_if(conn, |_| Ok(()))
+}
+
+/// As [`read_request`], but `admit` gets the length of a body before any of it
+/// is read and can refuse it.
+pub fn read_request_if<S: std::io::Read + Write>(
+    conn: &mut S,
+    admit: impl FnOnce(usize) -> Result<(), HttpError>,
+) -> Result<Request, HttpError> {
     let mut r = BufReader::new(&mut *conn);
     let mut head = Vec::new();
     loop {
@@ -136,13 +145,16 @@ pub fn read_request<S: std::io::Read + Write>(conn: &mut S) -> Result<Request, H
     let (mut request, length, expect) = parse_head(&head)?;
     let body = &mut request.body;
     if length > 0 {
+        admit(length)?;
         if expect {
             let w = r.get_mut();
             let _ = w
                 .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
                 .and_then(|_| w.flush());
         }
-        // The memory grows with what comes, not with what the client says.
+        // Its pages take memory as they are written, so with what comes and not
+        // with what the client says.
+        body.reserve_exact(length);
         r.take(length as u64)
             .read_to_end(body)
             .map_err(|e| HttpError::new(400, format!("reading the request's body: {e}")))?;
@@ -280,6 +292,7 @@ fn reason(status: u16) -> &'static str {
         411 => "Length Required",
         413 => "Content Too Large",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
