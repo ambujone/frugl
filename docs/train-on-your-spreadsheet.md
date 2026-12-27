@@ -33,13 +33,14 @@ numbers](guide.md#from-a-csv-table-to-a-model).
 `frugl new` prints these lines with your names:
 
 ```
-frugl train mail/job.frugl --tokenizer mail/tokenizer.json --save mail/learned.safetensors
-frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json
-frugl chat mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json --system "$(cat mail/system.txt)" --temperature 0
+frugl train mail
+frugl predict mail new.txt -o answers.csv
+frugl score mail
+frugl chat mail
 ```
 
-`frugl score` asks about the rows that it kept back and counts the right answers. Type `/reset` before
-each new text in the chat.
+`frugl predict` answers a whole file of new texts, one on each line or a table, and writes it with one
+more column. `frugl score` asks about the rows that it kept back and counts the right answers.
 
 ## Let it answer alone when it is sure
 
@@ -108,12 +109,12 @@ words, such as customers with a plan and a fee, go to
 
 The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. `--model`
 takes another model's id or directory. The model learns with the instruction in
-`system.txt` of the folder, so ask it with the same one, as the printed command
-does. Type `/reset` before each new text or the last ones count too.
+`system.txt` of the folder. `frugl predict` and `frugl chat` give it that one, so
+an app of your own has to send it too.
 
 **Stop and go on.** Ctrl-C, or `kill` for a run with `--detach`, ends the training and
-saves what the model learned. If the file after `--save` ends in `.ck`, frugl prints
-the command that trains the rest.
+saves what the model learned. With `--save FILE.ck` frugl prints the
+command that trains the rest.
 
 `--job tiny` makes a tiny model from nothing, with no download, from a file of [short questions with fixed
 answers](from-questions-to-chat.md).

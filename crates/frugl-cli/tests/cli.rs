@@ -9476,21 +9476,27 @@ fn one_copied_folder_trains_without_a_network() {
     assert_eq!(devices.lines().count(), 3, "{devices}");
 
     let new = "new reviews.csv --job labels --model ./model -o reviews";
-    let train = "train reviews/job.frugl --tokenizer reviews/tokenizer.json \
-                 --save reviews/learned.safetensors";
-    let learned = "reviews/job.frugl --load reviews/learned.safetensors \
-                   --tokenizer reviews/tokenizer.json";
-    let (score, chat) = (format!("score {learned}"), format!("chat {learned}"));
     let page = include_str!("../../../docs/air-gapped.md");
-    for command in [new, train, &score, &chat, &format!("serve {learned}")] {
+    for command in [
+        new,
+        "train reviews",
+        "score reviews",
+        "chat reviews",
+        "predict reviews",
+        "serve reviews",
+    ] {
         assert!(page.contains(&format!("frugl {command}")), "{command}");
     }
-    let (new, chat) = (format!("{new} --steps 5"), format!("{chat} --tokens 4"));
+    let new = format!("{new} --steps 5");
     for (command, says) in [
         (new.as_str(), "Wrote reviews/job.frugl"),
-        (train, "saved the "),
-        (&score, " right"),
-        (&chat, "\n"),
+        ("train reviews", "saved the "),
+        ("score reviews", " right"),
+        ("chat reviews --tokens 4", "\n"),
+        (
+            "predict reviews reviews.csv",
+            "text,label,predicted\nping 0,a,",
+        ),
         ("chat model --tokens 4", "\n"),
         ("fit model --task lora", "fits in"),
     ] {

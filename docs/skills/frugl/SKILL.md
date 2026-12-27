@@ -67,11 +67,11 @@ a command after 2 to 10 minutes. With `--detach` the training goes on without yo
 shell:
 
 ```
-frugl train tickets/job.frugl --tokenizer tickets/tokenizer.json --save tickets/learned.safetensors --detach
-frugl status tickets/learned.safetensors --wait 60
+frugl train tickets --detach
+frugl status tickets --wait 60
 ```
 
-`frugl status` takes the file after `--save`. It waits for the end but at most 60
+The other commands take the folder too and find the files in it. `frugl status` waits for the end but at most 60
 seconds and its first word says how the run is doing:
 
 | First word | Do this |
@@ -81,17 +81,14 @@ seconds and its first word says how the run is doing:
 | `failed` | Read the error that it prints, fix that and train again |
 | `died` | Something stopped the run. Free some memory if it is short. Then run the command after `go on from step` or train again if there is none |
 
-If the file after `--save` ends in `.ck`, such as `tickets/learned.ck`, a run that
-stopped goes on from its last save.
-
-`--detach` works on macOS and Linux and on Windows in WSL 2. On plain Windows the
-printed command has no `--detach`. Run it there in the background of your shell tool
+`--detach` works on macOS and Linux and on Windows in WSL 2. On plain Windows run the
+command without it in the background of your shell tool
 with its output in a file.
 
 **4. Score it.** Run the `frugl score` command that `frugl new` printed:
 
 ```
-frugl score tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json
+frugl score tickets
 ```
 
 It asks the questions that were kept back and its count has these lines, with
@@ -105,7 +102,8 @@ counting words: D of N, your model: A of N, +G points
 ```
 
 The first line is your model. The others are what it has to beat: a model that
-always gives the most common answer and the same model before training. If no answer
+always gives the most common answer and the same model before training. That one
+often has 0 as its answers are no label and the line says so. If no answer
 comes twice there is no `always` line. The last line is there for labels only: the
 count of a plain method that looks only at words, your model and its gain in points.
 For `fields` each field gets a count too.
@@ -153,48 +151,36 @@ person the counts and what data would help.
 
 ## Use the model
 
-A text longer than the `T` on top of `job.frugl` does not fit. Set `T` there to a
-larger number and ask again. The model needs no new training for that.
-
 It gives every text one of its labels, also a text that fits none. If such texts
 come, train with a label for them, such as `other`.
 
-Every command that frugl prints after `Then ask it` or `talk to it` runs as it is.
-The model learned with the instruction in `system.txt` of its folder, so always
-give it. `answers` has that file only if the data has a system message and `tiny`
-has none. Leave out `--system` there.
-
-Many texts at once, one on each line of `new.txt`. `/reset` starts over, or the
-texts before would sway the answer:
+**Many texts at once.** Give it a table (CSV) or a `.txt` file with a text on each
+line. The same table comes back with one more column, `predicted`:
 
 ```
-awk 'NF { print; print "/reset" }' new.txt |
-  frugl chat tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json \
-    --system "$(cat tickets/system.txt)" --temperature 0 > labels.txt
+frugl predict tickets new.csv -o answers.csv
 ```
 
-Texts of several lines, such as receipts, go in a file with `{"prompt": "..."}` on
-each line. The answers come as JSON lines with the `line` of the prompt and its
-`text`:
+`--text COLUMN` names the column with the texts if frugl cannot tell. Texts of several
+lines, such as receipts, go in a table with double quotes around each. A text that is
+too long for the model gets an empty cell and the error names its line.
 
-```
-frugl sample receipts/job.frugl --load receipts/learned.safetensors --tokenizer receipts/tokenizer.json \
-  --prompts new.jsonl --system "$(cat receipts/system.txt)" --temperature 0 -o answers.jsonl
-```
+**One text.** `echo 'The app does not open' | frugl chat tickets`. Without a text on
+stdin it is a chat for the person.
 
 An API like OpenAI's at `http://127.0.0.1:8080/v1`, for apps that call a big AI
 now. It runs until you stop it. Send the text of `system.txt` as the system
 message:
 
 ```
-frugl serve tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json
+frugl serve tickets
 ```
 
 Files for Ollama, if the model is a Llama (SmolLM2 is one), a Qwen3 or a Qwen 3.5. If Ollama runs it
 gets the model too. If not, the export prints the line that loads it:
 
 ```
-frugl export tickets/job.frugl --load tickets/learned.safetensors --merge-lora --ollama \
+frugl export tickets --merge-lora --ollama \
   -o tickets.gguf --system "$(cat tickets/system.txt)"
 ```
 

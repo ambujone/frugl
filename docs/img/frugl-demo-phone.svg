@@ -74,7 +74,7 @@
 <text x="16" y="1060" textLength="288.6" lengthAdjust="spacing"><tspan>budget 380.00 MiB: planned 371.68 MiB</tspan></text>
 <text x="16" y="1079" textLength="23.4" lengthAdjust="spacing"><tspan>...</tspan></text>
 <text x="16" y="1098" textLength="241.8" lengthAdjust="spacing"><tspan>starting from model.safetensors</tspan></text>
-<text x="16" y="1117" textLength="390.0" lengthAdjust="spacing"><tspan>params not in the file start from their init: knob</tspan></text>
+<text x="16" y="1117" textLength="343.2" lengthAdjust="spacing"><tspan>new params on top of those in the file: knob</tspan></text>
 <text x="16" y="1136" textLength="390.0" lengthAdjust="spacing"><tspan>134561088 params, 207 conversations, 11893 tokens </tspan></text>
 <text x="16" y="1155" textLength="257.4" lengthAdjust="spacing"><tspan>with 3840 in replies, batch 4x128</tspan></text>
 <text x="16" y="1174" textLength="343.2" lengthAdjust="spacing"><tspan>compiling the Metal step with cc (cached in </tspan></text>

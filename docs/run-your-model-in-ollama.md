@@ -5,7 +5,7 @@ that you own, it runs on your computer and no bill comes for a call. One command
 for Ollama:
 
 ```
-frugl export my-ai/job.frugl --load my-ai/learned.safetensors --merge-lora --ollama -o my-ai.gguf
+frugl export my-ai --merge-lora --ollama -o my-ai.gguf
 ```
 
 `my-ai` is the folder of a model that you trained. Make one from [your
