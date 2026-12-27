@@ -212,6 +212,12 @@ def memory(pid):
     return m
 
 
+def gpu():
+    """The bytes that all programs take on the first NVIDIA GPU."""
+    ask = ["nvidia-smi", "-i", "0", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
+    return int(subprocess.run(ask, capture_output=True, text=True, check=True).stdout) << 20
+
+
 def parts(pid):
     """The memory of each kind of mapping."""
     got, kind = {}, ""
@@ -231,8 +237,10 @@ def parts(pid):
 
 def main():
     log = open(out + ".log", "w+")
-    cmd = [frugl, "serve", model, "--port", "0", "--context", str(CONTEXT), *more]
-    server = subprocess.Popen(cmd, stderr=log, stdout=log)
+    cuda = "cuda" in more
+    before = gpu() if cuda else 0
+    cmd = [frugl, "serve", model, "--port", "0", "--stop-with-stdin", "--context", str(CONTEXT), *more]
+    server = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log, stdout=log)
     port, start = None, time.time()
     while not port:
         time.sleep(0.2)
@@ -249,7 +257,10 @@ def main():
     def watch():
         while not done.wait(1):
             try:
-                r["rows"].append([round(time.time() - began), memory(server.pid)])
+                now = memory(server.pid)
+                if cuda:
+                    now["gpu"] = gpu() - before
+                r["rows"].append([round(time.time() - began), now])
             except OSError:
                 return
 

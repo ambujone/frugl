@@ -3301,25 +3301,31 @@ Codex and others. [Claude Code on your own model](claude-code.md) has the detail
 for apps with Anthropic's SDK. The server takes a model as `frugl chat` does:
 
 ```
-frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal
+frugl serve slm4all/SLM4ALL-v1 --memory 2GB
 ```
 
-Before it loads the weights, it plans their memory with the KV cache and
-the models that read the prompt and write the reply, and picks a context
-that fits:
+You see the memory before the weights load. This is SLM4ALL-v1, created on 10
+December 2026, on the CPU:
 
 ```
-context: 8192 tokens, as many as the model takes. --context T sets it
-memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 8192 tokens, working memory 147.50 MiB to read 256 tokens at once, 584.07 MiB in all, fits in 8.88 GiB (the largest buffer of this Mac's GPU)
-serving SmolLM2-135M-Instruct at http://127.0.0.1:8080/v1, Ctrl-C stops it
+context: 4096 tokens, to fit in memory. --context T sets it
+memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 4096 tokens, working memory 74.49 MiB to read 256 tokens at once, 4 calls at once 1017.89 MiB, server 169.31 MiB, 1.66 GiB in all, fits in 1.86 GiB
+serving SLM4ALL-v1 at http://127.0.0.1:8080/v1, 4 calls at once, Ctrl-C stops it
 ```
 
-The limit is 3/4 of the computer's memory, or of what a container on Linux
-may use. With `--backend metal` it is at most the largest buffer that the GPU
+The number before `in all` is the whole process on the CPU: weights, KV cache,
+working memory, kept conversations and the server with its tokenizer, connections and
+requests. Requests that come when all of that is taken wait their turn. One that
+still finds no room after a minute gets a 503 answer that says to send it again, and
+one that never fits gets a 4xx answer that says why. The server goes on.
+
+`--memory` picks the context and how many requests run at once, up to 8. Give 6GB, 12GB
+or whatever your other programs leave.
+
+Without `--memory` one request runs at a time and the limit is 3/4 of the computer's
+memory, or of what a container on Linux may use. With `--backend metal` it is at most the largest buffer that the GPU
 takes. With `--backend cuda` it is the memory the GPU has free less a tenth of
-it or 2 GiB, whichever is less.
-`--memory 6GB` sets another limit and also picks how many requests run at once, up
-to 8. On a GPU the KV cache is in f16, which takes
+it or 2 GiB, whichever is less. On a GPU the KV cache is in f16, which takes
 half the memory of f32. On the CPU it is in f32.
 
 The context is the longest conversation that the model can read, with its
