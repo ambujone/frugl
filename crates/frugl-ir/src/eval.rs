@@ -3,12 +3,29 @@
 use crate::graph::{Graph, NodeId, Op};
 
 impl Graph {
+    /// Makes every [`Op::StopGradient`] a reshape to its own type, which
+    /// passes the value through as it does. Once the gradients are built
+    /// nothing tells the two apart, and every backend has the reshape.
+    pub fn pass_stop_gradients(&mut self) {
+        for n in &mut self.nodes {
+            if n.op == Op::StopGradient {
+                n.op = Op::Reshape;
+            }
+        }
+    }
+
     /// The graph for evaluation: every dropout is replaced by its operand,
     /// so it passes values through unchanged. A node that was only read
     /// for a dropout, such as the read of the step number, is removed, so
     /// evaluation needs neither the step nor the run's seed. Declarations, outputs and
     /// updates stay as they are.
     pub fn eval_mode(&self) -> Graph {
+        let mut g = self.clone();
+        g.pass_stop_gradients();
+        g.dropouts_removed()
+    }
+
+    fn dropouts_removed(&self) -> Graph {
         let before = self.use_counts();
         let mut uses = before.clone();
         let mut removed = vec![false; self.nodes.len()];

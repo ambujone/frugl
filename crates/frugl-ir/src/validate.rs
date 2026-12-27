@@ -478,6 +478,22 @@ pub fn infer_type(
             }
             x.clone()
         }
+        Op::Random { .. } => {
+            for (what, a) in [("step", args[0]), ("run seed", args[1])] {
+                if *a != TensorType::scalar(DType::F32) {
+                    return Err(format!("random {what} must be f32[], got {a}"));
+                }
+            }
+            let t = need(op, declared)?;
+            if t.dtype != DType::F32 {
+                return Err(format!("random must be f32, got {}", t.dtype));
+            }
+            if t.elems() as u64 > 1 << 32 {
+                return Err(format!("random takes at most 2^32 elements, got {t}"));
+            }
+            t.clone()
+        }
+        Op::StopGradient => args[0].clone(),
     };
     ty.check_size()?;
     if let Some(d) = declared

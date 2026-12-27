@@ -159,6 +159,7 @@ pub(crate) fn differentiate(fwd: &Graph, loss: &str, frozen: &[String]) -> Resul
     }
     let wrt: Vec<Leaf> = params.iter().map(|&p| Leaf::Param(p)).collect();
     let grads = grad(&mut g, loss, &wrt)?;
+    g.pass_stop_gradients();
     let grads: Vec<(u32, NodeId)> = params
         .iter()
         .zip(grads)

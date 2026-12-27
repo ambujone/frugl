@@ -409,6 +409,13 @@ pub(crate) fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R
             });
             Tensor::new(shape, data.collect())
         }
+        Op::Random { seed } => {
+            let (step, run) = (a[0].data[0].to_f64() as i32, a[1].data[0].to_f64() as i32);
+            let n = ty.elems() as u32;
+            let data = (0..n).map(|i| F::from_f64(dropout::uniform(*seed, run, step, i)));
+            Tensor::new(shape, data.collect())
+        }
+        Op::StopGradient => a[0].clone(),
     })
 }
 

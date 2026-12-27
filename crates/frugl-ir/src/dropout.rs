@@ -48,6 +48,12 @@ pub fn bits(seed: u32, run: i32, step: i32, index: u32) -> u32 {
     philox2x32([index, step as u32], key(seed, run))[0] >> 8
 }
 
+/// The uniform random number in `[0, 1)` of [`Op::Random`](crate::Op::Random):
+/// [`bits`] times `2^-24`, which an `f32` holds exactly.
+pub fn uniform(seed: u32, run: i32, step: i32, index: u32) -> f64 {
+    bits(seed, run, step, index) as f64 / (1u32 << 24) as f64
+}
+
 /// The smallest value of [`bits`] that keeps an element when the drop
 /// probability is `p`: `p * 2^24`, rounded to nearest. An element is
 /// dropped with probability `threshold(p) / 2^24`.

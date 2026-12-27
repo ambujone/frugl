@@ -360,6 +360,15 @@ pub enum Op {
     /// most 2^32 elements. [`Graph::eval_mode`] removes the op for
     /// evaluation.
     Dropout { p: f64, seed: u32 },
+    /// Declared, f32. Args `(step, run)` as for [`Op::Dropout`]. Uniform
+    /// random numbers in `[0, 1)`: element `i`, counted in row-major order,
+    /// is [`dropout::bits`](crate::dropout::bits)`(seed, run, step, i)`
+    /// times `2^-24`. Every backend makes the same numbers. The op has no
+    /// gradient.
+    Random { seed: u32 },
+    /// The value of its argument, whose gradient it holds at 0: autodiff
+    /// sends nothing back through it.
+    StopGradient,
 }
 
 impl Op {
@@ -404,6 +413,8 @@ impl Op {
             Op::SoftmaxXent { .. } => "softmax_xent",
             Op::SoftmaxXentBwd { .. } => "softmax_xent_bwd",
             Op::Dropout { .. } => "dropout",
+            Op::Random { .. } => "random",
+            Op::StopGradient => "stop_gradient",
         }
     }
 
@@ -426,7 +437,8 @@ impl Op {
             | Op::Pad { .. }
             | Op::Reduce { .. }
             | Op::Softmax
-            | Op::CausalMask { .. } => 1,
+            | Op::CausalMask { .. }
+            | Op::StopGradient => 1,
             Op::Binary(_)
             | Op::MatMul { .. }
             | Op::Conv2d { .. }
@@ -436,7 +448,8 @@ impl Op {
             | Op::Gather { .. }
             | Op::ScatterAdd { acc: false, .. }
             | Op::SoftmaxBwd
-            | Op::SoftmaxXent { .. } => 2,
+            | Op::SoftmaxXent { .. }
+            | Op::Random { .. } => 2,
             Op::Where
             | Op::MatMulAdd { .. }
             | Op::ScatterAdd { acc: true, .. }
@@ -461,6 +474,7 @@ impl Op {
                 | Op::ScatterAdd { .. }
                 | Op::Conv2dInputBwd { .. }
                 | Op::Conv2dWeightBwd { .. }
+                | Op::Random { .. }
         )
     }
 
