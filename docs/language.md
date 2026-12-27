@@ -422,7 +422,9 @@ fn stack(x: f32[4, C], w: f32[L, C, C]) -> f32[4, C] {
   compile-time integers and the loop is unrolled, so `l` is a compile-time
   integer in the body and can index a param or appear in a slice bound.
 - Names bound inside a loop body end with each iteration. To carry a value
-  from one iteration to the next, declare a `var` before the loop.
+  from one iteration to the next, declare a `var` before the loop. A sum
+  over the layers starts as a number: `var aux = 0.0;` and in the loop
+  `aux = aux + mean(p * p);`.
 - `if c { ... } else { ... }` runs one of its blocks, as the next part
   shows.
 - `let a, b = f(x);` names the values of a function that returns two.
