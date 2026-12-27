@@ -32,7 +32,8 @@
 
 use crate::json::Json;
 use crate::safetensors::{Metadata, SafeTensors, TensorInfo, bf16_to_f32, check_readable};
-use frugl_interp::to_bf16;
+use frugl_interp::{round_values, to_bf16};
+use frugl_ir::DType;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek};
 use std::ops::Range;
@@ -504,14 +505,12 @@ pub(crate) fn rows<R: Read + Seek>(
             let scale = st.read_range(scales, place)?;
             let bytes = st.part(t, rows.start * cols..rows.end * cols)?;
             // compressed-tensors rounds to the dtype of the factors.
-            let bf16 = scales.dtype == "BF16";
+            let dtype = dtype_of(scales);
             let mut out = Vec::with_capacity(bytes.len());
             for (row, line) in bytes.chunks_exact(cols).enumerate() {
                 let s = scale[if one { 0 } else { row }];
-                let values: [f32; 256] = std::array::from_fn(|b| match fp8_to_f32(b as u8) * s {
-                    x if bf16 => round_bf16(x),
-                    x => x,
-                });
+                let values = (0..=255).map(|b| fp8_to_f32(b) * s).collect();
+                let values = round_values(dtype, values);
                 out.extend(line.iter().map(|&b| values[b as usize]));
             }
             Ok(out)
@@ -533,6 +532,7 @@ pub(crate) fn rows<R: Read + Seek>(
             let scale = st.part(scales, rows.start * per_row..rows.end * per_row)?;
             let bytes = st.part(t, rows.start * cols / 2..rows.end * cols / 2)?;
             let (Whole::Times(by) | Whole::Over(by) | Whole::Largest(_, by)) = whole;
+            let in_bf16 = by.dtype == "BF16";
             let by = st.read(by)?[0];
             let largest = match whole {
                 Whole::Largest(largest, _) => st.read(largest)?,
@@ -552,7 +552,11 @@ pub(crate) fn rows<R: Read + Seek>(
                 let values = match whole {
                     // ModelOpt reads the code of a negative zero as zero.
                     Whole::Times(_) => E2M1.map(|x| (x + 0.0) * (s * by)),
-                    Whole::Over(_) => E2M1.map(|x| round_bf16(x * (s / by))),
+                    Whole::Over(_) => {
+                        // The library divides in bf16 if both are bf16.
+                        let s = if in_bf16 { round_bf16(s / by) } else { s / by };
+                        E2M1.map(|x| round_bf16(x * s))
+                    }
                     Whole::Largest(..) => {
                         let whole = largest[(rows.start + at / per_row) / height] / by;
                         E2M1.map(|x| x * s * whole)
@@ -586,6 +590,15 @@ pub(crate) fn rows<R: Read + Seek>(
             }
             Ok(out)
         }
+    }
+}
+
+/// The dtype of the values of `t`, which [`check_readable`] takes.
+fn dtype_of(t: &TensorInfo) -> DType {
+    match &t.dtype[..] {
+        "BF16" => DType::BF16,
+        "F16" => DType::F16,
+        _ => DType::F32,
     }
 }
 
@@ -900,6 +913,53 @@ mod tests {
                 (vec![rows, cols], want.collect())
             );
         }
+    }
+
+    /// The values are what `decompress` of compressed-tensors 0.21 gives.
+    #[test]
+    fn rounds_to_the_dtype_of_the_factors() {
+        let mut fp8 = file(
+            "pt",
+            &[
+                (
+                    "a.weight",
+                    "F8_E4M3",
+                    vec![1, 5],
+                    vec![0x01, 0x39, 0x55, 0x7e, 0xb3],
+                ),
+                ("a.weight_scale", "F16", vec![1, 1], vec![0x13, 0x2c]),
+            ],
+        )
+        .unwrap();
+        let want = [
+            0.00012433529,
+            0.07159424,
+            0.8276367,
+            28.515625,
+            -0.043762207,
+        ];
+        assert_eq!(values(&mut fp8, "a.weight").1, want);
+
+        let codes = vec![0x21, 0x43, 0x65, 0x87, 0xa9, 0xcb, 0xed, 0x0f];
+        let mut nvfp4 = file(
+            "pt",
+            &[
+                ("a.weight_packed", "U8", vec![1, 8], codes),
+                ("a.weight_scale", "F8_E4M3", vec![1, 1], vec![0x3b]),
+                ("a.weight_global_scale", "BF16", vec![1], vec![0x91, 0x42]),
+            ],
+        )
+        .unwrap();
+        let want = [
+            0.009460449,
+            0.018920898,
+            0.028320313,
+            0.037841797,
+            0.056640625,
+            0.075683594,
+            0.11328125,
+        ];
+        assert_eq!(values(&mut nvfp4, "a.weight").1[..7], want);
     }
 
     /// The files of an index may hold a matrix apart from its factors.
