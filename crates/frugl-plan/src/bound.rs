@@ -2,12 +2,13 @@
 //! the plan.
 
 use crate::live::aligned;
+use crate::lower::lower;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, NodeId, Op, Phase};
-use frugl_sched::{REACH, Target, added_to, by_frozen, in_parts, never_in_parts, own_buffers};
+use frugl_sched::{REACH, Target, Values, by_frozen, in_f16, in_parts, never_in_parts, values};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
-/// every plan.
+/// every plan. [`Bound::close`] makes one of the graph of a single plan.
 ///
 /// The scheduler makes kernels in node order. A plan keeps the nodes of the
 /// step without recomputation in their order and puts each copy right
@@ -20,7 +21,7 @@ pub(crate) struct Bound {
     /// The node of the original step that each node is.
     node: Vec<usize>,
     forward: Vec<bool>,
-    /// Values with a buffer of their own (see [`own_buffers`]), apart from
+    /// Values with a buffer of their own (see [`Values::own`]), apart from
     /// those of updates, which may move into a param or state (see
     /// [`crate::update_in_place`]).
     own: Vec<bool>,
@@ -29,12 +30,14 @@ pub(crate) struct Bound {
     /// table of a gather, and on CUDA a GEMM may compute a sum or a scaled
     /// value.
     copied: Vec<bool>,
+    /// See [`Values::fused`].
+    fused: Vec<bool>,
     /// For each add that a GEMM computes in place, the operand whose buffer
     /// then holds the sum.
     added_to: Vec<Option<NodeId>>,
     /// Whether kernels may move forward.
     moves: bool,
-    /// Whether kernels may store the f32 value of a forward node in f16.
+    /// Whether kernels may store the f32 value of a node in f16.
     half: Vec<bool>,
     /// Whether the kernels that make and read a value may run in parts, which
     /// takes only a part of its memory. A value that the backward pass reads
@@ -43,18 +46,74 @@ pub(crate) struct Bound {
     parts: Vec<bool>,
     /// How many of the first `i` nodes are kernels that surely run whole.
     whole: Vec<usize>,
+    /// The nodes of the original step that [`never_in_parts`] gives.
+    never: Vec<bool>,
 }
 
 impl Bound {
     pub fn new(step: &Graph, target: Target) -> Bound {
         let (g, map) = rewrite_mapped(step, &[], &[], target);
-        let mut node = vec![0; g.nodes.len()];
+        let mut never = vec![false; step.nodes.len()];
+        if target.cuda() && in_parts(&g).contains(&true) {
+            let of = never_in_parts(&g, target);
+            for (never, new) in never.iter_mut().zip(&map) {
+                *never = new.is_some_and(|n| of[n.index()]);
+            }
+        }
+        let mut half = vec![false; g.nodes.len()];
+        if target.cuda() {
+            by_frozen(&g).for_each(|x| half[x] = true);
+        }
+        Bound::of(g, &map, half, never, target)
+    }
+
+    /// The least transient bytes that [`Bound::transient`] bounds, found from
+    /// the graph of the plan itself. This `step` is the one that `self` is of.
+    /// It takes longer and comes closer, as it knows which values of the plan
+    /// have a buffer and which kernel reads them.
+    pub fn close(
+        &self,
+        step: &Graph,
+        marks: &[bool],
+        twice: &[bool],
+        activations: Option<DType>,
+        target: Target,
+    ) -> u64 {
+        let (mut g, mut map) = rewrite_mapped(step, marks, twice, target);
+        if let Some(dtype) = activations {
+            let (low, _, new) = lower(&g, dtype);
+            for n in &mut map {
+                *n = n.and_then(|n| new[n.index()]);
+            }
+            g = low;
+        }
+        let half = match target.cuda() {
+            true => in_f16(&g),
+            false => vec![false; g.nodes.len()],
+        };
+        Bound::of(g, &map, half, self.never.clone(), target).transient(&[], &[], None)
+    }
+
+    /// The bound of `g`, in which `map` gives the new nodes of the original
+    /// step. `half` marks what a matmul by frozen weights may read in f16.
+    fn of(
+        g: Graph,
+        map: &[Option<NodeId>],
+        mut half: Vec<bool>,
+        never: Vec<bool>,
+        target: Target,
+    ) -> Bound {
+        let mut node = vec![usize::MAX; g.nodes.len()];
         for (i, new) in map.iter().enumerate() {
             if let Some(new) = new {
                 node[new.index()] = i;
             }
         }
-        let mut own = own_buffers(&g, target);
+        let Values {
+            mut own,
+            fused,
+            added_to,
+        } = values(&g, target);
         for u in &g.updates {
             let mut v = u.value.index();
             while is_view(&g.nodes[v].op) || g.nodes[v].op == Op::Cast {
@@ -72,24 +131,33 @@ impl Bound {
                 own && !matches!(n.op, Op::Gather { .. }) && !(target.cuda() && by_gemm)
             })
             .collect();
-        let mut half = vec![matches!(target, Target::CudaF16 { .. }); g.nodes.len()];
-        if target.cuda() {
-            by_frozen(&g).for_each(|x| half[x] = true);
+        let forward = forward(&g);
+        if matches!(target, Target::CudaF16 { .. }) {
+            // What a GEMM multiplies has a copy in f16, which may live on alone.
+            for n in g.nodes.iter().filter(|n| matches!(n.op, Op::MatMul { .. })) {
+                for a in &n.args {
+                    let mut a = a.index();
+                    while is_view(&g.nodes[a].op) {
+                        a = g.nodes[a].args[0].index();
+                    }
+                    half[a] = true;
+                }
+            }
+            half.iter_mut().zip(&forward).for_each(|(h, f)| *h |= f);
         }
         let mut parts = match target.cuda() {
             true => in_parts(&g),
             false => vec![false; g.nodes.len()],
         };
-        if parts.contains(&true) {
-            let never = never_in_parts(&g, target);
-            parts.iter_mut().zip(never).for_each(|(p, n)| *p &= !n);
+        for (part, &i) in parts.iter_mut().zip(&node) {
+            *part &= never.get(i) != Some(&true);
         }
         // A matmul by one matrix runs whole. Its batches fold into its rows,
         // unless A is a view, and up to three batches make no parts.
         let mut whole = vec![0];
         for (n, own) in g.nodes.iter().zip(&own) {
             let one = match n.op {
-                Op::MatMul { ta, .. } if *own && n.origin.phase == Phase::Backward => {
+                Op::MatMul { ta, .. } if *own && n.origin.phase != Phase::Forward => {
                     let batches = n.ty.shape.iter().rev().skip(2).product::<usize>();
                     let [a, b] = [n.args[0], n.args[1]].map(|a| g.node(a));
                     let folds = !ta && !is_view(&a.op) && b.ty.shape.len() == 2;
@@ -99,7 +167,6 @@ impl Bound {
             };
             whole.push(whole[whole.len() - 1] + usize::from(one));
         }
-        let added_to = added_to(&g, target);
         for (i, acc) in added_to.iter().enumerate().rev() {
             let Some(mut a) = acc.map(|a| a.index()) else {
                 continue;
@@ -112,13 +179,15 @@ impl Bound {
         }
         Bound {
             node,
-            forward: forward(&g),
+            forward,
             own,
             copied,
+            fused,
             moves: target.cuda(),
             half,
             parts,
             whole,
+            never,
             added_to,
             g,
         }
@@ -135,11 +204,13 @@ impl Bound {
         let nodes = &self.g.nodes;
         let n = nodes.len();
         let marked: Vec<bool> = (0..n)
-            .map(|i| self.forward[i] && marks[self.node[i]])
+            .map(|i| self.forward[i] && marks.get(self.node[i]) == Some(&true))
             .collect();
+        // Whether this is the graph that the plan schedules.
+        let exact = activations.is_none() && !marked.contains(&true);
         let each = for_each_reader(&self.g, &marked);
-        // The forward pass comes first.
-        let forward_nodes = self.forward.iter().filter(|&&f| f).count();
+        // The forward pass comes first, with nodes of updates between its own.
+        let forward_nodes = self.forward.iter().rposition(|&f| f).map_or(0, |i| i + 1);
         // For each node the first one that is at most `REACH` nodes before it
         // in every plan. A plan may drop a marked node.
         let mut near = vec![0; n];
@@ -187,6 +258,7 @@ impl Bound {
                 continue;
             }
             let buffer = match copy {
+                _ if exact => self.own[i],
                 true => self.copied[i] && !each[i] && !vague[i] && (stored[i] || !fuses),
                 false => self.own[i] && (stored[i] || !fuses || early[i] && late[i]),
             };
@@ -197,11 +269,10 @@ impl Bound {
             let twice = twice.get(self.node[i]) == Some(&true);
             let across = || !twice && self.whole[last[i] / 2] > self.whole[time.div_ceil(2)];
             if buffer && last[i] > time && (kept || !self.parts[i] || across()) {
-                let forward = self.forward[i] && node.ty.dtype == DType::F32;
-                let dtype = match activations {
-                    Some(d) if forward && !copy => d,
-                    _ if forward && self.half[i] => DType::F16,
-                    _ => node.ty.dtype,
+                let dtype = match (activations, node.ty.dtype) {
+                    (Some(d), DType::F32) if self.forward[i] && !copy => d,
+                    (_, DType::F32) if self.half[i] => DType::F16,
+                    (_, d) => d,
                 };
                 let bytes = aligned(dtype.bytes(node.ty.elems())) as i128;
                 delta[time + 1] += bytes;
@@ -225,9 +296,10 @@ impl Bound {
                 let x = self.g.node(*n);
                 let a = n.index();
                 // A view of the whole value keeps it for the view's readers.
-                // So does a sum in its buffer, but with f16 matmuls only an
-                // f16 copy of one from the backward pass may live on.
-                let into = self.added_to[i] == Some(*n) && forward && !marked[a];
+                // So does a sum in its buffer, and a kernel that computes the
+                // node reads what the node reads.
+                let into = self.added_to[i] == Some(*n) && (exact || forward && !marked[a]);
+                let into = into || exact && self.fused[i];
                 let until = match (view || into) && node.ty.elems() >= x.ty.elems() {
                     true => last[i].max(reads),
                     false if each[i] => sooner(&node.op, again[i]),

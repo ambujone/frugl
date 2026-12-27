@@ -186,6 +186,12 @@ pub fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
         .map(|n| root(g, n.args[0]))
 }
 
+/// Whether [`share`] may store each value of `g` in f16.
+pub fn in_f16(g: &Graph) -> Vec<bool> {
+    let Values { number, shared } = Values::of(g);
+    number.iter().map(|n| shared.contains(n)).collect()
+}
+
 /// The node that `n` is a view of.
 fn root(g: &Graph, n: NodeId) -> usize {
     let mut i = n.index();

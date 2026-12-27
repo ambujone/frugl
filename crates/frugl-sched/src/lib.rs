@@ -45,7 +45,7 @@ pub use near::{REACH, gather};
 pub use parts::{PART, in_parts, never_in_parts, scores, split};
 pub use rows::{RowLaunch, rows};
 pub use schedule::{
-    SchedError, Target, added_to, compute_dtype, fusing_readers, is_view, own_buffers, schedule,
-    schedule_for,
+    SchedError, Target, Values, compute_dtype, fusing_readers, is_view, schedule, schedule_for,
+    values,
 };
-pub use shared::by_frozen;
+pub use shared::{by_frozen, in_f16};
