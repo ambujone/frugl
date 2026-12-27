@@ -37,6 +37,9 @@ counting words: 281 of 500, your model: 467 of 500, +37.2 points
 On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one. On Windows
 [install it like this](docs/guide.md#windows) and write `curl.exe` in PowerShell.
 
+- **Coming in 0.5.15: 35 billion parameters answer you on one 16 GB NVIDIA GPU.** Qwen4 writes 36
+  tokens a second there. Or [train one model on two computers](docs/train-on-two-computers.md). [Get both
+  today](#coming-in-0515).
 - **For your team.** Get an LLM for one task on your own computers. [Pilots are free](#for-teams).
 - **Try one in your browser.** [Paste a medical paper](https://huggingface.co/spaces/ambuj1/medical-paper-sorter)
   and an LLM says what kind of study it is. It got 473 of 500 right and so did Claude Opus. It
@@ -431,6 +434,30 @@ line](docs/fine-tune-on-your-chats.md). Then
 A few hundred chats teach a style, such as the voice of a character. Do you want it to
 know facts, such as those in a handbook? [Turn the text into
 questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for more steps.
+
+## Coming in 0.5.15
+
+**You can have it today.** With [Rust](https://rustup.rs) this installs the newest frugl:
+
+```
+cargo install --git https://github.com/ambujone/frugl frugl-cli
+```
+
+- **Talk to 35 billion parameters on one 16 GB NVIDIA GPU.** Qwen4-35B-A3B writes 36 tokens a second
+  on a Tesla T4. [Copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu).
+- **Train one model on two computers.** A step was 1.78 times as fast with the second one. [Add
+  `--host`](docs/train-on-two-computers.md).
+- **Ask about a long text and wait less.** The answer to 4,000 tokens starts after 0.76 seconds in
+  place of 1.88 on a T4. [Serve long texts](docs/guide.md#long-texts).
+- **Start training sooner.** The first loss of GPT-2 124M comes after 3.4 seconds in place of 5.3 on a
+  T4.
+- **Pick from more models.** Chat with [Granite 4.2](docs/guide.md#granite),
+  [SmolLM3](docs/guide.md#smollm3) and [OLMo 2](docs/guide.md#olmo-2) and teach them your work.
+
+<sub>The tests: [Qwen4](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass),
+[two computers](https://github.com/ambujone/frugl/blob/main/bench/two-computers.md) with 4
+processor cores each in one data centre and [the long text](docs/guide.md#long-texts) with a Qwen3 0.6B model in 4 bits.
+[Everything that is coming](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md#unreleased).</sub>
 
 ## New in 0.5.14
 
