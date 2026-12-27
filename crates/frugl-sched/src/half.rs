@@ -31,6 +31,7 @@ use crate::{
 };
 use frugl_ir::{BinaryOp, DType, Origin, Phase, ReduceOp, UnaryOp};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// The products of a GEMM, m times n times k, from which on a T4 gains more
 /// from f16 than rounding A and B for it alone costs. With 2^26 products
@@ -116,7 +117,7 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
             made.push((key, half.clone()));
             half
         });
-        let KernelBody::Gemm(g) = &mut p.kernels[i].body else {
+        let KernelBody::Gemm(g) = &mut p.kernel_mut(i).body else {
             unreachable!("kernel {i} is a GEMM")
         };
         for (m, half) in [&mut g.a, &mut g.b].into_iter().zip(&halves) {
@@ -130,14 +131,14 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
             factors.push((key, f));
             f
         });
-        let KernelBody::Gemm(g) = &mut p.kernels[i].body else {
+        let KernelBody::Gemm(g) = &mut p.kernel_mut(i).body else {
             unreachable!("kernel {i} is a GEMM")
         };
         g.factors = Some(f);
     }
     let kernels = std::mem::take(&mut p.kernels);
     for (k, before) in kernels.into_iter().zip(h.before) {
-        p.kernels.extend(before);
+        p.kernels.extend(before.into_iter().map(Arc::new));
         p.kernels.push(k);
     }
 }
@@ -299,7 +300,7 @@ impl Halver {
         let buf = temp(p, format!("{name} in f16"), DType::F16, elems, &origin);
         p.buffers[buf.index()].kind = BufKind::Copy;
         for (maker, from, offset) in new {
-            let KernelBody::Loop(l) = &mut p.kernels[maker].body else {
+            let KernelBody::Loop(l) = &mut p.kernel_mut(maker).body else {
                 unreachable!("kernel {maker} is a loop")
             };
             for pass in &mut l.passes {
@@ -317,7 +318,8 @@ impl Halver {
         let x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
         fit(&mut lb, access(buf, 0, vec![1]), x);
         let label = format!("copy f32[{elems}] in f16");
-        p.refresh.push(kernel(lb, vec![elems], label, &origin));
+        p.refresh
+            .push(kernel(lb, vec![elems], label, &origin).into());
         Half {
             buf,
             place: None,
@@ -396,7 +398,7 @@ impl Halver {
             .clone();
         let buf = temp(p, format!("{name} in f16"), DType::F16, elems, &origin);
         if let Some(w) = maker.filter(|_| plain) {
-            let KernelBody::Loop(l) = &mut p.kernels[w].body else {
+            let KernelBody::Loop(l) = &mut p.kernel_mut(w).body else {
                 unreachable!("kernel {w} is a loop")
             };
             for pass in &mut l.passes {
@@ -483,7 +485,7 @@ pub(crate) fn factors(
 
 /// The stores of loop kernel `k`.
 fn stores(p: &mut KernelProgram, k: usize) -> impl Iterator<Item = &mut Store> {
-    let passes = match &mut p.kernels[k].body {
+    let passes = match &mut p.kernel_mut(k).body {
         KernelBody::Loop(l) => &mut l.passes[..],
         KernelBody::Gemm(_)
         | KernelBody::Conv(_)
@@ -594,7 +596,7 @@ fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<B
         }],
         ..Pass::default()
     });
-    p.kernels[w].body = KernelBody::Loop(l);
+    p.kernel_mut(w).body = KernelBody::Loop(l);
     Some(tops)
 }
 

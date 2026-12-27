@@ -3,6 +3,7 @@ use frugl_sched::{
     Arena, BufKind, Inst, Kernel, KernelBody, Layout, Target, gather, never_in_parts, schedule,
     schedule_for, split,
 };
+use std::sync::Arc;
 
 const GRAPH: &str = r#"
 param w: f32[4,3] = zeros
@@ -188,7 +189,7 @@ fn scatter_add_accumulates_in_place_when_it_can() {
     .unwrap();
     for target in [Target::Cpu, Target::Gpu] {
         let p = schedule_for(&g, target).unwrap();
-        let ops = |op: &str| -> Vec<&Kernel> {
+        let ops = |op: &str| -> Vec<&Arc<Kernel>> {
             p.kernels
                 .iter()
                 .filter(|k| k.label.starts_with(op))
@@ -495,7 +496,7 @@ fn kv_cache_writes_only_the_slot_at_pos() {
             .collect();
         assert_eq!(states.len(), 2);
         for s in states {
-            let writers: Vec<&Kernel> = p
+            let writers: Vec<&Arc<Kernel>> = p
                 .kernels
                 .iter()
                 .filter(|k| k.writes().contains(&s))
@@ -522,7 +523,7 @@ fn softmax_computes_its_operand_in_place() {
     .unwrap();
     for target in [Target::Cpu, Target::Gpu] {
         let p = schedule_for(&g, target).unwrap();
-        let softmax: Vec<&Kernel> = (p.kernels.iter())
+        let softmax: Vec<&Arc<Kernel>> = (p.kernels.iter())
             .filter(|k| k.label.contains("softmax"))
             .collect();
         let [k] = softmax[..] else {
@@ -559,7 +560,7 @@ fn softmax_computes_its_operand_in_place() {
 fn cross_entropy_gradient_computes_each_exp_once() {
     let g = text::parse(include_str!("../../frugl-codegen-c/tests/graphs/xent.fgir")).unwrap();
     let p = schedule(&g).unwrap();
-    let grads: Vec<&Kernel> = (p.kernels.iter())
+    let grads: Vec<&Arc<Kernel>> = (p.kernels.iter())
         .filter(|k| k.label.contains("softmax_xent_bwd"))
         .collect();
     assert!(!grads.is_empty());
@@ -660,7 +661,7 @@ output kept = %kept
         gemms(p).iter().map(|g| (g.alpha, g.beta)).collect()
     };
     let adds = |p: &frugl_sched::KernelProgram| {
-        let add = |k: &&Kernel| k.label.starts_with("add");
+        let add = |k: &&Arc<Kernel>| k.label.starts_with("add");
         p.kernels.iter().filter(add).count()
     };
     let cpu = schedule(&g).unwrap();
@@ -717,7 +718,7 @@ output f = %f
     )
     .unwrap();
     let muls = |p: &frugl_sched::KernelProgram| {
-        let mul = |k: &&Kernel| k.label.starts_with("mul");
+        let mul = |k: &&Arc<Kernel>| k.label.starts_with("mul");
         p.kernels.iter().filter(mul).count()
     };
     let cpu = schedule(&g).unwrap();
@@ -1348,7 +1349,7 @@ fn kernels_that_read_the_same_values_are_neighbors_on_cuda() {
     let gemms = |of: &str, moved| -> Vec<bool> {
         let mut p = schedule_for(&text::parse(&src(of)).unwrap(), Target::Cuda).unwrap();
         assert_eq!(gather(&mut p), moved);
-        let gemm = |k: &Kernel| matches!(k.body, KernelBody::Gemm(_));
+        let gemm = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Gemm(_));
         p.kernels.iter().map(gemm).collect()
     };
     let neighbors = [true, false, false, true, true];

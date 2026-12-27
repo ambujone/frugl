@@ -78,6 +78,7 @@ use frugl_sched::{
     Access, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Reg,
     Store,
 };
+use std::sync::Arc;
 
 /// The fixed host header included by every generated `<name>_metal.m`.
 pub const HOST: &str = include_str!("frugl_mtl.h");
@@ -165,7 +166,7 @@ fn arrange(
 /// runs, for a table of their times. A GEMM is `batch x m x k x n`.
 pub fn describe(p: &KernelProgram, layout: &Layout, gemm: GemmKernel) -> Vec<String> {
     let (p, launches) = arrange(p, &addresses(p, layout), gemm);
-    let line = |(k, launch): (&Kernel, &Option<Launch>)| {
+    let line = |(k, launch): (&Arc<Kernel>, &Option<Launch>)| {
         let way = launch.map_or("C".into(), |l| format!("{l:?}"));
         match &k.body {
             KernelBody::Gemm(g) => {

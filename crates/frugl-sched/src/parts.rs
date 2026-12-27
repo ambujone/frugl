@@ -16,6 +16,7 @@ use crate::{
     Access, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Target,
 };
 use frugl_ir::{Graph, Op, Phase};
+use std::sync::Arc;
 
 /// The most bytes of a buffer between the kernels of an attention that is
 /// not split. A launch takes a few microseconds, and a kernel takes far
@@ -64,7 +65,7 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
             None => runs.push(next),
         }
     }
-    let mut kernels = Vec::new();
+    let mut kernels = Vec::with_capacity(p.kernels.len());
     let mut at = 0;
     for (first, last) in runs {
         let least = largest(p, (first, last)).div_ceil(PART) as usize;
@@ -95,7 +96,7 @@ pub fn split(p: &mut KernelProgram, g: &Graph) -> bool {
                 p.buffers.push(p.buffer(b).clone());
                 own.iter_mut().for_each(|k| k.rename(b, new));
             }
-            kernels.extend(own);
+            kernels.extend(own.into_iter().map(Arc::new));
         }
         at = last + 1;
     }
@@ -132,7 +133,11 @@ fn large(p: &KernelProgram) -> (Lives, Vec<(usize, bool)>) {
         stop[i] = if one { i } else { stop[i + 1] };
     }
     let parts = |(first, last): (usize, usize)| {
-        stop[first] > last && Between::of(p, &lives, (first, last)).ways().next().is_some()
+        stop[first] > last
+            && Between::of(p, &lives, (first, last))
+                .ways()
+                .next()
+                .is_some()
     };
     let large = (0..p.buffers.len())
         .filter(|&b| p.buffers[b].kind == BufKind::Temp && p.buffers[b].bytes() > PART)

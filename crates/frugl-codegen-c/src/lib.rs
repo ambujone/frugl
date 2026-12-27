@@ -26,6 +26,7 @@ pub use private_dir::{create_private_dir_all, new_temp_dir};
 
 use frugl_sched::{Kernel, KernelBody, KernelProgram, Layout};
 use std::fmt;
+use std::sync::Arc;
 
 /// The program that compiles the generated C. On Windows it is clang with
 /// the MinGW-w64 headers, under a name that no other compiler has. GCC
@@ -245,7 +246,7 @@ fn emit_model(
     threads: bool,
 ) -> Result<CSource, CgError> {
     assert_eq!(external.len(), p.kernels.len());
-    let in_f16 = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
+    let in_f16 = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
     if p.kernels.iter().any(in_f16) || !p.refresh.is_empty() {
         return Err(CgError(
             "a GEMM of two f16 operands runs only on the CUDA backend".into(),

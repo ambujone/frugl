@@ -11,6 +11,7 @@
 
 use crate::{BufKind, BufferId, Kernel, KernelBody, KernelProgram};
 use frugl_ir::Phase;
+use std::sync::Arc;
 
 /// How many kernels a kernel moves past at most. What it stores then takes
 /// memory for so much longer.
@@ -70,7 +71,7 @@ pub fn gather(p: &mut KernelProgram) -> bool {
 
 /// A kernel in its new place.
 struct Placed {
-    kernel: Kernel,
+    kernel: Arc<Kernel>,
     uses: Uses,
     /// The last node that it computes, or that the kernel does which it
     /// moved to.

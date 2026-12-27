@@ -29,6 +29,7 @@
 
 use crate::{BLOCK, Launch, gemv, kernel, launch};
 use frugl_sched::{Kernel, KernelBody, KernelProgram, LoopNest, Pass, Touch};
+use std::sync::Arc;
 
 /// Most iterations of a kernel without reductions in a group. One block
 /// runs them in a few rounds, in less time than a launch.
@@ -40,7 +41,7 @@ const BACK: usize = 16;
 /// A kernel of the grouped program.
 struct Out<'k> {
     /// The kernel as it was, while it is a group of one.
-    kernel: &'k Kernel,
+    kernel: &'k Arc<Kernel>,
     touch: Touch,
     /// True for a GEMM that the host starts in cuBLAS, which nothing moves
     /// to before.
@@ -102,7 +103,7 @@ pub fn group(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     }
     let kernels = out.into_iter().map(|o| match (o.count, o.group) {
         (1, _) => o.kernel.clone(),
-        (_, Some((k, _))) => k,
+        (_, Some((k, _))) => Arc::new(k),
         (_, None) => unreachable!("a group of kernels is joined"),
     });
     KernelProgram {

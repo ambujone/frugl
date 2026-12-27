@@ -72,6 +72,7 @@ use frugl_sched::{
 };
 use std::collections::HashMap;
 use std::fmt::Write;
+use std::sync::Arc;
 
 pub use frugl_sched::F16_PRODUCTS;
 
@@ -346,7 +347,7 @@ pub fn emit_sending(
     let mut sent: Vec<Vec<usize>> = vec![Vec::new(); p.kernels.len()];
     for (i, &s) in sums.iter().enumerate() {
         let b = p.persistent[s];
-        let uses = |k: &frugl_sched::Kernel| k.reads().contains(&b) || k.writes().contains(&b);
+        let uses = |k: &Arc<frugl_sched::Kernel>| k.reads().contains(&b) || k.writes().contains(&b);
         let last = (p.kernels.iter().rposition(uses))
             .ok_or_else(|| CgError(format!("no kernel adds to {}", p.buffer(b).name)))?;
         sent[last].push(i);
@@ -1114,7 +1115,7 @@ fn half(g: &Gemm, widen: Widen) -> usize {
 /// True if cuBLAS reads the f16 B of `g` where it lies: B holds weights, also
 /// those that a step copied from host memory.
 fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
-    let copied = |k: &Kernel| matches!(&k.body, KernelBody::Fetch(f) if f.to == g.b.buf);
+    let copied = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.to == g.b.buf);
     p.buffer(g.b.buf).kind == frugl_sched::BufKind::Param
         || !p.host.is_empty() && p.kernels.iter().any(copied)
 }
@@ -1215,7 +1216,8 @@ fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let mut p = group::group(&rows::rows(&merged, addr), addr);
     for i in 0..p.kernels.len() {
         if let KernelBody::Loop(l) = &p.kernels[i].body {
-            p.kernels[i].body = KernelBody::Loop(passes::passes(&p, addr, l));
+            let body = KernelBody::Loop(passes::passes(&p, addr, l));
+            p.kernel_mut(i).body = body;
         }
     }
     p

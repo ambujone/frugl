@@ -128,7 +128,7 @@ fn share(p: &mut KernelProgram) {
             gone[j] = true;
             let old = copies[j].as_ref().expect("a copy").to.buf;
             for &k in &uses.of_buffer(old)[1..] {
-                p.kernels[k].rename(old, c.to.buf);
+                p.kernel_mut(k).rename(old, c.to.buf);
             }
         }
     }
@@ -179,7 +179,7 @@ fn store_in_place(p: &mut KernelProgram) {
                 })
         });
         if moved {
-            p.kernels[i].body = KernelBody::Loop(l);
+            p.kernel_mut(i).body = KernelBody::Loop(l);
             gone[j] = true;
         }
     }

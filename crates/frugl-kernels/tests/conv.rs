@@ -5,6 +5,7 @@
 use frugl_ir::{DType, Origin};
 use frugl_kernels::Step;
 use frugl_sched::{BufKind, Buffer, BufferId, Conv, ConvOf, Kernel, KernelBody, KernelProgram};
+use std::sync::Arc;
 
 /// The result of `c`, one product after the other.
 fn plain(c: &Conv, a: &[f32], b: &[f32]) -> Vec<f32> {
@@ -44,12 +45,12 @@ fn run(c: &Conv, a: &[f32], b: &[f32], threads: usize) -> Vec<f32> {
     let elems = [elems[0], elems[1], c.room_elems(), elems[2]];
     let program = KernelProgram {
         buffers: elems.into_iter().map(buffer).collect(),
-        kernels: vec![Kernel {
+        kernels: vec![Arc::new(Kernel {
             body: KernelBody::Conv(c.clone()),
             label: String::new(),
             origin: Origin::default(),
             nodes: Vec::new(),
-        }],
+        })],
         ..KernelProgram::default()
     };
     let [a_len, b_len, room, out] = elems.map(|n| n.next_multiple_of(16));

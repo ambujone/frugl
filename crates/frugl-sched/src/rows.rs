@@ -30,6 +30,7 @@
 //! gets the same bits.
 
 use crate::{Access, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Pass};
+use std::sync::Arc;
 
 /// How a backend runs a loop kernel, as far as [`rows`] asks.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -55,7 +56,7 @@ pub fn rows(
     launch: impl Fn(&Kernel) -> RowLaunch,
 ) -> KernelProgram {
     let joiner = Joiner { p, addr, launch };
-    let mut out: Vec<Kernel> = Vec::new();
+    let mut out: Vec<Arc<Kernel>> = Vec::new();
     // The run that the last kernels are and its rows.
     let mut run: Option<(Vec<usize>, Part)> = None;
     for k in &p.kernels {
@@ -65,7 +66,7 @@ pub fn rows(
             *g = both;
             continue;
         }
-        out.extend(run.take().map(|(_, g)| g.0));
+        out.extend(run.take().map(|(_, g)| Arc::new(g.0)));
         let Some((rows, mut g)) = joiner.start(k) else {
             out.push(k.clone());
             continue;
@@ -79,7 +80,7 @@ pub fn rows(
         }
         run = Some((rows, g));
     }
-    out.extend(run.map(|(_, g)| g.0));
+    out.extend(run.map(|(_, g)| Arc::new(g.0)));
     KernelProgram {
         kernels: out,
         ..p.clone()

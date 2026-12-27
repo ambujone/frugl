@@ -22,6 +22,7 @@ use frugl_sched::{
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use support::*;
 
 /// Largest error relative to the tensor's largest value. Only the GPU's
@@ -935,7 +936,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
     let mut full = p.clone();
     let mut limits = 0;
     for k in &mut full.kernels {
-        match &mut k.body {
+        match &mut Arc::make_mut(k).body {
             KernelBody::Gemm(g) => {
                 limits += g.limits().count();
                 (g.n_limit, g.k_limit) = (None, None);
@@ -1262,11 +1263,13 @@ fn add_gemm(p: &mut KernelProgram, i: usize, s: &Sweep) -> [Matrix; 3] {
         strides: vec![1],
         index: None,
     };
-    let kernel = |body, label: &str| Kernel {
-        body,
-        label: label.into(),
-        origin: Default::default(),
-        nodes: Vec::new(),
+    let kernel = |body, label: &str| {
+        Arc::new(Kernel {
+            body,
+            label: label.into(),
+            origin: Default::default(),
+            nodes: Vec::new(),
+        })
     };
     p.kernels.push(kernel(
         KernelBody::Loop(LoopNest {
@@ -1503,7 +1506,7 @@ fn bf16_b(p: &mut KernelProgram, i: usize, b: &Matrix) {
     let at = p.kernels.len() - 1;
     p.kernels.insert(
         at,
-        Kernel {
+        Arc::new(Kernel {
             body: KernelBody::Loop(LoopNest {
                 outer: vec![elems],
                 parallel: true,
@@ -1523,9 +1526,9 @@ fn bf16_b(p: &mut KernelProgram, i: usize, b: &Matrix) {
             label: "to bf16".into(),
             origin: Default::default(),
             nodes: Vec::new(),
-        },
+        }),
     );
-    let KernelBody::Gemm(g) = &mut p.kernels[at + 1].body else {
+    let KernelBody::Gemm(g) = &mut p.kernel_mut(at + 1).body else {
         unreachable!("add_gemm adds the GEMM last");
     };
     g.b.buf = half;
