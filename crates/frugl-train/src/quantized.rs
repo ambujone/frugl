@@ -318,7 +318,7 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
                 check_readable(&scales)?;
                 check_readable(&biases)?;
                 let bits = match (&t.shape[..], &scales.shape[..]) {
-                    ([rows, words], [r, groups]) if r == rows && *groups > 0 => {
+                    ([rows, words], [r, groups]) if r == rows && *rows > 0 && *groups > 0 => {
                         let (bits, row) = (words * 32, groups * GROUP);
                         (bits.is_multiple_of(row)).then_some(bits / row)
                     }
@@ -1061,6 +1061,15 @@ mod tests {
         ];
         let e = file("pt", &two).err().unwrap();
         assert!(e.contains("both `a.weight` and `a.weight_packed`"), "{e}");
+
+        // No bytes check the shape of a tensor without rows.
+        let empty = [
+            ("a.weight", "U32", vec![0, 1 << 60], vec![]),
+            ("a.scales", "F32", vec![0, 1 << 59], vec![]),
+            ("a.biases", "F32", vec![0, 1 << 59], vec![]),
+        ];
+        let e = file("mlx", &empty).err().unwrap();
+        assert!(e.contains("does not hold numbers of 2 to 8 bits"), "{e}");
     }
 
     /// The norms are as they were in a file whose convolution is, too.
