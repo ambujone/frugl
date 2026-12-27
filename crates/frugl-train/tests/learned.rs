@@ -497,7 +497,8 @@ fn write_as(path: &Path, dtype: &str, tensors: &[Tensor]) {
 fn a_multimodal_model_is_a_base_too() {
     let text = CONFIGS[3].replace(r#""architectures": ["Gemma3ForCausalLM"], "#, "");
     let config = format!(
-        r#"{{"architectures": ["Gemma3ForConditionalGeneration"], "text_config": {text}}}"#
+        r#"{{"architectures": ["Gemma3ForConditionalGeneration"], "model_type": "gemma3",
+        "text_config": {text}}}"#
     );
     let names = ["self_attn.q_proj", "mlp.down_proj"];
     let modules = (0..2).flat_map(|l| names.map(|n| format!("{l}.{n}")));
