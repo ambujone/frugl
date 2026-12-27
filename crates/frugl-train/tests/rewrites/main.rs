@@ -10,6 +10,7 @@
 //! kernel are not part of it.
 
 mod grads;
+mod graphs;
 mod kernels;
 #[allow(dead_code)]
 #[path = "../../../frugl-codegen-c/tests/differential/program.rs"]

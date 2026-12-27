@@ -21,6 +21,9 @@ pub struct Sym(pub u32);
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Rules {
     Bits,
+    /// As `Bits`, for a run whose values are all finite, other than the
+    /// infinities that the program writes itself.
+    Finite,
     Real,
 }
 
@@ -102,6 +105,10 @@ impl Arena {
 /// Forgets every term. The terms made after it follow `rules`.
 pub fn start(rules: Rules) {
     ARENA.with(|a| *a.borrow_mut() = Arena::new(rules));
+}
+
+fn finite() -> bool {
+    ARENA.with(|a| a.borrow().rules == Rules::Finite)
 }
 
 fn real() -> bool {
@@ -186,9 +193,15 @@ fn unsigned(s: Sym) -> Sym {
         return s;
     }
     let out = match term(s) {
-        Term::Op(Fun::Binary(BinaryOp::Add), a) if a[0] == Sym::ZERO => unsigned(a[1]),
-        Term::Op(f @ Fun::Binary(BinaryOp::Add | BinaryOp::Mul), a) => {
-            op(f, &[unsigned(a[0]), unsigned(a[1])])
+        Term::Const(_) if value(s) == Some(0.0) => Sym::ZERO,
+        Term::Op(f @ Fun::Binary(b @ (BinaryOp::Add | BinaryOp::Mul)), a) => {
+            let (x, y) = (unsigned(a[0]), unsigned(a[1]));
+            match b {
+                BinaryOp::Add if x == Sym::ZERO => y,
+                BinaryOp::Add if y == Sym::ZERO => x,
+                BinaryOp::Mul if finite() && (x == Sym::ZERO || y == Sym::ZERO) => Sym::ZERO,
+                _ => op(f, &[x, y]),
+            }
         }
         _ => s,
     };
@@ -241,7 +254,8 @@ pub fn binary(b: BinaryOp, x: Sym, y: Sym) -> Sym {
     }
     if b == Add && !real() {
         return match (plus(x), plus(y)) {
-            (_, true) if x == Sym::ZERO => y,
+            (_, true) if unsigned(x) == Sym::ZERO => y,
+            (true, _) if unsigned(y) == Sym::ZERO => x,
             (true, _) => op(Fun::Binary(Add), &[x, unsigned(y)]),
             (false, true) => op(Fun::Binary(Add), &[unsigned(x), y]),
             _ => op(Fun::Binary(Add), &[x, y]),
@@ -249,6 +263,18 @@ pub fn binary(b: BinaryOp, x: Sym, y: Sym) -> Sym {
     }
     if matches!(b, Eq | Ne) && x > y {
         return binary(b, y, x);
+    }
+    if finite() {
+        let infinite = |s: Sym| value(s).is_some_and(f64::is_infinite);
+        let low = konst(f64::NEG_INFINITY);
+        match b {
+            Sub if infinite(x) => return x,
+            Max if x == low => return y,
+            Max if y == low => return x,
+            // A softmax divides by a sum of exps, one of which is 1.
+            Div if x == Sym::ZERO && matches!(term(y), Term::Op(Fun::Narrow, _)) => return x,
+            _ => {}
+        }
     }
     match (b, value(y)) {
         // The cases of the interpreter's `powf`.
