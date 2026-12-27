@@ -45,6 +45,8 @@ pub struct Run {
     pub dir: PathBuf,
     /// What the page calls its examples.
     pub examples: String,
+    /// The columns of a table that make up a question.
+    pub asks: Vec<String>,
     pub phase: Phase,
     pub steps: u64,
     /// A line of the log for each step so far.
@@ -178,6 +180,7 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
         model,
         dir: dir.clone(),
         examples: examples.name.clone(),
+        asks: examples.asks.clone(),
         phase: Phase::Prepare,
         steps,
         log: Vec::new(),
@@ -631,6 +634,7 @@ mod tests {
             model: 0,
             dir: "/a b/run-1".into(),
             examples: String::new(),
+            asks: Vec::new(),
             phase: Phase::Train,
             steps,
             log,

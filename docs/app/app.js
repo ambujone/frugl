@@ -179,10 +179,83 @@ function showExamples() {
   if (!e) return;
   let text = "Read " + count(e.train + e.kept, "example", "examples") + " from " + e.name + ". "
     + "The model learns from " + e.train + ". The other " + e.kept + " are kept aside as a test.";
-  if (e.repeated) text += " " + count(e.repeated, "row was", "rows were") + " there more than once and " + (e.repeated === 1 ? "is" : "are") + " used once.";
-  if ($("given-text").textContent === text) return;
+  const key = JSON.stringify(e);
+  if ($("given").dataset.key === key) return;
+  $("given").dataset.key = key;
   $("given-text").textContent = text;
-  $("preview").replaceChildren(...e.preview.map(([q, a]) => el("div", {}, el("dt", {}, q), el("dd", {}, a))));
+  $("notes").replaceChildren(...e.notes.map((note) => el("li", {}, note)));
+  // The table shows its rows itself.
+  $("preview").replaceChildren(...(now.table ? [] : e.preview).map(([q, a]) => el("div", {}, el("dt", {}, q), el("dd", {}, a))));
+}
+
+const quoted = (names) => names.map((n) => "\"" + n + "\"").join(" and ").replace(/ and (?=.* and )/g, ", ");
+
+/** The first rows of the table of the user. A click on a column says that the model has to fill it in. */
+function showTable() {
+  const t = now.table;
+  $("table").hidden = !t;
+  if (!t) return;
+  const busy = running(), key = JSON.stringify([t, busy]);
+  if ($("table").dataset.key === key) return;
+  $("table").dataset.key = key;
+  const chosen = t.answer !== null, reads = quoted(t.question.map((c) => t.columns[c]));
+  $("table-what").textContent = chosen ? "The model reads " + reads + " and fills in " + quoted([t.columns[t.answer]]) + "."
+    : "Click the column you want filled in.";
+  $("table-how").textContent = !chosen ? "Such as the category of each row. The model learns it from the rows that have it."
+    : (t.asked ? "Press Read on another column to add it or to take it out."
+      : reads + " has the most text. Press Read on another column to use that one.") + " Click a name to fill in that column.";
+  const kind = (c) => c === t.answer ? "fills" : t.question.includes(c) ? "reads" : "";
+  const at = document.activeElement?.dataset.at;
+  $("heads").replaceChildren(el("tr", {}, ...t.columns.map((name, c) => {
+    const fill = el("button", { type: "button", className: "name", disabled: busy }, name);
+    fill.dataset.at = "fill" + c;
+    fill.setAttribute("aria-pressed", c === t.answer);
+    fill.addEventListener("click", () => fillIn(c));
+    const read = el("button", { type: "button", className: "read", disabled: busy }, "Read");
+    read.dataset.at = "read" + c;
+    read.setAttribute("aria-pressed", t.question.includes(c));
+    read.setAttribute("aria-label", "Read " + name);
+    read.addEventListener("click", () => readToo(c));
+    return el("th", { scope: "col", className: kind(c) }, fill, c === t.answer ? el("span", { className: "read" }, "Fill in") : read);
+  })));
+  $("cells").replaceChildren(...t.rows.map((row) => el("tr", {}, ...row.map((text, c) => {
+    const cell = el("td", { className: kind(c) }, el("span", {}, text));
+    if (!busy) cell.addEventListener("click", () => fillIn(c));
+    return cell;
+  }))));
+  // The buttons are new, so the one that was pressed gets the focus back.
+  if (at) $("heads").querySelector("[data-at=" + at + "]")?.focus({ preventScroll: true });
+  const turn = el("button", { type: "button", className: "link", disabled: busy }, t.named ? "It is a row" : "It has the names");
+  turn.addEventListener("click", () => choose({ named: !t.named }));
+  $("table-more").replaceChildren("These are the first " + t.rows.length + " of " + count(t.of, "row", "rows") + ". Line " + t.first
+    + (t.named ? " has the names of the columns. " : " counts as a row, so the columns have numbers. "), turn);
+  $("table-bad").hidden = !t.problems.length;
+  $("table-bad").replaceChildren(el("b", {}, "The model cannot learn from these columns yet."), ...t.problems.map((line) => el("p", {}, line)));
+}
+
+/** Tells the server the columns, or if the first line has their names. */
+async function choose(what) {
+  try {
+    now = await ask("/api/columns", { method: "POST", body: JSON.stringify(what) });
+    show();
+  } catch (e) {
+    showBad(now.table.name, [e.message]);
+  }
+}
+
+/** Without a question the server takes the column with the most text. */
+const columns = (question, answer) => choose({ question: question.length ? question : null, answer });
+
+function fillIn(c) {
+  const t = now.table;
+  columns(t.asked ? t.question.filter((q) => q !== c) : [], c);
+}
+
+/** The first press takes the place of what frugl chose. The next ones add a column or take it out. */
+function readToo(c) {
+  const t = now.table;
+  if (!t.asked) return columns([c], t.answer);
+  columns(t.question.includes(c) ? t.question.filter((q) => q !== c) : [...t.question, c], t.answer);
 }
 
 // The server takes 32 MB in one request.
@@ -194,13 +267,16 @@ async function give(path, body, name) {
   try {
     now = await ask(path, { method: "POST", body });
     show();
+    // A chosen column may be far to the right in a wide table.
+    const chosen = $("heads").querySelector(".fills") || $("heads").querySelector(".reads");
+    if (now.table && chosen) $("sheet").scrollLeft = chosen.offsetLeft - 16;
   } catch (e) {
     showBad(name, e.message.split("\n"));
   }
 }
 
 function showBad(name, lines) {
-  const left = now.examples ? " You still have " + now.examples.name + " below." : "";
+  const kept = now.table || now.examples, left = kept ? " You still have " + kept.name + " below." : "";
   $("file-bad").replaceChildren(el("b", {}, "frugl cannot use " + name + " yet." + left), ...lines.map((line) => el("p", {}, line)));
   $("file-bad").hidden = false;
 }
@@ -245,7 +321,8 @@ function showReady() {
     plan = m.name + " learns from " + count(e.train, "example", "examples") + ". ";
     plan += "You see a recording of it. Nothing is downloaded to your computer.";
     if (m.gguf === false) plan += " " + NOT_OLLAMA;
-  } else if (m) plan = "Give it examples first. Then you can watch " + m.name + " learn.";
+  } else if (now.table) plan = "Click the column you want filled in first. It is in the table above.";
+  else if (m) plan = "Give it examples first. Then you can watch " + m.name + " learn.";
   $("plan").textContent = plan;
 }
 
@@ -310,6 +387,10 @@ function showChat(r) {
   if (chatDir !== r.dir) {
     [chat, chatDir] = [[], r.dir];
     $("say-more").textContent = "";
+    $("talk-title").textContent = r.asks.length ? "Try it on a new row" : "Talk to it here";
+    $("message").hidden = $("message").disabled = r.asks.length > 0;
+    $("asks").hidden = !r.asks.length;
+    $("asks").replaceChildren(...r.asks.map((name) => el("label", {}, name, el("input", { type: "text", autocomplete: "off" }))));
   }
   $("talk").hidden = !chat.length;
   $("over").hidden = !chat.length || waiting;
@@ -325,14 +406,20 @@ function showChat(r) {
 
 $("say").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const words = $("message").value.trim(), r = now.run;
+  const r = now.run, fields = [...$("asks").querySelectorAll("input")], typed = fields.map((f) => f.value.trim());
+  // The model learned several columns with their names.
+  const words = r.asks.length > 1 ? r.asks.map((name, i) => typed[i] && name + ": " + typed[i]).filter(Boolean).join("\n")
+    : r.asks.length ? typed[0] : $("message").value.trim();
   if (!words || waiting) return;
-  const asked = [...chat, { role: "user", content: words }];
+  const before = chat, first = !before.length;
+  // Each row stands alone, as in the table.
+  const asked = [...(r.asks.length ? [] : chat), { role: "user", content: words }];
   const reply = { role: "assistant", content: "" };
-  const mine = chat = [...asked, reply];
+  const mine = chat = [...before, asked.at(-1), reply];
   waiting = true;
   $("message").value = "";
-  $("say-more").textContent = asked.length === 1 ? "The first answer takes longer. The model has to start." : "";
+  fields.forEach((f) => { f.value = ""; });
+  $("say-more").textContent = first ? "The first answer takes longer. The model has to start." : "";
   showChat(r);
   const each = (text) => {
     $("say-more").textContent = "";
@@ -345,8 +432,9 @@ $("say").addEventListener("submit", async (e) => {
     $("say-more").textContent = reply.content ? "" : "The model answered with nothing.";
   } catch (error) {
     // The message goes back to where it was typed.
-    if (chat === mine) chat = asked.slice(0, -1);
-    $("message").value ||= words;
+    if (chat === mine) chat = before;
+    if (r.asks.length) fields.forEach((f, i) => { f.value ||= typed[i]; });
+    else $("message").value ||= words;
     $("say-more").textContent = error.message;
   }
   waiting = false;
@@ -355,7 +443,7 @@ $("say").addEventListener("submit", async (e) => {
 $("over").addEventListener("click", () => {
   chat = [];
   showChat(now.run);
-  $("message").focus();
+  (now.run.asks.length ? $("asks").querySelector("input") : $("message")).focus();
 });
 
 // The folder of the run that the name of the copies is for, and why the server did not take the name.
@@ -590,6 +678,7 @@ function show() {
   showAlert();
   suggest();
   showModels();
+  showTable();
   showExamples();
   showRun();
   $("dir").textContent = now.dir;

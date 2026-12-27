@@ -354,8 +354,14 @@ command runs and Ctrl-C stops both.
    too large, a kind that frugl does not train, a license to accept, GGUF files
    or no chat format. A model you find this way should work but was not tested
    with the page.
-2. **Give it examples.** A CSV file with a question and an answer in each row, or
-   a JSONL file as in [Fine-tuning on conversations](#fine-tuning-on-conversations).
+2. **Give it examples.** Drop in your spreadsheet and click the column you want
+   filled in, such as the category of each expense. It is an Excel file (.xlsx), a CSV
+   or a TSV with as many columns as you like. The page shows the first rows and says
+   what the model reads and what it fills in. Press Read on other columns to change
+   what it reads. With several of them it reads each with its name. Titles above the
+   names and empty rows are skipped. Rows that differ only in the other columns
+   count once and the page says which. A JSONL file as in
+   [Fine-tuning on conversations](#fine-tuning-on-conversations) works too.
    One example in eight is kept aside as a test, at most 50.
 3. **Train.** The page shows the loss and the time left. You can close it and come
    back. Stop asks whether to keep what the model learned until then.
@@ -367,7 +373,8 @@ command runs and Ctrl-C stops both.
    after another. Right means the same text. Capitals and a period at the end do
    not count. Fewer than 10 questions give no score. For other answers the page
    shows the first 5 questions and the error before and after.
-5. **Use it.** Talk to the model on the page. The page starts `frugl serve` with
+5. **Use it.** Type a new row and the model fills in its column, or talk to a model
+   that learned from chats. The page starts `frugl serve` with
    the first message and stops it when you train again or end `frugl app`.
    Then save the model under a name you pick. The page shows its folder and the
    line for a terminal that talks to it.

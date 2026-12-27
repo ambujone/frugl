@@ -21,7 +21,7 @@ use crate::http::{
 };
 use crate::hub;
 use chat::{Chat, Reply};
-use examples::Examples;
+use examples::{Examples, Given, Picked};
 use frugl_train::json::{Json, quote};
 use frugl_train::{Device, Weights};
 use run::{Phase, Run};
@@ -39,6 +39,9 @@ use std::time::Duration;
 /// The port without `--port`. The address stays the same from one start to
 /// the next, so a bookmark of the page works.
 const PORT: u16 = 8090;
+
+/// The first rows of a table that the page shows.
+const SHOWN: usize = 5;
 
 /// How long a connection may take to send its request or take the reply.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -165,6 +168,9 @@ struct State {
     looked: Option<usize>,
     /// The examples to train on.
     examples: Option<Examples>,
+    /// The table that they are from, and what is wrong with its columns if it
+    /// gives none.
+    table: Option<(Picked, Vec<String>)>,
     /// The last run, which may still go on.
     run: Option<Run>,
     /// The trained model that the page talks to.
@@ -179,9 +185,22 @@ impl State {
             good: None,
             looked: None,
             examples: None,
+            table: None,
             run: None,
             chat: None,
         }
+    }
+
+    /// Takes what the user gave.
+    fn give(&mut self, given: Given) {
+        (self.examples, self.table) = match given {
+            Given::Chats(examples) => (Some(examples), None),
+            Given::Table(picked) => match picked.answer.map(|a| picked.examples(a)) {
+                Some(Ok(examples)) => (Some(examples), Some((picked, Vec::new()))),
+                Some(Err(problems)) => (None, Some((picked, problems))),
+                None => (None, Some((picked, Vec::new()))),
+            },
+        };
     }
 
     /// Picks model `i`, whose check may still run.
@@ -362,7 +381,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 /// The example of [`OWN`] that the page calls `id`.
-fn own_example(id: &str) -> Option<Examples> {
+fn own_example(id: &str) -> Option<Given> {
     let (_, name, text) = OWN.iter().find(|o| o.0 == id)?;
     Some(examples::read(name, text.as_bytes()).expect("an example that comes with frugl"))
 }
@@ -472,7 +491,11 @@ impl App {
                 let name = String::from_utf8_lossy(name);
                 let read = examples::read(name.trim(), file)
                     .map_err(|problems| HttpError::new(400, problems.join("\n")))?;
-                self.lock().examples = Some(read);
+                self.lock().give(read);
+                Ok(Answer::Json(self.state_json()))
+            }
+            ("POST", "/api/columns") => {
+                self.columns(&r.body).map_err(|e| HttpError::new(400, e))?;
                 Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/own-example") => {
@@ -481,7 +504,7 @@ impl App {
                 let own = id
                     .and_then(own_example)
                     .ok_or_else(|| HttpError::new(400, "there is no such example here".into()))?;
-                self.lock().examples = Some(own);
+                self.lock().give(own);
                 Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/train") => {
@@ -536,6 +559,35 @@ impl App {
             ("POST", "/api/chat") => chat::ask(self, &r.body).map(Answer::Chat),
             _ => Err(HttpError::new(404, "there is nothing here".into())),
         }
+    }
+
+    /// Takes the columns that the user picked: a list for the question, or
+    /// `null` for the one with the most text, and a number for the answer. Or
+    /// `named` says if the first line has the names of the columns.
+    fn columns(&self, body: &[u8]) -> Result<(), String> {
+        let body = Json::parse(body)?;
+        let column = |v: &Json| v.as_u64().and_then(|c| usize::try_from(c).ok());
+        let question = match body.get("question") {
+            Some(Json::Arr(all)) => Some(all.iter().map(column).collect::<Option<Vec<_>>>()),
+            _ => None,
+        };
+        let question = question
+            .map(|q| q.ok_or("a column is a number"))
+            .transpose()?;
+        let answer = body.get("answer").and_then(column);
+        let mut state = self.lock();
+        let (mut table, _) = (state.table.take()).ok_or("there is no table here")?;
+        let picked = match body.get("named") {
+            Some(Json::Bool(named)) => {
+                if *named != table.named {
+                    table.turn();
+                }
+                Ok(())
+            }
+            _ => table.pick(question, answer),
+        };
+        state.give(Given::Table(table));
+        picked
     }
 
     /// Checks if model `i` of [`MODELS`] fits.
@@ -642,12 +694,29 @@ impl App {
                 .map(|(q, a)| format!("[{},{}]", quote(q), quote(a)))
                 .collect();
             format!(
-                r#"{{"name":{},"train":{},"kept":{},"repeated":{},"preview":[{}]}}"#,
+                r#"{{"name":{},"train":{},"kept":{},"notes":{},"preview":[{}]}}"#,
                 quote(&e.name),
                 e.train.len(),
                 e.kept.len(),
-                e.repeated,
+                list_json(&e.notes),
                 preview.join(",")
+            )
+        });
+        let table = (state.table.as_ref()).map_or("null".into(), |(t, problems)| {
+            let rows = t.table.rows.iter().take(SHOWN);
+            let rows: Vec<String> = rows.map(|r| list_json(&r.1)).collect();
+            format!(
+                r#"{{"name":{},"columns":{},"rows":[{}],"of":{},"question":{:?},"answer":{},"asked":{},"named":{},"first":{},"problems":{}}}"#,
+                quote(&t.name),
+                list_json(&t.names),
+                rows.join(","),
+                t.table.rows.len(),
+                t.question,
+                t.answer.map_or("null".into(), |a| a.to_string()),
+                t.asked,
+                t.named,
+                t.table.first,
+                list_json(problems)
             )
         });
         let suggested = SUGGESTED.iter().map(|&(id, bytes)| {
@@ -659,7 +728,7 @@ impl App {
         });
         let suggested: Vec<String> = suggested.collect();
         format!(
-            r#"{{"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"run":{}}}"#,
+            r#"{{"dir":{},"models":[{}],"pick":{},"suggested":[{}],"examples":{examples},"table":{table},"run":{}}}"#,
             quote(&self.dir.display().to_string()),
             models.join(","),
             (state.pick).map_or("null".into(), |i| quote(&state.models[i].id)),
@@ -779,6 +848,12 @@ impl App {
     }
 }
 
+/// `texts` as a JSON list.
+fn list_json(texts: &[String]) -> String {
+    let all: Vec<String> = texts.iter().map(|t| quote(t)).collect();
+    format!("[{}]", all.join(","))
+}
+
 /// A model that a search found, as the page reads it.
 fn hit_json(h: &search::Hit) -> String {
     format!(
@@ -817,11 +892,12 @@ fn run_json(dir: &Path, run: &Run, m: &Offer) -> String {
         _ => String::new(),
     };
     format!(
-        r#"{{"model":{},"name":{},"size":{},"dir":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
+        r#"{{"model":{},"name":{},"size":{},"dir":{},"asks":{},"phase":"{phase}","keep":{},"error":{},"waits":{},"note":{},"have":{have:.4},"steps":{},"step":{},"left":{},"loss":[{}],"kept":[{}],"compare":{},"gguf":{},"save_as":{},"saved":{},"ollama":{}}}"#,
         quote(&m.id),
         quote(&m.name),
         quote(&hub::megabytes(m.bytes)),
         quote(&run.dir.display().to_string()),
+        list_json(&run.asks),
         run.keep,
         quote(error),
         run.waits.is_some(),
@@ -1006,6 +1082,7 @@ mod tests {
         for path in [
             "/api/own-example",
             "/api/examples",
+            "/api/columns",
             "/api/train",
             "/api/stop",
             "/api/chat",
