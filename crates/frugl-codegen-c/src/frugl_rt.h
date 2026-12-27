@@ -1647,7 +1647,7 @@ FRUGL_GEMM_FN void frugl_sgemm(int ta, int tb, int m, int n, int k, float alpha,
 }
 
 #if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
-/* Fewer rows of C than this are not worth a block of their own. */
+/* Fewer rows or columns of C than this are not worth a block of their own. */
 #define FRUGL_CBLAS_MIN_ROWS 16
 
 /* Row blocks [lo, hi) of C, of g->tiles_m contiguous blocks, in one call
@@ -1663,11 +1663,24 @@ static inline void frugl_cblas_rows(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, i
                 g->tb ? CblasTrans : CblasNoTrans, (int)(r1 - r0), g->n, g->k, g->alpha, a,
                 g->lda, g->b, g->ldb, g->beta, g->c + r0 * g->ldc, g->ldc);
 }
+
+/* As frugl_cblas_rows with blocks of columns of C. */
+static inline void frugl_cblas_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_gemm *g = (const frugl_gemm *)args;
+    ptrdiff_t c0 = g->n * lo / g->tiles_m, c1 = g->n * hi / g->tiles_m;
+    const float *b = g->tb ? g->b + c0 * g->ldb : g->b + c0;
+    (void)status;
+    cblas_sgemm(CblasRowMajor, g->ta ? CblasTrans : CblasNoTrans,
+                g->tb ? CblasTrans : CblasNoTrans, g->m, (int)(c1 - c0), g->k, g->alpha, g->a,
+                g->lda, b, g->ldb, g->beta, g->c + c0, g->ldc);
+}
 #endif
 
 /* frugl_sgemm with the tiles of C split over the pool's threads. Accelerate
  * runs its own threads. Another library gets one block of rows of C per
- * thread, each in one call. */
+ * thread, each in one call, or one of columns if C has too few rows for that,
+ * such as the gradient of a LoRA factor of 16 rows. */
 FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, int n, int k,
                                      float alpha, const float *a, int lda, const float *b,
                                      int ldb, float beta, float *c, int ldc)
@@ -1675,9 +1688,11 @@ FRUGL_GEMM_FN void frugl_sgemm_split(frugl_pool *pool, int ta, int tb, int m, in
 #if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
     frugl_gemm g;
     ptrdiff_t blocks = m / FRUGL_CBLAS_MIN_ROWS, threads = frugl_pool_threads(pool);
+    int cols = blocks < threads && n > m;
+    blocks = cols ? n / FRUGL_CBLAS_MIN_ROWS : blocks;
     frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     g.tiles_m = blocks < 1 ? 1 : blocks > threads ? threads : blocks;
-    frugl_parallel(pool, frugl_cblas_rows, (uint8_t *)&g, g.tiles_m);
+    frugl_parallel(pool, cols ? frugl_cblas_cols : frugl_cblas_rows, (uint8_t *)&g, g.tiles_m);
 #elif defined(FRUGL_GEMM_BLAS)
     (void)pool;
     frugl_sgemm(ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
