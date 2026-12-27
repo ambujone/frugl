@@ -999,6 +999,16 @@ program names them in its `batch` clause:
 `val` in what `frugl train` prints is the loss on the test wines. `frugl export`
 writes the trained params by name for PyTorch or NumPy.
 
+`frugl predict` gives the grade of each wine in a file. The file needs only `x`:
+
+```
+frugl predict examples/wine/wine.frugl --load wine.ck examples/wine/test.safetensors -o grades.safetensors
+```
+
+In Python `load_file("grades.safetensors")["predicted"]` is then an array with a grade
+for each row. [Data in columns](language.md#data-in-columns) says what counts as the
+prediction.
+
 Other tasks need other columns and another loss. `B` is the batch, `T` the tokens
 of a text, `F` the features, `K` the classes, `W` the steps of the past and `H`
 those to guess. `z` is what your model gives for the batch, such as
@@ -1032,10 +1042,10 @@ C10001,pro,West,9,0,,no
 ```
 
 A short Python script turns the table into columns of numbers. Later it asks the
-trained model about new customers. Save it as `churn.py` next to the table:
+trained model about new customers with `frugl predict`. Save it as `churn.py` next to the table:
 
 ```python
-import csv, sys
+import csv, subprocess, sys
 import numpy as np
 from safetensors.numpy import load_file, save_file
 
@@ -1060,9 +1070,10 @@ mean, spread = np.nanmean(x[TEST:], 0), np.nanstd(x[TEST:], 0) + 1e-9
 def scale(x):  # an empty cell becomes the mean
     return np.nan_to_num((x - mean) / spread)
 
-def forward(m, x):  # the same steps as in churn.frugl
-    h = np.maximum(scale(x) @ m["in_w"].T + m["in_b"], 0)
-    return h @ m["out_w"].T + m["out_b"]
+def answers(file):  # the class of each row that the trained model finds most likely
+    subprocess.run(["frugl", "predict", "churn.frugl", "--load", "churn.safetensors",
+                    file, "-o", "answers.safetensors"], check=True)
+    return load_file("answers.safetensors")["predicted"].argmax(1)
 
 label = np.array([r["churned"] == "yes" for r in rows]).astype("int32")
 if len(sys.argv) == 1:
@@ -1070,11 +1081,11 @@ if len(sys.argv) == 1:
     save_file({"x": scale(x[:TEST]), "label": label[:TEST].copy()}, "test.safetensors")
     print(f"const F = {x.shape[1]};")
 else:
-    m = load_file("churn.safetensors")
-    right = (forward(m, x[:TEST]).argmax(1) == label[:TEST]).sum()
+    right = (answers("test.safetensors") == label[:TEST]).sum()
     print(f"{right} of {TEST} right, the most common answer gets {np.bincount(label[:TEST]).max()}")
     new = read(sys.argv[1])
-    for r, k in zip(new, forward(m, table(new)).argmax(1)):
+    save_file({"x": scale(table(new))}, "new.safetensors")
+    for r, k in zip(new, answers("new.safetensors")):
         print(r["customer_id"], ["no", "yes"][k])
 ```
 
@@ -1127,9 +1138,8 @@ For your own table change the names in the script:
 - `K` is the number of classes and a label is a whole number from 0 to `K - 1`.
 - To guess a number use `y: f32[B]` and the loss `mean((z - batch.y) ** 2)`. The
   model ends with `out_w: f32[1, H]`, `out_b: f32[1]` and
-  `reshape(linear(h, m.out_w) + m.out_b, B)` and `forward` returns `f32[B]`. Scale `y` like `x` and undo it on
-  the guess.
-- If you change `forward` in the program change it in the script too.
+  `reshape(linear(h, m.out_w) + m.out_b, B)` and `forward` returns `f32[B]`. Scale `y` like `x`. Leave out
+  `.argmax(1)` in the script, since `predicted` then has the numbers, and undo the scale on them.
 
 ## Checkpoints and sampling
 
