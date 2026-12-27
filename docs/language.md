@@ -1309,7 +1309,7 @@ last pass after the text, keeps them while the next-token logits agree and
 guesses the rest of the block. So the text is the model's own, at
 `--temperature 0` the text of greedy decoding while it fits in `T`, and
 every guess that is kept saves a pass.
-[examples/blocks](../examples/blocks/README.md) writes 1.85 letters a pass
+[examples/blocks](../examples/blocks/README.md) writes 1.68 letters a pass
 on code that it never saw:
 
 ```frugl
