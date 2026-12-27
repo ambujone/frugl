@@ -960,6 +960,32 @@ fn an_order_with_other_values_than_the_schedule_is_refused() {
     misordered(&p, &p, read, read - 1);
 }
 
+/// The state of a scan decays, is read by a matmul and takes a product, all in
+/// its own buffer. A reader after the product needs the value before it, so
+/// then the product is added to a copy.
+#[test]
+fn a_state_takes_a_product_in_its_own_buffer() {
+    let step = |late: &str| {
+        let src = format!(
+            "state s: f32[2,8,8] = zeros\ninput b: f32[2,1,8]\ninput d: f32[2,8,8]\n\
+             %s = state(s) : f32[2,8,8]\n%b = input(b) : f32[2,1,8]\n\
+             %d = input(d) : f32[2,8,8]\n%left = mul(%s, %d) : f32[2,8,8]\n\
+             %read = matmul(%b, %left) : f32[2,1,8]\n\
+             %new = matmul_add(%b, %read, %left, ta) : f32[2,8,8]\n{late}\
+             output y = %y\nupdate s = %new\n"
+        );
+        let from = schedule(&text::parse(&src).unwrap()).unwrap();
+        let mut p = from.clone();
+        let done = update_in_place(&mut p).done;
+        verify_order(&p, &from).unwrap();
+        (done, p.kernels.len())
+    };
+    let before = "%y = matmul(%b, %new) : f32[2,1,8]\n";
+    let after = "%y = matmul(%b, %left) : f32[2,1,8]\n";
+    assert_eq!(step(before), (1, 4));
+    assert_eq!(step(after), (1, 5));
+}
+
 /// Of a table in host memory the step copies the rows that the batch picks and
 /// reads them in order. That is the schedule's value, but not with a row of
 /// another size, the row after, the rows of another input or a late copy.
