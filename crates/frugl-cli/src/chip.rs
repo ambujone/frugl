@@ -33,7 +33,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
                 load = Some(Path::new(rest.next().ok_or("--load needs a file")?).to_path_buf())
             }
             "--budget" => {
-                let size = parse_budget(rest.next());
+                let size = parse_budget(a, rest.next());
                 budget = size.map_err(|_| "--budget needs a size, such as 256KB")?
             }
             "--weights" => {

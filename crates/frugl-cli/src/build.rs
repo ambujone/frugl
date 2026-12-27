@@ -87,7 +87,7 @@ fn build(
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(rest.next().ok_or("-o needs a directory")?),
-            "--budget" => given = Some(parse_budget(rest.next())?),
+            "--budget" => given = Some(parse_budget(a, rest.next())?),
             "--name" => opts.name = rest.next().ok_or("--name needs a value")?.clone(),
             "--emit-main" => opts.emit_main = true,
             "--no-reuse" => no_reuse = true,

@@ -55,7 +55,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--budget" => budget = Some(crate::options::parse_budget(rest.next())?),
+            "--budget" => budget = Some(crate::options::parse_budget(a, rest.next())?),
             "--task" => {
                 task = match rest.next().map(String::as_str) {
                     Some("finetune") => Task::Full("a full fine-tune"),
@@ -618,13 +618,13 @@ const CUDA_SPARE: u64 = 2 << 30;
 pub struct Budget {
     pub limit: Option<u64>,
     pub whence: String,
-    /// The largest plan that a `--budget` can make room for, or 0 if the
+    /// The largest plan that a budget can make room for, or 0 if the
     /// user set one already.
     pub most: u64,
 }
 
 impl Budget {
-    /// The budget that the user set with `--budget`.
+    /// The budget that the user set.
     pub fn given(limit: Option<u64>) -> Budget {
         Budget {
             limit,
