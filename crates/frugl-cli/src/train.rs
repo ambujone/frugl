@@ -485,6 +485,13 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         if let Some(d) = fit.describe() {
             println!("{d}");
         }
+        // Each GPU that runs the whole step has its own in this computer.
+        let copies = if t.split_at().is_some() { 1 } else { devices };
+        if let (Some(h), Some(memory)) = (&fit.hosted, serve::memory_bytes())
+            && let Some(e) = too_much_waits(h.bytes, fit.loaded_bytes(), copies, memory)
+        {
+            return Err(e);
+        }
         (fit, run.rows)
     };
     // The steps for short rows do not run on two cards. The batches stay
@@ -882,6 +889,28 @@ fn too_large(planned: u64, memory: u64) -> Option<String> {
             frugl_plan::fmt_bytes(planned),
             frugl_plan::fmt_bytes(memory),
             room >> 20
+        )
+    })
+}
+
+/// Why the steps on `devices` GPUs cannot run if each keeps `waits` bytes in
+/// the computer's `memory` and loads `weights` there before the GPU has them,
+/// if that is too little. Without this the system stops frugl in the first
+/// step.
+fn too_much_waits(waits: u64, weights: u64, devices: usize, memory: u64) -> Option<String> {
+    let [waits, weights] = [waits, weights].map(|b| b * devices as u64);
+    let fewer = match devices {
+        1 => "",
+        _ => ", or --devices 1 for the memory of one GPU",
+    };
+    (waits + weights >= memory).then(|| {
+        format!(
+            "the step does not fit: it keeps {} in the computer's memory, next to {} of weights \
+             until the GPU has them, and the computer has {}. Write a larger --budget, which \
+             keeps more on the GPU{fewer}",
+            frugl_plan::fmt_bytes(waits),
+            frugl_plan::fmt_bytes(weights),
+            frugl_plan::fmt_bytes(memory)
         )
     })
 }
@@ -3001,6 +3030,25 @@ train m {
             saved.with_file_name("a-2.safetensors")
         );
         assert_eq!(unused(saved, "ck"), saved.with_file_name("a.ck"));
+    }
+
+    /// What waits for the GPUs has to fit in the memory of the computer with
+    /// the weights that it loads.
+    #[test]
+    fn a_step_needs_memory_for_what_waits() {
+        let gib = 1 << 30;
+        assert_eq!(too_much_waits(20 * gib, 8 * gib, 1, 30 * gib), None);
+        // What waits would fit alone.
+        assert_eq!(
+            too_much_waits(20 * gib, 8 * gib, 1, 24 * gib).unwrap(),
+            "the step does not fit: it keeps 20.00 GiB in the computer's memory, next to 8.00 GiB \
+             of weights until the GPU has them, and the computer has 24.00 GiB. Write a larger \
+             --budget, which keeps more on the GPU"
+        );
+        let two = too_much_waits(20 * gib, 8 * gib, 2, 30 * gib).unwrap();
+        assert!(two.contains("keeps 40.00 GiB"), "{two}");
+        assert!(two.contains("next to 16.00 GiB of weights"), "{two}");
+        assert!(two.ends_with(", or --devices 1 for the memory of one GPU"));
     }
 
     #[test]

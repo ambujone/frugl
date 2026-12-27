@@ -6019,7 +6019,8 @@ config.json has the same number.
 ### Train every weight of it
 
 Train all 4.1 billion weights of Dory 2.0-4B with AdamW, not only a small
-add-on, in a step that frugl plans in 14.47 GiB. Leave out `--lora` and write
+add-on, in a step that frugl plans in 14.47 GiB. AdamW keeps its sums in 8 bits
+for that. Leave out `--lora` and write
 `--weights bf16`:
 
 ```
@@ -6029,8 +6030,8 @@ frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/token
 
 The 14.47 GiB are the planner's count for a CUDA GPU with 2 loops. The step has
 not run on a GPU yet. The sums of AdamW and the
-gradients that wait for the other loop take 19.98 GiB of the computer's memory,
-and copies bring each layer its part while the GPU computes. The program says
+gradients that wait for the other loop take 19.98 GiB of the computer's memory.
+frugl says before the first step if it has less. Copies bring each layer its part while the GPU computes. The program says
 [`store bf16 for params;`](language.md#the-train-block), so what 16 bits round off an update is
 kept for the next one. [More on states in host memory](memory-planning.md#optimizer-states-in-host-memory).
 
