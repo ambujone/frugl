@@ -46,7 +46,7 @@ its code and what shows it:
   [tests/rewrites](../crates/frugl-train/tests/rewrites/main.rs) runs the
   interpreter and the kernels on symbols. The shapes have axes of 1 to 3, most
   rules with random larger ones after them. Rules about whole steps run on a
-  family of small models. A NaN counts as any other NaN. A rule that promises
+  family of small models and most on random larger ones too. A NaN counts as any other NaN. A rule that promises
   only closeness is compared as formulas of real numbers, where rounding is
   nothing, at random points of a field of 2^61 - 1 numbers. So are the runs for
   CUDA of a whole step, whose sums round in another way.
@@ -59,8 +59,8 @@ trusts](../docs/trust.md) has the rest.
 ## When you change a rewrite
 
 A new function in the scheduler, the planner, the gradients, the C code or the
-other files that [the test](../crates/frugl-ir/tests/proofs.rs) lists fails the test `every_rewrite_has_an_entry`
-until [rules.txt](rules.txt) names it. The job `proofs` warns when the code of a
+other files that [the test](../crates/frugl-ir/tests/proofs.rs) lists fails
+`every_rewrite_has_an_entry` until [rules.txt](rules.txt) names it. The job `proofs` warns when the code of a
 proved rule changed. `cargo test -p frugl-ir --test proofs -- --ignored` shows
 that too and needs no solver.
 
