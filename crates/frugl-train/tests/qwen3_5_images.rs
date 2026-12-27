@@ -28,6 +28,7 @@ use frugl_train::{
     default_cache, hf_image_program, hf_program,
 };
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,6 +39,11 @@ use tools::largest;
 #[allow(dead_code)]
 mod common;
 use common::{numbers, value};
+
+#[path = "common/small.rs"]
+#[allow(dead_code)]
+mod small;
+use small::{grads, lists, norm, with_lora};
 
 const CONFIG: &str = include_str!("qwen3_5_images_config.json");
 const GOLDEN: &str = include_str!("qwen3_5_images_golden.json");
@@ -373,7 +379,7 @@ fn small_tokenizer() -> Tokenizer {
 
 /// The trainer of a LoRA on the conversations `chats` with the golden model
 /// in `dir`, whose program reads pictures if `images`.
-fn page_trainer(dir: &Path, chats: &str, images: bool) -> Trainer {
+fn page_trainer(dir: &Path, chats: &str, images: bool) -> (frugl_front::Module, Trainer) {
     let o = NewOptions {
         batch: 2,
         context: 96,
@@ -402,9 +408,172 @@ fn page_trainer(dir: &Path, chats: &str, images: bool) -> Trainer {
     for file in ["train.jsonl", "val.jsonl"] {
         std::fs::write(dir.join(file), chats).unwrap();
     }
-    let mut t = Trainer::new(&m, dir, None).unwrap();
+    // The weights of the formula are no bf16 values.
+    let mut t = Trainer::with_weights(&m, dir, None, Weights::F32).unwrap();
     t.set_tokenizer(small_tokenizer()).unwrap();
-    t
+    (m, t)
+}
+
+/// The golden pictures by the names of their files, as the model in `file`
+/// reads them.
+fn see_golden(t: &mut Trainer, file: &Path) -> Result<Vec<PathBuf>, String> {
+    let v = Vision::new(CONFIG.as_bytes()).unwrap();
+    let mut read = Vec::new();
+    t.see_pictures(|path| {
+        read.push(path.to_path_buf());
+        let p = match path.file_name().unwrap().to_str() {
+            Some("a.png") => picture(24, 16),
+            _ => picture(8, 24),
+        };
+        v.see_interpreted::<f64>(&p, file).map(Arc::new)
+    })?;
+    t.set_template(&Template::Qwen3_5 { json: false })?;
+    Ok(read)
+}
+
+/// A line of `train.jsonl`, whose user says `content`, a JSON value.
+fn conversation(content: &str, reply: &str) -> String {
+    format!(
+        r#"{{"messages": [{{"role": "user", "content": {content}}}, {{"role": "assistant", "content": "{reply}"}}]}}"#
+    )
+}
+
+/// The part of a message that shows the picture `file`.
+fn image_part(file: &str) -> String {
+    format!(r#"{{"type": "image_url", "image_url": {{"url": "{file}"}}}}"#)
+}
+
+/// Ten steps of a LoRA on conversations with no, one and two pictures and with
+/// pictures of different sizes: the tokens and which of them count, the first
+/// gradients, the loss of every step and what the steps did to the weights are
+/// those of PyTorch with transformers. The generated C has the bits of the
+/// interpreter.
+#[test]
+fn ten_steps_with_pictures_match_transformers() {
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = small::dir("qwen3-5-page-steps");
+    let file = dir.join("model.safetensors");
+    write_model(&golden, &file);
+    let Some(Json::Obj(cases)) = golden.get("train") else {
+        panic!("no cases")
+    };
+    assert_eq!(cases.len(), 4);
+    for (name, case) in cases {
+        let texts = |key: &str| {
+            let Some(Json::Arr(a)) = case.get(key) else {
+                panic!("no {key}")
+            };
+            let texts = a.iter().map(|x| x.as_str().unwrap().to_string());
+            texts.collect::<Vec<_>>()
+        };
+        let part = |c: char| match c {
+            '1' => image_part("a.png"),
+            '2' => image_part("b.png"),
+            _ => format!(r#"{{"type": "text", "text": "{c}"}}"#),
+        };
+        let lines = texts("users").into_iter().zip(texts("replies"));
+        let lines = lines.map(|(user, reply)| {
+            let content = if user.contains(['1', '2']) {
+                let parts: Vec<String> = user.chars().map(part).collect();
+                format!("[{}]", parts.join(", "))
+            } else {
+                format!("{user:?}")
+            };
+            conversation(&content, &reply)
+        });
+        let chats = lines.collect::<Vec<_>>().join("\n");
+        let new = || {
+            let (m, mut t) = page_trainer(&dir, &chats, true);
+            see_golden(&mut t, &file).unwrap();
+            (m, t)
+        };
+        let (m, t) = new();
+
+        // The tokens of the rows and the targets that count.
+        let Source::Chats(c) = &t.sources[0].1 else {
+            panic!("no conversations")
+        };
+        let batch = c.rows.batch(&[0, 1], 96);
+        let learned = numbers(case.get("learned").unwrap());
+        for (r, row) in lists(case, "rows").iter().enumerate() {
+            let n = row.len() - 1;
+            let want: Vec<f64> = row.iter().map(|&k| k.into()).collect();
+            let at = r * 96;
+            assert_eq!(batch.idx[at..][..n], want[..n], "{name}");
+            assert_eq!(batch.tgt[at..][..n], want[1..], "{name}");
+            let counts = |p| f64::from(p < n && p >= n - learned[r] as usize);
+            let counts: Vec<f64> = (0..96).map(counts).collect();
+            assert_eq!(batch.mask()[at..][..96], counts, "{name}");
+        }
+
+        let params = with_lora(&m, t.load_from(&file).unwrap());
+        let start = |steps| RunOptions {
+            from: Some(params.clone()),
+            ..RunOptions::new(steps, 0)
+        };
+        let losses = numbers(case.get("losses").unwrap());
+        // The largest difference as a share of the norm of each tensor.
+        let furthest = |got: HashMap<String, Vec<f64>>, key: &str| {
+            let Some(Json::Obj(want)) = case.get(key) else {
+                panic!("no {key}")
+            };
+            assert_eq!(got.len(), want.len());
+            let off = want.iter().map(|(name, g)| {
+                let (g, x) = (numbers(g), &got[name.as_str()]);
+                let some = (0..8).map(|i| x[i * x.len() / 8]);
+                let some = std::iter::once(norm(x.iter().copied())).chain(some);
+                largest_diff(some, &g) / g[0]
+            });
+            largest(off)
+        };
+        // The first moment after one step is a tenth of the gradient.
+        let first = |moments: HashMap<String, Vec<f64>>| {
+            let ten = |v: Vec<f64>| v.iter().map(|x| x / (1.0 - 0.9)).collect();
+            furthest(
+                moments.into_iter().map(|(n, v)| (n, ten(v))).collect(),
+                "grads",
+            )
+        };
+        let far = |got: &[f64]| {
+            let off = got.iter().zip(&losses).map(|(x, y)| ((x - y) / y).abs());
+            assert_eq!(got.len(), losses.len());
+            largest(off)
+        };
+
+        let one = t.run::<f64>(start(1), |_| {}).unwrap();
+        let off = first(grads(&m, &t, &one.env.states));
+        let ten = t.run::<f64>(start(10), |_| {}).unwrap();
+        println!(
+            "{name}, f64: gradients within {off:.1e} of their norm, losses within {:.1e}",
+            far(&ten.losses)
+        );
+        assert!(off < 1e-5 && far(&ten.losses) < 1e-4, "{name}");
+
+        let exact = t.run::<f32>(start(10), |_| {}).unwrap().losses;
+        for device in devices() {
+            let opts = COptions {
+                portable_gemm: true,
+                ..COptions::default()
+            };
+            let (m, mut t) = new();
+            let fit = t.fit_for(None, device.target()).unwrap();
+            t.add_short_steps(&m, &fit, u64::MAX).unwrap();
+            let c = t.build_native(&opts, device, || {}).unwrap();
+            let one = t.run_c(&c, start(1), |_| {}).unwrap();
+            let off = first(grads(&m, &t, &one.env.states));
+            let ten = t.run_c(&c, start(10), |_| {}).unwrap().losses;
+            println!(
+                "{name}, {device:?}: gradients within {off:.1e}, losses within {:.1e}",
+                far(&ten)
+            );
+            // What f32 rounds grows with every step.
+            assert!(off < 1e-4 && far(&ten) < 1e-2, "{name}, {device:?}");
+            if device == Device::Cpu {
+                assert_eq!(ten, exact, "{name}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The loss of a batch with pictures is that of the logits which the model
@@ -419,28 +588,10 @@ fn a_lora_learns_from_pictures() {
     let file = dir.join("model.safetensors");
     write_model(&golden, &file);
     let v = Vision::new(CONFIG.as_bytes()).unwrap();
-    let show = |t: &mut Trainer| {
-        let mut read = Vec::new();
-        t.see_pictures(|path| {
-            read.push(path.to_path_buf());
-            let p = match path.file_name().unwrap().to_str() {
-                Some("a.png") => picture(24, 16),
-                _ => picture(8, 24),
-            };
-            v.see_interpreted::<f32>(&p, &file).map(Arc::new)
-        })?;
-        t.set_template(&Template::Qwen3_5 { json: false })?;
-        Ok::<_, String>(read)
-    };
     // The second conversation has two pictures and the third none.
-    let image = |f: &str| format!(r#"{{"type": "image_url", "image_url": {{"url": "{f}"}}}}"#);
-    let (a, b) = (image("a.png"), image("in/b.png"));
+    let (a, b) = (image_part("a.png"), image_part("in/b.png"));
     let text = r#"{"type": "text", "text": "read it"}"#;
-    let line = |user: &str, reply: &str| {
-        format!(
-            r#"{{"messages": [{{"role": "user", "content": {user}}}, {{"role": "assistant", "content": "{reply}"}}]}}"#
-        )
-    };
+    let line = conversation;
     let chats = [
         line(&format!("[{a}, {text}]"), "total 12"),
         line(&format!("[{text}, {b}, {text}, {a}]"), "none"),
@@ -448,8 +599,8 @@ fn a_lora_learns_from_pictures() {
         line(&format!("[{b}]"), "tax 3"),
     ]
     .join("\n");
-    let mut t = page_trainer(&dir, &chats, true);
-    let read = show(&mut t).unwrap();
+    let (_, mut t) = page_trainer(&dir, &chats, true);
+    let read = see_golden(&mut t, &file).unwrap();
     // Each file is read once for each data file.
     assert_eq!(
         read,
@@ -530,7 +681,7 @@ fn a_lora_learns_from_pictures() {
 
     // What is wrong names the line.
     let fails = |chats: &str, images: bool| {
-        let e = show(&mut page_trainer(&dir, chats, images)).unwrap_err();
+        let e = see_golden(&mut page_trainer(&dir, chats, images).1, &file).unwrap_err();
         e.split_once("train.jsonl").unwrap().1.to_string()
     };
     let e = fails(&chats, false);
