@@ -24,6 +24,9 @@ use std::time::Duration;
 /// The longest line the command may write, which bounds what an answer
 /// can take.
 const MAX_LINE: u64 = 1 << 20;
+/// The largest reward, and the smallest is minus this. The mean of a group and
+/// the squares of its distances from it stay finite in f64.
+const MAX_REWARD: f64 = 1e100;
 /// How much of the end of the command's stderr an error shows.
 const STDERR_TAIL: usize = 4096;
 /// How long a command that closed its output gets to exit by itself, and
@@ -278,7 +281,13 @@ fn scores(line: &[u8], n: usize) -> Result<Scores, String> {
     }
     let rewards = (rewards.iter().enumerate())
         .map(|(i, r)| match r.as_f64().filter(|r| r.is_finite()) {
-            Some(r) => Ok(r),
+            Some(r) if r.abs() <= MAX_REWARD => Ok(r),
+            Some(r) => Err(format!(
+                "gave {r:e} as the reward of reply {} of {n}. A reward beyond {MAX_REWARD:e} is \
+                 too large to average, so write a number nearer to the others, such as -1 for a \
+                 reply that fails",
+                i + 1
+            )),
             None => {
                 let text = match r {
                     Json::Num(n) => n.clone(),

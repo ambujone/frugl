@@ -71,6 +71,11 @@ fn fails_closed_with_the_commands_stderr() {
             r#"read -r l; echo '{"rewards":[1,1e999]}'"#,
             vec!["gave `1e999` as the reward of reply 2 of 2, not a finite number"],
         ),
+        // Python's `-sys.float_info.max`, whose group has an infinite mean.
+        (
+            r#"read -r l; echo '{"rewards":[1,-1.7976931348623157e308]}'"#,
+            vec!["as the reward of reply 2 of 2. A reward beyond 1e100 is too large to average"],
+        ),
         (
             r#"read -r l; echo '{"rewards":["1",1]}'"#,
             vec!["gave `\"1\"` as the reward of reply 1 of 2"],
