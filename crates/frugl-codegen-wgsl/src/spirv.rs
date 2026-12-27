@@ -8,7 +8,10 @@
 //! in the kernels changes no memory. Functions that `main` does not reach
 //! are left out.
 //!
-//! The module is SPIR-V 1.3 and needs Vulkan 1.1 and no optional feature.
+//! The memory of a kernel is no binding: many drivers show a kernel at most 4
+//! GiB of one and Mesa lavapipe 128 MiB. The module takes the address of
+//! the memory as its one push constant. It is SPIR-V 1.5 and needs Vulkan 1.2
+//! with `bufferDeviceAddress`, which every driver of version 1.3 has.
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -97,6 +100,8 @@ struct Place {
     ptr: u32,
     ty: Ty,
     class: u32,
+    /// Whether it is an array that is the member of a struct.
+    block: bool,
 }
 
 /// An expression so far. An abstract number has no type until it meets one.
@@ -112,7 +117,9 @@ const INPUT: u32 = 1;
 const UNIFORM: u32 = 2;
 const WORKGROUP: u32 = 4;
 const FUNCTION: u32 = 7;
-const STORAGE: u32 = 12;
+const PUSH: u32 = 9;
+/// Memory that a kernel reaches by its address.
+const ADDRESSED: u32 = 5349;
 
 // Decorations.
 const BLOCK: u32 = 2;
@@ -321,8 +328,10 @@ struct Compiler<'a> {
     signatures: HashMap<Vec<u32>, u32>,
     constants: HashMap<(Ty, u32), u32>,
     glsl: u32,
-    /// The ids of the inputs that `main` reads.
-    inputs: Vec<u32>,
+    /// The type of the address of the memory.
+    address: u32,
+    /// The ids of the global variables.
+    interface: Vec<u32>,
     functions: HashMap<&'a str, Function>,
     /// Where the declaration of each global variable starts, and the ones
     /// that a function has reached.
@@ -343,6 +352,15 @@ struct Compiler<'a> {
 fn put(to: &mut Vec<u32>, op: u32, words: &[u32]) {
     to.push((words.len() as u32 + 1) << 16 | op);
     to.extend(words);
+}
+
+/// How an access of memory by its address says that a value lies at a multiple
+/// of its size.
+fn aligned(p: Place) -> Vec<u32> {
+    match p.class {
+        ADDRESSED => vec![2, Item::of(p.ty).bytes()],
+        _ => Vec::new(),
+    }
 }
 
 fn string(s: &str) -> Vec<u32> {
@@ -368,7 +386,8 @@ pub fn compile(wgsl: &str) -> Vec<u32> {
         signatures: HashMap::new(),
         constants: HashMap::new(),
         glsl: 0,
-        inputs: Vec::new(),
+        address: 0,
+        interface: Vec::new(),
         functions: HashMap::new(),
         declared: HashMap::new(),
         reached: HashMap::new(),
@@ -394,14 +413,16 @@ pub fn compile(wgsl: &str) -> Vec<u32> {
         done.push(name);
     }
 
-    let mut m = vec![0x07230203, 0x00010300, 0, c.ids + 1, 0];
+    let mut m = vec![0x07230203, 0x00010500, 0, c.ids + 1, 0];
+    // Shader and PhysicalStorageBufferAddresses.
     put(&mut m, op::CAPABILITY, &[1]);
+    put(&mut m, op::CAPABILITY, &[5347]);
     let import = [vec![c.glsl], string("GLSL.std.450")].concat();
     put(&mut m, op::EXT_INST_IMPORT, &import);
-    // Logical addresses and the memory model of GLSL.
-    put(&mut m, op::MEMORY_MODEL, &[0, 1]);
+    // Addresses of 64 bits for the memory and the memory model of GLSL.
+    put(&mut m, op::MEMORY_MODEL, &[5348, 1]);
     let main = c.functions["main"].id;
-    let entry = [vec![5, main], string("main"), c.inputs.clone()].concat();
+    let entry = [vec![5, main], string("main"), c.interface.clone()].concat();
     put(&mut m, op::ENTRY_POINT, &entry);
     put(&mut m, op::EXECUTION_MODE, &[main, 17, group, 1, 1]);
     m.extend(c.marks);
@@ -646,7 +667,7 @@ impl<'a> Compiler<'a> {
         let back = std::mem::replace(&mut self.at, *self.declared.get(name)?);
         self.expect("<");
         let class = match self.name() {
-            "storage" => STORAGE,
+            "storage" => ADDRESSED,
             "uniform" => UNIFORM,
             "workgroup" => WORKGROUP,
             c => self.fail(c),
@@ -656,24 +677,42 @@ impl<'a> Compiler<'a> {
         }
         let ty = self.ty();
         self.at = back;
-        let place = if class == WORKGROUP {
-            let t = self.type_id(ty);
-            let t = self.pointer(class, t);
-            let ptr = self.id();
-            put(&mut self.globals, op::VARIABLE, &[t, ptr, class]);
-            Place { ptr, ty, class }
-        } else {
-            let t = self.block(ty);
-            let t = self.pointer(class, t);
-            let ptr = self.id();
-            put(&mut self.globals, op::VARIABLE, &[t, ptr, class]);
+        let at = match class {
+            WORKGROUP => self.type_id(ty),
+            _ => self.block(ty),
+        };
+        let t = self.pointer(class, at);
+        let ptr = match class {
+            ADDRESSED => {
+                // The push constant is a struct of the pointer.
+                let block = self.global(op::TYPE_STRUCT, &[t]);
+                self.mark(block, &[BLOCK]);
+                put(&mut self.marks, op::MEMBER_DECORATE, &[block, 0, OFFSET, 0]);
+                self.address = t;
+                let t = self.pointer(PUSH, block);
+                self.variable(t, PUSH)
+            }
+            _ => self.variable(t, class),
+        };
+        if class == UNIFORM {
             self.mark(ptr, &[SET, 0]);
-            let binding = u32::from(class == UNIFORM);
-            self.mark(ptr, &[BINDING, binding]);
-            Place { ptr, ty, class }
+            self.mark(ptr, &[BINDING, 0]);
+        }
+        let place = Place {
+            ptr,
+            ty,
+            class,
+            block: class != WORKGROUP,
         };
         self.reached.insert(name, place);
         Some(place)
+    }
+
+    fn variable(&mut self, t: u32, class: u32) -> u32 {
+        let ptr = self.id();
+        put(&mut self.globals, op::VARIABLE, &[t, ptr, class]);
+        self.interface.push(ptr);
+        ptr
     }
 
     // Code.
@@ -706,7 +745,10 @@ impl<'a> Compiler<'a> {
         match e {
             Expr::Value(v) => v,
             Expr::Int(v) => self.value(Ty::I32, v as i32 as u32),
-            Expr::Place(p) => self.result(op::LOAD, p.ty, &[p.ptr]),
+            Expr::Place(p) => {
+                let words = [vec![p.ptr], aligned(p)].concat();
+                self.result(op::LOAD, p.ty, &words)
+            }
         }
     }
 
@@ -763,10 +805,8 @@ impl<'a> Compiler<'a> {
                 };
                 let t = self.type_id(ty);
                 let t = self.pointer(INPUT, t);
-                let ptr = self.id();
-                put(&mut self.globals, op::VARIABLE, &[t, ptr, INPUT]);
+                let ptr = self.variable(t, INPUT);
                 self.mark(ptr, &[BUILT_IN, number]);
-                self.inputs.push(ptr);
                 let v = self.result(op::LOAD, ty, &[ptr]);
                 self.names.push((name, Expr::Value(v)));
             } else {
@@ -871,6 +911,7 @@ impl<'a> Compiler<'a> {
                 ptr,
                 ty: v.ty,
                 class: FUNCTION,
+                block: false,
             };
             self.names.push((name, Expr::Place(place)));
             return;
@@ -893,7 +934,7 @@ impl<'a> Compiler<'a> {
             let s = s.strip_suffix('=').unwrap_or_else(|| self.fail(s));
             self.binary(s, to, e)
         };
-        self.emit(op::STORE, &[p.ptr, v.id]);
+        self.emit(op::STORE, &[vec![p.ptr, v.id], aligned(p)].concat());
     }
 
     fn if_(&mut self) {
@@ -1105,17 +1146,26 @@ impl<'a> Compiler<'a> {
                 let ty = p.ty.element();
                 let t = self.type_id(ty);
                 let t = self.pointer(p.class, t);
-                let ptr = self.id();
-                // The array of a buffer is the member of a struct.
-                let buffer = self.reached.values().any(|r| r.ptr == p.ptr) && p.class != WORKGROUP;
-                match buffer {
-                    true => {
-                        let first = self.constant(Ty::U32, 0);
-                        self.emit(op::ACCESS_CHAIN, &[t, ptr, p.ptr, first, i.id]);
-                    }
-                    false => self.emit(op::ACCESS_CHAIN, &[t, ptr, p.ptr, i.id]),
+                let mut from = p.ptr;
+                let first = self.constant(Ty::U32, 0);
+                if p.block && p.class == ADDRESSED {
+                    let at = self.pointer(PUSH, self.address);
+                    let [member, address] = [self.id(), self.id()];
+                    self.emit(op::ACCESS_CHAIN, &[at, member, from, first]);
+                    self.emit(op::LOAD, &[self.address, address, member]);
+                    from = address;
                 }
-                Expr::Place(Place { ptr, ty, ..p })
+                let ptr = self.id();
+                match p.block {
+                    true => self.emit(op::ACCESS_CHAIN, &[t, ptr, from, first, i.id]),
+                    false => self.emit(op::ACCESS_CHAIN, &[t, ptr, from, i.id]),
+                }
+                Expr::Place(Place {
+                    ptr,
+                    ty,
+                    class: p.class,
+                    block: false,
+                })
             }
             (Expr::Value(v), Expr::Int(k)) => {
                 let ty = v.ty.element();
