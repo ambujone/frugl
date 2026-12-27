@@ -16,6 +16,9 @@ const LOGIT: f64 = 1e-4;
 /// of its norm.
 const GRADIENT: f64 = 1e-3;
 
+/// A gradient with a smaller norm is 0 but for rounding.
+const NONE: f64 = 1e-5;
+
 /// Runs `module`, a program in the directory `dir`, in f64 with the weights that
 /// its `model ... from` names. Says how far its logits and gradients are from
 /// those of the original in the safetensors file `path`: the tokens `idx` and
@@ -49,7 +52,9 @@ pub fn compare(module: &Module, dir: &Path, path: &Path) -> Result<String, Strin
     let step = build_step(&t.fwd, "loss", Optimizer::Sgd).map_err(|e| e.to_string())?;
     let step = step.graph;
     let mut env = Env::<f64>::try_new(&step, 0).map_err(|e| e.0)?;
+    let mut own = Vec::new();
     for p in t.open_from(weights)?.read()? {
+        own.push(p.name.clone());
         let values: Vec<f64> = p.data.to_f32().iter().map(|&x| x.into()).collect();
         env.set_f64(&step, &p.name, p.shape, &values)
             .map_err(|e| e.0)?;
@@ -95,7 +100,7 @@ pub fn compare(module: &Module, dir: &Path, path: &Path) -> Result<String, Strin
     if !t.names_multimodal() {
         crate::hf::keep_text(&mut file.tensors);
     }
-    let (mut all, mut worst) = (0, (0.0, String::new()));
+    let (mut all, mut worst, mut without) = (0, (0.0, String::new()), Vec::new());
     for (p, (before, after)) in t.fwd.params.iter().zip(before.iter().zip(&env.params)) {
         let (Some(before), Some(after)) = (before, after) else {
             continue;
@@ -105,20 +110,37 @@ pub fn compare(module: &Module, dir: &Path, path: &Path) -> Result<String, Strin
         let moved = before.data.chunks(n).zip(after.data.chunks(n));
         for (name, (before, after)) in names.into_iter().zip(moved) {
             let Some(info) = file.get(&name).cloned() else {
+                // LoRA is not in the original.
+                if own.contains(&p.name) {
+                    without.push(name);
+                }
                 continue;
             };
             let want = read(&mut file, &info)?;
+            if want.len() != before.len() {
+                return Err(format!(
+                    "`grad.{name}` has {} values and the program's weight {}",
+                    want.len(),
+                    before.len()
+                ));
+            }
             let norm = |x: f64, y: f64| x + y * y;
             let off = (before.iter().zip(after).zip(&want)).map(|((b, a), w)| b - a - w);
             let off = off.fold(0.0, norm).sqrt();
             let of = want.iter().copied().fold(0.0, norm).sqrt();
             all += 1;
-            // Both can be 0, as those of an expert that no token went through.
-            let off = if off == 0.0 { 0.0 } else { off / of };
+            let off = off / of.max(NONE);
             if off.is_nan() || off > worst.0 {
                 worst = (off, name);
             }
         }
+    }
+    if all == 0 {
+        return Err(format!(
+            "{} has no gradient of a weight of the program, such as `grad.{}`",
+            path.display(),
+            without.first().map_or("NAME", String::as_str)
+        ));
     }
     let (off, name) = worst;
     if off.is_nan() || off > GRADIENT {
@@ -127,9 +149,17 @@ pub fn compare(module: &Module, dir: &Path, path: &Path) -> Result<String, Strin
              its norm from it, more than {GRADIENT:.0e}"
         ));
     }
+    let rest = match &without[..] {
+        [] => String::new(),
+        [one] => format!(". It has no gradient of `{one}`"),
+        [one, ..] => format!(
+            ". It has no gradient of {} weights, such as `{one}`",
+            without.len()
+        ),
+    };
     Ok(format!(
         "logits within {logit:.1e} of the original and {all} gradients within {off:.1e} of their \
-         norm"
+         norm{rest}"
     ))
 }
 
@@ -212,25 +242,30 @@ train t {
         let grad = [a, b, a, a, b, a];
         let like = |logits: &[f32], grad: &[f32], idx: &[usize]| {
             let path = dir.join("original.safetensors");
-            save(
-                &path,
-                &[
-                    ("idx", idx, &[0.0, 1.0]),
-                    ("tgt", idx, &[2.0, 0.0]),
-                    ("logits", &[1, 2, 3], logits),
-                    ("grad.model.head.weight", &[3, 2], grad),
-                ],
-            );
+            let shape = [grad.len() / 2, 2];
+            let shape = if grad.len() == 3 { &[3][..] } else { &shape };
+            let all = [
+                ("idx", idx, &[0.0, 1.0][..]),
+                ("tgt", idx, &[2.0, 0.0]),
+                ("logits", &[1, 2, 3], logits),
+                ("grad.model.head.weight", shape, grad),
+            ];
+            save(&path, &all[..if grad.is_empty() { 3 } else { 4 }]);
             compare(&frugl_front::compile(PROGRAM).unwrap(), &dir, &path)
         };
         let ok = like(&[0.0; 6], &grad, &[1, 2]).unwrap();
         assert!(ok.contains("1 gradients within"), "{ok}");
+        assert!(ok.ends_with("no gradient of `model.embed.weight`"), "{ok}");
+        let none = like(&[0.0; 6], &[], &[1, 2]).unwrap_err();
+        assert!(none.contains("such as `grad.model.embed.weight`"), "{none}");
         let first = like(&[0.1, 0.0, 0.0, 0.0, 0.0, 0.0], &grad, &[1, 2]).unwrap_err();
         assert!(first.contains("token 0 of a row"), "{first}");
         let later = like(&[0.0, 0.0, 0.0, 0.0, f32::NAN, 0.0], &grad, &[1, 2]).unwrap_err();
         assert!(later.contains("token 1 of a row"), "{later}");
         let gradient = like(&[0.0; 6], &[a, b, a, a, b, 0.0], &[1, 2]).unwrap_err();
         assert!(gradient.contains("`model.head.weight`"), "{gradient}");
+        let short = like(&[0.0; 6], &grad[..3], &[1, 2]).unwrap_err();
+        assert!(short.contains("has 3 values"), "{short}");
         let sizes = like(&[0.0; 6], &grad, &[2, 1]).unwrap_err();
         assert!(sizes.contains("[1, 2] tokens"), "{sizes}");
         std::fs::remove_dir_all(&dir).unwrap();

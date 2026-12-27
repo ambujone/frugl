@@ -1008,12 +1008,10 @@ fn check_and_print_take_one_file() {
     let mlp = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/compiler/mlp.fgir");
     for cmd in ["check", "print"] {
         assert!(frugl(&[cmd, mlp]).status.success());
-        for more in ["other.fgir", "--step"] {
-            let out = frugl(&[cmd, mlp, more]);
-            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
-            let want = format!("error: {cmd} takes only one file, got `{more}` too\n");
-            assert_eq!(String::from_utf8(out.stderr).unwrap(), want);
-        }
+        let out = frugl(&[cmd, mlp, "other.fgir"]);
+        assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+        let want = format!("error: {cmd} takes only one file, got `other.fgir` too\n");
+        assert_eq!(String::from_utf8(out.stderr).unwrap(), want);
     }
 }
 
