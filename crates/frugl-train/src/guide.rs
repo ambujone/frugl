@@ -5,7 +5,7 @@
 //! are found once for each state that a reply comes to and kept, so most
 //! tokens of a reply take one look at a bitset.
 
-use crate::schema::Automaton;
+use crate::schema::{Automaton, State};
 use crate::{Shape, Template, Tokenizer};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -92,6 +92,8 @@ pub struct Guide {
     pieces: Arc<Pieces>,
     sets: Vec<Set>,
     ids: HashMap<Vec<u32>, u32>,
+    /// About the bytes that `sets` and `ids` take.
+    bytes: usize,
     /// Whether [`Guide::set`] has seen each state of the automaton. All are
     /// false between its calls.
     seen: Vec<bool>,
@@ -100,6 +102,11 @@ pub struct Guide {
 }
 
 impl Guide {
+    /// About the bytes that its states may take before it starts to find them
+    /// again. A text that a schema gives a length has a state for each of its
+    /// characters.
+    pub const MOST: usize = 4 << 20;
+
     /// Keeps replies to `shape`, with calls of `tools` as `template` writes
     /// them. `None` if any reply does.
     pub fn new(
@@ -118,6 +125,7 @@ impl Guide {
             pieces: pieces.clone(),
             sets: Vec::new(),
             ids: HashMap::new(),
+            bytes: 0,
             at: 0,
         };
         match guide.set(vec![0]) {
@@ -166,8 +174,33 @@ impl Guide {
             states: states.clone(),
             next: None,
         });
+        self.bytes += size_of::<Set>() + size_of::<[u32; 256]>() + 16 * states.len();
         self.ids.insert(states, id);
         id
+    }
+
+    /// Forgets all states but the first and that of the reply if they take
+    /// more than `most` bytes. What may follow is the same without them.
+    fn shrink(&mut self, most: usize) {
+        if self.bytes <= most || self.at == DEAD {
+            return;
+        }
+        let here = std::mem::take(&mut self.sets[self.at as usize].states);
+        self.sets.clear();
+        self.ids.clear();
+        self.bytes = 0;
+        self.set(vec![0]);
+        self.at = self.set(here);
+    }
+
+    /// Finds the tokens that may follow the state of the reply, if they are
+    /// not known.
+    fn find_next(&mut self) {
+        if self.sets[self.at as usize].next.is_none() {
+            let next = self.next(self.at, usize::MAX);
+            self.bytes += 8 * next.may.len();
+            self.sets[self.at as usize].next = Some(next);
+        }
     }
 
     fn step(&mut self, at: u32, b: u8) -> u32 {
@@ -247,10 +280,9 @@ impl Guide {
     /// and nothing else fits. Every byte is a token, so a reply that
     /// needs `n` bytes to end can end in `n` tokens.
     pub fn keep(&mut self, row: &[f64], stops: &[u32], most: usize) -> Result<Vec<f64>, String> {
+        self.shrink(Guide::MOST);
+        self.find_next();
         let at = self.at as usize;
-        if self.sets[at].next.is_none() {
-            self.sets[at].next = Some(self.next(self.at, usize::MAX));
-        }
         // If not even the shortest end fits, each token has to come nearer
         // to it.
         let left = self.sets[at].left;
@@ -295,6 +327,15 @@ impl Guide {
         (set.states.iter()).any(|&s| !self.automaton.states[s as usize].bytes.is_empty())
     }
 
+    /// About the bytes that it takes for the schema and the tools alone.
+    /// [`Guide::MOST`] bounds the rest.
+    pub fn bytes(&self) -> usize {
+        let heap = |s: &State| 4 * s.skips.len() + 8 * s.bytes.len();
+        let states = &self.automaton.states;
+        let each = size_of::<State>() + size_of::<usize>() + 1;
+        each * states.len() + states.iter().map(heap).sum::<usize>()
+    }
+
     /// Where the reply is, to compare.
     pub(crate) fn at(&self) -> u32 {
         self.at
@@ -307,9 +348,7 @@ impl Guide {
         if !self.sets[at].free {
             return 0;
         }
-        if self.sets[at].next.is_none() {
-            self.sets[at].next = Some(self.next(self.at, usize::MAX));
-        }
+        self.find_next();
         match &self.sets[at].next {
             Some(n) if n.count == self.pieces.bytes.len() => most.saturating_sub(n.most),
             _ => 0,
@@ -579,6 +618,40 @@ mod tests {
         let row = vec![0.0; tk.len()];
         let want = new().keep(&row, &tk.stops, 9);
         assert_eq!(new().or_last(Some(last)).keep(&row, &tk.stops, 9), want);
+    }
+
+    /// A guide that forgets its states at every token lets the same tokens
+    /// follow, and one that keeps them takes no more than its limit and what
+    /// one token adds.
+    #[test]
+    fn a_guide_that_forgets_lets_the_same_follow() {
+        let tk = tokenizer();
+        let shape = Shape {
+            schema: Some(json(ORDER)),
+            ..Shape::default()
+        };
+        let pieces = Arc::new(Pieces::new(&tk));
+        let new = || Guide::new(&Template::Qwen3, &[], &shape, &pieces);
+        let [mut keeps, mut forgets] = [(); 2].map(|_| new().unwrap().unwrap());
+        let mut noise = Rng(5);
+        let mut most = 0;
+        for left in (1..400).rev() {
+            let row: Vec<f64> = (0..tk.len()).map(|_| noise.uniform()).collect();
+            forgets.shrink(0);
+            assert!(forgets.sets.len() <= 2 && forgets.ids.len() == forgets.sets.len());
+            let kept = keeps.keep(&row, &tk.stops, left).unwrap();
+            assert_eq!(forgets.keep(&row, &tk.stops, left).unwrap(), kept);
+            most = most.max(forgets.bytes);
+            let best = (0..kept.len()).max_by(|&a, &b| kept[a].total_cmp(&kept[b]));
+            let k = best.unwrap() as u32;
+            if tk.stops.contains(&k) {
+                break;
+            }
+            assert_eq!(forgets.push(k), keeps.push(k));
+        }
+        assert!(most < keeps.bytes, "{most} {}", keeps.bytes);
+        let again = forgets.or_last(Some(keeps));
+        assert_eq!(again.at, 0);
     }
 
     /// A number that ends with the last token that fits is one, even if the
@@ -858,6 +931,7 @@ mod tests {
             pieces: Arc::new(Pieces::new(&tokenizer())),
             sets: Vec::new(),
             ids: HashMap::new(),
+            bytes: 0,
             at: 0,
         };
         guide.set(vec![0]);
