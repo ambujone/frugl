@@ -664,6 +664,23 @@ fn rows_end(l: &Layout) -> u64 {
     l.persistent_bytes.next_multiple_of(ALIGN) + l.transient_bytes
 }
 
+/// Lets the step model `p` on rows keep the weights that its GEMMs unpack in
+/// f16 while it draws replies, as many as fit before `room` with the memory of
+/// `p`. Only the training step uses that memory, so a model makes its copies
+/// again after another one ran.
+fn unpack(p: &mut KernelProgram, layout: &mut Layout, room: u64) -> Result<(), String> {
+    let (first, free) = (p.buffers.len(), room.saturating_sub(rows_end(layout)));
+    if frugl_sched::unpack(p, free, ALIGN) == 0 {
+        return Ok(());
+    }
+    for b in &p.buffers[first..] {
+        let at = layout.persistent_bytes.next_multiple_of(ALIGN);
+        layout.place.push((Region::Persistent, at));
+        layout.persistent_bytes = at + b.bytes();
+    }
+    frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
+}
+
 /// The numbers of rows below `rows` that get a step model of their own.
 fn narrower(rows: usize) -> Vec<usize> {
     let part = rows.div_ceil(LIVE_ROWS.len() + 1);
@@ -927,14 +944,19 @@ impl Trainer {
         )?;
         // They fit in the memory that the run takes without them. The rows of
         // an agent wait for its next request, so all of them keep their caches.
-        let mut live = match &rows {
-            Some((kv, [_, wide])) if !self.runs_agent() => {
-                let room = rows_end(&step_plan.layout).max(rows_end(&wide.1.layout));
+        let mut live = Vec::new();
+        if let Some((kv, [_, wide])) = &mut rows {
+            let room = rows_end(&step_plan.layout).max(rows_end(&wide.1.layout));
+            if !self.runs_agent() {
                 let rows = kv.step.inputs[0].ty.shape[0];
-                self.live_programs(wide, rows, room, device.target())?
+                live = self.live_programs(wide, rows, room, device.target())?;
             }
-            _ => Vec::new(),
-        };
+            if device.target().cuda() {
+                for (p, plan) in std::iter::once(wide).chain(live.iter_mut().map(|(_, l)| l)) {
+                    unpack(p, &mut plan.layout, room)?;
+                }
+            }
+        }
         // Weights that wait in host memory lie after what any model has on
         // the GPU, at one place for all.
         let mut step_end = 0;
@@ -7487,46 +7509,63 @@ mod tests {
         assert_eq!(narrower(1), [0; 0]);
         let src = include_str!("../../../examples/tiny/tiny.frugl");
         let text = include_str!("../../../examples/tiny/rhymes.txt");
-        let t = Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
-        let env = Env::<f32>::new(&t.step, 1);
-        for device in [Device::Cpu, Device::CudaEmulated] {
-            let c = t.build_with_rows(&opts, device, 8, || {}).unwrap();
-            assert!(!c.live.is_empty(), "{device:?}");
-            let (kv, [pre, next]) = c.rows.as_ref().unwrap();
-            let run = |left: &[&[usize]], narrow: bool| -> Vec<Vec<f64>> {
-                let arena = Rc::new(Arena::new(c.arena_bytes).unwrap());
-                let mut step = Model::new(&c.lib, device, FWD, &c.fwd, &arena, BATCH).unwrap();
-                step.write_params(&c.fwd, &env).unwrap();
-                let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
-                let mut m = RowModels::new(&c.lib, device, kv, &models, &arena).unwrap();
-                for (name, (n, p)) in LIVE_ROWS.into_iter().zip(&c.live).filter(|_| narrow) {
-                    let model = Model::new(&c.lib, device, name, p, &arena, TOKENS).unwrap();
-                    let logits = model.logits().unwrap();
-                    m.live.push((*n, model, logits));
-                }
-                let prompts: Vec<Vec<u32>> = (0..8).map(|r| vec![r, r + 1]).collect();
-                let windows: Vec<(&[u32], usize)> = prompts.iter().map(|p| (&p[..], 0)).collect();
-                m.logits(Feeds::Windows(&windows)).unwrap();
-                let step = |(i, rows): (usize, &&[usize])| {
-                    let feeds: Vec<_> = (rows.iter())
-                        .map(|&r| (r, ((3 * r + i) % 20) as u32, 2 + i))
-                        .collect();
-                    m.logits(Feeds::Live(&feeds)).unwrap()
-                };
-                left.iter().enumerate().map(step).collect()
+        // The model for 512 rows needs all of the memory. Those for fewer rows
+        // have room for some of the q4 weights in f16, which change no bit.
+        let frozen = src.replace(
+            "  steps ",
+            "  freeze *_w;\n  store q4 for frozen;\n  steps ",
+        );
+        let kept = |p: &KernelProgram| p.buffers.iter().any(|b| b.kind == BufKind::Copy);
+        for (src, rows) in [(src, 8), (&frozen, 512)] {
+            let t =
+                Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
+            let opts = COptions {
+                portable_gemm: true,
+                ..COptions::default()
             };
-            let left: [&[usize]; 5] = [
-                &[0, 1, 2, 3, 4, 5, 6, 7],
-                &[0, 2, 3, 5, 6, 7],
-                &[2, 5, 7],
-                &[2, 7],
-                &[7],
-            ];
-            assert_eq!(run(&left, true), run(&left, false), "{device:?}");
+            let env = Env::<f32>::new(&t.step, 1);
+            for device in [Device::Cpu, Device::CudaEmulated] {
+                let c = t.build_with_rows(&opts, device, rows, || {}).unwrap();
+                assert!(!c.live.is_empty(), "{device:?}");
+                let (kv, [pre, next]) = c.rows.as_ref().unwrap();
+                let copies = rows == 512 && device == Device::CudaEmulated;
+                assert!(!kept(next) && c.live.iter().all(|l| kept(&l.1) == copies));
+                let run = |left: &[Vec<usize>], narrow: bool| -> Vec<Vec<f64>> {
+                    let arena = Rc::new(Arena::new(c.arena_bytes).unwrap());
+                    let mut step = Model::new(&c.lib, device, FWD, &c.fwd, &arena, BATCH).unwrap();
+                    step.write_params(&c.fwd, &env).unwrap();
+                    let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
+                    let mut m = RowModels::new(&c.lib, device, kv, &models, &arena).unwrap();
+                    for (name, (n, p)) in LIVE_ROWS.into_iter().zip(&c.live).filter(|_| narrow) {
+                        let model = Model::new(&c.lib, device, name, p, &arena, TOKENS).unwrap();
+                        let logits = model.logits().unwrap();
+                        m.live.push((*n, model, logits));
+                    }
+                    let prompts: Vec<Vec<u32>> =
+                        (0..rows as u32).map(|r| vec![r % 28, r % 28 + 1]).collect();
+                    let windows: Vec<(&[u32], usize)> =
+                        prompts.iter().map(|p| (&p[..], 0)).collect();
+                    m.logits(Feeds::Windows(&windows)).unwrap();
+                    let step = |(i, rows): (usize, &Vec<usize>)| {
+                        let feeds: Vec<_> = (rows.iter())
+                            .map(|&r| (r, ((3 * r + i) % 20) as u32, 2 + i))
+                            .collect();
+                        m.logits(Feeds::Live(&feeds)).unwrap()
+                    };
+                    left.iter().enumerate().map(step).collect()
+                };
+                let some = |keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
+                    (0..rows).filter(|&r| keep(r)).collect()
+                };
+                let left = [
+                    some(&|_| true),
+                    some(&|r| r % 4 != 1),
+                    some(&|r| [2, 3, 7].contains(&(r % 8))),
+                    some(&|r| r % 4 == 3),
+                    some(&|r| r == rows - 1),
+                ];
+                assert_eq!(run(&left, true), run(&left, false), "{device:?}");
+            }
         }
     }
 

@@ -672,6 +672,36 @@ fn the_gradient_of_the_logits_is_one_pass() {
     assert!(grad(&graph("%l", "f16", ""), Target::Cpu).0 > 1);
 }
 
+/// The weights that a GEMM of many rows unpacks get a copy in f16 while there
+/// is room. A GEMM of few rows reads them as stored.
+#[test]
+fn weights_are_unpacked_once_into_the_room_there_is() {
+    let g = |rows: usize| {
+        let src = format!(
+            "param v: q4[64,32] = zeros\nparam w: bf16[32,64] = zeros\n\
+             input x: f32[{rows},32]\n%x = input(x) : f32[{rows},32]\n\
+             %v = param(v) : q4[64,32]\n%vf = cast(%v) : f32[64,32]\n\
+             %w = param(w) : bf16[32,64]\n%wf = cast(%w) : f32[32,64]\n\
+             %y = matmul(%x, %vf, tb) : f32[{rows},64]\n\
+             %z = matmul(%y, %wf, tb) : f32[{rows},32]\noutput z = %z\n"
+        );
+        schedule_for(&text::parse(&src).unwrap(), Target::Cuda).unwrap()
+    };
+    let bytes = 2 * 64 * 32;
+    for (rows, room, copies) in [(9, 2 * bytes, 2), (9, 2 * bytes - 1, 1), (8, 1 << 20, 0)] {
+        let mut p = g(rows);
+        assert_eq!(frugl_sched::unpack(&mut p, room, 64), copies * bytes);
+        let read = p.kernels.iter().filter(|k| match &k.body {
+            KernelBody::Gemm(g) => p.buffer(g.b.buf).kind == BufKind::Copy,
+            _ => false,
+        });
+        assert_eq!(
+            (read.count() as u64, p.refresh.len() as u64),
+            (copies, copies)
+        );
+    }
+}
+
 /// For CUDA a matmul that only an add reads, as it is or times a constant,
 /// adds its products to the other operand where a GEMM stored it. A CPU
 /// keeps the add, whose rounding the interpreter has, and so does Metal.
