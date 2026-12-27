@@ -199,6 +199,17 @@ struct Parked {
     bytes: usize,
     /// The [`Context`]'s `asked` of its conversation.
     asked: usize,
+    /// The [`Context`]'s `saves` of its conversation.
+    saves: Vec<(usize, usize)>,
+}
+
+impl Parked {
+    /// How many of the first `n` tokens a recurrent model can go on after:
+    /// those before a state that was saved.
+    fn saved(&self, n: usize) -> Option<(usize, usize)> {
+        let before = self.saves.iter().filter(|s| s.1 <= n);
+        before.copied().max_by_key(|s| s.1)
+    }
 }
 
 /// The most states of a recurrent model that a [`Context`] keeps copies
@@ -388,6 +399,7 @@ impl Context {
         self.top = 0;
         self.saves.clear();
         self.back = None;
+        self.ended = None;
         self.split = None;
     }
 
@@ -439,7 +451,7 @@ impl Context {
     /// the bytes that it held when that conversation ran last, so its
     /// replies are those of a model that it has for itself. A conversation
     /// without a copy is read again, as by [`Context::reuse_with`]: that of
-    /// a model that cannot copy its cache, of a recurrent one, one with
+    /// a model that cannot copy its cache, one with
     /// pictures, one whose copy had no room and one that the next prompt
     /// took fewer tokens from than [`WORTH`].
     pub fn turn(
@@ -449,7 +461,7 @@ impl Context {
         block: usize,
         pictures: Vec<Placed>,
     ) -> Result<usize, String> {
-        if self.room > 0 && logits.parks(1, 1) > 0 && !self.recurrent {
+        if self.room > 0 && logits.parks(1, 1) > 0 {
             self.put_back(logits)?;
             let shared = |held: &[u32]| held.iter().zip(prompt).take_while(|(a, b)| a == b).count();
             let here = shared(&self.tokens[..self.fed]);
@@ -459,13 +471,22 @@ impl Context {
                 true => here,
                 false => saved.max().unwrap_or(0),
             };
-            let window = self.window;
+            let (window, recurrent) = (self.window, self.recurrent);
             // What the conversation in the cache was is not worth more than
             // what it is.
             let back = (self.parked.iter())
                 .filter(|p| pictures.is_empty() && self.base.is_none_or(|b| b.0 != p.slot))
-                .map(|p| (shared(&p.tokens), p.slot, p.top))
-                .filter(|&(n, _, top)| !window || Kv::goes_back(top, n))
+                .map(|p| match (shared(&p.tokens), recurrent) {
+                    // A token of the prompt has to be left to read.
+                    (n, true) => (
+                        p.saved(n.min(prompt.len().saturating_sub(1)))
+                            .map_or(0, |s| s.1),
+                        p,
+                    ),
+                    (n, false) => (n, p),
+                })
+                .map(|(n, p)| (n, p.slot, p.top))
+                .filter(|&(n, _, top)| recurrent || !window || Kv::goes_back(top, n))
                 .max_by_key(|&(n, ..)| n)
                 .filter(|&(n, ..)| n > left);
             if here < self.asked && self.fed - here >= WORTH {
@@ -474,7 +495,7 @@ impl Context {
                 // is of the last state that was saved before it.
                 let at = self.asked;
                 let saved = self.saves.iter().any(|s| s.1 <= at);
-                if self.window && block > 0 && saved && !self.goes_back(at) {
+                if window && !recurrent && block > 0 && saved && !self.goes_back(at) {
                     self.truncate(at);
                     self.put_back(logits)?;
                 }
@@ -489,6 +510,12 @@ impl Context {
                 self.pictures.clear();
                 self.fed = n;
                 self.top = top;
+                if recurrent {
+                    let (state, _) = from.saved(n).expect("it goes on after a saved state");
+                    self.top = n;
+                    self.saves = from.saves.iter().copied().filter(|s| s.1 <= n).collect();
+                    self.back = Some(state);
+                }
                 self.base = Some((slot, n));
                 self.parked.push(from);
             }
@@ -539,6 +566,10 @@ impl Context {
         {
             logits.free(self.parked.remove(i).slot);
         }
+        // The conversation may go on after its last reply.
+        if self.recurrent && self.saves.iter().all(|s| s.1 != self.fed) {
+            self.save(logits)?;
+        }
         if let Err(e) = logits.park(slot, from, tokens.len(), top) {
             logits.free(slot);
             return Err(e);
@@ -549,6 +580,7 @@ impl Context {
             top,
             bytes,
             asked: self.asked,
+            saves: self.saves.clone(),
         });
         Ok(())
     }
@@ -720,14 +752,17 @@ impl Context {
     /// slot or in that of the save not used for the longest time.
     fn save(&mut self, logits: &mut Logits) -> Result<(), String> {
         let most = most_saves(self.recurrent);
-        let slot = match self.saves.len() < most {
-            true => (0..most).find(|&k| self.saves.iter().all(|s| s.0 != k)),
-            false => Some(self.saves.remove(0).0),
-        };
-        self.ended = self.ended.filter(|_| slot != self.ended);
-        if let Some(slot) = slot
-            && logits.save(slot)?
-        {
+        if self.saves.len() == most {
+            self.saves.remove(0);
+        }
+        // The copies of other conversations keep their states.
+        let parked = self.parked.iter().flat_map(|p| &p.saves);
+        let used: Vec<usize> = parked.chain(&self.saves).map(|s| s.0).collect();
+        let slot = (0..)
+            .find(|k| !used.contains(k))
+            .expect("some slot is free");
+        self.ended = self.ended.filter(|&ended| ended != slot);
+        if logits.save(slot)? {
             self.saves.push((slot, self.fed));
         }
         Ok(())
@@ -1697,6 +1732,10 @@ mod turns {
         /// The most bytes that the copies took at once.
         peak: usize,
         read: usize,
+        /// The tokens that the state of a recurrent model has read, in order,
+        /// and the copies of it.
+        state: Option<Vec<u32>>,
+        saved: Vec<Vec<u32>>,
     }
 
     impl crate::Predict for Flaky {
@@ -1711,19 +1750,43 @@ mod turns {
                 if n == 0 {
                     self.fail_in = None;
                     self.cache[from..from + tokens.len()].fill(12345);
+                    self.state = self.state.as_ref().map(|_| vec![12345]);
                     return Err("flaky".into());
                 }
                 self.fail_in = Some(n - 1);
             }
             self.cache[from..from + tokens.len()].copy_from_slice(tokens);
             self.read += tokens.len();
+            if let Some(state) = &mut self.state {
+                if from == 0 {
+                    state.clear();
+                }
+                assert_eq!(state.len(), from, "a recurrent model goes on");
+                state.extend(tokens);
+            }
             let state = self.cache[..from + tokens.len()]
                 .iter()
+                .chain(self.state.iter().flatten())
                 .fold(0, |s, &k| (s * 31 + u64::from(k) + 1) % 1_000_003);
             let mut row = vec![0.0; 100];
             row[state as usize % 100] = 1.0;
             row[(state / 100) as usize % 100] += 0.5;
             Ok(row)
+        }
+
+        fn save(&mut self, slot: usize) -> Result<bool, String> {
+            let Some(state) = &self.state else {
+                return Ok(false);
+            };
+            self.saved
+                .resize(self.saved.len().max(slot + 1), Vec::new());
+            self.saved[slot] = state.clone();
+            Ok(true)
+        }
+
+        fn restore(&mut self, slot: usize) -> Result<(), String> {
+            self.state = Some(self.saved[slot].clone());
+            Ok(())
         }
 
         fn parks(&self, n: usize, _: usize) -> usize {
@@ -1816,12 +1879,17 @@ mod turns {
         }
         m.fail_in = None;
         let mut alone = Context::new(ctx.t, ctx.chunk, 100, Device::Cpu);
-        let want = ask(&mut alone, &mut Flaky::default(), a, false);
+        let mut new = Flaky::default();
+        if ctx.recurrent {
+            alone = alone.recurrent();
+            new.state = Some(Vec::new());
+        }
+        let want = ask(&mut alone, &mut new, a, false);
         assert_eq!(got, want, "room {} t {}\n{log}", ctx.room, ctx.t);
         got
     }
 
-    fn random(seed: u64, contexts: usize, turns: usize) -> (usize, usize, usize) {
+    fn random(seed: u64, contexts: usize, turns: usize, recurrent: bool) -> (usize, usize, usize) {
         let mut rng = Rng(seed);
         let mut below = |n: usize| (rng.next_u64() % n as u64) as usize;
         let (mut copies, mut fetches, mut rounds) = (0, 0, 0);
@@ -1832,6 +1900,10 @@ mod turns {
             let alphabet = [2, 5, 90][below(3)];
             let mut ctx = Context::new(t, chunk, 100, Device::Cpu).with_room(room);
             let mut m = Flaky::default();
+            if recurrent {
+                ctx = ctx.recurrent();
+                m.state = Some(Vec::new());
+            }
             let mut log = String::new();
             // Each conversation: its last prompt and that with its reply.
             let mut talks: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
@@ -1943,8 +2015,8 @@ mod turns {
 
     #[test]
     fn random_turns_get_the_reply_of_a_new_model() {
-        for seed in 1..=4 {
-            let (copies, fetches, rounds) = random(seed, 60, 150);
+        for seed in 1..=8 {
+            let (copies, fetches, rounds) = random(seed, 60, 150, seed > 4);
             assert!(copies > 100 && fetches > 50 && rounds > 1000, "seed {seed}");
         }
     }

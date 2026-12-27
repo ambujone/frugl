@@ -2432,8 +2432,8 @@ impl<'a> Decoder<'a> {
                 }
             }
         }
-        let caches = match (device, kv.recurrent) {
-            (Device::Cpu, false) if t.grams()?.is_none() => kv.caches(),
+        let caches = match device {
+            Device::Cpu if t.grams()?.is_none() => kv.caches(),
             _ => Vec::new(),
         };
         let held = |c: &Cache| {
@@ -2574,7 +2574,13 @@ impl Predict for Decoder<'_> {
 
     fn parks(&self, n: usize, top: usize) -> usize {
         let bytes = |c: &Cache| c.blocks * c.bytes * c.held(n, top);
-        self.caches.iter().map(|(_, c)| bytes(c)).sum()
+        let held: usize = self.caches.iter().map(|(_, c)| bytes(c)).sum();
+        // The states that a conversation of a recurrent model saves with it.
+        let states = match (self.recurrent, held) {
+            (None, _) | (_, 0) => 0,
+            _ => self.running.iter().map(|&i| self.next.bytes(i).len()).sum(),
+        };
+        held + crate::generate::most_saves(true) * states
     }
 
     fn park(&mut self, slot: usize, from: usize, n: usize, top: usize) -> Result<(), String> {
