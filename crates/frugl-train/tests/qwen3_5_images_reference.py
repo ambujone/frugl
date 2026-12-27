@@ -4,6 +4,7 @@ crates/frugl-train/tests/qwen3_5_images.rs.
 
     python qwen3_5_images_reference.py > qwen3_5_images_golden.json
     python qwen3_5_images_reference.py --model DIR PICTURE=QUESTION...
+    python qwen3_5_images_reference.py --pages DIR PAGES.json TOKENS
 
 The model is that of qwen3_5_images_config.json, next to this file. It needs
 no weights file: value i of a tensor is `value(name, i)` of
@@ -30,6 +31,14 @@ the processor, then the rows and columns of its tokens, the channels of their
 vectors and the vectors, the tokens of the chat up to the reply, the positions
 that are not of the picture, V, the logits at those positions as f32[n, V] and
 the tokens that greedy decoding adds. A list is its length and its values.
+
+With --pages, PAGES.json holds batches by name. Each is a list of lines of
+train.jsonl, whose pictures take at most TOKENS tokens. DIR/pages.bin then has
+for each batch what a LoRA of rank 16 on the model of DIR gets in float64:
+their number and for each its name, its lines, the pictures as the path, the
+width, the height and the bytes after the resize, the tokens of the longest
+row, the loss (f64) and the gradients as in grads.bin of qwen3_5_reference.py.
+A text is the length of its UTF-8 bytes and the bytes.
 """
 
 import json
@@ -250,8 +259,75 @@ def real(name, *asked):
     out.close()
 
 
+def pages(name, file, most):
+    """The loss and the gradients of batches of pages with a model of the Hub."""
+    from transformers import AutoTokenizer
+    from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
+
+    tok = AutoTokenizer.from_pretrained(name)
+    processor = Qwen2VLImageProcessor.from_pretrained(name)
+    model = exact().from_pretrained(name, dtype=torch.float64).eval()
+    model.requires_grad_(False)
+    text = torch.nn.ModuleDict({"model": model.model.language_model})
+    add_lora(text, 16)
+    params = {n.replace(".base.", "."): p for n, p in text.named_parameters() if p.requires_grad}
+    batches = json.loads(pathlib.Path(file).read_text())
+    out = open(f"{name}/pages.bin", "wb")
+    u32 = lambda *v: out.write(struct.pack(f"<{len(v)}I", *v))
+    string = lambda s: (u32(len(s.encode())), out.write(s.encode()))
+    u32(len(batches))
+    for batch, lines in batches.items():
+        string(batch)
+        string("\n".join(map(json.dumps, lines)))
+        rows, order = [], []
+        for line in lines:
+            user, reply = line["messages"]
+            parts = user["content"]
+            shown = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"] if isinstance(parts, list) else []
+            for path in shown:
+                whole = Image.open(path).convert("RGB")
+                least = processor.size["shortest_edge"]
+                height, width = smart_resize(whole.height, whole.width, 32, min_pixels=least, max_pixels=int(most) * 32 * 32)
+                order.append((path, whole.resize((width, height), Image.Resampling.BICUBIC)))
+            render = lambda m, start: tok.apply_chat_template(m, tokenize=False, add_generation_prompt=start)
+            start, whole = render([user], True), render([user, reply], False).removesuffix("\n")
+            assert whole.startswith(start)
+            for _, small in order[len(order) - len(shown) :]:
+                cells = small.width * small.height // 32**2
+                start, whole = (t.replace("<|image_pad|>", "<|cell|>" * cells, 1) for t in (start, whole))
+            ids = [tok(t.replace("<|cell|>", "<|image_pad|>"))["input_ids"] for t in (whole, start)]
+            rows.append((ids[0], len(ids[1])))
+        longest = max(len(r) for r, _ in rows)
+        idx = torch.tensor([r + [0] * (longest - len(r)) for r, _ in rows])
+        counts = torch.tensor([[n <= i < len(r) for i in range(longest)] for r, n in rows])
+        inputs = {"input_ids": idx, "mm_token_type_ids": (idx == model.config.image_token_id).int()}
+        if order:
+            inputs |= processor(images=[p for _, p in order], do_resize=False, return_tensors="pt")
+            inputs["pixel_values"] = inputs["pixel_values"].double()
+        for p in params.values():
+            p.grad = None
+        hidden = model.model(**inputs, use_cache=False).last_hidden_state[:, :-1]
+        loss = torch.nn.functional.cross_entropy(model.lm_head(hidden[counts[:, 1:]]), idx[:, 1:][counts[:, 1:]])
+        loss.backward()
+        u32(len(order))
+        for path, small in order:
+            string(path)
+            u32(small.width, small.height)
+            out.write(small.tobytes())
+        u32(longest)
+        out.write(struct.pack("<dI", loss.item(), len(params)))
+        for n, p in params.items():
+            string(n)
+            u32(p.numel())
+            out.write(p.grad.float().numpy().tobytes())
+        print(f"{batch}: rows of {[len(r) for r, _ in rows]} tokens, loss {loss.item():.6f}", flush=True)
+    out.close()
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--model"]:
         real(*sys.argv[2:])
+    elif sys.argv[1:2] == ["--pages"]:
+        pages(*sys.argv[2:])
     else:
         main()

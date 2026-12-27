@@ -16,6 +16,9 @@
 //! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test qwen3_5_images -- --ignored --nocapture
 //! ```
 //!
+//! `gradients_on_pages_...` needs `pages.bin` there, which the script writes with
+//! `--pages`.
+//!
 //! With `FRUGL_CUDA_NVCC=1` the compiled models are built with `nvcc` and
 //! run on the GPU instead of as C on the CPU.
 
@@ -43,7 +46,7 @@ use common::{numbers, value};
 #[path = "common/small.rs"]
 #[allow(dead_code)]
 mod small;
-use small::{grads, lists, norm, with_lora};
+use small::{Bytes, grads, lists, norm, with_lora};
 
 const CONFIG: &str = include_str!("qwen3_5_images_config.json");
 const GOLDEN: &str = include_str!("qwen3_5_images_golden.json");
@@ -696,31 +699,11 @@ fn a_lora_learns_from_pictures() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Reads little-endian values off the front of a byte slice.
-struct Bytes<'a>(&'a [u8]);
-
-impl<'a> Bytes<'a> {
-    fn take(&mut self, n: usize) -> &'a [u8] {
-        let (head, rest) = self.0.split_at(n);
-        self.0 = rest;
-        head
-    }
-
-    fn u32(&mut self) -> u32 {
-        u32::from_le_bytes(self.take(4).try_into().unwrap())
-    }
-
-    fn u32s(&mut self) -> Vec<u32> {
-        let n = self.u32();
-        (0..n).map(|_| self.u32()).collect()
-    }
-
-    fn f32s(&mut self, n: usize) -> Vec<f64> {
-        let bytes = self.take(4 * n).chunks(4);
-        bytes
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()).into())
-            .collect()
-    }
+/// The next `n` values of a file, as f32.
+fn f32s(r: &mut Bytes, n: usize) -> Vec<f64> {
+    (r.take(4 * n).chunks(4))
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()).into())
+        .collect()
 }
 
 /// For each picture of `pictures.bin`: the vectors of the vision model, the
@@ -747,10 +730,10 @@ fn a_model_of_the_hub_matches_transformers() {
         let [width, height] = [r.u32(), r.u32()].map(|x| x as usize);
         let rgb = Rgb::new(width, height, r.take(width * height * 3).to_vec()).unwrap();
         let [rows, cols, channels] = [r.u32(), r.u32(), r.u32()].map(|x| x as usize);
-        let want = r.f32s(rows * cols * channels);
+        let want = f32s(&mut r, rows * cols * channels);
         let (tokens, at) = (r.u32s(), r.u32s());
         let v = r.u32() as usize;
-        let logits = r.f32s(at.len() * v);
+        let logits = f32s(&mut r, at.len() * v);
         let greedy = r.u32s();
 
         let see = vision.see(&rgb, &weights, &opts, device(), Weights::F32, || {});
@@ -812,4 +795,98 @@ fn a_model_of_the_hub_matches_transformers() {
     }
     assert!(r.0.is_empty());
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The loss and the first gradients of a LoRA of rank 16 on the batches of
+/// `pages.bin` with a model of the Hub: those of transformers, each gradient as
+/// a share of its norm.
+#[test]
+#[ignore = "needs a Qwen 3.5 model's files, see the module docs"]
+fn gradients_on_pages_with_a_model_of_the_hub_match_transformers() {
+    let dir = std::env::var_os("FRUGL_QWEN3_5_DIR").map(PathBuf::from);
+    let dir = dir.expect("set FRUGL_QWEN3_5_DIR to a directory with a model and pages.bin");
+    let config = std::fs::read_to_string(dir.join("config.json")).unwrap();
+    let weights = dir.join("model.safetensors");
+    let vision = Vision::new(config.as_bytes()).unwrap();
+    let opts = COptions {
+        portable_gemm: false,
+        cache: default_cache(),
+        ..COptions::default()
+    };
+    let file = std::fs::read(dir.join("pages.bin")).unwrap();
+    let mut r = Bytes(&file);
+    let mut failed = Vec::new();
+    for _ in 0..r.u32() {
+        let (name, lines) = (r.str(), r.str());
+        let mut pictures = HashMap::new();
+        for _ in 0..r.u32() {
+            let path = PathBuf::from(r.str());
+            let [width, height] = [r.u32(), r.u32()].map(|x| x as usize);
+            let rgb = Rgb::new(width, height, r.take(width * height * 3).to_vec());
+            pictures.insert(path, rgb.unwrap());
+        }
+        let context = r.u32() as usize;
+        let o = NewOptions {
+            batch: lines.lines().count(),
+            context,
+            file: "pages.frugl".into(),
+            sharded: false,
+            lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
+            tune: Tune::Chat,
+        };
+        let src = hf_image_program(config.as_bytes(), &o).unwrap();
+        // The first moment after one step is then the gradient.
+        let src = src.replace("AdamW(lr = 2e-4)", "AdamW(lr = 2e-4, b1 = 0.0)");
+        let m = frugl_front::compile(&src).unwrap();
+        let data = small::dir("qwen3-5-pages-real");
+        for file in ["train.jsonl", "val.jsonl"] {
+            std::fs::write(data.join(file), lines).unwrap();
+        }
+        let mut t = Trainer::with_weights(&m, &data, None, Weights::Bf16).unwrap();
+        let tokenizer = dir.join("tokenizer.json");
+        let tk = Tokenizer::read(&tokenizer).unwrap();
+        let template = Template::find(&tokenizer, &tk).unwrap();
+        t.set_tokenizer(tk).unwrap();
+        t.see_pictures(|path| {
+            let (rgb, store) = (&pictures[path], Weights::Bf16);
+            let seen = vision.see(rgb, &weights, &opts, device(), store, || {});
+            seen.map(Arc::new)
+        })
+        .unwrap();
+        t.set_template(&template).unwrap();
+        std::fs::remove_dir_all(&data).unwrap();
+        t.fit_for(None, device().target()).unwrap();
+        let start = RunOptions {
+            from: Some(with_lora(&m, t.load_from(&weights).unwrap())),
+            ..RunOptions::new(1, 0)
+        };
+        let c = t.build_native(&opts, device(), || {}).unwrap();
+        let run = t.run_c(&c, start, |_| {}).unwrap();
+        let got = grads(&m, &t, &run.env.states);
+
+        let loss = f64::from_le_bytes(r.take(8).try_into().unwrap());
+        let off = (run.losses[0] - loss).abs();
+        let count = r.u32() as usize;
+        assert_eq!(got.len(), count);
+        let mut worst = (0.0, "");
+        for _ in 0..count {
+            let name = r.str();
+            let len = r.u32() as usize;
+            let want = f32s(&mut r, len);
+            let diff = norm(want.iter().zip(&got[name]).map(|(x, y)| x - y));
+            let share = diff / norm(want.iter().copied());
+            if share > worst.0 {
+                worst = (share, name);
+            }
+        }
+        println!(
+            "{name}: loss {loss:.6}, {off:.1e} away, {count} gradients within {:.1e} of their norm, {}",
+            worst.0, worst.1
+        );
+        if off > 1e-4 || worst.0 > 1e-2 {
+            failed.push(name);
+        }
+    }
+    assert!(r.0.is_empty());
+    assert!(failed.is_empty(), "{failed:?}");
 }
