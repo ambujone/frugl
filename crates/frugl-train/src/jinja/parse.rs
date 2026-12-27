@@ -42,9 +42,8 @@ pub enum Step {
     Slice(Box<[Option<Expr>; 3]>),
     Call(CallArgs),
     Filter(Name, CallArgs),
-    Test(Name, CallArgs),
-    /// `is not`.
-    TestNot(Name, CallArgs),
+    /// A test and whether it should pass, which `is not` turns around.
+    Test(Name, CallArgs, bool),
 }
 
 #[derive(Default)]
@@ -60,6 +59,17 @@ pub enum Target {
     /// An attribute of a namespace.
     Attr(Name, Name),
     Tuple(Vec<Target>),
+}
+
+impl Target {
+    /// The variables that it gives a value to.
+    fn names(&self) -> Vec<Name> {
+        match self {
+            Target::Name(n) => vec![n.clone()],
+            Target::Attr(..) => Vec::new(),
+            Target::Tuple(items) => items.iter().flat_map(Target::names).collect(),
+        }
+    }
 }
 
 /// Statements with their lines.
@@ -153,7 +163,7 @@ pub fn template(src: &str) -> Res<(Block, bool)> {
         unknown: None,
         marks: false,
     };
-    let block = p.block(&[]).map_err(|e| e.at(p.line()))?;
+    let block = p.block(&[], &[]).map_err(|e| e.at(p.line()))?;
     match p.unknown {
         Some(e) => Err(e),
         None => Ok((block, p.marks)),
@@ -291,11 +301,7 @@ impl Parser {
     }
 
     fn sets_all(&mut self, target: &Target) {
-        match target {
-            Target::Name(n) => self.sets(n),
-            Target::Attr(n, _) => self.reads(n),
-            Target::Tuple(items) => items.iter().for_each(|t| self.sets_all(t)),
-        }
+        target.names().iter().for_each(|name| self.sets(name));
     }
 
     /// The statements up to a tag of `ends`, or up to the end of the
@@ -333,24 +339,34 @@ impl Parser {
         })
     }
 
+    /// The end of a tag that has a body. It may follow a `:` as in Python.
+    fn head_end(&mut self) -> Res<()> {
+        self.eat(":");
+        self.need_tok(Tok::TagEnd, "`%}`")
+    }
+
     /// The end of a tag, the statements after it and the name of the tag
     /// that ends them.
     fn body(&mut self, ends: &[&str]) -> Res<(Body, Name)> {
-        self.need_tok(Tok::TagEnd, "`%}`")?;
+        self.head_end()?;
         let body = self.statements(ends)?;
         Ok((body, self.name()?))
     }
 
-    /// The statements up to a tag of `ends` with their own variables.
-    fn block(&mut self, ends: &[&str]) -> Res<Block> {
-        let (body, unset) = self.scoped(|p| p.statements(ends))?;
+    /// The statements up to a tag of `ends` with their own variables, of
+    /// which `given` have a value from the start.
+    fn block(&mut self, given: &[Name], ends: &[&str]) -> Res<Block> {
+        let (body, unset) = self.scoped(|p| {
+            given.iter().for_each(|name| p.reads(name));
+            p.statements(ends)
+        })?;
         Ok(Block { unset, body })
     }
 
     /// A block after the end of its tag up to the tag `end`.
-    fn block_to(&mut self, end: &str) -> Res<Block> {
-        self.need_tok(Tok::TagEnd, "`%}`")?;
-        let block = self.block(&[end])?;
+    fn block_to(&mut self, given: &[Name], end: &str) -> Res<Block> {
+        self.head_end()?;
+        let block = self.block(given, &[end])?;
         self.next();
         Ok(block)
     }
@@ -380,13 +396,13 @@ impl Parser {
             "call" => self.call_block(),
             "generation" => {
                 self.marks = true;
-                let block = self.apart(|p| p.block_to("endgeneration"))?;
+                let block = self.apart(|p| p.block_to(&[], "endgeneration"))?;
                 Ok(Stmt::Generation(block))
             }
             "filter" => {
                 let mut steps = vec![self.filter()?];
                 self.filters(&mut steps)?;
-                Ok(Stmt::Filter(steps, self.block_to("endfilter")?))
+                Ok(Stmt::Filter(steps, self.block_to(&[], "endfilter")?))
             }
             "with" => {
                 let mut vars = Vec::new();
@@ -398,7 +414,8 @@ impl Parser {
                     self.need("=")?;
                     vars.push((target, self.expr()?));
                 }
-                Ok(Stmt::With(vars, self.block_to("endwith")?))
+                let given: Vec<Name> = vars.iter().flat_map(|v| v.0.names()).collect();
+                Ok(Stmt::With(vars, self.block_to(&given, "endwith")?))
             }
             "break" | "continue" => {
                 if self.loops == 0 {
@@ -440,11 +457,11 @@ impl Parser {
             test = Some(self.scoped(|p| p.expr())?.0);
         }
         let recursive = self.eat_name("recursive");
-        self.need_tok(Tok::TagEnd, "`%}`")?;
-        let body = self.block(&["endfor", "else"])?;
+        self.head_end()?;
+        let body = self.block(&target.names(), &["endfor", "else"])?;
         self.loops -= 1;
         let otherwise = if self.eat_name("else") {
-            self.block_to("endfor")?
+            self.block_to(&[], "endfor")?
         } else {
             self.next();
             Block {
@@ -471,7 +488,7 @@ impl Parser {
         }
         let mut steps = Vec::new();
         self.filters(&mut steps)?;
-        let block = self.block_to("endset")?;
+        let block = self.block_to(&[], "endset")?;
         self.sets_all(&target);
         Ok(Stmt::SetBlock(target, steps, block))
     }
@@ -505,7 +522,10 @@ impl Parser {
         end: &str,
     ) -> Res<Arc<Macro>> {
         let before = std::mem::take(&mut self.reads);
-        let body = self.apart(|p| p.block_to(end))?;
+        let body = {
+            let given: Vec<Name> = params.iter().map(|m| m.0.clone()).collect();
+            self.apart(|p| p.block_to(&given, end))
+        }?;
         let own = |name: &str| self.reads.contains(name) && params.iter().all(|m| *m.0 != *name);
         let (varargs, kwargs, caller) = (own("varargs"), own("kwargs"), own("caller"));
         self.reads.extend(before);
@@ -824,15 +844,15 @@ impl Parser {
     }
 
     fn tuple_in_brackets(&mut self) -> Res<Expr> {
+        if self.is("]") {
+            return Ok(Expr::Tuple(Vec::new()));
+        }
         let first = self.expr()?;
         if !self.is(",") {
             return Ok(first);
         }
         let mut items = vec![first];
         while self.eat(",") {
-            if self.is("]") {
-                break;
-            }
             items.push(self.expr()?);
         }
         Ok(Expr::Tuple(items))
@@ -948,10 +968,7 @@ impl Parser {
             self.postfix(&mut steps)?;
             args.pos.push(post(first, steps));
         }
-        Ok(match not {
-            true => Step::TestNot(name, args),
-            false => Step::Test(name, args),
-        })
+        Ok(Step::Test(name, args, !not))
     }
 }
 
