@@ -388,7 +388,6 @@ fn a_model_that_sees_its_targets_is_found() {
     }
 }
 
-/// A large program runs with a smaller batch and context, if it names them.
 /// A single other token seldom moves the largest number of a long text, and
 /// one that the text has already never does.
 #[test]
@@ -402,6 +401,7 @@ fn the_largest_number_of_a_long_text_is_a_leak() {
     }
 }
 
+/// A large program runs with a smaller batch and context, if it names them.
 #[test]
 fn a_large_model_is_resized() {
     let open = "let y = x + whole(softmax(s, -1) @ v);";
