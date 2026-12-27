@@ -11239,6 +11239,25 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
                 ". == \"\"))' chats.jsonl > chats-2.jsonl\n",
             ],
         ),
+        // A conversation without a turn is one of the same format.
+        (
+            "chats.jsonl",
+            concat!(
+                r#"{"conversations": [{"from": "human", "value": "a"}, {"from": "gpt", "value": "b"}]}"#,
+                "\n",
+                r#"{"conversations": []}"#
+            )
+            .into(),
+            "answers",
+            &["chats.jsonl has \"conversations\" and frugl reads \"messages\""],
+        ),
+        // A column without a turn does not hide what the row says.
+        (
+            "rows.jsonl",
+            r#"{"instruction": "a", "output": "b", "conversations": []}"#.into(),
+            "answers",
+            &["rows.jsonl has \"instruction\" and \"output\" and frugl reads"],
+        ),
         // jq would stop at the second line and lose the third.
         (
             "chats.jsonl",

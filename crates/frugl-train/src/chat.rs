@@ -1589,8 +1589,14 @@ impl Form {
             Some(Form::Alpaca)
         } else if list("prompt").is_some_and(said) && list("completion").is_some_and(said) {
             Some(Form::Lists)
+        } else if texts("prompt", "completion") {
+            Some(Form::Texts)
         } else {
-            texts("prompt", "completion").then_some(Form::Texts)
+            // Files of ShareGPT have conversations without a turn. The filter
+            // writes no message for one, and who reads the messages names its
+            // line.
+            let none = matches!(row.get("conversations"), Some(Json::Arr(all)) if all.is_empty());
+            none.then_some(Form::Share)
         }
     }
 
