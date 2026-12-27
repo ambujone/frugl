@@ -20,6 +20,7 @@ use frugl_sched::{
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// What a step recomputes, by group of forward nodes: each unrolled layer
@@ -677,6 +678,7 @@ const F32: Store = Store {
 const PRICES: [u64; 2] = [16, 256];
 
 /// One recomputation of the step or of the step in pieces.
+#[derive(Clone)]
 struct Known {
     pieces: bool,
     recompute: Recompute,
@@ -687,13 +689,17 @@ struct Known {
     extra: u64,
 }
 
+/// What a search gives with more allowed.
+type Tried = (Allow, Result<Fit, FitError>);
+
 /// The bytes that a planned step takes outside its plan.
-type Outside<'a> = Box<dyn Fn(&KernelProgram) -> u64 + Send + Sync + 'a>;
+type Outside<'a> = Arc<dyn Fn(&KernelProgram) -> u64 + Send + Sync + 'a>;
 
 /// The budget search of [`fit`] for one step graph. It keeps the planned
 /// size and the work of each plan it makes, so that a later search of the
 /// same step, with another budget or `allow`, makes only the plans it has
 /// not seen and the one it returns. Its results are those of [`fit_for`].
+#[derive(Clone)]
 pub struct Planner<'a> {
     g: Cow<'a, Graph>,
     target: Target,
@@ -726,7 +732,7 @@ pub struct Planner<'a> {
     /// The distinct recomputations reached so far, in order.
     plans: Vec<Known>,
     /// The [`Bound`] of the step and that of the step in pieces.
-    bounds: [Option<Bound>; 2],
+    bounds: [Option<Arc<Bound>>; 2],
     /// What [`Bound::transient`] gives for each plan with its activations
     /// stored as given.
     transient: HashMap<(usize, Option<DType>), u64>,
@@ -856,7 +862,7 @@ impl<'a> Planner<'a> {
     /// Counts what `outside` gives for the program of each plan as part of
     /// its size: memory that the backend takes for it outside the plan.
     pub fn counting(mut self, outside: impl Fn(&KernelProgram) -> u64 + Send + Sync + 'a) -> Self {
-        self.outside = Some(Box::new(outside));
+        self.outside = Some(Arc::new(outside));
         self
     }
 
@@ -965,16 +971,6 @@ impl<'a> Planner<'a> {
             r => return r,
         };
         let has_state = self.int8_bytes().is_some();
-        let mut try_with = |add: Allow| -> Result<(Allow, Result<Fit, FitError>), FitError> {
-            let with = Allow {
-                activations: allow.activations.or(add.activations),
-                optimizer: allow.optimizer.or(add.optimizer),
-            };
-            match self.fit_as_allowed(Some(budget), with) {
-                Err(e @ (FitError::Schedule(_) | FitError::Internal(_))) => Err(e),
-                r => Ok((add, r)),
-            }
-        };
         let bf16 = Allow {
             activations: Some(DType::BF16),
             optimizer: None,
@@ -983,20 +979,67 @@ impl<'a> Planner<'a> {
             activations: None,
             optimizer: Some(DType::I8),
         };
-        let mut more = Vec::new();
+        let mut one = Vec::new();
         if allow.activations.is_none() {
-            more.push(try_with(bf16)?);
+            one.push(bf16);
         }
         if allow.optimizer.is_none() && has_state {
-            more.push(try_with(int8)?);
+            one.push(int8);
         }
+        let mut more = self.fit_with(budget, allow, &one)?;
         if more.len() == 2 && more.iter().all(|m| m.1.is_err()) {
-            more.push(try_with(Allow {
+            let both = Allow {
                 activations: bf16.activations,
                 optimizer: int8.optimizer,
-            })?);
+            };
+            more.extend(self.fit_with(budget, allow, &[both])?);
         }
         Err(FitError::TooBig { budget, best, more })
+    }
+
+    /// What [`Planner::fit_as_allowed`] gives with each of `adds` beside
+    /// `allow`, searched for at the same time.
+    fn fit_with(
+        &mut self,
+        budget: u64,
+        allow: Allow,
+        adds: &[Allow],
+    ) -> Result<Vec<Tried>, FitError> {
+        let tried = each(adds, |add| {
+            let with = Allow {
+                activations: allow.activations.or(add.activations),
+                optimizer: allow.optimizer.or(add.optimizer),
+            };
+            let mut own = self.clone();
+            let fit = own.fit_as_allowed(Some(budget), with);
+            (own, fit)
+        });
+        let mut fits = Vec::new();
+        for (add, (own, fit)) in adds.iter().zip(tried) {
+            if let Err(e @ (FitError::Schedule(_) | FitError::Internal(_))) = fit {
+                return Err(e);
+            }
+            self.learn(own);
+            fits.push((*add, fit));
+        }
+        Ok(fits)
+    }
+
+    /// Keeps what a copy of this planner found out about its plans. All of
+    /// them have the same number in both, as a search that fails reaches every
+    /// plan before this makes a copy.
+    fn learn(&mut self, copy: Planner) {
+        for (mine, new) in self.bounds.iter_mut().zip(copy.bounds) {
+            *mine = mine.take().or(new);
+        }
+        self.transient.extend(copy.transient);
+        self.close.extend(copy.close);
+        self.beside.extend(copy.beside);
+        self.work.extend(copy.work);
+        self.bytes.extend(copy.bytes);
+        for (mine, new) in self.updates.iter_mut().zip(copy.updates) {
+            *mine = new.max(*mine);
+        }
     }
 
     /// Makes one plan that a search with `allow` may try and that no search
@@ -1281,13 +1324,13 @@ impl<'a> Planner<'a> {
             let last = self.plans.len().min(k + 4 * threads());
             let new = (k..last).filter(|&k| !self.transient.contains_key(&(k, activations)));
             let new: Vec<usize> = new.collect();
+            // The plans of the step in pieces come right after those of the
+            // whole one, so both bounds are made at once.
             let mut steps = vec![false, true];
-            steps.retain(|&i| {
-                self.bounds[i as usize].is_none() && new.iter().any(|&k| self.plans[k].pieces == i)
-            });
+            steps.retain(|&i| self.bounds[i as usize].is_none() && (!i || self.cut.is_some()));
             let made = each(&steps, |&i| Bound::new(self.step(i).0, self.target));
             for (i, bound) in steps.into_iter().zip(made) {
-                self.bounds[i as usize] = Some(bound);
+                self.bounds[i as usize] = Some(Arc::new(bound));
             }
             let least = each(&new, |&k| {
                 let bound = self.bounds[self.plans[k].pieces as usize].as_ref();
@@ -1478,11 +1521,11 @@ impl<'a> Planner<'a> {
             }
             order.retain(|o| o.0 < smallest);
             order.sort_by_key(|o| o.0);
-            let look = order.iter().map(|&(_, k, s)| (k, s)).take(threads());
-            let look: Vec<_> = look
-                .filter(|(k, s)| !self.close.contains_key(&(*k, s.activations)))
-                .collect();
-            if !look.is_empty() {
+            let new = |o: &&(u64, usize, Store)| !self.close.contains_key(&(o.1, o.2.activations));
+            if order.iter().take(threads()).any(|o| new(&o)) {
+                // As many of the next ones as run at once.
+                let next = order.iter().take(2 * threads()).filter(new);
+                let look: Vec<_> = next.take(threads()).map(|o| (o.1, o.2)).collect();
                 self.look(&look);
                 continue;
             }
@@ -1494,9 +1537,22 @@ impl<'a> Planner<'a> {
             let about = about.min().unwrap_or(u64::MAX);
             let near = order.iter().take(threads()).filter(|o| o.0 <= about);
             let n = near.count().max(1).min(order.len());
-            let new: Vec<_> = order.drain(..n).collect();
-            if new.is_empty() {
+            let mut new: Vec<_> = order.drain(..n).collect();
+            let Some(&(_, k, s)) = new.first() else {
                 break;
+            };
+            // Threads with nothing to do make what a report on the likely
+            // smallest plan compares it with.
+            let f32 = Store {
+                activations: None,
+                ..s
+            };
+            for other in [f32, Store { int8: false, ..s }] {
+                let known = new.iter().any(|n| (n.1, n.2) == (k, other));
+                if new.len() < threads() && !known && self.total(k, other).is_none() {
+                    order.retain(|o| (o.1, o.2) != (k, other));
+                    new.push((0, k, other));
+                }
             }
             let made = each(&new, |&(_, k, s)| self.plan(k, s));
             for (&(_, k, s), fit) in new.iter().zip(made) {
