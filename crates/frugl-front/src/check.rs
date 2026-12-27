@@ -861,7 +861,7 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
             ));
         }
     }
-    if let Some(r) = &f.ret {
+    for r in &f.ret {
         check_dims(r, true, &mut bound, &mut reported, errs);
     }
     let sound = errs.len() == before;
@@ -889,9 +889,33 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
     r.block(&f.body.stmts, errs);
     match f.body.stmts.last() {
         Some(Stmt {
-            kind: StmtKind::Return(_),
-            ..
-        }) => {}
+            kind: StmtKind::Return(values),
+            span,
+        }) => {
+            let (n, want) = (values.len(), f.ret.len());
+            if n > 1 && want != n {
+                let tys = vec!["f32[B]"; n].join(", ");
+                let msg = match want {
+                    0 => format!(
+                        "`{}` returns {n} values, say their types, as in `-> {tys}`",
+                        f.name.name
+                    ),
+                    _ => format!(
+                        "`{}` returns {n} values but its signature says {want}",
+                        f.name.name
+                    ),
+                };
+                errs.push(Diagnostic::new(*span, msg));
+            } else if want > 1 && n != want {
+                errs.push(Diagnostic::new(
+                    *span,
+                    format!(
+                        "`{}` returns {n} value but its signature says {want}",
+                        f.name.name
+                    ),
+                ));
+            }
+        }
         _ => errs.push(Diagnostic::new(
             f.name.span,
             format!("`{}` must end with `return`", f.name.name),
@@ -936,15 +960,17 @@ fn returns(stmts: &[Stmt], in_if: bool, errs: &mut Vec<Diagnostic>) {
 fn hidden(stmts: &[Stmt], kept: &[(&str, &Ident)], errs: &mut Vec<Diagnostic>) {
     for s in stmts {
         match &s.kind {
-            StmtKind::Let { name, .. } => {
-                if let Some((what, _)) = kept.iter().find(|(_, k)| k.name == name.name) {
-                    let n = &name.name;
-                    errs.push(Diagnostic::new(
-                        name.span,
-                        format!(
-                            "`{n}` is a {what}, write `{n} = ...` to change it or pick another name"
-                        ),
-                    ));
+            StmtKind::Let { name, more, .. } => {
+                for name in std::iter::once(name).chain(more) {
+                    if let Some((what, _)) = kept.iter().find(|(_, k)| k.name == name.name) {
+                        let n = &name.name;
+                        errs.push(Diagnostic::new(
+                            name.span,
+                            format!(
+                                "`{n}` is a {what}, write `{n} = ...` to change it or pick another name"
+                            ),
+                        ));
+                    }
                 }
             }
             StmtKind::For { body, .. } => hidden(&body.stmts, kept, errs),
@@ -1066,7 +1092,7 @@ pub(crate) fn unknown_fn<'a>(
         // The gradient of `1.0 / (1.0 + exp(-x))` is NaN for an x below -88,
         // where `exp(-x)` is infinite.
         "sigmoid" => ", write `1.0 / (1.0 + exp(min(-x, 80.0)))`",
-        "silu" | "swish" => ", write `x / (1.0 + exp(min(-x, 80.0)))`",
+        "swish" => ", write `silu(x)`",
         "transpose" | "t" | "swapaxes" => ", use `x.T` to swap the last two axes, or `permute`",
         "matmul" | "bmm" | "mm" | "dot" | "einsum" => ", write `a @ b`",
         "view" | "flatten" | "squeeze" | "unsqueeze" => ", write `reshape(x, ...)` with every size",
@@ -1114,9 +1140,11 @@ pub(crate) fn unknown_fn<'a>(
         }
         "sort" => ", write `topk(x, n).values`, largest first",
         "argsort" => ", write `topk(x, n).indices`, largest first",
-        "rand_like" | "uniform" => ", write `rand(B, T)` with the sizes of the axes",
-        "randn_like" | "normal_like" => ", write `randn(B, T)` with the sizes of the axes",
-        "randint" => ", write `(rand(B, T) * n) as i32` for whole numbers from 0 to n - 1",
+        "rand_like" | "uniform" => ", write `rand(4, 4)` with your sizes",
+        "randn_like" | "normal_like" => ", write `randn(4, 4)` with your sizes",
+        "randint" => {
+            ", write `(rand(4, 4) * n) as i32` with your sizes for whole numbers from 0 to n - 1"
+        }
         "lerp" => ", write `a + (b - a) * w`",
         "leaky_relu" => ", write `where(x > 0.0, x, 0.01 * x)` for a slope of 0.01",
         // `min(x, 0.0)` has the slope 0.5 at 0.
@@ -1127,7 +1155,7 @@ pub(crate) fn unknown_fn<'a>(
         "glu" => ", slice each half as in `x[:, 0:n]` and write `a / (1.0 + exp(min(-b, 80.0)))`",
         "erf" => ", `gelu(x)` comes with frugl and uses `tanh`",
         "layer_norm" | "rms_norm" | "LayerNorm" | "RMSNorm" => {
-            ", `norm(x, scale)` comes with frugl and is RMSNorm"
+            ", `layernorm(x, scale, bias)` and `norm(x, scale)`, which is RMSNorm, come with frugl"
         }
         "scaled_dot_product_attention" | "MultiheadAttention" => {
             ", `attention(query, key, value, heads)` takes [B, T, C] and always hides the later \
@@ -1433,16 +1461,19 @@ impl<'c, 'a> Resolver<'c, 'a> {
             match &s.kind {
                 StmtKind::Let {
                     name,
+                    more,
                     mutable,
                     value,
                     ..
                 } => {
                     self.expr(value, errs);
-                    if !mutable {
-                        let why = "it is declared with `let`, use `var` to make it mutable";
-                        self.fixed.push((self.scope.len(), why));
+                    for name in std::iter::once(name).chain(more) {
+                        if !mutable {
+                            let why = "it is declared with `let`, use `var` to make it mutable";
+                            self.fixed.push((self.scope.len(), why));
+                        }
+                        self.scope.push(name.name.clone());
                     }
-                    self.scope.push(name.name.clone());
                 }
                 StmtKind::Assign { name, value } => {
                     self.assigned(name, errs);
@@ -1462,7 +1493,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                     }
                     self.expr(value, errs);
                 }
-                StmtKind::Return(e) => self.expr(e, errs),
+                StmtKind::Return(es) => es.iter().for_each(|e| self.expr(e, errs)),
                 StmtKind::For { var, lo, hi, body } => {
                     self.expr(lo, errs);
                     self.expr(hi, errs);

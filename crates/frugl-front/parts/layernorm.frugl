@@ -1,0 +1,7 @@
+// Brings each row of numbers to mean 0 and a steady size, as in GPT-2.
+// Then it scales each place and adds to it numbers that the model learns.
+fn layernorm[..N, D](x: f32[..N, D], scale: f32[D], bias: f32[D]) -> f32[..N, D] {
+  let mu = mean(x, -1, keep);
+  let xc = x - mu;
+  return xc * rsqrt(mean(xc * xc, -1, keep) + 1e-5) * scale + bias;
+}

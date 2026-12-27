@@ -615,9 +615,9 @@ impl<'a> Writer<'a> {
             || b.stmts.iter().any(|s| match &s.kind {
                 StmtKind::Let { value: e, .. }
                 | StmtKind::Assign { value: e, .. }
-                | StmtKind::Return(e)
                 | StmtKind::For { hi: e, .. }
                 | StmtKind::If { cond: e, .. } => seen(e),
+                StmtKind::Return(es) => es.iter().any(seen),
             })
     }
 
@@ -631,8 +631,8 @@ impl<'a> Writer<'a> {
                     values.push(value);
                     continue;
                 }
-                StmtKind::Return(e) => {
-                    values.push(e);
+                StmtKind::Return(es) => {
+                    values.extend(es);
                     continue;
                 }
                 StmtKind::For { lo, hi, body, .. } => {
@@ -988,10 +988,16 @@ impl<'a> Writer<'a> {
         );
         let name = &self.globals[&*f.name.name];
         self.line(indent, format!("def {name}({}):", args.join(", ")), None);
-        let ret = f.ret.as_ref().map(print::ty);
+        let ret = (!f.ret.is_empty()).then(|| {
+            let rs: Vec<String> = f.ret.iter().map(print::ty).collect();
+            rs.join(", ")
+        });
         self.types(indent + 1, types, ret);
         self.sizes(indent + 1, f);
-        let ret = f.ret.as_ref().filter(|t| dims(t).is_empty());
+        let ret = f
+            .ret
+            .first()
+            .filter(|t| f.ret.len() == 1 && dims(t).is_empty());
         self.block(&f.body, indent + 1, ret);
     }
 
@@ -1320,6 +1326,20 @@ impl<'a> Writer<'a> {
             let end = self.after(s.span);
             match &s.kind {
                 StmtKind::Let {
+                    name, more, value, ..
+                } if !more.is_empty() => {
+                    let text = self.expr(value);
+                    let mut pys = Vec::new();
+                    for name in std::iter::once(name).chain(more) {
+                        let kind = match self.a.values(name.span) {
+                            [Value::Tensor { ty, .. }] => Kind::Tensor(ty.dtype),
+                            _ => Kind::Mixed,
+                        };
+                        pys.push(self.bind(&name.name, kind, false));
+                    }
+                    self.line(indent, format!("{} = {text}", pys.join(", ")), end);
+                }
+                StmtKind::Let {
                     name, ty, value, ..
                 } => {
                     let scalar = ty.as_ref().filter(|t| dims(t).is_empty());
@@ -1347,9 +1367,9 @@ impl<'a> Writer<'a> {
                     }
                 }
                 StmtKind::If { .. } => self.choice(s, "if", indent, end, ret),
-                StmtKind::Return(e) => {
-                    let text = self.scalar(e, ret);
-                    self.line(indent, format!("return {text}"), end);
+                StmtKind::Return(es) => {
+                    let texts: Vec<String> = es.iter().map(|e| self.scalar(e, ret)).collect();
+                    self.line(indent, format!("return {}", texts.join(", ")), end);
                 }
                 StmtKind::For { var, lo, hi, body } => {
                     let hi = self.expr(hi);
