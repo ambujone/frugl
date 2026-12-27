@@ -1945,17 +1945,18 @@ impl Trainer {
     /// template of the Hugging Face model in `model`. The params must be
     /// that model's, under its names, or with `merge` its params and LoRA
     /// updates, merged as [`Trainer::write_merged`] merges them. The model
-    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. The matrices are f16, or
-    /// with `small`, the weights that the model was trained with, in blocks of
-    /// 5 or 4 bits per value. Params that are in a file are read, merged and
-    /// written one tensor after another.
+    /// must be a Llama, Qwen2.5, Qwen3, Qwen 3.5 or Gemma 3. The matrices are
+    /// stored as `weights` says, with q4 in blocks of 5 or 4 bits per value.
+    /// `trained` are the weights that the model was trained with. Params that
+    /// are in a file are read, merged and written one tensor after another.
     pub fn write_gguf(
         &self,
         params: &mut Params,
         merge: bool,
         model: &Path,
         path: &Path,
-        small: Option<Weights>,
+        weights: Weights,
+        trained: Weights,
     ) -> Result<Gguf, String> {
         self.whole_in_params()?;
         self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
@@ -1964,8 +1965,9 @@ impl Trainer {
             false => Vec::new(),
         };
         // LoRA learned next to the weights as they were stored.
-        let stored = small.map(|w| {
-            let mut stored = stored_dtypes(&self.fwd, &self.kv, w);
+        let small = matches!(weights, Weights::Q8 | Weights::Q4);
+        let stored = small.then(|| {
+            let mut stored = stored_dtypes(&self.fwd, &self.kv, trained);
             // A program with `store` says itself how some are stored.
             for (d, p) in stored.iter_mut().zip(&self.fwd.params) {
                 if p.ty.dtype.is_quantized() {
@@ -1978,11 +1980,11 @@ impl Trainer {
         let params = RefCell::new(params);
         let read = self.read_of(&params);
         let tensors = self.named_tensors(&read, &updates, stored, true);
-        let small = small.map(|_| Small {
+        let small = small.then(|| Small {
             base: self.named_tensors(&read, &updates, stored, false),
             reads: self.named_reads(&read, &updates),
         });
-        let blocks = crate::hf::write_gguf(path, model, &tensors, small.as_ref())?;
+        let blocks = crate::hf::write_gguf(path, model, &tensors, weights, small.as_ref())?;
         Ok(Gguf {
             merged: self.merged_lines(&updates),
             blocks,

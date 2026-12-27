@@ -1094,13 +1094,14 @@ fn a_gguf_file_keeps_its_bytes() {
     }
     let (saved, path) = (dir.join("saved.safetensors"), dir.join("model.gguf"));
     t.write_safetensors(&p, &saved, false).unwrap();
-    let written = [None, Some(Weights::Q4)].map(|small| {
+    let written = [Weights::F16, Weights::Q4].map(|weights| {
         let [memory, file] = [false, true].map(|file| {
             let mut from = match file {
                 true => t.open_from(&saved).unwrap(),
                 false => p.clone().into(),
             };
-            t.write_gguf(&mut from, true, &dir, &path, small).unwrap();
+            t.write_gguf(&mut from, true, &dir, &path, weights, Weights::Q4)
+                .unwrap();
             std::fs::read(&path).unwrap()
         });
         assert!(memory == file);
@@ -1139,7 +1140,14 @@ fn a_small_gguf_file_keeps_what_lora_learned() {
     let p = p;
     let path = dir.join("model.gguf");
     let gguf = t
-        .write_gguf(&mut p.clone().into(), true, &dir, &path, Some(Weights::Q4))
+        .write_gguf(
+            &mut p.clone().into(),
+            true,
+            &dir,
+            &path,
+            Weights::Q4,
+            Weights::Q4,
+        )
         .unwrap();
     let held = t
         .gguf_params(p.clone().into(), true, &gguf, &path, false)

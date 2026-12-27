@@ -1,7 +1,7 @@
 //! GGUF files, which llama.cpp, Ollama and LM Studio read: a Hugging Face
-//! Llama, Qwen2.5, Qwen3 or Gemma 3 text model as one file, with its config,
-//! tokenizer and chat template, as llama.cpp's `convert_hf_to_gguf.py`
-//! writes it with `--outtype f16`.
+//! Llama, Qwen2.5, Qwen3, Qwen 3.5 or Gemma 3 text model as one file, with its
+//! config, tokenizer and chat template, as llama.cpp's `convert_hf_to_gguf.py`
+//! writes it.
 //!
 //! A GGUF file of version 3 holds, little-endian: the magic `GGUF`, the
 //! version as a `u32`, the number of tensors and of metadata entries as
@@ -11,20 +11,27 @@
 //! tensors comes after that, each tensor's padded to 32 bytes. A string is
 //! its length as a `u64` and its UTF-8 bytes.
 //!
-//! The tensors take llama.cpp's names. Matrices are f16, and norms and
+//! The tensors take llama.cpp's names. Matrices are f16 or bf16, and norms and
 //! vectors f32 as llama.cpp keeps them. A matrix with a value too large for
-//! f16 stays f32. llama.cpp turns the pairs of channels `(i, i + R)` of a
+//! f16 is f32 in an f16 file. llama.cpp turns the pairs of channels `(i, i + R)` of a
 //! Llama head where Hugging Face's Llama turns `(2i, 2i + 1)`, so the rows
 //! of each head of `q_proj` and `k_proj` are reordered to match. Qwen2.5,
 //! Qwen3 and Gemma 3 turn the same pairs in both. Gemma's RMSNorm scales by
 //! `1 + w`, and its norms hold that sum here.
 //!
-//! A small file has its matrices in ggml's Q5_0 and Q4_0 instead, blocks of
-//! 32 values with one f16 scale each and a code of 5 or 4 bits per value.
+//! The Gated DeltaNet of a Qwen 3.5 has `-exp(A_log)` here, one matrix for
+//! `in_proj_qkv` and `in_proj_z` and one for `in_proj_b` and `in_proj_a`.
+//! Hugging Face has the value heads of a key head next to each other. llama.cpp
+//! repeats the key heads as a whole, so the first value head of each key head
+//! comes first here, then the second of each.
+//!
+//! A small file has its matrices in ggml's blocks of 32 values with one f16
+//! scale each: Q8_0 with a code of 8 bits per value, or Q5_0 and Q4_0 with 5
+//! and 4.
 //! Rounding each value to the nearest code would undo a LoRA that trained on
 //! q4 weights: those lie on a grid, the update moves most of them by a small
 //! part of a step, and the nearest value of the grid is then the one without
-//! the update. So half the scale of a q4 block becomes that of the Q5_0 block,
+//! the update. So a Q5_0 block has half the scale of the q4 block,
 //! which then holds the frozen weights exactly, and [`Rounding`] picks the
 //! codes of a row so that their errors add up to about nothing in what LoRA
 //! reads of the input.
@@ -37,14 +44,15 @@
 //! whose pre-tokenizer it picks by name, or SentencePiece's BPE, which it
 //! calls `llama`. That one has a score for each token in place of merges.
 
-use super::{Arch, Llama3Rope, gemma3, hf_longest, read, text_config};
+use super::{Arch, Llama3Rope, gemma3, hf_longest, qwen3_5, read, text_config};
 use crate::json::Json;
 use crate::native::in_parallel;
 use crate::safetensors::{Out, Values, f16_to_f32};
 use crate::tokenizer::{ByteLevel, Pieces, Split, Tokenizer};
-use crate::{io_message, write_file};
-use frugl_interp::{round_values, to_f16};
+use crate::{Weights, io_message, write_file};
+use frugl_interp::{round_values, to_bf16, to_f16};
 use frugl_ir::{DType, QBLOCK};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Seek, Write};
 use std::path::Path;
@@ -64,23 +72,29 @@ pub(crate) struct Small<'a> {
 
 /// Writes the model whose tensors under Hugging Face's names are
 /// `tensors`, with the `config.json`, `tokenizer.json` and chat template
-/// in `dir`, to the GGUF file `path`. With `small` its matrices have 5 or 4
-/// bits per value and not 16. Returns the matrices in blocks, for
-/// [`Block::read`].
+/// in `dir`, to the GGUF file `path`, whose matrices are stored as `weights`
+/// says. q4 is Q5_0 and Q4_0 there. q8 and q4 need `small`. Returns the
+/// matrices in blocks, for [`Block::read`].
 pub(crate) fn write_gguf<'a, 'b: 'a>(
     path: &Path,
     dir: &Path,
     tensors: &'a [Out<'b>],
+    weights: Weights,
     small: Option<&'a Small<'b>>,
 ) -> Result<Vec<Block>, String> {
     let (c, mut meta) = metadata(dir, true)?;
-    let list = model_tensors(&c, tensors, small)?;
+    // The numbers of llama.cpp's `llama_ftype`.
+    let (finest, file_type) = match weights {
+        Weights::F32 => (Stored::F32, 0),
+        Weights::F16 => (Stored::F16, 1),
+        Weights::Bf16 => (Stored::Bf16, 32),
+        Weights::Q8 => (Stored::Q8_0, 7),
+        Weights::Q4 => (Stored::Q5_0, 8),
+    };
+    let list = model_tensors(&c, tensors, finest, small)?;
+    // After the name of the architecture.
+    meta.insert(1, ("general.file_type".into(), Value::U32(file_type)));
     if small.is_some() {
-        for (key, value) in &mut meta {
-            if key == "general.file_type" {
-                *value = Value::U32(MOSTLY_Q5_0);
-            }
-        }
         // The GGUF format asks for it in a file with blocks.
         let version = "general.quantization_version".into();
         meta.push((version, Value::U32(BLOCKS_VERSION)));
@@ -93,17 +107,25 @@ pub(crate) fn write_gguf<'a, 'b: 'a>(
             .map_err(|e| format!("{}: {}", path.display(), io_message(&e)))?;
         Ok(())
     })?;
-    let blocks = list.into_iter().zip(places);
-    let blocks = blocks.filter(|(_, (kind, _))| matches!(kind, Stored::Q4_0 | Stored::Q5_0));
-    Ok(blocks
-        .map(|(t, (kind, start))| Block {
-            name: t.from,
-            shape: t.shape,
-            order: t.order,
-            kind,
-            start,
-        })
-        .collect())
+    let mut blocks = Vec::new();
+    for (t, (kind, mut start)) in list.into_iter().zip(places) {
+        if !kind.in_blocks() {
+            continue;
+        }
+        let cols = t.cols();
+        for p in t.parts {
+            let elems = p.rows * cols;
+            blocks.push(Block {
+                name: p.from,
+                elems,
+                change: p.change,
+                kind,
+                start,
+            });
+            start += kind.bytes(elems) as u64;
+        }
+    }
+    Ok(blocks)
 }
 
 /// A matrix in blocks in a file that [`write_gguf`] wrote.
@@ -111,8 +133,8 @@ pub(crate) fn write_gguf<'a, 'b: 'a>(
 pub(crate) struct Block {
     /// Its name in Hugging Face's file.
     pub name: String,
-    shape: Vec<usize>,
-    order: Option<Order>,
+    elems: usize,
+    change: Change,
     kind: Stored,
     /// Where its data starts in the file.
     start: u64,
@@ -122,23 +144,24 @@ impl Block {
     /// The values that the file has for the matrix, in the order of
     /// Hugging Face's file.
     pub fn read(&self, file: &mut (impl io::Read + io::Seek)) -> io::Result<Vec<f32>> {
-        let mut bytes = vec![0; self.kind.bytes(self.shape.iter().product())];
+        let mut bytes = vec![0; self.kind.bytes(self.elems)];
         file.seek(io::SeekFrom::Start(self.start))?;
         file.read_exact(&mut bytes)?;
-        let values = block_values(self.kind, &bytes);
-        Ok(match &self.order {
-            Some(order) => order.undo(&values),
-            None => values,
-        })
+        Ok(self.change.undo(block_values(self.kind, &bytes)))
     }
 }
 
-/// The values in the blocks `b` of Q4_0 or Q5_0, as ggml reads them. See
+/// The values in the blocks `b` of `kind`, as ggml reads them. See
 /// [`Rounding::row`].
 fn block_values(kind: Stored, b: &[u8]) -> Vec<f32> {
-    let half = if kind == Stored::Q5_0 { 16.0 } else { 8.0 };
-    let mut out = Vec::with_capacity(b.len() * 2);
+    let half = -kind.lowest();
+    let mut out = Vec::with_capacity(b.len() / kind.bytes(QBLOCK) * QBLOCK);
     for b in b.chunks(kind.bytes(QBLOCK)) {
+        if kind == Stored::Q8_0 {
+            let scale = f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
+            out.extend(b[2..].iter().map(|&c| f32::from(c as i8) * scale));
+            continue;
+        }
         let (head, low) = b.split_at(b.len() - QBLOCK / 2);
         let scale = f16_to_f32(u16::from_le_bytes([head[0], head[1]]));
         let high = match head {
@@ -200,9 +223,6 @@ fn metadata(dir: &Path, tokenizer: bool) -> Result<(Model, Metadata), String> {
     Ok((c, meta))
 }
 
-/// llama.cpp's `LLAMA_FTYPE_MOSTLY_Q5_0`.
-const MOSTLY_Q5_0: u32 = 8;
-
 /// ggml's `GGML_QNT_VERSION`, the version of the format of its blocks.
 const BLOCKS_VERSION: u32 = 2;
 
@@ -225,7 +245,7 @@ struct Model {
 }
 
 /// The kinds of model, with what only one of them has.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Kind {
     Llama {
         scaling: Option<Llama3Rope>,
@@ -239,25 +259,48 @@ enum Kind {
         /// by.
         factor: f64,
     },
+    Qwen3_5(Hybrid),
+}
+
+/// What a Qwen 3.5 has besides the sizes of a Qwen3.
+#[derive(Clone, Debug)]
+struct Hybrid {
+    /// Whether each layer has full attention rather than a Gated DeltaNet.
+    full: Vec<bool>,
+    /// The `full_attention_interval` of the config.
+    every: u64,
+    /// Channels of a head that RoPE turns.
+    rotary: u64,
+    /// The pairs of channels that turn by the time, the height, the width and
+    /// a fourth axis.
+    sections: Vec<i32>,
+    /// The heads of a Gated DeltaNet for keys and the channels of each.
+    key: [u64; 2],
+    /// Those for values.
+    value: [u64; 2],
+    /// The tokens that its convolution reads.
+    conv: u64,
 }
 
 impl Kind {
     /// llama.cpp's name of the architecture.
-    fn arch(self) -> &'static str {
+    fn arch(&self) -> &'static str {
         match self {
             Kind::Llama { .. } => "llama",
             Kind::Qwen2 => "qwen2",
             Kind::Qwen3 => "qwen3",
             Kind::Gemma3 { .. } => "gemma3",
+            Kind::Qwen3_5(_) => "qwen35",
         }
     }
 
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Kind::Llama { .. } => "Llama",
             Kind::Qwen2 => "Qwen2.5",
             Kind::Qwen3 => "Qwen3",
             Kind::Gemma3 { .. } => "Gemma 3",
+            Kind::Qwen3_5(_) => "Qwen 3.5",
         }
     }
 }
@@ -313,17 +356,64 @@ fn gemma3_model(config: &Json) -> Result<Model, String> {
     })
 }
 
+/// The Qwen 3.5 text model of `config`.
+fn qwen3_5_model(config: &Json) -> Result<Model, String> {
+    let c = qwen3_5::read(config)?;
+    // llama.cpp has one size for the channels of both.
+    if c.key[1] != c.value[1] {
+        return Err(format!(
+            "llama.cpp runs a Qwen 3.5 only with as many channels in a value head as in a key \
+             head, and `linear_value_head_dim` {} is not `linear_key_head_dim` {}",
+            c.value[1], c.key[1]
+        ));
+    }
+    let sections = config
+        .get("rope_parameters")
+        .and_then(|r| r.get("mrope_section"));
+    let mut sections = match sections {
+        Some(Json::Arr(a)) => a.iter().filter_map(|n| Some(n.as_u64()? as i32)).collect(),
+        // As transformers and convert_hf_to_gguf.py have it.
+        _ => vec![11, 11, 10],
+    };
+    sections.resize(4, 0);
+    let every = config.get("full_attention_interval").and_then(Json::as_u64);
+    Ok(Model {
+        vocab: c.vocab,
+        hidden: c.hidden,
+        layers: c.full.len() as u64,
+        heads: c.heads,
+        kv_heads: c.kv_heads,
+        head: c.head,
+        mlp: c.mlp,
+        theta: c.theta,
+        eps: c.eps,
+        tied: c.tied,
+        kind: Kind::Qwen3_5(Hybrid {
+            full: c.full,
+            every: every.unwrap_or(4),
+            rotary: c.rotary,
+            sections,
+            key: c.key,
+            value: c.value,
+            conv: c.conv,
+        }),
+    })
+}
+
 /// The model of `config`, a `config.json`.
 fn model(config: &Json) -> Result<Model, String> {
-    let supported = "GGUF export supports Llama, Qwen2.5, Qwen3 and Gemma 3 models";
+    let supported = "GGUF export supports Llama, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 models";
     if gemma3::is_gemma3(config) {
         return gemma3_model(config);
     }
     if super::gemma4::is_gemma4(config) {
         return Err(format!("the model is Gemma4ForCausalLM. {supported}"));
     }
-    if super::qwen3_5::is_qwen3_5(config) {
-        return Err(format!("the model is Qwen3_5ForCausalLM. {supported}"));
+    if let Some(arch) = qwen3_5::arch(config) {
+        return match qwen3_5::has_experts(config) {
+            true => Err(format!("the model is {arch}. {supported}")),
+            false => qwen3_5_model(config),
+        };
     }
     if super::muse_glimmer::is_muse_glimmer(config) {
         return Err(format!("the model is a Muse Glimmer. {supported}"));
@@ -375,19 +465,20 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
     let arch = c.kind.arch();
     // llama.cpp does not load a file without it. These are what transformers
     // takes for a config that does not say.
-    let default = match c.kind {
+    let default = match &c.kind {
         Kind::Llama { .. } => 2048,
         Kind::Qwen2 | Kind::Qwen3 => 32768,
         Kind::Gemma3 { .. } => gemma3::POSITIONS,
+        Kind::Qwen3_5(_) => qwen3_5::POSITIONS,
     };
     let context = context.map_or(default, |n| n as u64);
-    let mut meta = vec![
-        ("general.architecture".into(), Value::Str(arch.into())),
-        // llama.cpp's `LLAMA_FTYPE_MOSTLY_F16`.
-        ("general.file_type".into(), Value::U32(1)),
-    ];
+    let mut meta = vec![("general.architecture".into(), Value::Str(arch.into()))];
     let window = match c.kind {
         Kind::Gemma3 { window, .. } => Some(window),
+        _ => None,
+    };
+    let hybrid = match &c.kind {
+        Kind::Qwen3_5(h) => Some(h),
         _ => None,
     };
     let counts = [
@@ -399,9 +490,18 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
         ("attention.head_count_kv", Some(c.kv_heads)),
         ("attention.key_length", Some(c.head)),
         ("attention.value_length", Some(c.head)),
-        ("rope.dimension_count", Some(c.head)),
+        (
+            "rope.dimension_count",
+            Some(hybrid.map_or(c.head, |h| h.rotary)),
+        ),
         ("vocab_size", Some(c.vocab)),
         ("attention.sliding_window", window),
+        ("full_attention_interval", hybrid.map(|h| h.every)),
+        ("ssm.conv_kernel", hybrid.map(|h| h.conv)),
+        ("ssm.group_count", hybrid.map(|h| h.key[0])),
+        ("ssm.state_size", hybrid.map(|h| h.key[1])),
+        ("ssm.time_step_rank", hybrid.map(|h| h.value[0])),
+        ("ssm.inner_size", hybrid.map(|h| h.value[0] * h.value[1])),
     ];
     for (key, n) in counts {
         let Some(n) = n else { continue };
@@ -424,6 +524,19 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
             format!("{arch}.rope.scaling.factor"),
             Value::F32(factor as f32),
         ));
+    }
+    if let Some(h) = hybrid {
+        let recurrent = h.full.iter().map(|full| !full).collect();
+        meta.extend([
+            (
+                format!("{arch}.attention.recurrent_layers"),
+                Value::Bools(recurrent),
+            ),
+            (
+                format!("{arch}.rope.dimension_sections"),
+                Value::I32s(h.sections.clone()),
+            ),
+        ]);
     }
     Ok(meta)
 }
@@ -506,15 +619,16 @@ fn byte_level_meta(b: ByteLevel, len: usize) -> Result<Metadata, String> {
         Split::Gpt2 { digits: true } => "smollm",
         Split::Qwen2 => "qwen2",
         Split::Llama3 => "llama-bpe",
+        Split::Qwen35 => "qwen35",
         Split::Whole | Split::Metaspace { .. } => {
             return Err(
                 "GGUF export does not support a byte-level BPE without a word split".into(),
             );
         }
-        Split::Groups | Split::Qwen35 | Split::Cased | Split::Nemotron3 => {
+        Split::Groups | Split::Cased | Split::Nemotron3 => {
             return Err(
-                "GGUF export does not support the word split of MiniCPM5, Qwen 3.5, Muse Glimmer \
-                 and Nemotron 3"
+                "GGUF export does not support the word split of MiniCPM5, Muse Glimmer and \
+                 Nemotron 3"
                     .into(),
             );
         }
@@ -670,18 +784,84 @@ const GEMMA3_NORMS: [(&str, &str); 4] = [
     ("post_feedforward_layernorm.weight", "post_ffw_norm.weight"),
 ];
 
+/// The names of the tensors in a Qwen 3.5's layer with a Gated DeltaNet that
+/// have one tensor each in the other file. The norms and the MLP are named as in
+/// [`LAYER`] but for the second norm.
+const DELTA: [(&str, &str); 5] = [
+    ("linear_attn.A_log", "ssm_a"),
+    ("linear_attn.dt_bias", "ssm_dt.bias"),
+    ("linear_attn.conv1d.weight", "ssm_conv1d.weight"),
+    ("linear_attn.norm.weight", "ssm_norm.weight"),
+    ("linear_attn.out_proj.weight", "ssm_out.weight"),
+];
+
 /// A tensor of the GGUF file and what it is made of.
 struct Want {
-    /// The names in Hugging Face's file and in this one.
-    hf: String,
     gguf: String,
-    /// The shape in Hugging Face's file.
     shape: Vec<usize>,
-    order: Option<Order>,
-    /// The tensor holds `1 + w` in place of a value `w`.
-    plus_one: bool,
-    /// How few bits a value may have.
-    finest: Stored,
+    /// Whether it is f32 whatever the matrices are.
+    f32: bool,
+    /// The tensors of Hugging Face's file whose rows it has, one after another.
+    parts: Vec<Piece>,
+}
+
+/// A tensor in Hugging Face's file: its name, its shape and what becomes of it.
+struct Piece {
+    hf: String,
+    shape: Vec<usize>,
+    change: Change,
+}
+
+/// What a tensor has here that it does not have in Hugging Face's file.
+#[derive(Clone, Debug, Default)]
+struct Change {
+    /// Its rows in another order.
+    rows: Option<Order>,
+    /// Its columns in another order.
+    cols: Option<Order>,
+    /// Another value for each value.
+    value: Option<fn(f32) -> f32>,
+}
+
+impl Change {
+    fn rows(rows: Option<Order>) -> Change {
+        Change {
+            rows,
+            ..Change::default()
+        }
+    }
+
+    fn value(value: fn(f32) -> f32) -> Change {
+        Change {
+            value: Some(value),
+            ..Change::default()
+        }
+    }
+
+    fn apply<'a>(&self, mut x: Cow<'a, [f32]>) -> Cow<'a, [f32]> {
+        if let Some(order) = &self.rows {
+            x = order.apply(&x).into();
+        }
+        if let Some(order) = &self.cols {
+            x = order.apply_cols(&x).into();
+        }
+        if let Some(f) = self.value {
+            x.to_mut().iter_mut().for_each(|x| *x = f(*x));
+        }
+        x
+    }
+
+    /// The matrix `x` as it is in Hugging Face's file. No matrix has another
+    /// value.
+    fn undo(&self, mut x: Vec<f32>) -> Vec<f32> {
+        if let Some(order) = &self.rows {
+            x = order.inverse().apply(&x);
+        }
+        if let Some(order) = &self.cols {
+            x = order.inverse().apply_cols(&x);
+        }
+        x
+    }
 }
 
 /// The rows of a matrix in another order than in Hugging Face's file: for
@@ -700,6 +880,18 @@ impl Order {
         Order(from.collect())
     }
 
+    /// The rows of the value heads of a Gated DeltaNet with `width` rows each,
+    /// after `before` rows that stay: the first head of each of the `keys` key
+    /// heads, then the second of each. `None` if each key head has only one.
+    fn heads(before: usize, keys: usize, values: usize, width: usize) -> Option<Order> {
+        let each = values / keys;
+        let from = (0..values * width).map(|r| {
+            let (head, row) = (r / width, r % width);
+            before + (head % keys * each + head / keys) * width + row
+        });
+        (each > 1).then(|| Order((0..before).chain(from).collect()))
+    }
+
     /// `x`, in the order of Hugging Face's file, in this one.
     fn apply(&self, x: &[f32]) -> Vec<f32> {
         let cols = x.len() / self.0.len();
@@ -710,29 +902,36 @@ impl Order {
         out
     }
 
-    /// The other way round from [`Order::apply`].
-    fn undo(&self, x: &[f32]) -> Vec<f32> {
+    /// [`Order::apply`] for the columns of `x`.
+    fn apply_cols(&self, x: &[f32]) -> Vec<f32> {
+        (x.chunks(self.0.len()))
+            .flat_map(|row| self.0.iter().map(|&i| row[i]))
+            .collect()
+    }
+
+    /// The order that takes this one back.
+    fn inverse(&self) -> Order {
         let mut from = vec![0; self.0.len()];
         for (i, &j) in self.0.iter().enumerate() {
             from[j] = i;
         }
-        Order(from).apply(x)
+        Order(from)
     }
 }
 
 /// The tensors of the GGUF file of the model `c`, from `tensors`, the
 /// model's tensors under Hugging Face's names, which must be exactly those
-/// that the config gives the model and of the shapes it gives them.
+/// that the config gives the model and of the shapes it gives them. The values
+/// of a matrix have as few bits as those of `finest`.
 fn model_tensors<'a, 'b: 'a>(
     c: &Model,
     tensors: &'a [Out<'b>],
+    finest: Stored,
     small: Option<&'a Small<'b>>,
 ) -> Result<Vec<Tensor<'a>>, String> {
     let want = wants(c);
-    if let Some(t) = tensors
-        .iter()
-        .find(|t| !want.iter().any(|w| w.hf == t.name))
-    {
+    let named = |name: &str| want.iter().flat_map(|w| &w.parts).any(|p| p.hf == name);
+    if let Some(t) = tensors.iter().find(|t| !named(&t.name)) {
         let model = c.kind.name();
         return Err(format!(
             "`{}` is not a tensor of a {model} model with this config",
@@ -741,57 +940,57 @@ fn model_tensors<'a, 'b: 'a>(
     }
     let mut out = Vec::with_capacity(want.len() + 1);
     for w in want {
-        let t = (tensors.iter().find(|t| t.name == w.hf))
-            .ok_or_else(|| format!("the model has no tensor `{}`", w.hf))?;
-        if t.shape != w.shape {
-            return Err(format!(
-                "`{}` is {:?}, and the config gives it {:?}",
-                w.hf, t.shape, w.shape
-            ));
+        let mut parts = Vec::with_capacity(w.parts.len());
+        for Piece { hf, shape, change } in w.parts {
+            let t = (tensors.iter().find(|t| t.name == hf))
+                .ok_or_else(|| format!("the model has no tensor `{hf}`"))?;
+            if t.shape != shape {
+                return Err(format!(
+                    "`{hf}` is {:?}, and the config gives it {shape:?}",
+                    t.shape
+                ));
+            }
+            let changed = |t: &'a Out<'b>, change: Change| -> Values<'a> {
+                Box::new(move || Ok(change.apply((t.data)()?)))
+            };
+            let of = |list: &'a [Out<'b>]| list.iter().find(|t| t.name == hf);
+            let learned = small.and_then(|s| Some((of(&s.base)?, of(&s.reads)?)));
+            let learned = learned.map(|(base, reads)| {
+                // LoRA reads the input, which goes by the columns.
+                let cols = Change {
+                    cols: change.cols.clone(),
+                    ..Change::default()
+                };
+                (changed(base, change.clone()), changed(reads, cols))
+            });
+            parts.push(Part {
+                rows: shape[0],
+                values: changed(t, change.clone()),
+                learned,
+                from: hf,
+                change,
+            });
         }
-        let changed = |t: &'a Out<'b>| -> Values<'a> {
-            let (order, plus_one) = (w.order.clone(), w.plus_one);
-            Box::new(move || {
-                let mut x = (t.data)()?;
-                if let Some(order) = &order {
-                    x = order.apply(&x).into();
-                }
-                if plus_one {
-                    x.to_mut().iter_mut().for_each(|w| *w += 1.0);
-                }
-                Ok(x)
-            })
-        };
-        let of = |list: &'a [Out<'b>]| list.iter().find(|t| t.name == w.hf);
-        let learned = small.and_then(|s| Some((of(&s.base)?, of(&s.reads)?)));
-        let learned = learned.map(|(base, reads)| {
-            let reads: Values = Box::new(move || (reads.data)());
-            (changed(base), reads)
-        });
-        let finest = match w.finest {
-            Stored::Q5_0 if small.is_none() => Stored::F16,
-            finest => finest,
-        };
         out.push(Tensor {
             name: w.gguf,
-            values: changed(t),
-            learned,
             shape: w.shape,
-            from: w.hf,
-            order: w.order,
-            finest,
+            finest: if w.f32 { Stored::F32 } else { finest },
+            parts,
         });
     }
-    if let Kind::Llama { scaling: Some(r) } = c.kind {
-        let factors = rope_factors(&r, c.theta, c.head as usize);
+    if let Kind::Llama { scaling: Some(r) } = &c.kind {
+        let factors = rope_factors(r, c.theta, c.head as usize);
         out.push(Tensor {
             name: "rope_freqs.weight".into(),
             shape: vec![factors.len()],
-            from: String::new(),
-            order: None,
             finest: Stored::F32,
-            values: Box::new(move || Ok(factors.clone().into())),
-            learned: None,
+            parts: vec![Part {
+                from: String::new(),
+                rows: factors.len(),
+                change: Change::default(),
+                values: Box::new(move || Ok(factors.clone().into())),
+                learned: None,
+            }],
         });
     }
     Ok(out)
@@ -804,10 +1003,15 @@ fn wants(c: &Model) -> Vec<Want> {
     let (q, kv) = (heads * hs, kv_heads * hs);
     let llama = matches!(c.kind, Kind::Llama { .. });
     let qwen2 = matches!(c.kind, Kind::Qwen2);
-    let gemma3 = matches!(c.kind, Kind::Gemma3 { .. });
-    // For each tensor: its name in each file, its shape and, for Llama's
-    // queries and keys, the heads whose rows are reordered.
+    let hybrid = match &c.kind {
+        Kind::Qwen3_5(h) => Some(h),
+        _ => None,
+    };
+    // For each tensor: its shape and, for Llama's queries and keys, the heads
+    // whose rows are reordered.
     let layer_shape = |name: &str| match name {
+        // The other half of a Qwen 3.5's queries is the gate of the output.
+        "self_attn.q_proj.weight" if hybrid.is_some() => Some((vec![2 * q, d], None)),
         "self_attn.q_proj.weight" => Some((vec![q, d], llama.then_some(heads))),
         "self_attn.k_proj.weight" => Some((vec![kv, d], llama.then_some(kv_heads))),
         "self_attn.v_proj.weight" => Some((vec![kv, d], None)),
@@ -822,61 +1026,147 @@ fn wants(c: &Model) -> Vec<Want> {
         name if name.ends_with("layernorm.weight") => Some((vec![d], None)),
         _ => None,
     };
+    // Those of Gemma and Qwen 3.5 scale by 1 + w. The norm of a Gated DeltaNet
+    // is not among them.
+    let plus_one = matches!(c.kind, Kind::Gemma3 { .. } | Kind::Qwen3_5(_));
     let norm = |name: &str| name.ends_with("layernorm.weight");
-    let layer: Vec<_> = match gemma3 {
-        true => (GEMMA3_NORMS.into_iter())
+    let layer: Vec<_> = match &c.kind {
+        Kind::Gemma3 { .. } => (GEMMA3_NORMS.into_iter())
             .chain(LAYER.into_iter().filter(|t| !norm(t.0)))
             .collect(),
-        false => LAYER.to_vec(),
+        _ => LAYER.to_vec(),
     };
-    let mut want = vec![(
+    let one = |hf: String, gguf: String, shape: Vec<usize>, change: Change| Want {
+        gguf,
+        f32: shape.len() == 1,
+        parts: vec![Piece {
+            hf,
+            shape: shape.clone(),
+            change,
+        }],
+        shape,
+    };
+    let plain = |hf: String, gguf: String, shape: Vec<usize>, heads: Option<usize>| {
+        let change = match shape.len() == 1 && plus_one {
+            true => Change::value(|w| w + 1.0),
+            false => Change::rows(heads.map(|heads| Order::rope(shape[0], heads))),
+        };
+        one(hf, gguf, shape, change)
+    };
+    let mut want = vec![plain(
         "model.embed_tokens.weight".into(),
         "token_embd.weight".into(),
         vec![v, d],
         None,
     )];
-    for l in 0..c.layers {
+    for l in 0..c.layers as usize {
+        let delta = hybrid.filter(|h| !h.full[l]);
         for &(hf, gguf) in &layer {
-            if let Some((shape, permute)) = layer_shape(hf) {
-                want.push((
+            if delta.is_some() && hf.starts_with("self_attn.") {
+                continue;
+            }
+            let gguf = match gguf {
+                "ffn_norm.weight" if hybrid.is_some() => "post_attention_norm.weight",
+                name => name,
+            };
+            if let Some((shape, heads)) = layer_shape(hf) {
+                want.push(plain(
                     format!("model.layers.{l}.{hf}"),
                     format!("blk.{l}.{gguf}"),
                     shape,
-                    permute,
+                    heads,
                 ));
             }
         }
+        if let Some(h) = delta {
+            want.extend(delta_wants(h, l, d, &one));
+        }
     }
-    want.push((
+    want.push(plain(
         "model.norm.weight".into(),
         "output_norm.weight".into(),
         vec![d],
         None,
     ));
     if !c.tied {
-        want.push((
+        want.push(plain(
             "lm_head.weight".into(),
             "output.weight".into(),
             vec![v, d],
             None,
         ));
     }
-    want.into_iter()
-        .map(
-            |(hf, gguf, shape, heads): (String, String, Vec<usize>, _)| Want {
-                hf,
-                gguf,
-                order: heads.map(|heads| Order::rope(shape[0], heads)),
-                // Gemma's norms, which are its only vectors.
-                plus_one: gemma3 && shape.len() == 1,
-                finest: match shape.len() {
-                    1 => Stored::F32,
-                    _ => Stored::Q5_0,
-                },
-                shape,
-            },
-        )
-        .collect()
+    want
+}
+
+/// The tensors of the Gated DeltaNet of layer `l`, which reads and writes `d`
+/// channels. `one` makes one of a single tensor.
+fn delta_wants(
+    h: &Hybrid,
+    l: usize,
+    d: usize,
+    one: &dyn Fn(String, String, Vec<usize>, Change) -> Want,
+) -> Vec<Want> {
+    let [[nk, hk], [nv, hv]] = [h.key, h.value].map(|x| x.map(|n| n as usize));
+    let (qk, vc, conv) = (2 * nk * hk, nv * hv, h.conv as usize);
+    let heads = |before, width| Order::heads(before, nk, nv, width);
+    let mut want: Vec<Want> = (DELTA.into_iter())
+        .map(|(hf, gguf)| {
+            let (shape, change) = match gguf {
+                "ssm_a" => (
+                    vec![nv],
+                    // In f64, whose rounding to f32 is the nearest value.
+                    Change {
+                        value: Some(|x| -f64::from(x).exp() as f32),
+                        ..Change::rows(heads(0, 1))
+                    },
+                ),
+                "ssm_dt.bias" => (vec![nv], Change::rows(heads(0, 1))),
+                "ssm_conv1d.weight" => (vec![qk + vc, 1, conv], Change::rows(heads(qk, hv))),
+                "ssm_norm.weight" => (vec![hv], Change::default()),
+                _ => (
+                    vec![d, vc],
+                    Change {
+                        cols: heads(0, hv),
+                        ..Change::default()
+                    },
+                ),
+            };
+            let (hf, gguf) = (format!("model.layers.{l}.{hf}"), format!("blk.{l}.{gguf}"));
+            let mut want = one(hf, gguf, shape, change);
+            if want.shape.len() == 3 {
+                // llama.cpp has no axis of 1 there and reads it in f32.
+                want.shape.remove(1);
+                want.f32 = true;
+            }
+            want
+        })
+        .collect();
+    // Two matrices that read the same input are one.
+    for (gguf, parts) in [
+        (
+            "attn_qkv_gate",
+            [("in_proj_qkv", qk, vc, hv), ("in_proj_z", 0, vc, hv)],
+        ),
+        (
+            "ssm_beta_alpha",
+            [("in_proj_b", 0, nv, 1), ("in_proj_a", 0, nv, 1)],
+        ),
+    ] {
+        want.push(Want {
+            gguf: format!("blk.{l}.{gguf}.weight"),
+            shape: vec![parts.iter().map(|p| p.1 + p.2).sum(), d],
+            f32: false,
+            parts: (parts.into_iter())
+                .map(|(hf, before, rows, width)| Piece {
+                    hf: format!("model.layers.{l}.linear_attn.{hf}.weight"),
+                    shape: vec![before + rows, d],
+                    change: Change::rows(heads(before, width)),
+                })
+                .collect(),
+        });
+    }
+    want
 }
 
 /// Whether every finite value of `x` stays finite in f16.
@@ -912,6 +1202,7 @@ enum Value {
     U32(u32),
     F32(f32),
     Bool(bool),
+    Bools(Vec<bool>),
     Str(String),
     I32s(Vec<i32>),
     F32s(Vec<f32>),
@@ -925,6 +1216,8 @@ enum Stored {
     F16 = 1,
     Q4_0 = 2,
     Q5_0 = 6,
+    Q8_0 = 8,
+    Bf16 = 30,
 }
 
 impl Stored {
@@ -932,71 +1225,120 @@ impl Stored {
     fn bytes(self, n: usize) -> usize {
         match self {
             Stored::F32 => 4 * n,
-            Stored::F16 => 2 * n,
+            Stored::F16 | Stored::Bf16 => 2 * n,
             Stored::Q4_0 => n / QBLOCK * 18,
             Stored::Q5_0 => n / QBLOCK * 22,
+            Stored::Q8_0 => n / QBLOCK * 34,
+        }
+    }
+
+    /// Whether the values are in blocks with a scale.
+    fn in_blocks(self) -> bool {
+        matches!(self, Stored::Q4_0 | Stored::Q5_0 | Stored::Q8_0)
+    }
+
+    /// The lowest code of a block.
+    fn lowest(self) -> f32 {
+        match self {
+            Stored::Q4_0 => -8.0,
+            Stored::Q5_0 => -16.0,
+            _ => -127.0,
+        }
+    }
+
+    /// The highest one.
+    fn highest(self) -> f32 {
+        match self {
+            Stored::Q8_0 => 127.0,
+            kind => -kind.lowest() - 1.0,
         }
     }
 }
 
-/// A tensor to write: its name, its shape with the outermost axis first, its
-/// name in Hugging Face's file and its row-major values.
+/// A tensor to write: its name, its shape with the outermost axis first and
+/// its row-major values, which are those of its parts one after another.
 struct Tensor<'a> {
     name: String,
     shape: Vec<usize>,
-    from: String,
-    /// The order of its rows if it is another one than there.
-    order: Option<Order>,
     /// How few bits a value may have. [`Tensor::stored`] says how many it has.
     finest: Stored,
+    parts: Vec<Part<'a>>,
+}
+
+/// Rows of a tensor that are one tensor in Hugging Face's file.
+struct Part<'a> {
+    /// Its name there.
+    from: String,
+    /// The number of rows.
+    rows: usize,
+    /// What became of the values.
+    change: Change,
     values: Values<'a>,
     /// For a tensor that LoRA adapted in a small file, its values without what
     /// LoRA learned and the `a` of the update.
     learned: Option<(Values<'a>, Values<'a>)>,
 }
 
-impl Tensor<'_> {
-    /// How the tensor with the values `x` is stored. A matrix is in blocks if
-    /// it may be and its rows are whole ones: in Q4_0 if that holds the values
-    /// exactly, as those of q4 weights without an update, or else in Q5_0.
-    /// See [`Small`].
-    fn stored(&self, x: &[f32]) -> Stored {
-        let cols = self.shape[self.shape.len() - 1];
+impl<'a> Tensor<'a> {
+    fn cols(&self) -> usize {
+        self.shape[self.shape.len() - 1]
+    }
+
+    /// The values of each part.
+    fn values(&self) -> io::Result<Vec<Cow<'a, [f32]>>> {
+        self.parts.iter().map(|p| (p.values)()).collect()
+    }
+
+    /// How the tensor whose parts have the values `x` is stored. A matrix is in
+    /// blocks if it may be and its rows are whole ones: where Q5_0 may be, in
+    /// Q4_0 if that holds the values exactly, as those of q4 weights without an
+    /// update. See [`Small`].
+    fn stored(&self, x: &[Cow<[f32]>]) -> Stored {
         match self.finest {
-            Stored::F32 => Stored::F32,
-            _ if !fits_f16(x) => Stored::F32,
-            Stored::Q5_0 if cols.is_multiple_of(QBLOCK) => match self.learned {
-                None if on_q4(x) => Stored::Q4_0,
-                _ => Stored::Q5_0,
-            },
-            _ => Stored::F16,
+            Stored::F32 | Stored::Bf16 => self.finest,
+            _ if !x.iter().all(|x| fits_f16(x)) => Stored::F32,
+            Stored::Q5_0 | Stored::Q8_0 if !self.cols().is_multiple_of(QBLOCK) => Stored::F16,
+            Stored::Q5_0
+                if self.parts.iter().all(|p| p.learned.is_none()) && x.iter().all(|x| on_q4(x)) =>
+            {
+                Stored::Q4_0
+            }
+            finest => finest,
         }
     }
 
     /// How the tensor is stored and its bytes, without padding.
     fn encode(&self) -> io::Result<(Stored, Vec<u8>)> {
-        let x = (self.values)()?;
-        debug_assert_eq!(x.len(), self.shape.iter().product::<usize>());
-        let kind = self.stored(&x);
-        if let Stored::Q4_0 | Stored::Q5_0 = kind {
-            let cols = self.shape[self.shape.len() - 1];
-            let bytes = match &self.learned {
-                Some((base, reads)) => Rounding::new(kind, &reads()?, cols).matrix(&x, &base()?),
-                None => Rounding::new(kind, &[], cols).matrix(&x, &x),
-            };
-            return Ok((kind, bytes));
+        let values = self.values()?;
+        let all: usize = self.shape.iter().product();
+        debug_assert_eq!(values.iter().map(|x| x.len()).sum::<usize>(), all);
+        let kind = self.stored(&values);
+        let mut out = Vec::with_capacity(padded(kind.bytes(all)));
+        for (x, part) in values.into_iter().zip(&self.parts) {
+            if kind.in_blocks() {
+                let cols = self.cols();
+                out.extend(match &part.learned {
+                    Some((base, reads)) => {
+                        Rounding::new(kind, &reads()?, cols).matrix(&x, &base()?)
+                    }
+                    None => Rounding::new(kind, &[], cols).matrix(&x, &x),
+                });
+                continue;
+            }
+            let (size, start) = (kind.bytes(1), out.len());
+            out.resize(start + x.len() * size, 0);
+            in_parallel(
+                x.chunks(PART).zip(out[start..].chunks_mut(PART * size)),
+                |(x, out)| match kind {
+                    Stored::F32 => (x.iter().zip(out.as_chunks_mut().0))
+                        .for_each(|(x, out)| *out = x.to_le_bytes()),
+                    Stored::Bf16 => (x.iter().zip(out.as_chunks_mut().0))
+                        .for_each(|(&x, out)| *out = to_bf16(x).to_le_bytes()),
+                    _ => (x.iter().zip(out.as_chunks_mut().0))
+                        .for_each(|(&x, out)| *out = to_f16(x).to_le_bytes()),
+                },
+            );
         }
-        let size = kind.bytes(1);
-        let mut out = vec![0; x.len() * size];
-        in_parallel(
-            x.chunks(PART).zip(out.chunks_mut(PART * size)),
-            |(x, out)| match kind {
-                Stored::F16 => (x.iter().zip(out.as_chunks_mut().0))
-                    .for_each(|(&x, out)| *out = to_f16(x).to_le_bytes()),
-                _ => (x.iter().zip(out.as_chunks_mut().0))
-                    .for_each(|(x, out)| *out = x.to_le_bytes()),
-            },
-        );
         Ok((kind, out))
     }
 }
@@ -1083,31 +1425,37 @@ impl Rounding {
     }
 
     fn row(&self, x: &[f32], base: &[f32], out: &mut [u8]) {
-        let half = if self.kind == Stored::Q4_0 { 8.0 } else { 16.0 };
+        let (low, high) = (self.kind.lowest(), self.kind.highest());
         let mut errors = vec![0f32; self.rank];
         let blocks = x.chunks(QBLOCK).zip(base.chunks(QBLOCK));
         for (k, ((x, base), out)) in blocks
             .zip(out.chunks_mut(self.kind.bytes(QBLOCK)))
             .enumerate()
         {
-            let scale = block_scale(x, base, half);
-            let mut codes = [0u8; QBLOCK];
+            let scale = block_scale(x, base, self.kind);
+            let mut codes = [0f32; QBLOCK];
             for (i, (&x, code)) in x.iter().zip(&mut codes).enumerate() {
                 let j = k * QBLOCK + i;
                 let a = &self.a[j * self.rank..][..self.rank];
                 let sum: f32 = a.iter().zip(&errors).map(|(a, e)| a * e).sum();
                 let want = x - sum * self.over[j];
                 let q = if scale == 0.0 { 0.0 } else { want / scale };
-                let q = (q + 0.5).floor().clamp(-half, half - 1.0);
-                *code = (q + half) as u8;
+                let q = (q + 0.5).floor().clamp(low, high);
+                *code = q;
                 let error = q * scale - x;
                 errors.iter_mut().zip(a).for_each(|(e, a)| *e += error * a);
+            }
+            out[..2].copy_from_slice(&to_f16(scale).to_le_bytes());
+            if self.kind == Stored::Q8_0 {
+                let codes = codes.iter().map(|&q| q as i8 as u8);
+                out[2..].iter_mut().zip(codes).for_each(|(o, c)| *o = c);
+                continue;
             }
             // As ggml packs them: the scale, for Q5_0 the high bits of the
             // codes, then byte `i` with the low bits of code `i` and above
             // them those of code `i + 16`.
+            let codes = codes.map(|q| (q - low) as u8);
             let (head, low) = out.split_at_mut(out.len() - QBLOCK / 2);
-            head[..2].copy_from_slice(&to_f16(scale).to_le_bytes());
             if self.kind == Stored::Q5_0 {
                 let high = (codes.iter().enumerate())
                     .fold(0u32, |bits, (i, &c)| bits | u32::from(c >> 4) << i);
@@ -1120,21 +1468,29 @@ impl Rounding {
     }
 }
 
-/// The scale of a block with codes from `-half` to `half - 1` that holds `x`,
-/// which is `base` without what LoRA learned. It is the one that holds `base`
-/// if that lies on the grid of a q4 block and `x` is not out of its range.
-fn block_scale(x: &[f32], base: &[f32], half: f32) -> f32 {
-    // The value of largest magnitude gets the code `-half`, as in ggml and in
-    // frugl's q4.
+/// The scale of a block of `kind` that holds `x`, which is `base` without what
+/// LoRA learned. It is the one that holds `base` if that lies on the grid of a
+/// frozen block and `x` is not out of its range.
+fn block_scale(x: &[f32], base: &[f32], kind: Stored) -> f32 {
+    let (low, high) = (kind.lowest(), kind.highest());
+    // The value of largest magnitude gets the lowest code, as in ggml and in
+    // frugl's q4. Q8_0 has a code for it on both sides and a scale above 0.
     let own = |x: &[f32]| {
         let top = x
             .iter()
             .fold(0f32, |m, &x| if x.abs() > m.abs() { x } else { m });
-        f16_to_f32(to_f16(top / -half))
+        let top = if kind == Stored::Q8_0 {
+            -top.abs()
+        } else {
+            top
+        };
+        f16_to_f32(to_f16(top / low))
     };
     let scale = own(base);
-    let on_grid = |b: &f32| (b / scale) % (half / 8.0) == 0.0;
-    let in_range = |x: &f32| (-half - 1.0..=half).contains(&(x / scale));
+    // The codes of a frozen q4 block are every second one of Q5_0.
+    let step = if kind == Stored::Q5_0 { 2.0 } else { 1.0 };
+    let on_grid = |b: &f32| (b / scale) % step == 0.0;
+    let in_range = |x: &f32| (low - 1.0..=high + 1.0).contains(&(x / scale));
     match scale != 0.0 && base.iter().all(on_grid) && x.iter().all(in_range) {
         true => scale,
         false => own(x),
@@ -1170,7 +1526,7 @@ fn write(
     let pipe = w.rewind().is_err();
     if pipe {
         for (t, kind) in tensors.iter().zip(&mut kinds) {
-            *kind = t.stored(&(t.values)()?);
+            *kind = t.stored(&t.values()?);
         }
     }
     w.write_all(&header(meta, tensors, &places(&kinds)))?;
@@ -1201,8 +1557,9 @@ fn header(meta: &[(String, Value)], tensors: &[Tensor], places: &[(Stored, u64)]
             Value::U32(_) => (4, None),
             Value::F32(_) => (6, None),
             Value::Bool(_) => (7, None),
+            Value::Bools(v) => (9, Some((7u32, v.len()))),
             Value::Str(_) => (8, None),
-            Value::I32s(v) => (9, Some((5u32, v.len()))),
+            Value::I32s(v) => (9, Some((5, v.len()))),
             Value::F32s(v) => (9, Some((6, v.len()))),
             Value::Strs(v) => (9, Some((8, v.len()))),
         };
@@ -1215,6 +1572,7 @@ fn header(meta: &[(String, Value)], tensors: &[Tensor], places: &[(Stored, u64)]
             Value::U32(n) => head.extend(n.to_le_bytes()),
             Value::F32(x) => head.extend(x.to_le_bytes()),
             Value::Bool(b) => head.push(*b as u8),
+            Value::Bools(v) => head.extend(v.iter().map(|&b| b as u8)),
             Value::Str(s) => string(&mut head, s),
             Value::I32s(v) => v.iter().for_each(|n| head.extend(n.to_le_bytes())),
             Value::F32s(v) => v.iter().for_each(|x| head.extend(x.to_le_bytes())),
@@ -1249,7 +1607,6 @@ fn padded(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::borrow::Cow;
 
     /// A GGUF file read back: its metadata, and for each tensor its name,
     /// axes, type and data.
@@ -1315,6 +1672,7 @@ mod tests {
                 9 => match (r.u32(), r.u64()) {
                     (5, n) => Value::I32s((0..n).map(|_| r.u32() as i32).collect()),
                     (6, n) => Value::F32s((0..n).map(|_| f32::from_bits(r.u32())).collect()),
+                    (7, n) => Value::Bools(r.take(n as usize).iter().map(|&b| b == 1).collect()),
                     (8, n) => Value::Strs((0..n).map(|_| r.string()).collect()),
                     (k, _) => panic!("an array of type {k}"),
                 },
@@ -1332,7 +1690,14 @@ mod tests {
         let (mut tensors, mut end) = (Vec::new(), start);
         for (name, dims, kind, offset) in infos {
             assert_eq!(offset % 32, 0, "{name}");
-            let kinds = [Stored::F32, Stored::F16, Stored::Q4_0, Stored::Q5_0];
+            let kinds = [
+                Stored::F32,
+                Stored::F16,
+                Stored::Q4_0,
+                Stored::Q5_0,
+                Stored::Q8_0,
+                Stored::Bf16,
+            ];
             let stored = kinds.into_iter().find(|k| *k as u32 == kind).unwrap();
             let size = stored.bytes(dims.iter().product::<u64>() as usize);
             let from = start + offset as usize;
@@ -1356,6 +1721,28 @@ mod tests {
             .collect()
     }
 
+    fn bf16s(b: &[u8]) -> Vec<f32> {
+        b.chunks(2)
+            .map(|c| f32::from_le_bytes([0, 0, c[0], c[1]]))
+            .collect()
+    }
+
+    /// The matrix or vector `x` as a tensor of one part.
+    fn tensor(name: &str, shape: &[usize], finest: Stored, x: Vec<f32>) -> Tensor<'static> {
+        Tensor {
+            name: name.into(),
+            shape: shape.to_vec(),
+            finest,
+            parts: vec![Part {
+                from: String::new(),
+                rows: shape[0],
+                change: Change::default(),
+                values: Box::new(move || Ok(x.clone().into())),
+                learned: None,
+            }],
+        }
+    }
+
     #[test]
     fn writes_the_header_the_metadata_and_aligned_tensors() {
         let meta = vec![
@@ -1364,31 +1751,21 @@ mod tests {
             ("a.flag".to_string(), Value::Bool(true)),
             ("a.name".to_string(), Value::Str("é".into())),
             ("a.types".to_string(), Value::I32s(vec![1, -3])),
+            ("a.flags".to_string(), Value::Bools(vec![true, false, true])),
             ("a.scores".to_string(), Value::F32s(vec![0.0, -1.5])),
             (
                 "a.tokens".to_string(),
                 Value::Strs(vec!["x".into(), String::new()]),
             ),
         ];
-        let tensors = vec![
-            Tensor {
-                name: "m".into(),
-                shape: vec![2, 3],
-                from: String::new(),
-                order: None,
-                finest: Stored::F16,
-                values: Box::new(|| Ok(vec![1.0, -2.0, 0.5, 0.25, 65504.0, 0.0].into())),
-                learned: None,
-            },
-            Tensor {
-                name: "v".into(),
-                shape: vec![5],
-                from: String::new(),
-                order: None,
-                finest: Stored::F32,
-                values: Box::new(|| Ok(vec![0.1, 0.2, 0.3, 0.4, 1e10].into())),
-                learned: None,
-            },
+        let tensors = [
+            tensor(
+                "m",
+                &[2, 3],
+                Stored::F16,
+                vec![1.0, -2.0, 0.5, 0.25, 65504.0, 0.0],
+            ),
+            tensor("v", &[5], Stored::F32, vec![0.1, 0.2, 0.3, 0.4, 1e10]),
         ];
         let mut b = io::Cursor::new(Vec::new());
         write(&mut b, &meta, &tensors).unwrap();
@@ -1471,6 +1848,13 @@ mod tests {
                 110, 145, 179, 230
             ]
         );
+        assert_eq!(
+            bytes(Stored::Q8_0),
+            [
+                240, 35, 129, 22, 169, 62, 210, 103, 250, 141, 34, 181, 75, 222, 115, 6, 153, 46,
+                194, 87, 234, 127, 18, 165, 58, 206, 99, 246, 137, 30, 177, 71, 218, 111
+            ]
+        );
     }
 
     /// Weights of 16 rows of 512 values on the grid of q4, the `a` of an
@@ -1526,15 +1910,7 @@ mod tests {
         }
         let steps: Vec<f32> = (0..32).map(|i| (i % 16) as f32 - 8.0).collect();
         let scaled = |by: f32| steps.iter().map(|x| x * by + by - 1.0).collect::<Vec<_>>();
-        let tensor = |name: &str, x: Vec<f32>| Tensor {
-            name: name.into(),
-            shape: vec![1, 32],
-            from: String::new(),
-            order: None,
-            finest: Stored::Q5_0,
-            values: Box::new(move || Ok(x.clone().into())),
-            learned: None,
-        };
+        let tensor = |name: &str, x| tensor(name, &[1, 32], Stored::Q5_0, x);
         let tensors = [
             tensor("on the grid", steps.clone()),
             tensor("off it", scaled(1.1)),
@@ -1618,7 +1994,7 @@ mod tests {
             base: hf_tensors(&base),
             reads: hf_tensors(&reads),
         };
-        let held = write_gguf(&path, &dir, &hf_tensors(&list), Some(&small)).unwrap();
+        let held = write_gguf(&path, &dir, &hf_tensors(&list), Weights::Q4, Some(&small)).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.file_type"), &Value::U32(8));
         let version = f.get("general.quantization_version");
@@ -1654,7 +2030,7 @@ mod tests {
         let want: Vec<f32> = rows.iter().chain(&rows.map(|x| x + 8.)).copied().collect();
         let order = Order::rope(8, 2);
         assert_eq!(order.apply(&w), want);
-        assert_eq!(order.undo(&want), w);
+        assert_eq!(order.inverse().apply(&want), w);
     }
 
     #[test]
@@ -1767,7 +2143,7 @@ mod tests {
         let dir = model_dir("llama", LLAMA);
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         let u32_ = |key: &str| match f.get(key) {
             Value::U32(n) => *n,
@@ -1883,7 +2259,7 @@ mod tests {
         let dir = model_dir("qwen3", config);
         let list = hf_model([7, 8, 6, 16, 8, 8], true, false);
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("qwen3".into()));
         assert_eq!(f.get("qwen3.attention.key_length"), &Value::U32(8));
@@ -1894,6 +2270,169 @@ mod tests {
         assert_eq!((&qn.1[..], qn.2), (&[8][..], 0));
         assert_eq!(f16s(&f.tensor("output.weight").3), list[13].2);
         assert!(!f.tensors.iter().any(|t| t.0 == "rope_freqs.weight"));
+    }
+
+    /// A layer with a Gated DeltaNet of two key heads with two value heads each
+    /// and a layer with attention, as llama.cpp lays them out.
+    #[test]
+    fn writes_a_qwen3_5_model_with_the_key_heads_next_to_each_other() {
+        let config = r#"{"architectures": ["Qwen3_5ForCausalLM"], "model_type": "qwen3_5_text",
+            "hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 2,
+            "num_key_value_heads": 1, "head_dim": 16, "num_hidden_layers": 2,
+            "layer_types": ["linear_attention", "full_attention"],
+            "linear_conv_kernel_dim": 4, "linear_key_head_dim": 8, "linear_value_head_dim": 8,
+            "linear_num_key_heads": 2, "linear_num_value_heads": 4, "rms_norm_eps": 1e-06,
+            "rope_parameters": {"rope_type": "default", "rope_theta": 10000000,
+                "partial_rotary_factor": 0.5, "mrope_section": [2, 1, 1]},
+            "tie_word_embeddings": true, "vocab_size": 7}"#;
+        let dir = model_dir("qwen3_5", config);
+        let shapes: [(&str, &[usize]); 28] = [
+            ("embed_tokens.weight", &[7, 32]),
+            ("norm.weight", &[32]),
+            ("layers.0.input_layernorm.weight", &[32]),
+            ("layers.0.post_attention_layernorm.weight", &[32]),
+            ("layers.0.mlp.gate_proj.weight", &[64, 32]),
+            ("layers.0.mlp.up_proj.weight", &[64, 32]),
+            ("layers.0.mlp.down_proj.weight", &[32, 64]),
+            ("layers.0.linear_attn.A_log", &[4]),
+            ("layers.0.linear_attn.dt_bias", &[4]),
+            ("layers.0.linear_attn.conv1d.weight", &[64, 1, 4]),
+            ("layers.0.linear_attn.norm.weight", &[8]),
+            ("layers.0.linear_attn.out_proj.weight", &[32, 32]),
+            ("layers.0.linear_attn.in_proj_qkv.weight", &[64, 32]),
+            ("layers.0.linear_attn.in_proj_z.weight", &[32, 32]),
+            ("layers.0.linear_attn.in_proj_a.weight", &[4, 32]),
+            ("layers.0.linear_attn.in_proj_b.weight", &[4, 32]),
+            ("layers.1.input_layernorm.weight", &[32]),
+            ("layers.1.post_attention_layernorm.weight", &[32]),
+            ("layers.1.mlp.gate_proj.weight", &[64, 32]),
+            ("layers.1.mlp.up_proj.weight", &[64, 32]),
+            ("layers.1.mlp.down_proj.weight", &[32, 64]),
+            ("layers.1.self_attn.q_proj.weight", &[64, 32]),
+            ("layers.1.self_attn.k_proj.weight", &[16, 32]),
+            ("layers.1.self_attn.v_proj.weight", &[16, 32]),
+            ("layers.1.self_attn.o_proj.weight", &[32, 32]),
+            ("layers.1.self_attn.q_norm.weight", &[16]),
+            ("layers.1.self_attn.k_norm.weight", &[16]),
+            ("layers.1.unused", &[1]),
+        ];
+        let mut seed = 0;
+        let mut list: Vec<_> = shapes
+            .map(|(name, shape)| {
+                seed += 1;
+                let n = shape.iter().product::<usize>();
+                // bf16 holds them.
+                let values = (0..n).map(|i| ((i * 7 + seed) % 128) as f32 / 64.0);
+                (format!("model.{name}"), shape.to_vec(), values.collect())
+            })
+            .to_vec();
+        let path = dir.join("model.gguf");
+        let error = write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).err();
+        assert_eq!(
+            error.as_deref(),
+            Some("`model.layers.1.unused` is not a tensor of a Qwen 3.5 model with this config")
+        );
+        list.pop();
+        write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap();
+        let f = parse(&std::fs::read(&path).unwrap());
+        for (key, value) in [
+            ("general.architecture", Value::Str("qwen35".into())),
+            ("general.file_type", Value::U32(32)),
+            ("qwen35.rope.dimension_count", Value::U32(8)),
+            (
+                "qwen35.rope.dimension_sections",
+                Value::I32s(vec![2, 1, 1, 0]),
+            ),
+            (
+                "qwen35.attention.recurrent_layers",
+                Value::Bools(vec![true, false]),
+            ),
+            ("qwen35.full_attention_interval", Value::U32(4)),
+            ("qwen35.ssm.conv_kernel", Value::U32(4)),
+            ("qwen35.ssm.group_count", Value::U32(2)),
+            ("qwen35.ssm.state_size", Value::U32(8)),
+            ("qwen35.ssm.time_step_rank", Value::U32(4)),
+            ("qwen35.ssm.inner_size", Value::U32(32)),
+        ] {
+            assert_eq!(f.get(key), &value, "{key}");
+        }
+        assert_eq!(f.tensors.len(), 25);
+        let of = |name: &str| -> &[f32] {
+            let name = format!("model.layers.{name}");
+            &list.iter().find(|t| t.0 == name).unwrap().2
+        };
+        // Rows of `width` rows of `cols` values each in the order 0, 2, 1, 3.
+        let heads = |x: &[f32], n: usize| -> Vec<f32> {
+            let parts = [0, 2, 1, 3].map(|h| &x[h * n..][..n]);
+            parts.concat()
+        };
+        let a = f.tensor("blk.0.ssm_a");
+        assert_eq!((&a.1[..], a.2), (&[4][..], 0));
+        let exp = |x: &f32| -f64::from(*x).exp() as f32;
+        let want: Vec<f32> = of("0.linear_attn.A_log").iter().map(exp).collect();
+        assert_eq!(f32s(&a.3), heads(&want, 1));
+        let bias = f.tensor("blk.0.ssm_dt.bias");
+        assert_eq!(f32s(&bias.3), heads(of("0.linear_attn.dt_bias"), 1));
+        let conv = f.tensor("blk.0.ssm_conv1d.weight");
+        assert_eq!((&conv.1[..], conv.2), (&[4, 64][..], 0));
+        let x = of("0.linear_attn.conv1d.weight");
+        let want = [&x[..128], &heads(&x[128..], 32)[..]].concat();
+        assert_eq!(f32s(&conv.3), want);
+        // This norm scales by its weights and the others by 1 more.
+        let norm = f.tensor("blk.0.ssm_norm.weight");
+        assert_eq!(f32s(&norm.3), of("0.linear_attn.norm.weight"));
+        for (name, from) in [
+            ("blk.0.attn_norm.weight", "0.input_layernorm.weight"),
+            (
+                "blk.1.post_attention_norm.weight",
+                "1.post_attention_layernorm.weight",
+            ),
+            ("blk.1.attn_q_norm.weight", "1.self_attn.q_norm.weight"),
+        ] {
+            let want: Vec<f32> = of(from).iter().map(|w| w + 1.0).collect();
+            assert_eq!(f32s(&f.tensor(name).3), want, "{name}");
+        }
+        let gate = f.tensor("blk.0.attn_qkv_gate.weight");
+        assert_eq!((&gate.1[..], gate.2), (&[32, 96][..], 30));
+        let x = of("0.linear_attn.in_proj_qkv.weight");
+        let z = heads(of("0.linear_attn.in_proj_z.weight"), 8 * 32);
+        let want = [&x[..32 * 32], &heads(&x[32 * 32..], 8 * 32)[..], &z[..]].concat();
+        assert_eq!(bf16s(&gate.3), want);
+        let both = f.tensor("blk.0.ssm_beta_alpha.weight");
+        assert_eq!(&both.1[..], &[32, 8]);
+        let [b, a] = ["b", "a"].map(|n| of(&format!("0.linear_attn.in_proj_{n}.weight")));
+        assert_eq!(bf16s(&both.3), [heads(b, 32), heads(a, 32)].concat());
+        let out = f.tensor("blk.0.ssm_out.weight");
+        let x = of("0.linear_attn.out_proj.weight");
+        let want: Vec<f32> = x.chunks(32).flat_map(|row| heads(row, 8)).collect();
+        assert_eq!(bf16s(&out.3), want);
+        let q = f.tensor("blk.1.attn_q.weight");
+        assert_eq!(bf16s(&q.3), of("1.self_attn.q_proj.weight"));
+
+        // In blocks every matrix is where Hugging Face has it when it is read
+        // back, also those that share a tensor.
+        let base: Vec<_> = list.iter().filter(|t| t.1.len() == 2).cloned().collect();
+        for (weights, kind) in [(Weights::Q8, 8), (Weights::Q4, 6)] {
+            let small = Small {
+                base: hf_tensors(&base),
+                reads: Vec::new(),
+            };
+            let tensors = hf_tensors(&list);
+            let blocks = write_gguf(&path, &dir, &tensors, weights, Some(&small)).unwrap();
+            assert_eq!(blocks.len(), base.len());
+            let f = parse(&std::fs::read(&path).unwrap());
+            assert_eq!(f.tensor("blk.0.attn_qkv_gate.weight").2, kind);
+            let mut file = std::fs::File::open(&path).unwrap();
+            for b in &blocks {
+                let want = &list.iter().find(|t| t.0 == b.name).unwrap().2;
+                let off = b.read(&mut file).unwrap();
+                let off = off.iter().zip(want).map(|(y, x)| (y - x).abs());
+                let off = off.fold(0.0, f32::max);
+                let most = if weights == Weights::Q8 { 0.01 } else { 0.13 };
+                assert!(off < most, "{} {off}", b.name);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const GEMMA3: &str = r#"{"architectures": ["Gemma3ForCausalLM"], "hidden_size": 8,
@@ -1915,7 +2454,7 @@ mod tests {
             list.push((name, vec![8], vec![0.5; 8]));
         }
         let path = dir.join("model.gguf");
-        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("gemma3".into()));
         assert_eq!(f.get("gemma3.attention.sliding_window"), &Value::U32(16));
@@ -2023,7 +2562,7 @@ mod tests {
         let mut list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let path = dir.join("model.gguf");
         assert_eq!(
-            write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap_err(),
+            write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap_err(),
             "the model has no tensor `model.layers.0.self_attn.q_proj.bias`"
         );
         for (name, n) in [("q", 8), ("k", 4), ("v", 4)] {
@@ -2031,7 +2570,7 @@ mod tests {
             let name = format!("model.layers.0.self_attn.{name}_proj.bias");
             list.push((name, vec![n], bias));
         }
-        write_gguf(&path, &dir, &hf_tensors(&list), None).unwrap();
+        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
         let f = parse(&std::fs::read(&path).unwrap());
         assert_eq!(f.get("general.architecture"), &Value::Str("qwen2".into()));
         assert_eq!(f.get("qwen2.block_count"), &Value::U32(1));
@@ -2048,14 +2587,21 @@ mod tests {
     fn other_models_and_tensors_are_refused() {
         let error = |name: &str, config: &str, list: &[(String, Vec<usize>, Vec<f32>)]| {
             let dir = model_dir(name, config);
-            let e = write_gguf(&dir.join("model.gguf"), &dir, &hf_tensors(list), None).unwrap_err();
+            let e = write_gguf(
+                &dir.join("model.gguf"),
+                &dir,
+                &hf_tensors(list),
+                Weights::F16,
+                None,
+            )
+            .unwrap_err();
             assert!(!dir.join("model.gguf").exists());
             e
         };
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let mistral = LLAMA.replace("LlamaForCausalLM", "MistralForCausalLM");
         assert!(error("mistral", &mistral, &list).ends_with(
-            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3 and Gemma 3 models"
+            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 models"
         ));
         let qwen = LLAMA
             .replace("LlamaForCausalLM", "Qwen2ForCausalLM")
