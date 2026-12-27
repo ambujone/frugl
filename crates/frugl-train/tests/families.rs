@@ -346,7 +346,7 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
         batch: Some(&batch),
         ..RunOptions::new(10, 3)
     };
-    let experts = model.name == "gemma4_experts";
+    let experts = ["gemma4_experts", "minicpm5_moe"].contains(&model.name);
     let all = [Weights::F32, Weights::Bf16, Weights::Q4];
     for &weights in &all[usize::from(!experts)..] {
         let mut t = Trainer::with_weights(&m, &model.dir, None, weights).unwrap();
@@ -515,6 +515,16 @@ fn olmo3() {
 #[test]
 fn aion() {
     let m = Model::new("aion");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
+/// A layer without experts, then two with them, a bias on the choice of the experts, two
+/// shared ones and a gate on what attention gives.
+#[test]
+fn minicpm5_moe() {
+    let m = Model::new("minicpm5_moe");
     logits(&m);
     gradients(&m);
     files(&m, |n| n.into(), &[]);
