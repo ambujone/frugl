@@ -41,6 +41,34 @@ unsafe extern "C" {
     fn dlerror() -> *mut c_char;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn statvfs(path: *const c_char, out: *mut c_void) -> c_int;
+    #[cfg(not(target_family = "wasm"))]
+    fn localtime_r(time: *const i64, out: *mut c_void) -> *mut c_void;
+}
+
+/// The year, month, day, hour, minute and second of now in the time zone of
+/// the machine. A web page has none.
+pub fn local_time() -> Option<[i64; 6]> {
+    #[cfg(target_family = "wasm")]
+    {
+        None
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let now = std::time::SystemTime::now();
+        let since = now.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let seconds = i64::try_from(since.as_secs()).ok()?;
+        // `struct tm` starts with six numbers from the second to the year and
+        // takes 56 bytes.
+        let mut tm = [0u64; 16];
+        // SAFETY: both point to memory of ours and `tm` has more room than
+        // the call writes.
+        if unsafe { localtime_r(&seconds, tm.as_mut_ptr().cast()) }.is_null() {
+            return None;
+        }
+        // SAFETY: `tm` holds 32 numbers of this type.
+        let t = unsafe { &*tm.as_ptr().cast::<[c_int; 6]>() }.map(i64::from);
+        Some([t[5] + 1900, t[4] + 1, t[3], t[2], t[1], t[0]])
+    }
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
