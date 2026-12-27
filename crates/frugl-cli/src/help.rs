@@ -512,7 +512,18 @@ options for score:
                                its `line`, `question`, `right`, `given`,
                                the answer of the model before training as
                                `untrained`, whether each is correct and
-                               whether the question is `in_training`
+                               whether the question is `in_training`. With
+                               --page each also has how `sure` the model is
+                               and the last line has the page's numbers
+  --page FILE                  write one HTML page to show to others: how
+                               many answers are right and next to other
+                               ways, what the model can do alone, every
+                               wrong answer, time, memory and cost. The
+                               page loads nothing and sends nothing
+                               With --wrong P it also shows that limit,
+                               whatever kind of answers there are
+  --other FILE                 compare with the answers of another tool to
+                               the same questions, a file like --test
   --no-untrained               do not ask the model before training, which
                                takes about half the time
   --wrong P                    for labels: how many texts it can answer

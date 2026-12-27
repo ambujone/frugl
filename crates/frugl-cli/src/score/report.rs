@@ -48,6 +48,8 @@ pub struct Row {
     /// How sure the model is of its answer, from 0 to 1, if it was asked for
     /// that.
     pub sure: Option<f64>,
+    /// The answer of the other tool of `--other`.
+    pub other: Option<String>,
     /// Whether the training file has the same question.
     pub in_training: bool,
     /// Whether the training file has nearly the same question or the same.
@@ -69,8 +71,16 @@ impl Row {
         let sure = self
             .sure
             .map_or(String::new(), |s| format!(r#","sure":{s}"#));
+        let other = match self.other {
+            Some(_) => format!(
+                r#","other":{},"other_correct":{}"#,
+                text(&self.other),
+                ok(&self.other)
+            ),
+            None => String::new(),
+        };
         format!(
-            r#"{{"line":{},"question":{},"right":{},"given":{},"correct":{}{sure},"untrained":{},"untrained_correct":{},"in_training":{}}}"#,
+            r#"{{"line":{},"question":{},"right":{},"given":{},"correct":{}{sure},"untrained":{},"untrained_correct":{},"in_training":{}{other}}}"#,
             self.line,
             quote(&self.question),
             quote(&self.right),
@@ -81,6 +91,11 @@ impl Row {
             self.in_training
         )
     }
+}
+
+/// `x` as JSON, which has no infinity.
+pub fn number(x: f64) -> String {
+    x.clamp(f64::MIN, f64::MAX).to_string()
 }
 
 pub struct Report<'a> {
@@ -97,6 +112,8 @@ pub struct Report<'a> {
     pub compared: bool,
     /// Whether the model before training was asked.
     pub untrained: bool,
+    /// The file with the answers of another tool.
+    pub other: Option<String>,
     /// The lines of the questions that were not asked and why.
     pub skipped: &'a [(usize, String)],
     /// What to do about those that are too long.
@@ -120,13 +137,13 @@ pub fn few(train: &[&str], rights: &[&str]) -> bool {
 const UNTRAINED: &str = "untrained model";
 
 /// Something that the model has to beat.
-struct Rival {
-    name: String,
+pub struct Rival {
+    pub name: String,
     /// Whether it is right on each row.
-    right: Vec<bool>,
+    pub right: Vec<bool>,
 }
 
-fn count(right: &[bool]) -> usize {
+pub fn count(right: &[bool]) -> usize {
     right.iter().filter(|&&r| r).count()
 }
 
@@ -134,7 +151,7 @@ fn count(right: &[bool]) -> usize {
 /// takes to rule out luck. Only the questions where one is right and the
 /// other is wrong tell them apart. If both were as good, each of those
 /// would go to either by the toss of a coin. So this is the sign test.
-fn lead(model: &[bool], rival: &[bool]) -> (isize, isize) {
+pub fn lead(model: &[bool], rival: &[bool]) -> (isize, isize) {
     let only = |a: &[bool], b: &[bool]| a.iter().zip(b).filter(|(a, b)| **a && !**b).count();
     let (won, lost) = (only(model, rival), only(rival, model));
     let n = won + lost;
@@ -249,7 +266,7 @@ impl Report<'_> {
     /// What the model has to beat on `rows`: always giving the most common
     /// answer of the training file, if one comes again, and the model
     /// before training.
-    fn rivals(&self, rows: &[&Row]) -> Vec<Rival> {
+    pub fn rivals(&self, rows: &[&Row]) -> Vec<Rival> {
         let mut rivals = Vec::new();
         if let Some((common, 2..)) = most_common(self.train, meaning) {
             let same = meaning(common);
@@ -267,6 +284,17 @@ impl Report<'_> {
         rivals
     }
 
+    /// Whether most of the right answers of `rows` are sentences, which can be
+    /// right in other words too. A few fixed answers are right or wrong,
+    /// however long they are.
+    pub fn sentences(&self, rows: &[&Row]) -> bool {
+        let rights: Vec<&str> = rows.iter().map(|r| r.right.as_str()).collect();
+        let sentences = rights.iter().filter(|r| is_sentence(r)).count();
+        !rights.iter().all(|r| fields(r).is_some())
+            && !few(self.train, &rights)
+            && sentences * 2 > rights.len()
+    }
+
     pub fn text(&self) -> String {
         let mut s = String::new();
         // Writing to a string cannot fail.
@@ -279,10 +307,7 @@ impl Report<'_> {
         let rights: Vec<&str> = all.iter().map(|r| r.right.as_str()).collect();
         let objects = rights.iter().all(|r| fields(r).is_some());
         let labels = labels(self.train, &rights);
-        let sentences = rights.iter().filter(|r| is_sentence(r)).count();
-        // A few fixed answers are right or wrong, however long they are.
-        let few = few(self.train, &rights);
-        let sentences = !objects && !few && sentences * 2 > rights.len();
+        let sentences = self.sentences(&all);
 
         self.write_skipped(s)?;
         let n = all.len();
@@ -302,6 +327,11 @@ impl Report<'_> {
                 s,
                 "counting words: {words} of {n}, your model: {model} of {n}, {gain:+.1} points"
             )?;
+        }
+
+        if let Some(file) = &self.other {
+            let right: Vec<bool> = all.iter().map(|r| r.is_right(&r.other)).collect();
+            writeln!(s, "{file}: {} of {n}", count(&right))?;
         }
 
         let new: Vec<&Row> = all.iter().copied().filter(|r| !r.in_training).collect();
@@ -757,7 +787,7 @@ fn write_empty(
 }
 
 /// Whether counting words is right on each of `rows`, if it was tried.
-fn by_words(rows: &[&Row]) -> Option<Vec<bool>> {
+pub fn by_words(rows: &[&Row]) -> Option<Vec<bool>> {
     (rows.iter())
         .map(|r| r.words.as_ref().map(|w| w.0 == meaning(&r.right)))
         .collect()
@@ -864,6 +894,7 @@ mod tests {
             untrained: Some(untrained.into()),
             words: None,
             sure: None,
+            other: None,
             in_training: false,
             near: false,
         }
@@ -878,6 +909,7 @@ mod tests {
             own: false,
             compared: true,
             untrained: true,
+            other: None,
             skipped: &[],
             longer: None,
             tips: vec!["more rows".into()],
