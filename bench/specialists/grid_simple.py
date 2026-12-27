@@ -70,7 +70,7 @@ def main():
     for d in range(8, len(days)):
         size[:, d] = load[:, d - 8:d - 1].mean((1, 2))
     s, heat = size[..., None], wx[..., 0] * 20 + 60
-    day24, day72 = wx[..., 1] * 20 + 60, wx[..., 2] * 20 + 60
+    day24 = wx[..., 1] * 20 + 60
     morning = shift(load, 1)[..., :5]                       # the 5 hours known of the day before
     x = {f"load {k}": shift(load, k) / s for k in (2, 3, 4, 5, 6, 7, 8, 14, 21, 28)}
     for k in (2, 7, 8, 14):
