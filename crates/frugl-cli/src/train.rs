@@ -638,7 +638,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 first: hosts,
                 same: vec![
                     (
-                        "the version of frugl".into(),
+                        frugl_train::PAIR_VERSION.into(),
                         env!("CARGO_PKG_VERSION").into(),
                     ),
                     (format!("the program {path}"), sha256::text(src)),
