@@ -27,13 +27,16 @@ use frugl_front::Step;
 use frugl_ir::{DType, Graph, Op};
 use frugl_plan::{Allow, Fit, FitError, fit, fit_for};
 use frugl_sched::Target;
-use frugl_train::{COptions, Checked, Weights, Wrong, build_step, check_program, check_step};
+use frugl_train::{
+    COptions, Checked, Device, Weights, Wrong, build_step, check_program, check_step,
+};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use support::{Rng, have_cc};
 
+const ON: Device = Device::Cpu;
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
 fn programs(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -94,7 +97,7 @@ fn examples_pass() {
             other => panic!("{name}: {other:?}"),
         };
         for like in [fit(&step, None, Allow::default()).unwrap(), least] {
-            let done = check_program(&src, Weights::Bf16, &like, c.as_ref());
+            let done = check_program(&src, Weights::Bf16, &like, c.as_ref().map(|c| (ON, c)));
             let done = done.unwrap_or_else(|e| panic!("{name}: {e}"));
             // The program of examples/silicon rounds its weights and values, so
             // its loss is a staircase and no difference can check a gradient.
@@ -121,7 +124,7 @@ fn frozen_f16_on_a_card_raises_no_alarm() {
         let step = build_step(&m.graph, "loss", opt, &options, weights).unwrap();
         let like = fit_for(&step, None, Allow::default(), Target::Gpu).unwrap();
         let c = have_cc().then(COptions::default);
-        let done = check_program(src, weights, &like, c.as_ref()).unwrap();
+        let done = check_program(src, weights, &like, c.as_ref().map(|c| (ON, c))).unwrap();
         assert_eq!(done.compiled, c.is_some() && weights == Weights::Bf16);
     }
 }
@@ -190,7 +193,7 @@ fn check(
             Some(f) => f,
         }
     };
-    Some(check_step(&fwd, opt, &o, weights, c, plan))
+    Some(check_step(&fwd, opt, &o, weights, c.map(|c| (ON, c)), plan))
 }
 
 /// Checks the random programs of `seeds` that train and fails if one raises an
@@ -424,7 +427,14 @@ fn tiny(plan: impl Fn(&Graph) -> Result<Fit, FitError>) -> Result<Checked, Wrong
     let options = frugl_train::step_options(m.train.as_ref().unwrap());
     let (c, opt) = (COptions::default(), m.step.as_ref().unwrap());
     let c = have_cc().then_some(&c);
-    check_step(&m.graph, opt, &options, Weights::F32, c, plan)
+    check_step(
+        &m.graph,
+        opt,
+        &options,
+        Weights::F32,
+        c.map(|c| (ON, c)),
+        plan,
+    )
 }
 
 /// Plans for a GPU, with and without a budget. The kernels of a Metal plan are
@@ -447,7 +457,7 @@ fn plans_for_a_gpu_raise_no_alarm() {
             other => panic!("{other:?}"),
         };
         for like in [whole, least] {
-            let done = check_program(TINY, Weights::F32, &like, c.as_ref());
+            let done = check_program(TINY, Weights::F32, &like, c.as_ref().map(|c| (ON, c)));
             let done = done.unwrap_or_else(|e| panic!("{target:?}: {e}"));
             assert_eq!((done.gradients, done.trained), (16, 16));
             assert_eq!(done.compiled, c.is_some() && target == Target::Gpu);

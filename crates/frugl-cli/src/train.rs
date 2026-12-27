@@ -602,9 +602,12 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         });
         // So is the check of what frugl made of the program.
         let weights = step_weights(o.weights, m, o.device());
-        // The driver compiles the kernels of Vulkan, so this needs no C
-        // compiler.
-        let c = (native && o.device() != Device::Vulkan).then(|| o.c_options());
+        // A driver may be wrong too, so Vulkan runs its own kernels.
+        let on = match o.device() {
+            Device::Vulkan => Device::Vulkan,
+            _ => Device::Cpu,
+        };
+        let c = native.then(|| (on, o.c_options()));
         let checking = (!no_check).then(|| frugl_train::Checking::start(src, weights, &fit, c));
         let check = |checking: Option<&frugl_train::Checking>| match checking {
             Some(c) => say_checked(
@@ -1324,7 +1327,7 @@ fn what_ran(o: &Common, devices: usize, compiled: bool) -> &'static str {
         Device::Metal => {
             ", the plan and its C code at -O0 with the portable GEMM, but not the Metal kernels"
         }
-        Device::Vulkan => " and the plan, but not the Vulkan kernels",
+        Device::Vulkan => ", the plan and its kernels on the graphics card",
         _ if devices > 1 => {
             " of one GPU and the plan, but not the CUDA kernels and how the GPUs add up their \
              gradients"
