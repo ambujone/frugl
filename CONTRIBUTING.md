@@ -74,6 +74,11 @@ depend on and every night. On Windows the C compiler is
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.
 
+The Vulkan tests run on any Vulkan driver and skip without one. On Ubuntu
+`sudo apt install mesa-vulkan-drivers spirv-tools` brings one for the processor and
+`spirv-val`, which checks the kernels. With `FRUGL_REQUIRE_VULKAN=1` they fail
+instead of skipping. `scripts/check-card.sh` checks a real card.
+
 One test compiles kernels with NVRTC, which needs no GPU either. This installs
 NVRTC:
 

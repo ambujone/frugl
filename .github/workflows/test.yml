@@ -488,6 +488,15 @@ jobs:
       # nextest does not run doc tests.
       - if: ${{ !cancelled() }}
         run: cargo test --workspace --doc
+      # Mesa has a Vulkan driver for the processor.
+      - name: Test training through Vulkan
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -yq mesa-vulkan-drivers spirv-tools
+          cargo nextest run --profile ci -p frugl-train -p frugl-codegen-wgsl --no-fail-fast \
+            -E 'binary(vulkan) + test(/^vulkan::/) + package(frugl-codegen-wgsl)'
+        env:
+          FRUGL_REQUIRE_VULKAN: 1
       # The web page's planner and trainer.
       - name: Build the web page's WebAssembly module
         if: ${{ !cancelled() }}
