@@ -15,7 +15,7 @@ use crate::options::{Common, check_output, check_writable, num};
 use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
-use frugl_train::{Feed, Feeds, Kv, Logits, RowLogits, Tokenizer};
+use frugl_train::{Feed, Feeds, Kv, Logits, Params, RowLogits, Tokenizer, Trainer, Weights};
 use std::ops::Range;
 use std::path::Path;
 
@@ -324,6 +324,66 @@ fn share(right: usize, n: usize) -> (f64, f64) {
     (p, err)
 }
 
+/// The sum of the log probabilities of the tokens of each choice after its
+/// prompt, for the model of `t` with `params`, stored as `weights`. Each of
+/// `asked` is a prompt with its choices. `what` the model is goes into the
+/// progress. `None` for a prompt with a choice that the model cannot read.
+pub fn sums(
+    o: &Common,
+    t: &Trainer,
+    params: Params,
+    weights: Weights,
+    what: &'static str,
+    asked: &[(Vec<u32>, Vec<Vec<u32>>)],
+) -> Result<Vec<Option<Vec<f64>>>, String> {
+    let (window, classes) = (t.shape[1], t.classes());
+    let mut progress = Progress::new(what, asked.len());
+    // A row goes back to the end of its question after each choice.
+    let back = t.has_window();
+    let near = |c: &Vec<u32>| !back || Kv::goes_back(c.len(), 1);
+    if !t.runs_rows(ROWS) || !asked.iter().all(|(_, c)| c.iter().all(near)) {
+        return with_logits(o, t, params, weights, |logits, cache| {
+            let mut all = Vec::with_capacity(asked.len());
+            for (ctx, choices) in asked {
+                let scores = choice_scores(logits, cache, window, classes, ctx, choices)?;
+                progress.add(1);
+                all.push(scores.into_iter().collect::<Option<Vec<f64>>>());
+            }
+            Ok(all)
+        });
+    }
+    // The choices of many questions at once, in rows of the model.
+    let fits = |(ctx, choices): &(Vec<u32>, Vec<Vec<u32>>)| {
+        choices.iter().all(|c| !c.is_empty() && c.len() <= window) && !ctx.is_empty()
+    };
+    let mut items = Vec::new();
+    let mut fitting = 0;
+    for (ctx, choices) in asked.iter().filter(|e| fits(e)) {
+        for c in choices {
+            let start = (ctx.len() + c.len() - 1).saturating_sub(window);
+            items.push((&ctx[start..], &c[..]));
+        }
+        fitting += 1;
+    }
+    let mut sums = with_row_logits(o, t, params, weights, ROWS, |logits| {
+        let mut scored_items = 0;
+        // The questions are as far as their share of the choices.
+        let of = items.len().max(1);
+        row_scores(logits, ROWS, classes, back, &items, |n| {
+            scored_items += n;
+            let now = scored_items * fitting / of;
+            progress.add(now - progress.done);
+        })
+    })?
+    .into_iter();
+    Ok((asked.iter())
+        .map(|e| match fits(e) {
+            true => Some(sums.by_ref().take(e.1.len()).collect()),
+            false => None,
+        })
+        .collect())
+}
+
 /// `frugl score MODEL --choices FILE`.
 pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut o = Common::new();
@@ -389,55 +449,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         check_output("-o", out, (&m.program, &m.module), &o, &[&m.load, file])?;
         check_writable(out)?;
     }
-    let (window, classes) = (t.shape[1], t.classes());
+    let window = t.shape[1];
     let params = open_params(&t, &m.load)?;
-    let mut progress = Progress::new("the model", questions.len());
-    // A row goes back to the end of its question after each choice.
-    let back = t.has_window();
-    let near = |c: &Vec<u32>| !back || Kv::goes_back(c.len(), 1);
-    let in_rows = t.runs_rows(ROWS) && encoded.iter().all(|(_, c)| c.iter().all(near));
-    let scores: Vec<Option<Vec<f64>>> = if in_rows {
-        // The choices of many questions at once, in rows of the model.
-        let fits = |(ctx, choices): &(Vec<u32>, Vec<Vec<u32>>)| {
-            choices.iter().all(|c| !c.is_empty() && c.len() <= window) && !ctx.is_empty()
-        };
-        let mut items = Vec::new();
-        let mut asked = 0;
-        for (ctx, choices) in encoded.iter().filter(|e| fits(e)) {
-            for c in choices {
-                let start = (ctx.len() + c.len() - 1).saturating_sub(window);
-                items.push((&ctx[start..], &c[..]));
-            }
-            asked += 1;
-        }
-        let mut sums = with_row_logits(&o, &t, params, weights, ROWS, |logits| {
-            let mut scored_items = 0;
-            // The questions are as far as their share of the choices.
-            let of = items.len().max(1);
-            row_scores(logits, ROWS, classes, back, &items, |n| {
-                scored_items += n;
-                let now = scored_items * asked / of;
-                progress.add(now - progress.done);
-            })
-        })?
-        .into_iter();
-        (encoded.iter())
-            .map(|e| match fits(e) {
-                true => Some(sums.by_ref().take(e.1.len()).collect()),
-                false => None,
-            })
-            .collect()
-    } else {
-        with_logits(&o, &t, params, weights, |logits, cache| {
-            let mut all = Vec::with_capacity(encoded.len());
-            for (ctx, choices) in &encoded {
-                let scores = choice_scores(logits, cache, window, classes, ctx, choices)?;
-                progress.add(1);
-                all.push(scores.into_iter().collect::<Option<Vec<f64>>>());
-            }
-            Ok(all)
-        })?
-    };
+    let scores = sums(&o, &t, params, weights, "the model", &encoded)?;
     let (mut scored, mut skipped) = (Vec::new(), Vec::new());
     for (q, scores) in questions.iter().zip(scores) {
         let Some(scores) = scores else {
