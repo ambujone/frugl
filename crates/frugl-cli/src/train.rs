@@ -1858,10 +1858,7 @@ fn train_with(
                     true => format!("all {all} params"),
                     false => format!("the {n} of {all} params that trained"),
                 };
-                say!(
-                    "saved {what} to {path}. The model is ready to use, but no run can resume \
-                     from this file"
-                );
+                say!("saved {what} to {path}. The model is ready to use");
             }
         }
     }
@@ -2374,7 +2371,7 @@ pub fn missing_line(t: &frugl_train::Trainer, params: &frugl_train::Params) -> O
     let missing = t.missing_params(params);
     (!missing.is_empty()).then(|| {
         format!(
-            "params not in the file start from their init: {}",
+            "new params on top of those in the file: {}",
             missing.join(", ")
         )
     })
