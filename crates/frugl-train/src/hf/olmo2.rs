@@ -1,13 +1,16 @@
 //! What an OLMo 2, `Olmo2ForCausalLM`, has in the place of a Llama's layers:
 //! RMSNorm after the attention and after the MLP and none before them, and
 //! RMSNorm on the queries and on the keys of all heads together. The other
-//! parts are those of [`super::program`].
+//! parts are those of [`super::program`]. The layers of an OLMo 3 are the same.
 
 use super::{Lora, linear};
 
 /// The `rms_norm_eps` of a config that gives none, as in transformers'
 /// `Olmo2Config`.
 pub(super) const EPS: f64 = 1e-5;
+
+/// The `sliding_window` and the `rope_theta` of an OLMo 3 that gives none.
+pub(super) const WINDOWS: (u64, f64) = (4096, 500_000.0);
 
 /// The params of the norms: the name of each, its type and its tensor in a
 /// layer.
@@ -26,14 +29,14 @@ pub(super) const NORMS: [(&str, &str, &str); 4] = [
     ),
 ];
 
-/// The loop of `forward` over the layers.
-pub(super) fn layers(lora: Option<&Lora>) -> String {
+/// The loop of `forward` over the layers. `turn` ends the arguments of `attention`.
+pub(super) fn layers(lora: Option<&Lora>, turn: &str) -> String {
     let linear = |t: &str, x: &str| linear(lora, t, x);
     format!(
         "  for l in 0..L {{
     let q = rmsnorm({q}, m.q_norm[l]);
     let k = rmsnorm({k}, m.k_norm[l]);
-    let a = attention(q, k, {v}, ct, st);
+    let a = attention(q, k, {v}, {turn});
     x = x + rmsnorm({o}, m.attn_out_norm[l]);
     let g = silu({gate}) * ({up});
     x = x + rmsnorm({down}, m.mlp_out_norm[l]);

@@ -344,6 +344,11 @@ fn model(config: &Json) -> Result<Model, String> {
         Arch::Qwen3 => Kind::Qwen3,
         a => return Err(format!("the model is {}. {supported}", a.hf_name())),
     };
+    if c.yarn.is_some() {
+        return Err(
+            "the model scales RoPE with YaRN, which frugl does not write to a GGUF file".into(),
+        );
+    }
     if c.window.is_some() {
         return Err(format!(
             "the model has a sliding window, which llama.cpp's {} does not apply",
