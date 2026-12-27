@@ -214,6 +214,7 @@ pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRe
         pictures: talk.pictures,
         tools: tools.into_iter().map(|t| t.json).collect(),
         listed,
+        names: HashMap::new(),
         shape,
         max_tokens: max_tokens.map(whole),
         temperature: members.temperature()?,

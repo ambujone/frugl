@@ -1,5 +1,5 @@
-//! `frugl serve`: OpenAI's chat completions API and Anthropic's Messages API
-//! over HTTP/1.1 on 127.0.0.1, so that agents and other clients can talk to a model.
+//! `frugl serve`: OpenAI's chat completions and Responses APIs and Anthropic's
+//! Messages API over HTTP/1.1 on 127.0.0.1, so that agents and other clients can talk to a model.
 //!
 //! A thread for each connection reads its request and answers what it can
 //! on its own: the list of models, malformed requests and those that a web
@@ -20,7 +20,10 @@
 //! a request that runs alone, and it writes a reply while no other is written.
 //! The rows run the steps of two replies or more.
 
+#[cfg(test)]
+mod agents;
 mod messages;
+mod responses;
 
 use crate::agent::Door;
 use crate::chat::{CHAT_TEMPERATURE, ChatModel, model_config};
@@ -616,13 +619,12 @@ const BEHIND: usize = 1024;
 /// asked whether the client is still there.
 const LOOK: Duration = Duration::from_millis(200);
 
-/// How long a stream to Anthropic's client may say nothing. Claude Code
-/// drops one that is silent for five minutes, and a large model can take
-/// longer to read its first prompt.
+/// How long a stream may say nothing. Claude Code and Codex drop one that is
+/// silent for five minutes, and a large model can take longer to read its
+/// first prompt or to write a long tool call.
 const PING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
-/// How long a stream to Anthropic's client waits for its turn before it
-/// begins with pings. An error after that is an event of the stream and has
+/// How long a stream waits for its turn before it begins with pings. An error after that is an event of the stream and has
 /// no status of its own.
 const QUEUED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
@@ -644,9 +646,15 @@ const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
 /// `interim`, for HTTP/1.0, nothing is asked and a client that left
 /// keeps its row to the end of the reply.
 ///
-/// With `pings`, a stream gets a `ping` event when no part came for a while.
-/// One that waits long for its first part begins without it.
-fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: bool, pings: bool) {
+/// A `stream` to a client of its API gets a ping when no part came for a while,
+/// and one when the client sent its end, for the same reason as above. One
+/// that waits long for its first part begins without it.
+fn write_parts(
+    mut conn: TcpStream,
+    parts: mpsc::Receiver<Vec<u8>>,
+    interim: bool,
+    stream: Option<Api>,
+) {
     let (mut looked, mut asked, mut begun) = (Instant::now(), 0, !interim);
     // When the last bytes of a stream were written.
     let mut wrote = None;
@@ -659,7 +667,7 @@ fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: boo
             && !first.is_empty()
         {
             early = false;
-            *first = within_stream(first);
+            *first = within_stream(first, stream.unwrap_or(Api::OpenAi));
         }
         match part {
             Ok(part) if conn.write_all(&part).is_err() => return,
@@ -676,39 +684,58 @@ fn write_parts(mut conn: TcpStream, parts: mpsc::Receiver<Vec<u8>>, interim: boo
                 _ => return,
             }
         }
-        if pings && wrote.is_none() && came.elapsed() >= QUEUED {
+        let Some(api) = stream else { continue };
+        let mut ping = match (wrote, asked < 2 && looked.elapsed() >= LOOK) {
+            (None, _) => came.elapsed() >= QUEUED,
+            (Some(t), _) if t.elapsed() >= PING => true,
+            (Some(_), false) => false,
+            (Some(_), true) => {
+                looked = Instant::now();
+                match ended(&mut conn) {
+                    Ok(gone) => {
+                        asked += usize::from(gone);
+                        gone
+                    }
+                    Err(_) => return,
+                }
+            }
+        };
+        if ping && wrote.is_none() {
             (early, begun) = (true, true);
-            wrote = Some(Instant::now());
-            let ping = messages::event("ping", "");
-            if conn
-                .write_all((STREAM.to_string() + &ping).as_bytes())
-                .is_err()
-            {
+            ping = conn.write_all(STREAM.as_bytes()).is_ok();
+            if !ping {
                 return;
             }
         }
-        if pings && wrote.is_some_and(|t| t.elapsed() >= PING) {
+        if ping {
             wrote = Some(Instant::now());
-            if conn
-                .write_all(messages::event("ping", "").as_bytes())
-                .is_err()
-            {
+            if conn.write_all(api.ping().as_bytes()).is_err() {
                 return;
             }
         }
     }
 }
 
-/// What `first`, the first part of a response to Anthropic's client, adds to
-/// a stream that began without it: nothing or, if it refuses the request, an
-/// `error` event.
-fn within_stream(first: &[u8]) -> Vec<u8> {
+/// What `first`, the first part of a response to a client of `api`, adds to a
+/// stream that began without it: nothing or, if it refuses the request, the
+/// error.
+fn within_stream(first: &[u8], api: Api) -> Vec<u8> {
     if first == STREAM.as_bytes() {
         return Vec::new();
     }
     let first = String::from_utf8_lossy(first);
     let body = first.split_once("\r\n\r\n").map_or("", |p| p.1);
-    format!("event: error\ndata: {body}\n\n").into()
+    match api {
+        Api::OpenAi => format!("data: {body}\n\n"),
+        Api::Anthropic => format!("event: error\ndata: {body}\n\n"),
+        Api::Responses => {
+            let body = Json::parse(body.as_bytes()).unwrap_or(Json::Null);
+            let word = |name| body.get("error").and_then(|e| e.get(name)?.as_str());
+            let code = word("code").unwrap_or("invalid_prompt");
+            responses::failed(word("message").unwrap_or_default(), code)
+        }
+    }
+    .into()
 }
 
 /// Whether the writer of `out` ended, which it does when its client left.
@@ -803,9 +830,13 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
                 }
             };
         }
-        ("POST", path @ ("/v1/chat/completions" | messages::PATH | messages::COUNT)) => {
+        (
+            "POST",
+            path @ ("/v1/chat/completions" | responses::PATH | messages::PATH | messages::COUNT),
+        ) => {
             let request = match api {
                 Api::OpenAi => parse_chat(&request.body, accepts),
+                Api::Responses => responses::parse(&request.body, accepts),
                 Api::Anthropic => messages::parse(&request.body, accepts, path == messages::COUNT),
             };
             let request = match request {
@@ -815,16 +846,23 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             // The model's thread runs until the process ends.
             let came = Instant::now();
             let (out, parts) = mpsc::sync_channel(BEHIND);
-            let pings = api == Api::Anthropic && request.stream;
+            let stream = request.stream.then_some(api);
             let _ = queue.send(Job {
                 request,
                 run,
                 out,
                 came,
             });
-            write_parts(conn, parts, !old, pings);
+            write_parts(conn, parts, !old, stream);
         }
-        (_, "/v1/models" | "/v1/chat/completions" | messages::PATH | messages::COUNT) => {
+        (
+            _,
+            "/v1/models"
+            | "/v1/chat/completions"
+            | responses::PATH
+            | messages::PATH
+            | messages::COUNT,
+        ) => {
             let e = ApiError::new(405, format!("{} is not allowed here", request.method));
             refuse(&mut conn, e)
         }
@@ -837,8 +875,8 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
             let e = ApiError::new(
                 404,
                 format!(
-                    "no such path `{path}`: frugl serves GET /v1/models, POST /v1/chat/completions \
-                     and POST /v1/messages{twice}"
+                    "no such path `{path}`: frugl serves GET /v1/models, POST /v1/chat/completions, \
+                     POST /v1/responses and POST /v1/messages{twice}"
                 ),
             );
             refuse(&mut conn, e)
@@ -883,7 +921,7 @@ pub fn accept_runs(
 /// models and ask nothing, as a browser sends an `Origin` with each POST.
 fn check_origin(r: &Request, port: u16, api: Api) -> Result<(), ApiError> {
     // Anthropic's clients add the `/v1` themselves.
-    let v1 = if api == Api::OpenAi { "/v1" } else { "" };
+    let v1 = if api == Api::Anthropic { "" } else { "/v1" };
     let e = match r.foreign(port, &["host.docker.internal"]) {
         None => return Ok(()),
         Some(Foreign::Host) => format!(
@@ -901,7 +939,10 @@ fn check_origin(r: &Request, port: u16, api: Api) -> Result<(), ApiError> {
 /// The API of a request, in whose form its reply is written.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Api {
+    /// The chat completions of OpenAI, and what is not one of the others.
     OpenAi,
+    /// The Responses of OpenAI.
+    Responses,
     Anthropic,
 }
 
@@ -909,7 +950,21 @@ impl Api {
     fn of(path: &str) -> Api {
         match path.strip_prefix(messages::PATH) {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => Api::Anthropic,
+            _ if path == responses::PATH => Api::Responses,
             _ => Api::OpenAi,
+        }
+    }
+
+    /// What a stream sends when it has nothing to say. Codex counts only
+    /// events, so its API has one of OpenAI's for this. The clients of chat
+    /// completions read each event as a part of the reply and skip a comment.
+    fn ping(self) -> String {
+        match self {
+            Api::OpenAi => ": ping\n\n".into(),
+            Api::Responses => {
+                "event: keepalive\ndata: {\"type\":\"keepalive\",\"sequence_number\":0}\n\n".into()
+            }
+            Api::Anthropic => messages::event("ping", ""),
         }
     }
 }
@@ -928,6 +983,8 @@ struct ChatRequest {
     /// How many of the tools, from the first, the prompt lists at its start.
     /// The others are in a message.
     listed: usize,
+    /// What the client calls the tools, if its API has more than names.
+    names: responses::Names,
     /// What the reply keeps to.
     shape: Shape,
     max_tokens: Option<usize>,
@@ -1075,11 +1132,7 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
                             if m.get("role").and_then(Json::as_str) != Some("user") {
                                 return Err(at("only a message of the user can have a picture"));
                             }
-                            // OpenAI's chat API puts the URL in an object.
-                            let url = p.get("image_url");
-                            let url = url.and_then(|u| u.get("url").unwrap_or(u).as_str());
-                            let url = url.ok_or_else(|| at("the picture has no `url` string"))?;
-                            pictures.push(pictures::of_url(url).map_err(|e| at(&e))?);
+                            pictures.push(picture_of(p).map_err(|e| at(&e))?);
                         }
                         _ => {
                             return Err(at(
@@ -1196,6 +1249,7 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         pictures,
         listed: tools.len(),
         tools,
+        names: HashMap::new(),
         shape,
         max_tokens,
         temperature,
@@ -1209,6 +1263,14 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
         logprobs: logprobs.then_some(top_logprobs.unwrap_or(0) as usize),
         unread: unread(&root, &CHAT_MEMBERS, ""),
     })
+}
+
+/// The file of the picture in `part` of a message. OpenAI's chat API puts its
+/// URL in an object.
+fn picture_of(part: &Json) -> Result<Vec<u8>, String> {
+    let url = part.get("image_url");
+    let url = url.and_then(|u| u.get("url").unwrap_or(u).as_str());
+    pictures::of_url(url.ok_or("the picture has no `url` string")?)
 }
 
 /// The members of a chat request that frugl reads or refuses, and those that
@@ -1412,6 +1474,8 @@ struct StopText {
     text: String,
     /// How much of `text` was given back.
     sent: usize,
+    /// How much of `text` came before the first piece.
+    before: usize,
     /// Which of `stops` ended the text.
     hit: Option<usize>,
 }
@@ -1422,7 +1486,19 @@ impl StopText {
             stops,
             text: String::new(),
             sent: 0,
+            before: 0,
             hit: None,
+        }
+    }
+
+    /// As [`StopText::new`] for text that starts a line, where a stop string
+    /// may have the newline before it.
+    fn of_line(stops: Vec<String>) -> StopText {
+        StopText {
+            text: "\n".into(),
+            sent: 1,
+            before: 1,
+            ..StopText::new(stops)
         }
     }
 
@@ -1433,25 +1509,29 @@ impl StopText {
             return "";
         }
         self.text += piece;
-        let rest = &self.text[self.sent..];
+        let looked = match self.sent == self.before {
+            true => 0,
+            false => self.sent,
+        };
+        let rest = &self.text[looked..];
         let first = (self.stops.iter().enumerate())
             .filter_map(|(k, s)| Some((rest.find(s.as_str())?, k)))
             .min();
         let end = match first {
             Some((i, stop)) => {
                 self.hit = Some(stop);
-                self.text.truncate(self.sent + i);
+                self.text.truncate(self.sent.max(looked + i));
                 self.text.len()
             }
             // Keep back the longest end of the text that starts a stop
             // string.
-            None => (self.sent..=self.text.len())
+            None => (looked..=self.text.len())
                 .filter(|&k| self.text.is_char_boundary(k))
                 .find(|&k| {
                     let tail = &self.text[k..];
                     tail.is_empty() || self.stops.iter().any(|s| s.starts_with(tail))
                 })
-                .unwrap_or(self.text.len()),
+                .map_or(self.text.len(), |k| k.max(self.sent)),
         };
         let from = std::mem::replace(&mut self.sent, end);
         &self.text[from..end]
@@ -1659,8 +1739,7 @@ fn answer(
     let turned = context.turn(logits, &p.prompt, block, p.placed);
     // The next question of an agent leaves the prompt before that block, which
     // the chat template writes only after the last question.
-    let r = &call.request;
-    if r.api == Api::Anthropic && r.messages.last().is_some_and(|m| m.role == Role::User) {
+    if (call.request.messages.last()).is_some_and(|m| m.role == Role::User) {
         context.leave_at(p.prompt.len() - block);
     }
     let result = turned.and_then(|_| {
@@ -1685,6 +1764,29 @@ fn answer(
         Read::Prefill(k) => (p.prompt.len() - k, format!("read {k} new in a prefill")),
     };
     call.finish(end, cached, &read);
+}
+
+/// `messages` with the system messages at their start as one and a later one
+/// as a message of the user. Codex and others send several, and some chat
+/// templates take only the first. One that moved to the start would change what
+/// the cache holds.
+fn with_one_system(messages: Vec<Message>) -> Vec<Message> {
+    let mut one: Vec<Message> = Vec::with_capacity(messages.len());
+    for mut m in messages {
+        match &mut one[..] {
+            [first] if first.role == Role::System && m.role == Role::System => {
+                first.content = format!("{}\n\n{}", first.content, m.content);
+            }
+            [] => one.push(m),
+            _ => {
+                if m.role == Role::System {
+                    m.role = Role::User;
+                }
+                one.push(m);
+            }
+        }
+    }
+    one
 }
 
 /// A chat request whose prompt is ready, and how to draw its reply.
@@ -1772,6 +1874,9 @@ fn prepare<'m>(
             }
         };
     }
+    if model.template.one_system() {
+        r.messages = with_one_system(std::mem::take(&mut r.messages));
+    }
     let listed = &r.tools[..r.listed];
     let prompt = match model.accepts().pictures {
         Ok(mark) => {
@@ -1808,9 +1913,11 @@ fn prepare<'m>(
         };
         let (tokens, most) = (prompt.len(), size - 1);
         let e = match api {
-            Api::OpenAi => format!(
-                "the messages take {tokens} tokens with the chat template, and the model reads \
-                 at most {most}{larger}"
+            // Agents look for the words of OpenAI's error and some read the
+            // numbers in it, and then sum the conversation up to go on.
+            Api::OpenAi | Api::Responses => format!(
+                "This model's maximum context length is {most} tokens. However, your messages \
+                 resulted in {tokens} tokens{larger}"
             ),
             // Claude Code looks for these words, all of the message, and then
             // sums the conversation up to go on.
@@ -1848,10 +1955,9 @@ fn prepare<'m>(
     };
     // The tool calls after the content of a reply, and the newlines before
     // them, are not streamed as content.
-    let gap = model.template.before_calls().unwrap_or_default();
     let calls_start = match r.tools.is_empty() {
         true => Vec::new(),
-        false => vec![format!("{gap}<tool_call>"), "<tool_call>".to_string()],
+        false => model.template.call_starts(),
     };
     let mut call = Call {
         model,
@@ -1862,6 +1968,7 @@ fn prepare<'m>(
         started,
         id: match api {
             Api::OpenAi => format!("chatcmpl-{}-{n}", now()),
+            Api::Responses => format!("resp_{}_{n}", now()),
             Api::Anthropic => format!("msg_{}_{n}", now()),
         },
         created: now(),
@@ -1872,8 +1979,9 @@ fn prepare<'m>(
         // so the content leaves it out.
         lead: Lead::new(model.template.lead()),
         text: StopText::new(std::mem::take(&mut r.stop)),
-        shown: StopText::new(calls_start),
+        shown: StopText::of_line(calls_start),
         streamed: 0,
+        events: 0,
         logprobs: Logprobs::default(),
         gone: false,
         asked: None,
@@ -1922,6 +2030,8 @@ struct Call<'m> {
     shown: StopText,
     /// The bytes of content streamed so far.
     streamed: usize,
+    /// The events of a stream of the Responses API so far.
+    events: usize,
     logprobs: Logprobs,
     /// Whether the client left or stopped reading, which ends the reply.
     gone: bool,
@@ -1952,6 +2062,12 @@ impl Call<'_> {
                 let start = self.event(r#"{"role":"assistant","content":""}"#, "null", "null");
                 self.chunk(&start)
             }
+            Api::Responses => {
+                let mut seq = self.events;
+                let start = self.response().begin(&mut seq);
+                self.events = seq;
+                self.send(start.into())
+            }
             Api::Anthropic => {
                 let start = messages::start(&self.id, &self.model.id, self.prompt);
                 self.send(start.into())
@@ -1969,7 +2085,24 @@ impl Call<'_> {
                 let json = self.event(&content(new), logprobs, "null");
                 self.chunk(&json)
             }
+            Api::Responses => {
+                let mut seq = self.events;
+                let text = self.response().text(new, first, &mut seq);
+                self.events = seq;
+                self.send(text.into())
+            }
             Api::Anthropic => self.send(messages::text(new, first).into()),
+        }
+    }
+
+    /// The reply as the Responses API names it.
+    fn response(&self) -> responses::Reply<'_> {
+        responses::Reply {
+            id: &self.id,
+            model: &self.model.id,
+            created: self.created,
+            n: self.n,
+            names: &self.request.names,
         }
     }
 
@@ -2043,6 +2176,9 @@ impl Call<'_> {
         let api = self.request.api;
         match (self.request.stream, api) {
             (true, Api::OpenAi) => self.chunk(&e.json(api)),
+            (true, Api::Responses) => {
+                self.send(responses::failed(&e.message, "server_error").into())
+            }
             (true, Api::Anthropic) => {
                 self.send(format!("event: error\ndata: {}\n\n", e.json(api)).into())
             }
@@ -2096,6 +2232,31 @@ impl Call<'_> {
             } else {
                 let (id, model) = (&self.id, &self.model.id);
                 let body = messages::whole(id, model, &content_text, &calls, n, &stop, tokens);
+                self.respond(200, &body);
+            }
+            return self.log(finish, cached, read);
+        }
+        if r.api == Api::Responses {
+            let cut = match finish {
+                "length" => Some("max_output_tokens"),
+                _ => None,
+            };
+            let state = responses::State::Ended(cut, [prompt, cached, written]);
+            // A reply without calls has a message, also an empty one.
+            let shown = !content_text.is_empty() || calls.is_empty();
+            if r.stream {
+                let rest = content_text[self.streamed..].to_string();
+                if shown && (!rest.is_empty() || self.streamed == 0) {
+                    self.show(&rest, "");
+                }
+                let mut seq = self.events;
+                let text = shown.then_some(&content_text[..]);
+                let end = self.response().end(text, &calls, &state, &mut seq);
+                self.send(end.into());
+            } else {
+                let reply = self.response();
+                let items = reply.items(shown.then_some(&content_text[..]), &calls);
+                let body = reply.whole(&items, &state);
                 self.respond(200, &body);
             }
             return self.log(finish, cached, read);
@@ -2856,6 +3017,7 @@ mod tests {
             ],
             pictures: Vec::new(),
             tools: Vec::new(),
+            names: HashMap::new(),
             shape: Shape::default(),
             max_tokens: Some(5),
             temperature: Some(0.0),
@@ -3235,7 +3397,7 @@ mod tests {
     /// What takes the parts of a response to the client of `conn`.
     fn out_to(conn: TcpStream) -> mpsc::SyncSender<Vec<u8>> {
         let (out, parts) = mpsc::sync_channel(BEHIND);
-        std::thread::spawn(move || write_parts(conn, parts, true, false));
+        std::thread::spawn(move || write_parts(conn, parts, true, None));
         out
     }
 
@@ -4026,7 +4188,8 @@ mod tests {
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (conn, _) = listener.accept().unwrap();
         let (out, parts) = mpsc::sync_channel(BEHIND);
-        let writer = std::thread::spawn(move || write_parts(conn, parts, true, true));
+        let writer =
+            std::thread::spawn(move || write_parts(conn, parts, true, Some(Api::Anthropic)));
         out.send(b"start\n".to_vec()).unwrap();
         std::thread::sleep(PING + PING / 2);
         out.send(b"end\n".to_vec()).unwrap();
@@ -4052,7 +4215,8 @@ mod tests {
             let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (conn, _) = listener.accept().unwrap();
             let (out, parts) = mpsc::sync_channel(BEHIND);
-            let writer = std::thread::spawn(move || write_parts(conn, parts, true, true));
+            let writer =
+                std::thread::spawn(move || write_parts(conn, parts, true, Some(Api::Anthropic)));
             std::thread::sleep(QUEUED + PING / 2);
             // The model's thread asks whether the client left.
             assert!(!left(&out));
@@ -5246,7 +5410,7 @@ mod tests {
             if begun {
                 out.send(b"b".to_vec()).unwrap();
             }
-            let writer = std::thread::spawn(move || write_parts(conn, parts, true, false));
+            let writer = std::thread::spawn(move || write_parts(conn, parts, true, None));
             std::thread::sleep(3 * LOOK);
             out.send(long.clone()).unwrap();
             drop(out);
