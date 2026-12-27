@@ -72,6 +72,13 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         if hf {
             return Err("--ollama does not go with --hf-gpt2".into());
         }
+        if is_stream(out) {
+            return Err(format!(
+                "--ollama writes a Modelfile next to the GGUF file, and {} is no file in a \
+                 folder. Write -o FILE.gguf",
+                out.display()
+            ));
+        }
         gguf = true;
         // Named after the model, so that two of them fit in a folder.
         modelfile = modelfile.or_else(|| Some(out.with_file_name(stem(out) + ".Modelfile")));

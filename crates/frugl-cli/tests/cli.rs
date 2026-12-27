@@ -7124,6 +7124,19 @@ fn an_export_to_a_pipe_is_the_file_alone() {
         let said = String::from_utf8(piped.stderr).unwrap();
         assert_eq!(said, "wrote /dev/fd/1\n");
     }
+    // Ollama has no use for a pipe.
+    let run = frugl(&[
+        "export",
+        &prog,
+        "--load",
+        &ck,
+        "-o",
+        "/dev/fd/1",
+        "--ollama",
+    ]);
+    let said = String::from_utf8(run.stderr).unwrap();
+    assert!(!run.status.success() && run.stdout.is_empty(), "{said}");
+    assert!(said.contains("Write -o FILE.gguf"), "{said}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
