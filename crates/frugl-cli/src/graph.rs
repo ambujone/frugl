@@ -6,9 +6,30 @@ use crate::{kinds, program};
 use frugl_autodiff::{Optimizer, build_step};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{Graph, Persistent, text};
+use std::path::Path;
 
-/// `frugl check`: whether a program or a graph is right.
-pub fn check(path: &str) -> Result<(), String> {
+/// `frugl check`: whether a program or a graph is right, and with `--like`
+/// whether it computes what the model does that it was written after.
+pub fn check(path: &str, args: &[String]) -> Result<(), String> {
+    match args {
+        [] => {}
+        [like, file] if like == "--like" && path.ends_with(".frugl") => {
+            let m = program::compile(path)?;
+            let same = frugl_train::compare(&m, program_dir(path), Path::new(file))
+                .map_err(|e| format!("{path}: {e}"))?;
+            println!("{path}: ok: {same}");
+            return Ok(());
+        }
+        [like, ..] if like == "--like" => {
+            return Err(
+                "--like needs one file, as in `frugl check FILE.frugl --like \
+                        original.safetensors`"
+                    .into(),
+            );
+        }
+        [a, ..] if a.starts_with('-') => return Err(unknown_option("check", a)),
+        [a, ..] => return Err(format!("check takes only one file, got `{a}` too")),
+    }
     if !path.ends_with(".frugl") {
         return check_graph(path);
     }

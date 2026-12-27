@@ -30,9 +30,12 @@ usage:
   frugl parts [NAME]           list the functions and the optimizer that
                                come with frugl, or print one of them to
                                read or to copy into a program and change
-  frugl check FILE             check a .frugl program or a .fgir graph,
+  frugl check FILE [--like ORIGINAL.safetensors]
+                               check a .frugl program or a .fgir graph,
                                print a summary and warn if the model
-                               sees the tokens it has to guess
+                               sees the tokens it has to guess. --like
+                               compares the logits and the gradients with
+                               those of the model that you wrote it after
   frugl fmt FILE.frugl... [--check]
                                write programs in one style: the spaces,
                                the indentation and the columns of tables.
@@ -190,8 +193,10 @@ usage:
                                Qwen 3.5, Qwen 3.8, Qwen 4, Qwen VL,
                                Gemma 3, Gemma 4, GPT-2, Nanbeige 4.3,
                                LFM3, Dory 2.0, Nemotron 3, Granite 3.3
-                               or 4.2, SmolLM3 or OLMo 2 model, from the
-                               model's config.json, to plan or train. A
+                               or 4.2, SmolLM3, OLMo 2 or 3, Aion or
+                               MiniCPM5-MoE model, or the text model of
+                               one that also reads pictures or sound,
+                               from its config.json, to plan or train. A
                                model's id in place of CONFIG.json
                                downloads its config.json. The directory
                                of a LoRA adapter in its place writes the
