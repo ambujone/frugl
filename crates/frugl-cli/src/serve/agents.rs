@@ -5,8 +5,9 @@
 use super::*;
 use frugl_train::{Feed, Predict};
 
-/// A recurrent model that writes a script: the reply to a prompt that has the
-/// results of `n` tool calls is the `n`th. It counts the tokens it reads.
+/// A model that writes a script: the reply to a prompt that has the results of
+/// `n` tool calls is the `n`th. It counts the tokens it reads. It is
+/// recurrent with the template of Qwen 3.5, as those models are.
 pub(super) struct Script {
     /// What starts and ends a reply.
     start: Vec<u32>,
@@ -15,9 +16,12 @@ pub(super) struct Script {
     /// Gives the reply to the text of a prompt.
     say: Box<dyn Fn(&str) -> String>,
     tk: Tokenizer,
-    /// The tokens it read, and the first so many of them that each slot saved.
+    recurrent: bool,
+    /// The tokens it read, those that each slot saved and those of each
+    /// conversation that waits.
     seen: Vec<u32>,
     saved: Vec<Vec<u32>>,
+    parked: Vec<Vec<u32>>,
     /// The reply it writes after so many tokens.
     reply: (usize, Vec<u32>),
     pub read: usize,
@@ -31,10 +35,22 @@ impl Script {
             width: tk.len(),
             say,
             tk,
+            recurrent: matches!(template, Template::Qwen3_5 { .. }),
             seen: Vec::new(),
             saved: Vec::new(),
+            parked: Vec::new(),
             reply: (usize::MAX, Vec::new()),
             read: 0,
+        }
+    }
+
+    /// A context of `size` tokens for it.
+    pub fn context(&self, size: usize) -> Context {
+        let context = Context::new(size, 512, self.width, frugl_train::Device::Cpu);
+        let context = context.with_room(1 << 30);
+        match self.recurrent {
+            true => context.recurrent(),
+            false => context,
         }
     }
 }
@@ -45,10 +61,14 @@ impl Predict for Script {
             Feed::Next(k, pos) => (std::slice::from_ref(k), *pos),
             Feed::Window(w, from) => (&w[*from..], *from),
         };
-        if from == 0 {
-            self.seen.clear();
+        // The state of a recurrent model is that after the last token, so it
+        // cannot go back.
+        if from == 0 || !self.recurrent {
+            if from < self.seen.len() {
+                self.reply.0 = usize::MAX;
+            }
+            self.seen.truncate(from);
         }
-        // Its state is that after the last token, so it cannot go back.
         assert_eq!(self.seen.len(), from);
         self.seen.extend(tokens);
         self.read += tokens.len();
@@ -74,10 +94,30 @@ impl Predict for Script {
     }
 
     fn save(&mut self, slot: usize) -> Result<bool, String> {
+        if !self.recurrent {
+            return Ok(false);
+        }
         self.saved
             .resize(self.saved.len().max(slot + 1), Vec::new());
         self.saved[slot] = self.seen.clone();
         Ok(true)
+    }
+
+    fn parks(&self, n: usize, _: usize) -> usize {
+        4 * n
+    }
+
+    fn park(&mut self, slot: usize, _: usize, n: usize, _: usize) -> Result<(), String> {
+        self.parked
+            .resize(self.parked.len().max(slot + 1), Vec::new());
+        self.parked[slot] = self.seen[..n].to_vec();
+        Ok(())
+    }
+
+    fn fetch(&mut self, slot: usize, n: usize) -> Result<(), String> {
+        self.seen = self.parked[slot][..n].to_vec();
+        self.reply.0 = usize::MAX;
+        Ok(())
     }
 
     fn restore(&mut self, slot: usize) -> Result<(), String> {
@@ -141,9 +181,7 @@ fn serves_a_script() {
     let other = Tokenizer::parse_json(&std::fs::read(&path).unwrap()).unwrap();
     let mut script = Script::new(other, &template, scripted(replies));
     let size = env("FRUGL_CONTEXT").map_or(32768, |n| n.parse().unwrap());
-    let mut context = Context::new(size, 512, tk.len(), frugl_train::Device::Cpu)
-        .recurrent()
-        .with_room(1 << 30);
+    let mut context = script.context(size);
     let port = env("FRUGL_PORT").unwrap().parse().unwrap();
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     serve(&listener, &model, &mut context, &mut script, true, None).unwrap();
