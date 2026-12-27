@@ -12431,6 +12431,146 @@ fn new_job_labels_says_what_it_leaves_out() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With --last every row stays on the side that it had, also with a corrected
+/// label, and `frugl score --last` compares the two versions on the questions
+/// that neither learned.
+#[test]
+fn a_new_version_keeps_the_test_of_the_last_one() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-last-{}", std::process::id()));
+    untrained_model(&dir);
+    let args = |out| ["--job", "labels", "--model", "model", "-o", out];
+    let head = "text,label\n";
+    let old = head.to_string() + &two_labels(30);
+    stdout(new_job(&dir, "old.csv", old.as_bytes(), &args("one")));
+    let side = |out: &str, name: &str| -> Vec<(String, String)> {
+        (contents(&dir.join(out).join(name)).into_iter())
+            .map(|c| (c[1].clone(), c[2].clone()))
+            .collect()
+    };
+    // A person corrects a row of the test, and new rows come on top.
+    let (wrong, was) = side("one", "val.jsonl")[0].clone();
+    let right = if was == "cat" { "dog" } else { "cat" };
+    let fixed = two_labels(30).replace(&format!("{wrong},{was}"), &format!("{wrong},{right}"));
+    let more: String = (0..40).map(|i| format!("new cat {i},cat\n")).collect();
+    let csv = format!("{head}{more}{fixed}");
+    let last = [&args("two")[..], &["--last", "one"]].concat();
+    let said = stdout(new_job(&dir, "new.csv", csv.as_bytes(), &last));
+    assert!(said.contains("40 rows are new since one: "), "{said}");
+    assert!(said.contains("\n  frugl score two --last one\n"), "{said}");
+    let (test, learned) = (side("two", "val.jsonl"), side("two", "train.jsonl"));
+    let has = |rows: &[(String, String)], text: &str| rows.iter().any(|r| r.0 == text);
+    assert!(test.contains(&(wrong, right.into())), "{test:?}");
+    for (name, rows) in [("val.jsonl", &test), ("train.jsonl", &learned)] {
+        assert!(side("one", name).iter().all(|r| has(rows, &r.0)), "{name}");
+    }
+    let new = test.iter().filter(|r| r.0.starts_with("new")).count();
+    assert!((1..=10).contains(&new), "{new} of 40 are tested");
+    assert_eq!(test.len() + learned.len(), 100);
+
+    // A file with only the new rows would make the model forget the others.
+    let err = |csv: &str, args: &[&str]| {
+        let out = new_job(&dir, "some.csv", csv.as_bytes(), args);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let only = format!("{head}{more}{}", "a dog,dog\nold dog,dog\n");
+    let four = [&args("four")[..], &["--last", "one"]].concat();
+    let e = err(&only, &four);
+    let none = "some.csv has 0 of the 48 rows that one learned and 0 of the 12 that it kept back.";
+    assert!(e.contains(none), "{e}");
+    let e = err(&csv, &[&args("four")[..], &["--last", "model"]].concat());
+    assert!(e.contains("model/train.jsonl is not there"), "{e}");
+    let e = err(&csv, &["--job", "tiny", "-o", "four", "--last", "one"]);
+    assert!(e.contains("--job tiny learns every row"), "{e}");
+    assert!(!dir.join("four").exists());
+
+    let run = |args: &[&str]| {
+        let mut frugl = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        frugl.args(args).args(["--backend", "interp"]);
+        frugl.current_dir(&dir).output().unwrap()
+    };
+    let score = |more: &[&str]| run(&[&["score", "two", "--no-untrained"], more].concat());
+    stdout(run(&["train", "two", "--steps", "1", "--no-check"]));
+    let out = score(&["--last", "one"]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("one/learned.safetensors is not there"), "{e}");
+    let out = score(&["--last", "one", "--wrong", "5"]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("--last compares two versions"), "{e}");
+    stdout(run(&["train", "one", "--steps", "1", "--no-check"]));
+    let rows = std::fs::read(dir.join("one/train.jsonl")).unwrap();
+    let out = score(&["--last", "one", "-o", "one/train.jsonl"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(std::fs::read(dir.join("one/train.jsonl")).unwrap(), rows);
+    let said = stdout(score(&["--last", "one/", "-o", "answers.jsonl"]));
+    let n = test.len();
+    let line = format!("Next to the last version in one: 0 of {n} right now and 0 before\n");
+    assert!(said.contains(&line), "{said}");
+    assert!(!said.contains("One of the two versions learned"), "{said}");
+    let answers = std::fs::read_to_string(dir.join("answers.jsonl")).unwrap();
+    assert_eq!(answers.matches(",\"last_correct\":false,").count(), n);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With --last chats that ask the same with other system messages stay apart, a
+/// chat that goes on stays with the one that it was and a question with several
+/// answers is no new test.
+#[test]
+fn a_new_version_knows_chats_again() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-again-{}", std::process::id()));
+    untrained_model(&dir);
+    let turn = |role: &str, text: &str| format!(r#"{{"role": "{role}", "content": "{text}"}}"#);
+    let chat = |turns: &[String]| format!("{{\"messages\": [{}]}}\n", turns.join(", "));
+    let row = |system: &str, i: usize, answer: &str| {
+        [
+            turn("system", system),
+            turn("user", &format!("question {i}")),
+            turn("assistant", &format!("{answer} {i} {system}")),
+        ]
+    };
+    let make = |rows: &str, out: &str, more: &[&str]| {
+        let args = ["--job", "answers", "--model", "model", "-o", out];
+        let args = [&args[..], more].concat();
+        stdout(new_job(&dir, "chats.jsonl", rows.as_bytes(), &args))
+    };
+    let side = |out: &str, name: &str| contents(&dir.join(out).join(name));
+    let both = |i: usize| {
+        ["short", "long"]
+            .map(|s| chat(&row(s, i, "answer")))
+            .concat()
+    };
+    let rows: String = (0..60).map(both).collect();
+    make(&rows, "one", &[]);
+    let said = make(&rows, "two", &["--last", "one"]);
+    let none = "0 rows are new since one: 0 for the score";
+    assert!(said.contains(none), "{said}");
+    for name in ["train.jsonl", "val.jsonl"] {
+        assert_eq!(side("one", name), side("two", name), "{name}");
+    }
+
+    // Each chat goes on, and 40 new questions have two answers each.
+    let next = [turn("user", "And then?"), turn("assistant", "That is all.")];
+    let longer = |i: usize| {
+        let of = |s| chat(&[&row(s, i, "answer")[..], &next].concat());
+        ["short", "long"].map(of).concat()
+    };
+    let more = |i: usize| {
+        ["answer", "reply"]
+            .map(|a| chat(&row("short", i, a)))
+            .concat()
+    };
+    let rows = (0..60).map(longer).chain((100..140).map(more));
+    make(&rows.collect::<String>(), "three", &["--last", "one"]);
+    let (learned, test) = (side("three", "train.jsonl"), side("three", "val.jsonl"));
+    for c in side("one", "val.jsonl") {
+        let asks = |rows: &[Vec<String>]| rows.iter().any(|r| r[1] == c[1]);
+        assert!(asks(&test) && !asks(&learned), "{c:?}");
+    }
+    let new = test.iter().find(|c| c.len() == 3);
+    assert!(new.is_none(), "{new:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A model whose end of a reply has the row of another token in its frozen
 /// head can never learn to end one, and `frugl train` says so.
 #[test]
