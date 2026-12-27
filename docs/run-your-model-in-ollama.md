@@ -13,12 +13,13 @@ chats](fine-tune-on-your-chats.md) or [your spreadsheet](train-on-your-spreadshe
 
 ## Load it and talk to it
 
-You need [Ollama](https://ollama.com/download).
+You need [Ollama](https://ollama.com/download). If it runs, the export also gives it the model:
 
 ```
-ollama create my-ai -f my-ai.Modelfile
 ollama run my-ai "Where should I go on holiday?"
 ```
+
+If you start Ollama later, give it the model with `ollama create my-ai -f my-ai.Modelfile`.
 
 - `my-ai.gguf` is your whole model in one file. Copy it to any computer.
 - `my-ai.Modelfile` has the chat format and the instruction that your model learned with.
@@ -26,19 +27,22 @@ ollama run my-ai "Where should I go on holiday?"
 
 ## Models that go to Ollama
 
-Llama models such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3 and Gemma 3. Pick one when you start:
+Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 and Llama models such as SmolLM2 and Llama 3.2. Pick one when you
+start:
 
 ```
-frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-ollama-ai
+frugl new chats.jsonl --job answers --model SovereignStudio/Krill-0.8B -o my-ollama-ai
 ```
+
+Krill-0.8B (2026-12-25) is a Qwen 3.5.
 
 Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md), which your apps can call in the
 same way.
 
-## llama.cpp and 16 bits
+## llama.cpp, LM Studio and more bits
 
-llama.cpp reads the same GGUF file. For one in 16 bits write `--gguf --modelfile my-ai.Modelfile` in place of
-`--ollama`. The [guide](guide.md#use-your-model-in-ollama) shows how to compare the file with llama.cpp
+llama.cpp and LM Studio read the same GGUF file. The matrices have about 5 bits per value. `--weights q8`
+or `--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how to compare the file with llama.cpp
 and [how good it is](guide.md#how-good-the-model-is-there) on two jobs.
 
 <sub>The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>

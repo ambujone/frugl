@@ -392,7 +392,7 @@ the line for the terminal passes it on. On Windows the lines are for PowerShell.
 on this computer it also gets the model under that name. Ollama keeps a copy of its
 own. If Ollama is missing or not running the page says so and shows the lines to run
 later. frugl does not install Ollama and sends the model nowhere. This works for Llama,
-Qwen2.5, Qwen3 and Gemma 3 text models. For the others, such as Qwen3.5, the page says
+Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 text models. For the others the page says
 before you train that they cannot go to Ollama.
 
 A run reads twice as many examples as it learns from, picked at random, in at
@@ -3713,12 +3713,12 @@ Qwen3. A few things to know:
 
 ## Use your model in Ollama
 
-[Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) has the three commands. This is every
+[Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) has the two commands. This is every
 detail.
 
 `frugl export --ollama` writes your model as a GGUF file, the format Ollama reads,
-and a Modelfile next to it. Then it prints the command that loads both. After
-the README's pirate fine-tune:
+and a Modelfile next to it. If Ollama runs on this computer it gives it the model too.
+After the README's pirate fine-tune:
 
 ```
 frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.gguf
@@ -3728,7 +3728,7 @@ frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.
 ...
 wrote pirate.gguf
 wrote pirate.Modelfile
-load it in Ollama: ollama create pirate -f pirate.Modelfile
+talk to it: ollama run pirate
 ...
 ```
 
@@ -3739,12 +3739,14 @@ no score. If most answers there are sentences, as those of the pirate, it
 says how many replies are the same word for word. The files are ready before that,
 so Ctrl-C keeps them and the command still ends well.
 
-Run that command and talk to the model:
+Talk to the model:
 
 ```
-ollama create pirate -f pirate.Modelfile
 ollama run pirate "Where should I go on holiday?"
 ```
+
+If Ollama is not running or has a model of that name, the export prints the command that
+gives it the model: `ollama create pirate -f pirate.Modelfile`.
 
 The model gets the name of the file in small letters. The GGUF file holds the
 model's tensors, its config, its tokenizer and its chat template, taken from the
@@ -3774,17 +3776,23 @@ receipt. Both files have the size of Q4_K_M or less:
 The last column has the first 400 questions of each job and was read in PyTorch.
 
 frugl reads the score of the file from the values in it and does not start Ollama.
-`--gguf --modelfile FILE` in place of `--ollama` writes the matrices in f16.
+
+`--weights` picks another size: `q8` for 8 bits per value, rounded in the same way, and
+`bf16` or `f16` for 16. A merged LoRA for support tickets on
+[Krill-0.8B](https://huggingface.co/SovereignStudio/Krill-0.8B) (2026-12-25), a Qwen 3.5, gives
+files of 530 MB, 812 MB and 1.5 GB.
 
 ### Which models it takes
 
-GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3
-and Gemma 3. With `--gguf` it writes the matrices in f16 and the norms in f32, under
+GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3,
+Qwen 3.5 and Gemma 3. With `--gguf` it writes the matrices in f16 and the norms in f32, under
 llama.cpp's names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
 SmolLM2-135M-Instruct gives the same tensors, tokens and merges, byte for
 byte, as Ollama's `smollm2:135m`. So does Qwen2.5-0.5B-Instruct, compared with
 the f16 file of `bartowski/Qwen2.5-0.5B-Instruct-GGUF`. Gemma 3 270M gives the same tensors
-and tokens as that of `unsloth/gemma-3-270m-it-GGUF`. To compare the export of a
+and tokens as that of `unsloth/gemma-3-270m-it-GGUF`. Krill-0.8B, a Qwen 3.5, gives the
+matrices of `convert_hf_to_gguf.py --outtype bf16` byte for byte. Of its vectors 8 of 288 decay
+rates differ in the last bit, where frugl has the nearest value. To compare the export of a
 model in the folder `smol` with such a file, use:
 
 ```
@@ -3862,7 +3870,8 @@ scaling and two swapped merges.
 
 Things to know:
 
-- frugl computes in f32 and the file holds f16. That is where the rounding
+- frugl computes in f32 and the file holds f16 or less. llama.cpp also rounds what
+  it multiplies with matrices in bf16, q8 and q4. That is where the rounding
   comes from. With `--ollama` frugl answers with the values in the small file, so
   the check compares the two programs and the score says what the rounding costs.
 - frugl asks llama.cpp for replies without thinking and with the date in

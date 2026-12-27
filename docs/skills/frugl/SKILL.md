@@ -190,7 +190,8 @@ message:
 frugl serve tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json
 ```
 
-Files for Ollama, if the model is a Llama (SmolLM2 is one) or a Qwen3:
+Files for Ollama, if the model is a Llama (SmolLM2 is one), a Qwen3 or a Qwen 3.5. If Ollama runs it
+gets the model too, and `ollama create` is not needed:
 
 ```
 frugl export tickets/job.frugl --load tickets/learned.safetensors --merge-lora --ollama \
