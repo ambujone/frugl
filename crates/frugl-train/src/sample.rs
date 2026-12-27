@@ -217,7 +217,7 @@ impl Trainer {
 
     /// The tokens sampling starts from, and what turns the tokens it draws
     /// into text.
-    fn start(&self, s: &Sampling) -> Result<(Vec<u32>, Text<'_>), String> {
+    pub(crate) fn start(&self, s: &Sampling) -> Result<(Vec<u32>, Text<'_>), String> {
         self.check_logits()?;
         check_temperature(s.temperature)?;
         match (&self.vocab, &self.tokenizer) {
@@ -291,6 +291,11 @@ impl Trainer {
         cache: bool,
         logits: &mut Logits,
     ) -> Result<String, String> {
+        if self.draft.is_some() {
+            let (text, passes) = self.decode_blocks(s, logits)?;
+            eprintln!("note: {passes} passes of the model wrote the text");
+            return Ok(text);
+        }
         let (mut tokens, text) = self.start(s)?;
         let (n, stops) = self.draws();
         let t = self.shape[1];
@@ -1022,6 +1027,13 @@ pub trait Predict {
     /// token, one for each of its classes.
     fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String>;
 
+    /// Runs the model of a program with a `draft` clause, which keeps no
+    /// cache, on a window of tokens from position 0, and gives every row
+    /// of its logits and of its guesses.
+    fn window(&mut self, _tokens: &[u32]) -> Result<crate::blocks::Rows, String> {
+        Err("internal error: this model gives no guesses".into())
+    }
+
     /// Makes `pictures` those among the tokens that the model is fed from
     /// now on, each at its place in the conversation. At first there are
     /// none.
@@ -1164,7 +1176,7 @@ pub(crate) type Each<'a> = dyn FnMut(Vec<Sampled>) -> Result<(), String> + 'a;
 
 /// What turns the tokens that sampling draws into text.
 #[derive(Copy, Clone)]
-enum Text<'a> {
+pub(crate) enum Text<'a> {
     /// The characters of text data.
     Vocab(&'a Vocab),
     /// The tokenizer of token files.
@@ -1173,7 +1185,7 @@ enum Text<'a> {
 
 impl Text<'_> {
     /// The text of the tokens `new` after the tokens `prompt`.
-    fn decode(self, prompt: &[u32], new: &[u32]) -> String {
+    pub(crate) fn decode(self, prompt: &[u32], new: &[u32]) -> String {
         match self {
             Text::Vocab(v) => v.decode(new),
             Text::Tokenizer(tk) => tk.decode_after(prompt, new),

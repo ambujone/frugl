@@ -24,6 +24,7 @@ extern crate self as frugl_train;
 mod adapter;
 mod agent;
 mod answers;
+mod blocks;
 mod broke;
 mod chat;
 mod checkpoint;
@@ -129,7 +130,7 @@ use frugl_autodiff::{
 };
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, NodeId, Op, Output, TensorType, dropout};
+use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, TensorType, dropout};
 use frugl_plan::{Planner, quantizable, store_params};
 use frugl_sched::{SchedError, Target, schedule_for};
 use pictures::Shown;
@@ -194,6 +195,9 @@ pub struct Trainer {
     /// graph has none, in which case sampling runs the whole forward graph
     /// for every token.
     pub kv: Result<Kv, String>,
+    /// The tokens of a block that the model guesses at once, for a program
+    /// with a `draft` clause. It generates text by blocks (see [`blocks`]).
+    pub draft: Option<usize>,
     /// See [`Trainer::write_no_text`].
     no_text: bool,
     /// The forward graph before [`kv::exact`], if [`Trainer::score_finite`]
@@ -335,6 +339,8 @@ fn forward_model(
         let needed = needed(&fwd, &[logits]);
         (fwd.nodes.iter().zip(needed)).any(|(n, needed)| needed && trained(&n.op))
     };
+    let draft = module.train.as_ref().and_then(|t| t.draft);
+    let guesses = draft_logits(&fwd);
     let (logits, classes) = fwd
         .nodes
         .iter()
@@ -342,6 +348,7 @@ fn forward_model(
             Op::SoftmaxXent { classes } => Some((n.args[0], classes)),
             _ => None,
         })
+        .filter(|&(n, _)| draft.is_none() || guesses != Some(n))
         .min_by_key(|&(n, classes)| (classes, sample::rows(fwd.ty(n)) != b * t, !trains(n)))
         .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
     if fwd.outputs.iter().any(|o| o.name == LOGITS) {
@@ -353,18 +360,57 @@ fn forward_model(
         name: LOGITS.into(),
         node: logits,
     });
-    let kv = Kv::new(
-        &fwd,
-        logits,
-        chunk.unwrap_or_else(|| prefill_chunk(t)),
-        cache,
-    );
+    if let Some(n) = draft {
+        let guesses = guesses.filter(|&g| sample::rows(fwd.ty(g)) == b * t).ok_or(format!(
+            "`draft {n}` needs a loss that guesses each token of `batch.idx` in its own row, as \
+             `cross_entropy(guesses, batch.idx)` with guesses of shape [B, T, V]"
+        ))?;
+        if t % n as usize != 0 {
+            return Err(format!(
+                "`draft {n}` cuts the {t} tokens of a row into blocks, so T must be a multiple of {n}"
+            ));
+        }
+        if places::stride(&fwd, guesses, [b, t]).is_none() {
+            return Err(format!(
+                "`draft {n}` reads the guesses of `cross_entropy(guesses, batch.idx)`, which are \
+                 not in the order of the {b} x {t} tokens of a batch"
+            ));
+        }
+        fwd.outputs.push(Output {
+            name: DRAFTS.into(),
+            node: guesses,
+        });
+    }
+    let kv = match draft {
+        Some(n) => Err(format!(
+            "`draft {n}` generates by blocks, with the whole forward model"
+        )),
+        None => Kv::new(
+            &fwd,
+            logits,
+            chunk.unwrap_or_else(|| prefill_chunk(t)),
+            cache,
+        ),
+    };
     if let (Some(_), Err(e)) = (pictures::channels(&fwd), &kv) {
         return Err(format!(
             "a program that reads pictures needs a KV cache: {e}"
         ));
     }
     Ok((fwd, classes, kv))
+}
+
+/// The logits that a loss reads to guess each token of the batch in its own
+/// row: those of the first `cross_entropy` against `batch.idx`.
+fn draft_logits(fwd: &Graph) -> Option<NodeId> {
+    let Some(Leaf::Input(idx)) = fwd.lookup("idx") else {
+        return None;
+    };
+    let is_idx = |n: NodeId| matches!(fwd.nodes[n.index()].op, Op::Input(i) if i == idx);
+    fwd.nodes.iter().find_map(|n| match n.op {
+        Op::SoftmaxXent { .. } if is_idx(n.args[1]) => Some(n.args[0]),
+        _ => None,
+    })
 }
 
 /// The script in `dir` that downloads a program's data, such as an
@@ -1456,6 +1502,7 @@ impl Trainer {
             loss,
             classes,
             kv,
+            draft: train.draft.map(|n| n as usize),
             tensors: train.tensors.clone(),
             frozen: train.frozen.clone(),
             base: None,
@@ -2622,34 +2669,71 @@ impl Trainer {
         env: &Env<F>,
         f: impl FnOnce(&mut Logits, bool) -> Result<R, String>,
     ) -> Result<R, String> {
-        let g = &self.fwd;
-        let stride = sample::stride(g)?;
         let shape = self.shape.to_vec();
-        let mut fenv = self.forward_env(env);
-        let out = g.outputs.iter().position(|o| o.name == LOGITS).unwrap();
-        let mut batch = Batch {
-            idx: vec![0.0; shape[0] * shape[1]],
-            tgt: vec![0.0; shape[0] * shape[1]],
-            mask: None,
-            adv: None,
+        let mut model = Full {
+            t: self,
+            env: self.forward_env(env),
+            batch: Batch {
+                idx: vec![0.0; shape[0] * shape[1]],
+                tgt: vec![0.0; shape[0] * shape[1]],
+                mask: None,
+                adv: None,
+            },
         };
-        let mut logits = |feed: Feed| {
-            let Feed::Window(ctx, _) = feed else {
-                unreachable!("the forward graph keeps no cache")
-            };
-            for (d, &k) in batch.idx.iter_mut().zip(ctx) {
-                *d = k as f64;
-            }
-            let grams = self.batch_grams(&batch.idx)?;
-            set_batch(g, &mut fenv, shape.clone(), &batch, &grams)?;
-            let outs = eval_graph(g, &mut fenv).map_err(|e| e.0)?;
-            let width = *outs[out].shape.last().unwrap();
-            Ok(outs[out].data[(ctx.len() - 1) * stride * width..][..width]
-                .iter()
-                .map(|v| v.to_f64())
-                .collect())
+        f(&mut model, false)
+    }
+}
+
+/// The whole forward graph of a [`Trainer`] in the interpreter.
+struct Full<'a, F> {
+    t: &'a Trainer,
+    env: Env<F>,
+    batch: Batch,
+}
+
+impl<F: Float> Full<'_, F> {
+    /// The outputs of the forward graph on the tokens `ctx` from position 0.
+    fn run(&mut self, ctx: &[u32]) -> Result<Vec<Tensor<F>>, String> {
+        for (d, &k) in self.batch.idx.iter_mut().zip(ctx) {
+            *d = k as f64;
+        }
+        let (g, shape) = (&self.t.fwd, self.t.shape.to_vec());
+        let grams = self.t.batch_grams(&self.batch.idx)?;
+        set_batch(g, &mut self.env, shape, &self.batch, &grams)?;
+        eval_graph(g, &mut self.env).map_err(|e| e.0)
+    }
+}
+
+impl<F: Float> Predict for Full<'_, F> {
+    fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+        let Feed::Window(ctx, _) = feed else {
+            unreachable!("the forward graph keeps no cache")
         };
-        f(&mut logits, false)
+        let stride = sample::stride(&self.t.fwd)?;
+        let out = self.t.fwd.outputs.iter().position(|o| o.name == LOGITS);
+        let outs = self.run(ctx)?;
+        let out = &outs[out.unwrap()];
+        let width = *out.shape.last().unwrap();
+        let row = &out.data[(ctx.len() - 1) * stride * width..][..width];
+        Ok(row.iter().map(|v| v.to_f64()).collect())
+    }
+
+    fn window(&mut self, tokens: &[u32]) -> Result<blocks::Rows, String> {
+        let outs = self.run(tokens)?;
+        let rows = |name: &str| {
+            let g = &self.t.fwd;
+            let o = g.outputs.iter().position(|o| o.name == name).unwrap();
+            let stride = places::stride(g, g.outputs[o].node, self.t.shape).unwrap();
+            let width = *outs[o].shape.last().unwrap();
+            let data: Vec<f64> = outs[o].data.iter().map(|v| v.to_f64()).collect();
+            (blocks::rows(&data, width, stride, self.t.shape[1]), width)
+        };
+        let (next, width) = rows(LOGITS);
+        Ok(blocks::Rows {
+            next,
+            guesses: rows(DRAFTS).0,
+            width,
+        })
     }
 }
 
@@ -2769,6 +2853,9 @@ impl<F: Float> Predict for Cached<'_, F> {
 
 /// The name of the forward graph's logits output.
 const LOGITS: &str = "logits";
+/// The output of the forward graph with the logits of the guessed blocks of a
+/// program with a `draft` clause.
+const DRAFTS: &str = "drafts";
 
 /// Where a run is in its training data.
 #[derive(Clone)]
