@@ -270,6 +270,16 @@ def noisier(x, training):
     return noisy(x, training) - x
 
 
+def held(x):
+    # x: f32[..N] -> f32[..N]
+    return x.detach()
+
+
+def noise(device):
+    # -> f32[2, 3]
+    return torch.rand(2, 3, device=device) + torch.randn(2, 3, device=device)
+
+
 def extremes(x):
     # x: f32[B, T, C] -> f32[B, T, C]
     B, T = x.shape[:2]
@@ -438,6 +448,8 @@ class Odd(nn.Module):
         x = (
             x
             + noisier(h, self.training) * 0.0
+            + held(h) * 0.0
+            + noise(idx.device).sum() * 0.0
             + torch.exp(s) * one()
             + places(C, idx.device)
             + total
