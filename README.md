@@ -451,8 +451,8 @@ cargo install --git https://github.com/ambujone/frugl frugl-cli
   T4.
 - **Pick from more models.** Chat with [Granite 4.2](docs/guide.md#granite),
   [SmolLM3](docs/guide.md#smollm3) and [OLMo 2](docs/guide.md#olmo-2) and teach them your work.
-- **Train a model on the day it comes out.** A new design is a page of text and one command compares it
-  with the PyTorch code. [Add a model in an evening](docs/add-a-model.md).
+- **Write a new model on the day it comes out.** It is a page of text and one command compares it with
+  the PyTorch code. [Add a model in an evening](docs/add-a-model.md).
 
 <sub>The tests: [Qwen4](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass),
 [two computers](https://github.com/ambujone/frugl/blob/main/bench/two-computers.md) with 4

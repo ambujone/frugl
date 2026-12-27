@@ -1,11 +1,12 @@
 # Add a model in an evening
 
-**The model came out this morning. You are training it on your laptop tonight.** A model in frugl is one
-text file. [Spark-X2.6-4B](https://huggingface.co/daydreamwarrior/Spark-X2.6-4B) (2026-12-17) took
+**The model came out this morning. Tonight you have it as one text file that you can train.**
+[Spark-X2.6-4B](https://huggingface.co/daydreamwarrior/Spark-X2.6-4B) (2026-12-17) took
 [99 lines](../examples/new-model/spark-x2.6-4b.frugl). Its logits are within 5.4e-6 of the PyTorch code and
 its gradients within 1.9e-6. A coding agent that had only this page wrote
 [olmicro-2.7b](../examples/new-model/olmicro-2.7b.frugl) ([2026-12-03](https://huggingface.co/salyamq/olmicro-2.7b-instruct))
-in 123 lines and it matched on the first comparison. See what it needs on your computer:
+in 123 lines and it matched on the first comparison. Both were compared at small sizes with random
+weights. See what the real one needs on your computer:
 
 ```sh
 frugl plan examples/new-model/spark-x2.6-4b.frugl --weights q4 --budget 8GiB
@@ -42,9 +43,10 @@ gradient of every weight.
 - Keep `head_dim` even after each split. A RoPE on a quarter of the channels needs 16 or more.
 - Give sizes that differ from each other. Then a wrong axis is an error and not a wrong number.
 - Look for other sizes in the config.json, such as `linear_key_head_dim`, and make them small too.
-- If transformers does not have the model, the script says so. Read the Python files of the repository.
-  Then add `--code` to run them. If they ask for another version of transformers, download them with the
-  config.json to a folder, change the import there and give the folder in place of `OWNER/NAME`.
+- If transformers does not have the model, the script puts the Python files of its repository in
+  `small/code` and stops. That code can do anything on your computer, so read it. Then add `--code` and the
+  script runs those files. An agent asks its person before it adds `--code`. If the files ask for another
+  version of transformers, change the import in them.
 
 ## 3. Write the program
 
