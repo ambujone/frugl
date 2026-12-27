@@ -906,7 +906,8 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
                     ),
                 };
                 errs.push(Diagnostic::new(*span, msg));
-            } else if want > 1 && n != want {
+            } else if want > 1 && n != want && !matches!(values[0].kind, ExprKind::Call(..)) {
+                // A call may give the values itself: lowering checks it.
                 errs.push(Diagnostic::new(
                     *span,
                     format!(

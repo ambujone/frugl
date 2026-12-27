@@ -492,6 +492,15 @@ impl<'a> Lowerer<'a> {
             .map(|l| &l.val)
     }
 
+    /// Where the update phase is: an optimizer value of the train block,
+    /// which sees `batch`, or the `step` of an optimizer.
+    fn update(&self) -> &'static str {
+        match self.local("batch") {
+            Some(_) => "an optimizer value",
+            None => "`step`",
+        }
+    }
+
     pub(crate) fn describe(&self, v: &Val) -> String {
         match v {
             Val::Num(n) => format!("the number {n}"),
@@ -505,7 +514,7 @@ impl<'a> Lowerer<'a> {
             Val::Many(vs) => format!(
                 "{} values, name each, as in `let {} = ...;`",
                 vs.len(),
-                ["a", "b", "c", "d", "e", "f"][..vs.len().min(6)].join(", ")
+                names(vs.len())
             ),
         }
     }
@@ -1593,7 +1602,10 @@ impl<'a> Lowerer<'a> {
             }
             "dropout" => {
                 if self.phase == Phase::Update {
-                    return err(f.span, "`dropout` cannot be used in `step`");
+                    return err(
+                        f.span,
+                        format!("`dropout` cannot be used in {}", self.update()),
+                    );
                 }
                 self.arity(f, args, 2, 2, &[])?;
                 let x = self.float_tensor(pos[0], "`dropout`")?;
@@ -1812,9 +1824,10 @@ impl<'a> Lowerer<'a> {
                     .map(Val::Tensor)
             }
             "concat" => self.concat(f, args, span),
-            "shift" | "decay_mul" | "decay_solve" | "conv2d" if self.phase == Phase::Update => {
-                err(f.span, format!("`{name}` cannot be used in `step`"))
-            }
+            "shift" | "decay_mul" | "decay_solve" | "conv2d" if self.phase == Phase::Update => err(
+                f.span,
+                format!("`{name}` cannot be used in {}", self.update()),
+            ),
             "shift" => {
                 self.arity(f, args, 2, 3, &["axis"])?;
                 let x = self.float_tensor(pos[0], "`shift`")?;
@@ -1938,10 +1951,11 @@ impl<'a> Lowerer<'a> {
             }
             "stop_gradient" => {
                 if self.phase == Phase::Update {
-                    return err(
-                        f.span,
-                        "`step` takes no gradient, leave `stop_gradient` out",
+                    let msg = format!(
+                        "{} takes no gradient, leave `stop_gradient` out",
+                        self.update()
                     );
+                    return err(f.span, msg);
                 }
                 self.arity(f, args, 1, 1, &[])?;
                 match self.expr(pos[0])? {
@@ -1955,7 +1969,10 @@ impl<'a> Lowerer<'a> {
             }
             "rand" | "randn" => {
                 if self.phase == Phase::Update {
-                    return err(f.span, format!("`{name}` cannot be used in `step`"));
+                    return err(
+                        f.span,
+                        format!("`{name}` cannot be used in {}", self.update()),
+                    );
                 }
                 self.arity(f, args, 1, usize::MAX, &[])?;
                 let mut shape = Vec::new();
@@ -2104,7 +2121,10 @@ impl<'a> Lowerer<'a> {
     /// The axis may be written `axis = n` and it is required.
     fn concat(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         if self.phase == Phase::Update {
-            return err(f.span, "`concat` cannot be used in `step`");
+            return err(
+                f.span,
+                format!("`concat` cannot be used in {}", self.update()),
+            );
         }
         self.arity(f, args, 1, usize::MAX, &["axis"])?;
         let mut pos: Vec<&Expr> = args
@@ -2244,6 +2264,10 @@ impl<'a> Lowerer<'a> {
         let name = f.name.as_str();
         // An elementwise `step` is lowered on one element, so a reduction
         // there would see a single number and silently do nothing.
+        if self.elementwise && self.local("batch").is_some() {
+            let msg = format!("`{name}` cannot be used in an optimizer value, which is one number");
+            return err(f.span, msg);
+        }
         if self.elementwise {
             return err(
                 f.span,
@@ -2443,11 +2467,11 @@ impl<'a> Lowerer<'a> {
             (Val::Many(vs), n) if vs.len() == n => (vs, vec![vspan; n]),
             (v, 1) => (vec![v], vec![vspan]),
             (v, n) => {
-                let msg = format!(
-                    "`{}` returns {}, expected {n} values",
-                    f.name.name,
-                    self.describe(&v)
-                );
+                let got = match &v {
+                    Val::Many(vs) => format!("{} values", vs.len()),
+                    v => self.describe(v),
+                };
+                let msg = format!("`{}` returns {got}, expected {n} values", f.name.name);
                 return Err(in_call(Diagnostic::new(vspan, msg)));
             }
         };
@@ -2766,8 +2790,7 @@ impl<'a> Lowerer<'a> {
                                     Val::Many(vs) => format!(
                                         "{} as in `let {} = ...;`",
                                         vs.len(),
-                                        ["a", "b", "c", "d", "e", "f"][..vs.len().min(6)]
-                                            .join(", ")
+                                        names(vs.len())
                                     ),
                                     _ => "one, as in `let a = ...;`".into(),
                                 }
@@ -2776,6 +2799,16 @@ impl<'a> Lowerer<'a> {
                         }
                     };
                     let kind = if *mutable { Binding::Var } else { Binding::Let };
+                    for (i, b) in more.iter().enumerate() {
+                        let before = std::iter::once(name).chain(&more[..i]);
+                        if before.into_iter().any(|a| a.name == b.name) {
+                            let msg = format!(
+                                "`{}` is named twice, give each value its own name",
+                                b.name
+                            );
+                            return err(b.span, msg);
+                        }
+                    }
                     for (name, v) in std::iter::once(name).chain(more).zip(vals) {
                         self.note(name.span, &v);
                         self.bind(&name.name, v, kind);
@@ -2783,12 +2816,22 @@ impl<'a> Lowerer<'a> {
                 }
                 StmtKind::Assign { name, value } => {
                     let v = self.expr(value)?;
+                    if let Val::Many(vs) = &v {
+                        let msg = format!(
+                            "this gives {} values, name each with `let {} = ...;` first",
+                            vs.len(),
+                            names(vs.len())
+                        );
+                        return err(value.span, msg);
+                    }
                     self.assign(name, v, value.span)?;
                 }
                 StmtKind::Return(es) => {
                     let mut vs = Vec::new();
                     for e in es {
                         match self.expr(e)? {
+                            // A call that gives several values passes them on.
+                            v @ Val::Many(_) if es.len() == 1 => vs.push(v),
                             Val::Many(_) => {
                                 let msg =
                                     "this gives more than one value, name each with `let` first";
@@ -3058,4 +3101,13 @@ fn no_string(s: &str) -> String {
                    `tokens(\"file\", B, T)`"
             .into(),
     }
+}
+
+/// Names for `n` values in a message, as in `a, b, c`.
+fn names(n: usize) -> String {
+    let names = (0..n).map(|i| match i < 26 {
+        true => char::from(b'a' + i as u8).to_string(),
+        false => format!("v{i}"),
+    });
+    names.collect::<Vec<_>>().join(", ")
 }
