@@ -392,7 +392,7 @@ the line for the terminal passes it on. On Windows the lines are for PowerShell.
 on this computer it also gets the model under that name. Ollama keeps a copy of its
 own. If Ollama is missing or not running the page says so and shows the lines to run
 later. frugl does not install Ollama and sends the model nowhere. This works for Llama,
-Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 text models. For the others the page says
+Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 and Gemma 3 text models. For the others the page says
 before you train that they cannot go to Ollama.
 
 A run reads twice as many examples as it learns from, picked at random, in at
@@ -3784,8 +3784,8 @@ files of 530 MB, 812 MB and 1.5 GB.
 
 ### Which models it takes
 
-GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3,
-Qwen 3.5 and Gemma 3. With `--gguf` it writes the matrices in f16 and the norms in f32, under
+GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3, also
+with a mixture of experts, Qwen 3.5 and Gemma 3. With `--gguf` it writes the matrices in f16 and the norms in f32, under
 llama.cpp's names, as llama.cpp's `convert_hf_to_gguf.py` does with `--outtype f16`.
 SmolLM2-135M-Instruct gives the same tensors, tokens and merges, byte for
 byte, as Ollama's `smollm2:135m`. So does Qwen2.5-0.5B-Instruct, compared with

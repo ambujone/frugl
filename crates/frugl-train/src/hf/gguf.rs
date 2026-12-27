@@ -1,7 +1,7 @@
 //! GGUF files, which llama.cpp, Ollama and LM Studio read: a Hugging Face
-//! Llama, Qwen2.5, Qwen3, Qwen 3.5 or Gemma 3 text model as one file, with its
-//! config, tokenizer and chat template, as llama.cpp's `convert_hf_to_gguf.py`
-//! writes it.
+//! Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 or Gemma 3 text model as one
+//! file, with its config, tokenizer and chat template, as llama.cpp's
+//! `convert_hf_to_gguf.py` writes it.
 //!
 //! A GGUF file of version 3 holds, little-endian: the magic `GGUF`, the
 //! version as a `u32`, the number of tensors and of metadata entries as
@@ -53,7 +53,7 @@ use crate::{Weights, io_message, write_file};
 use frugl_interp::{round_values, to_bf16, to_f16};
 use frugl_ir::{DType, QBLOCK};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -252,6 +252,11 @@ enum Kind {
     },
     Qwen2,
     Qwen3,
+    /// Each layer has `experts` MLPs, and a token goes through `top` of them.
+    Qwen3Moe {
+        experts: u64,
+        top: u64,
+    },
     Gemma3 {
         /// The tokens of the sliding window.
         window: u64,
@@ -289,6 +294,7 @@ impl Kind {
             Kind::Llama { .. } => "llama",
             Kind::Qwen2 => "qwen2",
             Kind::Qwen3 => "qwen3",
+            Kind::Qwen3Moe { .. } => "qwen3moe",
             Kind::Gemma3 { .. } => "gemma3",
             Kind::Qwen3_5(_) => "qwen35",
         }
@@ -299,6 +305,7 @@ impl Kind {
             Kind::Llama { .. } => "Llama",
             Kind::Qwen2 => "Qwen2.5",
             Kind::Qwen3 => "Qwen3",
+            Kind::Qwen3Moe { .. } => "Qwen3 MoE",
             Kind::Gemma3 { .. } => "Gemma 3",
             Kind::Qwen3_5(_) => "Qwen 3.5",
         }
@@ -402,7 +409,8 @@ fn qwen3_5_model(config: &Json) -> Result<Model, String> {
 
 /// The model of `config`, a `config.json`.
 fn model(config: &Json) -> Result<Model, String> {
-    let supported = "GGUF export supports Llama, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 models";
+    let supported =
+        "GGUF export supports Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 and Gemma 3 models";
     if gemma3::is_gemma3(config) {
         return gemma3_model(config);
     }
@@ -432,6 +440,20 @@ fn model(config: &Json) -> Result<Model, String> {
         Arch::Llama => Kind::Llama { scaling: c.llama3 },
         Arch::Qwen2 => Kind::Qwen2,
         Arch::Qwen3 => Kind::Qwen3,
+        Arch::Qwen3Moe => {
+            let moe = c.moe.expect("the reader gives it one");
+            if !moe.norm {
+                return Err(
+                    "`norm_topk_prob` is false in the config, and llama.cpp scales the \
+                     probabilities of the experts of a Qwen3 MoE to add up to 1"
+                        .into(),
+                );
+            }
+            Kind::Qwen3Moe {
+                experts: moe.experts,
+                top: moe.top,
+            }
+        }
         a => return Err(format!("the model is {}. {supported}", a.hf_name())),
     };
     if c.yarn.is_some() {
@@ -467,7 +489,7 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
     // takes for a config that does not say.
     let default = match &c.kind {
         Kind::Llama { .. } => 2048,
-        Kind::Qwen2 | Kind::Qwen3 => 32768,
+        Kind::Qwen2 | Kind::Qwen3 | Kind::Qwen3Moe { .. } => 32768,
         Kind::Gemma3 { .. } => gemma3::POSITIONS,
         Kind::Qwen3_5(_) => qwen3_5::POSITIONS,
     };
@@ -480,6 +502,10 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
     let hybrid = match &c.kind {
         Kind::Qwen3_5(h) => Some(h),
         _ => None,
+    };
+    let (experts, top) = match c.kind {
+        Kind::Qwen3Moe { experts, top } => (Some(experts), Some(top)),
+        _ => (None, None),
     };
     let counts = [
         ("context_length", Some(context)),
@@ -496,6 +522,9 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
         ),
         ("vocab_size", Some(c.vocab)),
         ("attention.sliding_window", window),
+        ("expert_count", experts),
+        ("expert_used_count", top),
+        ("expert_feed_forward_length", experts.map(|_| c.mlp)),
         ("full_attention_interval", hybrid.map(|h| h.every)),
         ("ssm.conv_kernel", hybrid.map(|h| h.conv)),
         ("ssm.group_count", hybrid.map(|h| h.key[0])),
@@ -930,20 +959,28 @@ fn model_tensors<'a, 'b: 'a>(
     small: Option<&'a Small<'b>>,
 ) -> Result<Vec<Tensor<'a>>, String> {
     let want = wants(c);
-    let named = |name: &str| want.iter().flat_map(|w| &w.parts).any(|p| p.hf == name);
-    if let Some(t) = tensors.iter().find(|t| !named(&t.name)) {
+    // A mixture of experts has thousands.
+    let named: HashSet<&str> = (want.iter().flat_map(|w| &w.parts))
+        .map(|p| &p.hf[..])
+        .collect();
+    if let Some(t) = tensors.iter().find(|t| !named.contains(&t.name[..])) {
         let model = c.kind.name();
         return Err(format!(
             "`{}` is not a tensor of a {model} model with this config",
             t.name
         ));
     }
+    let by_name = |list: &'a [Out<'b>]| -> HashMap<&'a str, &'a Out<'b>> {
+        list.iter().map(|t| (&t.name[..], t)).collect()
+    };
+    let tensors = by_name(tensors);
+    let small = small.map(|s| (by_name(&s.base), by_name(&s.reads)));
     let mut out = Vec::with_capacity(want.len() + 1);
     for w in want {
         let mut parts = Vec::with_capacity(w.parts.len());
         for Piece { hf, shape, change } in w.parts {
-            let t = (tensors.iter().find(|t| t.name == hf))
-                .ok_or_else(|| format!("the model has no tensor `{hf}`"))?;
+            let t =
+                *(tensors.get(&hf[..])).ok_or_else(|| format!("the model has no tensor `{hf}`"))?;
             if t.shape != shape {
                 return Err(format!(
                     "`{hf}` is {:?}, and the config gives it {shape:?}",
@@ -953,9 +990,10 @@ fn model_tensors<'a, 'b: 'a>(
             let changed = |t: &'a Out<'b>, change: Change| -> Values<'a> {
                 Box::new(move || Ok(change.apply((t.data)()?)))
             };
-            let of = |list: &'a [Out<'b>]| list.iter().find(|t| t.name == hf);
-            let learned = small.and_then(|s| Some((of(&s.base)?, of(&s.reads)?)));
-            let learned = learned.map(|(base, reads)| {
+            let learned = small.as_ref();
+            let learned =
+                learned.and_then(|(base, reads)| Some((base.get(&hf[..])?, reads.get(&hf[..])?)));
+            let learned = learned.map(|(&base, &reads)| {
                 // LoRA reads the input, which goes by the columns.
                 let cols = Change {
                     cols: change.cols.clone(),
@@ -1065,6 +1103,25 @@ fn wants(c: &Model) -> Vec<Want> {
             if delta.is_some() && hf.starts_with("self_attn.") {
                 continue;
             }
+            // The MLPs of all experts are one tensor.
+            if let (Kind::Qwen3Moe { experts, .. }, Some(name)) = (&c.kind, hf.strip_prefix("mlp."))
+            {
+                let (shape, _) = layer_shape(hf).expect("every layer has it");
+                let gguf = gguf.replace(".weight", "_exps.weight");
+                want.push(Want {
+                    gguf: format!("blk.{l}.{gguf}"),
+                    shape: [&[*experts as usize], &shape[..]].concat(),
+                    f32: false,
+                    parts: (0..*experts)
+                        .map(|e| Piece {
+                            hf: format!("model.layers.{l}.mlp.experts.{e}.{name}"),
+                            shape: shape.clone(),
+                            change: Change::default(),
+                        })
+                        .collect(),
+                });
+                continue;
+            }
             let gguf = match gguf {
                 "ffn_norm.weight" if hybrid.is_some() => "post_attention_norm.weight",
                 name => name,
@@ -1077,6 +1134,17 @@ fn wants(c: &Model) -> Vec<Want> {
                     heads,
                 ));
             }
+        }
+        if let Kind::Qwen3Moe { experts, .. } = c.kind {
+            let mut router = plain(
+                format!("model.layers.{l}.mlp.gate.weight"),
+                format!("blk.{l}.ffn_gate_inp.weight"),
+                vec![experts as usize, d],
+                None,
+            );
+            // As llama.cpp keeps it, since it picks the experts.
+            router.f32 = true;
+            want.push(router);
         }
         if let Some(h) = delta {
             want.extend(delta_wants(h, l, d, &one));
@@ -2272,6 +2340,53 @@ mod tests {
         assert!(!f.tensors.iter().any(|t| t.0 == "rope_freqs.weight"));
     }
 
+    /// The experts of a layer are one tensor for each matrix of an MLP, and the
+    /// router stays f32.
+    #[test]
+    fn writes_a_qwen3_moe_model_with_its_experts_in_one_tensor() {
+        let config = r#"{"architectures": ["Qwen3MoeForCausalLM"], "hidden_size": 8,
+            "moe_intermediate_size": 6, "num_experts": 3, "num_experts_per_tok": 2,
+            "norm_topk_prob": true, "num_attention_heads": 2, "num_key_value_heads": 1,
+            "head_dim": 8, "num_hidden_layers": 1, "tie_word_embeddings": true,
+            "vocab_size": 7}"#;
+        let dir = model_dir("qwen3moe", config);
+        let mut list = hf_model([7, 8, 6, 16, 8, 8], true, true);
+        list.retain(|t| !t.0.contains(".mlp."));
+        for e in 0..3 {
+            for (w, shape) in [("gate", [6, 8]), ("up", [6, 8]), ("down", [8, 6])] {
+                let name = format!("model.layers.0.mlp.experts.{e}.{w}_proj.weight");
+                let values = (0..48).map(|i| (e * 48 + i) as f32).collect();
+                list.push((name, shape.to_vec(), values));
+            }
+        }
+        let router = "model.layers.0.mlp.gate.weight".to_string();
+        list.push((router, vec![3, 8], vec![0.1; 24]));
+        let path = dir.join("model.gguf");
+        write_gguf(&path, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        let f = parse(&std::fs::read(&path).unwrap());
+        for (key, value) in [
+            ("general.architecture", Value::Str("qwen3moe".into())),
+            ("qwen3moe.expert_count", Value::U32(3)),
+            ("qwen3moe.expert_used_count", Value::U32(2)),
+            ("qwen3moe.expert_feed_forward_length", Value::U32(6)),
+        ] {
+            assert_eq!(f.get(key), &value, "{key}");
+        }
+        let all: Vec<f32> = (0..144).map(|i| i as f32).collect();
+        for (name, axes) in [("gate", [8, 6, 3]), ("up", [8, 6, 3]), ("down", [6, 8, 3])] {
+            let t = f.tensor(&format!("blk.0.ffn_{name}_exps.weight"));
+            assert_eq!((&t.1[..], f16s(&t.3)), (&axes[..], all.clone()));
+        }
+        let router = f.tensor("blk.0.ffn_gate_inp.weight");
+        assert_eq!((&router.1[..], router.2), (&[8, 3][..], 0));
+        assert_eq!(f32s(&router.3), [0.1; 24]);
+        // llama.cpp always scales the probabilities.
+        let other = config.replace("\"norm_topk_prob\": true", "\"norm_topk_prob\": false");
+        let e = model(&Json::parse(other.as_bytes()).unwrap()).unwrap_err();
+        assert!(e.contains("`norm_topk_prob` is false"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A layer with a Gated DeltaNet of two key heads with two value heads each
     /// and a layer with attention, as llama.cpp lays them out.
     #[test]
@@ -2601,7 +2716,7 @@ mod tests {
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let mistral = LLAMA.replace("LlamaForCausalLM", "MistralForCausalLM");
         assert!(error("mistral", &mistral, &list).ends_with(
-            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3, Qwen 3.5 and Gemma 3 models"
+            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 and Gemma 3 models"
         ));
         let qwen = LLAMA
             .replace("LlamaForCausalLM", "Qwen2ForCausalLM")

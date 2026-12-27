@@ -750,10 +750,10 @@ options for export:
                                next to the FILE of `model ... from FILE`,
                                for llama.cpp, Ollama and LM Studio. The
                                model must be a Llama, a Qwen2.5, a Qwen3,
-                               a Qwen 3.5 or a Gemma 3 and the file must
-                               hold only its tensors, as with --merge-lora.
-                               Matrices are written in f16, or as --weights
-                               says
+                               a Qwen3 MoE, a Qwen 3.5 or a Gemma 3 and the
+                               file must hold only its tensors, as with
+                               --merge-lora. Matrices are written in f16, or
+                               as --weights says
   --ollama                     as --gguf --weights q4. Also write the
                                Modelfile next to the GGUF file, give the
                                model to Ollama if that runs and has none of
