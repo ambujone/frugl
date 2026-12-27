@@ -232,7 +232,7 @@ usage:
                                PyTorch saved with `torch.export.save`
   frugl new DATA --job labels|fields|answers|tiny -o FOLDER
             [--text COLUMN] [--label COLUMN] [--model MODEL]
-            [--context T] [--steps N] [--skip-bad]
+            [--context T] [--steps N] [--skip-bad] [--last FOLDER]
                                write all that a common job needs to a new
                                folder: the program, the rows to train on,
                                rows kept back for a score and the model's
@@ -768,6 +768,12 @@ options for new:
                                rows)
   --skip-bad                   leave out rows with a problem and say how
                                many, in place of an error
+  --last FOLDER                the folder of the last version, if DATA is its
+                               file with new or corrected rows: rows that
+                               were kept back stay back and those that it
+                               learned are learned again, so that `frugl
+                               score --last` can compare the two. One in ten
+                               new rows is kept back
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
                                computer's memory, as frugl serve takes)

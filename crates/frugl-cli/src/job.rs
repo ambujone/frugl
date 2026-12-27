@@ -6,10 +6,11 @@ mod rows;
 mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
+use crate::score::asks;
 use crate::table::{self, Bad, Over};
-use crate::{hub, shell_arg, tune};
-use frugl_train::Rng;
+use crate::{hub, sha256, shell_arg, tune};
 use frugl_train::json::Json;
+use frugl_train::{Conversation, Rng, Role};
 use rows::{Found, Row, Source};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -90,12 +91,15 @@ pub struct Options {
     context: Option<usize>,
     steps: Option<u64>,
     skip: bool,
+    /// The folder of the version before this one.
+    last: Option<PathBuf>,
 }
 
 impl Options {
     fn parse(data: &str, args: &[String]) -> Result<Options, String> {
         let (mut job, mut out, mut text, mut label) = (None, None, None, Vec::new());
         let (mut model, mut context, mut steps, mut skip) = (None, None, None, false);
+        let mut last = None;
         let mut rest = args.iter();
         while let Some(a) = rest.next() {
             let mut value = |what: &str| {
@@ -123,6 +127,7 @@ impl Options {
                 "--context" => context = Some(crate::options::count(a, rest.next())?),
                 "--steps" => steps = Some(crate::options::count(a, rest.next())? as u64),
                 "--skip-bad" => skip = true,
+                "--last" => last = Some(PathBuf::from(value("the folder of the last version")?)),
                 "--batch" | "--lora" | "--lora-targets" | "--lora-alpha" | "--weights"
                 | "--chat" | "--grpo" => {
                     return Err(format!(
@@ -142,8 +147,14 @@ impl Options {
         })?;
         // A shell completes a folder with a slash, and errors add to its name.
         let out = out.components().collect();
+        let last = last.map(|dir: PathBuf| dir.components().collect());
         if job == Job::Tiny && model.is_some() {
             return Err("--job tiny trains a new model from nothing and takes no --model".into());
+        }
+        if job == Job::Tiny && last.is_some() {
+            return Err(
+                "--job tiny learns every row, so there is no test for --last to keep".into(),
+            );
         }
         if job != Job::Fields && label.len() > 1 {
             return Err(format!("--job {} takes one --label", job.name()));
@@ -158,6 +169,7 @@ impl Options {
             context,
             steps,
             skip,
+            last,
         })
     }
 
@@ -205,6 +217,9 @@ impl Options {
         }
         if let Some(n) = self.steps {
             add("--steps", &n.to_string());
+        }
+        if let Some(dir) = &self.last {
+            add("--last", &dir.display().to_string());
         }
         add("-o", &self.out.display().to_string());
         if self.skip {
@@ -729,6 +744,111 @@ fn label_table(rows: &[Row]) -> Vec<String> {
     say
 }
 
+/// The rows of the last version.
+struct Last {
+    /// Whether each was kept back, by what it asks with its system message and
+    /// without it. Rows that ask the same without it can differ in that. Then
+    /// one that was kept back counts.
+    kept: HashMap<(Option<String>, String), bool>,
+    learned: usize,
+    tested: usize,
+}
+
+/// The system message of `c`.
+fn system_of(c: &Conversation) -> String {
+    let first = c.messages.first().filter(|m| m.role == Role::System);
+    first.map_or(String::new(), |m| m.content.clone())
+}
+
+impl Last {
+    /// Those of the folder `dir`.
+    fn read(dir: &Path) -> Result<Last, String> {
+        let read = |name: &str| {
+            let path = dir.join(name);
+            match path.is_file() {
+                true => frugl_train::read_chats(&path),
+                false => Err(format!(
+                    "--last needs the folder of the last version that `frugl new --job` wrote, and \
+                     {} is not there",
+                    path.display()
+                )),
+            }
+        };
+        let (learned, tested) = (read("train.jsonl")?, read("val.jsonl")?);
+        let mut kept = HashMap::new();
+        for (chats, back) in [(&learned, false), (&tested, true)] {
+            for c in chats {
+                kept.insert((Some(system_of(c)), asks(&c.messages)), back);
+                kept.insert((None, asks(&c.messages)), back);
+            }
+        }
+        Ok(Last {
+            kept,
+            learned: learned.len(),
+            tested: tested.len(),
+        })
+    }
+
+    /// Whether the row `c` was kept back or learned, or `None` for a new one. A
+    /// chat that goes on after a reply of the last version stays with it, as the
+    /// model learns that reply too.
+    fn side(&self, c: &Conversation) -> Option<bool> {
+        let whole = (Some(system_of(c)), asks(&c.messages));
+        self.kept.get(&whole).copied().or_else(|| {
+            let replies = (0..c.messages.len()).filter(|&i| c.messages[i].role == Role::Assistant);
+            let parts = replies.map(|i| (None, asks(&c.messages[..=i])));
+            let sides = parts.filter_map(|p| self.kept.get(&p).copied());
+            sides.max()
+        })
+    }
+
+    /// Which of the rows `chats` to keep back, and what to say of it. A row stays
+    /// on its side also with another answer: a model that learned a question of
+    /// the test, or was tested on one that the last version learned, cannot be
+    /// compared with that one. Of the new rows that ask what no other does the
+    /// text alone picks one in ten, so a few at a time have the same chance as
+    /// many.
+    fn keep_back(
+        &self,
+        o: &Options,
+        chats: &[Conversation],
+    ) -> Result<(HashSet<usize>, String), String> {
+        let dir = o.last.as_deref().unwrap_or(Path::new("")).display();
+        let sides: Vec<Option<bool>> = chats.iter().map(|c| self.side(c)).collect();
+        let on = |side: Option<bool>| sides.iter().filter(|s| **s == side).count();
+        let (new, learned, tested) = (on(None), on(Some(false)), on(Some(true)));
+        if learned == 0 || tested < 2 {
+            return Err(format!(
+                "{} has {learned} of the {} rows that {dir} learned and {tested} of the {} that it \
+                 kept back. Add the new rows to the file that it was made from and give frugl the \
+                 whole file",
+                o.data, self.learned, self.tested
+            ));
+        }
+        let asked: Vec<String> = chats.iter().map(|c| asks(&c.messages)).collect();
+        let once: HashSet<usize> = asked_once(&asked).into_iter().collect();
+        let picked = |i: usize| {
+            let digits = &sha256::text(&asked[i])[..8];
+            once.contains(&i) && u32::from_str_radix(digits, 16).is_ok_and(|n| n % 10 == 0)
+        };
+        let kept: HashSet<usize> = (0..chats.len())
+            .filter(|&i| sides[i].unwrap_or_else(|| picked(i)))
+            .collect();
+        let more = kept.len() - tested;
+        let mut say = format!(
+            "{new} rows are new since {dir}: {more} for the score and {} to learn. The others stay \
+             where they were, so `--last` can compare the two versions.",
+            new - more
+        );
+        if let Some(gone @ 1..) = (self.learned + self.tested).checked_sub(learned + tested) {
+            say += &format!(
+                " {gone} rows of {dir} are not in this version, so the model does not learn them."
+            );
+        }
+        Ok((kept, say))
+    }
+}
+
 /// The rows to keep back. One that asks the same as another is never among
 /// them, as the model learns the other.
 fn keep_back(o: &Options, rows: &[Row]) -> HashSet<usize> {
@@ -824,6 +944,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     if o.job == Job::Labels {
         good_labels(o, &found.rows)?;
     }
+    let last = o.last.as_deref().map(Last::read).transpose()?;
     if o.job == Job::Fields {
         let empty: usize = (found.rows.iter())
             .map(|r| r.answer.matches(":\"\"").count())
@@ -964,7 +1085,19 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         say.extend(label_table(&found.rows));
     }
 
-    let kept = keep_back(o, &found.rows);
+    let kept = match &last {
+        Some(last) => {
+            let lines: String = (found.rows.iter())
+                .map(|r| r.line_of(None) + "\n")
+                .collect();
+            let chats =
+                frugl_train::parse_chats(lines.as_bytes()).map_err(|e| format!("{}{e}", o.data))?;
+            let (kept, of) = last.keep_back(o, &chats)?;
+            say.push(of);
+            kept
+        }
+        None => keep_back(o, &found.rows),
+    };
     if kept.len() < 2 {
         return Err(format!(
             "most rows of {} ask the same. frugl needs different ones so that it can keep some \
@@ -1119,6 +1252,13 @@ fn report(o: &Options, next: &Next) {
         );
     }
     println!("Score it on {}:\n  frugl score {folder}", next.scored);
+    if let Some(dir) = &o.last {
+        let dir = shell_arg(&dir.display().to_string());
+        println!(
+            "See which mistakes of the last version are gone and which are new:\n  frugl score \
+             {folder} --last {dir}"
+        );
+    }
     // Plain Windows has no --detach.
     let detach = match cfg!(windows) {
         true => format!(
