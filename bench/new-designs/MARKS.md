@@ -138,3 +138,16 @@ their norm. The authors' code rounds to float32 on the way. With that code in fl
 measured 1.2e-7 and 4.3e-8. `olmicro` in families.rs measures 1.6e-5 and 7.0e-6 at another size. The
 agent had to change one import of the authors' code, which asks for another version of transformers.
 The page now says how.
+
+# The next run: the real weights on one T4
+
+Written on 2026-12-27 before any run on a GPU. `one_t4.py` in this folder runs it with
+daydreamwarrior/Spark-X2.6-4B (2026-12-17) on math problems of GSM8K. The script stops at the first mark that
+it misses.
+
+| Mark | Result |
+|---|---|
+| Loss of frugl on 1,024 tokens, weights in bf16, against PyTorch with the authors' code in bf16 | at most 0.02 apart |
+| Memory in use on the GPU while it trains in 4 bits with `--budget 7GiB` | at most 8.0 GiB |
+| Loss on problems kept back after 200 steps of 1,024 tokens | at least 10 % under the first |
+| Time for everything | 120 minutes |
