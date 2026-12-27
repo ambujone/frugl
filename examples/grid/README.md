@@ -55,6 +55,10 @@ Error in percent of the demand, over 173,676 hours. All rows are for the same ho
 | the operators, with their mean miss of the last 28 days taken off | 2.52% |
 | **this model, five trainings** | **2.25% to 2.27%** |
 
+On every sixth day of that year it gets 2.25% to 2.28%. The open forecasting model
+[Chronos 3 Synth Small](https://huggingface.co/amazon/chronos-3-synth-small) of December 18, 2026
+gets 3.45% on the same hours, without training on this data.
+
 It beats the operator's own forecast for 16 of the 20, in each of five trainings. The forecast of PJM
 counts one hour later than it is filed, because that is where it fits in every year.
 
