@@ -5515,27 +5515,15 @@ impl<'a> Model<'a> {
     ) -> Result<R, String> {
         let out = self.logits()?;
         let stride = crate::sample::stride(&t.fwd)?;
-        let [rows, cols] = t.shape;
-        let (mut idx, tgt) = (vec![0; rows * cols], vec![0; rows * cols]);
-        let ones = vec![1.0; rows * cols];
-        let mut logits = |feed: Feed| {
-            let Feed::Window(ctx, _) = feed else {
-                unreachable!("the forward model keeps no cache")
-            };
-            for (d, &k) in idx.iter_mut().zip(ctx) {
-                *d = k as i32;
-            }
-            let tokens: Vec<f64> = idx.iter().map(|&k| k.into()).collect();
-            let grams = t.batch_grams(&tokens)?;
-            self.run_batch(&idx, &tgt, &ones, &ones, &[], &grams)?;
-            let logits = self.output_data(out);
-            let width = logits.len() / (rows * cols);
-            Ok(logits[(ctx.len() - 1) * stride * width..][..width]
-                .iter()
-                .map(|&v| v as f64)
-                .collect())
+        let n = t.shape[0] * t.shape[1];
+        let mut model = Forward {
+            m: self,
+            t,
+            out,
+            stride,
+            idx: vec![0; n],
         };
-        f(&mut logits, false)
+        f(&mut model, false)
     }
 
     /// The values of output `i` after the last step.
@@ -5653,6 +5641,66 @@ impl<'a> Model<'a> {
             }
             failure(error(m)).map(|()| loss as f64)
         }
+    }
+}
+
+/// The forward model of a [`Trainer`], which keeps no cache, as a model
+/// that predicts the next token.
+struct Forward<'m, 'a> {
+    m: &'m mut Model<'a>,
+    t: &'m Trainer,
+    /// The position of the logits among the outputs, and the rows between
+    /// those of two tokens.
+    out: usize,
+    stride: usize,
+    idx: Vec<i32>,
+}
+
+impl Forward<'_, '_> {
+    /// Runs the model on the tokens `ctx` from position 0.
+    fn run(&mut self, ctx: &[u32]) -> Result<(), String> {
+        for (d, &k) in self.idx.iter_mut().zip(ctx) {
+            *d = k as i32;
+        }
+        let n = self.idx.len();
+        let (tgt, ones) = (vec![0; n], vec![1.0; n]);
+        let tokens: Vec<f64> = self.idx.iter().map(|&k| k.into()).collect();
+        let grams = self.t.batch_grams(&tokens)?;
+        self.m
+            .run_batch(&self.idx, &tgt, &ones, &ones, &[], &grams)
+            .map(|_| ())
+    }
+}
+
+impl Predict for Forward<'_, '_> {
+    fn logits(&mut self, feed: Feed) -> Result<Vec<f64>, String> {
+        let Feed::Window(ctx, _) = feed else {
+            unreachable!("the forward model keeps no cache")
+        };
+        self.run(ctx)?;
+        let logits = self.m.output_data(self.out);
+        let width = logits.len() / self.idx.len();
+        Ok(logits[(ctx.len() - 1) * self.stride * width..][..width]
+            .iter()
+            .map(|&v| v as f64)
+            .collect())
+    }
+
+    fn window(&mut self, tokens: &[u32]) -> Result<crate::blocks::Rows, String> {
+        self.run(tokens)?;
+        let (g, t) = (&self.t.fwd, self.t.shape[1]);
+        let drafts = g.outputs.iter().find(|o| o.name == crate::DRAFTS).unwrap();
+        let stride = crate::places::stride(g, drafts.node, self.t.shape).unwrap();
+        let at = (self.m.outputs.iter()).position(|o| o.0 == crate::DRAFTS);
+        let at = at.ok_or("internal error: the C model has no `drafts`")?;
+        let width = self.m.output_data(self.out).len() / self.idx.len();
+        let rows =
+            |o: usize, stride: usize| crate::blocks::rows(self.m.output_data(o), width, stride, t);
+        Ok(crate::blocks::Rows {
+            next: rows(self.out, self.stride),
+            guesses: rows(at, stride),
+            width,
+        })
     }
 }
 
