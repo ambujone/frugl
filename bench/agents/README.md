@@ -28,7 +28,8 @@ clients/python/bin/python bench/agents/run.py clients out --runs 20 --tokenizer 
 `replays_the_agents` reads. The words of the clients are left out of them.
 
 `tasks.py` gives an agent ten small jobs on a real model that `frugl serve`
-runs and counts those that are done:
+runs and counts those that are done. The agent runs each command that the model
+writes without asking, so start it in a container that holds nothing else:
 
 ```
 frugl serve microsoft/Sico-GUI-0.8B --weights q4 --context 32768
