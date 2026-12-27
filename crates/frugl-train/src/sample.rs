@@ -324,6 +324,7 @@ impl Trainer {
             // Once the context is longer than T, every token moves the
             // window and so the position of every token in it.
             seen = if len <= t { len } else { 0 };
+            check_numbers(&row[..n])?;
             let next = pick(&row[..n], s.temperature, &mut rng) as u32;
             if stops.contains(&next) {
                 break;
@@ -384,6 +385,9 @@ impl Trainer {
             // The windows give the logits of every row.
             let mut given: Vec<usize> = live.clone();
             loop {
+                for &at in &given {
+                    check_numbers(&out[at * width..][..n])?;
+                }
                 let mut picked = vec![0; live.len()];
                 let mut draws: Vec<Option<&mut Rng>> = rngs.iter_mut().map(Some).collect();
                 let tasks = picked
@@ -1108,7 +1112,9 @@ pub(crate) fn host_steps<M: Predict + ?Sized>(
 ) -> Result<(), String> {
     for pos in pos..pos + steps {
         let row = model.logits(Feed::Next(token, pos))?;
-        token = draw.pick(&row[..classes.min(row.len())], rng) as u32;
+        let row = &row[..classes.min(row.len())];
+        check_numbers(row)?;
+        token = draw.pick(row, rng) as u32;
         if !each(token) {
             break;
         }
@@ -1189,6 +1195,20 @@ pub fn log_softmax(logits: &[f64]) -> Vec<f64> {
     let sum: f64 = logits.iter().map(|&l| (l - max).exp()).sum();
     let log = sum.ln();
     logits.iter().map(|&l| l - max - log).collect()
+}
+
+/// Fails if a model gives NaN, from which no token can be drawn. The text
+/// would be token 0 again and again.
+pub fn check_numbers(logits: &[f64]) -> Result<(), String> {
+    match logits.iter().any(|l| l.is_nan()) {
+        false => Ok(()),
+        true => Err(
+            "the model computes NaN in place of the scores of the next token, so it cannot \
+             write. Look for `nan` in what `frugl train` printed and load an earlier save, or \
+             take another --weights, such as f32"
+                .into(),
+        ),
+    }
 }
 
 /// Draws a token from the softmax of `logits / temperature`, or takes the
