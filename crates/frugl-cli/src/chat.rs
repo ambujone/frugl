@@ -63,7 +63,7 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
         hub::local_checked(model, need, |dir| {
             let longest = serve::longest_context(dir)?.unwrap_or(usize::MAX);
             let context = context.unwrap_or(CHAT_CONTEXT.min(longest));
-            let fit = |b: &Budget| serve::fit_serving(dir, o, Some(context), b, 0, 1, false);
+            let fit = |b: &Budget| serve::fit_serving(dir, o, Some(context), b, 0, Some(1), false);
             fit(&Budget::given(None))?.0.takes_adapter(o)?;
             match fit(&serve::serve_budget(o.device()).whole()) {
                 Err(e) => {

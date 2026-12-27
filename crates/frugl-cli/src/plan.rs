@@ -19,7 +19,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--budget" => budget = Some(parse_budget(rest.next())?),
+            "--budget" => budget = Some(parse_budget(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--sample" => sample = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
