@@ -2642,6 +2642,29 @@ test. It is one run with one seed.
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
   answer in each row. `-o FILE` writes every question with its answers as JSON lines.
 
+#### How many texts can it answer alone?
+
+`frugl score --wrong 5` tells you how many of 100 texts your model can sort without a person if at
+most 5 of 100 of those answers may be wrong. It works for a model that sorts texts into labels:
+
+```
+frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json --wrong 5
+```
+
+- The model gives each label a probability and picks the likeliest. How sure it is of that label is
+  its share of the probability of all labels.
+- frugl tries ten cut-offs on the rows kept back, from the surest 10 of 100 up to all. For each it
+  counts the wrong answers and works out how many can be wrong at most on new texts, with the exact
+  bound of Clopper and Pearson. Each cut-off gets a tenth of the risk (Bonferroni), so all ten lines
+  hold together with 90% confidence and you can pick any of them after you saw the table.
+- The promise is for new texts of the same kind as the rows that it was tested on. Give it your
+  newest ones with `--test FILE`. Rows that are also in the training file, or nearly, do not count.
+  A text that comes again counts once.
+- With too few rows it says `Not enough data`, about how many rows it takes, and sends every text to
+  a person. For 5 of 100 it takes 90 or more rows without a wrong answer.
+- `Counting words` is the same promise for the plain method that needs no model.
+- `-o FILE` writes how `sure` the model is of each answer.
+
 **A model that makes up values is caught in one line.** In a test with planted faults on
 two public data sets frugl named it in 20 of 20 runs and raised no false alarm in 20 clean
 ones. Score a model that you made with `--job fields`:
