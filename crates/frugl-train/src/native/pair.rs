@@ -35,6 +35,8 @@ pub struct Pair {
     pub same: Vec<(String, String)>,
     /// What changes only how results are rounded.
     pub rounding: String,
+    /// The batches of each part, once both agree on them.
+    pub split: Arc<OnceLock<[usize; 2]>>,
 }
 
 impl std::fmt::Debug for Pair {
@@ -242,6 +244,7 @@ impl Native<'_> {
             }
         };
         self.t.check_parts(Some(split))?;
+        let _ = pair.split.set(split);
         let mine = split[usize::from(!pair.first)];
         let _ = crate::tell(&format!(
             "this computer takes {mine} of the {n} batches of each step and the other one {}. One \
@@ -556,6 +559,7 @@ mod tests {
             first,
             same: vec![("the program".into(), "a".into())],
             rounding: "test".into(),
+            split: Arc::default(),
         };
         [
             end(true, a, from_b, usize::MAX),

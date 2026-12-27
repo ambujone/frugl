@@ -25,6 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Prints a line of a training run. The run goes on if that fails, as when
@@ -625,6 +626,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         } else {
             Engine::F64
         };
+        let split = Arc::<OnceLock<_>>::default();
         // A fine-tune shows the held-out loss of the model it starts from.
         let run_options = frugl_train::RunOptions {
             steps,
@@ -634,7 +636,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
             parts,
             pair: link.map(|link| frugl_train::Pair {
-                link: std::sync::Arc::new(link),
+                link: Arc::new(link),
                 first: hosts,
                 same: vec![
                     (
@@ -644,6 +646,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                     (format!("the program {path}"), sha256::text(src)),
                 ],
                 rounding: rounding(&fit),
+                split: split.clone(),
             }),
             ..Default::default()
         };
@@ -668,6 +671,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             // A sealed run is one run from its start to its end.
             on: (!matches!(saves, Saves::Learned(_)) && sealed.is_none())
                 .then(|| go_on(program, &options, path, chosen)),
+            split,
             saves,
             every: Duration::from_secs_f64(save_every.unwrap_or(SAVE_EVERY) * 60.0),
             older: Cell::new(
@@ -1098,6 +1102,8 @@ struct Save<'a> {
     every: Duration,
     /// The command of [`go_on`], if a run can go on from the file.
     on: Option<String>,
+    /// The cut of a step that this run agreed on with another computer.
+    split: Arc<OnceLock<[usize; 2]>>,
     /// Whether the file has the model of a run that this one does not go on
     /// from. Only the last step of this run replaces it, and only if it says
     /// that it has no more steps than this run.
@@ -1221,14 +1227,20 @@ impl Save<'_> {
     /// The file has the model after step `step` of `last`. Returns the command
     /// that goes on from there if the run ends there and that is not its end.
     fn saved(&self, step: u64, last: u64) -> Option<String> {
-        status::saved();
+        status::saved(self.on().as_deref());
         interrupt::release();
         self.rest(step, last)
     }
 
+    /// The command that goes on from the file, with the cut of a step.
+    fn on(&self) -> Option<String> {
+        let on = self.on.clone()?;
+        Some(with_parts(on, self.split.get().copied()))
+    }
+
     /// The command for the steps after `step` up to `last`, if some are left.
     fn rest(&self, step: u64, last: u64) -> Option<String> {
-        let on = self.on.as_ref().filter(|_| step < last)?;
+        let on = self.on().filter(|_| step < last)?;
         Some(format!("{on} --steps {}", last - step))
     }
 }
@@ -1542,7 +1554,7 @@ fn train_with(
         let Some(s) = &save else { return };
         match saved {
             Ok(()) => {
-                status::saved();
+                status::saved(s.on().as_deref());
                 failing.set(false);
                 if kept.replace(Some(step)).is_none() {
                     let file = s.path.display();
@@ -1735,7 +1747,7 @@ fn train_with(
                     run.save_as(&save.saves, save.path, last)
                 })?;
                 saved_end.set(true);
-                on = (save.saved(last, end)).map(|on| with_parts(on, run.parts()));
+                on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
             let ran = (std::mem::take(&mut run.times), run.wall, text, last);

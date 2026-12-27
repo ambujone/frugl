@@ -492,9 +492,12 @@ pub fn saves(on: Option<&str>, older: bool) {
     });
 }
 
-/// The trained model is in its file.
-pub fn saved() {
-    change(|r| (r.status.saved, r.known) = (true, mark(&r.save)));
+/// The trained model is in its file, from which `on` goes on.
+pub fn saved(on: Option<&str>) {
+    change(|r| {
+        (r.status.saved, r.known) = (true, mark(&r.save));
+        r.status.on = on.map(str::to_string);
+    });
 }
 
 /// The run is over. `next` is what to do with the model.
