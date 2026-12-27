@@ -13,18 +13,20 @@ All created on Hugging Face in December 2026. The date is `createdAt`.
 | Family | Model | Created | Started with |
 |---|---|---|---|
 | Llama | slm4all/SLM4ALL-v1 | 2026-12-10 | |
-| Mistral | svscherbakov/llm-course-hw3-dora | 2026-12-03 | `--rows 4` |
+| Mistral | y3l/Ussal-2B | 2026-12-14 | `--rows 4` |
 | Qwen2 | Nanthasit/sakthai-context-0.5b-merged-v9 | 2026-12-21 | |
 | Qwen3 | vnillix/Chefir-1-Lite | 2026-12-08 | `--rows 4` |
 | Qwen3 MoE | maxamp/moe-944m-a321m-chat | 2026-12-09 | |
-| Qwen2 MoE | prcr98/ruslm-0.5b-moe-rag | 2026-12-14 | `--rows 4` |
-| Nanbeige | Axam-industries/Parrot-0.5B | 2026-12-11 | |
-| Gemma 3 | phitsanuc/functiongemma-270m-it-simple-tool-calling-v2 | 2026-12-03 | `--rows 4` |
+| Qwen2 MoE | artorialabs/MiniIndo-1B-A100M-MoE | 2026-12-06 | `--rows 4` |
+| Dory 2 | nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 | 2026-12-20 | `--weights q4` |
+| Gemma 3 | muradasz/gemma-3-270m-it-map | 2026-12-02 | `--rows 4` |
 | Qwen 3.5 | microsoft/Sico-GUI-0.8B | 2026-12-04 | `--image-tokens 1024` |
 | LFM3 | SlayerLab/Wrobel-Cwir-1.7B-v0.4 | 2026-12-26 | `--rows 4` |
 
-If frugl refuses one of them, DLTAI/DLT-Chat-Thai-Talk-98M (GPT-2, 2026-12-25)
-takes its place.
+The first list had five models that frugl refuses to load: a LoRA that was not
+merged, two chat templates and two configs that it cannot write. Their places went
+to the models above before any of those ran: Mistral, Qwen2 MoE and Gemma 3 to
+another model of the family, Nanbeige and the spare, a GPT-2, to Dory 2.
 
 ## Load
 
