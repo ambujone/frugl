@@ -48,7 +48,7 @@
 <text x="16" y="642" textLength="288.6" lengthAdjust="spacing"><tspan>budget 380.00 MiB: planned 371.68 MiB</tspan></text>
 <text x="16" y="661" textLength="23.4" lengthAdjust="spacing"><tspan>...</tspan></text>
 <text x="16" y="680" textLength="241.8" lengthAdjust="spacing"><tspan>starting from model.safetensors</tspan></text>
-<text x="16" y="699" textLength="390.0" lengthAdjust="spacing"><tspan>params not in the file start from their init: knob</tspan></text>
+<text x="16" y="699" textLength="343.2" lengthAdjust="spacing"><tspan>new params on top of those in the file: knob</tspan></text>
 <text x="16" y="718" textLength="647.4" lengthAdjust="spacing"><tspan>134561088 params, 207 conversations, 11893 tokens with 3840 in replies, batch 4x128</tspan></text>
 <text x="16" y="737" textLength="483.6" lengthAdjust="spacing"><tspan>compiling the Metal step with cc (cached in ~/.cache/frugl)...</tspan></text>
 <text x="16" y="756" textLength="514.8" lengthAdjust="spacing"><tspan>Metal step compiled in 2.06 s, arena 371.68 MiB, GEMM: Metal tiled</tspan></text>

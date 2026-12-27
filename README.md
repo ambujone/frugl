@@ -16,22 +16,24 @@ You get     6 | TWIST DONUT | 54000
 ```
 
 **Now build your own.** Yours learns to sort customer reviews from 60 examples in 4 to 6 minutes
-on a Mac, the download included. Then put your own text between the quotes of the last line:
+on a Mac, the download included. Then it sorts your own list, a text on each line of `new.txt`:
 
 ```
 brew install ambujone/tap/frugl
 curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
 frugl new reviews.csv --job labels -o reviews
-frugl train reviews/job.frugl --tokenizer reviews/tokenizer.json --save reviews/learned.safetensors
-echo "The food was cold and nobody said sorry." | frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0
+frugl train reviews
+echo "The food was cold and nobody said sorry." > new.txt
+frugl predict reviews new.txt
 ```
 
 ```
-unhappy
+text,predicted
+The food was cold and nobody said sorry.,unhappy
 ```
 
-It got 467 of 500 new reviews right and counting words got 281. [Test yours or give it a whole
-list](docs/own-your-ai.md).
+It got 467 of 500 new reviews right and counting words got 281. [Test
+yours](docs/own-your-ai.md). To talk to it run `frugl chat reviews`.
 
 On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one. On Windows
 [install it like this](docs/guide.md#windows) and write `curl.exe` in PowerShell.

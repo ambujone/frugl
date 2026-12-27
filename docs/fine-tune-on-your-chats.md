@@ -32,9 +32,9 @@ learned.
 `frugl new` prints these lines with the names of your files:
 
 ```
-frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.safetensors
-frugl score my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json
-frugl chat my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json --temperature 0
+frugl train my-ai
+frugl score my-ai
+frugl chat my-ai
 ```
 
 Ask the pirate `Where should I go on holiday?` and you get:

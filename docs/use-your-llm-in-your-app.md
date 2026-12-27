@@ -5,7 +5,7 @@ change one address and your app talks to an AI that you own, on your computer. S
 trained:
 
 ```
-frugl serve my-ai/job.frugl --load my-ai/learned.safetensors --tokenizer my-ai/tokenizer.json
+frugl serve my-ai
 ```
 
 No model yet? This one starts right away:

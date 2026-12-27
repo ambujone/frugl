@@ -21,18 +21,37 @@ sudo apt-get update && sudo apt-get install -y build-essential libopenblas-dev
 curl -fsSL https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz | sudo tar -xz --strip-components=1 -C /usr/local/bin frugl-linux-x86_64/frugl
 ```
 
-## Teach it and test it on 500 reviews that it never saw
+## Teach it and let it sort your own list
 
 ```
-frugl train reviews/job.frugl --tokenizer reviews/tokenizer.json --save reviews/learned.safetensors
+frugl train reviews
+echo "The food was cold and nobody said sorry." > new.txt
+frugl predict reviews new.txt
+```
+
+```
+text,predicted
+The food was cold and nobody said sorry.,unhappy
+```
+
+Put your own texts in `new.txt`, one on each line. A table works too: you get the same table back
+with one more column. Here it goes to the file `answers.csv`:
+
+```
+frugl predict reviews mail.csv --text message -o answers.csv
+```
+
+## Test it on 500 reviews that it never saw
+
+```
 curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
-frugl score reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --test new-reviews.csv
+frugl score reviews --test new-reviews.csv
 ```
 
 ```
 467 of 500 right
 always "happy": 257 of 500
-untrained model: 0 of 500
+untrained model: 0 of 500, as 500 of its answers are no label, such as "The text is: "SWEETEST PH ..."
 counting words: 281 of 500, your model: 467 of 500, +37.2 points
 ```
 
@@ -41,31 +60,24 @@ it and a program that only counts words. Your AI is the folder `reviews`. Copy i
 
 ## Use it
 
-**Ask it.** Type a review and press Enter. Type `/reset` before the next one.
+**Ask it.** Type a review and press Enter. `/exit` ends the chat.
 
 ```
-frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0
-```
-
-**Give it a whole list.** Put a text on each line of `new.txt`. You get the labels in the same
-order in `labels.txt`:
-
-```
-awk 'NF { print; print "/reset" }' new.txt | frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0 > labels.txt
+frugl chat reviews
 ```
 
 **Give your app an address.** This answers like OpenAI's API at `http://127.0.0.1:8080/v1`.
 It prints a line that you can paste to try it and the system message that your app sends.
 
 ```
-frugl serve reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json
+frugl serve reviews
 ```
 
 **Put it in [Ollama](https://ollama.com/download).** It got 466 of the 500 right there.
 If Ollama runs, the export gives it the model. If not, it prints the line that does.
 
 ```
-frugl export reviews/job.frugl --load reviews/learned.safetensors --merge-lora --ollama -o reviews.gguf
+frugl export reviews --merge-lora --ollama -o reviews.gguf
 ollama run reviews "The battery died after two days."
 ```
 

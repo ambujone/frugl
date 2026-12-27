@@ -50,14 +50,14 @@ once.
 Train it and test it on the 500 reviews that it never saw:
 
 ```
-frugl train reviews/job.frugl --tokenizer reviews/tokenizer.json --save reviews/learned.safetensors
-frugl score reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --test new-reviews.csv
+frugl train reviews
+frugl score reviews --test new-reviews.csv
 ```
 
 ```
 467 of 500 right
 always "happy": 257 of 500
-untrained model: 0 of 500
+untrained model: 0 of 500, as 500 of its answers are no label, such as "The text is: "SWEETEST PH ..."
 counting words: 281 of 500, your model: 467 of 500, +37.2 points
 ```
 
@@ -69,17 +69,23 @@ OpenBLAS. The guide shows how to [bring them as files](guide.md#without-internet
 Ask it one thing:
 
 ```
-echo 'The food was terrible.' | frugl chat reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json --system "$(cat reviews/system.txt)" --temperature 0
+echo 'The food was terrible.' | frugl chat reviews
 ```
 
 ```
 unhappy
 ```
 
+Or let it sort a whole file, with a text on each line or a table. You get it back with one more column:
+
+```
+frugl predict reviews new.txt -o answers.csv
+```
+
 Or give your own programs an address on this computer. It answers like OpenAI's API:
 
 ```
-frugl serve reviews/job.frugl --load reviews/learned.safetensors --tokenizer reviews/tokenizer.json
+frugl serve reviews
 ```
 
 It prints a `curl` command that you can paste in a second terminal. The answer has
@@ -237,10 +243,10 @@ You can watch all of this with `strace`. Do step 2 with it, on any Linux compute
 export PATH="$PWD/frugl-linux-x86_64:$PATH"
 trace() { strace -f -qq -s 300 -e trace=network,execve -o "$1.log" frugl "$@"; }
 trace new reviews.csv --job labels --model ./model -o traced
-trace train traced/job.frugl --tokenizer traced/tokenizer.json --save traced/learned.safetensors
-trace score traced/job.frugl --load traced/learned.safetensors --tokenizer traced/tokenizer.json
-echo 'The food was terrible.' | trace chat traced/job.frugl --load traced/learned.safetensors --tokenizer traced/tokenizer.json
-trace serve traced/job.frugl --load traced/learned.safetensors --tokenizer traced/tokenizer.json
+trace train traced
+trace score traced
+echo 'The food was terrible.' | trace chat traced
+trace serve traced
 ```
 
 `serve` runs until you press Ctrl-C. This prints every internet address that frugl or a program
