@@ -428,8 +428,8 @@ with `wasm-ld`. Get one with `brew install zig` on macOS,
 It writes two files that belong next to each other:
 
 ```
-examples/web/words.wasm: 171634 bytes
-examples/web/words.js: 6866 bytes
+examples/web/words.wasm: 172202 bytes
+examples/web/words.js: 7092 bytes
 ```
 
 `words.js` is an ES module. This is all there is to it:
@@ -2139,7 +2139,7 @@ fine-tune does not fit in 15 GiB:
 frugl fit Qwen/Qwen3-8B --task lora --budget 15GiB
 error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 16.91 GiB, over by 1.91 GiB
 ...
-  with --weights q8 it fits: 14.90 GiB
+  with --weights q8 it fits: 14.82 GiB
 ```
 
 A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.22 GiB with q4 weights and
