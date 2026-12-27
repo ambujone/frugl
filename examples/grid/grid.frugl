@@ -1,0 +1,83 @@
+// Tomorrow's power demand, hour by hour, for the 20 largest grid operators of
+// the United States. A row is 63 days of one operator. The model forecasts the
+// last 28 of them, each from what was known the morning before. grid.py writes
+// the data.
+const B = 8;                   // windows in a batch
+const T = 63;                  // days in a window
+const P = 28;                  // days to forecast in it
+const N = 20;                  // operators
+const F = 8;                   // numbers about the weather of an hour
+const D = 21;                  // numbers about a day: weekday, holiday, season
+const H = 64;
+const K = 8;                   // ways to look back
+const Q = 8;
+
+model Grid {
+  param wx_w:   f32[N, H, F]      = normal(0.35);
+  param hour:   f32[24, H]        = normal(0.5);
+  param day_w:  f32[H, D]         = normal(0.5);
+  param place:  f32[N, H]         = normal(0.3);
+  param mid_w:  f32[H, H]         = normal(1.0 / sqrt(H));
+  param mid_b:  f32[H]            = zeros;
+  param out_w:  f32[N, H]         = zeros;
+  param look_w: f32[K*Q, D + 3]   = normal(0.3);
+  param lag:    f32[T, K]         = zeros;
+  param mix:    f32[24, K]        = zeros;
+  param near_w: f32[24, 53]       = zeros;
+  param fix_w:  f32[H, 53]        = normal(0.1);
+  param fix_d:  f32[H, D]         = normal(0.1);
+  param fix_n:  f32[N, H]         = normal(0.1);
+  param fix_o:  f32[24, H]        = zeros;
+}
+
+// The demand that weather, hour and calendar explain, for each hour.
+fn explained(m: Grid, op: i32[B], wx: f32[B, T, 24, F], day: f32[B, T, D]) -> f32[B, T, 24] {
+  let w = reshape(wx, B, T*24, F) @ m.wx_w[op].T;
+  let h = reshape(w, B, T, 24, H) + m.hour + reshape(linear(day, m.day_w), B, T, 1, H)
+        + reshape(m.place[op], B, 1, 1, H);
+  let h = gelu(h);
+  let h = h + gelu(linear(h, m.mid_w) + m.mid_b);
+  return reshape(reshape(h, B, T*24, H) @ reshape(m.out_w[op], B, H, 1), B, T, 24);
+}
+
+fn forward(m: Grid, op: i32[B], wx: f32[B, T, 24, F], day: f32[B, T, D], load: f32[B, T, 24]) -> f32[B, P, 24] {
+  let g = explained(m, op, wx, day);
+  let rest = load - g;                                   // what it does not explain
+  // Each day looks back at the days that are over, so 2 days or more.
+  let seen = concat(day, mean(wx[:, :, :, 0:1], 2), mean(wx[:, :, :, 6:7], 2), mean(wx[:, :, :, 1:2], 2), axis = -1);
+  let k = permute(reshape(linear(seen, m.look_w), B, T, K, Q), 0, 2, 1, 3);
+  let ago = reshape(arange(T), T, 1) - arange(T);
+  let bias = permute(m.lag[max(ago, 0.0) as i32], 2, 0, 1) - 0.05 * ago;
+  let s = where(ago > 1.5, where(ago < 35.5, k @ k.T + bias, -1e9), -1e9);
+  let back = softmax(s, -1) @ reshape(rest, B, 1, T, 24);
+  let carry = sum(back * reshape(softmax(m.mix, -1).T, 1, K, 1, 24), 1)[:, T - P:T];
+  // The first 5 hours of the day before and the two days before that.
+  let near = concat(rest[:, T - P - 1:T - 1, 0:5] - carry[:, :, 0:5], rest[:, T - P - 2:T - 2] - carry,
+                    rest[:, T - P - 3:T - 3] - carry, axis = -1);
+  let h = tanh(linear(near * 10.0, m.fix_w) + linear(day[:, T - P:T], m.fix_d) + reshape(m.fix_n[op], B, 1, H));
+  return g[:, T - P:T] + carry + linear(near, m.near_w) + 0.1 * linear(h, m.fix_o);
+}
+
+const STEPS = 6000;
+const WARM = 200;
+
+optimizer Adam(lr: f32, wd: f32 = 0.1) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    m = 0.9 * m + 0.1 * g;
+    v = 0.999 * v + 0.001 * g * g;
+    let rate = lr * min(t / WARM, 1.0) * (0.01 + 0.495 * (1.0 + cos(pi * min(t / STEPS, 1.0))));
+    p = p - rate * (m / (1.0 - 0.9 ** t) / (sqrt(v / (1.0 - 0.999 ** t)) + 1e-8) + wd * p);
+  }
+}
+
+train grid {
+  model     Grid;
+  data      train = columns("data/train.safetensors");
+  batch     op: i32[B], wx: f32[B, T, 24, F], day: f32[B, T, D], load: f32[B, T, 24], next: f32[B, P, 24], weight: f32[B, P, 24];
+  loss      sum(abs(forward(model, batch.op, batch.wx, batch.day, batch.load) - batch.next) * batch.weight) / sum(batch.weight);
+  optimizer Adam(lr = 3e-3);
+  clip_grad_norm 1.0;
+  steps     6000;
+}
