@@ -29,12 +29,14 @@ if [ $# -gt 0 ]; then
 fi
 
 server=
-trap '[ -z "$server" ] || kill "$server"' EXIT
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null' EXIT
 # ask FOLDER ROW: starts the model in FOLDER, asks it the 400 chats and stops it.
 ask() {
+  : >serve.log
   "$frugl" serve "$1" --backend "$backend" --context 4096 --port "$port" >serve.log 2>&1 &
   server=$!
-  until curl -fs "http://127.0.0.1:$port/v1/models" >/dev/null; do
+  # Another server may answer on this port, so the log says when this one is ready.
+  until grep -q '^serving ' serve.log; do
     kill -0 "$server" 2>/dev/null || { echo "frugl serve stopped:"; cat serve.log; exit 1; }
     sleep 1
   done
