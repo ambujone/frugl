@@ -11,11 +11,12 @@
 //! share a word. A kernel that stores such a type changes its bits of a word
 //! with atomics, since another invocation may store the others.
 //!
-//! A kernel runs in one of five ways. A loop kernel whose iterations are
+//! A kernel runs in one of six ways. A loop kernel whose iterations are
 //! independent runs one invocation per iteration, or if it sums over rows
 //! one workgroup per row, whose invocations split each pass and add their
 //! sums in a fixed order. A scatter_add into the rows of a table runs
-//! [`GROUP`] invocations per column that share the rows. Any other parallel
+//! [`GROUP`] invocations per column that share the rows. A scan runs one
+//! invocation per column, which takes the rows in order. Any other parallel
 //! kernel runs one invocation per outer iteration and the rest run on one. In
 //! a GEMM each invocation computes a 4x4 block of C. Nothing here needs an
 //! extension of WebGPU, such as subgroups or 16-bit floats.
@@ -48,7 +49,7 @@ pub struct Dispatch {
     /// Its index in [`Wgsl::pipelines`].
     pub pipeline: usize,
     pub workgroups: usize,
-    /// About how many numbers it computes.
+    /// About how many numbers the card could compute meanwhile.
     pub work: u64,
     /// Where each of its buffers starts, in elements, or for a GEMM on
     /// vectors in vectors.
@@ -67,6 +68,8 @@ enum Launch {
     Scatter,
     /// One per outer iteration.
     Threads,
+    /// One per iteration of the outer loops before the ordered ones.
+    Scan,
     /// One for the whole kernel.
     Serial,
 }
@@ -78,7 +81,22 @@ impl Launch {
             Launch::Each => (rows * inner(&l.passes[0])).div_ceil(GROUP),
             Launch::Rows | Launch::Scatter => rows,
             Launch::Threads => rows.div_ceil(GROUP),
+            Launch::Scan => {
+                let steps: usize = l.outer[l.outer.len() - l.ordered..].iter().product();
+                (rows / steps.max(1)).div_ceil(GROUP)
+            }
             Launch::Serial => 1,
+        }
+    }
+
+    /// About how many numbers the card could compute while it runs `l`.
+    fn work(self, l: &LoopNest) -> usize {
+        match self {
+            // Each invocation of a group reads all indices.
+            Launch::Scatter => l.work() * GROUP,
+            // All but one invocation wait.
+            Launch::Serial => l.work() * GROUP * GROUP,
+            _ => l.work(),
         }
     }
 }
@@ -90,7 +108,10 @@ fn inner(pass: &Pass) -> usize {
 
 fn launch(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> Launch {
     if l.ordered > 0 {
-        return Launch::Serial;
+        return match l.parallel {
+            true => Launch::Scan,
+            false => Launch::Serial,
+        };
     }
     if !p.splits(addr, l, false) {
         return match l.parallel {
@@ -169,7 +190,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
             KernelBody::Loop(l) => {
                 let launch = launch(&p, &addr, l);
                 let (text, at) = text::kernel(&p, &addr, l, launch);
-                ((text, at, launch.workgroups(l)), l.work())
+                ((text, at, launch.workgroups(l)), launch.work(l))
             }
             KernelBody::Gemm(g) => (gemm::kernel(&p, &addr, g), g.work()),
             KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
