@@ -135,6 +135,10 @@ usage:
                                column, `predicted`: the label or the answer
                                that a trained model gives to each text.
                                FOLDER is that of `frugl new --job`
+  frugl predict FILE.frugl --load FILE ROWS.safetensors -o OUT.safetensors
+                               for a program that reads `columns`: write what
+                               its model gives for each row of ROWS as the
+                               array `predicted` of OUT
   frugl score MODEL --choices FILE.jsonl [options]
                                score multiple-choice questions as
                                lm-evaluation-harness does: each choice by
@@ -551,6 +555,11 @@ options for predict:
                                as for score
   A text that is too long for the model gets an empty cell, and predict
   names its line and exits with 1.
+  For a program that reads `columns` the prediction is the value that its
+  loss compares with a column, such as the logits of `cross_entropy`. ROWS
+  needs only the columns that the model reads. `predicted` has its rows in
+  the same order. Dropout is off. --text, --data and --tokenizer do not go
+  with it and --weights is for frozen params, as for train.
 options for score --choices:
   --choices FILE               the questions: a JSON object on each line
                                with `question`, `choices`, a list of
@@ -815,7 +824,7 @@ commands:
   train    train a program, `frugl status` says how a run is doing
   sample   generate text with a trained checkpoint
   score    count the right answers of a model, or score multiple choices
-  predict  give each text of a file its label or its answer
+  predict  give each text or row of a file its label or its answer
   chat     talk to an instruct model or a fine-tuned checkpoint
   serve    answer OpenAI's and Anthropic's clients with a model
   plan     plan the memory of a training step or of sampling
