@@ -737,7 +737,8 @@ fn within_stream(first: &[u8], api: Api) -> Vec<u8> {
             let body = Json::parse(body.as_bytes()).unwrap_or(Json::Null);
             let word = |name| body.get("error").and_then(|e| e.get(name)?.as_str());
             let code = word("code").unwrap_or("invalid_prompt");
-            responses::failed(word("message").unwrap_or_default(), code)
+            let id = format!("resp_{}", now());
+            responses::failed(&id, word("message").unwrap_or_default(), code, 0)
         }
     }
     .into()
@@ -1489,6 +1490,9 @@ struct StopText {
     before: usize,
     /// Which of `stops` ended the text.
     hit: Option<usize>,
+    /// The template of a reply that may call tools. No stop string ends it in
+    /// a call, whose arguments are not text for the user.
+    calls: Option<Template>,
 }
 
 impl StopText {
@@ -1499,6 +1503,7 @@ impl StopText {
             sent: 0,
             before: 0,
             hit: None,
+            calls: None,
         }
     }
 
@@ -1525,8 +1530,12 @@ impl StopText {
             false => self.sent,
         };
         let rest = &self.text[looked..];
+        let text = |i: usize| {
+            let calls = self.calls.as_ref();
+            !calls.is_some_and(|t| t.in_call(&self.text[..looked + i]))
+        };
         let first = (self.stops.iter().enumerate())
-            .filter_map(|(k, s)| Some((rest.find(s.as_str())?, k)))
+            .filter_map(|(k, s)| Some((rest.match_indices(&s[..]).find(|m| text(m.0))?.0, k)))
             .min();
         let end = match first {
             Some((i, stop)) => {
@@ -2012,7 +2021,10 @@ fn prepare<'m>(
         // Mistral's template writes the space that starts a reply itself,
         // so the content leaves it out.
         lead: Lead::new(model.template.lead()),
-        text: StopText::new(std::mem::take(&mut r.stop)),
+        text: StopText {
+            calls: (!r.tools.is_empty()).then(|| model.template.clone()),
+            ..StopText::new(std::mem::take(&mut r.stop))
+        },
         shown: StopText::of_line(calls_start),
         streamed: 0,
         events: 0,
@@ -2215,7 +2227,8 @@ impl Call<'_> {
         match (self.request.stream, api) {
             (true, Api::OpenAi) => self.chunk(&e.json(api)),
             (true, Api::Responses) => {
-                self.send(responses::failed(&e.message, e.code.unwrap_or("server_error")).into())
+                let code = e.code.unwrap_or("server_error");
+                self.send(responses::failed(&self.id, &e.message, code, self.events).into())
             }
             (true, Api::Anthropic) => {
                 self.send(format!("event: error\ndata: {}\n\n", e.json(api)).into())
@@ -2235,13 +2248,13 @@ impl Call<'_> {
         text.finish();
         let r = &self.request;
         let said = self.run.is_none().then_some(n);
-        let cut = end != End::Stop && text.hit.is_none();
+        let cut = end != End::Stop || text.hit.is_some();
         let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said, cut);
         // A call that the context has no room for. An agent that knows sums the
         // conversation up and goes on, where a reply that just ends stops it.
         // Anthropic has a stop reason for it.
         let lost = calls.is_empty() && content_text.len() < text.text.len();
-        if end == End::Context && cut && lost && r.api != Api::Anthropic {
+        if end == End::Context && text.hit.is_none() && lost && r.api != Api::Anthropic {
             let mut e = ApiError::new(
                 400,
                 format!(
@@ -4840,6 +4853,22 @@ mod tests {
         // request lists them.
         let mut t = StopText::new(vec![")".into(), "(".into()]);
         assert_eq!(t.push("a()"), "a");
+        // An argument of a call may hold one, and the text after it not.
+        let mut t = StopText {
+            calls: Some(Template::Qwen3),
+            ..StopText::new(stops.to_vec())
+        };
+        t.push("<tool_call>\n{\"name\": \"f\", \"arguments\": {\"a\": \"E");
+        t.push("ND\"}}\n</tool_");
+        t.push("call>");
+        assert_eq!(t.hit, None);
+        t.push("\nEND");
+        assert_eq!(t.hit, Some(0));
+        assert!(
+            t.text.ends_with("{\"a\": \"END\"}}\n</tool_call>\n"),
+            "{}",
+            t.text
+        );
         // Characters are kept back whole.
         let stops = ["é!".to_string()];
         let mut t = StopText::new(stops.to_vec());
