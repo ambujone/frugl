@@ -50,6 +50,7 @@ mod parts;
 mod pictures;
 mod plan;
 mod predict;
+mod predicted;
 mod profile;
 mod program;
 mod right;
