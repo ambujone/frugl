@@ -57,7 +57,7 @@ frugl score reviews --test new-reviews.csv
 ```
 467 of 500 right
 always "happy": 257 of 500
-untrained model: 0 of 500, as 500 of its answers are no label, such as "The text is: "SWEETEST PH ..."
+before training: 0 of 500. It had not learned your answers yet: 500 of the 500 are other words, such as "The text is: "SWEETEST PH ...".
 counting words: 281 of 500, your model: 467 of 500, +37.2 points
 ```
 

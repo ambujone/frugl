@@ -134,7 +134,7 @@ pub fn few(train: &[&str], rights: &[&str]) -> bool {
 }
 
 /// The name of the model before training.
-const UNTRAINED: &str = "untrained model";
+const UNTRAINED: &str = "before training";
 
 /// Something that the model has to beat.
 pub struct Rival {
@@ -315,8 +315,8 @@ impl Report<'_> {
         writeln!(s, "{} of {n} right", count(&model))?;
         for r in self.rivals(&all) {
             write!(s, "{}: {} of {n}", r.name, count(&r.right))?;
-            if labels && r.name == UNTRAINED {
-                self.write_no_label(s, &all)?;
+            if r.name == UNTRAINED {
+                self.write_before(s, &all, labels, count(&r.right))?;
             }
             writeln!(s)?;
         }
@@ -406,9 +406,23 @@ impl Report<'_> {
         Ok(())
     }
 
-    /// Why the model before training is right so rarely, which looks broken where
-    /// half would be right by chance: it does not answer with a label.
-    fn write_no_label(&self, s: &mut String, rows: &[&Row]) -> std::fmt::Result {
+    /// Why the model before training is right so rarely, which looks broken: it
+    /// has not learned the answers and often says something that is no label.
+    fn write_before(
+        &self,
+        s: &mut String,
+        rows: &[&Row],
+        labels: bool,
+        right: usize,
+    ) -> std::fmt::Result {
+        let new = ". It had not learned your answers yet";
+        if !labels {
+            return if right == 0 {
+                write!(s, "{new}.")
+            } else {
+                Ok(())
+            };
+        }
         let labels: HashSet<String> = (self.train.iter().copied())
             .chain(rows.iter().map(|r| r.right.as_str()))
             .map(meaning)
@@ -418,10 +432,12 @@ impl Report<'_> {
         match other[..] {
             [first, ..] if other.len() * 2 > rows.len() => write!(
                 s,
-                ", as {} of its answers are no label, such as {}",
+                "{new}: {} of the {} are other words, such as {}.",
                 other.len(),
+                rows.len(),
                 quoted(first)
             ),
+            _ if right == 0 => write!(s, "{new}."),
             _ => Ok(()),
         }
     }
@@ -551,16 +567,19 @@ impl Report<'_> {
         all.retain(|l| l.2 < JUDGED);
         all.sort_by_key(|l| l.2);
         if !all.is_empty() {
-            let more: usize = all.iter().map(|l| JUDGED - l.2).sum();
             let few: Vec<String> = (all.iter())
                 .map(|l| format!("{} has {}", quoted(l.0), l.2))
                 .collect();
             writeln!(
                 s,
-                "Too few test questions to judge {} label{}: {}. {more} more give each {JUDGED}.",
+                "The test has too few rows of {} label{} to say how well the model knows {}: {}. \
+                 Add rows with {} to your file and train again, so that the test gets {JUDGED} or \
+                 more of each.",
                 all.len(),
                 if all.len() == 1 { "" } else { "s" },
-                some(&few)
+                if all.len() == 1 { "it" } else { "them" },
+                some(&few),
+                if all.len() == 1 { "it" } else { "them" },
             )?;
         }
         Ok(())
@@ -645,6 +664,14 @@ impl Report<'_> {
             let Some(w) = by_words(rows).filter(|w| beats_one_answer(w)) else {
                 return Ok(());
             };
+            if right == n {
+                return writeln!(
+                    s,
+                    "All {n} are right. Counting words, a plain method without a model, gets {} of \
+                     them, so these questions are easy. Harder ones show what the model adds.",
+                    count(&w)
+                );
+            }
             match lead(&model, &w) {
                 (more, _) if more <= 0 => writeln!(
                     s,
@@ -937,7 +964,8 @@ mod tests {
             text,
             "39 of 40 right\n\
              always \"a\": 30 of 40\n\
-             untrained model: 0 of 40, as 40 of its answers are no label, such as \"what\"\n\
+             before training: 0 of 40. It had not learned your answers yet: 40 of the 40 are \
+             other words, such as \"what\".\n\
              Most frequent mistakes, as right answer -> given answer:\n  b -> a: 1\n\
              It learned: 9 more right than always answering \"a\" and 39 more right than the \
              model before training.\n\
@@ -1093,7 +1121,7 @@ mod tests {
         assert!(
             text.contains(
                 "warning: 1 of the 40 test questions is also in train.jsonl (line 40 of \
-                 val.jsonl). Without it: 38 of 39 right, always \"a\": 30, untrained model: 0\n"
+                 val.jsonl). Without it: 38 of 39 right, always \"a\": 30, before training: 0\n"
             ),
             "{text}"
         );
@@ -1117,7 +1145,7 @@ mod tests {
         let mut r = report(&rows, &["lima", "8"]);
         (r.own, r.train_file) = (true, "pairs.txt".into());
         let text = r.text();
-        assert!(text.starts_with("2 of 2 right\nuntrained model: 0 of 2\n"));
+        assert!(text.starts_with("2 of 2 right\nbefore training: 0 of 2. It had not"));
         assert!(text.contains("These are the lines it trained on"), "{text}");
         assert!(text.contains("Only 2 questions, so one answer moves the score by 50 in 100"));
         assert!(text.ends_with("It learned every line of its file.\n"));
@@ -1170,7 +1198,7 @@ mod tests {
             text.contains("It is much worse on \"Rare\" (0 of 5 right).\n"),
             "{text}"
         );
-        assert!(!text.contains("Too few test questions"), "{text}");
+        assert!(!text.contains("has too few rows"), "{text}");
         // What it was not asked is no mistake of the model.
         let mut unasked = rows;
         unasked[45..].iter_mut().for_each(|r| r.given = None);
@@ -1186,19 +1214,21 @@ mod tests {
         let train = [train, vec!["new"; 2]].concat();
         let text = report(&rows, &train).text();
         assert!(!text.contains("much worse"), "{text}");
-        let few = "Too few test questions to judge 1 label: \"new\" has 0. 5 more give each 5.\n";
+        let few = "The test has too few rows of 1 label to say how well the model knows it: \
+                   \"new\" has 0. Add rows with it to your file and train again, so that the \
+                   test gets 5 or more of each.\n";
         assert!(text.contains(few), "{text}");
         // Numbers that are results and no labels.
         let rows: Vec<Row> = (0..40)
             .map(|i| row(i, &(i % 10).to_string(), "1", ""))
             .collect();
         let text = report(&rows, &["1"]).text();
-        assert!(!text.contains("Too few test questions"), "{text}");
+        assert!(!text.contains("has too few rows"), "{text}");
         let rows: Vec<Row> = (0..40)
             .map(|i| row(i, &format!("{} km", i % 10), "1 km", ""))
             .collect();
         let text = report(&rows, &["1 km"]).text();
-        assert!(!text.contains("Too few test questions"), "{text}");
+        assert!(!text.contains("has too few rows"), "{text}");
     }
 
     #[test]
@@ -1273,7 +1303,7 @@ mod tests {
             5
         );
         // The count alone does not say that it learned nothing.
-        assert!(!text.contains("not learned"), "{text}");
+        assert!(!text.contains("has not learned"), "{text}");
     }
 
     #[test]

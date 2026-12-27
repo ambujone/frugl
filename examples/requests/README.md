@@ -16,7 +16,7 @@ this:
 ```
 275 of 300 right
 always "play": 50 of 300
-untrained model: 0 of 300
+before training: 0 of 300. It had not learned your answers yet.
 counting words: 245 of 300, your model: 275 of 300, +10.0 points
 ```
 

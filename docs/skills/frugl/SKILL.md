@@ -97,7 +97,7 @@ numbers for the letters:
 ```
 A of N right
 always "LABEL": B of N
-untrained model: C of N
+before training: C of N
 counting words: D of N, your model: A of N, +G points
 ```
 
