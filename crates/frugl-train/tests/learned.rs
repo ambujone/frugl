@@ -390,7 +390,7 @@ fn check_adapter(src: &str) {
     let e = t.load_from(&file).unwrap_err();
     assert!(e.contains("frugl 0.5.13 or older saved this LoRA"), "{e}");
     assert!(
-        e.contains("Train it again, or write the whole model"),
+        e.contains("pip install frugl==0.5.14") && e.contains("`--load whole.safetensors`"),
         "{e}"
     );
     std::fs::remove_dir_all(&dir).unwrap();

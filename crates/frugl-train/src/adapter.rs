@@ -403,8 +403,9 @@ impl Trainer {
                 true => at(format!(
                     "frugl 0.5.13 or older saved this LoRA without its scale (`{SCALE_KEY}` in \
                      the metadata), so this frugl does not load it. Train it again, or write the \
-                     whole model with frugl 0.5.14: `frugl export PROGRAM --load {} -o \
-                     whole.safetensors`",
+                     whole model with frugl 0.5.14, which `pip install frugl==0.5.14` gives you: \
+                     `frugl export PROGRAM --load {} -o whole.safetensors`. This frugl loads \
+                     that file with `--load whole.safetensors`",
                     path.display()
                 )),
             };
