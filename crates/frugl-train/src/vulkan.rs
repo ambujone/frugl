@@ -79,6 +79,14 @@ mod vk {
             families: u32, family_list: *const u32,
         }
         MemoryRequirements { size: u64, alignment: u64, types: u32 }
+        MemoryAllocateFlagsInfo { kind: u32, next: *const c_void, flags: u32, devices: u32 }
+        BufferDeviceAddressInfo { kind: u32, next: *const c_void, buffer: Handle }
+        BufferDeviceAddressFeatures {
+            kind: u32, next: *const c_void, address: u32, replay: u32, devices: u32,
+        }
+        Maintenance3Properties {
+            kind: u32, next: *const c_void, set_descriptors: u32, allocation: u64,
+        }
         MemoryAllocateInfo { kind: u32, next: *const c_void, size: u64, memory_type: u32 }
         ShaderModuleCreateInfo {
             kind: u32, next: *const c_void, flags: u32, bytes: usize, code: *const u32,
@@ -92,8 +100,9 @@ mod vk {
         }
         PipelineLayoutCreateInfo {
             kind: u32, next: *const c_void, flags: u32, sets: u32, set_layouts: *const Handle,
-            ranges: u32, push_ranges: *const c_void,
+            ranges: u32, push_ranges: *const PushConstantRange,
         }
+        PushConstantRange { stages: u32, offset: u32, size: u32 }
         StageCreateInfo {
             kind: u32, next: *const c_void, flags: u32, stage: u32, module: Handle,
             name: *const c_char, specialization: *const c_void,
@@ -173,6 +182,8 @@ calls!(OfInstance {
         unsafe extern "system" fn(Object, *mut u32, *mut Object) -> Code,
     properties = c"vkGetPhysicalDeviceProperties":
         unsafe extern "system" fn(Object, *mut Properties),
+    more_properties = c"vkGetPhysicalDeviceProperties2":
+        unsafe extern "system" fn(Object, *mut Properties2),
     memory = c"vkGetPhysicalDeviceMemoryProperties":
         unsafe extern "system" fn(Object, *mut vk::MemoryProperties),
     families = c"vkGetPhysicalDeviceQueueFamilyProperties":
@@ -194,6 +205,8 @@ calls!(OfDevice {
         unsafe extern "system" fn(Object, Handle, Handle, u64) -> Code,
     map = c"vkMapMemory":
         unsafe extern "system" fn(Object, Handle, u64, u64, u32, *mut *mut c_void) -> Code,
+    address = c"vkGetBufferDeviceAddress":
+        unsafe extern "system" fn(Object, *const vk::BufferDeviceAddressInfo) -> u64,
     create_module = c"vkCreateShaderModule": Create<vk::ShaderModuleCreateInfo>,
     destroy_module = c"vkDestroyShaderModule": Destroy,
     create_set_layout = c"vkCreateDescriptorSetLayout": Create<vk::SetLayoutCreateInfo>,
@@ -203,7 +216,6 @@ calls!(OfDevice {
         *mut Handle) -> Code,
     destroy_pipeline = c"vkDestroyPipeline": Destroy,
     create_sets = c"vkCreateDescriptorPool": Create<vk::DescriptorPoolCreateInfo>,
-    destroy_sets = c"vkDestroyDescriptorPool": Destroy,
     allocate_sets = c"vkAllocateDescriptorSets": unsafe extern "system" fn(
         Object, *const vk::DescriptorSetAllocateInfo, *mut Handle) -> Code,
     update_sets = c"vkUpdateDescriptorSets": unsafe extern "system" fn(
@@ -219,6 +231,8 @@ calls!(OfDevice {
     bind_pipeline = c"vkCmdBindPipeline": unsafe extern "system" fn(Object, u32, Handle),
     bind_sets = c"vkCmdBindDescriptorSets": unsafe extern "system" fn(
         Object, u32, Handle, u32, u32, *const Handle, u32, *const u32),
+    push = c"vkCmdPushConstants":
+        unsafe extern "system" fn(Object, Handle, u32, u32, u32, *const c_void),
     dispatch = c"vkCmdDispatch": unsafe extern "system" fn(Object, u32, u32, u32),
     copy = c"vkCmdCopyBuffer":
         unsafe extern "system" fn(Object, Handle, Handle, u32, *const vk::BufferCopy),
@@ -237,6 +251,13 @@ calls!(OfDevice {
 /// `VkPhysicalDeviceProperties` with the limits that frugl needs.
 #[repr(C, align(8))]
 struct Properties([u32; 206]);
+
+#[repr(C)]
+struct Properties2 {
+    kind: u32,
+    next: *mut c_void,
+    properties: Properties,
+}
 
 impl Properties {
     fn api(&self) -> u32 {
@@ -268,13 +289,15 @@ const COMPUTE_STAGE: u32 = 0x800;
 const TRANSFER_STAGE: u32 = 0x1000;
 const HOST_STAGE: u32 = 0x4000;
 const HOST_READ: u32 = 0x2000;
+/// The use of a buffer by its address.
+const ADDRESSED: u32 = 0x20000;
 
 /// The graphics card.
 pub struct Card {
     pub name: String,
     device: Object,
     f: OfDevice,
-    /// The most bytes of a buffer that a kernel sees, which holds a whole step.
+    /// The most bytes of one allocation, which holds a whole step.
     pub range: u64,
     /// The bytes of its largest heap of memory of its own.
     pub memory: u64,
@@ -283,8 +306,9 @@ pub struct Card {
     groups: u32,
     /// To what the start of a table in the shared buffer rounds up.
     align: usize,
-    set_layout: Handle,
     layout: Handle,
+    /// The table of a kernel, at an offset that its dispatch gives.
+    set: Handle,
     /// The buffer of [`SHARED`] bytes and where the host sees it.
     shared: Handle,
     host: *mut u8,
@@ -321,6 +345,8 @@ fn check(what: &str, code: Code) -> Result<(), String> {
             "the graphics card stopped during the {what}. If the system log says that it was \
              reset, update its driver"
         )),
+        // No bufferDeviceAddress.
+        -8 => Err("the driver of the graphics card is too old. Install its newest driver".into()),
         e => Err(format!("Vulkan failed at the {what} (error {e})")),
     }
 }
@@ -369,7 +395,7 @@ impl Card {
                 version: 0,
                 engine: null(),
                 engine_version: 0,
-                api: 1 << 22 | 1 << 12,
+                api: 1 << 22 | 2 << 12,
             };
             let info = vk::InstanceCreateInfo {
                 kind: 1,
@@ -400,7 +426,7 @@ impl Card {
                 (d, p)
             });
             // The fastest kind first, and of two the first that Vulkan gives.
-            let best = cards.filter(|(_, p)| p.api() >= 1 << 22 | 1 << 12);
+            let best = cards.filter(|(_, p)| p.api() >= 1 << 22 | 2 << 12);
             let best = best.min_by_key(|(_, p)| match p.kind() {
                 2 => 0,
                 1 => 1,
@@ -447,9 +473,16 @@ impl Card {
                 count: 1,
                 priorities: &priority,
             };
+            let features = vk::BufferDeviceAddressFeatures {
+                kind: 1000257000,
+                next: null(),
+                address: 1,
+                replay: 0,
+                devices: 0,
+            };
             let info = vk::DeviceCreateInfo {
                 kind: 3,
-                next: null(),
+                next: (&raw const features).cast(),
                 flags: 0,
                 queues: 1,
                 queue_infos: &queue_info,
@@ -472,22 +505,31 @@ impl Card {
                 all_heaps: [vk::MemoryHeap { size: 0, flags: 0 }; 16],
             };
             (i.memory)(physical, &mut types);
-            let binding = |binding, descriptor| vk::SetLayoutBinding {
-                binding,
-                descriptor,
+            let mut limits = vk::Maintenance3Properties {
+                kind: 1000168000,
+                next: null(),
+                set_descriptors: 0,
+                allocation: 0,
+            };
+            let mut all = Properties2 {
+                kind: 1000059001,
+                next: (&raw mut limits).cast(),
+                properties: Properties([0; 206]),
+            };
+            (i.more_properties)(physical, &mut all);
+            let binding = vk::SetLayoutBinding {
+                binding: 0,
+                descriptor: 8,
                 count: 1,
                 stages: COMPUTE,
                 samplers: null(),
             };
-            // The arena, and the table of a kernel at an offset that its
-            // dispatch gives.
-            let bindings = [binding(0, 7), binding(1, 8)];
             let info = vk::SetLayoutCreateInfo {
                 kind: 32,
                 next: null(),
                 flags: 0,
-                count: 2,
-                bindings: bindings.as_ptr(),
+                count: 1,
+                bindings: &binding,
             };
             let what = "start of the card";
             let mut set_layout = 0;
@@ -495,14 +537,20 @@ impl Card {
                 what,
                 (f.create_set_layout)(device, &info, null(), &mut set_layout),
             )?;
+            // The address of the arena.
+            let address = vk::PushConstantRange {
+                stages: COMPUTE,
+                offset: 0,
+                size: 8,
+            };
             let info = vk::PipelineLayoutCreateInfo {
                 kind: 30,
                 next: null(),
                 flags: 0,
                 sets: 1,
                 set_layouts: &set_layout,
-                ranges: 0,
-                push_ranges: null(),
+                ranges: 1,
+                push_ranges: &address,
             };
             let mut layout = 0;
             check(what, (f.create_layout)(device, &info, null(), &mut layout))?;
@@ -533,13 +581,14 @@ impl Card {
                 name: p.name(),
                 device,
                 f,
-                range: p.limit(28).into(),
+                // A kernel counts words with 31 bits.
+                range: limits.allocation.min(1 << 33),
                 memory: own.max().unwrap_or(0),
                 types,
                 groups: (p.limit(220).min(p.limit(224))).min(65535),
                 align: (p.limit(320) as usize).max(16),
-                set_layout,
                 layout,
+                set: 0,
                 shared: 0,
                 host: null_mut(),
                 tables: Mutex::new(Vec::new()),
@@ -560,6 +609,7 @@ impl Card {
                 (f.map)(device, memory, 0, SHARED as u64, 0, &mut host),
             )?;
             (card.shared, card.host) = (shared, host.cast());
+            card.set = card.tables_set(set_layout)?;
             let copies = card.record(&card.lock(), 1)?[0];
             card.lock().copies = copies;
             Ok(card)
@@ -605,9 +655,20 @@ impl Card {
             let got = match kinds.iter().find_map(of) {
                 None => Err("the graphics card has no memory for a buffer".into()),
                 Some(k) => {
+                    // Kernels reach it by its address.
+                    let flags = vk::MemoryAllocateFlagsInfo {
+                        kind: 1000060000,
+                        next: null(),
+                        flags: 2,
+                        devices: 0,
+                    };
+                    let addressed = usage & ADDRESSED != 0;
                     let info = vk::MemoryAllocateInfo {
                         kind: 5,
-                        next: null(),
+                        next: match addressed {
+                            true => (&raw const flags).cast(),
+                            false => null(),
+                        },
                         size: need.size,
                         memory_type: k as u32,
                     };
@@ -720,8 +781,8 @@ pub(crate) struct Memory {
     pub bytes: u64,
     buffer: Handle,
     memory: Handle,
-    sets: Handle,
-    set: Handle,
+    /// Where kernels find it.
+    address: u64,
 }
 
 impl Memory {
@@ -730,68 +791,27 @@ impl Memory {
         let bytes = (bytes as u64).next_multiple_of(16);
         if bytes > card.range {
             return Err(format!(
-                "the step takes {} and a kernel on {} sees {}: give the train block a smaller \
-                 `budget`",
+                "the program takes {} and the driver of {} gives at most {} at once: give the \
+                 program a smaller `budget`",
                 frugl_plan::fmt_bytes(bytes),
                 card.name,
                 frugl_plan::fmt_bytes(card.range)
             ));
         }
-        let (buffer, memory) = card.buffer(bytes, 0x23, &[1])?;
-        let mut m = Memory {
+        let (buffer, memory) = card.buffer(bytes, ADDRESSED | 0x3, &[1])?;
+        let info = vk::BufferDeviceAddressInfo {
+            kind: 1000244001,
+            next: null(),
+            buffer,
+        };
+        let m = Memory {
             card,
             bytes,
             buffer,
             memory,
-            sets: 0,
-            set: 0,
+            // SAFETY: the buffer is alive and was made to be used so.
+            address: unsafe { (card.f.address)(card.device, &info) },
         };
-        let sizes = [7, 8].map(|descriptor| vk::PoolSize {
-            descriptor,
-            count: 1,
-        });
-        let info = vk::DescriptorPoolCreateInfo {
-            kind: 33,
-            next: null(),
-            flags: 0,
-            max_sets: 1,
-            count: 2,
-            sizes: sizes.as_ptr(),
-        };
-        // SAFETY: the device is alive and the pointers are to live locals.
-        // `m` frees what it has if a call fails.
-        unsafe {
-            let (f, device) = (&card.f, card.device);
-            check("step", (f.create_sets)(device, &info, null(), &mut m.sets))?;
-            let info = vk::DescriptorSetAllocateInfo {
-                kind: 34,
-                next: null(),
-                pool: m.sets,
-                count: 1,
-                layouts: &card.set_layout,
-            };
-            check("step", (f.allocate_sets)(device, &info, &mut m.set))?;
-            let buffers = [(buffer, bytes), (card.shared, (MOST_SLOTS * 16) as u64)].map(
-                |(buffer, range)| vk::DescriptorBufferInfo {
-                    buffer,
-                    offset: 0,
-                    range,
-                },
-            );
-            let writes = [(0, 7), (1, 8)].map(|(binding, descriptor)| vk::WriteDescriptorSet {
-                kind: 35,
-                next: null(),
-                set: m.set,
-                binding,
-                element: 0,
-                count: 1,
-                descriptor,
-                images: null(),
-                buffers: &buffers[binding as usize],
-                texels: null(),
-            });
-            (f.update_sets)(device, 2, writes.as_ptr(), 0, null());
-        }
         // The arena of a step starts as zeros.
         let mut q = card.lock();
         let c = q.copies;
@@ -872,10 +892,8 @@ impl Memory {
 impl Drop for Memory {
     fn drop(&mut self) {
         let (f, device) = (&self.card.f, self.card.device);
-        // SAFETY: every run waits for its end, so nothing uses these. The set
-        // goes with its pool.
+        // SAFETY: every run waits for its end, so nothing uses these.
         unsafe {
-            (f.destroy_sets)(device, self.sets, null());
             (f.destroy_buffer)(device, self.buffer, null());
             (f.free)(device, self.memory, null());
         }
@@ -907,6 +925,56 @@ impl Card {
         // SAFETY: the bytes lie in the buffer. Only who holds the queue uses
         // them, and the card does not while the queue is free.
         unsafe { std::slice::from_raw_parts_mut(self.host.add(at), n) }
+    }
+
+    /// The set that shows a kernel its table.
+    fn tables_set(&self, layout: Handle) -> Result<Handle, String> {
+        let what = "start of the card";
+        let (f, device) = (&self.f, self.device);
+        let size = vk::PoolSize {
+            descriptor: 8,
+            count: 1,
+        };
+        let info = vk::DescriptorPoolCreateInfo {
+            kind: 33,
+            next: null(),
+            flags: 0,
+            max_sets: 1,
+            count: 1,
+            sizes: &size,
+        };
+        // SAFETY: the device is alive and the pointers are to live locals.
+        unsafe {
+            let (mut pool, mut set) = (0, 0);
+            check(what, (f.create_sets)(device, &info, null(), &mut pool))?;
+            let info = vk::DescriptorSetAllocateInfo {
+                kind: 34,
+                next: null(),
+                pool,
+                count: 1,
+                layouts: &layout,
+            };
+            check(what, (f.allocate_sets)(device, &info, &mut set))?;
+            let table = vk::DescriptorBufferInfo {
+                buffer: self.shared,
+                offset: 0,
+                range: (MOST_SLOTS * 16) as u64,
+            };
+            let write = vk::WriteDescriptorSet {
+                kind: 35,
+                next: null(),
+                set,
+                binding: 0,
+                element: 0,
+                count: 1,
+                descriptor: 8,
+                images: null(),
+                buffers: &table,
+                texels: null(),
+            };
+            (f.update_sets)(device, 1, &write, 0, null());
+            Ok(set)
+        }
     }
 
     /// Takes `n` bytes of the tables.
@@ -1057,6 +1125,9 @@ impl Program {
         let mut k = 0;
         for (i, (&c, part)) in r.commands.iter().zip(&parts).enumerate() {
             card.recorded(c, false, || {
+                let address = (&raw const memory.address).cast();
+                // SAFETY: `c` is being recorded, and this copies the address.
+                unsafe { (card.f.push)(c, card.layout, COMPUTE, 0, 8, address) };
                 for d in *part {
                     let x = d.workgroups.min(card.groups as usize);
                     let y = d.workgroups.div_ceil(x.max(1));
@@ -1065,7 +1136,7 @@ impl Program {
                     // and the set are of this card and outlive the commands.
                     unsafe {
                         (card.f.bind_pipeline)(c, 1, self.pipelines[d.pipeline]);
-                        (card.f.bind_sets)(c, 1, card.layout, 0, 1, &memory.set, 1, &table);
+                        (card.f.bind_sets)(c, 1, card.layout, 0, 1, &card.set, 1, &table);
                         (card.f.dispatch)(c, x as u32, y as u32, 1);
                     }
                     card.barrier(c, COMPUTE_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
