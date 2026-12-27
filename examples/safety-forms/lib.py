@@ -1,6 +1,7 @@
 """Downloads, near copies, prompts and the files in data/."""
 import collections
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -24,7 +25,7 @@ def download(url, path, sha256):
                     if r.length:
                         raise OSError(f"{r.length} bytes are missing")
                 break
-            except OSError as e:
+            except (OSError, http.client.HTTPException) as e:
                 if not wait:
                     raise
                 print(f"{e}. Trying again in {wait} s", flush=True)

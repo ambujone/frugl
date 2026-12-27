@@ -99,8 +99,8 @@ def train(steps, seconds):
     except subprocess.TimeoutExpired:
         run.send_signal(signal.SIGINT)
         code = run.wait()
-    if not os.path.exists("out/job.ck"):
-        sys.exit(f"frugl train ended with {code} and saved nothing")
+    if code:  # Ctrl-C ends it with 0. The save of a failed run is of a model that is not done.
+        sys.exit(f"frugl train ended with {code}. Its reason is above. Start this again to go on from the last save.")
     return time.time() - start
 
 
