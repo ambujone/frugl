@@ -568,6 +568,52 @@ fn a_conversation_joins_another_around_the_cache() {
     }
 }
 
+/// A slice of the heads between the join of a sink and the softmax keeps the
+/// sink, so the cache gives the logits of the whole text.
+#[test]
+fn a_slice_of_the_heads_keeps_the_sink() {
+    let src = "const V = 64; const B = 1; const T = 256; const C = 16; const H = 4; const D = 4;
+model M {
+  param wte: f32[V, C] = normal(0.5);
+  param q: f32[C, C] = normal(0.5);
+  param k: f32[C, C] = normal(0.5);
+  param sinks: f32[H] = normal(0.5);
+}
+fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+  let x = m.wte[idx];
+  let q = (x @ m.q).reshape(B, T, H, D).permute(0, 2, 1, 3);
+  let k = (x @ m.k).reshape(B, T, H, D).permute(0, 2, 1, 3);
+  let v = x.reshape(B, T, H, D).permute(0, 2, 1, 3);
+  let sink = m.sinks.reshape(1, H, 1, 1) * ones(B, H, T, 1);
+  let s = concat(causal_mask(q @ k.T, window = 4), sink, axis = -1)[:, 0:2, :, :];
+  let y = softmax(s, -1)[:, :, :, 0:T] @ v[:, 0:2, :, :];
+  return (x + concat(y, y, axis = 1).permute(0, 2, 1, 3).reshape(B, T, C)) @ m.wte.T;
+}
+train t {
+  model M;
+  data train = tokens(\"train.bin\", B, T);
+  loss mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 1e-3);
+  steps 1;
+}
+";
+    let (t, params) = trainer(src);
+    assert_eq!(caches(t.kv.as_ref().unwrap()), [vec![86; 2], vec![]]);
+    let tokens = text(T, 5);
+    let want = whole(&t, &params, &tokens);
+    let env = t.start_env::<f64>(start(&params)).unwrap();
+    t.with_env(&env, |m, _| {
+        let row = m.logits(Feed::Window(&tokens[..100], 0))?;
+        assert!(diff(&row, &want[99]) < 1e-10);
+        for p in 100..T {
+            let row = m.logits(Feed::Next(tokens[p], p))?;
+            assert!(diff(&row, &want[p]) < 1e-10, "{p}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// Attention with a window over keys and values that another attention
 /// reads whole keeps all of them, as does a cache that would not be shorter
 /// than the context.
