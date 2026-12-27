@@ -194,9 +194,13 @@ fn work(g: &Graph) -> usize {
 /// entropy. `Some(None)` if it sees none and `None` if the run fails.
 ///
 /// Every node has a value for each text: the text as it is, the text with
-/// one token of its first row changed, for each place in `changed`, and the
-/// text as it is with another loss for each guess that saw too much. The
-/// last one tells whether such a guess counts.
+/// other tokens in its first row from a place on, for each place in
+/// `changed`, and the text as it is with another loss for each guess that saw
+/// too much. The last one tells whether such a guess counts.
+///
+/// The other tokens are none that the text has. So the largest number of a
+/// text moves too, which a single token or one that is there already may leave
+/// as it is.
 fn leak(g: &Graph) -> Option<Option<NodeId>> {
     let loss = g.output("loss")?;
     let need = kv::needed(g, [loss]);
@@ -208,7 +212,7 @@ fn leak(g: &Graph) -> Option<Option<NodeId>> {
         Op::SoftmaxXent { classes } => Some(classes),
         _ => None,
     });
-    let vocab = classes.min()?;
+    let half = (classes.min()? / 2).max(1);
     let mut changed = vec![t / 2, t - 1, t];
     changed.dedup();
     let texts = changed.len() + 2;
@@ -236,7 +240,8 @@ fn leak(g: &Graph) -> Option<Option<NodeId>> {
                 Some("mask" | "adv" | crate::grams::INPUT) => Tensor::full(&n.ty.shape[..], 1.0),
                 Some(_) => {
                     let at = changed.get(k.wrapping_sub(1));
-                    let token = |p| (p * 7 + 3 + (at == Some(&p)) as usize) % vocab;
+                    let other = |p| p <= t && at.is_some_and(|&at| p >= at);
+                    let token = |p| (p * 7 + 3) % half + other(p) as usize * half;
                     let tokens = places(g, id, t)?.into_iter().map(|p| token(p) as f32);
                     Tensor::new([b, t], tokens.collect())
                 }
