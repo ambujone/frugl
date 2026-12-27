@@ -1,8 +1,9 @@
 # A model that guesses 16 letters at once
 
-**On code that it never saw, this model of 365,000 numbers writes 1.85 letters
-for each pass, the same text that it writes one letter at a time.** It learns
-Rust from frugl's own source and fits in one page of frugl.
+**Train a tiny AI on your laptop that writes 1.68 letters for each pass on code
+it never saw, the same text that it writes one letter at a time.** It has
+365,000 numbers, learns Rust from frugl's own source and fits in one page of
+frugl.
 
 ```sh
 examples/blocks/fetch.sh
@@ -10,8 +11,8 @@ frugl train examples/blocks/blocks.frugl --save blocks.ck
 frugl sample examples/blocks/blocks.frugl --load blocks.ck --temperature 0
 ```
 
-`fetch.sh` copies frugl's own Rust into `code.txt`, and the Rust of its graphs,
-which the model never trains on, into `code_val.txt`.
+`fetch.sh` downloads the Rust of frugl's front end into `code.txt` and the Rust
+of its graphs, which the model never trains on, into `code_val.txt`.
 
 ## How it works
 
@@ -26,12 +27,8 @@ both. This is how [ZAYA1.5-8B-Diffusion](https://huggingface.co/Zyphra/ZAYA1.5-8
 The line `draft BLOCK;` tells frugl that the second set of logits guesses
 blocks. `frugl sample` then puts the guesses after the text and keeps them
 while the next-letter logits agree, as speculative decoding does. So the
-text is the model's own and many letters come in one pass. For the 200
-letters of the command above:
-
-```
-note: the model wrote 200 tokens in 49 passes
-```
+text is the model's own and every guess that is kept saves a pass. It prints how
+many passes the text took.
 
 At `--temperature 0` it is the text of greedy decoding, letter for letter,
 while it fits in the 64 letters. Above 0 the kept guesses follow the
@@ -46,11 +43,12 @@ checkpoint and gives the loss on `code_val.txt` that `frugl score` gives:
 cd examples/blocks && python3 check.py ../../blocks.ck
 ```
 
-| After 2,000 steps | frugl | NumPy |
+| After 2,000 steps | `frugl score` | NumPy |
 | --- | --- | --- |
-| Next letter | 1.3875 | 1.387500 |
-| 16 letters at once | 2.9477 | 2.947667 |
+| Next letter | | 1.3843 |
+| 16 letters at once | | 2.9440 |
+| Both added | 4.3283 | 4.3283 |
 
-Both start at 4.7362, the loss of a guess among 114 letters. On 20 pieces of
-`code_val.txt` it wrote 640 letters in 346 passes, the same text as one
-letter at a time.
+Before training each of the two is 4.7362, the loss of a guess among 114
+letters. On 20 pieces of `code_val.txt` the model wrote 640 letters in 382
+passes, the same text as one letter at a time.
