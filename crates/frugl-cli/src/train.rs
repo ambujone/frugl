@@ -641,34 +641,32 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         };
         let split = Arc::<OnceLock<_>>::default();
         // A fine-tune shows the held-out loss of the model it starts from.
-        let run_options =
-            frugl_train::RunOptions {
-                steps,
-                seed: o.seed,
-                eval_first: from.is_some() && check_step.is_none(),
-                sample: (every_eval && sample > 0).then_some(&s),
-                agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
-                parts,
-                pair: link.map(|link| frugl_train::Pair {
-                    link: Arc::new(link),
-                    first: hosts,
-                    same: vec![
-                    (
-                        frugl_train::PAIR_VERSION.into(),
-                        env!("CARGO_PKG_VERSION").into(),
-                    ),
-                    (format!("the program {path}"), sha256::text(src)),
-                    (
-                        "--budget or the free memory, which choose the optimizer states in int8"
-                            .into(),
-                        fit.quantized.as_ref().map_or(0, |q| q.states.len()).to_string(),
-                    ),
-                ],
-                    rounding: rounding(&fit),
-                    split: split.clone(),
-                }),
-                ..Default::default()
-            };
+        // Both computers have to have the same of each of these.
+        let states = fit.quantized.as_ref().map_or(0, |q| q.states.len());
+        let same = [
+            (frugl_train::PAIR_VERSION, env!("CARGO_PKG_VERSION").into()),
+            (&format!("the program {path}"), sha256::text(src)),
+            (
+                "--budget or the free memory, which choose the optimizer states in int8",
+                states.to_string(),
+            ),
+        ];
+        let run_options = frugl_train::RunOptions {
+            steps,
+            seed: o.seed,
+            eval_first: from.is_some() && check_step.is_none(),
+            sample: (every_eval && sample > 0).then_some(&s),
+            agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
+            parts,
+            pair: link.map(|link| frugl_train::Pair {
+                link: Arc::new(link),
+                first: hosts,
+                same: same.map(|(name, value)| (name.into(), value)).into(),
+                rounding: rounding(&fit),
+                split: split.clone(),
+            }),
+            ..Default::default()
+        };
         let again = match save {
             Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),

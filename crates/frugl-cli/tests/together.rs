@@ -346,6 +346,7 @@ fn another_budget_is_named() {
     assert!(well && !e.contains("They round differently"), "{e}");
     let (well, e) = both("800KiB");
     assert!(well && e.contains("They round differently"), "{e}");
+    assert!(!e.contains("gives the same model"), "{e}");
     assert!(
         e.contains("this computer has 27 activations in bf16"),
         "{e}"
