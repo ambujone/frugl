@@ -55,13 +55,20 @@ impl Bound {
             }
         }
         let mut own = own_buffers(&g, target);
+        let added_to = added_to(&g, target);
         for u in &g.updates {
-            let mut v = u.value.index();
-            while is_view(&g.nodes[v].op) || g.nodes[v].op == Op::Cast {
-                own[v] = false;
-                v = g.nodes[v].args[0].index();
+            // A sum is where the value is that it goes on from.
+            let mut at = Some(u.value);
+            while let Some(v) = at {
+                own[v.index()] = false;
+                let n = g.node(v);
+                at = match n.op {
+                    Op::Cast => Some(n.args[0]),
+                    Op::MatMulAdd { .. } | Op::ScatterAdd { acc: true, .. } => Some(n.args[2]),
+                    _ if is_view(&n.op) => Some(n.args[0]),
+                    _ => added_to[v.index()],
+                };
             }
-            own[v] = false;
         }
         for (own, n) in own.iter_mut().zip(&g.nodes) {
             *own &= n.origin.phase != Phase::Update;
@@ -99,7 +106,6 @@ impl Bound {
             };
             whole.push(whole[whole.len() - 1] + usize::from(one));
         }
-        let added_to = added_to(&g, target);
         for (i, acc) in added_to.iter().enumerate().rev() {
             let Some(mut a) = acc.map(|a| a.index()) else {
                 continue;
@@ -308,6 +314,29 @@ mod tests {
         assert_eq!(bound, 3 << 20);
         let (.., plan) = crate::prepare(&g, Target::Cuda).unwrap();
         assert!(bound <= plan.layout.transient_bytes);
+    }
+
+    /// A state that takes a product in place needs no other buffer, for the
+    /// value that the product is added to either.
+    #[test]
+    fn a_state_with_a_product_does_not_count() {
+        let step = "state s: f32[256,256] = zeros\n\
+             input b: f32[1,256]\n\n\
+             %s = state(s) : f32[256,256]\n\
+             %b = input(b) : f32[1,256]\n\
+             %h = const(0.5) : f32[256,256]\n\
+             %left = mul(%s, %h) : f32[256,256]\n\
+             %read = matmul(%b, %left) : f32[1,256]\n\
+             %new = matmul_add(%b, %b, %left, ta) : f32[256,256]\n\n\
+             output y = %read\nupdate s = %new\n";
+        let g = text::parse(step).unwrap();
+        let none = vec![false; g.nodes.len()];
+        for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+            let bound = Bound::new(&g, target).transient(&none, &[], None);
+            let (.., plan) = crate::prepare(&g, target).unwrap();
+            assert!(bound <= plan.layout.transient_bytes);
+            assert!(plan.layout.transient_bytes < 256 * 256 * 4);
+        }
     }
 
     /// With f16 matmuls only an f16 copy of such a sum may live on in the
