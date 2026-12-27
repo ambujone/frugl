@@ -81,13 +81,28 @@ pub fn value(v: &Json) -> String {
     }
 }
 
-/// The JSON number `n` in one form, so that 12.50 is 12.5 and 3.0 is 3. A
-/// whole number keeps all its digits.
+/// The JSON number `n` in one form, so that 12.50 is 12.5 and 3.0 is 3: all
+/// its digits without the zeros at both ends and a power of ten.
 fn number(n: &str) -> String {
-    match n.parse::<f64>() {
-        Ok(0.0) => "0".into(),
-        Ok(x) if n.contains(['.', 'e', 'E']) && x.is_finite() => x.to_string(),
-        _ => n.into(),
+    let (sign, size) = match n.strip_prefix('-') {
+        Some(size) => ("-", size),
+        None => ("", n),
+    };
+    let (size, power) = size.split_once(['e', 'E']).unwrap_or((size, "0"));
+    let (whole, part) = size.split_once('.').unwrap_or((size, ""));
+    let all = format!("{whole}{part}");
+    let digits = all.trim_end_matches('0');
+    let zeros = all.len() - digits.len();
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return "0".into();
+    }
+    match power.parse::<i32>() {
+        Ok(power) => {
+            let power = i64::from(power) + zeros as i64 - part.len() as i64;
+            format!("{sign}{digits}e{power}")
+        }
+        Err(_) => n.into(),
     }
 }
 
@@ -152,6 +167,8 @@ mod tests {
                 r#"{"n": 3, "total": 12.5}"#,
             ),
             (r#"{"a": {"c": 1, "b": 0.0}}"#, r#"{"a": {"b": 0, "c": 1}}"#),
+            (r#"{"a": [1.5e3, 100, -0.0]}"#, r#"{"a": [1500, 1E+2, 0]}"#),
+            (r#"{"a": [0.05, -2.50]}"#, r#"{"a": [5e-2, -25e-1]}"#),
         ] {
             assert_eq!(meaning(a), meaning(b), "{a} {b}");
         }
@@ -162,6 +179,12 @@ mod tests {
             (r#"{"a": [1, 2]}"#, r#"{"a": [2, 1]}"#),
             // More digits than a float has.
             (r#"{"a": 9007199254740993}"#, r#"{"a": 9007199254740992}"#),
+            (
+                r#"{"a": 12345678901234567.25}"#,
+                r#"{"a": 12345678901234567.26}"#,
+            ),
+            (r#"{"a": 9007199254740993.0}"#, r#"{"a": 9007199254740992}"#),
+            (r#"{"a": 1e-400}"#, r#"{"a": 0}"#),
             // Not JSON.
             (r#"{"a": 1}"#, r#"{"a": 1"#),
         ] {
