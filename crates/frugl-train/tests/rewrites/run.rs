@@ -37,8 +37,13 @@ pub type After = Vec<(String, Vec<Sym>)>;
 
 /// The step of the interpreter.
 pub fn eval(g: &Graph, known: Known) -> Result<After, String> {
+    eval_on(g, &|name, ty| given(name, ty, known))
+}
+
+/// As [`eval`], with the values that `given` gives the leaves.
+pub fn eval_on(g: &Graph, given: &dyn Fn(&str, &TensorType) -> Vec<Sym>) -> Result<After, String> {
     let mut held: HashMap<Persistent, Vec<Sym>> = frugl_interp::persistents(g)
-        .map(|(p, ty, _)| (p, given(name(g, p), ty, known)))
+        .map(|(p, ty, _)| (p, given(name(g, p), ty)))
         .collect();
     let mut vals: Vec<Tensor<Sym>> = Vec::with_capacity(g.nodes.len());
     for (i, n) in g.nodes.iter().enumerate() {
@@ -49,7 +54,7 @@ pub fn eval(g: &Graph, known: Known) -> Result<After, String> {
                 held[&Persistent::Param(root)][at..at + n.ty.elems()].to_vec()
             }
             (Some(Leaf::State(s)), _) => held[&Persistent::State(s)].clone(),
-            (Some(l), _) => given(g.leaf_name(l).unwrap(), &n.ty, known),
+            (Some(l), _) => given(g.leaf_name(l).unwrap(), &n.ty),
             (None, Op::Cast) => {
                 let from = g.ty(n.args[0]).dtype;
                 let to = |&x: &Sym| cast(from, n.ty.dtype, x);
