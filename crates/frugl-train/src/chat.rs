@@ -1350,17 +1350,21 @@ impl Template {
         // Its end may be the start of a call too.
         let begun = (starts.iter())
             .flat_map(|s| (1..s.len()).map(move |n| &s[..n]))
-            .filter(|s| s.contains('<') && text.ends_with(s))
+            // A `<` alone is not yet a call.
+            .filter(|s| s.contains("<func") || s.contains("<tool"))
+            .filter(|s| text.ends_with(s))
             .map(|s| text.len() - s.len());
         let calls = (starts.iter()).flat_map(|s| text.match_indices(&s[..]).map(|(i, _)| i));
         let mut at: Vec<usize> = begun.chain(calls).collect();
         at.extend((text.starts_with(BARE) && self.tags().is_some()).then_some(0));
         at.sort_unstable();
         // An argument may hold the start of a call.
-        let before = (at.into_iter().rev().map(|i| &text[..i]))
-            .find(|t| self.read_reply(t, tools).is_ok())?;
+        let i = (at.into_iter().rev()).find(|&i| self.read_reply(&text[..i], tools).is_ok())?;
+        let (before, call) = text.split_at(i);
         let gap = self.before_calls().unwrap_or_default();
-        Some((before.strip_suffix(gap).or(before.strip_suffix('\n'))).unwrap_or(before))
+        let bare = call.trim_start().starts_with(&BARE[..5]);
+        let line = before.strip_suffix('\n').filter(|_| bare);
+        Some(before.strip_suffix(gap).or(line).unwrap_or(before))
     }
 
     /// The reply that a model wrote as `text`, with the tool calls in it.

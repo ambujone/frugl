@@ -2255,6 +2255,10 @@ impl Call<'_> {
             self.refuse(e);
             return self.log("length", cached, read);
         }
+        // What a stream has not shown of the content.
+        let rest = (content_text.get(self.streamed..))
+            .unwrap_or_default()
+            .to_string();
         // The tokens of a stop string or of tool calls are not content.
         if text.hit.is_some() || content_text.len() < text.text.len() {
             self.logprobs.tokens.retain(|t| t.0 < content_text.len());
@@ -2280,7 +2284,6 @@ impl Call<'_> {
             };
             let tokens = [prompt, cached, written];
             if r.stream {
-                let rest = content_text[self.streamed..].to_string();
                 if !rest.is_empty() {
                     self.show(&rest, "");
                 }
@@ -2302,7 +2305,6 @@ impl Call<'_> {
             // A reply without calls has a message, also an empty one.
             let shown = !content_text.is_empty() || calls.is_empty();
             if r.stream {
-                let rest = content_text[self.streamed..].to_string();
                 if shown && (!rest.is_empty() || self.streamed == 0) {
                     self.show(&rest, "");
                 }
@@ -2341,7 +2343,6 @@ impl Call<'_> {
             // What the stream has not shown of the content: the text kept
             // back at its end, or the text of tool calls that could not be
             // read.
-            let rest = content_text[self.streamed..].to_string();
             if !rest.is_empty() || !self.logprobs.tokens.is_empty() {
                 let logprobs = self.logprobs.take(usize::MAX);
                 self.show(&rest, &logprobs);
@@ -4069,6 +4070,23 @@ mod tests {
             let (content, finish) = streamed(&out);
             assert_eq!((&content.concat()[..], &finish[..]), ("Hm.", "length"));
             assert!(!out.contains(r#""tool_calls":"#), "{out}");
+        }
+        // With one line break before the call a stream has shown that. A `<`
+        // is no call yet.
+        let cut = |request: &str, text: &str, n: usize| {
+            let body = request.trim_end_matches('}');
+            let body = format!(r#"{body}, "max_tokens": {n}}}"#);
+            let mut context = Context::new(4096, 4096, tk.len(), Device::Cpu);
+            answer_with(&model, &mut context, &mut Vec::new(), &body, text)
+        };
+        for (text, want) in [
+            ("Hm.\n<tool_ca", "Hm."),
+            ("Hm.\n<tool_call>\n{\"name", "Hm."),
+            ("if a <", "if a <"),
+        ] {
+            let out = cut(&stream, text, text.len());
+            assert_eq!(streamed(&out).0.concat(), want, "{text}: {out}");
+            assert_eq!(streamed(&out).1, "length");
         }
         // One that the context cuts is an error that agents know.
         let endless = "Hm.\n<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"";
