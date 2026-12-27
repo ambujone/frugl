@@ -8,13 +8,19 @@ crates/frugl-train/tests/qwen3_5_images.rs.
 The model is that of qwen3_5_images_config.json, next to this file. It needs
 no weights file: value i of a tensor is `value(name, i)` of
 qwen3_moe_reference.py. A tensor of the text model has the name there that it
-has in the text model alone. Needs torch, torchvision, transformers and
-pillow.
+has in the text model alone. Needs torch, torchvision, transformers, pillow and
+jinja2.
 
 The JSON holds the names and the shapes of the model's `tensors`, the tokens
 `idx` of a text with two pictures, whose pixels `picture` gives, the `vision`
 vectors of both, the `logits` after each token and the 5 tokens that `greedy`
-decoding adds.
+decoding adds. Each of `train` is a batch of two conversations that a LoRA of
+rank 2 on every linear layer learns from in ten steps of AdamW, in float64:
+the text of the `users`, where 1 and 2 stand for the first and the second
+picture, the `replies`, the tokens of the `rows` and how many of the last are
+`learned`, the `losses` of the steps and for each tensor its first gradient in
+`grads` and how far the ten steps moved it in `moved`. Both hold the norm and 8
+values, evenly spaced from the first. The LoRA has the values of the formula.
 
 With --model, DIR has the files of a model of the Hub and each PICTURE is a
 file with a picture. DIR/pictures.bin then holds what transformers gives in
@@ -32,13 +38,28 @@ import pathlib
 import struct
 import sys
 
+import jinja2
 import torch
 from PIL import Image
+from qwen3_5_reference import add_lora
 from qwen3_moe_reference import value
 from transformers import Qwen2VLImageProcessor, Qwen3_5ForConditionalGeneration
+from transformers.models.qwen3_5 import modeling_qwen3_5
 
 NEW, NEW_TOKENS = 5, 32
 IMAGE, START, END = 60, 61, 62
+PAD = 57
+# The tokenizer of qwen3_5_images.rs: a token for each character and these.
+CHARS = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOP<>/ \n"
+SPECIAL = {"<|im_start|>": 58, "<|im_end|>": 59, "<|image_pad|>": 60, "<|vision_start|>": 61, "<|vision_end|>": 62}
+STEPS, RATE = 10, 1e-2
+# Text, one picture in each row, two, and rows with pictures of other sizes.
+TRAIN = {
+    "text": (["read it", "what is the tax"], ["total 12", "3"]),
+    "one picture": (["1read it", "read1"], ["total 12", "none"]),
+    "two pictures": (["1read2it", "read it21"], ["total 12", "3 and 4"]),
+    "sizes": (["2", "read1 and 2it"], ["tax 3", "total 12"]),
+}
 
 
 def picture(width, height):
@@ -59,6 +80,95 @@ def run(model, inputs, new):
                 if name in inputs:
                     inputs[name] = torch.cat([inputs[name], x], 1)
     return vision, logits, inputs["input_ids"][0, n:].tolist()
+
+
+def encode(text):
+    out = []
+    while text:
+        name = next((n for n in SPECIAL if text.startswith(n)), text[0])
+        out.append(SPECIAL.get(name) or CHARS.index(name))
+        text = text[len(name) :]
+    return out
+
+
+def chat(user, reply):
+    """The tokens of a conversation up to the end of the reply, one for each
+    picture, and how many of the last are the reply."""
+    source = (pathlib.Path(__file__).parent / "chat_templates" / "Qwen3.5-0.8B.jinja").read_text()
+    env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True)
+    parts = [{"type": "image"} if c in "12" else {"type": "text", "text": c} for c in user]
+    asked = [{"role": "user", "content": parts}]
+    render = lambda m, start: env.from_string(source).render(messages=m, add_generation_prompt=start)
+    start = render(asked, True)
+    whole = render([*asked, {"role": "assistant", "content": reply}], False).removesuffix("\n")
+    assert whole.startswith(start)
+    return encode(whole), len(encode(whole[len(start) :]))
+
+
+def some(x):
+    x = x.flatten()
+    return [float(f"{v:.8g}") for v in [x.norm().item(), *(x[i * len(x) // 8].item() for i in range(8))]]
+
+
+def exact():
+    """The model class with f64 where transformers rounds to f32 in a model of
+    any type: in RoPE, the norms, the softmax and the decay. That rounding alone
+    moves a gradient of `two pictures` by 2e-4 of its norm. The code of the
+    module is replaced, as the class finds the text model by its name."""
+    module = modeling_qwen3_5
+    source = pathlib.Path(module.__file__).read_text()
+    for a, b in [("torch.float32", "torch.float64"), (".float()", ".double()"), ("dtype=torch.float)", "dtype=torch.float64)")]:
+        assert a in source
+        source = source.replace(a, b)
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    return module.Qwen3_5ForConditionalGeneration
+
+
+def train(weights, config, processor, users, replies):
+    """Ten steps of AdamW on a batch of conversations with pictures."""
+    model = exact()
+    model = model(model.config_class(**config)).double().eval()
+    model.load_state_dict(weights)
+
+    def round_vectors(_, __, out):
+        # frugl keeps what the vision model gives in f32.
+        out.pooler_output = out.pooler_output.float().double()
+        return out
+
+    model.model.visual.register_forward_hook(round_vectors)
+    model.requires_grad_(False)
+    # The names that the tensors have in the text model alone.
+    text = torch.nn.ModuleDict({"model": model.model.language_model})
+    add_lora(text, 2)
+    pictures, rows, learned = [picture(24, 16), picture(8, 24)], [], []
+    order = [pictures[int(c) - 1] for user in users for c in user if c in "12"]
+    for user, reply in zip(users, replies):
+        ids, n = chat(user, reply)
+        counts = iter([6, 3][int(c) - 1] for c in user if c in "12")
+        rows.append([t for k in ids for t in [k] * (next(counts) if k == IMAGE else 1)])
+        learned.append(n)
+    longest = max(map(len, rows))
+    idx = torch.tensor([r + [PAD] * (longest - len(r)) for r in rows])
+    real = torch.tensor([[1] * len(r) + [0] * (longest - len(r)) for r in rows])
+    counts = torch.tensor([[len(r) - n <= i < len(r) for i in range(longest)] for r, n in zip(rows, learned)])
+    inputs = {"input_ids": idx, "attention_mask": real, "mm_token_type_ids": (idx == IMAGE).int()}
+    if order:
+        inputs |= processor(images=order, return_tensors="pt")
+        inputs["pixel_values"] = inputs["pixel_values"].double()
+    params = {n.replace(".base.", "."): p for n, p in text.named_parameters() if p.requires_grad}
+    first = {n: p.detach().clone() for n, p in params.items()}
+    adam = torch.optim.AdamW(params.values(), lr=RATE, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.0)
+    losses, grads = [], None
+    for _ in range(STEPS):
+        logits = model(**inputs, use_cache=False).logits[:, :-1]
+        loss = torch.nn.functional.cross_entropy(logits[counts[:, 1:]], idx[:, 1:][counts[:, 1:]])
+        adam.zero_grad()
+        loss.backward()
+        grads = grads or {n: some(p.grad) for n, p in params.items()}
+        adam.step()
+        losses.append(loss.item())
+    moved = {n: some(p.detach() - first[n]) for n, p in params.items()}
+    return {"users": users, "replies": replies, "rows": rows, "learned": learned, "losses": losses, "grads": grads, "moved": moved}
 
 
 def main():
@@ -84,6 +194,7 @@ def main():
     vision, logits, greedy = run(model, inputs, NEW)
     short = lambda x: [float(f"{v:.9g}") for v in x.flatten().tolist()]
     out = {"tensors": tensors, "idx": idx, "vision": short(vision), "logits": short(logits), "greedy": greedy}
+    out["train"] = {name: train(model.state_dict(), config, processor, *rows) for name, rows in TRAIN.items()}
     print(json.dumps(out))
 
 
