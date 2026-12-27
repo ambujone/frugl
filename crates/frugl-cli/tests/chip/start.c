@@ -32,29 +32,6 @@ static void fault(void)
     stop(1);
 }
 
-#define PAINT 0xA5A5A5A5u
-static uint32_t *lowest;
-
-/* Fills the free stack below the caller, so that `deepest` can tell how much
- * of it calls used since. */
-void paint(void)
-{
-    uint32_t *sp, *p;
-    __asm__ volatile("mov %0, sp" : "=r"(sp));
-    lowest = sp - 16384;
-    for (p = lowest; p < sp - 16; p++)
-        *p = PAINT;
-}
-
-uint32_t deepest(void)
-{
-    uint32_t *sp, *p = lowest;
-    __asm__ volatile("mov %0, sp" : "=r"(sp));
-    while (*p == PAINT)
-        p++;
-    return (uint32_t)(sp - p) * 4;
-}
-
 void reset(void)
 {
     uint32_t *from = &data_from, *to;
