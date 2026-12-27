@@ -337,13 +337,8 @@ mod tests {
 
     fn row(question: &str, answer: &str) -> Row {
         Row {
-            line: 1,
-            question: question.into(),
-            answer: answer.into(),
             key: question.into(),
-            chat: None,
-            tools: false,
-            offered: String::new(),
+            ..Row::new(1, question.into(), answer.into())
         }
     }
 

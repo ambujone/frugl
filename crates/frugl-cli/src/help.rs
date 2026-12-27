@@ -243,7 +243,9 @@ usage:
                                rows kept back for a score and the model's
                                files. DATA is a table (CSV) whose first
                                line names its columns or a file with a
-                               JSON object on each line. Checks the data
+                               JSON object on each line. For --job fields
+                               it can be a folder of pictures with one
+                               table of the right answers. Checks the data
                                first, says what to fix and prints the
                                commands to train, predict, score and
                                chat. Those, and serve, sample, export,
@@ -567,6 +569,7 @@ options for score:
   --text COLUMN                the column of --sort with the texts, as for
                                predict
   --data FILE                  the file it was trained on, as for train
+  --image-tokens N             the most tokens of a picture, as for train
   --seed N, --backend c|interp|metal|cuda|vulkan,
   --weights bf16|f16|f32|q8|q4, --portable-gemm, --gemm tiled|mps,
   --threads N                  as for sample
@@ -756,9 +759,11 @@ options for new:
                                that scored above their group
   --job labels                 sort texts: each row has a text and one
                                label from a list
-  --job fields                 pull fields out of texts: one column is the
-                               text and the others are its fields. The
-                               model answers with a JSON object
+  --job fields                 pull fields out of texts or pictures: one
+                               column is the text or the name of a PNG or
+                               JPEG file next to the table and the others
+                               are its fields. The model answers with a
+                               JSON object
   --job answers                answer questions: each row has a question
                                and its answer, or is a conversation
   --job tiny                   a tiny model from nothing, with no download.
@@ -775,7 +780,9 @@ options for new:
                                other columns are then left out
   --model MODEL                the open model that learns the job: a Hugging
                                Face id or a directory (default:
-                               HuggingFaceTB/SmolLM2-135M-Instruct)
+                               HuggingFaceTB/SmolLM2-135M-Instruct, for
+                               pictures inclusionAI/
+                               Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1)
   --context T                  tokens in a row, or characters with --job
                                tiny (default: as many as the rows need)
   --steps N                    training steps (default: from the number of
