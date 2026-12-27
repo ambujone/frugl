@@ -14,11 +14,11 @@ use std::process::Command;
 /// The most records a cache directory keeps.
 const KEEP: usize = 256;
 
-/// The variables that change what a compiler, the loader of libraries or the C
-/// library does, the processor on Windows and the threads of a step.
-const VARS: &str = "PATH CPATH C_INCLUDE_PATH COMPILER_PATH GCC_EXEC_PREFIX LIBRARY_PATH \
-                    LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH GLIBC_TUNABLES SDKROOT \
-                    DEVELOPER_DIR PROCESSOR_IDENTIFIER FRUGL_THREADS";
+/// How the names of the variables start that change what a compiler, the loader
+/// of libraries, the C library, CUDA or frugl does, and of the one that names
+/// the processor on Windows.
+const VARS: &str = "PATH CC CPATH C_ CPLUS COMPILER_ GCC_ LIBRARY_ LD_ DYLD_ GLIBC_ NIX_ SDKROOT \
+                    DEVELOPER_ MACOSX_ CUDA_ NVCC_ FRUGL_ PROCESSOR_";
 
 /// What the C compiler is asked for: its version, the programs that it runs
 /// and all that the headers of a step say.
@@ -48,7 +48,7 @@ pub(crate) fn inputs(
     // The file that runs as `program`, which may be a whole path.
     let found = |program: &str| {
         let mut files = std::env::split_paths(&path).map(|dir| dir.join(program));
-        file(&files.find(|p| p.is_file()).unwrap_or_default())
+        file(&files.find(|p| runs(p)).unwrap_or_default())
     };
     let says = |program: &str, args: &str| {
         let out = Command::new(program).args(args.split_whitespace()).output();
@@ -61,15 +61,21 @@ pub(crate) fn inputs(
             key.write(found(said.trim()).as_bytes());
         }
     }
-    key.write(says("nvcc", "--version").as_bytes());
     if cfg!(target_os = "macos") {
         key.write(says("sysctl", "-n machdep.cpu.brand_string").as_bytes());
     }
+    // The check runs no CUDA kernel, so a slow `nvcc` is not asked for its version.
     for program in [CC, "nvcc"] {
         key.write(found(program).as_bytes());
     }
-    for var in VARS.split(' ') {
-        key.write(std::env::var_os(var).unwrap_or_default().as_encoded_bytes());
+    let mut vars: Vec<_> = std::env::vars_os().collect();
+    vars.sort();
+    for (name, value) in vars {
+        let name = name.as_encoded_bytes();
+        if VARS.split(' ').any(|v| name.starts_with(v.as_bytes())) {
+            key.write(name);
+            key.write(value.as_encoded_bytes());
+        }
     }
     // The system, the NVIDIA driver, the GPUs and the processor.
     let mut about = vec![
@@ -89,21 +95,44 @@ pub(crate) fn inputs(
     if like.target.cuda() {
         key.write(format!("{:?}", cuda_gpus()).as_bytes());
     }
-    let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     // The check splits its kernels among as many threads as the step.
     key.write(format!("{:?}", std::thread::available_parallelism().ok()).as_bytes());
-    for of in ["model name", "flags", "cpu cores", "CPU part", "Features"] {
-        let line = cpu.lines().find(|l| l.starts_with(of));
-        key.write(line.unwrap_or_default().as_bytes());
-    }
+    key.write(processor().as_bytes());
     Some(key)
 }
 
-/// The file at `path`, its size and when it changed.
+/// The processor and what it can do, as far as the system says it in a file or
+/// a variable.
+pub(crate) fn processor() -> String {
+    let cpu = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let names = ["model name", "flags", "cpu cores", "CPU part", "Features"];
+    let lines = names.map(|of| cpu.lines().find(|l| l.starts_with(of)));
+    format!("{lines:?} {:?}", std::env::var_os("PROCESSOR_IDENTIFIER"))
+}
+
+/// Whether a shell runs the file at `path` as a program.
+fn runs(path: &Path) -> bool {
+    #[cfg(unix)]
+    let may = |m: &std::fs::Metadata| std::os::unix::fs::PermissionsExt::mode(&m.permissions());
+    #[cfg(not(unix))]
+    let may = |_: &std::fs::Metadata| 0o111;
+    let about = path.metadata();
+    about.is_ok_and(|m| m.is_file() && may(&m) & 0o111 != 0)
+}
+
+/// The file at `path`, its size and when it changed. A copy can keep the time
+/// of what it holds but on Unix not the time of the file itself.
 fn file(path: &Path) -> String {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     let path = path.canonicalize().unwrap_or_default();
-    let about = path.metadata().map(|m| (m.len(), m.modified().ok()));
-    format!("{path:?} {:?}", about.ok())
+    let about = path.metadata();
+    #[cfg(unix)]
+    let itself = about.as_ref().map(|m| (m.ctime(), m.ctime_nsec())).ok();
+    #[cfg(not(unix))]
+    let itself = ();
+    let about = about.map(|m| (m.len(), m.modified().ok()));
+    format!("{path:?} {:?} {itself:?}", about.ok())
 }
 
 /// The record in `cache` of a check with the [`inputs`] `key`, once the run has
@@ -193,6 +222,31 @@ mod tests {
         }
         std::fs::write(dir.join("checked-1"), &good).unwrap();
         assert!(find(&dir.join("checked-1")).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A compiler that was replaced by one of the same size and time has
+    /// another key, and a file that does not run is no compiler.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_program_is_another_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let (path, new) = (dir.join("cc"), dir.join("new"));
+        std::fs::write(&path, "one").unwrap();
+        assert!(!runs(&path) && !runs(&dir));
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(runs(&path));
+        let (before, time) = (file(&path), path.metadata().unwrap().modified().unwrap());
+        assert_eq!(before, file(&path));
+        // The clock of a file system moves every few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&new, "two").unwrap();
+        let opened = std::fs::File::options().write(true).open(&new).unwrap();
+        opened.set_modified(time).unwrap();
+        std::fs::rename(&new, &path).unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), time);
+        assert_ne!(before, file(&path));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

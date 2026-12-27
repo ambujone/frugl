@@ -164,7 +164,8 @@ pub struct Checking {
     inputs: Option<Receiver<Option<Fnv>>>,
     /// Where the record is, once the step is there.
     record: Option<PathBuf>,
-    passed: Option<Checked>,
+    /// What an earlier run found, or this one before it looked.
+    found: Option<Check<Checked>>,
 }
 
 impl Checking {
@@ -198,22 +199,32 @@ impl Checking {
             cache,
             inputs: hashes.ok().map(|_| inputs),
             record: None,
-            passed: None,
+            found: None,
         }
     }
 
     /// Ends the check if an earlier run with the same step made it and it
-    /// passed. `code` is [`crate::Compiled::code`], or 0 without a compiled step.
+    /// passed. A mistake that this run found by now counts more: the record is
+    /// then deleted. `code` is [`crate::Compiled::code`], or 0 without a compiled step.
     pub fn look_up(&mut self, code: u64) {
         // A compiler that hangs does not hold up the run.
         let inputs = self.inputs.take();
         let inputs = inputs.and_then(|job| job.recv_timeout(LIMIT).ok()?);
         if let (Some(cache), Some(key)) = (&self.cache, inputs) {
             let record = passed::record(cache, key, code);
-            self.passed = passed::find(&record);
+            self.found = passed::find(&record).map(|passed| {
+                let now = self.done.as_ref().ok().and_then(|d| d.try_recv().ok());
+                match now {
+                    Some(Err(wrong)) if wrong.param().is_some() => {
+                        let _ = std::fs::remove_file(&record);
+                        Err(wrong)
+                    }
+                    _ => Ok(passed),
+                }
+            });
             self.record = Some(record);
         }
-        if self.passed.is_some() {
+        if self.found.is_some() {
             self.end();
         }
     }
@@ -227,8 +238,8 @@ impl Checking {
     /// What the check found, once the run is ready for its first step. Waits a
     /// few seconds at most.
     pub fn wait(&self) -> Result<Checked, Wrong> {
-        if let Some(passed) = self.passed {
-            return Ok(passed);
+        if let Some(found) = &self.found {
+            return found.clone();
         }
         let _ = self.ready.set(Instant::now());
         let done = self.done.as_ref().map_err(unchecked)?;
@@ -252,7 +263,7 @@ impl Drop for Checking {
     /// moment to end its compiler and remove its files. So does one that did not
     /// need the check.
     fn drop(&mut self) {
-        if (self.end() || self.passed.is_some())
+        if (self.end() || self.found.is_some())
             && let Ok(done) = &self.done
         {
             let _ = done.recv_timeout(Duration::from_secs(1));
@@ -1331,7 +1342,7 @@ mod tests {
             cache: None,
             inputs: None,
             record: None,
-            passed: None,
+            found: None,
         };
         let (send, done) = sync_channel(1);
         let hangs = checking(done);
@@ -1351,6 +1362,48 @@ mod tests {
             "{e}"
         );
         drop(send);
+    }
+
+    #[test]
+    fn a_mistake_found_now_counts_more_than_a_record() {
+        let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
+        let passed = Checked {
+            gradients: 1,
+            trained: 1,
+            compiled: true,
+            before: false,
+        };
+        let record = passed::record(&dir, Fnv::default(), 7);
+        let wrong = Wrong::Compiled {
+            param: "w".into(),
+            what: "w differs".into(),
+        };
+        for (now, counts) in [
+            (Some(Err(wrong.clone())), Err(wrong)),
+            (Some(Err(unchecked("no compiler"))), Ok(true)),
+            (Some(Ok(passed)), Ok(true)),
+            (None, Ok(true)),
+        ] {
+            passed::keep(&record, &passed);
+            let (hashed, inputs) = sync_channel(1);
+            hashed.send(Some(Fnv::default())).unwrap();
+            let (send, done) = sync_channel(1);
+            if let Some(now) = now {
+                send.send(now).unwrap();
+            }
+            let mut checking = Checking {
+                ready: Arc::new(OnceLock::new()),
+                done: Ok(done),
+                cache: Some(dir.clone()),
+                inputs: Some(inputs),
+                record: None,
+                found: None,
+            };
+            checking.look_up(7);
+            assert_eq!(checking.wait().map(|c| c.before), counts);
+            assert_eq!(record.exists(), counts.is_ok());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The check of a small copy of tiny.frugl with `more` in its train block,

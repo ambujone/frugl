@@ -3248,8 +3248,8 @@ struct Sources<'a> {
     /// The name and text of each file.
     files: Vec<(String, String)>,
     cc: Compiler<'a>,
-    /// A hash of the compiler, its flags and the files, which names the
-    /// library in the cache.
+    /// A hash of the compiler, its flags, the processor and the files, which
+    /// names the library in the cache.
     key: u64,
 }
 
@@ -3388,6 +3388,9 @@ fn sources<'a>(
     for f in cc.first.iter().chain(&cc.compile).chain(&cc.link) {
         key.write(f.as_bytes());
     }
+    // `-march=native` compiles for this processor, and a home directory can
+    // move to another one.
+    key.write(crate::passed::processor().as_bytes());
     match cc.halves {
         None => {}
         Some(Halves::Nvcc) => {
