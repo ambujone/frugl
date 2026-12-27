@@ -57,7 +57,7 @@ pub(crate) const INLINE: usize = 8;
 /// pass. Nodes that no output or update needs are
 /// dropped.
 pub fn rewrite(g: &Graph, recompute: &[bool], target: Target) -> Graph {
-    rewrite_mapped(g, recompute, &[], target).0
+    rewrite_mapped(g, recompute, &[], false, target).0
 }
 
 /// As [`rewrite`], with the new node of each node of `g` that is still
@@ -68,6 +68,7 @@ pub(crate) fn rewrite_mapped(
     g: &Graph,
     recompute: &[bool],
     twice: &[bool],
+    short: bool,
     target: Target,
 ) -> (Graph, Vec<Option<NodeId>>) {
     let fwd = forward(g);
@@ -81,7 +82,7 @@ pub(crate) fn rewrite_mapped(
         map: vec![None; g.nodes.len()],
         copy: vec![[None; 2]; g.nodes.len()],
         twice,
-        each: for_each_reader(g, &marked),
+        each: for_each_reader(g, &marked, short),
         marked,
     };
     for i in (0..g.nodes.len()).filter(|&i| fwd[i]) {
@@ -106,14 +107,47 @@ pub(crate) fn rewrite_mapped(
 }
 
 /// The nodes that [`rewrite`] copies for each node that reads them, given
-/// the forward nodes it recomputes.
-pub(crate) fn for_each_reader(g: &Graph, marked: &[bool]) -> Vec<bool> {
-    // The ops of each such value, itself included.
+/// the forward nodes it recomputes. With `short`, not those that would keep
+/// more memory than they save: a sum of several values that nothing else reads
+/// after the forward pass, such as a convolution over time, is computed once.
+pub(crate) fn for_each_reader(g: &Graph, marked: &[bool], short: bool) -> Vec<bool> {
+    let fwd = match short {
+        true => forward(g),
+        false => Vec::new(),
+    };
+    let mut read = vec![false; fwd.len()];
+    for (n, _) in g.nodes.iter().zip(&fwd).filter(|(_, f)| !**f) {
+        n.args.iter().for_each(|a| read[a.index()] = true);
+    }
+    for (i, n) in g.nodes.iter().enumerate().rev() {
+        if short && is_view(&n.op) && read[i] {
+            read[n.args[0].index()] = true;
+        }
+    }
+    // The ops of each such value, itself included, and the values it reads
+    // that would live for it alone.
     let mut ops = vec![0usize; g.nodes.len()];
+    let mut alone: Vec<Vec<usize>> = vec![Vec::new(); fwd.len()];
     for (i, n) in g.nodes.iter().enumerate() {
+        if short && marked[i] {
+            let mut of: Vec<usize> = Vec::new();
+            for a in n.args.iter().map(|a| a.index()).filter(|&a| marked[a]) {
+                match ops[a] > 0 || is_view(&g.nodes[a].op) {
+                    true => of.extend(&alone[a]),
+                    false if !read[a] => of.push(a),
+                    false => {}
+                }
+            }
+            of.sort_unstable();
+            of.dedup();
+            alone[i] = of;
+        }
         if marked[i] && is_arithmetic(&n.op) {
-            let n = n.args.iter().fold(1, |s, a| s + ops[a.index()]);
-            ops[i] = if n <= INLINE { n } else { 0 };
+            let count = n.args.iter().fold(1, |s, a| s + ops[a.index()]);
+            let held = alone.get(i).into_iter().flatten();
+            let held: u64 = held.map(|&a| g.nodes[a].ty.bytes()).sum();
+            let pays = held < 2 * n.ty.bytes();
+            ops[i] = if count <= INLINE && pays { count } else { 0 };
         }
     }
     ops.iter().map(|&n| n > 0).collect()

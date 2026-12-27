@@ -54,7 +54,7 @@ pub(crate) struct Bound {
 
 impl Bound {
     pub fn new(step: &Graph, target: Target) -> Bound {
-        let (g, map) = rewrite_mapped(step, &[], &[], target);
+        let (g, map) = rewrite_mapped(step, &[], &[], false, target);
         let mut never = vec![false; step.nodes.len()];
         if target.cuda() && in_parts(&g).contains(&true) {
             let of = never_in_parts(&g, target);
@@ -89,10 +89,11 @@ impl Bound {
         &self,
         marks: &[bool],
         twice: &[bool],
+        short: bool,
         activations: Option<DType>,
         target: Target,
     ) -> u64 {
-        let (mut g, mut map) = rewrite_mapped(&self.step, marks, twice, target);
+        let (mut g, mut map) = rewrite_mapped(&self.step, marks, twice, short, target);
         if let Some(dtype) = activations {
             let (low, _, new) = lower(&g, dtype);
             for n in &mut map {
@@ -104,7 +105,7 @@ impl Bound {
             true => in_f16(&g),
             false => vec![false; g.nodes.len()],
         };
-        Bound::of(g, &map, half, self.never.clone(), target).transient(&[], &[], None)
+        Bound::of(g, &map, half, self.never.clone(), target).transient(&[], &[], false, None)
     }
 
     /// The bound of `g`, in which `map` gives the new nodes of the original
@@ -214,7 +215,13 @@ impl Bound {
     ///
     /// It is the most that the values which surely have a buffer take at
     /// once, each from the kernel that computes it to the last that reads it.
-    pub fn transient(&self, marks: &[bool], twice: &[bool], activations: Option<DType>) -> u64 {
+    pub fn transient(
+        &self,
+        marks: &[bool],
+        twice: &[bool],
+        short: bool,
+        activations: Option<DType>,
+    ) -> u64 {
         let nodes = &self.g.nodes;
         let n = nodes.len();
         let marked: Vec<bool> = (0..n)
@@ -222,7 +229,7 @@ impl Bound {
             .collect();
         // Whether this is the graph that the plan schedules.
         let exact = activations.is_none() && !marked.contains(&true);
-        let each = for_each_reader(&self.g, &marked);
+        let each = for_each_reader(&self.g, &marked, short);
         // The forward pass comes first, with nodes of updates between its own.
         let forward_nodes = self.forward.iter().rposition(|&f| f).map_or(0, |i| i + 1);
         // For each node the first one that is at most `REACH` nodes before it
@@ -389,7 +396,7 @@ mod tests {
              output s = %s\n";
         let g = text::parse(step).unwrap();
         let none = vec![false; g.nodes.len()];
-        let bound = Bound::new(&g, Target::Cuda).transient(&none, &[], None);
+        let bound = Bound::new(&g, Target::Cuda).transient(&none, &[], false, None);
         // The sum, `z` and `zv` while the last matmul runs.
         assert_eq!(bound, 3 << 20);
         let (.., plan) = crate::prepare(&g, Target::Cuda).unwrap();
@@ -419,7 +426,7 @@ mod tests {
         let g = text::parse(step).unwrap();
         let target = Target::CudaF16 { least: 0 };
         let none = vec![false; g.nodes.len()];
-        let bound = Bound::new(&g, target).transient(&none, &[], None);
+        let bound = Bound::new(&g, target).transient(&none, &[], false, None);
         let (.., plan) = crate::prepare(&g, target).unwrap();
         assert!(
             bound <= plan.layout.transient_bytes,
@@ -465,7 +472,7 @@ mod tests {
         let step = frugl_autodiff::build_template_step(&m.graph, "loss", &m.step.unwrap().graph);
         let g = step.unwrap().graph;
         let marks = forward(&g);
-        let bound = Bound::new(&g, Target::Cuda).transient(&marks, &[], None);
+        let bound = Bound::new(&g, Target::Cuda).transient(&marks, &[], false, None);
         let again = crate::rewrite(&g, &marks, Target::Cuda);
         let (.., plan) = crate::prepare(&again, Target::Cuda).unwrap();
         let least = plan.layout.transient_bytes;
