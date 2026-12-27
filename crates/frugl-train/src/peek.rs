@@ -221,7 +221,10 @@ fn leak(g: &Graph) -> Option<Option<NodeId>> {
 
     let mut vals: Vec<Vec<Rc<Tensor<f32>>>> = vec![Vec::new(); need.len()];
     let (mut softmax, mut guess) = (None, None);
-    for (i, n) in nodes().filter(|(_, n)| !matches!(n.op, Op::Param(_))) {
+    // A param or a scalar, such as the step number, is the same for every
+    // text.
+    let fixed = |n: &Node| matches!(n.op, Op::Param(_) | Op::Scalar(_));
+    for (i, n) in nodes().filter(|(_, n)| !fixed(n)) {
         let id = NodeId(i as u32);
         for &a in &n.args {
             if vals[a.index()].is_empty() {
