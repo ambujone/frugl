@@ -58,6 +58,11 @@ ON_HUB = {
         "microsoft/Aion-1.0-Instruct-2.3B",
         "f0323e118c5b811e53e48601a887d40d00e4acf9",
     ),
+    "OlmicroForCausalLM": (
+        "modeling_olmicro",
+        "salyamq/olmicro-2.7b-instruct",
+        "2fe792005569431b97357cdc94b046f47829b522",
+    ),
     "Spark2_5ForCausalLM": (
         "modeling_spark",
         "daydreamwarrior/Spark-X2.6-4B",
@@ -79,6 +84,8 @@ ON_HUB = {
         "f0d0e1df7bbbfad5bee7ea013f07ab1e9045645e",
     ),
 }
+# The code of olmicro asks for this under the name that an older transformers gave it.
+transformers.integrations.use_kernel_func_from_hub = transformers.integrations.use_kernel_forward_from_hub
 # The classes that join or rename the tensors of the model's file.
 OTHER_FILE = ["MiniCPM5MoeForCausalLM"]
 MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}

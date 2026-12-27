@@ -3,7 +3,9 @@
 **The model came out this morning. You are training it on your laptop tonight.** A model in frugl is one
 text file. [Spark-X2.6-4B](https://huggingface.co/daydreamwarrior/Spark-X2.6-4B) (2026-12-17) took
 [99 lines](../examples/new-model/spark-x2.6-4b.frugl). Its logits are within 5.4e-6 of the PyTorch code and
-its gradients within 1.9e-6. See what it needs on your computer:
+its gradients within 1.9e-6. A coding agent that had only this page wrote
+[olmicro-2.7b](../examples/new-model/olmicro-2.7b.frugl) ([2026-12-03](https://huggingface.co/salyamq/olmicro-2.7b-instruct))
+in 123 lines and it matched on the first comparison. See what it needs on your computer:
 
 ```sh
 frugl plan examples/new-model/spark-x2.6-4b.frugl --weights q4 --budget 8GiB
@@ -39,8 +41,10 @@ gradient of every weight.
 - Make a `sliding_window` 3, so that 12 tokens are longer than it.
 - Keep `head_dim` even after each split. A RoPE on a quarter of the channels needs 16 or more.
 - Give sizes that differ from each other. Then a wrong axis is an error and not a wrong number.
+- Look for other sizes in the config.json, such as `linear_key_head_dim`, and make them small too.
 - If transformers does not have the model, the script says so. Read the Python files of the repository.
-  Then add `--code` to run them.
+  Then add `--code` to run them. If they ask for another version of transformers, download them with the
+  config.json to a folder, change the import there and give the folder in place of `OWNER/NAME`.
 
 ## 3. Write the program
 
@@ -50,7 +54,7 @@ Copy the example that is nearest and change it:
 |---|---|
 | a window, RoPE on a part of the channels, a gate on the heads | [spark-x2.6-4b.frugl](../examples/new-model/spark-x2.6-4b.frugl) |
 | Mamba-2, experts with a shared expert, kinds of layers in any order | [cascade-3.frugl](../examples/nemotron/cascade-3.frugl) |
-| Gated DeltaNet | [deltanet.frugl](../examples/designs/deltanet.frugl) |
+| Gated DeltaNet, layers of two kinds with their own weights | [olmicro-2.7b.frugl](../examples/new-model/olmicro-2.7b.frugl) |
 | experts and a learned bias in the softmax | [window.frugl](../examples/designs/window.frugl) |
 | something close to a model that frugl knows | the program that `frugl new` writes for that model |
 
@@ -58,8 +62,8 @@ Go through the PyTorch code from `forward` of the `...ForCausalLM` class down an
 module. A program has four parts:
 
 1. **Sizes.** One `const` for each number of the config.json. `B` is the rows and `T` the tokens of a batch.
-2. **Weights.** `model.safetensors.index.json` on the model's page lists all names. Each gets a `param` with
-   its name in the file:
+2. **Weights.** The arrow next to a safetensors file on the model's page shows all names and shapes. So does
+   `small/model.safetensors` at the small sizes. Each gets a `param` with its name in the file:
 
    ```
    param up_w: f32[L, H, C] = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
@@ -69,12 +73,14 @@ module. A program has four parts:
    the end of each range. A linear
    layer of PyTorch is stored as `[out, in]`, so it is `x @ m.up_w[l].T`.
 3. **The model.** `forward` takes the tokens `i32[B, T]` and gives the logits `f32[B, T, V]`. `if` and `for`
-   over layers run when the program compiles, as in `if l % 4 == 3 { ... }`.
+   over layers run when the program compiles, as in `if l % 4 == 3 { ... }`. With its own weights for every
+   fifth layer, layer `l` reads `m.q_w[floor(l / 5)]`. A state that decays from token to token is
+   [`decay_mul` and `decay_solve`](language.md#recurrences-with-decay_mul-and-decay_solve).
 4. **Training.** The `train` block of the example works for every model that reads text. `freeze` names the
    model's own weights and only LoRA trains.
 
 The [language reference](language.md) has every function. `frugl check model.frugl` names the line of a
-mistake and says what to write.
+mistake and says what to write. `frugl fmt model.frugl` lines up the columns.
 
 ## 4. Compare with the original
 
@@ -89,7 +95,8 @@ frugl check small/small.frugl --like small/original.safetensors
 small.frugl: ok: logits within 5.4e-6 of the original and 66 gradients within 1.9e-6 of their norm
 ```
 
-It passes if every logit is within 1e-4 and every gradient within 1e-3 of its norm. If not, it says
+It passes if every logit is within 1e-4 and every gradient within 1e-3 of its norm. PyTorch code that
+rounds to float32 on the way gives up to 6e-5 here. If it does not pass, it says
 which token is the first that differs or which weight has another gradient:
 
 - **Token 0 differs.** It sees no other token. Look at the norms, the MLP and what scales the values.
@@ -105,7 +112,7 @@ never the limits.
 | In the PyTorch code | In frugl |
 |---|---|
 | `"hidden_act": "gelu"` is the exact GELU | the part `gelu` is the tanh form. Copy the exact one from the Spark example |
-| `rms_norm_eps`, `layer_norm_eps` | write the number of the config.json, `1e-5` and `1e-6` differ |
+| `rms_norm_eps`, `layer_norm_eps` | write the number of the config.json, `1e-5` and `1e-6` differ. A norm inside a layer can have one of its own in the code |
 | `rope_parameters` for each kind of layer | one base for each kind, as in the Spark example |
 | `rotate_half` turns channel `i` with `i + D/2`, `view_as_complex` turns `2i` with `2i + 1` | slice for the first and reshape to `[.., D/2, 2]` for the second |
 | `sliding_window=N` | `causal_mask(x, window = N)`: the token itself counts too |
@@ -114,12 +121,13 @@ never the limits.
 | `tie_word_embeddings` is true | no `param` for `lm_head`: `x @ m.wte.T` |
 | `conv1d` with left padding | `shift(x, j, axis = 1)` in a loop over the filter, whose last weight is for the newest token |
 | a buffer, such as the bias of a router | a `param` too, named in `freeze` |
-| `sigmoid`, `silu` | `0.5 + 0.5 * tanh(0.5 * x)` and `x` times that |
+| `sigmoid`, `silu`, `softplus` | `0.5 + 0.5 * tanh(0.5 * x)`, `x` times that and `max(x, 0.0) + log(1.0 + exp(-abs(x)))` |
 | numbers that multiply the embedding, the residuals or the logits | search the config.json for `scale` and `multiplier` |
 
 ## 5. Train it
 
-Put the big sizes back. Check that the program has as many params as the model's page says, then plan:
+Go back to the program with the big sizes. `frugl check` prints how many values are frozen, which is the
+number of params on the model's page:
 
 ```sh
 frugl check model.frugl

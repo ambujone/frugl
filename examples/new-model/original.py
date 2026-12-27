@@ -4,7 +4,7 @@ its PyTorch code computes, for `frugl check FILE.frugl --like original.safetenso
 
     python3 examples/new-model/original.py OWNER/NAME DIR hidden_size=32 num_hidden_layers=2
 
-OWNER/NAME is an id or a directory with a config.json. Each FIELD=VALUE changes a
+OWNER/NAME is an id or a directory with the config.json and the code. Each FIELD=VALUE changes a
 field of the config.json. A field in another one is `text_config.hidden_size`. DIR
 gets the config.json, the weights in model.safetensors and original.safetensors with
 two rows of 12 tokens, their logits and the gradient of every weight.
@@ -41,6 +41,11 @@ def config_of(model, changes):
         if last not in fields:
             print(f"note: the config.json had no `{name}`", file=sys.stderr)
         fields[last] = json.loads(value)
+    # The ids of tokens that the small vocabulary has no more.
+    for fields in (config, config.get("text_config", {})):
+        for name in [k for k in fields if k.endswith("token_id")]:
+            if isinstance(fields[name], int) and fields[name] >= fields.get("vocab_size", fields[name] + 1):
+                fields[name] = None
     return config
 
 
