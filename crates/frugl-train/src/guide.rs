@@ -889,7 +889,7 @@ mod tests {
             s.bytes.push((b'b', b'b', 0));
         }
         states[n + 1].ends = true;
-        let automaton = Automaton { states };
+        let automaton = Automaton { states, lost: 0 };
         let start = std::time::Instant::now();
         let mut guide = Guide {
             left: distances(&automaton),
