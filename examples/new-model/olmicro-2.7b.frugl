@@ -17,9 +17,9 @@ model Olmicro {
   param wte:        f32[V, C]         = normal(0.02) from "model.embed_tokens.weight";
   param wte_norm:   f32[C]            = ones         from "model.embed_norm.weight";
   param in_norm:    f32[L, C]         = ones         from "model.layers.{}.input_layernorm.weight";
-  param mixed_norm: f32[L, C]         = ones         from "model.layers.{}.post_attention_layernorm.weight";
+  param mixed_norm: f32[L, C]         = normal(0.1)  from "model.layers.{}.post_attention_layernorm.weight";
   param mlp_norm:   f32[L, C]         = ones         from "model.layers.{}.ffn_layernorm.weight";
-  param done_norm:  f32[L, C]         = ones         from "model.layers.{}.post_feedforward_layernorm.weight";
+  param done_norm:  f32[L, C]         = normal(0.1)  from "model.layers.{}.post_feedforward_layernorm.weight";
   param act_w:      f32[L, H, C]      = normal(0.02) from "model.layers.{}.mlp.gate_proj.weight";
   param up_w:       f32[L, H, C]      = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
   param down_w:     f32[L, C, H]      = normal(0.02) from "model.layers.{}.mlp.down_proj.weight";
