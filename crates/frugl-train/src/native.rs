@@ -38,7 +38,8 @@ use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
 use crate::sample::{
-    Each, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short, plan_sorted, stored,
+    Each, SamplePlan, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short,
+    plan_sorted, stored,
 };
 use crate::save::{all_finite, trained};
 use crate::weights::{self, Kept};
@@ -1379,55 +1380,7 @@ impl Trainer {
             Some(kv) => plan_models(&self.fwd, &Ok(kv.clone()), device.target(), weights)?,
             None => plan_models(&self.fwd, &self.kv, device.target(), weights)?,
         };
-        let plan = plan.with_slots(self.experts)?;
-        let (mut models, mut layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
-            .map(|(_, p, plan)| (p, plan.layout))
-            .unzip();
-        self.check_params(&models[0])?;
-        let mut more = Vec::new();
-        if let ([pre, next], [a, b]) = (&models[..], &layouts[..]) {
-            same_cache(pre, a, next, b)?;
-            // The short prefill and the greedy and draw models, where their
-            // steps may be queued ahead. Each must find the params and the
-            // cache where the others keep them. The other states of the
-            // greedy and draw models follow them. Models on rows have none
-            // of them.
-            let target = device.target();
-            if rows.is_none() {
-                more.extend(plan_short(&self.fwd, &self.kv, target, weights));
-            }
-            // The host brings experts to the GPU while a step runs, so no step
-            // can be queued with them.
-            if device != Device::Cpu && rows.is_none() && self.experts == 0 {
-                more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
-                more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
-                more.extend(plan_sorted(&self.fwd, &self.kv, target, weights));
-            }
-            if self.experts > 0 {
-                let names: Vec<_> = (pre.host.iter())
-                    .map(|&b| pre.buffer(b).name.clone())
-                    .collect();
-                for (g, plan) in &mut more {
-                    *plan =
-                        cache_tables(g, target, &names, self.experts).map_err(|e| e.to_string())?;
-                }
-            }
-            more.retain(|(g, plan)| {
-                places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
-                    == places(&pre.persistent, a)
-            });
-        }
-        for (g, plan) in more {
-            models.push(g);
-            layouts.push(plan.layout);
-        }
-        if self.experts > 0 {
-            // The models share the experts, which follow what any of them has.
-            let ends = (models.iter().zip(&layouts))
-                .map(|(p, l)| frugl_codegen_c::arena_bytes(p, l) - l.host_bytes);
-            let at = ends.max().unwrap_or(0);
-            layouts.iter_mut().for_each(|l| l.host_at = at);
-        }
+        let (mut models, layouts) = self.sampler_models(plan, device, weights, rows.is_some())?;
         let beside = match beside {
             Some(kv) => Some(self.plan_beside(kv, &models, &layouts, device.target(), weights)?),
             None => None,
@@ -1484,6 +1437,92 @@ impl Trainer {
             lib,
             cache: opts.cache.clone(),
         })
+    }
+
+    /// The models of `plan` with those that run beside them on `device`, and
+    /// where each has its memory. `on_rows` says that they run several rows.
+    fn sampler_models(
+        &self,
+        plan: SamplePlan,
+        device: Device,
+        weights: Weights,
+        on_rows: bool,
+    ) -> Result<(Vec<KernelProgram>, Vec<Layout>), String> {
+        let plan = plan.with_slots(self.experts)?;
+        let (mut models, mut layouts): (Vec<_>, Vec<_>) = (plan.models.into_iter())
+            .map(|(_, p, plan)| (p, plan.layout))
+            .unzip();
+        self.check_params(&models[0])?;
+        let mut more = Vec::new();
+        if let ([pre, next], [a, b]) = (&models[..], &layouts[..]) {
+            same_cache(pre, a, next, b)?;
+            // The short prefill and the greedy and draw models, where their
+            // steps may be queued ahead. Each must find the params and the
+            // cache where the others keep them. The other states of the
+            // greedy and draw models follow them. Models on rows have none
+            // of them.
+            let target = device.target();
+            if !on_rows {
+                more.extend(plan_short(&self.fwd, &self.kv, target, weights));
+            }
+            // The host brings experts to the GPU while a step runs, so no step
+            // can be queued with them.
+            if device != Device::Cpu && !on_rows && self.experts == 0 {
+                more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
+                more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
+                more.extend(plan_sorted(&self.fwd, &self.kv, target, weights));
+            }
+            if self.experts > 0 {
+                let names: Vec<_> = (pre.host.iter())
+                    .map(|&b| pre.buffer(b).name.clone())
+                    .collect();
+                for (g, plan) in &mut more {
+                    *plan =
+                        cache_tables(g, target, &names, self.experts).map_err(|e| e.to_string())?;
+                }
+            }
+            more.retain(|(g, plan)| {
+                places(g.persistent.iter().take(pre.persistent.len()), &plan.layout)
+                    == places(&pre.persistent, a)
+            });
+        }
+        for (g, plan) in more {
+            models.push(g);
+            layouts.push(plan.layout);
+        }
+        if self.experts > 0 {
+            // The models share the experts, which follow what any of them has.
+            let ends = (models.iter().zip(&layouts))
+                .map(|(p, l)| frugl_codegen_c::arena_bytes(p, l) - l.host_bytes);
+            let at = ends.max().unwrap_or(0);
+            layouts.iter_mut().for_each(|l| l.host_at = at);
+        }
+        Ok((models, layouts))
+    }
+
+    /// The bytes of the arena that [`Trainer::build_serving_sampler`] gives the
+    /// models of `rows` rows for `device` with `weights`.
+    pub fn serving_bytes(
+        &self,
+        device: Device,
+        weights: Weights,
+        rows: usize,
+    ) -> Result<u64, String> {
+        let plan = plan_models(&self.fwd, &self.kv, device.target(), weights)?;
+        let (models, layouts) = self.sampler_models(plan, device, weights, false)?;
+        let beside = match rows {
+            0 | 1 => None,
+            _ => {
+                let kv = self.row_graphs(rows)?;
+                Some(self.plan_beside(kv, &models, &layouts, device.target(), weights)?)
+            }
+        };
+        let more = beside.iter().flat_map(|(_, m, l)| m.iter().zip(l));
+        let ends = models.iter().zip(&layouts).chain(more);
+        Ok(ends
+            .map(|(p, l)| frugl_codegen_c::arena_bytes(p, l))
+            .max()
+            .unwrap_or(0))
     }
 
     /// The prefill, next-token and short prefill models of `kv`, graphs on
