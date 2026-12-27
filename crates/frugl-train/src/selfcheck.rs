@@ -18,7 +18,7 @@
 use crate::encoder::Values;
 use crate::native::{Fnv, compilers, run_alone};
 use crate::passed;
-use crate::{ADV, COptions, MASK, Weights, build_step, step_options, templates};
+use crate::{ADV, COptions, Device, MASK, Weights, build_step, step_options, templates};
 use frugl_autodiff::{
     LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
     targets_of_loss,
@@ -172,18 +172,25 @@ pub struct Checking {
 impl Checking {
     /// Starts [`check_program`] on a thread of its own. An error of the run
     /// can end the process meanwhile.
-    pub fn start(src: &str, weights: Weights, like: &Fit, native: Option<COptions>) -> Checking {
+    pub fn start(
+        src: &str,
+        weights: Weights,
+        like: &Fit,
+        native: Option<(Device, COptions)>,
+    ) -> Checking {
         let ready = Arc::new(OnceLock::new());
         let clock = Clock(Some(ready.clone()));
-        let cache = match &native {
-            Some(o) => o.cache.clone(),
-            None => crate::default_cache(),
-        };
+        let cache = remembers(native.as_ref());
         let all = Arc::new((src.to_string(), like.clone(), native));
         let of = all.clone();
         let (hashed, inputs) = sync_channel(1);
         let hashes = std::thread::Builder::new().spawn(move || {
-            let _ = hashed.send(passed::inputs(&of.0, weights, &of.1, of.2.as_ref()));
+            let _ = hashed.send(passed::inputs(
+                &of.0,
+                weights,
+                &of.1,
+                of.2.as_ref().map(|n| &n.1),
+            ));
         });
         let (send, done) = sync_channel(1);
         // The small copy nests as deep as the program.
@@ -192,7 +199,8 @@ impl Checking {
             .stack_size(frugl_front::STACK);
         let started = thread.spawn(move || {
             let (src, like, native) = &*all;
-            let _ = send.send(program(src, weights, like, native.as_ref(), &clock));
+            let native = native.as_ref().map(|(d, c)| (*d, c));
+            let _ = send.send(program(src, weights, like, native, &clock));
         });
         Checking {
             ready,
@@ -259,6 +267,17 @@ impl Checking {
     }
 }
 
+/// Where a check that passed is recorded. One that ran on a graphics card
+/// through Vulkan is made again each time, since the record does not know the
+/// driver of every card.
+fn remembers(native: Option<&(Device, COptions)>) -> Option<PathBuf> {
+    match native {
+        Some((Device::Vulkan, _)) => None,
+        Some((_, o)) => o.cache.clone(),
+        None => crate::default_cache(),
+    }
+}
+
 impl Drop for Checking {
     /// A run that ends before its first step ends the check too and gives it a
     /// moment to end its compiler and remove its files. So does one that did not
@@ -273,13 +292,14 @@ impl Drop for Checking {
 }
 
 /// Checks the compiler on a small copy of the program `src`, whose step is
-/// planned as `like` with frozen params stored as `weights`. `native` says how
-/// its C compiles, unless it runs in the interpreter.
+/// planned as `like` with frozen params stored as `weights`. `native` says what
+/// runs it, the processor or a graphics card through Vulkan, and how its C
+/// compiles. Without it only the interpreter does.
 pub fn check_program(
     src: &str,
     weights: Weights,
     like: &Fit,
-    native: Option<&COptions>,
+    native: Option<(Device, &COptions)>,
 ) -> Check<Checked> {
     program(src, weights, like, native, &Clock::default())
 }
@@ -288,7 +308,7 @@ fn program(
     src: &str,
     weights: Weights,
     like: &Fit,
-    native: Option<&COptions>,
+    native: Option<(Device, &COptions)>,
     clock: &Clock,
 ) -> Check<Checked> {
     let small = frugl_front::shrink(src, WORK, || !clock.late());
@@ -328,7 +348,7 @@ pub fn check_step(
     opt: &Step,
     options: &StepOptions,
     weights: Weights,
-    native: Option<&COptions>,
+    native: Option<(Device, &COptions)>,
     plan: impl Fn(&Graph) -> Result<Fit, FitError>,
 ) -> Check<Checked> {
     step(
@@ -353,7 +373,7 @@ fn step(
     opt: &Step,
     options: &StepOptions,
     weights: Weights,
-    native: Option<&COptions>,
+    native: Option<(Device, &COptions)>,
     plan: impl Fn(&Graph) -> Result<Fit, FitError>,
     clock: &Clock,
     alter: &Alter<'_>,
@@ -974,7 +994,7 @@ impl Small<'_> {
     fn bits(
         &self,
         step: &Graph,
-        native: Option<&COptions>,
+        native: Option<(Device, &COptions)>,
         plan: impl Fn(&Graph) -> Result<Fit, FitError>,
     ) -> Check<bool> {
         let fit = plan(step).map_err(unchecked)?;
@@ -989,7 +1009,7 @@ impl Small<'_> {
                 .iter()
                 .any(|k| matches!(&k.body, KernelBody::Gemm(g) if g.b.dtype == DType::F16));
             let exact = !fit.target.cuda() && !cfg!(windows) && !f16;
-            let Some(opts) = native.filter(|_| exact) else {
+            let Some(opts) = native.filter(|n| exact || n.0 == Device::Vulkan) else {
                 return Ok(None);
             };
             let start = persistent_values(&fit.graph, &self.env::<f32>(&fit.graph));
@@ -1025,10 +1045,22 @@ impl Small<'_> {
                 .unwrap_or_else(|e| std::panic::resume_unwind(e))?;
             let Some(got) = got else { return Ok(false) };
             let names = names(g);
+            let alike = match native {
+                // What a param in bf16 rounded off is another number as soon as
+                // the card gives the next bf16.
+                Some((Device::Vulkan, _)) => {
+                    |name: &str, got: &[f32], expect: &[f32]| match name.ends_with(".rest") {
+                        true => Ok(()),
+                        false => near(name, got, expect),
+                    }
+                }
+                _ => |name: &str, got: &[f32], expect: &[f32]| {
+                    same("the compiled step", name, got, expect)
+                },
+            };
             for (got, expect) in got.iter().zip(&expect) {
                 for ((name, got), expect) in names.iter().zip(got).zip(expect) {
-                    let same = same("the compiled step", name, got, expect);
-                    same.map_err(|what| self.wrong(name, what, true))?;
+                    alike(name, got, expect).map_err(|what| self.wrong(name, what, true))?;
                 }
             }
             Ok(true)
@@ -1264,6 +1296,26 @@ fn close(name: &str, what: &str, got: &[f64], expect: &[f64], size: f64) -> Chec
     }
 }
 
+/// Fails if more than a quarter of `got`, what the graphics card gives for
+/// `name`, is off by more than 1% of the largest of `expect`. A card rounds in
+/// its own way, and Adam turns that into another sign where a gradient is
+/// next to nothing.
+fn near(name: &str, got: &[f32], expect: &[f32]) -> Result<(), String> {
+    let largest = expect.iter().fold(0f32, |m, x| m.max(x.abs()));
+    let off = |(a, b): &(&f32, &f32)| {
+        let near = a == b || (*a - *b).abs() <= 0.01 * largest;
+        !near && !(a.is_nan() && b.is_nan())
+    };
+    let mut wrong = got.iter().zip(expect).filter(off);
+    match (wrong.clone().count() * 4 > expect.len(), wrong.next()) {
+        (true, Some((a, b))) => Err(format!(
+            "the graphics card gives {a:?} for `{name}` where the interpreter gives {b:?}. Update \
+             its driver if there is a newer one"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Fails unless `got`, what `who` gives for `name`, has the bits of `expect`.
 fn same(who: &str, name: &str, got: &[f32], expect: &[f32]) -> Result<(), String> {
     let same = |a: f32, b: f32| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan();
@@ -1339,6 +1391,31 @@ mod tests {
         for dtype in [DType::F32, DType::BF16, DType::F16, DType::Q8, DType::Q4] {
             assert_eq!(nearest("w", dtype), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_check_on_a_card_through_vulkan_is_made_each_time() {
+        let options = COptions {
+            cache: Some("steps".into()),
+            ..COptions::default()
+        };
+        let on = |device| remembers(Some(&(device, options.clone())));
+        assert_eq!(on(Device::Cpu), Some("steps".into()));
+        assert_eq!(on(Device::Vulkan), None);
+    }
+
+    #[test]
+    fn a_card_may_round_but_not_be_wrong() {
+        let expect = [1.0, -2.0, 0.0, 4.0, f32::NAN];
+        let round = [1.03, -2.0, 0.03, 3.98, f32::NAN];
+        assert_eq!(near("w", &round, &expect), Ok(()));
+        // One value may have the other sign.
+        assert_eq!(near("w", &[1.0, 2.0, 0.0, 4.0, f32::NAN], &expect), Ok(()));
+        for wrong in [[0.0; 5], [f32::NAN; 5]] {
+            let e = near("w", &wrong, &expect).unwrap_err();
+            assert!(e.contains("for `w` where the interpreter gives 1.0"), "{e}");
+        }
+        assert!(near("loss", &[2.0], &[2.1]).is_err());
     }
 
     #[test]

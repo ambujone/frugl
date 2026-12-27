@@ -5090,12 +5090,13 @@ impl Engine for Native<'_> {
     }
 }
 
-/// Compiles `p` alone as C with the portable GEMM and runs it once on
+/// Compiles `p` alone for `device`, as C with the portable GEMM on the
+/// processor, and runs it once on
 /// each of `feeds`, the values of its inputs and of its scalars, from the
 /// persistent values `start`. Gives the f32 outputs and then the persistent
 /// values after each run.
 pub(crate) fn run_alone(
-    opts: &COptions,
+    (device, opts): (Device, &COptions),
     p: &KernelProgram,
     layout: &Layout,
     start: &[Vec<f32>],
@@ -5109,13 +5110,13 @@ pub(crate) fn run_alone(
         ..opts.clone()
     };
     let models = [(CHECK, p, layout)].into_iter();
-    let (lib, ..) = load(&opts, Device::Cpu, false, 0, &[], models, || {})?;
+    let (lib, ..) = load(&opts, device, false, 0, &[], models, || {})?;
     let bytes = frugl_codegen_c::arena_bytes(p, layout) as usize;
     let arena = Rc::new(Arena::new(bytes)?);
     let names: Vec<&str> = (p.inputs.iter())
         .map(|&b| p.buffer(b).name.as_str())
         .collect();
-    let mut model = Model::new(&lib, Device::Cpu, CHECK, p, &arena, &names)?;
+    let mut model = Model::new(&lib, device, CHECK, p, &arena, &names)?;
     for (i, v) in start.iter().enumerate() {
         model.write(p, i, v)?;
     }
