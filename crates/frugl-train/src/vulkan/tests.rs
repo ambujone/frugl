@@ -248,3 +248,45 @@ fn a_bad_index_fails_the_step() {
         assert!(e.contains("a token index is out of range"), "{e}");
     }
 }
+
+/// Each group of each kernel runs once and no submission has too much work.
+#[test]
+fn parts_cover_every_group_once() {
+    let kernel = |workgroups, work| Dispatch {
+        pipeline: 0,
+        workgroups,
+        work,
+        at: Vec::new(),
+    };
+    let kernels = [
+        kernel(1, 5),
+        kernel(70_000, 70_000),
+        kernel(1000, 40 * AT_ONCE),
+        kernel(5_000_000, 3 * AT_ONCE),
+        kernel(1, 9 * AT_ONCE),
+        kernel(0, 0),
+    ];
+    let groups = 65535;
+    let mut next = vec![0; kernels.len()];
+    for part in parts(&kernels, groups) {
+        let mut work = 0;
+        for p in &part {
+            assert_eq!(p.first, next[p.kernel]);
+            assert!(p.x <= groups && p.first + p.rows <= groups);
+            next[p.kernel] += p.rows;
+            let k = &kernels[p.kernel];
+            assert!(p.first * p.x < k.workgroups.max(1));
+            work += k.work / k.workgroups.max(1) as u64 * (p.x * p.rows) as u64;
+        }
+        assert!(work <= AT_ONCE || part.len() == 1 && part[0].x * part[0].rows == 1);
+    }
+    for (k, (d, rows)) in kernels.iter().zip(next).enumerate() {
+        let x = parts(&kernels, groups)
+            .iter()
+            .flatten()
+            .find(|p| p.kernel == k)
+            .unwrap()
+            .x;
+        assert_eq!(rows, d.workgroups.max(1).div_ceil(x), "kernel {k}");
+    }
+}
