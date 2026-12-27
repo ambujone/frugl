@@ -2590,7 +2590,8 @@ fn two_gpus_choose_as_measured_with_a_mixture() {
 
 /// Optimizer states and gradients that wait in host memory go to the GPU and
 /// back on streams of their own, and no kernel or copy races with another. The
-/// clipping makes every gradient wait for the last one.
+/// clipping makes every gradient wait for the last one. It takes over 10 s, as
+/// it plans and compiles 8 layers, enough for gradients to wait.
 #[cfg(target_os = "linux")]
 #[test]
 fn states_go_to_host_memory_and_back_without_a_race() {

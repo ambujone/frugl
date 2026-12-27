@@ -123,7 +123,8 @@ train one {
 
 /// `src` for the GPU in the smallest budget, with the storage `allow`, where
 /// its optimizer states wait in host memory, and the same step on the GPU.
-fn waiting(src: &str, allow: Allow) -> [Trainer; 2] {
+/// Gives the bytes that wait too.
+fn waiting(src: &str, allow: Allow) -> ([Trainer; 2], u64) {
     let gpu = Target::Cuda;
     let least = match trainer(src, allow).fit_for(Some(1), gpu) {
         Err(FitError::TooBig { best, .. }) => best.total_bytes(),
@@ -135,22 +136,27 @@ fn waiting(src: &str, allow: Allow) -> [Trainer; 2] {
     assert!(h.back > 0 && h.frozen == 0, "{h}");
     let mut plain = trainer(src, allow);
     plain.step = f.graph.clone();
-    [t, plain]
+    ([t, plain], h.bytes)
 }
 
 /// The states of `src` wait in host memory and the losses, params and states
-/// are those of the step that keeps them on the GPU, also after a stop.
+/// are those of the step that keeps them on the GPU, also after a stop. It
+/// takes 10 to 20 s, as `cc` compiles both steps.
 fn same_bits(src: &str, allow: Allow) {
-    if !have_cc() {
+    if have_cc() {
+        same_bits_of(&waiting(src, allow).0);
+    } else {
         eprintln!("skipped, no `cc` found");
-        return;
     }
-    let [t, plain] = waiting(src, allow);
+}
+
+/// [`same_bits`] for the two steps that [`waiting`] gives.
+fn same_bits_of([t, plain]: &[Trainer; 2]) {
     let gpu = Device::CudaEmulated;
-    let c = [&t, &plain].map(|t| t.build_native(&portable(), gpu, || {}).unwrap());
+    let c = [t, plain].map(|t| t.build_native(&portable(), gpu, || {}).unwrap());
     let run = |i: usize, o: &RunOptions| -> Out {
         let mut logs = Vec::new();
-        let run = [&t, &plain][i].run_c(&c[i], o.clone(), |l| logs.push(l.clone()));
+        let run = [t, plain][i].run_c(&c[i], o.clone(), |l| logs.push(l.clone()));
         (logs, run.unwrap())
     };
     let whole = run(1, &RunOptions::new(8, 1));
@@ -164,11 +170,11 @@ fn same_bits(src: &str, allow: Allow) {
     std::fs::create_dir_all(&dir).unwrap();
     let [path, by_hand] = ["run.ck", "values.ck"].map(|n| dir.join(n));
     let o = RunOptions::new(8, 1);
-    let mut saves = t.train_c(&c[0], o.clone(), |_| {}).unwrap();
+    let mut saves = t.train_c(&c[0], o, |_| {}).unwrap();
     for _ in 0..2 {
         saves.save(&path, 8).unwrap();
     }
-    let values = t.checkpoint(run(1, &o).1.env, 8).unwrap();
+    let values = t.checkpoint(whole.1.env.clone(), 8).unwrap();
     values.write(&by_hand).unwrap();
     let read = |p| std::fs::read(p).unwrap();
     assert!(read(&path) == read(&by_hand), "the checkpoints differ");
@@ -205,17 +211,17 @@ fn params_in_f32_with_waiting_states_give_the_same_bits() {
 /// The norm needs every gradient before the first update, so they wait too.
 #[test]
 fn a_clipped_step_with_waiting_states_gives_the_same_bits() {
-    let deep = stored().replacen("const L = 2; ", "const L = 8; ", 1);
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let deep = stored().replacen("const L = 2; ", "const L = 6; ", 1);
     let clip = "  clip_grad_norm 0.5;\n  steps";
     let src = deep.replacen("  steps", clip, 1);
-    let [t, _] = waiting(&src, Allow::default());
-    let host = t.build_native(&portable(), Device::CudaEmulated, || {});
-    let states: u64 = t.step.states.iter().map(|s| s.ty.bytes()).sum();
-    assert!(
-        host.unwrap().host_bytes as u64 > states,
-        "no gradient waits"
-    );
-    same_bits(&src, Allow::default());
+    let (both, hosted) = waiting(&src, Allow::default());
+    let states: u64 = both[1].step.states.iter().map(|s| s.ty.bytes()).sum();
+    assert!(hosted > states, "no gradient waits");
+    same_bits_of(&both);
 }
 
 /// A layer that runs twice adds up its gradients over the loops, and two
@@ -232,9 +238,12 @@ fn loops_and_batches_with_waiting_states_give_the_same_bits() {
 
 #[test]
 fn two_gpus_with_waiting_states_give_the_same_bits() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
     let src = stored().replacen("  steps", "  accumulate 2;\n  steps", 1);
-    let [t, plain] = waiting(&src, INT8);
-    let [mut t, mut plain] = [t, plain];
+    let ([mut t, mut plain], _) = waiting(&src, INT8);
     (t.devices, plain.devices) = (2, 2);
     let o = RunOptions::new(6, 1);
     let run = |t: &Trainer| native(t, Device::CudaEmulated, &o);
