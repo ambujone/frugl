@@ -1386,7 +1386,9 @@ fn is_tanh((name, form): &(Option<&str>, &Expr)) -> bool {
 }
 
 /// Names that a PyTorch program calls functions on.
-const LIBRARIES: [&str; 7] = ["F", "torch", "nn", "np", "numpy", "math", "jnp"];
+const LIBRARIES: [&str; 9] = [
+    "F", "torch", "nn", "np", "numpy", "math", "jnp", "jax", "lax",
+];
 
 /// The name that `e` is a field of, such as `torch` of `torch.nn.functional`.
 fn root(e: &Expr) -> Option<&str> {
