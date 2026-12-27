@@ -103,7 +103,8 @@ FRUGL_PYTHON=PATH FRUGL_REQUIRE_TORCH=1 cargo test -p frugl-train --test to_torc
 ```
 
 `crates/frugl-codegen-c/tests/differential` writes random programs and
-compares the C with the interpreter and the gradients with differences. The
+compares the C with the interpreter and the gradients with differences. On
+Linux it also looks up each load and store of the arena in the Kernel IR. The
 test of the same name in `crates/frugl-codegen-cuda` compares the CUDA code,
 built as C, and looks for data races between its threads. CI runs a few
 fixed seeds of both. After a change to autodiff, the scheduler, the planner
