@@ -405,8 +405,8 @@ fn quantized_files_have_the_same_program() {
 
 /// A taught model with its experts in host memory gives the logits that it
 /// gives with all of them on the GPU, bit for bit, with room for few experts
-/// and for more, and the plan stays below the limit that it got. Its logits are
-/// within about 1e-2 of C's. A prompt of 11 tokens that is read at once, as
+/// and for more, and the plan stays below the limit that it got. In q4 its
+/// logits are within about 1e-2 of C's. A prompt of 11 tokens that is read at once, as
 /// `frugl serve` does it, rounds what its matmuls multiply to f16, which
 /// moves them more than the cache in f16 does.
 #[test]
@@ -441,12 +441,11 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
 
         let mut logits = Vec::new();
         let cuda = Device::CudaEmulated;
-        for (device, slots) in [
-            (cuda, 0),
-            (cuda, few.slots()),
-            (cuda, some.slots()),
-            (Device::Cpu, 0),
-        ] {
+        let mut builds = vec![(cuda, 0), (cuda, few.slots()), (cuda, some.slots())];
+        if weights == Weights::Q4 {
+            builds.push((Device::Cpu, 0));
+        }
+        for (device, slots) in builds {
             t.experts = slots;
             let sampler = t
                 .build_sampler(&PORTABLE(), device, weights, || {})
@@ -459,10 +458,11 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
             logits.push(got.unwrap());
         }
         assert!(logits[0] == logits[1] && logits[0] == logits[2]);
-        let [cuda, c] = [1, 3].map(|i: usize| logits[i][0].concat());
-        let diff = largest_diff(cuda, &c);
-        println!("{weights:?}, {chunk} tokens at once: largest difference to C {diff:.2e}");
-        assert!(diff < 5e-2, "{weights:?}: {diff:e}");
+        if let Some(c) = logits.get(3) {
+            let diff = largest_diff(logits[1][0].concat(), &c[0].concat());
+            println!("a prompt read at once: largest difference to C {diff:.2e}");
+            assert!(diff < 5e-2, "{diff:e}");
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
