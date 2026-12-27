@@ -1609,38 +1609,41 @@ fn merge(word: &mut Vec<u32>, start: usize, mut pair: impl FnMut(u32, u32) -> Op
     }
     let w = &mut word[start..];
     // The neighbors of each token, `n` for none on the right and
-    // `usize::MAX` for none on the left, and whether it has merged into
-    // the token on its left.
-    let mut next: Vec<usize> = (1..=n).collect();
-    let mut prev: Vec<usize> = (0..n).map(|i| i.wrapping_sub(1)).collect();
+    // `u32::MAX` for none on the left, and whether it has merged into
+    // the token on its left. A word may be all of a long text, so these are
+    // no wider than they have to be.
+    let mut next: Vec<u32> = (1..=n as u32).collect();
+    let mut prev: Vec<u32> = (0..n as u32).map(|i| i.wrapping_sub(1)).collect();
     let mut gone = vec![false; n];
     let mut queue = BinaryHeap::new();
     for i in 0..n - 1 {
         if let Some((rank, id)) = pair(w[i], w[i + 1]) {
-            queue.push(Reverse((rank, i, id)));
+            queue.push(Reverse((rank, i as u32, id)));
         }
     }
-    while let Some(Reverse((_, i, id))) = queue.pop() {
-        let j = next[i];
+    while let Some(Reverse((_, at, id))) = queue.pop() {
+        let i = at as usize;
+        let j = next[i] as usize;
         if gone[i] || j == n || pair(w[i], w[j]).map(|m| m.1) != Some(id) {
             continue;
         }
         w[i] = id;
         gone[j] = true;
         next[i] = next[j];
-        if next[i] < n {
-            prev[next[i]] = i;
+        let after = next[i] as usize;
+        if after < n {
+            prev[after] = at;
         }
         let p = prev[i];
-        if p != usize::MAX
-            && let Some((rank, id)) = pair(w[p], w[i])
+        if p != u32::MAX
+            && let Some((rank, id)) = pair(w[p as usize], w[i])
         {
             queue.push(Reverse((rank, p, id)));
         }
-        if next[i] < n
-            && let Some((rank, id)) = pair(w[i], w[next[i]])
+        if after < n
+            && let Some((rank, id)) = pair(w[i], w[after])
         {
-            queue.push(Reverse((rank, i, id)));
+            queue.push(Reverse((rank, at, id)));
         }
     }
     let mut kept = start;
