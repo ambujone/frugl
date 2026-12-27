@@ -16,7 +16,10 @@ Most of frugl reads files and writes files. A few commands run other
 programs or code that a model wrote:
 
 - `frugl train` runs the command given in a program's `reward` clause on
-  each reply.
+  each reply and the one in its `agent` clause for each prompt.
+- `frugl train --host` opens a port to your network until the one computer
+  that has the code of the run has joined. All that the two send is
+  encrypted.
 - The C memory-safety example in `examples/memsafe` compiles and runs C
   code that a model wrote. Run it on a throwaway machine such as Kaggle, not
   on your own computer.
