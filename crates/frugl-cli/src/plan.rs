@@ -279,6 +279,9 @@ pub fn on_two(
     given: impl FnOnce() -> Result<frugl_train::Trainer, String>,
 ) -> Result<OnTwo, String> {
     let copy = match whole {
+        // What fits only a short stretch at a time is split if it can be, as
+        // before there were such plans.
+        Ok(fit) if !fit.recompute.apart.is_empty() => None,
         Ok(fit) if fit.hosted.is_none() => return Ok(OnTwo::Copies(String::new())),
         Ok(fit) => Some(fit),
         Err(FitError::TooBig { .. }) => None,
@@ -293,6 +296,7 @@ pub fn on_two(
                 "{at}: the step fits neither on one GPU nor on two\n{e}\non one GPU: {one}"
             ));
         }
+        (Err(_), Ok(copy)) if copy.hosted.is_none() => return Ok(OnTwo::Copies(String::new())),
         (Err(_), Ok(copy)) => {
             return Ok(OnTwo::Copies(format!("{COPIES}{}", held_twice(copy))));
         }
@@ -715,6 +719,12 @@ mod tests {
             assert_eq!(split, splits, "{memory:?}, {text}: {why}");
             assert!(why.contains(says), "{memory:?}, {text}: {why}");
         }
+        // A step that fits on one GPU only a short stretch at a time is split.
+        let mut short = copy.as_ref().unwrap().clone();
+        short.recompute.apart = vec![Some(0)];
+        assert!(run(&Ok(short.clone()), None, false).0);
+        short.hosted = None;
+        assert!(run(&Ok(short), None, false).0);
         // Copying for an hour takes longer than the two halves.
         let hosted = copy.as_mut().unwrap().hosted.as_mut().unwrap();
         hosted.whole = 12_000_000_000 * 3600;
