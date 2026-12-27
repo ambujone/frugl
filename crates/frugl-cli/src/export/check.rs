@@ -25,7 +25,9 @@ const TOKENS: usize = 40;
 /// llama.cpp also rounds the inputs of a matrix that is not f16 or f32: to
 /// bf16 for one in bf16 and to 8 bits for one in blocks. On the CPU that alone
 /// moved a score by up to 0.08 in bf16, in a Qwen3 and a Qwen 3.5 of 0.8B, and
-/// by 0.41 in the q4 file of the Qwen 3.5. f16 moved none by more than 0.003.
+/// by 0.41 in the q4 file of the Qwen 3.5, in 24 places each. f16 moved none by
+/// more than 0.003. A reply has many places, so it can still part at a wider gap,
+/// for which [`ROUNDS`] names the way to be sure.
 fn tie(weights: Weights) -> f64 {
     match weights {
         Weights::F32 | Weights::F16 => 0.05,
@@ -34,6 +36,12 @@ fn tie(weights: Weights) -> f64 {
         Weights::Q4 => 0.5,
     }
 }
+
+/// What to add when replies to the same prompt differ in a file whose inputs
+/// llama.cpp rounds.
+const ROUNDS: &str = "\nor: llama.cpp rounds what it multiplies with these weights, which a long \
+                      reply can show. --weights f16 with --check has no such rounding, so it says \
+                      whether the file is right";
 
 /// The pirate chats that `frugl export --check` asks without a file. Each
 /// reply in them is one to write again.
@@ -193,7 +201,12 @@ impl Check {
                 println!("{text}");
                 Ok(())
             }
-            false => Err(text),
+            false => {
+                let rounds = !matches!(weights, Weights::F32 | Weights::F16);
+                let prompt = |p: &Pair| matches!(p.outcome, Outcome::Prompt(_));
+                let known = pairs.iter().any(prompt) || !penalties.is_empty();
+                Err(text + if rounds && !known { ROUNDS } else { "" })
+            }
         }
     }
 }
