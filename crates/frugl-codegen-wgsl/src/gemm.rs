@@ -71,14 +71,14 @@ impl Operand<'_> {
             k + 2
         );
         if vectors {
-            let two = "get(words + j / 2), get(words + j / 2 + 1)";
-            let scale = "frugl_bf16(get(scales + j / 64), j / 32)";
+            let two = "word(words + j / 2), word(words + j / 2 + 1)";
+            let scale = "frugl_bf16(word(scales + j / 64), j / 32)";
             let v = match d {
                 DType::BF16 => format!("four_bf16({two})"),
                 DType::F16 => format!("four_f16({two})"),
-                DType::Q8 => format!("{scale} * four_q8(get(words + j / 4))"),
+                DType::Q8 => format!("{scale} * four_q8(word(words + j / 4))"),
                 DType::Q4 => format!(
-                    "{scale} * four_q4(get(words + j / 32 * 4 + j % 16 / 4) >> (u32((j >> 4u) & 1) * 4u))"
+                    "{scale} * four_q4(word(words + j / 32 * 4 + j % 16 / 4) >> (u32((j >> 4u) & 1) * 4u))"
                 ),
                 _ => unreachable!("no matmul reads {d}"),
             };
@@ -86,7 +86,7 @@ impl Operand<'_> {
         }
         let one = |i: usize| {
             let v = match d {
-                DType::F32 => format!("bitcast<f32>(get(at({k}u) + {at} + {i}))"),
+                DType::F32 => format!("bitcast<f32>(word(at({k}u) + {at} + {i}))"),
                 _ => narrow(d, "words", "scales", &format!("(j + {i})")),
             };
             format!("  if (c + {i} < {}) {{ v[{i}] = {v}; }}\n", self.cols)
@@ -177,7 +177,7 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(num_workgroups) nw: vec3<u
     let mut filled = |l: &frugl_sched::Limit, size: usize| {
         table.push(addr[l.buf.index()] / 4 + l.offset as u64);
         format!(
-            "clamp(bitcast<i32>(get(at({}u))), -1, {size} - 1) + 1",
+            "clamp(bitcast<i32>(word(at({}u))), -1, {size} - 1) + 1",
             table.len() - 1
         )
     };
@@ -194,7 +194,7 @@ fn main(@builtin(workgroup_id) w: vec3<u32>, @builtin(num_workgroups) nw: vec3<u
     if let Some(i) = &g.pick {
         table.push(addr[i.buf.index()] / 4 + i.offset as u64);
         w += &format!(
-            "  let picked = frugl_index(bitcast<i32>(get(at({}u) + p * {})), {});\n",
+            "  let picked = frugl_index(bitcast<i32>(word(at({}u) + p * {})), {});\n",
             table.len() - 1,
             i.stride,
             i.bound

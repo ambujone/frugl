@@ -141,7 +141,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     }
     if o.backend.is_some_and(|b| b != Backend::Interp) && f64 {
         return Err(
-            "the C, Metal and CUDA backends compute in f32, --f64 is for the interpreter".into(),
+            "only the interpreter computes in f64, take --backend interp or leave out --f64".into(),
         );
     }
     if o.profile && devices > 1 {
@@ -1315,6 +1315,7 @@ fn what_ran(o: &Common, devices: usize) -> &'static str {
         Device::Metal => {
             ", the plan and its C code at -O0 with the portable GEMM, but not the Metal kernels"
         }
+        Device::Vulkan => " and the plan, but not the Vulkan kernels",
         _ if devices > 1 => {
             " of one GPU and the plan, but not the CUDA kernels and how the GPUs add up their \
              gradients"
@@ -1531,6 +1532,7 @@ fn train_with(
                 Device::Metal if c.gemm == GemmLib::Portable => "Metal reference".into(),
                 Device::Metal if o.gemm == Some(frugl_train::GemmKernel::Mps) => "Metal MPS".into(),
                 Device::Metal => "Metal tiled".into(),
+                Device::Vulkan => frugl_train::check_vulkan()?.name.clone(),
                 _ => c.gemm.describe(),
             };
             // Evaluation and sampling run in the step's arena and may need

@@ -329,7 +329,7 @@ impl ChatModel {
             if vision.is_ok() && o.backend == Some(Backend::Interp) {
                 return Err(format!(
                     "this frugl {cmd} runs in the interpreter, which reads no pictures. Use \
-                     --backend c, metal or cuda, or leave out {flag}"
+                     --backend c, metal, cuda or vulkan, or leave out {flag}"
                 ));
             }
             src = match vision {
