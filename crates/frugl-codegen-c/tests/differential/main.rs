@@ -9,7 +9,9 @@
 //!   interpreter,
 //! - the generated C and frugl's own kernels with the interpreter: every
 //!   output, param and state of a few steps, with an optimizer, a schedule
-//!   and a plan that the seed picks.
+//!   and a plan that the seed picks,
+//! - the bytes of the arena that each kernel of the C loads and stores with
+//!   those that its Kernel IR says (see `touches.rs`, on Linux).
 //!
 //! The tolerances:
 //!
@@ -50,6 +52,8 @@ mod program;
 mod run;
 mod step;
 mod sums;
+#[cfg(target_os = "linux")]
+mod touches;
 
 use cut::cut_down;
 use frugl_autodiff::grad;
@@ -395,6 +399,8 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let portable = ["-DFRUGL_GEMM_PORTABLE".to_string()];
     let dump = run_c(dir, native, &portable, p.seed)?;
     compare("bits", &parse_dump(&kernels, &dump, STEPS), &expect, false)?;
+    #[cfg(target_os = "linux")]
+    touches::check(&kernels, &layout, dir, &feed, str::to_string)?;
     let (own, done) = own::own_dump((&kernels, &layout), &dump, &feed, STEPS, rng.of(&[1, 2, 4]));
     done.or_else(|e| run::fail("own", format!("{e:?}")))?;
     compare("own", &parse_dump(&kernels, &own, STEPS), &expect, false)?;
