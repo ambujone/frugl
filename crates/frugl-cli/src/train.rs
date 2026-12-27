@@ -910,6 +910,11 @@ fn saved_next(
         frugl_train::Source::Tokens(_) | frugl_train::Source::Columns(_)
     );
     match score::can_score(t, m) && (text || !written) {
+        true if written => format!(
+            "score it: {}\nlet it answer a file of new texts: {} new.txt -o answers.csv\n{next}",
+            command("score"),
+            command("predict")
+        ),
         true => format!("score it: {}\n{next}", command("score")),
         false => next,
     }

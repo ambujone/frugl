@@ -1,0 +1,660 @@
+//! `frugl predict`: a file of new texts in and the same file with one more
+//! column out, the answer that a trained model gives to each text.
+
+use crate::datafile::{self, INSIDE, Quotes, TEXTS, called, names_again, records, shared_system};
+use crate::help::unknown_option;
+use crate::job::{ends_in, lines, read_text};
+use crate::options::{Common, check_output, check_writable};
+use crate::program::program_dir;
+use crate::right::{label_tokens, meaning, reply_tokens};
+use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
+use crate::{file_error, list, score, shell_arg};
+use frugl_front::Module;
+use frugl_train::{
+    Conversation, Message, Role, Source, Stop, Template, TokenSampling, Trainer, last_learned,
+};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+
+/// The name of the new column.
+const COLUMN: &str = "predicted";
+
+/// The most tokens that the rows of the model hold together, as each takes
+/// memory for its whole context.
+const HELD: usize = SAMPLE_ROWS * 1024;
+
+/// The most tokens of a text for which the context of the program grows.
+const LONGEST: usize = 8192;
+
+/// A file of texts.
+struct Texts {
+    /// What is before the first row of the file with the answers.
+    head: String,
+    sep: char,
+    /// What ends a line.
+    end: &'static str,
+    /// The line, the cells and the text of each row.
+    rows: Vec<(usize, Vec<String>, String)>,
+}
+
+impl Texts {
+    /// Those of the file `name` with the content `text`, in the column `column`
+    /// or the one that its name gives away.
+    fn read(name: &str, text: &str, column: Option<&str>) -> Result<Texts, String> {
+        let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        if ends_in(name, &["txt"]) {
+            if column.is_some() {
+                return Err(format!("{name} is a text on each line and has no columns"));
+            }
+            let lines = text.lines().map(str::trim).enumerate();
+            let rows = (lines.filter(|l| !l.1.is_empty()))
+                .map(|(i, l)| (i + 1, vec![l.to_string()], l.to_string()))
+                .collect();
+            return Ok(Texts {
+                head: format!("text,{COLUMN}{end}"),
+                sep: ',',
+                end,
+                rows,
+            });
+        }
+        if text.trim_start().starts_with('{') {
+            return Err(format!(
+                "{name} has JSON objects and frugl predict reads a table (CSV) or a .txt file with a \
+                 text on each line. frugl sample --prompts answers a file with {{\"prompt\": \"TEXT\"}} \
+                 on each line"
+            ));
+        }
+        let first = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
+        let named = datafile::separator(text);
+        let sep = named.unwrap_or_else(|| {
+            let more = |sep, s| if first(s) > first(sep) { s } else { sep };
+            [';', '\t'].into_iter().fold(',', more)
+        });
+        // In a file with one column a comma is part of a text. No text has
+        // this sign in it.
+        let alone = first(sep) == 1;
+        let mut all = Vec::new();
+        for (at, cells, quotes) in records(text, if alone { '\0' } else { sep }) {
+            let line = *at.start();
+            match quotes {
+                Quotes::Good => all.push((line, cells)),
+                Quotes::Open => {
+                    return Err(format!(
+                        "{name} line {line}: a quoted text starts here and never ends. Add the \
+                         missing \" at its end"
+                    ));
+                }
+                Quotes::Inside => return Err(format!("{name} line {line}: {INSIDE}")),
+            }
+        }
+        if all.is_empty() {
+            return Err(format!("{name} is empty"));
+        }
+        // Several words are a text and no name.
+        let known = |n: &str| TEXTS.iter().any(|t| n.trim().eq_ignore_ascii_case(t));
+        let is_text = |n: &str| !known(n) && n.split_whitespace().count() > 2;
+        let names = match alone && column.is_none() && is_text(&all[0].1[0]) {
+            true => vec!["text".to_string()],
+            false => all.remove(0).1,
+        };
+        if alone && column.is_none() && !known(&names[0]) {
+            eprintln!(
+                "note: the first line of {name}, {:?}, counts as the name of the column. If it is a \
+                 text save the file as .txt",
+                names[0]
+            );
+        }
+        let again = |cells: &Vec<String>| (names.len() > 1).then(|| names_again(&names, cells))?;
+        if let Some((line, what)) = all.iter().find_map(|(l, c)| Some((l, again(c)?))) {
+            return Err(format!("{name} line {line}: {what}"));
+        }
+        let text_at = text_column(name, &names, column)?;
+        if names.iter().any(|n| n.trim() == COLUMN) {
+            return Err(format!(
+                "{name} already has a column {COLUMN:?}. Give it another name or take it out"
+            ));
+        }
+        if let Some((line, cells)) = all.iter().find(|r| r.1.len() != names.len()) {
+            return Err(format!(
+                "{name} line {line}: there are {} cells and the first line names {} columns. Put \
+                 double quotes around a text that has {} in it",
+                cells.len(),
+                names.len(),
+                called(sep)
+            ));
+        }
+        let says = named.map_or(String::new(), |c| format!("sep={c}{end}"));
+        Ok(Texts {
+            head: format!("{says}{}", row(&names, COLUMN, sep, end)),
+            sep,
+            end,
+            rows: (all.into_iter())
+                .map(|(line, cells)| {
+                    let text = cells[text_at].trim().to_string();
+                    (line, cells, text)
+                })
+                .collect(),
+        })
+    }
+}
+
+/// Which of the columns `names` of the file `name` has the texts.
+fn text_column(name: &str, names: &[String], column: Option<&str>) -> Result<usize, String> {
+    let is = |n: &str| {
+        let mut all = (0..names.len()).filter(|&c| names[c].trim().eq_ignore_ascii_case(n));
+        all.next()
+    };
+    let shown: Vec<&str> = names.iter().map(|n| n.trim()).collect();
+    if let Some(column) = column {
+        return is(column).ok_or_else(|| {
+            format!(
+                "{name} has no column {column:?}. Its columns are {}",
+                list(&shown)
+            )
+        });
+    }
+    let mut known = TEXTS.iter().filter_map(|t| is(t));
+    match (names.len(), is(TEXTS[0]), known.next(), known.next()) {
+        (1, ..) => Ok(0),
+        (_, Some(c), ..) | (_, None, Some(c), None) => Ok(c),
+        _ => Err(format!(
+            "frugl cannot tell which column of {name} has the texts. Its columns are {}. Name it, \
+             such as --text {}. If each line is a text of its own save the file as .txt",
+            list(&shown),
+            shell_arg(shown[0])
+        )),
+    }
+}
+
+/// The line of a table with `cells` and `last`.
+fn row(cells: &[String], last: &str, sep: char, end: &str) -> String {
+    let quoted = |cell: &str| {
+        let odd = |c: char| c == sep || matches!(c, '"' | '\n' | '\r');
+        match cell.contains(odd) || cell.trim() != cell {
+            true => format!("\"{}\"", cell.replace('"', "\"\"")),
+            false => cell.to_string(),
+        }
+    };
+    let cells = cells.iter().map(String::as_str).chain([last]);
+    let cells: Vec<String> = cells.map(quoted).collect();
+    cells.join(&sep.to_string()) + end
+}
+
+pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), String> {
+    let mut o = Common::new();
+    o.temperature = 0.0;
+    let (mut file, mut column, mut out) = (None, None, None);
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        match a.as_str() {
+            "--text" => column = Some(rest.next().ok_or("--text needs the name of a column")?),
+            "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
+            // The answers are the most likely ones to the texts.
+            "--temperature" | "--prompt" => return Err(unknown_option("predict", a)),
+            _ if o.parse(a, &mut rest)? => {}
+            _ if a.starts_with('-') => return Err(unknown_option("predict", a)),
+            _ if file.is_some() => {
+                return Err(format!("predict reads one file of texts, got `{a}` too"));
+            }
+            _ => file = Some(a.as_str()),
+        }
+    }
+    let load = o.loaded("predict")?;
+    let file = file.ok_or(
+        "predict needs a file of new texts after the model: a table (CSV) or a .txt file with a text \
+         on each line",
+    )?;
+    let mut bytes = std::fs::read(file).map_err(|e| file_error(Path::new(file), &e))?;
+    // What `echo TEXT > new.txt` writes in the PowerShell of Windows.
+    if let Some(wide) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let wide: Vec<u16> = (wide.as_chunks::<2>().0.iter())
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        bytes = String::from_utf16_lossy(&wide).into_bytes();
+    }
+    let mut texts = Texts::read(file, read_text(file, &bytes)?, column.map(String::as_str))?;
+    // By this mark Excel knows the letters of the file.
+    if bytes.starts_with("\u{feff}".as_bytes()) {
+        texts.head.insert(0, '\u{feff}');
+    }
+    if let Some(out) = out {
+        check_output("-o", out, (path, m), &o, &[load, Path::new(file)])?;
+        check_writable(out)?;
+    }
+    let beside = score::own_tokenizer(path, m);
+    o.tokenizer = o.tokenizer.or(beside.as_deref());
+    o.pick_backend(false);
+    let t = o.trainer(path, src, m, false)?;
+    let mut table = Table::new(&texts, out)?;
+    let learned = learned(path, m, o.data)?;
+    match (&t.sources[0].1, &learned) {
+        (Source::Lines(_), _) => answers(&o, m, &t, load, &mut table)?,
+        (_, Some(learned)) => chats(&o, (path, src, m), &t, load, learned, &mut table)?,
+        _ => {
+            return Err(
+                "predict needs a model that learned texts with their answers, such as one of \
+                 `frugl new DATA --job labels`"
+                    .into(),
+            );
+        }
+    }
+    table.end(file)
+}
+
+/// The conversations with answers that the program `path` trains on.
+fn learned(
+    path: &str,
+    m: &Module,
+    data: Option<&Path>,
+) -> Result<Option<Vec<Conversation>>, String> {
+    let Some(train) = m.train.as_ref().filter(|t| t.grpo.is_none()) else {
+        return Ok(None);
+    };
+    let file = frugl_train::data_path(program_dir(path), data, 0, &train.data[0].1);
+    if file.extension().is_none_or(|e| e != "jsonl") {
+        return Ok(None);
+    }
+    let (chats, pairs) = frugl_train::read_conversations(&file)?;
+    Ok((!pairs).then_some(chats))
+}
+
+/// The table with the answers. stdout gets each row as soon as its answer and
+/// those before it are there.
+struct Table<'a> {
+    texts: &'a Texts,
+    /// The file that gets all rows at the end, so that a run that stops leaves
+    /// it as it was.
+    path: Option<&'a Path>,
+    /// The rows for that file.
+    out: String,
+    /// How many rows are written.
+    done: usize,
+    /// The labels of the model by their meaning, if its answers are labels.
+    labels: HashMap<String, String>,
+    /// How often it gave each label.
+    given: HashMap<String, usize>,
+    /// The lines whose text is longer than the model reads or has a sign that
+    /// it cannot read, those whose answer was cut off and those with an answer
+    /// that is no label.
+    unread: Vec<usize>,
+    cut: Vec<usize>,
+    odd: Vec<usize>,
+}
+
+impl<'a> Table<'a> {
+    fn new(texts: &'a Texts, path: Option<&'a Path>) -> Result<Table<'a>, String> {
+        if texts.rows.iter().all(|r| r.2.is_empty()) {
+            return Err("the file has no text to read".into());
+        }
+        Ok(Table {
+            texts,
+            path,
+            out: String::new(),
+            done: 0,
+            labels: HashMap::new(),
+            given: HashMap::new(),
+            unread: Vec::new(),
+            cut: Vec::new(),
+            odd: Vec::new(),
+        })
+    }
+
+    /// Writes the rows up to `row` and with it `answer`. Those before it that
+    /// have none stay empty.
+    fn add(&mut self, row: usize, answer: &str, whole: bool) -> Result<(), String> {
+        while self.done < row {
+            self.write("")?;
+        }
+        let line = self.texts.rows[row].0;
+        let mut answer = answer.trim();
+        if !whole {
+            self.cut.push(line);
+        }
+        let label = self.labels.get(&meaning(answer)).cloned();
+        match &label {
+            Some(label) => {
+                answer = label;
+                *self.given.entry(label.clone()).or_default() += 1;
+            }
+            None if !self.labels.is_empty() => self.odd.push(line),
+            None => {}
+        }
+        self.write(answer)
+    }
+
+    /// Writes the next row with `answer`, and before the first one the names of
+    /// the columns.
+    fn write(&mut self, answer: &str) -> Result<(), String> {
+        let Texts {
+            head,
+            rows,
+            sep,
+            end,
+        } = self.texts;
+        if self.done == 0 {
+            self.out += head;
+        }
+        self.out += &row(&rows[self.done].1, answer, *sep, end);
+        self.done += 1;
+        if self.path.is_some() {
+            return Ok(());
+        }
+        let out = std::mem::take(&mut self.out);
+        (std::io::stdout().write_all(out.as_bytes()))
+            .map_err(|e| format!("stdout: {}", frugl_train::io_message(&e)))
+    }
+
+    /// Writes the last rows and says what became of all of them. Fails if a
+    /// text has no answer.
+    fn end(mut self, file: &str) -> Result<(), String> {
+        let all = self.texts.rows.len();
+        while self.done < all {
+            self.write("")?;
+        }
+        let mut given: Vec<_> = self.given.iter().collect();
+        given.sort_by_key(|(label, n)| (std::cmp::Reverse(**n), *label));
+        let shown: Vec<String> = given
+            .iter()
+            .take(10)
+            .map(|(l, n)| format!("{n} {l}"))
+            .collect();
+        let counts = match shown.is_empty() {
+            true => String::new(),
+            false => format!(": {}", shown.join(", ")),
+        };
+        if let Some(path) = self.path {
+            frugl_train::write_bytes(path, self.out.as_bytes())?;
+            let s = if all == 1 { "" } else { "s" };
+            println!("Wrote {all} row{s} to {}{counts}", path.display());
+        }
+        let note = |at: &[usize], what: &str| {
+            if !at.is_empty() {
+                eprintln!("note: {} ({}) {what}", at.len(), lines(at));
+            }
+        };
+        note(&self.odd, "got an answer that is none of the labels");
+        note(&self.cut, "got an answer that was cut off");
+        match self.unread.len() {
+            0 => Ok(()),
+            n => Err(format!(
+                "the model could not read {n} of the {all} texts of {file} ({}), so their column \
+                 {COLUMN:?} is empty. They are too long or have a sign that it does not know",
+                lines(&self.unread)
+            )),
+        }
+    }
+}
+
+/// Says on stderr how many texts have an answer, about four times.
+struct Progress {
+    done: usize,
+    of: usize,
+}
+
+impl Progress {
+    fn add(&mut self, n: usize) {
+        let quarter = |done: usize| done * 4 / self.of;
+        let before = quarter(self.done);
+        self.done += n;
+        if quarter(self.done) > before {
+            eprintln!("{} of {} texts are done", self.done, self.of);
+        }
+    }
+}
+
+/// The context for prompts of the lengths `prompts` with an answer of up to
+/// `longest` tokens each. One that has no room for `room` tokens in the
+/// `reads` of the model gets no answer, so it asks for nothing.
+fn widest(
+    prompts: impl Iterator<Item = usize>,
+    room: usize,
+    longest: usize,
+    reads: usize,
+) -> usize {
+    let fit = prompts.filter(|n| n + room <= reads).max();
+    fit.map_or(0, |n| n + longest + 1)
+}
+
+/// Asks a model that learned conversations.
+fn chats(
+    o: &Common,
+    (path, src, m): (&str, &str, &Module),
+    t: &Trainer,
+    load: &Path,
+    learned: &[Conversation],
+    table: &mut Table,
+) -> Result<(), String> {
+    let system = shared_system(learned.iter().map(|c| &c.messages[..]));
+    let system = system.map(|s| Message::new(Role::System, &s));
+    let rights: Vec<&str> = (learned.iter())
+        .filter_map(|c| Some(last_learned(&c.messages)?.0.content.trim()))
+        .collect();
+    let is_labels = crate::right::are_labels(&rights);
+    if is_labels {
+        for r in &rights {
+            let label = table.labels.entry(meaning(r));
+            label.or_insert_with(|| r.to_string());
+        }
+    }
+    let (Some(tk_path), Some(tk)) = (o.tokenizer, t.tokenizer()) else {
+        return Err("predict needs --tokenizer with the tokenizer.json of the model".into());
+    };
+    let template = Template::find(tk_path, tk)?;
+    let stops = template.stops(tk)?;
+    let encoder = tk.encoder();
+    let tokens = |r: &&str| encoder.encode(r).map_or(0, |t| t.len());
+    let longest = rights.iter().map(tokens).max().unwrap_or(0);
+    // A label has to fit after its text. Of another answer the start will do.
+    let room = if is_labels { longest } else { 1 };
+    let mut prompts = Vec::new();
+    for (i, (line, _, text)) in table.texts.rows.iter().enumerate() {
+        if text.is_empty() {
+            continue;
+        }
+        let messages: Vec<Message> = (system.iter().cloned())
+            .chain([Message::new(Role::User, text.as_str())])
+            .collect();
+        match template.tokens(tk, &messages, &[], true) {
+            Ok((prompt, _)) => prompts.push((i, prompt)),
+            Err(_) => table.unread.push(*line),
+        }
+    }
+    // The program has the context that its training rows needed, and a new
+    // text can be longer. One that is too long for the model asks for none.
+    let mut wide = None;
+    let dir = crate::dir_of(tk_path).display().to_string();
+    let reads = crate::serve::longest_context(&dir);
+    let reads = reads.map_or(t.shape[1], |n| n.unwrap_or(LONGEST).min(LONGEST));
+    let most = widest(prompts.iter().map(|p| p.1.len()), room, longest, reads);
+    if most > t.shape[1] {
+        let to = most.next_multiple_of(64).min(reads);
+        let (from, to) = (
+            format!("const T = {};", t.shape[1]),
+            format!("const T = {to};"),
+        );
+        if src.matches(&from).count() == 1 && to != from {
+            let src = src.replace(&from, &to);
+            let m = frugl_front::compile(&src).map_err(|_| "cannot make the context longer")?;
+            wide = Some(o.trainer(path, &src, &m, false)?);
+        }
+    }
+    let t = wide.as_ref().unwrap_or(t);
+    let context = t.shape[1];
+    prompts.retain(|(i, prompt)| {
+        let fits = prompt.len() + room <= context;
+        if !fits {
+            table.unread.push(table.texts.rows[*i].0);
+        }
+        fits
+    });
+    table.unread.sort_unstable();
+    if prompts.is_empty() {
+        return Ok(());
+    }
+    let (at, prompts): (Vec<usize>, Vec<Vec<u32>>) = prompts.into_iter().unzip();
+    let tokens = match is_labels {
+        true => label_tokens(longest),
+        false => reply_tokens(longest),
+    };
+    let all: Vec<TokenSampling> = (prompts.into_iter())
+        .map(|prompt| TokenSampling {
+            prompt,
+            tokens,
+            temperature: 0.0,
+            seed: 0,
+            stops: stops.clone(),
+        })
+        .collect();
+    let mut progress = Progress {
+        done: 0,
+        of: all.len(),
+    };
+    let rows = all.len().min(SAMPLE_ROWS).min(HELD / context).max(1);
+    let mut next = 0;
+    let params = open_params(t, load)?;
+    reply_rows(o, t, params, o.sampling_weights(m), rows, &all, |group| {
+        for r in &group {
+            let text = t
+                .tokenizer()
+                .expect("it has one")
+                .decode_after(&all[next].prompt, &r.tokens);
+            // A right answer may fill the context to its last token.
+            let whole =
+                matches!(r.stop, Stop::Token(_)) || table.labels.contains_key(&meaning(&text));
+            table.add(at[next], &text, whole)?;
+            next += 1;
+        }
+        progress.add(group.len());
+        Ok(())
+    })
+}
+
+/// Asks a model that learned a question and its answer on each line.
+fn answers(
+    o: &Common,
+    m: &Module,
+    t: &Trainer,
+    load: &Path,
+    table: &mut Table,
+) -> Result<(), String> {
+    let mut answers = t.answers(0.0, o.seed, t.shape[1], o.device())?;
+    let params = open_params(t, load)?;
+    let texts = &table.texts.rows;
+    let mut progress = Progress {
+        done: 0,
+        of: texts.len(),
+    };
+    with_logits(o, t, params, o.sampling_weights(m), |logits, cache| {
+        for (i, (line, _, text)) in texts.iter().enumerate() {
+            progress.add(1);
+            if text.is_empty() {
+                continue;
+            }
+            let Ok(read) = answers.read(text) else {
+                table.unread.push(*line);
+                continue;
+            };
+            let reply = answers.say(&read, logits, cache, &mut |_| ())?;
+            let whole = reply.end == frugl_train::End::Stop || answers.whole(&read, &reply.text);
+            table.add(i, &reply.text, whole)?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The file that comes out if every answer is `x`.
+    fn out(name: &str, text: &str, column: Option<&str>) -> Result<String, String> {
+        let t = Texts::read(name, text, column)?;
+        let rows = t.rows.iter().map(|r| row(&r.1, "x", t.sep, t.end));
+        Ok(t.head.clone() + &rows.collect::<String>())
+    }
+
+    #[test]
+    fn the_context_has_room_for_the_longest_answer() {
+        // The prompt of 120 fits in 128 tokens and its answer of 20 does not.
+        assert_eq!(widest([5, 120].into_iter(), 1, 20, 8192), 141);
+        // One that is too long for the model makes the others no slower.
+        assert_eq!(widest([5, 9000].into_iter(), 1, 20, 8192), 26);
+        assert_eq!(widest([9000].into_iter(), 1, 20, 8192), 0);
+    }
+
+    #[test]
+    fn the_same_file_comes_out_with_one_more_column() {
+        for (name, text, want) in [
+            // A list, with a comma and a quote in a text.
+            (
+                "a.txt",
+                "Good, \"very\".\n\nBad\n",
+                "text,predicted\n\"Good, \"\"very\"\".\",x\nBad,x\n",
+            ),
+            // One column needs no quotes around a comma, with a name and without.
+            (
+                "a.csv",
+                "mail\nGood, very\nBad\n",
+                "mail,predicted\n\"Good, very\",x\nBad,x\n",
+            ),
+            (
+                "a.csv",
+                "It is very good\nBad, very\n",
+                "text,predicted\nIt is very good,x\n\"Bad, very\",x\n",
+            ),
+            // The other columns stay, as do the ends of the lines.
+            (
+                "a.csv",
+                "id;Review;to\r\n1;\"a;b\";\r\n2;c;d\r\n",
+                "id;Review;to;predicted\r\n1;\"a;b\";;x\r\n2;c;d;x\r\n",
+            ),
+            (
+                "a.csv",
+                "sep=|\nid|text\n1|\"two\nlines\"\n",
+                "sep=|\nid|text|predicted\n1|\"two\nlines\"|x\n",
+            ),
+        ] {
+            assert_eq!(out(name, text, None).as_deref(), Ok(want), "{text}");
+        }
+        let two = "a,b\n1,2\n";
+        assert_eq!(
+            out("a.csv", two, Some("B")).unwrap(),
+            "a,b,predicted\n1,2,x\n"
+        );
+        assert_eq!(Texts::read("a.csv", two, Some("B")).unwrap().rows[0].2, "2");
+        for (text, column, want) in [
+            (
+                two,
+                None,
+                "Its columns are a and b. Name it, such as --text a.",
+            ),
+            (
+                two,
+                Some("c"),
+                "a.csv has no column \"c\". Its columns are a and b",
+            ),
+            ("text,b\n1\n", None, "a.csv line 2: there are 1 cells and"),
+            (
+                "text,predicted\n1,2\n",
+                None,
+                "already has a column \"predicted\"",
+            ),
+            (
+                "text,b\n\"1,2\n",
+                None,
+                "a.csv line 2: a quoted text starts here",
+            ),
+            (
+                "text,b\n1,2\nText,b\n",
+                None,
+                "a.csv line 3: this line names the columns",
+            ),
+            ("{\"text\": \"a\"}\n", None, "frugl sample --prompts"),
+            ("\n", None, "a.csv is empty"),
+        ] {
+            let e = out("a.csv", text, column).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
+    }
+}

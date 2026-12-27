@@ -224,7 +224,7 @@ fn free(name: &str) -> String {
 
 /// Whether the name `path` ends in one of `kinds`. Older programs write the
 /// ending in capitals, such as DATA.CSV.
-fn ends_in(path: &str, kinds: &[&str]) -> bool {
+pub fn ends_in(path: &str, kinds: &[&str]) -> bool {
     let ext = Path::new(path).extension().and_then(|e| e.to_str());
     ext.is_some_and(|e| kinds.iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
@@ -340,16 +340,12 @@ fn folder(o: &Options) -> String {
     }
 }
 
-pub fn command(data: &str, args: &[String]) -> Result<(), String> {
-    let o = Options::parse(data, args)?;
-    if Path::new(data).is_dir() {
-        return Err(folder(&o));
-    }
-    let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
+/// The text of the file `data`, which has `bytes`.
+pub fn read_text<'a>(data: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
     // The ending says how to read a file.
     let name = Path::new(data).file_name().unwrap_or_default();
     let utf8 = shell_arg(&free(&format!("utf8-{}", name.to_string_lossy())));
-    let text = datafile::text(&bytes).map_err(|e| match e {
+    datafile::text(bytes).map_err(|e| match e {
         NotText::Office => format!(
             "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
              and give frugl that file"
@@ -365,7 +361,16 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
              > {utf8}",
             file_arg(data)
         ),
-    })?;
+    })
+}
+
+pub fn command(data: &str, args: &[String]) -> Result<(), String> {
+    let o = Options::parse(data, args)?;
+    if Path::new(data).is_dir() {
+        return Err(folder(&o));
+    }
+    let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
+    let text = read_text(data, &bytes)?;
     if text.trim().is_empty() {
         return Err(format!("{data} is empty"));
     }
@@ -1057,6 +1062,14 @@ fn report(o: &Options, next: &Next) {
     let folder = shell_arg(&o.out.display().to_string());
     let steps = next.steps;
     println!("\nNext, train it for {steps} steps:\n  frugl train {folder}");
+    if next.answers {
+        // What a person wants from it comes first.
+        println!(
+            "Then put new texts in new.txt, one on each line. Or take a table (CSV), with --text \
+             COLUMN if it has several. You get it back with the answers in one more column:\n  frugl predict {folder} new.txt \
+             -o answers.csv"
+        );
+    }
     println!("Score it on {}:\n  frugl score {folder}", next.scored);
     // Plain Windows has no --detach.
     let detach = match cfg!(windows) {

@@ -110,6 +110,17 @@ pub fn can_score(t: &Trainer, m: &Module) -> bool {
     }
 }
 
+/// The error `e` about the questions of `files` with what to do if they are new
+/// texts, which want answers and no score.
+fn no_answers(e: String, files: &Files, load: &Path, o: &Common) -> String {
+    format!(
+        "{e}\nIf the file has new texts without answers let the model give them:\n  {} {} -o \
+         answers.csv",
+        saved_command("predict", files.program, load, o),
+        shell_arg(&files.asked().display().to_string())
+    )
+}
+
 /// Fails for a program whose files hold no right answers.
 fn has_answers(train: &frugl_front::Train, files: &Files) -> Result<(), String> {
     if train.grpo.is_some() {
@@ -192,10 +203,14 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     };
     let table = kind.as_deref() == Some("jsonl") && is_table(files.asked());
     if ext(files.asked()) != kind && !table {
-        return Err(format!(
+        let e = format!(
             "{}: this program is tested with {wants}",
             files.asked().display()
-        ));
+        );
+        return Err(match kind.as_deref() {
+            Some("jsonl") => no_answers(e, &files, load, &o),
+            _ => e,
+        });
     }
     if kind.as_deref() == Some("jsonl") {
         // These come with the program, unless an option names another file.
@@ -496,7 +511,7 @@ impl Questions {
 
 /// The tokenizer.json that comes with the weights that program `m` in the
 /// file `program` starts from.
-fn own_tokenizer(program: &str, m: &Module) -> Option<PathBuf> {
+pub fn own_tokenizer(program: &str, m: &Module) -> Option<PathBuf> {
     let dir = program_dir(program);
     let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
     let beside = match start {
@@ -529,8 +544,11 @@ fn score_chats(
         true => {
             let text = frugl_train::read_text(asked).map_err(|e| file_error(asked, &e))?;
             let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
-            let (chats, named) = crate::app::examples::asked(&text, system.as_deref())
-                .map_err(|e| format!("{}: {}", asked.display(), e.join("\n  ")))?;
+            let (chats, named) =
+                crate::app::examples::asked(&text, system.as_deref()).map_err(|e| {
+                    let e = format!("{}: {}", asked.display(), e.join("\n  "));
+                    no_answers(e, files, opts.load, &o)
+                })?;
             if !named {
                 eprintln!(
                     "note: line {} of {} counts as a question. If it names the columns, call \

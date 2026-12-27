@@ -45,6 +45,7 @@ mod partner;
 mod parts;
 mod pictures;
 mod plan;
+mod predict;
 mod profile;
 mod program;
 mod right;
@@ -168,7 +169,12 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     if let Some(c) = args.first().filter(|c| !COMMANDS.contains(&c.as_str())) {
         let near = COMMANDS.iter().min_by_key(|k| edit_distance(c, k));
-        let hint = match near.filter(|k| edit_distance(c, k) <= (c.len() / 2).min(2)) {
+        let near = near.filter(|k| edit_distance(c, k) <= (c.len() / 2).min(2));
+        let hint = match near {
+            _ if ["label", "classify", "infer"].contains(&c.as_str()) => Some(&"predict"),
+            near => near,
+        };
+        let hint = match hint {
             Some(k) => format!("did you mean `{k}`? "),
             None => String::new(),
         };
@@ -256,12 +262,13 @@ fn command(args: &[String]) -> Result<(), String> {
         "run" => graph::run(path, &args[2..]),
         "plan" => plan::command(path, &args[2..]),
         "build" => build::command(path, &args[2..]),
-        "train" | "sample" | "score" | "export" if frugl => {
+        "train" | "sample" | "score" | "predict" | "export" if frugl => {
             let (src, m) = program::program(path)?;
             let run = match cmd {
                 "train" => train::train,
                 "sample" => sample::sample,
                 "score" => score::command,
+                "predict" => predict::command,
                 _ => export::export,
             };
             run(path, &src, &m, &args[2..])
