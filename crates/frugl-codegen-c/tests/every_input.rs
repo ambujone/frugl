@@ -8,8 +8,8 @@
 #![cfg(unix)]
 
 use frugl_codegen_c::{CC, LOOP_FLAGS, RUNTIME};
-use frugl_interp::{Float, round_to, tanh_f32};
-use frugl_ir::DType;
+use frugl_interp::{Float, dequantize, round_to, tanh_f32};
+use frugl_ir::{DType, QBLOCK};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -43,7 +43,7 @@ type Fill = unsafe extern "C" fn(u32, *mut f32);
 /// The functions of [`SAME`] in C, over the f32 whose bits go up from the
 /// first argument.
 fn compiled() -> Vec<Fill> {
-    let mut src = format!("{RUNTIME}\n");
+    let mut src = String::new();
     for (name, c, _) in SAME {
         src += &format!(
             "void same_{name}(uint32_t from, float *restrict y) {{\n\
@@ -51,7 +51,18 @@ fn compiled() -> Vec<Fill> {
              float x = frugl_float(from + i);\ny[i] = {c};\n}}\n}}\n"
         );
     }
-    let dir = std::env::temp_dir().join(format!("frugl-every-input-{}", std::process::id()));
+    let lib = library("f32", &src);
+    // SAFETY: each function has the type `Fill`.
+    let find = |(name, ..): &Same| unsafe {
+        std::mem::transmute::<*mut c_void, Fill>(function(lib, &format!("same_{name}")))
+    };
+    SAME.iter().map(find).collect()
+}
+
+/// `src` after the runtime, compiled and open.
+fn library(name: &str, src: &str) -> *mut c_void {
+    let src = format!("{RUNTIME}\n{src}");
+    let dir = std::env::temp_dir().join(format!("frugl-every-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (file, lib) = (dir.join("same.c"), dir.join("same.so"));
     std::fs::write(&file, src).unwrap();
@@ -76,17 +87,48 @@ fn compiled() -> Vec<Fill> {
     let handle = unsafe { dlopen(path.as_ptr(), 2) };
     assert!(!handle.is_null());
     std::fs::remove_dir_all(&dir).unwrap();
-    let find = |(name, ..): &Same| {
-        let name = CString::new(format!("same_{name}")).unwrap();
-        // SAFETY: the library is open and has this function of the type
-        // `Fill`.
-        unsafe {
-            let f = dlsym(handle, name.as_ptr());
-            assert!(!f.is_null());
-            std::mem::transmute::<*mut c_void, Fill>(f)
+    handle
+}
+
+/// The function `name` of an open library.
+fn function(lib: *mut c_void, name: &str) -> *mut c_void {
+    let c = CString::new(name).unwrap();
+    // SAFETY: the library stays open.
+    let f = unsafe { dlsym(lib, c.as_ptr()) };
+    assert!(!f.is_null(), "{name}");
+    f
+}
+
+/// The value of a q8 or q4 weight is decided by its code and its scale.
+#[test]
+fn every_code_and_scale_has_the_interpreters_bits() {
+    type Load = unsafe extern "C" fn(*const u8, *mut f32);
+    // The 256 bytes are every q8 code and every pair of q4 codes.
+    let src = "void q8(const uint8_t *p, float *y) {
+for (int i = 0; i < 256; i++) y[i] = frugl_q8_load(p, 256, i);\n}
+void q4(const uint8_t *p, float *y) {
+for (int i = 0; i < 512; i++) y[i] = frugl_q4_load(p, 256, i);\n}\n";
+    let lib = library("code", src);
+    for (dtype, name, n) in [(DType::Q8, "q8", 256), (DType::Q4, "q4", 512)] {
+        // SAFETY: the function has this type.
+        let c = unsafe { std::mem::transmute::<*mut c_void, Load>(function(lib, name)) };
+        let mut y = vec![0f32; n];
+        for scale in 0..=u16::MAX {
+            let mut bytes: Vec<u8> = (0..=255).collect();
+            for _ in 0..n / QBLOCK {
+                bytes.extend(scale.to_ne_bytes());
+            }
+            // SAFETY: `bytes` holds `n` weights and `y` has room for them.
+            unsafe { c(bytes.as_ptr(), y.as_mut_ptr()) };
+            for (i, (y, want)) in y.iter().zip(dequantize(dtype, &bytes, n)).enumerate() {
+                let same = y.to_bits() == want.to_bits() || y.is_nan() && want.is_nan();
+                assert!(
+                    same,
+                    "{name} {i} times {scale:#x} is {y:e} in C and {want:e} here"
+                );
+            }
         }
-    };
-    SAME.iter().map(find).collect()
+    }
 }
 
 #[test]
