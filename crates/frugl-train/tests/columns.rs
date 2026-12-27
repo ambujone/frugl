@@ -418,22 +418,45 @@ fn numbers_of_other_types_convert() {
         [-3.0, 7.0]
     );
     // The largest numbers of these would be negative with a sign.
-    let most = [2f64.powi(16) - 1.0, 2f64.powi(32), 2f64.powi(64)];
+    let most = [2f64.powi(16) - 1.0, 2f64.powi(31), 2f64.powi(63)];
     assert_eq!(
         vals("U16", [7, u16::MAX].map(u16::to_le_bytes).concat()),
         [7.0, most[0]]
     );
     assert_eq!(
-        vals("U32", [7, u32::MAX].map(u32::to_le_bytes).concat()),
+        vals("U32", [7, 1 << 31].map(u32::to_le_bytes).concat()),
         [7.0, most[1]]
     );
     assert_eq!(
-        vals("U64", [7, u64::MAX].map(u64::to_le_bytes).concat()),
+        vals("U64", [7, 1 << 63].map(u64::to_le_bytes).concat()),
         [7.0, most[2]]
     );
     assert_eq!(vals("I8", vec![0xff, 7]), [-1.0, 7.0]);
     assert_eq!(vals("U8", vec![0xff, 7]), [7.0, 255.0]);
     assert_eq!(vals("BOOL", vec![1, 0]), [0.0, 1.0]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// f32 has no 16777217, so a column of whole numbers that needs it stops.
+#[test]
+fn whole_numbers_that_f32_rounds_are_refused() {
+    let dir = dir("rounds");
+    let src = numbered(1).replace("100", "1");
+    let run = |last: i64| {
+        for file in ["train.safetensors", "val.safetensors"] {
+            write(&dir.join(file), &[("y", "I64", vec![2], i64s([7, last]))]);
+        }
+        let t = Trainer::new(&frugl_front::compile(&src).unwrap(), &dir, None)?;
+        let run = t.run::<f64>(RunOptions::new(2, 0), |_| {});
+        run.map(|r| r.losses.into_iter().fold(0.0, f64::max))
+    };
+    assert_eq!(run(16777216), Ok(16777216.0));
+    assert_eq!(run(16777218), Ok(16777218.0));
+    let e = run(16777217).unwrap_err();
+    assert!(
+        e.contains("row 1 of `y`, counted from 0, holds 16777217, which f32 rounds"),
+        "{e}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -62,6 +62,7 @@ User-visible changes in each release. A pull request that changes what users see
 - `frugl score` compares all digits of a number: 12345678901234567.25 no longer counts as 12345678901234567.26.
 - An adapter whose config sets a number that frugl does not know is an error that names it. Before, frugl ignored the number.
 - frugl sees the memory limit of a systemd or Slurm job: `frugl serve` plans with it and `frugl train` warns with it. Before, both counted all memory of the computer.
+- A whole number in an `f32` column that `f32` would round, such as 16777217, stops the run and the message says how to keep it. Before, it changed without a word.
 
 ## 0.5.14 (2026-12-25)
 
