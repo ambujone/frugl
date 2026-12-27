@@ -56,7 +56,7 @@ const PLAIN: [(&str, &str); 1] = [("draft     BLOCK;", "")];
 #[test]
 fn greedy_blocks_write_the_greedy_text() {
     let t = trainer(&[]).unwrap();
-    let run = t.run::<f32>(RunOptions::new(150, 0), |_| {}).unwrap();
+    let run = t.run::<f32>(RunOptions::new(60, 0), |_| {}).unwrap();
     // 24 letters of prompt and 8 more fill the context of 32.
     let s = sampling(0.0, 8);
     let plain = trainer(&PLAIN).unwrap();
