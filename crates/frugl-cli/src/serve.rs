@@ -1759,6 +1759,8 @@ fn answer(
     if (call.request.messages.last()).is_some_and(|m| m.role == Role::User) {
         context.leave_at(p.prompt.len() - block);
     }
+    let header = model.tk.encoder().encode(model.template.reply());
+    context.reply_at(p.prompt.len() - header.map_or(0, |h| h.len()));
     let result = turned.and_then(|_| {
         context.generate(
             logits,
