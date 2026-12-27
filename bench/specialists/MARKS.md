@@ -141,13 +141,38 @@ Settled before the opening, on the validation year:
   hours with a forecast), Cyprus and the United Kingdom miss the 90%.
 - **Model.** `examples/europe/europe.frugl` as committed, the grid program with 96
   hidden numbers and 12,000 steps, seeds 0 to 4.
-- **Trees.** The best of eight settings: 255 leaves, L1, 1,200 rounds.
+- **Trees.** The best of five settings: 255 leaves, L1, 1,200 rounds.
 - On that year, as the mean over the countries: last week 7.26%, ridge 3.73%, trees
   3.50%, operators 4.48%, operators without their mean miss of 28 days 3.53%, the
   model 3.03% (seed 0).
 - A fix on the way: `clean` in `grid.py` kept an hour of the day frozen for good if
   its first value was broken. It now counts for each hour. No row of the grid job
   changed.
+
+### Result of the Europe job, opened once on 2026-12-27
+
+261,832 hours of 30 countries, error in percent of the demand. The marks are for
+the mean of the countries.
+
+| | Mean of the countries | All power |
+|---|---|---|
+| Last week | 7.51 | 6.20 |
+| Operators | 4.95 | 3.06 |
+| Ridge | 4.02 | 3.00 |
+| Operators less their mean miss of 28 days | 3.80 | 2.73 |
+| Trees | 3.71 | 2.62 |
+| `europe.frugl`, seeds 0 to 4 | 3.317, 3.318, 3.321, 3.321, 3.328 | 2.19 to 2.21 |
+
+| Mark | Needed | Got |
+|---|---|---|
+| 1 | 10% below the trees, at most 3.337 | 10.2% to 10.5% below |
+| 2 | at most the operators, 4.953 | 33% below |
+| 3 | five of five seeds | five |
+| 5 | no later value in an input | `examples/grid/test_grid.py europe` passes |
+
+The first mark holds by a thin margin. The model beats the operator in 24 of the 30
+countries and the trees in 29. The operator is better in Spain, Portugal,
+Czechia, Finland, Romania and Croatia.
 
 ## The snippet job, before its sealed half is opened
 
