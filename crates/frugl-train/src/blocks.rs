@@ -159,6 +159,70 @@ fn draw(w: &[f64], u: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Feed, Predict};
+
+    /// A model that always writes token `k + 1` of 20 after token `k`, whose
+    /// guesses are the tokens it will write or, if `wrong`, the ones after them.
+    struct Counts {
+        width: usize,
+        wrong: bool,
+    }
+
+    impl Predict for Counts {
+        fn logits(&mut self, _: Feed) -> Result<Vec<f64>, String> {
+            unreachable!("blocks read whole windows")
+        }
+
+        fn window(&mut self, tokens: &[u32]) -> Result<Rows, String> {
+            let mut rows = Rows {
+                next: vec![0.0; 32 * self.width],
+                guesses: vec![0.0; 32 * self.width],
+                width: self.width,
+            };
+            for at in 0..32 {
+                let token = |at: usize| tokens.get(at).map_or(0, |&k| k as usize);
+                rows.next[at * self.width + (token(at) + 1) % 20] = 60.0;
+                // A guess knows only the tokens before its block of 8.
+                let block = at / 8 * 8;
+                let known = token(block.saturating_sub(1)) + at + 1 - block;
+                let k = (known + self.wrong as usize) % 20;
+                rows.guesses[at * self.width + k] = 60.0;
+            }
+            Ok(rows)
+        }
+    }
+
+    /// Right guesses write whole blocks and wrong ones one token a pass. The
+    /// text is the same.
+    #[test]
+    fn right_guesses_save_passes_and_wrong_ones_change_no_text() {
+        let src = include_str!("../../../examples/blocks/blocks.frugl")
+            .replace("const T = 64;", "const T = 32;")
+            .replace(
+                "const B = 16;  const C = 96;  const L = 3;",
+                "const B = 1;  const C = 16;  const L = 1;",
+            );
+        let m = frugl_front::compile(&src).unwrap();
+        let rhymes = include_str!("../../../examples/tiny/rhymes.txt");
+        let t = Trainer::from_texts(&m, &[rhymes, rhymes]).unwrap();
+        assert_eq!((t.shape, t.draft), ([1, 32], Some(8)));
+        for temperature in [0.0, 0.8] {
+            let s = Sampling {
+                prompt: "mary had a little lamb,\n".into(),
+                tokens: 100,
+                temperature,
+                seed: 1,
+            };
+            let run = |wrong| {
+                let width = t.classes;
+                t.decode_blocks(&s, &mut Counts { width, wrong }).unwrap()
+            };
+            let (text, n, passes) = run(false);
+            // Past the context a block of 8 takes two passes.
+            assert_eq!((text.chars().count(), n, passes), (100, 100, 26));
+            assert_eq!(run(true), (text, 100, 100));
+        }
+    }
 
     #[test]
     fn kept_guesses_follow_the_model() {
