@@ -1251,7 +1251,7 @@ the other. The task is the prompt's JSON line as it is in the file, so the
 line can carry what the command needs to score a reply, such as tests.
 
 With a `reward` clause, `frugl train` reads prompts from `.jsonl` files, in the
-format of `frugl sample --prompts`, and `G` must be the batch size `B`. A reply
+format of `frugl sample --prompts`, and `G` must be the batch size `B` and at least 2. A reply
 stops early where it would not fit in `T` after its prompt, so the loss trains
 on all of it. Each step draws a group of replies to each of `accumulate`
 prompts, as many at once as the `budget` holds, and runs the loss on each group

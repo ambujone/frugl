@@ -96,6 +96,26 @@ fn interp(t: &Trainer) -> (Vec<Log>, Run<f32>) {
     (logs, run.unwrap())
 }
 
+/// `frugl new --grpo --batch 1` writes such a program. Every step of its run
+/// would tie.
+#[test]
+fn a_group_of_one_reply_is_refused_before_the_run() {
+    let dir = std::env::temp_dir().join(format!("frugl-grpo-one-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("train.jsonl"), PROMPTS).unwrap();
+    std::fs::write(dir.join("val.jsonl"), PROMPTS).unwrap();
+    let alone = ("const B = 4;", "const B = 1;");
+    let agent = (
+        "sample    group B",
+        "agent \"sh agent.sh\";\n  sample    group 1",
+    );
+    for edit in [alone, agent] {
+        let e = Trainer::new(&program(&[edit]), &dir, None).err().unwrap();
+        assert!(e.contains("Set the group to 2 or more"), "{e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn groups_train_in_the_shortest_step_that_holds_them() {
     let m = program(&[]);

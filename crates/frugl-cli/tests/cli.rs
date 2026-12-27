@@ -5726,10 +5726,10 @@ fn train_with_a_reward_runs_grpo() {
     assert!(!tied.contains("0.5000"), "{tied}");
     assert!(text.contains("  0.5000  2 of 2 groups tied"), "{text}");
     assert!(text.contains("  val reward 0.5000"), "{text}");
-    let one = grpo("tie.sh").replace("group 2", "group 1");
+    let one = grpo("tie.sh").replace("group 2", "group 3");
     std::fs::write(path("one.frugl"), one).unwrap();
     let err = text_of(&run("one.frugl", &["--steps", "1"]).stderr);
-    let want = "`sample group 1` needs batches of 1 rows, but B is 2";
+    let want = "`sample group 3` needs batches of 3 rows, but B is 2";
     assert!(err.contains(want), "{err}");
 
     // Steps have 2 groups, and those of step 2 tie. AdamW still takes that
@@ -6774,12 +6774,12 @@ fn grpo_errors_about_the_tokenizer_name_the_reward_clause() {
     std::fs::write(path("prompts.jsonl"), "{\"prompt\": \"ping\"}\n").unwrap();
     std::fs::write(
         path("score.sh"),
-        "while read -r l; do echo '{\"rewards\": [1]}'; done\n",
+        "while read -r l; do echo '{\"rewards\": [1, 1]}'; done\n",
     )
     .unwrap();
     let src = std::fs::read_to_string(path("export.frugl")).unwrap();
     let clauses = "AdamW(lr = 1e-2);\n  reward    \"sh score.sh\";\n  \
-                   sample    group 1, tokens 6, temperature 1.0;";
+                   sample    group 2, tokens 6, temperature 1.0;";
     let grpo = src
         .replace(r#"Llama from "model.safetensors""#, "Llama")
         .replace("\"train.jsonl\"", "\"prompts.jsonl\"")
