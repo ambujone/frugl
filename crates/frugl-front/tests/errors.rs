@@ -3109,6 +3109,8 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
         "torch.ceil(x)",
         // `alpha` scales the second one.
         "torch.add(x, x, alpha = 2)",
+        "torch.sub(x, x, alpha = 2)",
+        "torch.div(x, x, rounding_mode = \"floor\")",
         // The pattern has names that no argument stands for.
         "torch.lerp(x, x, 0.5)",
         "F.one_hot(x, 4)",
@@ -3133,5 +3135,22 @@ fn no_repaired_line_for_a_choice_or_a_guess() {
     ] {
         let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
         assert_eq!(repaired_line(&src), None, "{value}");
+    }
+}
+
+/// An argument that changes the result is in the hint too.
+#[test]
+fn a_hint_keeps_what_an_argument_does() {
+    for (value, said) in [
+        ("torch.add(x, x, alpha = 2)", "write `a + alpha * b`"),
+        ("torch.sub(x, x, alpha = 2)", "write `a - alpha * b`"),
+        (
+            "torch.div(x, x, rounding_mode = \"floor\")",
+            "write `a / b` and round it",
+        ),
+    ] {
+        let src = format!("fn f(x: f32[4, 4]) -> f32[4, 4] {{ return {value}; }}");
+        let e = render_all(&compile(&src).unwrap_err(), "t.frugl", &src);
+        assert!(e.contains(said), "{e}");
     }
 }
