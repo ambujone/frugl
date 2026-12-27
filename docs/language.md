@@ -1155,7 +1155,8 @@ warns. `*` matches any run of characters, as in `freeze`.
 takes half the memory of f32. Every op reads them as f32. Each param `p` gets a
 state `p.rest` in f16 with what its last update rounded off, and the next
 update reads the param and its rest together. So updates of two millionths of a
-param still add up, where bf16 alone needs four thousandths. Checkpoints hold
+param still add up, or of 6e-8 for a param below 0.03, where bf16 alone needs
+four thousandths. Checkpoints hold
 the rest, so a run goes on exactly. Frozen params are stored in bf16 too. A
 train block has one `store` clause: this one or `store DTYPE for frozen`.
 `frugl new --weights bf16` writes this line.
