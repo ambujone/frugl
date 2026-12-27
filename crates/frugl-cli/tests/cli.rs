@@ -9142,6 +9142,39 @@ fn export_checks_a_qwen3_5_in_llama_cpp() {
         let out = String::from_utf8(run.stdout).unwrap();
         assert!(out.contains(" of 4 replies match"), "{out}");
     }
+
+    // `frugl new` makes a model of the file that gives the same file.
+    let split = r#"{"type": "Sequence", "pretokenizers": [{"type": "Split", "pattern": {"Regex":
+        "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?[\\p{L}\\p{M}]+|\\p{N}| ?[^\\s\\p{L}\\p{M}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"},
+        "behavior": "Isolated"}, {"type": "ByteLevel", "add_prefix_space": false,
+        "use_regex": false}]}"#;
+    let tokenizer = std::fs::read(path("tokenizer.json")).unwrap();
+    let Json::Obj(mut fields) = Json::parse(&tokenizer).unwrap() else {
+        panic!("not an object");
+    };
+    fields.retain(|f| f.0 != "pre_tokenizer");
+    let split = Json::parse(split.as_bytes()).unwrap();
+    fields.push(("pre_tokenizer".into(), split));
+    std::fs::write(path("tokenizer.json"), Json::Obj(fields).tojson()).unwrap();
+    let export = |program: &str, load: &str, out: &str| {
+        let args = ["--load", load, "--gguf", "--weights", "bf16", "-o", out];
+        let run = frugl(&[&["export", program][..], &args].concat());
+        assert!(run.status.success(), "{run:?}");
+        std::fs::read(out).unwrap()
+    };
+    let (prog, ck, file) = (path("export.frugl"), path("tiny.ck"), path("tiny.gguf"));
+    let first = export(&prog, &ck, &file);
+    let back = path("back/chat.frugl");
+    let run = frugl(&["new", &file, "--chat", "-o", &back]);
+    assert!(run.status.success(), "{run:?}");
+    let weights = path("back/model.safetensors");
+    assert!(export(&back, &weights, &path("again.gguf")) == first);
+    let run = frugl(&["new", &file, "--chat", "-o", &back]);
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        err.contains("is there already. Give -o a new folder"),
+        "{err}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

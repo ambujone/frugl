@@ -201,6 +201,12 @@ usage:
                                downloads its config.json. The directory
                                of a LoRA adapter in its place writes the
                                program that trains the adapter further
+  frugl new MODEL.gguf -o FOLDER/FILE.frugl [the options for CONFIG.json]
+                               the same for a Qwen 3.5 in a GGUF file, whose
+                               weights, tokenizer and chat template go next
+                               to the program. The file must be in f32, f16,
+                               bf16, Q8_0, Q5_0 or Q4_0, such as those of
+                               frugl export
   frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
                                write a program and the weights next to it
                                for another text or image model of Hugging

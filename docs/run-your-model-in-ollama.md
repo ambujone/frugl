@@ -39,10 +39,14 @@ Krill-0.8B (2026-12-25) is a Qwen 3.5.
 Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md), which your apps can call in the
 same way.
 
+A Qwen 3.5 that you have only as a GGUF file can learn too: `frugl new model.gguf --chat --lora 16 -o
+my-model/chat.frugl` ([more](guide.md#train-a-gguf-file-further)).
+
 ## llama.cpp, LM Studio and more bits
 
 llama.cpp and LM Studio read the same GGUF file. The matrices have about 5 bits per value. `--weights q8`
-or `--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how to compare the file with llama.cpp
-and [how good it is](guide.md#how-good-the-model-is-there) on two jobs.
+or `--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how
+to compare the file with llama.cpp and [how good it is](guide.md#how-good-the-model-is-there) on two
+jobs.
 
 <sub>The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>
