@@ -30,7 +30,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     if !path.ends_with(".frugl") {
         return build(
             path,
-            &program::load("build", path)?,
+            &program::forward("build", path)?,
             None,
             &[],
             Vec::new(),

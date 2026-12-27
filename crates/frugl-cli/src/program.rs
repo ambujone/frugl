@@ -53,6 +53,14 @@ pub fn load(cmd: &str, path: &str) -> Result<Graph, String> {
     text::parse(&source(path)?).map_err(|e| format!("{path}:{e}"))
 }
 
+/// The graph at `path` as [`load`] reads it, to be run without gradients:
+/// each `stop_gradient` passes its value through.
+pub fn forward(cmd: &str, path: &str) -> Result<Graph, String> {
+    let mut g = load(cmd, path)?;
+    g.pass_stop_gradients();
+    Ok(g)
+}
+
 /// Prints the warnings of the compiler for program `m`, read from `src` at
 /// `path`, and warns if its model sees what it has to guess.
 pub fn warn(path: &str, src: &str, m: &Module) {
