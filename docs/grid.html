@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make tomorrow hotter and watch the power demand. | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/grid.html">
+<meta name="description" content="A model of 124 KB forecasts the power demand of the 20 largest US grid operators with 47% less error than their own forecasts. It runs in this page.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/grid.html">
+<meta property="og:title" content="Make tomorrow hotter and watch the power demand.">
+<meta property="og:description" content="A model of 124 KB forecasts the power demand of the 20 largest US grid operators with 47% less error than their own forecasts. It runs in this page.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --line: #2e2e34; --axis: #5c5c64; --card: #19191d;
+    --ours: #f47230; --theirs: #3f8fe8; --link: #8fc1f7;
+    color-scheme: dark;
+  }
+  *, ::before, ::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 0 16px 48px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; text-wrap: balance; margin: 0; }
+  h1 { font-size: clamp(34px, 5.6vw, 60px); margin-top: 32px; }
+  h2 { font-size: clamp(26px, 4vw, 38px); margin: 56px 0 12px; }
+  p { margin: 8px 0; max-width: 70ch; }
+  .lede { font-size: 19px; color: #dcdce0; margin: 12px 0 24px; }
+  .muted { color: var(--muted); font-size: 15px; }
+  nav a { color: var(--fg); font-weight: 800; font-size: 24px; text-decoration: none; line-height: 60px; }
+  :focus-visible { outline: 3px solid var(--theirs); outline-offset: 2px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; }
+  label { font-weight: 600; font-size: 15px; }
+  select { display: block; margin-top: 4px; min-height: 44px; padding: 8px 12px; font: inherit; color: var(--fg);
+    background: var(--bg); border: 1px solid var(--axis); border-radius: 10px; }
+  .heat { flex: 1 1 260px; }
+  .heat input { display: block; width: 100%; height: 44px; margin: 4px 0 0; accent-color: var(--ours); }
+  .big { font-size: clamp(30px, 6vw, 48px); font-weight: 800; letter-spacing: -0.03em; line-height: 1.1; margin: 20px 0 0; }
+  svg { display: block; width: 100%; height: auto; margin-top: 12px; touch-action: pan-y; }
+  svg text { fill: var(--muted); font-size: 13px; }
+  .grid { stroke: var(--line); }
+  .curve { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 20px; list-style: none; padding: 0; margin: 12px 0 0; font-size: 15px; }
+  .key i { display: inline-block; width: 18px; height: 3px; margin-right: 8px; vertical-align: middle; }
+  .key b { font-variant-numeric: tabular-nums; }
+  pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; overflow-x: auto; font-size: 14px; }
+  table { border-collapse: collapse; margin-top: 12px; font-size: 15px; font-variant-numeric: tabular-nums; }
+  td, th { text-align: right; padding: 4px 14px 4px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
+  th:first-child { text-align: left; }
+  summary { cursor: pointer; margin-top: 12px; min-height: 32px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav><a href="./">frugl</a></nav>
+<main>
+<h1>Make tomorrow hotter and watch the power demand.</h1>
+<p class="lede">This model of 124 KB forecasts the demand of the 20 largest US grid operators with <b>2.3% error. Their own forecasts miss by 4.3%.</b> Its sister does it for 30 countries of Europe. Both run in this page.</p>
+<div class="card">
+  <div class="row">
+    <label>Place <select id="place"></select></label>
+    <label>Day <select id="day"></select></label>
+    <label class="heat">Hotter by <output id="by">0</output> <span id="degree">°F</span> <input id="more" type="range" min="-10" max="10" step="1" value="0"></label>
+  </div>
+  <p class="big" id="peak" aria-live="polite">Loading the model</p>
+  <p class="muted" id="what"></p>
+  <svg id="chart" viewBox="0 0 900 380" role="img" aria-label="Demand of each hour. The table below has the numbers."></svg>
+  <ul class="key" id="key"></ul>
+  <details><summary>The numbers</summary><table id="table"></table></details>
+</div>
+<p class="muted">The seven days are the ones around the highest demand of each place in a year that the model never saw. Each forecast uses only what was known in the morning of the day before, at 7:00 in the United States and at 8:00 in Europe. The hours are in standard time.</p>
+
+<h2>Train it on your own meters</h2>
+<p>The model is one readable program. You train it on a CPU, on the 20 grids or on a table of your own demand. The one for Europe takes places in Africa and much of the Americas too.</p>
+<pre><code>python3 examples/grid/grid.py fetch
+frugl train examples/grid/grid.frugl --save examples/grid/grid.safetensors
+python3 examples/grid/grid.py tomorrow</code></pre>
+<p><a href="https://github.com/ambujone/frugl/tree/main/examples/grid">The program, the data and the whole test</a>, also <a href="https://github.com/ambujone/frugl/tree/main/examples/europe">for Europe</a></p>
+<p class="muted">Demand and the operators' forecasts: US Energy Information Administration. Weather forecast: National Blend of Models, NOAA. Europe: <a href="https://energy-charts.info">Energy-Charts</a> (CC BY 4.0, from ENTSO-E) and the GFS of NOAA. The page has the weights in 8 bits and is within 0.2% of the program on average.</p>
+</main>
+</div>
+<script type="module">
+import { load } from "./grid.js";
+const $ = (id) => document.getElementById(id);
+const MW = new Intl.NumberFormat("en-US");
+const round = (v) => MW.format(Math.round(v / 10) * 10);
+const clock = (h) => `${h % 12 || 12} ${h < 12 ? "am" : "pm"}`;
+const date = (g, i) => new Date(Date.parse(g.first) + (g.day + i) * 864e5)
+  .toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+let places, at = null, wide = 900;           // the hour under the pointer and the width of the chart
+
+function draw() {
+  wide = $("chart").clientWidth < 600 ? 420 : 900;
+  const g = places[$("place").value], i = Number($("day").value), more = Number($("more").value);
+  const plain = g.forecast(i), now = more ? g.forecast(i, more) : plain, by = `${Math.abs(more)} ${g.degree} ${more > 0 ? "hotter" : "cooler"}`;
+  const lines = [
+    { name: "What happened", color: "var(--fg)", y: g.truth.slice(i * 24, i * 24 + 24) },
+    { name: "Operator's forecast", color: "var(--theirs)", y: g.operator.slice(i * 24, i * 24 + 24) },
+    { name: more ? "This model, for the real weather" : "This model", color: "var(--ours)", y: plain, dash: more ? "3 5" : "" },
+  ];
+  if (more) lines.push({ name: `This model, ${by}`, color: "var(--ours)", y: now });
+  const top = now.indexOf(Math.max(...now)), change = Math.max(...now) - Math.max(...plain);
+  $("by").textContent = more;
+  $("degree").textContent = g.degree;
+  $("peak").textContent = more ? `${change < 0 ? "−" : "+"}${round(Math.abs(change))} MW at the peak` : `${round(now[top])} MW at ${clock(top)}`;
+  $("what").textContent = more
+    ? `The peak goes from ${round(Math.max(...plain))} to ${round(now[top])} MW if the whole day is ${by}.`
+    : `The highest hour that the model forecasts for ${g.label}. Move the slider.`;
+
+  const all = lines.flatMap((l) => l.y), step = [1, 2, 5, 10, 20, 50].map((v) => v * 1000).find((v) => (Math.max(...all) - Math.min(...all)) / v < 7);
+  const low = Math.floor(Math.min(...all) / step) * step, high = Math.ceil(Math.max(...all) / step) * step;
+  const X = (h) => 70 + h * (wide - 95) / 23, Y = (v) => 345 - (v - low) / (high - low) * 325;
+  $("chart").setAttribute("viewBox", `0 0 ${wide} 380`);
+  let svg = "";
+  for (let v = low; v <= high; v += step) svg += `<path class="grid" d="M70 ${Y(v)}H${wide - 25}"/><text x="60" y="${Y(v) + 4}" text-anchor="end">${MW.format(v)}</text>`;
+  for (let h = 0; h < 24; h += wide < 600 ? 6 : 3) svg += `<text x="${X(h)}" y="370" text-anchor="middle">${clock(h)}</text>`;
+  if (at !== null) svg += `<path d="M${X(at)} 20V345" stroke="var(--axis)"/>`;
+  for (const l of lines) {
+    svg += `<path class="curve" style="stroke:${l.color}" stroke-dasharray="${l.dash ?? ""}" d="M${l.y.map((v, h) => `${X(h)} ${Y(v)}`).join("L")}"/>`;
+    if (at !== null) svg += `<circle cx="${X(at)}" cy="${Y(l.y[at])}" r="4.5" style="fill:${l.color};stroke:var(--card);stroke-width:2"/>`;
+  }
+  $("chart").innerHTML = svg;
+  const sign = (l) => l.dash ? `repeating-linear-gradient(90deg, ${l.color} 0 4px, transparent 4px 7px)` : l.color;
+  $("key").innerHTML = lines.map((l) => `<li><i style="background:${sign(l)}"></i>${l.name}${at === null ? "" : ` <b>${round(l.y[at])}</b>`}</li>`).join("")
+    + (at === null ? "<li>MW, hour by hour</li>" : `<li>MW at ${clock(at)}</li>`);
+  $("table").innerHTML = `<tr><th scope="col">Hour</th>${lines.map((l) => `<th scope="col">${l.name}</th>`).join("")}</tr>`
+    + now.map((_, h) => `<tr><th scope="row">${clock(h)}</th>${lines.map((l) => `<td>${round(l.y[h])}</td>`).join("")}</tr>`).join("");
+}
+
+function days() {
+  const g = places[$("place").value];
+  $("day").innerHTML = Array.from({ length: 7 }, (_, i) => `<option value="${i}"${i === 3 ? " selected" : ""}>${date(g, i)}</option>`).join("");
+  draw();
+}
+
+const chart = $("chart");
+chart.onpointermove = (e) => {
+  const box = chart.getBoundingClientRect(), h = Math.round(((e.clientX - box.left) / box.width * wide - 70) / (wide - 95) * 23);
+  at = Math.min(23, Math.max(0, h));
+  draw();
+};
+chart.onpointerleave = () => { at = null; draw(); };
+$("place").onchange = days;
+$("day").onchange = $("more").oninput = draw;
+window.onresize = () => { if (places) draw(); };
+
+fetch("grid.json").then((reply) => {
+  if (!reply.ok) throw new Error(`grid.json: ${reply.status}`);
+  return reply.json();
+}).then((file) => {
+  places = file.flatMap(load);
+  let i = 0;
+  $("place").innerHTML = file.map((m) => `<optgroup label="${m.group}">${m.grids.map((g) => `<option value="${i++}">${g.label}</option>`).join("")}</optgroup>`).join("");
+  days();
+}).catch((error) => {
+  $("peak").textContent = "The model did not load. Reload the page to try again.";
+  console.error(error);
+});
+</script>
+</body>
+</html>
