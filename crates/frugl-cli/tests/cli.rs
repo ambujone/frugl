@@ -5142,6 +5142,19 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     let store = "  store     bf16 for params;\n  allow     store bf16 for activations, store int8 for optimizer;\n}";
     assert!(src.contains(store), "{src}");
     assert!(frugl(&["check", &whole]).status.success());
+    // ZAYA1.5 has a `store` line for the weights that q4 would round too much.
+    let zaya = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../frugl-train/tests/zaya_config.json"
+    );
+    let run = frugl(&["new", zaya, "-o", &path("zaya.frugl"), "--weights", "bf16"]);
+    assert!(!run.status.success());
+    let e = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        e.contains("needs some weights in more than 4 or 8 bits"),
+        "{e}"
+    );
+    assert!(!Path::new(&path("zaya.frugl")).exists());
 
     // Weights split across several files load from their index.
     std::fs::write(path("model.safetensors.index.json"), "{}").unwrap();
