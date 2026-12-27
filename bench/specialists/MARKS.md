@@ -112,7 +112,6 @@ script ran again with `FRUGL` set and nothing else changed.
 | 3 | five of five seeds | five |
 | 5 | no later value in an input | `examples/grid/test_grid.py` passes |
 
-
 ## The third job: the power use of European countries
 
 Written on 2026-12-27 before any of its data was read. It takes the place of the
@@ -136,6 +135,20 @@ files, about 2.25 bits a byte in a first look).
 - The program is that of the grid job with other sizes. The settings may change on
   the validation year only.
 
+Settled before the opening, on the validation year:
+
+- **Countries.** 30 of the 33 that Energy-Charts serves. Ireland (88.9% of the
+  hours with a forecast), Cyprus and the United Kingdom miss the 90%.
+- **Model.** `examples/europe/europe.frugl` as committed, the grid program with 96
+  hidden numbers and 12,000 steps, seeds 0 to 4.
+- **Trees.** The best of eight settings: 255 leaves, L1, 1,200 rounds.
+- On that year, as the mean over the countries: last week 7.26%, ridge 3.73%, trees
+  3.50%, operators 4.48%, operators without their mean miss of 28 days 3.53%, the
+  model 3.03% (seed 0).
+- A fix on the way: `clean` in `grid.py` kept an hour of the day frozen for good if
+  its first value was broken. It now counts for each hour. No row of the grid job
+  changed.
+
 ## The snippet job, before its sealed half is opened
 
 - **Job.** Name the language, one of 25, of 3 to 8 lines with 40 to 280
@@ -151,3 +164,18 @@ files, about 2.25 bits a byte in a first look).
 - **Published method.** Code Language ID, INT8, created 2026-12-20, 307,549,465
   weights, 369 MB, Apache-2.0, run on the same snippets.
 - **Marks.** Those above, in five of five seeds.
+
+### STOP for the snippet job, before its sealed half was opened
+
+On the open half of 2026 (3,125 snippets of other repositories):
+
+| | Right |
+|---|---|
+| Logistic regression on n-grams, 3.1 million features for each language | 92.0% |
+| A model in frugl, 1.6 million weights, 8,000 steps, seed 0 | 91.0% |
+| Code Language ID, INT8, 369 MB | 89.7% |
+| Magika 1.0.3 | 66.9% |
+| The language detection of VS Code | 51.4% |
+
+The frugl model beats the published one but not the simple one, so mark 1 cannot
+hold. The sealed half stays closed.
