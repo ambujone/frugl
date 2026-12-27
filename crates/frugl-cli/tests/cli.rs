@@ -13595,6 +13595,15 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
     assert!(e.contains("names pictures and model reads none"), "{e}");
     std::fs::write(dir.join("model/config.json"), &config).unwrap();
 
+    // A text with a column of attachments is still a text.
+    let mail = |i: usize| format!("Text {i} costs {i}.,{i},{}\n", ["", "a.png"][i / 19]);
+    let mails: String = (0..20).map(mail).collect();
+    std::fs::write(dir.join("mail.csv"), format!("text,total,file\n{mails}")).unwrap();
+    let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+    run.args(["new", "mail.csv", "--job", "fields", "--model", "model"]);
+    let texts = stdout(run.args(["-o", "mail"]).current_dir(&dir).output().unwrap());
+    assert!(texts.contains("the text from \"text\""), "{texts}");
+
     let said = stdout(new(&[&model[..], &["--steps", "5"]].concat()));
     for part in [
         "the picture from \"file\", the fields from \"total\" and \"shop\".",
@@ -13616,6 +13625,7 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
     if have_cc() {
         let trained = train_as_told(&dir, &said, "");
         assert!(trained.contains("score it: "), "{trained}");
+        assert!(!trained.contains("frugl predict"), "{trained}");
         let score = command_of(&said, "score");
         let scored = paste(&dir, &format!("{score} -o rows.jsonl"));
         assert!(scored.contains("0 of 4 right"), "{scored}");

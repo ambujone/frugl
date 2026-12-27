@@ -961,8 +961,15 @@ fn saved_next(
         t.sources[0].1,
         frugl_train::Source::Tokens(_) | frugl_train::Source::Columns(_)
     );
+    // `frugl predict` answers only texts.
+    let shown = match &t.sources[0].1 {
+        frugl_train::Source::Chats(c) => {
+            (c.conversations.iter()).any(|c| c.messages.iter().any(|m| !m.pictures.is_empty()))
+        }
+        _ => false,
+    };
     match score::can_score(t, m) && (text || !written) {
-        true if written => format!(
+        true if written && !shown => format!(
             "score it: {}\nlet it answer a file of new texts: {} new.txt -o answers.csv\n{next}",
             command("score"),
             command("predict")
