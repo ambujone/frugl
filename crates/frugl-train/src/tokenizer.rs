@@ -348,9 +348,11 @@ impl Tokenizer {
     /// `<|end_of_text|>`, `<|eom_id|>` or `<|eot_id|>`. Llama 2's starts
     /// with `<s>` and ends with `</s>`. Gemma's starts with `<bos>` and
     /// ends with `<eos>` or `<end_of_turn>`, and its `<s>` is HTML's.
-    /// The post-processor may put tokens around a prompt: `ByteLevel` puts
-    /// none and `TemplateProcessing` puts the special tokens of its
-    /// `single` template, also inside a `Sequence`.
+    /// DeepSeek's starts with `<｜begin▁of▁sentence｜>` and ends with
+    /// `<｜end▁of▁sentence｜>`. The post-processor may put
+    /// tokens around a prompt: `ByteLevel` puts none and `TemplateProcessing`
+    /// puts the special tokens of its `single` template, also inside a
+    /// `Sequence`.
     pub fn parse_json(text: &[u8]) -> Result<Tokenizer, String> {
         let unsupported = |what: &str| {
             format!(
@@ -651,10 +653,15 @@ impl Tokenizer {
         } else if let Some(eot) = added_id("<|end_of_text|>") {
             // Granite's, which both starts and ends a document.
             (eot, vec![eot])
+        } else if let (Some(start), Some(end)) = (
+            added_id("<｜begin▁of▁sentence｜>"),
+            added_id("<｜end▁of▁sentence｜>"),
+        ) {
+            (start, vec![end])
         } else {
             return Err(unsupported(
                 "no added token `<|endoftext|>`, `<|end_of_text|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
-                 `<s>` and `</s>`, or `<bos>` and `<eos>`",
+                 `<s>` and `</s>`, `<bos>` and `<eos>`, or DeepSeek's",
             ));
         };
 
@@ -3117,6 +3124,16 @@ mod tests {
         );
     }
 
+    /// DeepSeek's names for the tokens around a document.
+    #[test]
+    fn a_deepseek_tokenizer_json_starts_and_ends_with_its_own_tokens() {
+        let end = r#"}, {"id": 13, "content": "<｜end▁of▁sentence｜>", "special": true}],"#;
+        let text = (json("bytes").replace("<|endoftext|>", "<｜begin▁of▁sentence｜>"))
+            .replacen("}],", end, 1);
+        let tk = Tokenizer::parse_json(text.as_bytes()).unwrap();
+        assert_eq!((tk.start, &tk.stops[..]), (0, &[13][..]));
+    }
+
     /// Llama 3's tokenizer splits words by its own pattern, takes a word
     /// that is a token as it is and has no end-of-text token.
     #[test]
@@ -3228,7 +3245,7 @@ mod tests {
                 r#""content": "<|endoftext|>""#,
                 r#""content": "<s>""#,
                 "no added token `<|endoftext|>`, `<|end_of_text|>`, `<|begin_of_text|>` and `<|end_of_text|>`, \
-                 `<s>` and `</s>`, or `<bos>` and `<eos>`",
+                 `<s>` and `</s>`, `<bos>` and `<eos>`, or DeepSeek's",
             ),
             (
                 r#""ignore_merges": false"#,
