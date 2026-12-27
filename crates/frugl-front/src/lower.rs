@@ -511,6 +511,12 @@ impl<'a> Lowerer<'a> {
                 "a batch, write one of its tensors, as in `batch.{}`",
                 fields.first().map_or("step", |f| &f.0)
             ),
+            // Outside a function, as in the loss, `let` cannot be written.
+            Val::Many(vs) if self.calls.is_empty() => format!(
+                "{} values, name each with `let {} = ...;` in a function of your own and call it here",
+                vs.len(),
+                names(vs.len())
+            ),
             Val::Many(vs) => format!(
                 "{} values, name each, as in `let {} = ...;`",
                 vs.len(),

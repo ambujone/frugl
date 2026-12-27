@@ -76,3 +76,21 @@ fn a_call_passes_its_values_on() {
     let g = "fn g(x: f32[4]) -> f32[4] {\n  let y, s = f(x);\n  return y * s;\n}\n";
     compile(&format!("{TWO}{f}{g}")).unwrap();
 }
+
+/// The loss cannot name values with `let`, so the error says where to.
+#[test]
+fn the_loss_names_values_in_a_function() {
+    let src = "const V = 8;\nmodel M { param w: f32[V, V] = normal(0.1); }\n\
+               fn f(m: M, idx: i32[2, 4]) -> f32[2, 4, V], f32[] {\n  \
+               let x = m.w[idx];\n  return x, mean(x * x);\n}\n\
+               train t {\n  model M;\n  data train = tokens(\"a.txt\", 2, 4);\n  \
+               loss mean(cross_entropy(f(model, batch.idx), batch.tgt));\n  \
+               optimizer AdamW(lr = 1e-3);\n  steps 2;\n}\n";
+    let e = &compile(src).expect_err(src)[0];
+    assert_eq!(line_col(src, e.span.lo as usize), (10, 27));
+    assert_eq!(
+        e.message,
+        "expected a tensor, got 2 values, name each with `let a, b = ...;` in a function \
+         of your own and call it here"
+    );
+}
