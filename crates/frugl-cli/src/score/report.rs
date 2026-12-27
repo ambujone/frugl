@@ -29,6 +29,9 @@ const JUDGED: usize = 5;
 /// How likely it may be by luck that a label or the empty fields do so badly.
 const BAD_LUCK: f64 = 0.01;
 
+/// What the report has in place of the answer to a question that was not asked.
+pub const UNASKED: &str = "(not asked)";
+
 /// The most characters of an answer in the report.
 const WIDTH: usize = 60;
 
@@ -45,6 +48,8 @@ pub struct Row {
     /// The answer that counting words gives it and how far that is ahead of the
     /// next one, if the answers are a few that come again.
     pub words: Option<(String, f64)>,
+    /// The answer of the last version, if it was asked and did not learn it.
+    pub last: Option<String>,
     /// How sure the model is of its answer, from 0 to 1, if it was asked for
     /// that.
     pub sure: Option<f64>,
@@ -69,8 +74,12 @@ impl Row {
         let sure = self
             .sure
             .map_or(String::new(), |s| format!(r#","sure":{s}"#));
+        let last = (self.last.as_ref()).map_or(String::new(), |a| {
+            let ok = self.is_right(&self.last);
+            format!(r#","last":{},"last_correct":{ok}"#, quote(a))
+        });
         format!(
-            r#"{{"line":{},"question":{},"right":{},"given":{},"correct":{}{sure},"untrained":{},"untrained_correct":{},"in_training":{}}}"#,
+            r#"{{"line":{},"question":{},"right":{},"given":{},"correct":{}{sure}{last},"untrained":{},"untrained_correct":{},"in_training":{}}}"#,
             self.line,
             quote(&self.question),
             quote(&self.right),
@@ -242,6 +251,79 @@ pub fn exported(rights: &[&str], [ours, theirs]: [&[String]; 2], file: &str, ggu
         s += "\nThat is worse by more than luck. ";
         s += LARGER;
     }
+    s
+}
+
+/// The answers of `rows` next to those of the last version in the folder
+/// `dir`: which of its mistakes are gone, which are still there and which are
+/// new.
+pub fn against(rows: &[Row], dir: &str) -> String {
+    let mut both: Vec<&Row> = (rows.iter())
+        .filter(|r| r.last.is_some() && !r.in_training)
+        .collect();
+    let learned = rows.len() - both.len();
+    // A question that comes again shows nothing more and counts once.
+    let mut seen = HashSet::new();
+    both.retain(|r| seen.insert(super::same_question(&r.question)));
+    let n = both.len();
+    let mut s = String::new();
+    if learned > 0 {
+        s = format!(
+            "One of the two versions learned {learned} of the {} test questions, so those say \
+             nothing here. `frugl new DATA --last {}` keeps every row on its side.\n",
+            rows.len(),
+            crate::shell_arg(dir)
+        );
+    }
+    if n == 0 {
+        return s;
+    }
+    let now: Vec<bool> = both.iter().map(|r| r.is_right(&r.given)).collect();
+    let before: Vec<bool> = both.iter().map(|r| r.is_right(&r.last)).collect();
+    let which = |was: bool, is: bool| -> Vec<&Row> {
+        let all = both.iter().zip(before.iter().zip(&now));
+        (all.filter(|(_, (b, a))| (**b, **a) == (was, is)))
+            .map(|(r, _)| *r)
+            .collect()
+    };
+    let (fixed, new, still) = (which(false, true), which(true, false), which(false, false));
+    s += &format!(
+        "Next to the last version in {dir}: {} of {n} right now and {} before\n\
+         Old mistakes: {} fixed and {} still there. New mistakes: {}.\n",
+        count(&now),
+        count(&before),
+        fixed.len(),
+        still.len(),
+        new.len()
+    );
+    for (what, some) in [("new", new), ("still there", still)] {
+        for r in some.iter().take(SHOWN) {
+            let given = r.given.as_deref().map_or(UNASKED.into(), brief);
+            s += &format!(
+                "  {what}: {}\n    right: {}, before: {}, now: {given}\n",
+                brief(&r.question),
+                brief(&r.right),
+                brief(r.last.as_deref().unwrap_or_default())
+            );
+        }
+        if some.len() > SHOWN {
+            s += &format!("  and {} more. -o FILE writes all\n", some.len() - SHOWN);
+        }
+    }
+    let ((lead_now, need), (lead_before, least)) = (lead(&now, &before), lead(&before, &now));
+    s += &match lead_now {
+        1.. if lead_now >= need => {
+            format!("The new version has {lead_now} more right. That is more than luck.\n")
+        }
+        1.. => format!(
+            "The new version has {lead_now} more right. That can be luck: on these questions it \
+             takes a lead of {need} or more.\n"
+        ),
+        _ if lead_before >= least => format!(
+            "The new version has {lead_before} fewer right. That is more than luck, so keep {dir}.\n"
+        ),
+        _ => format!("The new version is no better on these questions, so keep {dir}.\n"),
+    };
     s
 }
 
@@ -769,11 +851,7 @@ fn write_answers<'a>(s: &mut String, rows: impl Iterator<Item = &'a Row>) -> std
         writeln!(s, "  question: {}", brief(&r.question))?;
         writeln!(s, "  right:    {}", brief(&r.right))?;
         let given = r.given.as_deref();
-        writeln!(
-            s,
-            "  given:    {}",
-            given.map_or("(not asked)".into(), brief)
-        )?;
+        writeln!(s, "  given:    {}", given.map_or(UNASKED.into(), brief))?;
     }
     Ok(())
 }
@@ -838,6 +916,48 @@ mod tests {
         assert_eq!(of(5, 19).lines().count(), 1);
     }
 
+    /// `now` and `before` have a letter for each question: `y` for a right
+    /// answer, `n` for a wrong one and `-` for a question that was learned.
+    fn versions(now: &str, before: &str) -> String {
+        let rows: Vec<Row> = (now.chars().zip(before.chars()).enumerate())
+            .map(|(i, (now, before))| {
+                let answer = |c| if c == 'y' { "a" } else { "b" };
+                let mut r = row(i + 1, "a", answer(now), "");
+                r.last = (before != '-').then(|| answer(before).to_string());
+                r
+            })
+            .collect();
+        against(&rows, "old")
+    }
+
+    #[test]
+    fn says_which_mistakes_are_gone_and_which_are_new() {
+        let s = versions("yyyyyyynn", "nnnnnnyyn");
+        assert_eq!(
+            s,
+            "Next to the last version in old: 7 of 9 right now and 2 before\n\
+             Old mistakes: 6 fixed and 1 still there. New mistakes: 1.\n  \
+             new: q8\n    right: a, before: a, now: b\n  \
+             still there: q9\n    right: a, before: b, now: b\n\
+             The new version has 5 more right. That can be luck: on these questions it takes a \
+             lead of 7 or more.\n"
+        );
+        assert!(versions("yyyyy", "nnnnn").ends_with("5 more right. That is more than luck.\n"));
+        let worse = versions("nnnnnn", "yyyyyy");
+        assert!(worse.contains("and 1 more. -o FILE writes all"), "{worse}");
+        assert!(worse.ends_with("6 fewer right. That is more than luck, so keep old.\n"));
+        assert!(versions("yn", "ny").ends_with("no better on these questions, so keep old.\n"));
+        let learned = versions("yy", "-n");
+        assert!(learned.starts_with("One of the two versions learned 1 of the 2 "));
+        assert!(learned.contains(" 1 of 1 right now and 0 before\n"));
+        assert!(!versions("yy", "--").contains("Next to"));
+        let mut again: Vec<Row> = (1..=5).map(|i| row(i, "a", "a", "")).collect();
+        for r in &mut again {
+            (r.question, r.last) = ("the same".into(), Some("b".into()));
+        }
+        assert!(against(&again, "old").contains(" 1 of 1 right now and 0 before\n"));
+    }
+
     #[test]
     fn compares_the_words_of_sentences() {
         let right = ["Arr, sail to the port in the south, matey."; 4];
@@ -863,6 +983,7 @@ mod tests {
             given: Some(given.into()),
             untrained: Some(untrained.into()),
             words: None,
+            last: None,
             sure: None,
             in_training: false,
             near: false,
