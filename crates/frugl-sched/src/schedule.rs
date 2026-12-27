@@ -781,9 +781,9 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     let target = if target.cuda() { Target::Cuda } else { target };
     check_dtypes(g, target)?;
     if target == Target::Gpu && g.nodes.iter().any(|n| matches!(n.op, Op::Conv2d { .. })) {
-        // Its kernels are plain loops, but no one has run them on Metal.
+        // Its kernels are plain loops, but no one has run them on Metal or Vulkan.
         return Err(SchedError(
-            "`conv2d` does not run on Metal yet: use `--backend c`".into(),
+            "`conv2d` does not run on Metal and Vulkan yet: use `--backend c`".into(),
         ));
     }
     let Gemms {

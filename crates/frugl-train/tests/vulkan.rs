@@ -4,7 +4,9 @@
 //! card. They pass with a note where there is no Vulkan driver, unless
 //! `FRUGL_REQUIRE_VULKAN=1` is set.
 
-use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer, check_vulkan};
+use frugl_train::{
+    COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Trainer, Weights, check_vulkan,
+};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");
@@ -102,4 +104,65 @@ fn tiny_is_close_to_the_interpreter() {
     assert_eq!(got.1.env.states, again.1.env.states);
     let worst = close("tiny", &got.0, &interp(&t, &o), 1e-4);
     eprintln!("50 steps, two runs identical: max relative loss error {worst:.1e}");
+}
+
+/// Training next to frozen weights, as LoRA does, in each type that they are
+/// stored in.
+#[test]
+fn frozen_weights_train_close_to_the_interpreter() {
+    if !can_run() {
+        return;
+    }
+    for d in ["bf16", "f16", "q8", "q4"] {
+        let store = format!("  freeze    wte, qkv_w;\n  store     {d} for frozen;\n  steps ");
+        let mut edits = SMALL.to_vec();
+        // A block of q8 and q4 has 32 values.
+        edits[0].1 = "const C = 32;";
+        edits.push(("  steps ", &store));
+        let t = trainer(TINY, &edits);
+        let o = RunOptions::new(20, 0);
+        let worst = close(d, &vulkan(&t, &o).0, &interp(&t, &o), 1e-4);
+        eprintln!("frozen in {d}: max relative loss error {worst:.1e}");
+    }
+}
+
+/// A run that saves, stops and goes on gives the bits of one that does not,
+/// and text from its checkpoint is the text of the C code.
+#[test]
+fn a_run_resumes_exactly_and_samples_as_c_does() {
+    if !can_run() {
+        return;
+    }
+    let t = trainer(TINY, &SMALL);
+    let whole = vulkan(&t, &RunOptions::new(50, 4));
+    let opts = COptions::default();
+    let step = t.build_native(&opts, Device::Vulkan, || {}).unwrap();
+    let path = std::env::temp_dir().join(format!("frugl-vulkan-{}.ck", std::process::id()));
+    let mut first = t.train_c(&step, RunOptions::new(30, 4), |_| {}).unwrap();
+    first.save(&path, 30).unwrap();
+    drop(first);
+    let ck = Checkpoint::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let params = ck.params.clone();
+    let o = RunOptions {
+        resume: Some(ck),
+        ..RunOptions::new(20, 4)
+    };
+    let rest = vulkan(&t, &o);
+    assert_eq!(rest.0[..], whole.0[30..]);
+    assert_eq!(rest.1.env.params, whole.1.env.params);
+    assert_eq!(rest.1.env.states, whole.1.env.states);
+    for weights in [Weights::F32, Weights::Bf16, Weights::F16] {
+        let [card, c] = [Device::Vulkan, Device::Cpu].map(|device| {
+            let sampler = t.build_sampler(&opts, device, weights, || {}).unwrap();
+            let s = Sampling {
+                prompt: "mary ".into(),
+                tokens: 20,
+                temperature: 0.0,
+                seed: 0,
+            };
+            t.sample_from(&sampler, params.clone(), &s).unwrap()
+        });
+        assert_eq!(card, c, "{weights:?}");
+    }
 }
