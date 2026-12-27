@@ -36,3 +36,41 @@ A protocol fault is one of these:
 
 A mark that is missed ends the claim. It is not measured again with other
 settings.
+
+## The results
+
+Measured on December 27, 2026 at the commit "docs: say what a coding agent gets
+in exact words" with `run.py --runs 20 --at-once 4`, the versions in [README.md](README.md) and a
+context of 32,768 tokens. A script wrote the replies in place of a model. The
+template is that of Qwen 3.5. Tokens are counted with the tokenizer of Sico-GUI
+0.8B, which was created on December 4, 2026.
+
+| Mark | Result | |
+|---|---|---|
+| Ten tool calls | 21 of 22 clients 20 of 20 times, Qwen Code 0 of 20 | missed |
+| Prompt cache | Claude Code: 13,099 tokens in the second request, 38 computed, none of the 12,991 before twice | passed |
+| Schema | 4,460 of 4,460 calls fit, checked by Python's jsonschema | passed |
+| One line | [docs/coding-agents.md](../../docs/coding-agents.md) | passed |
+| Proof | `replays_the_agents` | passed |
+
+The claim ends here. Qwen Code made its ten calls in each run, but it also asks
+for `/props` to learn the size of the context, which frugl refused with 404. A
+request that is refused is a fault by the list above. Since then `/v1/models`
+gives that size as `max_model_len` and Qwen Code no longer asks for `/props`. With
+that change it finished 20 of 20 times, which does not count for the mark.
+
+An earlier try of the same commit ended in its round 19 of 20, when the disk was
+full. Its 18 whole rounds gave the same result for each client.
+
+The other agents with a prompt of 5,000 tokens or more, each with its second
+request of a session:
+
+| Client | Prompt | Computed |
+|---|---|---|
+| Codex | 8,325 | 72 |
+| OpenCode | 7,631 | 109 |
+| Qwen Code | 9,075 | 31 |
+| Crush | 6,095 | 56 |
+
+Without the cache the whole prompt is computed each time. That number is worked
+out, since frugl has no switch that turns the cache off.
