@@ -10488,7 +10488,7 @@ fn a_busy_hub_is_asked_again() {
         .unwrap();
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.success(), "{err}");
-    let wait = "  the server is busy, so frugl goes on in 20 seconds\n";
+    let wait = "  the server is busy, so frugl goes on in 5 seconds\n";
     assert!(err.contains(wait), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

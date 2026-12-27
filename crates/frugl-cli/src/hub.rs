@@ -1165,15 +1165,18 @@ const RETRIES: u32 = 3;
 const STALL: Duration = Duration::from_secs(10);
 const PATIENT: Duration = Duration::from_secs(60);
 
+/// The seconds before a busy server is asked again, one for each try.
+const WAITS: [u64; RETRIES as usize] = [5, 35, 80];
+
 /// Whether the answer `http` asks for a break, as Hugging Face does after many
-/// downloads from one network, or the server has a short problem. Then this waits, each time longer, and counts it
-/// in `tries`.
+/// downloads from one network, or the server has a short problem. Then this
+/// waits, each time longer, and counts it in `tries`.
 fn waits(http: &str, tries: &mut u32) -> bool {
     if !matches!(http, "429" | "500" | "502" | "503" | "504") || *tries == RETRIES {
         return false;
     }
+    let seconds = WAITS[*tries as usize];
     *tries += 1;
-    let seconds = 20 * u64::from(*tries);
     eprintln!("  the server is busy, so frugl goes on in {seconds} seconds");
     std::thread::sleep(Duration::from_secs(seconds));
     true
