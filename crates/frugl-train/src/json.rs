@@ -23,7 +23,21 @@ impl Json {
     /// Parses `text`, which must hold one JSON value and nothing else but
     /// whitespace.
     pub fn parse(text: &[u8]) -> Result<Json, String> {
-        let mut p = Parser { s: text, at: 0 };
+        Json::read(text, false)
+    }
+
+    /// As [`Json::parse`], for what a model wrote: of a member that comes
+    /// twice the last one counts, as in JavaScript and Python.
+    pub(crate) fn parse_reply(text: &[u8]) -> Result<Json, String> {
+        Json::read(text, true)
+    }
+
+    fn read(text: &[u8], twice: bool) -> Result<Json, String> {
+        let mut p = Parser {
+            s: text,
+            at: 0,
+            twice,
+        };
         let v = p.value(0)?;
         p.space();
         if p.at != text.len() {
@@ -173,6 +187,8 @@ pub fn quote(s: &str) -> String {
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,
+    /// Whether the last of the members with one name counts.
+    twice: bool,
 }
 
 impl Parser<'_> {
@@ -218,7 +234,10 @@ impl Parser<'_> {
                 loop {
                     self.space();
                     let name = self.string()?;
-                    if !names.insert(name.clone()) {
+                    let known = !names.insert(name.clone());
+                    if known && self.twice {
+                        members.retain(|m| m.0 != name);
+                    } else if known {
                         return Err(self.err(&format!("the name {} is given twice", quote(&name))));
                     }
                     if !self.eat(b':') {
