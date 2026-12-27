@@ -2665,7 +2665,8 @@ frugl score mail --wrong 5
 - The promise is about the share over many new texts. A short list can have a few more wrong answers
   by chance.
 - With too few rows it says `Not enough data`, about how many rows it takes, and sends every text to
-  a person. For 5 of 100 it takes 90 or more rows without a wrong answer.
+  a person. For 5 of 100 it takes 90 or more kept rows without a wrong answer, so a file of about 900
+  rows, as frugl keeps a tenth back. With fewer give it more labelled rows with `--test FILE`.
 - `Counting words` is the same promise for the plain method that needs no model.
 - `--sort NEW.csv -o SORTED.csv` sorts new texts by the cut-off. `frugl predict` gives every text its
   label, sure or not. `--text COLUMN` names the column with the texts. A text that is empty or too
