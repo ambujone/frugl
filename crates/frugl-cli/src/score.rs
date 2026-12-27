@@ -3,7 +3,9 @@
 //! always giving the most common answer and to counting words.
 
 pub mod choices;
+mod machine;
 mod near;
+mod page;
 mod report;
 mod sure;
 mod table;
@@ -23,6 +25,7 @@ use frugl_train::{
     Chats, Conversation, End, Message, Params, Role, RunOptions, Source, Stop, Template,
     TokenSampling, Trainer, Weights, last_learned, question_and_answer,
 };
+use page::{Facts, Measured, Page};
 use report::{Report, Row};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -80,6 +83,9 @@ impl<'a> Files<'a> {
 struct Options<'a> {
     load: &'a Path,
     out: Option<&'a Path>,
+    page: Option<&'a Path>,
+    /// The answers of another tool.
+    other: Option<&'a Path>,
     untrained: bool,
     /// How many of 100 answers that it gives alone may be wrong, if the
     /// report says how many those are.
@@ -173,11 +179,14 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     o.temperature = 0.0;
     let (mut test, mut out, mut untrained, mut wrong) = (None, None, true, None);
     let (mut sort, mut text) = (None, None);
+    let (mut page, mut other) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--test" => test = Some(Path::new(rest.next().ok_or("--test needs a file")?)),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
+            "--page" => page = Some(Path::new(rest.next().ok_or("--page needs a file")?)),
+            "--other" => other = Some(Path::new(rest.next().ok_or("--other needs a file")?)),
             "--no-untrained" => untrained = false,
             "--wrong" => wrong = Some(of_100(rest.next())?),
             "--sort" => sort = Some(rest.next().ok_or("--sort needs a file of new texts")?),
@@ -208,15 +217,38 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         }
         (Some(sort), ..) => Some(Texts::open(sort, text.map(String::as_str), &table::ADDED)?),
     };
-    if let Some(out) = out {
-        let mut read = vec![load, files.asked()];
-        read.extend(sort.map(Path::new));
-        check_output("-o", out, (path, m), &o, &read)?;
-        check_writable(out)?;
+    for (option, out) in [("-o", out), ("--page", page)] {
+        if let Some(out) = out {
+            let mut reads = vec![load, files.asked()];
+            reads.extend(other);
+            reads.extend(sort.map(Path::new));
+            check_output(option, out, (path, m), &o, &reads)?;
+            check_writable(out)?;
+        }
+    }
+    if let (Some(out), Some(page)) = (out, page)
+        && (place(out) == place(page) || frugl_train::same_file(out, page))
+    {
+        return Err("-o and --page name the same file, so give each its own".into());
+    }
+    if page.is_some() && sort.is_some() {
+        return Err(
+            "--sort writes a table of new texts and --page shows the test, so run them one after \
+             the other"
+                .into(),
+        );
+    }
+    if page.is_some() && files.test.is_none() {
+        return Err(format!(
+            "--page needs questions that the model did not learn from and {path} keeps none back. \
+             Give them with --test FILE"
+        ));
     }
     let opts = Options {
         load,
         out,
+        page,
+        other,
         untrained,
         wrong,
         new: new.as_ref(),
@@ -333,6 +365,74 @@ fn pairs_of(chats: &[Conversation], path: &Path) -> Result<Vec<Pair>, String> {
         .collect()
 }
 
+/// Where the file `path` is or will be.
+fn place(path: &Path) -> Option<PathBuf> {
+    let dir = crate::dir_of(path).canonicalize().ok()?;
+    Some(dir.join(path.file_name()?))
+}
+
+/// Fails if a page is asked for and all of `pairs` are questions of the
+/// training file, before the model takes its time.
+fn has_new(pairs: &[Pair], train: &[Pair], files: &Files, opts: &Options) -> Result<(), String> {
+    let known: HashSet<String> = train.iter().map(|p| same_question(&p.question)).collect();
+    let new = |p: &Pair| !known.contains(&same_question(&p.question));
+    match opts.page.is_none() || pairs.iter().any(new) {
+        true => Ok(()),
+        false => Err(format!(
+            "every question of {} is also in {}, so a page would show no test. Give questions \
+             that are not in that file with --test FILE",
+            files.asked().display(),
+            files.train.display()
+        )),
+    }
+}
+
+/// The answers of the other tool, `theirs` of the file `path`, to `pairs`, the
+/// questions of the file `asked`.
+fn answers_to(
+    pairs: &[Pair],
+    theirs: Vec<Pair>,
+    path: &Path,
+    asked: &Path,
+) -> Result<Vec<String>, String> {
+    let mut answers: HashMap<String, Pair> = HashMap::new();
+    for p in theirs {
+        let question = same_question(&p.question);
+        match answers.get(&question) {
+            Some(q) if meaning(&q.right) != meaning(&p.right) => {
+                return Err(format!(
+                    "{}: lines {} and {} have two answers to the same question. Leave one of them \
+                     out",
+                    path.display(),
+                    q.line,
+                    p.line
+                ));
+            }
+            Some(_) => {}
+            None => {
+                answers.insert(question, p);
+            }
+        }
+    }
+    (pairs.iter())
+        .map(|p| {
+            answers
+                .get(&same_question(&p.question))
+                .map(|q| q.right.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "{} has no answer to the question on line {} of {}: {:?}. Add it with the \
+                     answer of the other tool, or with the answer `none` if it gave none",
+                        path.display(),
+                        p.line,
+                        asked.display(),
+                        one_line(&p.question).chars().take(60).collect::<String>()
+                    )
+                })
+        })
+        .collect()
+}
+
 /// Whether `path` is a table with a question and its answer in each row.
 fn is_table(path: &Path) -> bool {
     (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("csv"))
@@ -401,20 +501,43 @@ const BEFORE: &str = "the model before training";
 
 /// Asks the trained model with `ask`, and the one before training unless
 /// `opts` says not to.
-fn ask_both<R>(
+fn ask_both(
     t: &Trainer,
     m: &Module,
     files: &Files,
     opts: &Options,
-    ask: impl Fn(Params, &'static str) -> Result<Vec<R>, String>,
-) -> Result<(Vec<R>, Option<Vec<R>>), String> {
+    ask: impl Fn(Params, &'static str) -> Result<Replies, String>,
+) -> Result<Both, String> {
     // One model is in memory at a time.
     let given = ask(open_params(t, opts.load)?, TRAINED)?;
+    let memory = machine::peak_memory();
     let untrained = match opts.untrained {
-        true => Some(ask(start_params(t, m, files)?, BEFORE)?),
+        true => Some(ask(start_params(t, m, files)?, BEFORE)?.texts),
         false => None,
     };
-    Ok((given, untrained))
+    Ok(Both {
+        given,
+        memory,
+        untrained,
+    })
+}
+
+/// The answers of a model.
+struct Replies {
+    texts: Vec<String>,
+    /// How sure the model is of each, from 0 to 1, if it was asked for that.
+    sure: Vec<f64>,
+    /// How long they took and how many the model wrote at once.
+    time: Duration,
+    at_once: usize,
+}
+
+/// The answers of the trained model, the most memory that this computer had
+/// taken by then and the answers of the model before training.
+struct Both {
+    given: Replies,
+    memory: Option<u64>,
+    untrained: Option<Vec<String>>,
 }
 
 /// The `reply` of a model as the report gives it, next to the `right`
@@ -444,12 +567,14 @@ struct Questions {
 
 impl Questions {
     /// Those of `chats`, the conversations of the file `path`, for the model
-    /// of `t` with the chat template `template`.
+    /// of `t` with the chat template `template`. With `sure` the model says how
+    /// likely each answer is.
     fn new(
         t: &Trainer,
         template: &Template,
         path: &Path,
         chats: Vec<Conversation>,
+        sure: bool,
     ) -> Result<Questions, String> {
         let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
         let pairs = pairs_of(&chats, path)?;
@@ -496,7 +621,7 @@ impl Questions {
                     temperature: 0.0,
                     seed: 0,
                     stops: stops.clone(),
-                    logprob: false,
+                    logprob: sure,
                 })
                 .collect(),
             chats,
@@ -517,7 +642,8 @@ impl Questions {
 
     /// The answers of the model with `params`, stored as `weights`. `what`
     /// it is goes into the progress. It answers only the first `most`
-    /// questions, and fewer if the next ones would go on after `until`.
+    /// questions, and fewer if the next ones would go on after `until`. With
+    /// `logprob` it gives how likely each answer was, as all its tokens.
     fn ask(
         &self,
         o: &Common,
@@ -526,11 +652,17 @@ impl Questions {
         weights: Weights,
         what: &'static str,
         (most, until): (usize, Option<Instant>),
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Replies, String> {
         let all = &self.prompts[..most.min(self.prompts.len())];
         let mut replies = Vec::with_capacity(all.len());
+        let mut sure = Vec::with_capacity(all.len());
         if all.is_empty() {
-            return Ok(replies);
+            return Ok(Replies {
+                texts: replies,
+                sure,
+                time: Duration::ZERO,
+                at_once: 1,
+            });
         }
         let tk = t.tokenizer().ok_or("the model has no tokenizer")?;
         let rights = self.rights();
@@ -548,6 +680,13 @@ impl Questions {
                     Stop::Length => End::Length,
                 };
                 replies.push(given(&text, end, rights[replies.len()]));
+                if all[0].logprob {
+                    // Nothing is no answer to be sure of.
+                    sure.push(match r.tokens.is_empty() {
+                        true => 0.0,
+                        false => r.logprob.exp(),
+                    });
+                }
             }
             let now = Instant::now();
             late = until.is_some_and(|t| now + (now - last) > t);
@@ -557,10 +696,17 @@ impl Questions {
                 false => Ok(()),
             }
         });
-        if !late {
-            asked?;
-        }
-        Ok(replies)
+        // A time that is up needs no measure of it.
+        let time = match late {
+            true => Duration::ZERO,
+            false => asked?,
+        };
+        Ok(Replies {
+            texts: replies,
+            sure,
+            time,
+            at_once: if t.in_turn() { 1 } else { rows },
+        })
     }
 }
 
@@ -620,7 +766,7 @@ impl Labels {
         weights: Weights,
         what: &'static str,
         prompts: &[Vec<u32>],
-    ) -> Result<Vec<(String, f64)>, String> {
+    ) -> Result<Replies, String> {
         let longest = self.tokens.iter().map(Vec::len).max().unwrap_or(0);
         let fits = |p: &[u32]| !p.is_empty() && p.len() + longest <= t.shape[1] + 1;
         let asked: Vec<_> = (prompts.iter().filter(|p| fits(p)))
@@ -635,7 +781,13 @@ impl Labels {
             }
             None => (String::new(), 0.0),
         };
-        Ok(prompts.iter().map(pick).collect())
+        let (texts, sure) = prompts.iter().map(pick).unzip();
+        Ok(Replies {
+            texts,
+            sure,
+            time: Duration::ZERO,
+            at_once: 1,
+        })
     }
 }
 
@@ -757,41 +909,38 @@ fn score_chats(
     let template = Template::find(tk_path, tk)?;
     let asked = files.asked();
     let train_chats = frugl_train::read_chats(&files.train)?;
-    let chats = match is_table(asked) {
-        true => {
-            let text = frugl_train::read_text(asked).map_err(|e| file_error(asked, &e))?;
-            let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
-            let (chats, named) =
-                crate::app::examples::asked(&text, system.as_deref()).map_err(|e| {
-                    let e = format!("{}: {}", asked.display(), e.join("\n  "));
-                    no_answers(e, files, opts.load, &o)
-                })?;
-            if !named {
-                eprintln!(
-                    "note: line {} of {} counts as a question. If it names the columns, call \
-                     them `question` and `answer`",
-                    chats[0].line,
-                    asked.display()
-                );
-            }
-            chats
-        }
-        false => frugl_train::read_chats(asked)?,
-    };
-    let questions = Questions::new(&t, &template, asked, chats)?;
+    let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
+    let chats = read_questions(asked, system.as_deref()).map_err(|e| match is_table(asked) {
+        true => no_answers(e, files, opts.load, &o),
+        false => e,
+    })?;
+    // The page is about the answers that the model writes, so it is also as
+    // sure of these.
+    let sure = opts.page.is_some();
+    let questions = Questions::new(&t, &template, asked, chats, sure)?;
     // A file may have examples that show no answer to a question.
     let train: Vec<Pair> = (train_chats.iter())
         .filter_map(|c| pairs_of(std::slice::from_ref(c), &files.train).ok()?.pop())
         .collect();
+    has_new(&questions.pairs, &train, files, opts)?;
+    let other = match opts.other {
+        Some(path) => {
+            let theirs = read_questions(path, None).and_then(|c| pairs_of(&c, path));
+            let theirs = theirs.map_err(|e| {
+                format!("{e}\nIf the other tool gave no answer to a question write `none` there")
+            })?;
+            Some(answers_to(&questions.pairs, theirs, path, asked)?)
+        }
+        None => None,
+    };
     let mut cut = Chats::new(files.train.display().to_string(), train_chats);
     let weights = o.sampling_weights(m);
-    let (given, untrained, sure, sorted) = match opts.wrong {
+    let (both, sorted) = match opts.wrong.filter(|_| !sure) {
         None => {
             let ask = |params: Params, what| {
                 questions.ask(&o, &t, params, weights, what, (usize::MAX, None))
             };
-            let (given, untrained) = ask_both(&t, m, files, opts, ask)?;
-            (given, untrained, None, Vec::new())
+            (ask_both(&t, m, files, opts, ask)?, Vec::new())
         }
         Some(_) => {
             let labels = Labels::new(&train, &questions.pairs, files, tk, &template)?;
@@ -823,11 +972,10 @@ fn score_chats(
                 };
                 labels.pick(&o, &t, params, weights, what, all)
             };
-            let (mut given, untrained) = ask_both(&t, m, files, opts, ask)?;
-            let sorted = given.split_off(kept);
-            let (given, sure) = given.into_iter().unzip();
-            let untrained = untrained.map(|u| u.into_iter().map(|p| p.0).collect());
-            (given, untrained, Some(sure), sorted)
+            let mut both = ask_both(&t, m, files, opts, ask)?;
+            let sorted = both.given.texts.split_off(kept);
+            let sorted = (sorted.into_iter().zip(both.given.sure.split_off(kept))).collect();
+            (both, sorted)
         }
     };
 
@@ -865,16 +1013,35 @@ fn score_chats(
         pairs: questions.pairs,
         train,
         asked: questions.asked,
-        given,
-        sure,
+        both,
         sorted,
-        untrained,
+        other,
         skipped: questions.skipped,
         longer,
         tips,
         next,
     };
-    answers.report(files, opts)
+    answers.report(files, opts, m, &o)
+}
+
+/// The questions and answers of the file `path`, a table or conversations.
+/// Those of a table get the system message `system`.
+fn read_questions(path: &Path, system: Option<&str>) -> Result<Vec<Conversation>, String> {
+    if !is_table(path) {
+        return frugl_train::read_chats(path);
+    }
+    let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
+    let (chats, named) = crate::app::examples::asked(&text, system)
+        .map_err(|e| format!("{}: {}", path.display(), e.join("\n  ")))?;
+    if !named {
+        eprintln!(
+            "note: line {} of {} counts as a question. If it names the columns, call them \
+             `question` and `answer`",
+            chats[0].line,
+            path.display()
+        );
+    }
+    Ok(chats)
 }
 
 /// The most questions that [`exported`] asks.
@@ -924,7 +1091,7 @@ pub fn exported(
     // From all over the file, which may be sorted by its answers.
     frugl_train::Rng(0).shuffle(&mut chats);
     chats.truncate(ASKED);
-    let questions = Questions::new(&t, &template, asked, chats)?;
+    let questions = Questions::new(&t, &template, asked, chats, false)?;
     left += questions.skipped.len();
     let n = questions.prompts.len();
     if n == 0 {
@@ -953,10 +1120,14 @@ pub fn exported(
     let start = Instant::now();
     // The file first, so that only one of the two models is in memory.
     let half = (n, Some(start + time / 2));
-    let theirs = questions.ask(&o, &t, held, Weights::Bf16, "the file", half)?;
+    let theirs = questions
+        .ask(&o, &t, held, Weights::Bf16, "the file", half)?
+        .texts;
     let whole = (theirs.len(), Some(start + time));
     let params = open_params(&t, load)?;
-    let ours = questions.ask(&o, &t, params, Weights::of(m), TRAINED, whole)?;
+    let ours = questions
+        .ask(&o, &t, params, Weights::of(m), TRAINED, whole)?
+        .texts;
     let done = ours.len();
     let name = |p: &Path| p.display().to_string();
     let mut text = report::exported(
@@ -996,6 +1167,14 @@ fn score_lines(
     let reads = t.answers(0.0, o.seed, 1, o.device())?;
     let pairs = read_lines(files.asked(), reads.separator())?;
     let train = read_lines(&files.train, reads.separator())?;
+    has_new(&pairs, &train, files, opts)?;
+    let other = match opts.other {
+        Some(path) => {
+            let theirs = read_lines(path, reads.separator())?;
+            Some(answers_to(&pairs, theirs, path, files.asked())?)
+        }
+        None => None,
+    };
     let (mut questions, mut skipped) = (Vec::new(), Vec::new());
     let (mut longest, mut most) = (0, 0);
     for p in &pairs {
@@ -1034,22 +1213,30 @@ fn score_lines(
     // These models are small, so one answers a question after another as it
     // does in a chat. That also works without a KV cache.
     let ask = |params: Params, what| {
+        let replies = |texts: Vec<String>, time| Replies {
+            texts,
+            sure: Vec::new(),
+            time,
+            at_once: 1,
+        };
         if all.is_empty() {
-            return Ok(Vec::new());
+            return Ok(replies(Vec::new(), Duration::ZERO));
         }
         let mut answers = t.answers(0.0, o.seed, max, o.device())?;
         let mut progress = Progress::new(what, all.len());
         with_logits(o, t, params, o.sampling_weights(m), |logits, cache| {
-            (all.iter())
+            let start = Instant::now();
+            let texts: Result<_, String> = (all.iter())
                 .map(|(q, pair)| {
                     let reply = answers.say(q, logits, cache, &mut |_| ())?;
                     progress.add(1);
                     Ok(given(&reply.text, reply.end, &pair.right))
                 })
-                .collect()
+                .collect();
+            Ok(replies(texts?, start.elapsed()))
         })
     };
-    let (given, untrained) = ask_both(t, m, files, opts, ask)?;
+    let both = ask_both(t, m, files, opts, ask)?;
 
     let mut tips = more_training(src, m, files, opts, o);
     tips.push("take a bigger model: double WIDTH, or whatever sets its size".into());
@@ -1070,16 +1257,15 @@ fn score_lines(
         pairs,
         train,
         asked,
-        given,
-        sure: None,
+        both,
         sorted: Vec::new(),
-        untrained,
+        other,
         skipped,
         longer,
         tips,
         next: saved_command("chat", files.program, opts.load, o),
     };
-    answers.report(files, opts)
+    answers.report(files, opts, m, o)
 }
 
 /// How to change a number of the program `src` from `now` to `to`: the first
@@ -1140,15 +1326,14 @@ fn more_training(src: &str, m: &Module, files: &Files, opts: &Options, o: &Commo
 struct Answered {
     pairs: Vec<Pair>,
     train: Vec<Pair>,
-    /// Whether each question was asked. `given` and `untrained` have the
-    /// answers to those that were.
+    /// Whether each question was asked. `both` has the answers to those that
+    /// were.
     asked: Vec<bool>,
-    given: Vec<String>,
-    /// How sure the model is of each of `given`, if it was asked for that.
-    sure: Option<Vec<f64>>,
+    both: Both,
     /// The label of each new text to sort and how sure the model is of it.
     sorted: Vec<(String, f64)>,
-    untrained: Option<Vec<String>>,
+    /// The answers of another tool to all questions.
+    other: Option<Vec<String>>,
     skipped: Vec<(usize, String)>,
     longer: Option<String>,
     tips: Vec<String>,
@@ -1259,7 +1444,7 @@ fn is_open(path: &Path, name: &str, stream: impl std::os::fd::AsFd) -> bool {
 }
 
 impl Answered {
-    fn report(self, files: &Files, opts: &Options) -> Result<(), String> {
+    fn report(self, files: &Files, opts: &Options, m: &Module, o: &Common) -> Result<(), String> {
         let known: HashSet<String> = (self.train.iter())
             .map(|p| same_question(&p.question))
             .collect();
@@ -1277,10 +1462,18 @@ impl Answered {
         };
         let compared = near.is_some();
         let mut near = near.unwrap_or_default().into_iter();
-        let untrained = self.untrained.is_some();
-        let mut given = self.given.into_iter();
-        let mut sure = self.sure.into_iter().flatten();
-        let mut before = self.untrained.unwrap_or_default().into_iter();
+        let untrained = self.both.untrained.is_some();
+        let replies = self.both.given;
+        let measured = Measured {
+            seconds: replies.time.as_secs_f64(),
+            asked: replies.texts.len(),
+            at_once: replies.at_once,
+            memory: self.both.memory,
+        };
+        let mut given = replies.texts.into_iter();
+        let mut sure = replies.sure.into_iter();
+        let mut before = self.both.untrained.unwrap_or_default().into_iter();
+        let mut other = self.other.into_iter().flatten();
         let rows: Vec<Row> = (self.pairs.into_iter().zip(self.asked))
             .map(|(p, asked)| Row {
                 near: near.next().unwrap_or(false),
@@ -1292,6 +1485,7 @@ impl Answered {
                 untrained: asked.then(|| before.next()).flatten(),
                 words: words.next(),
                 sure: asked.then(|| sure.next()).flatten(),
+                other: other.next(),
             })
             .collect();
         let report = Report {
@@ -1302,10 +1496,18 @@ impl Answered {
             own: files.test.is_none(),
             compared,
             untrained,
+            other: opts.other.map(|f| f.display().to_string()),
             skipped: &self.skipped,
             longer: self.longer,
             tips: self.tips,
         };
+        let mut numbers = String::new();
+        if let Some(page) = opts.page {
+            let facts = facts(files, opts, m, o, measured)?;
+            let mut made = Page::new(&report, &facts);
+            frugl_train::write_bytes(page, made.html().as_bytes())?;
+            numbers = made.json();
+        }
         let mut text = report.text();
         let mut cut = None;
         if let Some(wrong) = opts.wrong {
@@ -1326,13 +1528,20 @@ impl Answered {
             }
             (Some(out), None) => {
                 let lines: String = rows.iter().map(|r| r.json() + "\n").collect();
-                write_rows(out, &lines)?;
+                write_rows(out, &(lines + &numbers))?;
                 text += &format!(
                     "wrote every question and its answers to {}\n",
                     out.display()
                 );
             }
             (None, _) => {}
+        }
+        if let Some(page) = opts.page {
+            text += &format!(
+                "wrote the page to {}. It is one file that opens in any browser and holds texts \
+                 of the test\n",
+                page.display()
+            );
         }
         text += &format!("talk to it: {}\n", self.next);
         print(&text)
@@ -1356,6 +1565,53 @@ fn alone(rows: &[Row], wrong: f64) -> (String, Option<sure::Cut>) {
         .map(|r| (r.words.as_ref()).map(|w| (w.1, w.0 == meaning(&r.right))))
         .collect();
     sure::report(&model, words.as_deref(), wrong)
+}
+
+/// How the test was made, for its page.
+fn facts(
+    files: &Files,
+    opts: &Options,
+    m: &Module,
+    o: &Common,
+    measured: Measured,
+) -> Result<Facts, String> {
+    let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    let start = start.map(|f| program_dir(files.program).join(f));
+    let template = o.tokenizer.and_then(|t| {
+        let beside = ["chat_template.jinja", "tokenizer_config.json"];
+        (beside.map(|name| crate::dir_of(t).join(name)).into_iter()).find(|f| f.is_file())
+    });
+    let all = [
+        ("The texts of the test", files.test.as_deref()),
+        ("The texts that it learned from", Some(&*files.train)),
+        ("The answers of the other tool", opts.other),
+        ("What it learned", Some(opts.load)),
+        ("The program of the model", Some(Path::new(files.program))),
+        ("The model that it started from", start.as_deref()),
+        ("Its tokenizer", o.tokenizer),
+        ("Its chat template", template.as_deref()),
+    ];
+    let mut named = Vec::new();
+    for (what, file) in all {
+        // The model it started from may be gone after the training.
+        if let Some(file) = file.filter(|f| f.is_file()) {
+            let sum = crate::sha256::file(file).map_err(|e| file_error(file, &e))?;
+            named.push((what, file.display().to_string(), sum));
+        }
+    }
+    let args: Vec<String> = std::env::args().skip(1).map(|a| shell_arg(&a)).collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    Ok(Facts {
+        command: format!("frugl {}", args.join(" ")),
+        date: page::day(now.map_or(0, |d| d.as_secs())),
+        files: named,
+        measured,
+        processor: machine::processor(),
+        cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+        card: o.backend == Some(Backend::Cuda),
+        other: opts.other.map(|f| f.display().to_string()),
+        wrong: opts.wrong,
+    })
 }
 
 fn print(text: &str) -> Result<(), String> {
@@ -1395,11 +1651,17 @@ fn score_text(
     files: &Files,
     opts: &Options,
 ) -> Result<(), String> {
-    if opts.out.is_some() {
-        return Err(format!(
-            "-o writes questions and answers, but {} is running text",
-            files.train.display()
-        ));
+    for (option, given) in [
+        ("-o", opts.out),
+        ("--page", opts.page),
+        ("--other", opts.other),
+    ] {
+        if given.is_some() {
+            return Err(format!(
+                "{option} is for questions and answers, but {} is running text",
+                files.train.display()
+            ));
+        }
     }
     let Some(test) = &files.test else {
         return Err(format!(

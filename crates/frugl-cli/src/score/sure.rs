@@ -15,7 +15,7 @@ use std::fmt::Write;
 const CUTS: usize = 10;
 
 /// The chance that one of the bounds does not hold.
-const RISK: f64 = 0.1;
+pub const RISK: f64 = 0.1;
 
 /// The most times as many rows that the report asks for if some were wrong.
 const MORE: usize = 50;
@@ -84,17 +84,14 @@ fn of_100(part: usize, n: usize) -> usize {
     part * 100 / n.max(1)
 }
 
-/// What to do as no cut-off keeps the promise on the `n` rows.
-fn not_enough(cuts: &[Cut], n: usize, wrong: f64) -> String {
-    if cuts.is_empty() {
-        return "Not enough data: none of these rows is one that the model can read and did not \
-                learn, so every text goes to a person. Give it new ones with --test FILE."
-            .into();
-    }
+/// How many times as many rows would keep the promise if the model stays as
+/// good as on these. `None` if it is wrong too often.
+pub fn needed(cuts: &[Cut], wrong: f64) -> Option<usize> {
     // The same rows again and again stand for more rows like these.
+    // The same as at_most() up to `wrong`, without a search for each.
     let holds = |times: usize| {
-        let more = |c: &Cut| at_most(c.wrong * times, c.alone * times) * 100.0 <= wrong;
-        cuts.iter().any(more)
+        let few = |c: &Cut| chance(c.wrong * times, c.alone * times, wrong / 100.0);
+        cuts.iter().any(|c| few(c) <= RISK / CUTS as f64)
     };
     // No wrong answer among m leaves a share p possible until (1 - p)^m is as
     // small as the risk, however many rows that takes.
@@ -102,7 +99,17 @@ fn not_enough(cuts: &[Cut], n: usize, wrong: f64) -> String {
         let rows = (RISK / CUTS as f64).ln() / (1.0 - wrong / 100.0).ln();
         (rows / c.alone as f64).ceil() as usize
     });
-    match (2..=MORE).find(|&t| holds(t)).or(clean) {
+    (2..=MORE).find(|&t| holds(t)).or(clean)
+}
+
+/// What to do as no cut-off keeps the promise on the `n` rows.
+fn not_enough(cuts: &[Cut], n: usize, wrong: f64) -> String {
+    if cuts.is_empty() {
+        return "Not enough data: none of these rows is one that the model can read and did not \
+                learn, so every text goes to a person. Give it new ones with --test FILE."
+            .into();
+    }
+    match needed(cuts, wrong) {
         Some(times) => format!(
             "Not enough data to promise that at most {wrong} of 100 are wrong, so every text goes \
              to a person. If it stays as good as on these {n} rows it takes about {}: --test FILE \

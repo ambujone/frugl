@@ -8282,6 +8282,162 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `--page` writes a page that loads nothing, and the last line of `-o` has
+/// its numbers. `--other` counts the answers of another tool. How sure an
+/// answer is is what `frugl serve` tells of the same one.
+#[test]
+fn a_score_makes_a_page_for_others() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("frugl-cli-page-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let read = |name: &str| std::fs::read_to_string(path(name)).unwrap();
+    let (prog, ck) = (path("tiny.frugl"), path("tiny.ck"));
+    let (test, other) = (path("test.csv"), path("other.csv"));
+    let (page, out) = (path("page.html"), path("out.jsonl"));
+    let score = |more: &[&str]| {
+        let args = [
+            &["score", &prog, "--load", &ck, "--backend", "interp"][..],
+            &["--no-untrained"],
+            more,
+        ];
+        let out = frugl(&args.concat());
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    // It learned that the answer to `ping` is `pong`.
+    let rows = "question,answer\nping,pong\nPing?,<b>Pong</b>\n\"ping, please\",none\n";
+    std::fs::write(&test, rows).unwrap();
+    std::fs::write(
+        &other,
+        "question,answer\n\"ping, please\",none\nPING?,<b>pong</b>.\nping,x\n",
+    )
+    .unwrap();
+    let asked = ["--test", &test];
+    let (ok, plain, err) = score(&[&asked[..], &["-o", &out]].concat());
+    assert!(ok, "{err}");
+    assert!(!plain.contains("other.csv"), "{plain}");
+    let before = read("out.jsonl");
+    assert_eq!(before.lines().count(), 3, "{before}");
+    // The limit of --wrong is on the page, also if the answers are no labels.
+    let more = [
+        "-o", &out, "--page", &page, "--other", &other, "--wrong", "3",
+    ];
+    let (ok, text, err) = score(&[&asked[..], &more].concat());
+    assert!(ok, "{err}");
+    let line = format!("\n{other}: 2 of 3\n");
+    assert!(text.contains(&line), "{text}");
+    let all = read("out.jsonl");
+    let (rows, last) = all.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(rows.lines().count(), 3, "{all}");
+    let last = Json::parse(last.as_bytes()).unwrap();
+    let last = last.get("page").unwrap();
+    let html = read("page.html");
+    let number = |name: &str| last.get(name).and_then(Json::as_u64).unwrap();
+    let title = format!(
+        "<h1>The AI got {} of {} right</h1>",
+        number("right"),
+        number("cases")
+    );
+    assert!(html.contains(&title), "{html}");
+    assert!(html.contains("<td>up to 3 wrong<td"), "{html}");
+    // `ping` is in the training file, so the page counts the two others.
+    assert_eq!((number("cases"), number("asked")), (2, 3), "{all}");
+    assert!(
+        html.contains("the AI learned from the same text: line 2."),
+        "{html}"
+    );
+    assert!(
+        html.contains("&lt;b&gt;Pong&lt;/b&gt;") && !html.contains("<b>Pong"),
+        "{html}"
+    );
+    for outside in ["src=", "url(", "@import", "<link", "fetch("] {
+        assert!(!html.contains(outside), "{outside}: {html}");
+    }
+
+    // The product of the probabilities of its tokens that the server gives.
+    let row = Json::parse(rows.lines().next().unwrap().as_bytes()).unwrap();
+    let Some(Json::Num(sure)) = row.get("sure") else {
+        panic!("{rows}");
+    };
+    let sure: f64 = sure.to_string().parse().unwrap();
+    let tk = path("tokenizer.json");
+    let (mut child, port, _log) = server(&[&prog, "--load", &ck, "--tokenizer", &tk]);
+    let body = r#"{"messages": [{"role": "user", "content": "ping"}], "logprobs": true}"#;
+    let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let head = "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1";
+    write!(
+        conn,
+        "{head}:{port}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut reply = String::new();
+    conn.read_to_string(&mut reply).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let served: f64 = (reply.split("\"logprob\":").skip(1))
+        .map(|p| {
+            p.split([',', '}'])
+                .next()
+                .unwrap()
+                .trim()
+                .parse::<f64>()
+                .unwrap()
+        })
+        .sum();
+    assert!(
+        reply.contains("\"content\":\"pong\"") && served < 0.0,
+        "{reply}"
+    );
+    assert!(
+        (served.exp() - sure).abs() < 1e-4,
+        "{served} {sure}: {reply}"
+    );
+
+    std::fs::write(&other, "question,answer\nping,x\n").unwrap();
+    std::fs::write(path("seen.csv"), "question,answer\nping,pong\n").unwrap();
+    let (twice, none) = (path("twice.csv"), path("none.csv"));
+    std::fs::write(&twice, "question,answer\nping,x\nPing,y\n").unwrap();
+    std::fs::write(&none, "question,answer\nping,\n").unwrap();
+    for (more, want) in [
+        (
+            &["--test", &test, "--other", &other][..],
+            "other.csv has no answer to the question on line 3 of ",
+        ),
+        (
+            &["--test", &path("seen.csv"), "--page", &page],
+            "so a page would show no test",
+        ),
+        (&["-o", &out, "--page", &out], "name the same file"),
+        (
+            &["-o", &path("new"), "--page", &path("./new")],
+            "name the same file",
+        ),
+        (
+            &["--test", &path("seen.csv"), "--other", &twice],
+            "lines 2 and 3 have two answers to the same question",
+        ),
+        (
+            &["--test", &path("seen.csv"), "--other", &none],
+            "gave no answer to a question write `none` there",
+        ),
+        (
+            &["--page", &ck],
+            "would replace a file that this command reads",
+        ),
+        (
+            &["--other", &other, "--page", &other],
+            "would replace a file that this command reads",
+        ),
+    ] {
+        let (ok, _, err) = score(more);
+        assert!(!ok && err.contains(want), "{more:?}: {err}");
+    }
+    assert_eq!(read("page.html"), html);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Starts `frugl serve` on a free port in the interpreter at temperature 0
 /// and waits until it serves. Gives its process, its port and the lines it
 /// writes from then on. The caller stops it.
