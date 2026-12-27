@@ -9,7 +9,7 @@ On Modal, from the root of the repository:
 
 `prepare` has no GPU. It builds frugl from this checkout, downloads the model, 8.2 GB,
 to a volume, writes the documents and plans both steps. `measure` has the T4 for at
-most 40 minutes and prints each step, a table and the marks.
+most 70 minutes, trains for at most 65 and prints each step, a table and the marks.
 `modal volume delete long-texts` then deletes the model.
 
 The same without Modal, on a computer with or without a GPU:
@@ -34,9 +34,9 @@ SIZES = (3072, 8192)
 BUDGET = "14GiB"
 # The first step also fills caches, so the time of a step is the median of the others.
 STEPS = 7
-# Seconds from the start after which the run of the long text, which goes first, and
-# that of the short one end. Finished steps count.
-ENDS = {"long": 28 * 60, "short": 38 * 60}
+# Seconds from the end of the planning after which the run of the long text, which goes
+# first, and that of the short one end. Finished steps count.
+ENDS = {"long": 45 * 60, "short": 65 * 60}
 UNITS = {"KiB": 2**-10, "MiB": 1, "GiB": 2**10}
 START = time.time()
 
@@ -207,6 +207,7 @@ if __name__ == "__main__":
     frugl, model, backend, budget = sys.argv[1:5]
     short, long = map(int, sys.argv[5:])
     write(frugl, model, short, long, budget, backend)
+    START = time.time()  # Planning takes no time from the steps.
     measure_both(frugl, model, short, long, backend, budget)
 else:
     import modal
@@ -245,7 +246,7 @@ else:
         volume.commit()
 
     @app.function(
-        image=image, volumes={"/models": volume}, gpu="T4", cpu=4, memory=32768, timeout=2400
+        image=image, volumes={"/models": volume}, gpu="T4", cpu=4, memory=32768, timeout=4200
     )
     def measure():
         sh("nvidia-smi && nproc && free -g")
