@@ -372,7 +372,7 @@ fn forward_model(
                 2 * n
             ));
         }
-        if places::stride(&fwd, guesses, [b, t]).is_none() {
+        if places::stride(&fwd, guesses, [b, t], 1).is_none() {
             return Err(format!(
                 "`draft {n}` reads the guesses of `cross_entropy(guesses, batch.idx)`, which are \
                  not in the order of the {b} x {t} tokens of a batch"
@@ -2723,18 +2723,18 @@ impl<F: Float> Predict for Full<'_, F> {
 
     fn window(&mut self, tokens: &[u32]) -> Result<blocks::Rows, String> {
         let outs = self.run(tokens)?;
-        let rows = |name: &str| {
+        let rows = |name: &str, back: usize| {
             let g = &self.t.fwd;
             let o = g.outputs.iter().position(|o| o.name == name).unwrap();
-            let stride = places::stride(g, g.outputs[o].node, self.t.shape).unwrap();
+            let stride = places::stride(g, g.outputs[o].node, self.t.shape, back).unwrap();
             let width = *outs[o].shape.last().unwrap();
             let data: Vec<f64> = outs[o].data.iter().map(|v| v.to_f64()).collect();
             (blocks::rows(&data, width, stride, self.t.shape[1]), width)
         };
-        let (next, width) = rows(LOGITS);
+        let (next, width) = rows(LOGITS, 0);
         Ok(blocks::Rows {
             next,
-            guesses: rows(DRAFTS).0,
+            guesses: rows(DRAFTS, 1).0,
             width,
         })
     }

@@ -5690,7 +5690,7 @@ impl Predict for Forward<'_, '_> {
         self.run(tokens)?;
         let (g, t) = (&self.t.fwd, self.t.shape[1]);
         let drafts = g.outputs.iter().find(|o| o.name == crate::DRAFTS).unwrap();
-        let stride = crate::places::stride(g, drafts.node, self.t.shape).unwrap();
+        let stride = crate::places::stride(g, drafts.node, self.t.shape, 1).unwrap();
         let at = (self.m.outputs.iter()).position(|o| o.0 == crate::DRAFTS);
         let at = at.ok_or("internal error: the C model has no `drafts`")?;
         let width = self.m.output_data(self.out).len() / self.idx.len();

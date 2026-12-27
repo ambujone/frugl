@@ -686,7 +686,7 @@ pub(crate) fn stride(fwd: &Graph) -> Result<usize, String> {
         .expect("the forward graph gives its logits");
     let ty = fwd.ty(logits);
     let why = match rows(ty) == b * t {
-        true => match places::stride(fwd, logits, [b, t]) {
+        true => match places::stride(fwd, logits, [b, t], 0) {
             Some(n) => return Ok(n),
             None => "which are not in the order of",
         },

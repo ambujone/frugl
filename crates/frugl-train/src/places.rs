@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 /// between those of two tokens that follow each other in the first text of
 /// the batch: 1 for `[B, T, V]` and `B` for `[T, B, V]`. An order that the
 /// graph does not show counts as the first. `None` for any other order.
-pub(crate) fn stride(g: &Graph, logits: NodeId, [b, t]: [usize; 2]) -> Option<usize> {
+/// A row reads the tokens up to `back` before its own: 1 for guesses of
+/// each token, which read the token before it.
+pub(crate) fn stride(g: &Graph, logits: NodeId, [b, t]: [usize; 2], back: usize) -> Option<usize> {
     let rows = [1, b, t, b * t - 1].map(|row| row.min(b * t - 1));
     let Some(places) = (rows.iter())
         .map(|&row| Some((row, place(g, logits, row)?)))
@@ -21,10 +23,16 @@ pub(crate) fn stride(g: &Graph, logits: NodeId, [b, t]: [usize; 2]) -> Option<us
     else {
         return Some(1);
     };
-    if places.iter().all(|&(row, p)| p == [row % t, row / t]) {
+    if places
+        .iter()
+        .all(|&(row, p)| p == [(row % t).saturating_sub(back), row / t])
+    {
         return Some(1);
     }
-    if places.iter().all(|&(row, p)| p == [row / b, row % b]) {
+    if places
+        .iter()
+        .all(|&(row, p)| p == [(row / b).saturating_sub(back), row % b])
+    {
         return Some(b);
     }
     // Rows that share a token, as after a mean over all of them, do not
