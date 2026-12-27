@@ -9,8 +9,9 @@ field of the config.json. A field in another one is `text_config.hidden_size`. D
 gets the config.json, the weights in model.safetensors and original.safetensors with
 two rows of 12 tokens, their logits and the gradient of every weight.
 
---code runs the Python code of the repository, if transformers has none for the
-model. Read it first. Needs torch and transformers.
+If transformers has no code for the model, this puts the Python files of its repository
+in DIR/code and stops. Read them. With --code it runs those files and downloads no
+others. Needs torch and transformers.
 """
 
 import json
@@ -20,7 +21,7 @@ import tempfile
 
 import torch
 import transformers
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 from safetensors.torch import load_file, save_file
 
 ROWS, TOKENS = 2, 12
@@ -49,7 +50,25 @@ def config_of(model, changes):
     return config
 
 
-def build(model, config, code):
+def code_of(model, config, out, code):
+    """The directory with the Python files of `model`, which a person has read if `code`."""
+    other = [v for v in config["auto_map"].values() if "--" in str(v)]
+    if other:
+        sys.exit(f"the code of {model} is in another repository: {other[0]}. Download it to a folder with the config.json")
+    folder = pathlib.Path(model)
+    if not folder.is_dir():
+        folder = out / "code"
+        if not folder.is_dir():
+            snapshot_download(model, local_dir=folder, allow_patterns=["*.py"])
+            code = False
+    if "--" in str(folder.resolve()):
+        sys.exit(f"transformers cannot read code from {folder.resolve()}. Choose a path without --")
+    if not code:
+        sys.exit(f"transformers has no code for this model. Read the Python files in {folder}. Then add --code to run them")
+    return folder.resolve()
+
+
+def build(model, config, out, code):
     """The model of `config` with the code of transformers or of its repository."""
     name = config["architectures"][0]
     how = {"attn_implementation": "eager"}
@@ -65,11 +84,10 @@ def build(model, config, code):
     auto = [k for k, v in config.get("auto_map", {}).items() if str(v).endswith(f".{name}")]
     if not auto:
         sys.exit(f"transformers {transformers.__version__} has no {name} and the repository has no code for it")
-    if not code:
-        sys.exit(f"transformers has no {name}. Read the code of {model}. Then add --code to run it")
+    folder = code_of(model, config, out, code)
     with tempfile.TemporaryDirectory() as path:
-        # The names of the code's files get the repository that has them.
-        whole = {k: v if "--" in v else f"{model}--{v}" for k, v in config["auto_map"].items()}
+        # The names of the code's files get the folder that has them.
+        whole = {k: f"{folder}--{v}" for k, v in config["auto_map"].items()}
         text = json.dumps({**config, "auto_map": whole})
         pathlib.Path(path, "config.json").write_text(text)
         config = transformers.AutoConfig.from_pretrained(path, trust_remote_code=True)
@@ -91,7 +109,7 @@ def main():
     name, out, changes = args[0], pathlib.Path(args[1]), args[2:]
     config = config_of(name, changes)
     torch.manual_seed(0)
-    model = build(name, config, code).float().eval()
+    model = build(name, config, out, code).float().eval()
     with torch.no_grad():
         # What the file has, which can be more than what is trained.
         kept = model.state_dict().keys()
