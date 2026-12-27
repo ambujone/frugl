@@ -16,11 +16,12 @@ use std::path::{Path, PathBuf};
 /// The rules that only tests of examples cover. A new rewrite does not belong
 /// here: write its proof in `proofs/prove.py`, or run it on unknown numbers in
 /// `crates/frugl-train/tests/rewrites`.
-const OPEN: [&str; 14] = [
+const OPEN: [&str; 15] = [
     "state-in-8-bits",
     "attention-text",
     "gemv-on-a-gpu",
     "experts-on-demand",
+    "zeros-past-a-position",
     "powers",
     "same-order",
     "store-in-q8-and-q4",
@@ -34,7 +35,7 @@ const OPEN: [&str; 14] = [
 ];
 
 /// Every function in these files and directories has to be named.
-const COVERED: [&str; 20] = [
+const COVERED: [&str; 23] = [
     "crates/frugl-autodiff/src",
     "crates/frugl-codegen-c/src/chip.rs",
     "crates/frugl-codegen-c/src/emit.rs",
@@ -44,11 +45,14 @@ const COVERED: [&str; 20] = [
     "crates/frugl-codegen-cuda/src/gemv.rs",
     "crates/frugl-codegen-cuda/src/group.rs",
     "crates/frugl-codegen-cuda/src/iota.rs",
+    "crates/frugl-codegen-cuda/src/lib.rs",
     "crates/frugl-codegen-cuda/src/passes.rs",
     "crates/frugl-codegen-cuda/src/rows.rs",
     "crates/frugl-codegen-metal/src/group.rs",
+    "crates/frugl-codegen-metal/src/lib.rs",
     "crates/frugl-codegen-metal/src/merge.rs",
     "crates/frugl-codegen-metal/src/order.rs",
+    "crates/frugl-codegen-wgsl/src/lib.rs",
     "crates/frugl-plan/src",
     "crates/frugl-sched/src",
     "crates/frugl-train/src/kv.rs",
@@ -65,10 +69,14 @@ fn read(path: &str) -> String {
     fs::read_to_string(root().join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// `src` without its comments, its unit tests and what follows them.
+/// `src` without its comments and its unit tests.
 fn code(src: &str) -> String {
-    let src = src.replace("\r\n", "\n");
-    let src = src.split("#[cfg(test)]\nmod ").next().unwrap();
+    let mut src = src.replace("\r\n", "\n");
+    while let Some(at) = src.find("\n#[cfg(test)]\nmod ") {
+        // rustfmt puts the end of a module at the start of a line.
+        let end = src[at..].find("\n}\n").map_or(src.len(), |n| at + n + 2);
+        src.replace_range(at..end, "");
+    }
     let mut out = String::new();
     for line in src.lines() {
         let line = line.trim_start();
@@ -97,7 +105,7 @@ fn functions(path: &str) -> BTreeMap<String, (usize, String)> {
         // A definition has a body before any `;`. In C it follows the list
         // of arguments, which a call has too, but not at the start of a line.
         let line = src[..at].rsplit('\n').next().unwrap();
-        let starts = line.starts_with("static") || line.starts_with("FRUGL_FN");
+        let starts = line.starts_with("static") || line.starts_with("FRUGL_");
         let Some(open) = rest.find('{') else { continue };
         let head = &rest[..open];
         let end = head.replace(char::is_whitespace, "");
