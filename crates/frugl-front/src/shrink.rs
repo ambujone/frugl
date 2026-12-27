@@ -2,7 +2,7 @@
 //! on before a run.
 
 use crate::ast::{ExprKind, Item, Program};
-use crate::{Module, compile_program, parse};
+use crate::{Module, compile_program, line_col, parse};
 use frugl_ir::{Graph, Node, Op};
 use std::collections::BTreeSet;
 
@@ -113,6 +113,41 @@ pub fn shrink(src: &str, work: u64, go_on: impl Fn() -> bool) -> Option<Module> 
         }
     }
     Some(best)
+}
+
+/// A `const` line of a program that is a whole number.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Number {
+    pub name: String,
+    pub value: i64,
+    /// Its line, counted from 1.
+    pub line: usize,
+    item: usize,
+}
+
+/// The `const` lines of the program `src` that are whole numbers.
+pub fn numbers(src: &str) -> Vec<Number> {
+    let items = parse(src).map(|p| p.items).unwrap_or_default();
+    let number = |(item, i): (usize, &Item)| {
+        let name = i.name();
+        Some(Number {
+            value: literal(i)?,
+            name: name.name.clone(),
+            line: line_col(src, name.span.lo as usize).0,
+            item,
+        })
+    };
+    items.iter().enumerate().filter_map(number).collect()
+}
+
+/// The module of `src` with other values in some of its `const` lines, if it
+/// compiles.
+pub fn with_numbers(src: &str, values: &[(&Number, i64)]) -> Option<Module> {
+    let mut prog = parse(src).ok()?;
+    for (n, value) in values {
+        set(&mut prog, n.item, *value);
+    }
+    compile_program(src, prog).ok()
 }
 
 /// The number of a `const` line that is a whole number.
