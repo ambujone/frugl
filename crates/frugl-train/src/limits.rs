@@ -214,6 +214,8 @@ impl Reader<'_> {
                 ascii: !set.ascii,
                 rest: !classes,
             },
+            // Such as `[\s\S]`, which any character matches.
+            false if classes && set.ascii == Chars::ANY.ascii => Chars::ANY,
             false => set,
         })
     }
@@ -225,6 +227,9 @@ impl Reader<'_> {
             Some('+') => (1, None),
             Some('?') => (0, Some(1)),
             Some('{') => {
+                if !self.left.clone().any(|c| c == '}') {
+                    return Err(self.odd("a `{` without its `}`"));
+                }
                 let inside: String = (self.left.clone().skip(1))
                     .take_while(|&c| c != '}')
                     .collect();
@@ -254,15 +259,44 @@ pub(crate) fn count(schema: &Json, name: &str) -> Result<Option<usize>, String> 
     let Some(v) = schema.get(name) else {
         return Ok(None);
     };
-    match v.as_u64() {
+    let whole = v.as_f64().filter(|n| *n >= 0.0 && n.fract() == 0.0);
+    match whole.map(|n| n as u64) {
         Some(n) if n <= MAX_COUNT as u64 => Ok(Some(n as usize)),
         Some(_) => Err(format!("frugl counts up to {MAX_COUNT} for `{name}`")),
         None => Err(format!("`{name}` must be a whole number")),
     }
 }
 
-/// What `schema` says of a text, or `None` if it takes any.
-fn limits(schema: &Json) -> Result<Option<Part>, String> {
+/// What `schema` says of a text, the closest first. An empty list takes any.
+/// With `strict` that is all it says, and what frugl cannot keep to is an
+/// error. Without it the rest says less, for a limit that has too many states.
+fn limits(schema: &Json, strict: bool) -> Result<Vec<Part>, String> {
+    let all = every(schema);
+    if strict {
+        return Ok(all?.into_iter().collect());
+    }
+    let only = |names: &[&str]| {
+        let Json::Obj(members) = schema else {
+            return None;
+        };
+        let kept = members.iter().filter(|m| names.contains(&m.0.as_str()));
+        every(&Json::Obj(kept.cloned().collect())).ok().flatten()
+    };
+    let mut parts: Vec<Part> = all.ok().flatten().into_iter().collect();
+    parts.extend(only(&["pattern"]));
+    for names in [
+        &["minLength", "maxLength"][..],
+        &["maxLength"],
+        &["minLength"],
+    ] {
+        parts.extend(only(names));
+    }
+    parts.dedup();
+    Ok(parts)
+}
+
+/// All that `schema` says of a text, or `None` if it takes any.
+fn every(schema: &Json) -> Result<Option<Part>, String> {
     let (least, most) = (count(schema, "minLength")?, count(schema, "maxLength")?);
     if let Some(pattern) = schema.get("pattern") {
         if least.is_some() || most.is_some() {
@@ -293,29 +327,45 @@ fn limits(schema: &Json) -> Result<Option<Part>, String> {
 impl Automaton {
     /// Reads a text after `from` that keeps to the limits of `schema`: a JSON
     /// string or, with `end`, the text as it is, which cannot have `end` in
-    /// it. `None` if the schema takes any text.
+    /// it. `None` if the schema takes any text. Without `strict` it keeps to
+    /// those limits that it can.
     pub(crate) fn limited(
         &mut self,
         from: u32,
         schema: &Json,
         end: Option<&str>,
+        strict: bool,
     ) -> Result<Option<u32>, String> {
-        let Some(part) = limits(schema)? else {
-            return Ok(None);
-        };
-        // Built apart, so that nothing of one that is too large stays.
-        let mut a = Automaton::default();
-        let start = a.state();
-        let last = match end {
-            Some(_) => a.part(start, &part, false)?,
-            None => {
-                let body = a.text(start, "\"");
-                let last = a.part(body, &part, true)?;
-                a.text(last, "\"")
+        for part in limits(schema, strict)? {
+            // Built apart, so that nothing of one that is too large stays.
+            let mut a = Automaton {
+                states: Vec::new(),
+                lost: self.lost + self.states.len(),
+            };
+            let start = a.state();
+            let last = match end {
+                Some(_) => a.part(start, &part, false),
+                None => {
+                    let body = a.text(start, "\"");
+                    let last = a.part(body, &part, true);
+                    last.map(|last| a.text(last, "\""))
+                }
+            };
+            self.lost += a.states.len();
+            let size = self.states.len();
+            let first = self.state();
+            let read =
+                last.and_then(|last| self.add(first, &a, last, end.unwrap_or("").as_bytes()));
+            match read {
+                Ok(end) => {
+                    self.skip(from, first);
+                    return Ok(Some(end));
+                }
+                Err(e) if strict => return Err(e),
+                Err(_) => self.back_to(size),
             }
-        };
-        self.add(from, &a, last, end.unwrap_or("").as_bytes())
-            .map(Some)
+        }
+        Ok(None)
     }
 
     fn part(&mut self, from: u32, part: &Part, json: bool) -> Built {
@@ -439,9 +489,11 @@ impl Automaton {
     }
 
     /// Says so if the states take more than three quarters of the room. The
-    /// limits of a schema leave the rest to what it says else.
+    /// limits of a schema leave the rest to what it says else. Those built in
+    /// vain count too, as other replies wait meanwhile.
     pub(crate) fn room(&self) -> Result<(), String> {
-        match self.states.len() > MAX_STATES / 4 * 3 {
+        let size = self.states.len();
+        match size > MAX_STATES / 4 * 3 || size + self.lost > 4 * MAX_STATES {
             true => Err("the schema is too large".into()),
             false => Ok(()),
         }
@@ -459,7 +511,7 @@ mod tests {
         let read = |text: &str, end: Option<&str>| {
             let mut a = Automaton::default();
             let start = a.state();
-            let last = a.limited(start, &schema, end).unwrap().unwrap();
+            let last = a.limited(start, &schema, end, true).unwrap().unwrap();
             a.states[last as usize].ends = true;
             a.reads(text)
         };
@@ -505,6 +557,8 @@ mod tests {
             ),
             (r#""pattern": "^[\\w.-]*$""#, &["a-b.c_", ""], &["a b", "é"]),
             (r#""pattern": "^\\S+$""#, &["a-b"], &["a b", ""]),
+            (r#""pattern": "^[\\s\\S]{1,2}$""#, &["é\n"], &["", "aaa"]),
+            (r#""minLength": 1.0"#, &["a"], &[""]),
             (
                 r#""pattern": "^a?[+\\-]{0,2}\\$$""#,
                 &["a+-$", "$"],
@@ -526,7 +580,10 @@ mod tests {
         let schema = Json::parse(br#"{"maxLength": 9}"#).unwrap();
         let mut a = Automaton::default();
         let start = a.state();
-        let last = a.limited(start, &schema, Some("</p>")).unwrap().unwrap();
+        let last = a
+            .limited(start, &schema, Some("</p>"), true)
+            .unwrap()
+            .unwrap();
         a.states[last as usize].ends = true;
         for (text, want) in [
             ("a</p", true),
@@ -550,10 +607,11 @@ mod tests {
             ("[b-a]", "a range in `[]`"),
             ("\\\\1", "`\\1`"),
             ("a{9999}", "`{9999}`"),
+            ("^a{2$", "a `{` without its `}`"),
             ("é", "'é'"),
         ] {
             let schema = format!(r#"{{"pattern": "{pattern}"}}"#);
-            let e = limits(&Json::parse(schema.as_bytes()).unwrap()).unwrap_err();
+            let e = every(&Json::parse(schema.as_bytes()).unwrap()).unwrap_err();
             let want = format!("frugl does not keep to {what} in the `pattern` ");
             assert!(e.starts_with(&want), "{e}");
         }
