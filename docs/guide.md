@@ -2541,9 +2541,9 @@ frugl looks at every picture first and names the line of each one that it cannot
 keeps some receipts back and prints the commands with your names:
 
 ```
-frugl train my-receipts/job.frugl --tokenizer my-receipts/tokenizer.json --save my-receipts/learned.safetensors
-frugl score my-receipts/job.frugl --load my-receipts/learned.safetensors --tokenizer my-receipts/tokenizer.json
-frugl chat my-receipts/job.frugl --load my-receipts/learned.safetensors --tokenizer my-receipts/tokenizer.json --temperature 0 --image new.jpg < my-receipts/question.txt
+frugl train my-receipts
+frugl score my-receipts
+frugl chat my-receipts --image new.jpg < my-receipts/question.txt
 ```
 
 `frugl score` counts the fields that are right on the receipts it kept back, before and after
