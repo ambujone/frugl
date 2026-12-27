@@ -1181,7 +1181,12 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
         let f16 = |values: usize| values.div_ceil(8) * 4;
         let a = f16(g.m * g.k);
-        let sliced = (WIDE / cols).max(1).min(rows) * cols;
+        // As frugl_cuda_step.
+        let step = match WIDE / cols {
+            fits @ 8.. => fits / 8 * 8,
+            fits => fits.max(1),
+        };
+        let sliced = step.min(rows) * cols;
         if gemv::sorts(g) {
             let rows = g.batch * g.m;
             let f16 = |values: usize| if half == 0 { values } else { f16(values) };

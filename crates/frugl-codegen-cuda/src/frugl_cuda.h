@@ -1434,10 +1434,14 @@ static inline void frugl_cuda_widen(frugl_cuda_model *m, int half, int q, const 
 }
 
 /* The rows, of `rows` rows of `cols` values of a B, in a slice that a GEMM
- * widens at a time. */
+ * widens at a time. All slices but the last have a multiple of 8 rows, if 8
+ * fit, so that the parts of A and C that go with each start at a multiple of
+ * 16 bytes. The cuBLAS guide asks for that and for such sizes "to get the most
+ * performance out of Tensor Cores". */
 static inline int frugl_cuda_step(int rows, int cols)
 {
-    int step = FRUGL_CUDA_WIDE / cols > 0 ? FRUGL_CUDA_WIDE / cols : 1;
+    int step = FRUGL_CUDA_WIDE / cols;
+    step = step >= 8 ? step / 8 * 8 : step > 0 ? step : 1;
     return step < rows ? step : rows;
 }
 
@@ -1718,8 +1722,8 @@ static inline void frugl_cuda_gemm_stored_a(frugl_cuda_model *m, int q, int ta, 
     const float *factors = (const float *)(m->dev + by);
     float *pc = (float *)(m->dev + c), *w;
     int rows = tb ? n : k, cols = tb ? k : n, r;
-    int step = FRUGL_CUDA_WIDE / cols > 0 ? FRUGL_CUDA_WIDE / cols : 1;
-    size_t bf = ((size_t)(step < rows ? step : rows) * (size_t)cols + 7) / 8 * 4;
+    int step = frugl_cuda_step(rows, cols);
+    size_t bf = ((size_t)step * (size_t)cols + 7) / 8 * 4;
     frugl_cuda_factors *f;
     w = frugl_cuda_wide(m, bf + sizeof(frugl_cuda_factors) / 4);
     if (!w)
