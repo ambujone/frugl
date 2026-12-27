@@ -4,7 +4,7 @@ use crate::help::unknown_option;
 use crate::options::parse_budget;
 use crate::plan::noting_slow_plan;
 use crate::program::{step_weights, training_step};
-use crate::{file_error, program, web};
+use crate::{chip, file_error, program, web};
 use frugl_codegen_c::{CC, DriverScalar, GemmLib};
 use frugl_ir::Graph;
 use frugl_train::Device;
@@ -13,10 +13,18 @@ use std::path::Path;
 /// `frugl build`: writes the C of a training step or of a graph.
 pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     if web::asked(args) {
+        let target = args.iter().skip_while(|a| *a != "--target").nth(1);
+        let c = target.is_some_and(|t| t == "c");
         if !path.ends_with(".frugl") {
-            return Err(format!("--target web needs a .frugl program, got `{path}`"));
+            let target = target.map_or("web", |t| t);
+            return Err(format!(
+                "--target {target} needs a .frugl program, got `{path}`"
+            ));
         }
         let (src, m) = program::compile_source(path)?;
+        if c {
+            return chip::command(path, &src, &m, args);
+        }
         return web::command(path, &src, &m, args);
     }
     if !path.ends_with(".frugl") {

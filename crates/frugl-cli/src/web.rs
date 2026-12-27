@@ -47,6 +47,9 @@ const FAST: &str = "fast";
 /// A pointer of WebAssembly is a signed number in JavaScript.
 const MOST_BYTES: u64 = 2 << 30;
 
+/// What `--target` takes.
+const TARGETS: &str = "`web`, `webgpu` and `c`";
+
 /// Whether the options of `frugl build` ask for this target.
 pub fn asked(args: &[String]) -> bool {
     args.iter().any(|a| a == "--target")
@@ -63,9 +66,9 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
                 Some("web") => gpu = false,
                 Some("webgpu") => gpu = true,
                 Some(t) => {
-                    return Err(format!("unknown target `{t}`, there is `web` and `webgpu`"));
+                    return Err(format!("unknown target `{t}`, there is {TARGETS}"));
                 }
-                None => return Err("--target needs a value, there is `web` and `webgpu`".into()),
+                None => return Err(format!("--target needs a value, there is {TARGETS}")),
             },
             _ => return Err(format!("`{a}` does not go with --target web")),
         }

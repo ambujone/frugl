@@ -13,6 +13,7 @@
 //! large model are split over several files, so that several compilers can
 //! build it at once.
 
+pub mod chip;
 mod emit;
 pub mod expr;
 mod gemm;

@@ -2318,6 +2318,30 @@ pub fn reads_tokens(path: &Path) -> Option<bool> {
     Some(st.ok()?.meta(VOCAB_KEY).is_none())
 }
 
+/// The characters of the text that the model in the file at `path` learned
+/// from. `None` if it learned from something else. Reads no weights.
+pub fn characters(path: &Path) -> Result<Option<Vocab>, String> {
+    let at = |e: String| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| at(io_message(&e)))?;
+    let mut file = std::io::BufReader::new(file);
+    let head = file.fill_buf().map_err(|e| at(io_message(&e)))?;
+    if !head.starts_with(MAGIC.as_bytes()) {
+        let st = match is_index(head) {
+            true => SafeTensors::open_index(path),
+            false if is_safetensors(head) => SafeTensors::open(path),
+            false => return Ok(None),
+        };
+        let st = st.map_err(at)?;
+        return st.meta(VOCAB_KEY).map(parse_vocab).transpose().map_err(at);
+    }
+    // The header of a checkpoint is lines up to `end`.
+    let lines = file.split(b'\n').map_while(Result::ok);
+    let lines = lines.map(|l| String::from_utf8_lossy(&l).into_owned());
+    let vocab = (lines.take_while(|l| l != "end"))
+        .find_map(|l| Some(l.strip_prefix("vocab ")?.split_once(' ')?.1.to_string()));
+    vocab.map(|v| parse_vocab(&v)).transpose().map_err(at)
+}
+
 /// The characters of the metadata `frugl.vocab`.
 fn parse_vocab(v: &str) -> Result<Vocab, String> {
     let chars = v
