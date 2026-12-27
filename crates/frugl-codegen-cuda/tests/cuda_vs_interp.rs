@@ -566,6 +566,96 @@ fn matmuls_share_an_activation_of_any_size_in_f16() {
     }
 }
 
+/// The matmuls of attention in a step with frozen weights read f16. The softmax
+/// has no other copy, though its gradient reads it too. Each of its rows is
+/// almost sure of one element, so that gradient is a small difference. The other
+/// values have scales, so they may be smaller or larger than what f16 holds.
+/// A softmax that is computed again for its gradient alone is in f16 too.
+// Slow: the emulated GEMMs take 400 million products in each of three steps.
+#[test]
+fn matmuls_of_heads_read_f16() {
+    let again = "%p2 = softmax(%s) : f32[16,256,256] loc(\"\", phase=recompute)\n";
+    let sizes = [
+        ("small", "2e-9", "", "%p"),
+        ("large", "2e9", "", "%p"),
+        ("again", "1", again, "%p2"),
+    ];
+    for (size, by, again, p2) in sizes {
+        let src: &str = format!(
+            "param f: f16[8,64] = normal(0.1)\n\
+             input x: f32[16,256,64]\n\
+             input y: f32[16,256,64]\n\
+             input d: f32[16,256,64]\n\
+             %x = input(x) : f32[16,256,64]\n\
+             %y = input(y) : f32[16,256,64]\n\
+             %d = input(d) : f32[16,256,64]\n\
+             %f = param(f) : f16[8,64]\n\
+             %w = cast(%f) : f32[8,64]\n\
+             %z = matmul(%x, %w, tb) : f32[16,256,8]\n\
+             %q = tanh(%x) : f32[16,256,64]\n\
+             %k = exp(%x) : f32[16,256,64]\n\
+             %by = const({by}) : f32[16,256,64]\n\
+             %yy = mul(%y, %y) : f32[16,256,64]\n\
+             %v = mul(%yy, %by) : f32[16,256,64]\n\
+             %qk = matmul(%q, %k, tb) : f32[16,256,256]\n\
+             %c = const(0.125) : f32[16,256,256]\n\
+             %qkc = mul(%qk, %c) : f32[16,256,256]\n\
+             %i = iota(axis=1) : i32[16,256,256]\n\
+             %j = iota(axis=2) : i32[16,256,256]\n\
+             %own = eq(%i, %j) : bool[16,256,256]\n\
+             %ten = const(10) : f32[16,256,256]\n\
+             %none = const(0) : f32[16,256,256]\n\
+             %add = where(%own, %ten, %none) : f32[16,256,256]\n\
+             %s = add(%qkc, %add) : f32[16,256,256]\n\
+             %p = softmax(%s) : f32[16,256,256]\n\
+             %o = matmul(%p, %v) : f32[16,256,64]\n\
+             %dt = tanh(%d) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             %do = mul(%dt, %by) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             %dp = matmul(%do, %v, tb) : f32[16,256,256] loc(\"\", phase=bwd)\n\
+             %dv = matmul(%p, %do, ta) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             {again}\
+             %ds = softmax_bwd({p2}, %dp) : f32[16,256,256] loc(\"\", phase=bwd)\n\
+             %dq = matmul(%ds, %k) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             %dk = matmul(%ds, %q, ta) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             output z = %z\n\
+             output o = %o\n\
+             output dv = %dv\n\
+             output dq = %dq\n\
+             output dk = %dk\n"
+        )
+        .leak();
+        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        let of = |k: &KernelBody| match k {
+            KernelBody::Gemm(g) => Some([g.a.clone(), g.b.clone()]),
+            _ => None,
+        };
+        let heads = p.kernels.iter().filter_map(|k| of(&k.body));
+        let heads: Vec<_> = heads.filter(|m| m[1].dtype == DType::F16).collect();
+        // One of them multiplies by the frozen weights.
+        assert_eq!(heads.len(), 1 + 6);
+        // The softmax, which two of them read, the weights and what they multiply.
+        let names = heads.iter().flatten().map(|m| &p.buffer(m.buf).name);
+        assert_eq!(names.filter(|n| !n.ends_with(" in f16")).count(), 2 + 2);
+        let softmaxes = p
+            .kernels
+            .iter()
+            .filter(|k| k.label.starts_with("softmax f32"));
+        let made: Vec<_> = softmaxes.flat_map(|k| k.writes()).collect();
+        assert_eq!(made.len(), 1 + !again.is_empty() as usize);
+        assert!(made.iter().all(|b| p.buffer(*b).dtype == DType::F16));
+        let case = Case {
+            name: format!("heads_{size}").leak(),
+            src,
+            steps: 1,
+            seed: 3,
+            int_bounds: &[],
+            scalars: &[],
+        };
+        // Up to four values on the way to a gradient are rounded.
+        check_with(case, Target::Cuda, 4.0 * ROUNDED_TOL, Widen::F16Step);
+    }
+}
+
 /// Two matmuls of one large matrix by thin ones, as the gradients of the two
 /// factors of a LoRA are, run as one kernel over it. The matmul after them
 /// that reads it in f16 knows its largest magnitude then, unless a kernel

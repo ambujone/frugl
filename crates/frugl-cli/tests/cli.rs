@@ -2543,7 +2543,7 @@ fn two_gpus_choose_as_measured_with_smollm2() {
         std::fs::write(dir.join("a.frugl"), src).unwrap();
     };
     let says = [
-        "so each GPU trains a copy of it with weights in host memory. That trains about 2.0 times \
+        "so each GPU trains a copy of it with weights in host memory. That trains about 1.9 times \
          as many rows a second as its layers split over two",
         "On a computer with less than 707.62 MiB `frugl train` splits the layers",
         "\nGPU 0, layers 0 to 14: ",
@@ -2579,11 +2579,11 @@ fn two_gpus_choose_as_measured_with_a_mixture() {
         assert!(out.status.success(), "{out:?}");
     };
     let says = [
-        "so each GPU trains a copy of it with weights in host memory. That trains about 1.4 times \
+        "so each GPU trains a copy of it with weights in host memory. That trains about 1.3 times \
          as many rows a second as its layers split over two",
         "On a computer with less than 42.99 GiB `frugl train` splits the layers",
-        "\nGPU 0, layers 0 to 23: ",
-        "\nGPU 1, layers 24 to 47: ",
+        "\nGPU 0, layers 0 to 24: ",
+        "\nGPU 1, layers 25 to 47: ",
     ];
     plans_on_two("mixture", "13.5GiB", write, &says);
 }

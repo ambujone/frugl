@@ -20,6 +20,7 @@
 //! same bits.
 
 use crate::half::{GEMV_ROWS, copy, copy_scaled, factors, scale_by, stored, temp};
+use crate::heads::{Heads, halve_heads, operands};
 use crate::schedule::{access, is_view};
 use crate::{BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Pass, Reg};
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Phase};
@@ -42,6 +43,7 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
     }
     logits(p, g);
     let values = Values::of(g);
+    halve_heads(p, g, &values.number, &values.heads);
     if values.shared.is_empty() {
         return;
     }
@@ -227,6 +229,8 @@ struct Values {
     /// The numbers of the values that frozen weights and another matmul
     /// multiply and that the backward pass reads in matmuls only.
     shared: HashSet<usize>,
+    /// The matmuls of attention in f16.
+    heads: Heads,
 }
 
 impl Values {
@@ -255,7 +259,12 @@ impl Values {
         for a in loops.flat_map(|n| &n.args) {
             shared.remove(&number[root(g, *a)]);
         }
-        Values { number, shared }
+        let heads = Heads::of(g, &number);
+        Values {
+            number,
+            shared,
+            heads,
+        }
     }
 
     /// True if one of `nodes` is a matmul of a value that frozen weights
@@ -328,9 +337,15 @@ pub(crate) fn losses(g: &Graph) -> Vec<Option<NodeId>> {
     losses
 }
 
-/// The values of the forward pass that [`share`] may store in f16, as node
+/// The nodes whose values [`share`] may store in f16, in this step or in one
+/// that computes some of them again.
+pub fn may_be_f16(g: &Graph) -> impl Iterator<Item = usize> {
+    by_frozen(g).chain(operands(g))
+}
+
+/// The values of the forward pass that frozen weights multiply, as node
 /// indices.
-pub fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
+pub(crate) fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
     (g.nodes.iter())
         .filter(|n| matches!(n.op, Op::MatMul { .. }) && n.origin.phase == Phase::Forward)
         .filter(|n| frozen(g, n.args[1]))
@@ -339,12 +354,17 @@ pub fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
 
 /// Whether [`share`] may store each value of `g` in f16.
 pub fn in_f16(g: &Graph) -> Vec<bool> {
-    let Values { number, shared } = Values::of(g);
-    number.iter().map(|n| shared.contains(n)).collect()
+    let Values {
+        number,
+        shared,
+        heads,
+    } = Values::of(g);
+    let half = |n: &usize| shared.contains(n) || heads.multiply(*n);
+    number.iter().map(half).collect()
 }
 
 /// The node that `n` is a view of.
-fn root(g: &Graph, n: NodeId) -> usize {
+pub(crate) fn root(g: &Graph, n: NodeId) -> usize {
     let mut i = n.index();
     while is_view(&g.nodes[i].op) {
         i = g.nodes[i].args[0].index();
@@ -382,12 +402,17 @@ fn fits(p: &KernelProgram, m: &Gemm, o: usize) -> bool {
 /// True if kernel `k` is a loop of the forward pass, or of one that computes
 /// it again, that stores each element of temp `b` once.
 fn makes(p: &KernelProgram, k: usize, b: BufferId) -> bool {
+    let phase = p.kernels[k].origin.phase;
+    matches!(phase, Phase::Forward | Phase::Recompute) && stores_once(p, k, b)
+}
+
+/// True if kernel `k` is a loop that stores each element of temp `b` once.
+pub(crate) fn stores_once(p: &KernelProgram, k: usize, b: BufferId) -> bool {
     let k = &p.kernels[k];
     let KernelBody::Loop(l) = &k.body else {
         return false;
     };
     p.buffer(b).kind == BufKind::Temp
-        && matches!(k.origin.phase, Phase::Forward | Phase::Recompute)
         && k.reads().binary_search(&b).is_err()
         && l.ordered == 0
         && l.passes.iter().all(|pass| {

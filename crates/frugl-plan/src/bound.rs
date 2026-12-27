@@ -5,7 +5,7 @@ use crate::live::aligned;
 use crate::lower::lower;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped, without_scope};
 use frugl_ir::{DType, Graph, NodeId, Op, Phase};
-use frugl_sched::{REACH, Target, Values, by_frozen, in_f16, in_parts, never_in_parts, values};
+use frugl_sched::{REACH, Target, Values, in_f16, in_parts, may_be_f16, never_in_parts, values};
 
 /// What [`Bound::transient`] needs to know of a step, which is the same for
 /// every plan. [`Bound::close`] makes one of the graph of a single plan.
@@ -41,6 +41,9 @@ pub(crate) struct Bound {
     moves: bool,
     /// Whether kernels may store the f32 value of a node in f16.
     half: Vec<bool>,
+    /// Whether a value may be made only right before its last reader: the
+    /// gradient of a softmax in f16, whose GEMM waits for its reader.
+    waits: Vec<bool>,
     /// Whether the kernels that make and read a value may run in parts, which
     /// takes only a part of its memory. A value that the backward pass reads
     /// from the forward pass is whole. So is one that lives across a kernel
@@ -64,7 +67,7 @@ impl Bound {
         }
         let mut half = vec![false; g.nodes.len()];
         if target.cuda() {
-            by_frozen(&g).for_each(|x| half[x] = true);
+            may_be_f16(&g).for_each(|x| half[x] = true);
         }
         let nodes = step.nodes.iter().map(without_scope).collect();
         Bound {
@@ -190,6 +193,17 @@ impl Bound {
             half[a] |= half[i];
             parts[a] |= parts[i];
         }
+        let root = |n: NodeId| {
+            let mut i = n.index();
+            while is_view(&g.nodes[i].op) {
+                i = g.nodes[i].args[0].index();
+            }
+            i
+        };
+        let mut waits = vec![false; g.nodes.len()];
+        for n in g.nodes.iter().filter(|n| n.op == Op::SoftmaxBwd) {
+            waits[root(n.args[1])] |= half[root(n.args[0])];
+        }
         Bound {
             step: Graph::default(),
             node,
@@ -199,6 +213,7 @@ impl Bound {
             fused,
             moves: target.cuda(),
             half,
+            waits,
             parts,
             whole,
             never,
@@ -281,7 +296,12 @@ impl Bound {
             // make and read the value do. A value that is computed twice has a
             // copy on each side of the others.
             let twice = twice.get(self.node[i]) == Some(&true);
-            let across = || !twice && self.whole[last[i] / 2] > self.whole[time.div_ceil(2)];
+            let from = if self.waits[i] {
+                last[i].max(1) - 1
+            } else {
+                time
+            };
+            let across = || !twice && self.whole[last[i] / 2] > self.whole[from.div_ceil(2)];
             if buffer && last[i] > time && (kept || !self.parts[i] || across()) {
                 let dtype = match (activations, node.ty.dtype) {
                     (Some(d), DType::F32) if self.forward[i] && !copy => d,
@@ -289,10 +309,10 @@ impl Bound {
                     (_, d) => d,
                 };
                 let bytes = aligned(dtype.bytes(node.ty.elems())) as i128;
-                delta[time + 1] += bytes;
+                delta[from + 1] += bytes;
                 delta[last[i] + 1] -= bytes;
                 // A GEMM writes its product next to all that it reads.
-                if !copy && matches!(node.op, Op::MatMul { .. }) {
+                if !copy && !self.waits[i] && matches!(node.op, Op::MatMul { .. }) {
                     product[time] = bytes;
                 }
             }
@@ -472,6 +492,73 @@ mod tests {
         assert!(
             bound <= least && bound > least / 10 * 9,
             "{bound} of {least}"
+        );
+    }
+
+    /// The gradient of a softmax in f16 is made right before it is read, after
+    /// the matmuls that compute the scores again. It may run in parts.
+    #[test]
+    fn a_gradient_that_waits_for_its_scores_may_run_in_parts() {
+        let src = "const V = 32; const C = 64; const NH = 2; const HS = C / NH; const B = 4;
+             const T = 1448;
+             model M {
+               param e: f32[V, C] = normal(0.02);
+               param q: f32[C, C] = normal(0.02);
+               param k: f32[C, C] = normal(0.02);
+               param v: f32[C, C] = normal(0.02);
+               param w: f32[C, C] = normal(0.02);
+               param a: f32[C, 4] = normal(0.02);
+               param b: f32[4, C] = normal(0.02);
+             }
+             fn heads(x: f32[B, T, C]) -> f32[B, NH, T, HS] {
+               return x.reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+             }
+             fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {
+               let h = m.e[idx];
+               let turn = cos(arange(T)).reshape(T, 1);
+               let q = heads(h @ m.q + h @ m.a @ m.b) * turn;
+               let p = softmax(causal_mask(q @ (heads(h @ m.k) * turn).T), -1);
+               let y = (p @ heads(h @ m.v)).permute(0, 2, 1, 3).reshape(B, T, C);
+               let x = h + y @ m.w;
+               return (x + tanh(x @ m.w) @ m.k) @ m.e.T;
+             }
+             optimizer Sgd(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+             train t {
+               model M;
+               data train = tokens(\"a\", B, T);
+               loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+               optimizer Sgd(lr = 0.1);
+               steps 1;
+             }";
+        let m = frugl_front::compile(src).unwrap();
+        let template = frugl_autodiff::Template::Each(&m.step.as_ref().unwrap().graph);
+        let options = frugl_autodiff::StepOptions {
+            frozen: ["e", "q", "k", "v", "w"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        let step =
+            frugl_autodiff::build_template_step_with(&m.graph, "loss", template, &[], &options);
+        let g = step.unwrap().graph;
+        let lora = |p: usize| ["a", "b"].contains(&&*g.params[p].name);
+        let g = crate::store_params(&g, |p| if lora(p) { DType::F32 } else { DType::F16 });
+        let of = Bound::new(&g, Target::Cuda);
+        assert!(of.waits.contains(&true));
+        let mut marks = forward(&g);
+        // The forward pass keeps the product with the values.
+        let kept = |n: &frugl_ir::Node| {
+            let batched = matches!(n.op, Op::MatMul { .. }) && n.ty.shape.len() == 4;
+            batched && n.origin.phase == Phase::Forward
+        };
+        let kept = g.nodes.iter().rposition(kept).unwrap();
+        marks[kept] = false;
+        let again = crate::rewrite(&g, &marks, Target::Cuda);
+        let (.., plan) = crate::prepare(&again, Target::Cuda).unwrap();
+        let least = plan.layout.transient_bytes;
+        let first = of.transient(&marks, &[], None);
+        let close = of.close(&marks, &[], None, Target::Cuda);
+        assert!(
+            first <= close && close <= least,
+            "{first} and {close} of {least}"
         );
     }
 }

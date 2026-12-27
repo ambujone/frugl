@@ -1649,6 +1649,12 @@ fn grouped_in_parts(edits: &[(&str, &str)], most: u64) {
         eprintln!("skipped, no `cc` found");
         return;
     }
+    grouped_in_budgets(edits, most);
+}
+
+/// Does what [`grouped_in_parts`] says and returns the plans without a budget
+/// and in the smallest one.
+fn grouped_in_budgets(edits: &[(&str, &str)], most: u64) -> [frugl_plan::Fit; 2] {
     let mut src = GROUPED.to_string();
     for (from, to) in edits {
         assert!(src.contains(from), "the program no longer has `{from}`");
@@ -1658,10 +1664,10 @@ fn grouped_in_parts(edits: &[(&str, &str)], most: u64) {
     let text = RHYMES.repeat(2);
     let new = || mute(Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap());
     let (mut base, mut least) = (new(), new());
-    base.fit_for(None, Target::Cuda).unwrap();
+    let whole = base.fit_for(None, Target::Cuda).unwrap();
     let budget = smallest(&mut least, Target::Cuda);
     assert!(budget <= most, "the smallest plan takes {budget} bytes");
-    least.fit_for(Some(budget), Target::Cuda).unwrap();
+    let small = least.fit_for(Some(budget), Target::Cuda).unwrap();
     let o = RunOptions::new(1, 0);
     let got = cuda(&least, &o);
     same(&cuda(&base, &o), &got);
@@ -1675,7 +1681,9 @@ fn grouped_in_parts(edits: &[(&str, &str)], most: u64) {
     close("grouped heads", &got.0, &want.0, 1e-4);
     let start = base.start_env::<f32>(o.clone()).unwrap();
     let params = got.1.env.params.iter().zip(&want.1.env.params);
-    for ((got, want), start) in params.zip(&start.params) {
+    let trained = base.step.params.iter().map(|p| p.ty.dtype == DType::F32);
+    let params = params.zip(&start.params).zip(trained);
+    for ((got, want), start) in params.filter(|p| p.1).map(|p| p.0) {
         // A layer of a param is part of the whole param, which holds it.
         let [Some(got), Some(want), Some(start)] = [got, want, start].map(|p| p.as_ref()) else {
             continue;
@@ -1687,11 +1695,133 @@ fn grouped_in_parts(edits: &[(&str, &str)], most: u64) {
         let round = 1e-7 * largest(start.iter().map(|s| s.abs() as f64));
         assert!(most > 0.0 && off <= 1e-3 * most + round, "{off} of {most}");
     }
+    [whole, small]
 }
 
 #[test]
 fn grouped_heads_of_one_sequence_run_in_parts() {
     grouped_in_parts(&[], 23_000_000);
+}
+
+/// Edits of [`GROUPED`] for a LoRA of the queries and 4 heads.
+const QUERIES: [(&str, &str); 5] = [
+    (
+        "param o_w:",
+        "param down: f32[L, 4, C] = normal(0.2);
+      param up:  f32[L, C, 4]  = normal(0.2);
+      param o_w:",
+    ),
+    (
+        "attention(x @ m.q_w[l].T,",
+        "attention(x @ m.q_w[l].T + (x @ m.down[l].T) @ m.up[l].T,",
+    ),
+    ("steps 1;", "freeze wte, *_w; steps 1;"),
+    ("const NH = 8;", "const NH = 4;"),
+    ("const NKV = 4;", "const NKV = 2;"),
+];
+
+/// How many matmuls of the heads of an attention `f` computes in f16, each
+/// counted once if it runs in parts.
+fn heads(f: &frugl_plan::Fit) -> usize {
+    let half = |k: &&Arc<frugl_sched::Kernel>| match &k.body {
+        frugl_sched::KernelBody::Gemm(g) => {
+            g.batch > 1 && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F16)
+        }
+        _ => false,
+    };
+    let labels = f.program.kernels.iter().filter(half).map(|k| &k.label);
+    let once = |l: &&String| !l.contains(", part ") || l.contains(", part 1 of");
+    labels.filter(once).count()
+}
+
+/// A LoRA step on `b` rows of `t` tokens multiplies `all` matmuls of the heads
+/// of its attention in f16, in the largest plan and in the smallest.
+fn heads_in_f16(b: usize, t: usize, all: usize) {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let size = [
+        ("const B = 1;", &*format!("const B = {b};")),
+        ("const T = 800;", &format!("const T = {t};")),
+    ];
+    let [whole, small] = grouped_in_budgets(&[&QUERIES[..], &size].concat(), 1 << 30);
+    assert_eq!(heads(&whole), all);
+    assert!(heads(&small) >= all);
+}
+
+/// The budgets that compute parts of the attention again give the same bits.
+// Slow: it plans and runs a step in three budgets.
+#[test]
+fn a_lora_step_of_the_queries_gives_the_same_bits_in_each_budget() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let size = [
+        ("const B = 1;", "const B = 16;"),
+        ("const T = 800;", "const T = 256;"),
+    ];
+    let mut src = GROUPED.to_string();
+    for (from, to) in QUERIES.iter().chain(&size) {
+        assert!(src.contains(from), "the program no longer has `{from}`");
+        src = src.replace(from, to);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let text = RHYMES.repeat(2);
+    let new = || mute(Trainer::from_texts(&m, &[text.as_str(); 2]).unwrap());
+    let most = new().fit_for(None, Target::Cuda).unwrap().total_bytes();
+    let least = smallest(&mut new(), Target::Cuda);
+    let run = |budget| {
+        let mut t = new();
+        t.fit_for(Some(budget), Target::Cuda).unwrap();
+        cuda(&t, &RunOptions::new(1, 0))
+    };
+    let first = run(most);
+    for budget in [most - (most - least) / 8, least] {
+        same(&first, &run(budget));
+    }
+}
+
+/// The matmuls of a layer are the scores and the values of the forward pass,
+/// then the gradients of the softmax, the queries, the values and the keys. The
+/// first layer needs no gradient of the last two.
+// Slow: it searches the smallest budget of a step with many ways to run.
+#[test]
+fn a_lora_step_multiplies_its_heads_in_f16() {
+    heads_in_f16(16, 256, 4 + 6);
+}
+
+/// With more tokens the gradients of the scores are computed in parts and stay
+/// in f32, and so do the queries and keys that multiply them.
+#[test]
+fn a_lora_step_keeps_gradients_in_parts_in_f32() {
+    heads_in_f16(3, 800, 2 + 3);
+}
+
+/// Keys that a matmul picks from a table stay in f32, and so do the weights of
+/// the attention with their dropout. The matmuls that read neither read f16.
+#[test]
+fn a_lora_step_leaves_picked_keys_and_dropout_in_f32() {
+    let softmax = "softmax(causal_mask(s), -1)";
+    let dropout = format!("dropout({softmax}, 0.2)");
+    let picked = "let q = q.reshape(B*NKV, G*T, HS);
+      let k = k.reshape(B*NKV, T, HS)[(arange(B*NKV) as i32)];
+      let s = (q @ k.T).reshape(B, NKV, G, T, T)";
+    let size = [
+        ("const B = 1;", "const B = 16;"),
+        ("const T = 800;", "const T = 256;"),
+    ];
+    for edit in [("let s = q @ k.T", picked), (softmax, &*dropout)] {
+        let mut src = GROUPED.to_string();
+        for (from, to) in QUERIES.iter().chain(&size).chain([&edit]) {
+            assert!(src.contains(from), "the program no longer has `{from}`");
+            src = src.replacen(from, to, 1);
+        }
+        let m = frugl_front::compile(&src).unwrap();
+        let mut t = Trainer::from_texts(&m, &[RHYMES.repeat(2).as_str(); 2]).unwrap();
+        assert_eq!(heads(&t.fit_for(None, Target::Cuda).unwrap()), 5);
+    }
 }
 
 /// A token that is padding is left out of the attention and of the loss.

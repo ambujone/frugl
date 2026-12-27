@@ -654,7 +654,7 @@ fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<B
     Some(tops)
 }
 
-fn new_reg(l: &mut LoopNest) -> Reg {
+pub(crate) fn new_reg(l: &mut LoopNest) -> Reg {
     l.regs.push(DType::F32);
     Reg(l.regs.len() as u32 - 1)
 }
