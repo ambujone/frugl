@@ -122,6 +122,12 @@ pub fn most_common<'a>(
     Some((common.trim(), most))
 }
 
+/// The most tokens of a reply where the longest label has `longest`. One that
+/// goes on after that is no label.
+pub fn label_tokens(longest: usize) -> usize {
+    longest + 8
+}
+
 /// The most tokens of a reply where the longest right answer has `longest`:
 /// room to see an answer that goes on for too long and, at any length, for a
 /// right one to end.

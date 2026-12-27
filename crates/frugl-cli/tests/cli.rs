@@ -11677,6 +11677,91 @@ fn new_job_labels_trains_and_answers() {
         assert_eq!(last, "talk to it: frugl chat 'my job'");
         let answer = paste(&dir, command_of(&said, "chat"));
         assert!(answer.ends_with('\n'), "{answer:?}");
+        // A table comes back with one more column. The second text is longer
+        // than all that the model learned and the last one than it can read.
+        let texts = [
+            "cat number 1 says miau",
+            &"dog ".repeat(300),
+            "",
+            &"dog ".repeat(9000),
+        ];
+        let table = |more: &str| -> String {
+            let rows = texts.iter().enumerate();
+            let rows = rows.map(|(i, t)| format!("{i};{}{more}\n", t.trim_end()));
+            format!("id;Body{more}\n{}", rows.collect::<String>())
+        };
+        std::fs::write(dir.join("new.csv"), table("")).unwrap();
+        let out = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
+            .args([
+                "predict",
+                "my job",
+                "new.csv",
+                "--text",
+                "body",
+                "-o",
+                "answers.csv",
+            ])
+            .output()
+            .unwrap();
+        let e = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{e}");
+        assert!(
+            e.contains("could not read 1 of the 4 texts of new.csv (line 5)"),
+            "{e}"
+        );
+        let answers = std::fs::read_to_string(dir.join("answers.csv")).unwrap();
+        let cells: Vec<_> = answers
+            .lines()
+            .map(|l| l.rsplit_once(';').unwrap())
+            .collect();
+        let before: String = cells.iter().map(|c| format!("{}\n", c.0)).collect();
+        assert_eq!(before, table(""));
+        assert_eq!(cells[0].1, "predicted");
+        assert!(
+            !cells[1].1.is_empty() && !cells[2].1.is_empty(),
+            "{answers}"
+        );
+        assert_eq!((cells[3].1, cells[4].1), ("", ""));
+        // A list without a name for its column may lose its first text, and
+        // a folder that is missing is found before the work.
+        std::fs::write(dir.join("list.csv"), "cat miau\ndog wuff\n").unwrap();
+        let out = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
+            .args(["predict", "my job", "list.csv", "-o", "none/x.csv"])
+            .output()
+            .unwrap();
+        let e = String::from_utf8(out.stderr).unwrap();
+        let note =
+            "note: the first line of list.csv, \"cat miau\", counts as the name of the column";
+        assert!(e.starts_with(note), "{e}");
+        assert!(e.contains("Name a file in a folder that is there"), "{e}");
+        assert!(!e.contains("texts are done"), "{e}");
+        // The answers are those that the score counts.
+        let scored = paste(&dir, "frugl score 'my job' --no-untrained -o scored.jsonl");
+        assert!(scored.contains(" of 20 right\n"), "{scored}");
+        let scored = std::fs::read_to_string(dir.join("scored.jsonl")).unwrap();
+        let field = |l: &str, name: &str| -> String {
+            let at = format!("\"{name}\":");
+            let rest = l.split_once(&at).expect(l).1.trim_start();
+            rest[1..].split_once('"').unwrap().0.to_string()
+        };
+        let asked: String = scored
+            .lines()
+            .map(|l| field(l, "question") + "\n")
+            .collect();
+        std::fs::write(dir.join("asked.txt"), asked).unwrap();
+        let score = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
+            .args(["score", "my job", "--test", "asked.txt"])
+            .output()
+            .unwrap();
+        let e = String::from_utf8(score.stderr).unwrap();
+        let next = "\n  frugl predict 'my job' asked.txt -o answers.csv\n";
+        assert!(e.ends_with(next), "{e}");
+        let answers = paste(&dir, "frugl predict 'my job' asked.txt");
+        let given = |l: &str| format!("\"{}\",{}", field(l, "question"), field(l, "given"));
+        assert_eq!(
+            answers.lines().skip(1).collect::<Vec<_>>(),
+            scored.lines().map(given).collect::<Vec<_>>()
+        );
     }
     let line = "\n".to_string() + said.lines().last().unwrap() + "\n";
     assert!(line.contains("`frugl skill`"), "{said}");
@@ -12404,6 +12489,15 @@ fn new_job_tiny_trains_from_nothing() {
         // It knows both answers after 100 steps.
         train_as_told(&dir, &said, " --steps 1000");
         assert_eq!(paste(&dir, ask), "yes, it is\n");
+        // As the PowerShell of Windows writes it.
+        let wide = "\u{feff}red or blue?\r\n2 > 1?\r\n".encode_utf16();
+        let wide: Vec<u8> = wide.flat_map(u16::to_le_bytes).collect();
+        std::fs::write(dir.join("new.txt"), wide).unwrap();
+        paste(&dir, command_of(&said, "predict"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("answers.csv")).unwrap(),
+            "text,predicted\r\nred or blue?,red\r\n2 > 1?,\"yes, it is\"\r\n"
+        );
         // A run that saves nothing says how to save, and that run what to do
         // with the model.
         let run = "frugl train s/job.frugl --steps 2 --sample 0";

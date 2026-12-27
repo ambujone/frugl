@@ -119,6 +119,12 @@ usage:
                                come again also next to those of counting
                                words. Exits with 0 when
                                it has counted, also if the count is bad
+  frugl predict FOLDER TEXTS [-o FILE] [options]
+  frugl predict FILE.frugl --load FILE TEXTS [-o FILE] [options]
+                               write the file TEXTS again with one more
+                               column, `predicted`: the label or the answer
+                               that a trained model gives to each text.
+                               FOLDER is that of `frugl new --job`
   frugl score MODEL --choices FILE.jsonl [options]
                                score multiple-choice questions as
                                lm-evaluation-harness does: each choice by
@@ -202,7 +208,7 @@ usage:
                                line names its columns or a file with a
                                JSON object on each line. Checks the data
                                first, says what to fix and prints the
-                               commands to train, score and
+                               commands to train, predict, score and
                                chat. Those, and serve, sample, export,
                                status, check and plan, take FOLDER in
                                place of the files in it
@@ -500,6 +506,21 @@ options for score:
   values. A program that learned running text has no right answers, so
   this prints its loss on the `val` text next to that of a table of
   letter pairs.
+options for predict:
+  TEXTS                        a table (CSV) whose first line names its
+                               columns or a .txt file with a text on each
+                               line
+  --text COLUMN                the column with the texts (default: the only
+                               one, or one with a name such as text,
+                               question or review)
+  -o FILE                      write the table to FILE instead of stdout,
+                               and print how often each label came
+  --load FILE, --data FILE, --tokenizer FILE,
+  --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
+  --portable-gemm, --gemm tiled|mps, --threads N
+                               as for score
+  A text that is too long for the model gets an empty cell, and predict
+  names its line and exits with 1.
 options for score --choices:
   --choices FILE               the questions: a JSON object on each line
                                with `question`, `choices`, a list of
@@ -757,6 +778,7 @@ commands:
   train    train a program, `frugl status` says how a run is doing
   sample   generate text with a trained checkpoint
   score    count the right answers of a model, or score multiple choices
+  predict  give each text of a file its label or its answer
   chat     talk to an instruct model or a fine-tuned checkpoint
   serve    answer OpenAI's and Anthropic's clients with a model
   plan     plan the memory of a training step or of sampling
@@ -767,10 +789,10 @@ Run `frugl help` for all options, or `frugl help COMMAND` for one command
 ";
 
 /// The commands, for the hint after an unknown one.
-pub const COMMANDS: [&str; 25] = [
+pub const COMMANDS: [&str; 26] = [
     "help", "version", "skill", "app", "parts", "check", "fmt", "lsp", "lower", "print", "grad",
-    "run", "plan", "build", "train", "status", "sample", "score", "chat", "serve", "export",
-    "encode", "new", "fit", "download",
+    "run", "plan", "build", "train", "status", "sample", "score", "predict", "chat", "serve",
+    "export", "encode", "new", "fit", "download",
 ];
 
 /// The lines of [`USAGE`] about `cmd`: its own lines and its options,
