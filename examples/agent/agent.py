@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -25,8 +26,16 @@ def chat(messages):
     request = urllib.request.Request(
         URL + "/chat/completions", json.dumps(body).encode(),
         {"Content-Type": "application/json", "Authorization": "Bearer " + KEY})
-    with urllib.request.urlopen(request, timeout=3600) as r:
-        return json.load(r)["choices"][0]["message"]
+    try:
+        with urllib.request.urlopen(request, timeout=3600) as r:
+            return json.load(r)["choices"][0]["message"]
+    except urllib.error.HTTPError as e:
+        why = e.read().decode(errors="replace")
+        try:
+            why = json.loads(why)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
+        sys.exit(f"the server refused the request ({e.code}): {why}")
 
 
 def sql(query):
