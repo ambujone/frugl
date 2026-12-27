@@ -22,6 +22,9 @@ const STEPS: (u64, u64) = (60, 1500);
 /// the test before the first step.
 const TESTS: u64 = 5;
 
+/// The most batches of a test, as `frugl new` writes it.
+const BATCHES: usize = 10;
+
 /// The steps for `n` examples: they read twice as many as there are.
 /// Training picks them at random.
 pub fn steps_for(n: usize) -> u64 {
@@ -113,17 +116,22 @@ pub fn swap(src: &mut String, path: &str, from: &str, to: &str) -> Result<(), St
 }
 
 /// Makes each step of the program at `path` read `n` batches, which takes
-/// the memory of one, and tests it on the examples kept aside before the
+/// the memory of one, and tests it on the `kept` examples kept aside before the
 /// first of `steps` steps, after the last and a few times between. Its
 /// learning rate falls from step to step, as large moves at the end undo
 /// some of what it has learned.
-pub fn set_up(path: &str, n: usize, steps: u64) -> Result<(), String> {
+pub fn set_up(path: &str, n: usize, steps: u64, kept: usize) -> Result<(), String> {
     let at = |e: std::io::Error| crate::file_error(Path::new(path), &e);
     let mut src = std::fs::read_to_string(path).map_err(at)?;
     let mut swap = |from: &str, to: &str| swap(&mut src, path, from, to);
+    // More batches than hold them all would read some again.
+    let batches = kept.div_ceil(ROWS / n).clamp(1, BATCHES);
     swap(
-        "\n  eval      every 50 ",
-        &format!("\n  eval      every {} ", steps.div_ceil(TESTS)),
+        &format!("\n  eval      every 50 on val batches {BATCHES};"),
+        &format!(
+            "\n  eval      every {} on val batches {batches};",
+            steps.div_ceil(TESTS)
+        ),
     )?;
     let accumulate = match n {
         1 => String::new(),

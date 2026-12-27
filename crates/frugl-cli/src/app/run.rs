@@ -315,7 +315,9 @@ fn stages(
         new.extend(["--context", &context, "-o", file]);
         frugl(app, dir, &new, || ())?;
     }
-    set_up(&program, ROWS / batch, steps)?;
+    let kept = std::fs::read_to_string(dir.join("val.jsonl"));
+    let kept = kept.map_or(0, |text| text.lines().count());
+    set_up(&program, ROWS / batch, steps, kept)?;
     app.run(|r| r.phase = Phase::Train);
     let (tokenizer, learned, log) = (path("tokenizer.json"), path(LEARNED), path("log.jsonl"));
     let (steps, budget) = (steps.to_string(), app.limit.map(|b| b.to_string()));
