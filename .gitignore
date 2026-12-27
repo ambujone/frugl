@@ -23,3 +23,5 @@ __pycache__
 /examples/safety-forms/source
 /examples/safety-forms/out
 /examples/safety-forms/kaggle
+/examples/grid/data
+/examples/grid/*.safetensors
