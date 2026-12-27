@@ -109,6 +109,8 @@ one.
   receipts.
 - [checkers](checkers): score code, JSON and SQL with a program or train toward a higher score.
 - [memsafe](memsafe): about 3,000 C functions with a memory bug and a program that scores each fix.
+- [medical-papers](jobs/medical-papers.md) and [safety-forms](safety-forms): two jobs where a
+  private AI model is essential.
 
 **Teach an open model**
 
