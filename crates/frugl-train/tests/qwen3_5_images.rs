@@ -24,7 +24,7 @@ use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
     COptions, Context, Device, Draw, Feed, Logits, NewOptions, Picture, Placed, Rgb, Rng,
-    RunOptions, Saved, Trainer, Tune, Vision, Weights, check_metal, default_cache,
+    RunOptions, Saved, Trainer, Tune, Vision, Weights, check_metal, check_vulkan, default_cache,
     hf_image_program, hf_program,
 };
 use std::borrow::Cow;
@@ -86,6 +86,9 @@ fn devices() -> Vec<Device> {
             let mut all = vec![Device::Cpu, Device::CudaEmulated];
             if check_metal().is_ok() {
                 all.push(Device::Metal);
+            }
+            if check_vulkan().is_ok() {
+                all.push(Device::Vulkan);
             }
             all
         }

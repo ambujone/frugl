@@ -8,12 +8,14 @@ use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, Op};
 use frugl_sched::{KernelProgram, Target};
 use std::ffi::OsStr;
+use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 mod tools;
+#[allow(unused_imports)] // The tests of Vulkan need no tools.
 pub use tools::*;
 
 /// Waits for one of three slots. A test holds it while it builds and runs a
@@ -486,4 +488,48 @@ pub fn step_flags() -> Vec<&'static str> {
         flags.push(frugl_codegen_c::CHUNK_FLAG);
     }
     flags
+}
+
+/// A graph of matmuls of every `m` in `ms`, `k` in `ks` and `n` in `ns`, with
+/// B a param of dtype `d` as stored and, unless it is quantized,
+/// transposed. A quantized B has rows of whole blocks, so it takes the
+/// next `n` that allows.
+#[allow(dead_code)] // The tests of C do not use it.
+pub fn products(d: DType, ms: &[usize], ks: &[usize], ns: &[usize]) -> String {
+    let quant = d.is_quantized();
+    let (mut leaves, mut nodes, mut outs) = (String::new(), String::new(), String::new());
+    for &k in ks {
+        for &m in ms {
+            writeln!(leaves, "input x{m}_{k}: f32[{m},{k}]").unwrap();
+            writeln!(nodes, "%x{m}_{k} = input(x{m}_{k}) : f32[{m},{k}]").unwrap();
+        }
+        for &n in ns {
+            let n = if quant { n.next_multiple_of(32) } else { n };
+            for t in if quant { &["", "t"][..1] } else { &["", "t"] } {
+                let w = format!("w{t}{k}_{n}");
+                let (r, c) = stored(k, n, *t == "t");
+                writeln!(leaves, "param {w}: {d}[{r},{c}] = normal(1.0)").unwrap();
+                writeln!(nodes, "%{w} = param({w}) : {d}[{r},{c}]").unwrap();
+                let b = if d == DType::F32 {
+                    w.clone()
+                } else {
+                    writeln!(nodes, "%{w}f = cast(%{w}) : f32[{r},{c}]").unwrap();
+                    format!("{w}f")
+                };
+                let flag = if *t == "t" { ", tb" } else { "" };
+                for &m in ms {
+                    let o = format!("o{t}{m}_{k}_{n}");
+                    writeln!(nodes, "%{o} = matmul(%x{m}_{k}, %{b}{flag}) : f32[{m},{n}]").unwrap();
+                    writeln!(outs, "output {o} = %{o}").unwrap();
+                }
+            }
+        }
+    }
+    format!("{leaves}\n{nodes}\n{outs}")
+}
+
+/// Rows and columns of an operand as stored.
+#[allow(dead_code)] // As above.
+pub fn stored(rows: usize, cols: usize, t: bool) -> (usize, usize) {
+    if t { (cols, rows) } else { (rows, cols) }
 }
