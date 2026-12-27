@@ -2658,6 +2658,10 @@ test. It is one run with one seed.
   rows with them to your file and train again or give frugl a larger test with `--test FILE`.
 - If most right answers are sentences you see the first five to read, as the same
   answer in other words counts as wrong.
+- `--last FOLDER` asks the version before this one too and says which of its mistakes are gone, which are
+  still there and which are new. Make the new version with `frugl new DATA --last FOLDER` and no version
+  learns the test of the other.
+  [The steps](train-on-your-spreadsheet.md#make-the-next-version-better-and-see-it)
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
   answer in each row. `-o FILE` writes every question with its answers as JSON lines.
 
