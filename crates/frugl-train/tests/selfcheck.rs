@@ -99,7 +99,7 @@ fn examples_pass() {
             // The chip's program rounds its weights and values, so its loss
             // is a staircase and differences check none of its gradients:
             // its weights must still train.
-            let fine = if files[i].ends_with("chip/chip.frugl") {
+            let fine = if files[i].ends_with("silicon/chip.frugl") {
                 done.trained > 0
             } else {
                 done.gradients > 0 && done.gradients == done.trained

@@ -5,7 +5,7 @@ into the layout of a chip that writes 2,689 characters a second and into a
 bitstream for an FPGA board.
 
 ```sh
-examples/chip/chip.sh stories.txt stories_val.txt out
+examples/silicon/chip.sh stories.txt stories_val.txt out
 ```
 
 ![The layout](layout.png)

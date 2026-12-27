@@ -150,8 +150,8 @@ one.
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare))
 - [nanogpt](nanogpt): nanoGPT in 58 lines. `examples/shakespeare/fetch.sh`, then
   `frugl train examples/nanogpt/nanogpt.frugl --save nanogpt.ck`
-- [chip](chip): your model as the layout of a chip that writes 2,689 characters a second and
-  as a bitstream for an FPGA board. `examples/chip/chip.sh train.txt val.txt out`
+- [silicon](silicon): your model as the layout of a chip that writes 2,689 characters a second and
+  as a bitstream for an FPGA board. `examples/silicon/chip.sh train.txt val.txt out`
 
 **Build and check a model**
 
