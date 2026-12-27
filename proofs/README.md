@@ -1,8 +1,8 @@
-# 124 of 139 rewrites, checked by machine
+# 124 of 140 rewrites, checked by machine
 
 A compiler takes shortcuts with your model: it skips work that cannot count,
 joins loops, moves values and writes the gradients. A machine checks 124 of the
-139 rewrites listed here beyond single examples. For 34 of them the compiler's
+140 rewrites listed here beyond single examples. For 34 of them the compiler's
 own code runs on numbers that nobody knows. Try it:
 
 ```sh
@@ -35,7 +35,7 @@ its code and what shows it:
 |---|---|---|---|---|
 | The same bits | 35 | 8 | 18 | 10 |
 | The gradient, in real numbers | 47 | | 7 | |
-| Close, such as on NVIDIA or in fewer bits | | | 9 | 5 |
+| Close, such as on NVIDIA or in fewer bits | | | 9 | 6 |
 
 - **Z3, all sizes.** A proof is about a model of the rewrite in
   [prove.py](prove.py), written by hand from the code. For 36 of the gradients
