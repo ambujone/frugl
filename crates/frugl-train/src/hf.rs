@@ -22,12 +22,8 @@
 //! `Gemma4ForCausalLM`, written by [`gemma4`], and `Qwen3_5ForCausalLM`,
 //! `Qwen3_5MoeForCausalLM` and `Qwen4MoeForCausalLM`, written by
 //! [`qwen3_5`]. [`multimodal`] takes the
-//! same text models out of `Qwen2VLForConditionalGeneration`,
-//! `Qwen2_5_VLForConditionalGeneration`, `Qwen3VLForConditionalGeneration`,
-//! `Gemma3ForConditionalGeneration`,
-//! `Gemma4ForConditionalGeneration`, `Qwen3_5ForConditionalGeneration`,
-//! `Qwen3_5MoeForConditionalGeneration` and
-//! `Qwen4MoeForConditionalGeneration`. [`muse_glimmer`] writes the program
+//! same text models out of a model that also reads pictures or sound, whatever its
+//! class is called. [`muse_glimmer`] writes the program
 //! of the text model in `MuseGlimmerForConditionalGeneration`, [`inkling2`] that
 //! of the one in `Inkling2LoopForConditionalGeneration`, [`gpt2`] that
 //! of a `GPT2LMHeadModel`, [`lfm3`] that of an `Lfm3ForCausalLM` and [`dory2`]
@@ -507,7 +503,8 @@ pub fn hf_image_program(config: &[u8], o: &NewOptions) -> Result<String, String>
     check_size(o)?;
     let j = Json::parse(config)?;
     match multimodal::text_model(&j)? {
-        Some((arch, text)) if qwen3_5::is_qwen3_5(&text) => {
+        // Another class around the same text model reads its pictures in its own way.
+        Some((arch, text)) if arch.starts_with("Qwen") && qwen3_5::is_qwen3_5(&text) => {
             let note = comment(&format!(
                 "The config.json is that of a {arch}. This program is its text model, \
                  which reads the vectors that the vision model gives for a picture."
@@ -799,14 +796,8 @@ fn read(j: &Json) -> Result<Config, String> {
                      Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
-                     Qwen2VLForConditionalGeneration, Qwen2_5_VLForConditionalGeneration, \
-                     Qwen3VLForConditionalGeneration, \
-                     Gemma3ForConditionalGeneration, Gemma4ForConditionalGeneration, \
-                     Gemma4UnifiedForConditionalGeneration, \
-                     Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration, \
-                     Qwen4MoeForConditionalGeneration, \
-                     MuseGlimmerForConditionalGeneration \
-                     and Inkling2LoopForConditionalGeneration";
+                     MuseGlimmerForConditionalGeneration, Inkling2LoopForConditionalGeneration \
+                     and every ForConditionalGeneration whose text model is one of these";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL

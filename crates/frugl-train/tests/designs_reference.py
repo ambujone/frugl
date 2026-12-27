@@ -3,9 +3,9 @@ designs, for the check in crates/frugl-train/tests/families.rs.
 
     python designs_reference.py > designs_golden.json
 
-Needs torch and transformers. The code of Nanbeige and LFM3 comes from their
-pages on the Hub: transformers has no Nanbeige and its LFM3 turns every channel
-of a head with full attention, whatever `partial_rotary_factor` says. No model
+Needs torch and transformers. The code of Nanbeige, LFM3 and LFM3-VL comes from
+their pages on the Hub: transformers has no Nanbeige and its LFM3 turns every
+channel of a head with full attention, whatever `partial_rotary_factor` says. No model
 needs a weights file: value i of a tensor is `value(name, i)` of
 qwen3_moe_reference.py.
 
@@ -60,6 +60,11 @@ ON_HUB = {
         "LiquidAI/LFM3-1.7B",
         "f72dfe953f534820b0cbbbff63b003fd2d43ced5",
     ),
+    "Lfm3VlForConditionalGeneration": (
+        "modeling_lfm3_vl",
+        "LiquidAI/LFM3-VL-2B",
+        "f0d0e1df7bbbfad5bee7ea013f07ab1e9045645e",
+    ),
 }
 MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}
 # The text model of a Gemma 4 without inputs of its own for each layer.
@@ -98,6 +103,67 @@ GEMMA4 = {
     "use_bidirectional_attention": "vision",
     "vocab_size": V,
     "vocab_size_per_layer_input": V,
+}
+
+SMALL_VISION = {
+    "hidden_size": 16,
+    "intermediate_size": 16,
+    "num_attention_heads": 2,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 2,
+}
+# The text model of an LFM3.
+LFM3 = {
+    "conv_L_cache": 7,
+    "conv_bias": False,
+    "head_dim": 16,
+    "hidden_size": 32,
+    "intermediate_size": 48,
+    "layer_types": ["conv", "conv", "full_attention", "conv", "sliding_attention"],
+    "max_position_embeddings": 64,
+    "model_type": "lfm3",
+    "norm_eps": 1e-05,
+    "num_attention_heads": 4,
+    "num_hidden_layers": 5,
+    "num_key_value_heads": 2,
+    "pad_token_id": 0,
+    "rope_parameters": {
+        "full_attention": {
+            "partial_rotary_factor": 0.5,
+            "rope_theta": 1000000.0,
+            "rope_type": "default",
+        },
+        "sliding_attention": {"rope_theta": 10000, "rope_type": "default"},
+    },
+    "sliding_window": 5,
+    "tie_word_embeddings": True,
+    "use_sandwich_norm": True,
+    "vocab_size": V,
+}
+LFM3_LINEAR = "q_proj k_proj v_proj o_proj in_proj out_proj w1 w2 w3".split()
+# The text model of a Qwen 3.5: Gated DeltaNet and gated attention.
+QWEN3_5 = {
+    "attention_bias": False,
+    "attention_dropout": 0.0,
+    "head_dim": 16,
+    "hidden_act": "silu",
+    "hidden_size": 32,
+    "intermediate_size": 48,
+    "layer_types": ["linear_attention", "full_attention"],
+    "linear_conv_kernel_dim": 4,
+    "linear_key_head_dim": 8,
+    "linear_num_key_heads": 4,
+    "linear_num_value_heads": 4,
+    "linear_value_head_dim": 8,
+    "max_position_embeddings": 64,
+    "model_type": "qwen3_5_text",
+    "num_attention_heads": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 2,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {"partial_rotary_factor": 0.25, "rope_theta": 10000000, "rope_type": "default"},
+    "tie_word_embeddings": True,
+    "vocab_size": V,
 }
 
 # The name of a model, the class that computes it, its config.json and the
@@ -179,35 +245,34 @@ MODELS = {
     ),
     "lfm3": (
         "Lfm3ForCausalLM",
+        {**LFM3, "architectures": ["Lfm3ForCausalLM"]},
+        LFM3_LINEAR,
+    ),
+    # Two models that put a text model above into a class of their own.
+    "lfm3_vl": (
+        "Lfm3VlForConditionalGeneration",
         {
-            "architectures": ["Lfm3ForCausalLM"],
-            "conv_L_cache": 7,
-            "conv_bias": False,
-            "head_dim": 16,
-            "hidden_size": 32,
-            "intermediate_size": 48,
-            "layer_types": ["conv", "conv", "full_attention", "conv", "sliding_attention"],
-            "max_position_embeddings": 64,
-            "model_type": "lfm3",
-            "norm_eps": 1e-05,
-            "num_attention_heads": 4,
-            "num_hidden_layers": 5,
-            "num_key_value_heads": 2,
-            "pad_token_id": 0,
-            "rope_parameters": {
-                "full_attention": {
-                    "partial_rotary_factor": 0.5,
-                    "rope_theta": 1000000.0,
-                    "rope_type": "default",
-                },
-                "sliding_attention": {"rope_theta": 10000, "rope_type": "default"},
-            },
-            "sliding_window": 5,
+            "architectures": ["Lfm3VlForConditionalGeneration"],
+            "image_token_id": 31,
+            "model_type": "lfm3_vl",
+            "text_config": LFM3,
             "tie_word_embeddings": True,
-            "use_sandwich_norm": True,
-            "vocab_size": V,
+            "video_token_id": 30,
+            "vision_config": SMALL_VISION,
         },
-        "q_proj k_proj v_proj o_proj in_proj out_proj w1 w2 w3".split(),
+        LFM3_LINEAR,
+    ),
+    "minicpm_ocr": (
+        "MiniCPMOcrForConditionalGeneration",
+        {
+            "architectures": ["MiniCPMOcrForConditionalGeneration"],
+            "model_type": "minicpm_ocr",
+            "insert_layer_id": 0,
+            "text_config": QWEN3_5,
+            "tie_word_embeddings": True,
+            "vision_config": SMALL_VISION,
+        },
+        LLAMA + ["in_proj_qkv", "out_proj"],
     ),
     "gemma4_12b": (
         "Gemma4UnifiedForConditionalGeneration",
@@ -237,7 +302,7 @@ MODELS = {
 
 def in_text(name):
     """Whether a tensor is not in a part that reads images or sound."""
-    return "vis" not in name and "audio" not in name
+    return not any(part in name for part in ["vis", "audio", "projector", "merger"])
 
 
 def own_name(name):

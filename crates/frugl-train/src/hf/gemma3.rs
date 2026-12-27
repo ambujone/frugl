@@ -827,11 +827,7 @@ mod tests {
                 r#""text""#,
                 "the config has no `text_config` object",
             ),
-            (
-                "gemma3_text",
-                "llama",
-                "`text_config.model_type` is not gemma3_text",
-            ),
+            ("gemma3_text", "gemma9_text", "frugl has no program yet"),
             (
                 r#""sliding_window": 1024"#,
                 r#""final_logit_softcapping": 30.0"#,
