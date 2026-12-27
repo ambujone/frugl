@@ -10,7 +10,7 @@ Every forecast is made at 7:00 in the morning of the day before, in local
 standard time. It reads the demand up to 5:00 and the weather forecast that was
 public then. Needs numpy and safetensors.
 """
-import csv, datetime as dt, http.client, io, os, pathlib, queue, re, shutil, subprocess, sys, threading, time, urllib.request
+import csv, datetime as dt, http.client, io, json, os, pathlib, queue, re, shutil, subprocess, sys, threading, time, urllib.request
 import numpy as np
 from safetensors.numpy import load_file, save_file
 
@@ -20,6 +20,8 @@ SEALED = dt.date(2025, 12, 1)           # the test year starts here
 END = dt.date(2026, 12, 1)              # and ends before this day
 DAYS, NEXT, KNOWN = 63, 28, 5           # days in a window, days to forecast in it, hours known of the day before
 EIA = "https://www.eia.gov/electricity/gridmonitor/sixMonthFiles/EIA930_BALANCE_{}_{}.csv"
+NEW = ("https://www.eia.gov/electricity/930-api/region_data/series_data?type[0]=D&frequency=hourly&timezone=UTC"
+       "&limit=10000&offset=0")
 NOAA = "noaa-nbm-grib2-pds.s3.amazonaws.com"
 FIELDS = [b"TMP", b"DPT", b"SKY", b"WSP", b"SOL", b"P06"]  # heat, damp, cloud, wind, sun, chance of rain
 STEPS = 23                              # a bulletin has a value for every 3 hours
@@ -56,7 +58,7 @@ def own(files, folder, usual, places):
 def fetch_demand(names, out):
     """The demand of each hour as the operators reported it, from the US Energy Information
     Administration, with the operator's own forecast and the value that EIA checked."""
-    today = dt.date.today()
+    today, last = dt.date.today(), dict.fromkeys(names, "")
     with open(out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["time", "name", "demand", "checked", "operator"])
@@ -74,6 +76,18 @@ def fetch_demand(names, out):
                     if row[at[1]] in names:
                         end = dt.datetime.strptime(row[at[0]], "%m/%d/%Y %I:%M:%S %p")
                         w.writerow([end.strftime("%Y-%m-%dT%H:00"), row[at[1]]] + [row[i].replace(",", "") for i in at[2:]])
+                        if row[at[2]]:
+                            last[row[at[1]]] = max(last[row[at[1]]], end.strftime("%Y-%m-%dT%H:00"))
+        # The files are made once a day. The page of the EIA has the hours since then.
+        a, b = ((today + dt.timedelta(i)).strftime("%m%d%Y%%2000:00:00") for i in (-5, 2))
+        url = NEW + "".join(f"&respondent[{i}]={name}" for i, name in enumerate(sorted(names))) + f"&start={a}&end={b}"
+        with urllib.request.urlopen(url, timeout=300) as r:
+            for x in json.load(r)[0]["data"]:
+                name = x["RESPONDENT_ID"]
+                for time_, value in zip(x["VALUES"]["DATES"], x["VALUES"]["DATA"]):
+                    end = dt.datetime.strptime(time_, "%m/%d/%Y %H:%M:%S").strftime("%Y-%m-%dT%H:00")
+                    if value is not None and end > last[name]:
+                        w.writerow([end, name, value, "", ""])
 
 
 def fetch_weather(stations, out):
@@ -88,7 +102,7 @@ def fetch_weather(stations, out):
             if name in stations:
                 n = min(old["table"].shape[1], len(days))
                 table[stations.index(name), :n] = old["table"][s, :n]
-    todo = queue.Queue()
+    todo, broken = queue.Queue(), []
     for i in range(len(days)):
         if np.isnan(table[:, i, 0]).all(-1).any():
             todo.put(i)
@@ -112,7 +126,7 @@ def fetch_weather(stations, out):
                 except (OSError, http.client.HTTPException):
                     link[0] = None
                 time.sleep(wait)
-            sys.exit(f"{NOAA}{path} does not answer. Run the same command again to go on")
+            raise OSError(f"{NOAA}{path} does not answer. Run the same command again to go on")
 
         while True:
             try:
@@ -121,7 +135,10 @@ def fetch_weather(stations, out):
                 return
             path = f"/blend.{days[i]:%Y%m%d}/07/text/blend_nbstx.t07z"
             for s, name in enumerate(stations):
-                block = find(lambda a, b: read(path, a, b), name, place)
+                try:
+                    block = find(lambda a, b: read(path, a, b), name, place)
+                except OSError as e:
+                    return broken.append(e)
                 if block:
                     table[s, i] = bulletin(block, days[i])
             if todo.qsize() % 100 == 0:
@@ -131,6 +148,8 @@ def fetch_weather(stations, out):
     [t.start() for t in threads]
     [t.join() for t in threads]
     np.savez(out, table=table, stations=np.array(stations), first=str(FIRST))
+    if broken:
+        sys.exit(str(broken[0]))
 
 
 def connect():
@@ -246,12 +265,24 @@ class Table:
                     if 0 <= h < 24 * n:
                         for k in cols:
                             cols[k][b, h // 24, h % 24] = float(r.get(k) or "nan")
+        for name, x in zip(self.names, cols["demand"]):
+            if not (x > 0).any():
+                sys.exit(f"{demand} has no demand for {name}. Add its rows or take {name} out of the table of places")
+        if "PJM" in index:              # its forecast has the start of the hour where all others have the end
+            x = cols["operator"][index["PJM"][0]].reshape(-1)
+            x[1:] = x[:-1].copy()
         self.demand = np.stack([clean(x.reshape(-1)).reshape(n, 24) for x in cols["demand"]])
         self.truth = np.where(np.isfinite(cols["checked"]), cols["checked"], cols["demand"])
         self.truth[~(self.truth > 0)] = np.nan
         self.operator = np.where(cols["operator"] > 0, cols["operator"], np.nan)
         self.weather = self.hours_of(weather, where, n)
         self.kind, self.day = self.calendar(where)
+        with open(self.program.with_name("places.csv"), newline="") as f:
+            if self.names != [r["name"] for r in csv.DictReader(f)]:
+                # A table of your own keeps its last tenth for the test, at most a year.
+                last = np.flatnonzero(np.isfinite(self.truth).any((0, 2)))[-1] + 1
+                have = last - np.flatnonzero(np.isfinite(self.truth).any((0, 2)))[0]
+                self.sealed, self.end = self.days[last - max(NEXT, min(365, have // 10))], self.days[min(last, n - 1)]
 
     def hours_of(self, weather, where, n):
         all_stations, out = list(weather["stations"]), np.full((len(where), n, 24, len(FIELDS)), np.nan)
@@ -312,7 +343,7 @@ class Table:
                                  load=np.nan_to_num(x - zero), next=np.nan_to_num(y - zero),
                                  weight=np.isfinite(y) * size[b], end=e, zero=zero))
         kind = dict(op="i4", end="i4", zero="f8")
-        return {k: np.array([r[k] for r in rows], kind.get(k, "f4")) for k in rows[0]}
+        return {k: np.array([r[k] for r in rows], kind.get(k, "f4")) for k in rows[0]} if rows else {}
 
     def back(self, rows, guess):
         """Guesses of the rows as [place, day, hour] in the unit of the demand."""
@@ -328,14 +359,16 @@ def table(folder):
 
 
 def write(t, folder):
-    """train.safetensors has every window before the test year and test.safetensors the test year."""
+    """train.safetensors has every window before the test year and test.safetensors the days after them."""
     first, last = t.days.index(t.sealed), t.days.index(t.end)
     size = t.sizes(slice(0, first))
     train = t.windows(range(t.start, first + 1, 7), size)
     test = t.windows([min(e, last) for e in range(first + NEXT, last + NEXT, NEXT)], size)
+    if not train:
+        sys.exit(f"the demand is too short. Give at least {t.start + 2 * NEXT} days")
     save_file(train, folder / "train.safetensors")
     save_file(test, folder / "test.safetensors")
-    print(f"{len(train['op'])} windows to learn from and {len(test['op'])} of the test year in {folder}")
+    print(f"{len(train['op'])} windows to learn from and {len(test['op'])} to test, {t.sealed} to {t.end}, in {folder}")
 
 
 # ---- the results ----
