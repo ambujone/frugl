@@ -235,8 +235,11 @@ mod tests {
         assert_eq!(param_count(&compile(&src)), 15_002_556_640);
         assert_eq!(hf_longest(MINICPM5.as_bytes()), Ok(Some(524_288)));
         assert!(hf_is_mixture(MINICPM5.as_bytes()));
-        let new = MINICPM5.replace("MoEFor", "MoeFor");
-        assert!(hf_program(new.as_bytes(), &opts()).is_ok());
+        // The other name of the class and what it takes for fields that are not there.
+        let new = (MINICPM5.replace("MoEFor", "MoeFor"))
+            .replace("\"head_dim\": 128, ", "")
+            .replace("\"num_key_value_heads\": 2, ", "");
+        assert_eq!(hf_program(new.as_bytes(), &opts()), Ok(src));
     }
 
     #[test]

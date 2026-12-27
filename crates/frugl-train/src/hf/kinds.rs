@@ -47,6 +47,14 @@ pub(super) fn read(
         }
     };
     let mut rope = rope.unwrap_or(Json::Obj(Vec::new()));
+    // transformers reads neither of these where such a config has them.
+    if rope.get("type").is_some() && rope.get("rope_type").is_none() {
+        return Err(refused("type", "is set for RoPE without `rope_type`"));
+    }
+    let whole = both.and_then(|p| p.get("truncate"));
+    if rope.get("truncate").or(whole) == Some(&Json::Bool(false)) {
+        return Err(refused("truncate", "is false for RoPE"));
+    }
     if rope.get("rope_theta").is_none()
         && let Json::Obj(members) = &mut rope
     {
@@ -58,7 +66,8 @@ pub(super) fn read(
     if let Some(local) = local {
         let at = "rope_parameters.sliding_attention.";
         theta = positive(local, at, "rope_theta", theta)?;
-        if (local.get("rope_type")).is_some_and(|t| t.as_str() != Some("default")) {
+        let kind = local.get("rope_type").or(local.get("type"));
+        if kind.is_some_and(|t| t.as_str() != Some("default")) {
             return Err(refused(&format!("{at}rope_type"), "is not default"));
         }
         if positive(local, at, "partial_rotary_factor", 1.0)? != 1.0 {
@@ -274,6 +283,17 @@ mod tests {
                 "rope_parameters.rope_type",
             ),
             (
+                "\"rope_type\": \"default\"",
+                "\"type\": \"linear\"",
+                "sliding_attention.rope_type",
+            ),
+            ("\"rope_type\": \"yarn\"", "\"type\": \"yarn\"", "type"),
+            (
+                "\"factor\": 16.0",
+                "\"factor\": 16.0, \"truncate\": false",
+                "truncate",
+            ),
+            (
                 "\"factor\": 16.0",
                 "\"factor\": 0.5",
                 "rope_parameters.factor",
@@ -323,5 +343,28 @@ mod tests {
         assert!(src.contains("scaled by YaRN (factor 4)"), "{src}");
         assert!(src.contains("let ct = cos(angle) * TURN;"), "{src}");
         compile(&src);
+        // The base next to the scaling counts more than that of the whole config.
+        let inside = of(&format!(
+            r#""rope_theta": 5, "rope_scaling": {{"rope_theta": 1000000, {yarn}}}"#
+        ));
+        assert_eq!(hf_program(inside.as_bytes(), &opts()), Ok(src));
+        let refused = |rope: String, field: &str| {
+            let e = hf_program(of(&rope).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains(field), "{e}");
+        };
+        refused(
+            format!(r#""original_max_position_embeddings": 9, "rope_scaling": {{{yarn}}}"#),
+            "`rope_scaling.original_max_position_embeddings` is not",
+        );
+        refused(
+            format!(r#""rope_scaling": {{"partial_rotary_factor": 0.5, {yarn}}}"#),
+            "`rope_scaling.partial_rotary_factor` is not 1",
+        );
+        refused(
+            format!(
+                r#""rope_parameters": {{"rope_theta": 1000000, {yarn}}}, "rope_scaling": {{{yarn}}}"#
+            ),
+            "`rope_scaling` differs",
+        );
     }
 }

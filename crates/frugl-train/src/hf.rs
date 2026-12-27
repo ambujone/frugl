@@ -834,7 +834,7 @@ fn read(j: &Json) -> Result<Config, String> {
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
                      MuseGlimmerForConditionalGeneration, Inkling2LoopForConditionalGeneration \
-                     and every ForConditionalGeneration whose text model is one of these";
+                     and any ForConditionalGeneration whose `language_model` is one of these";
     let arch = match names[..] {
         [] => return Err(format!("the config has no `architectures`. {supported}")),
         [name] => Arch::ALL
@@ -928,6 +928,7 @@ fn read(j: &Json) -> Result<Config, String> {
     // not say otherwise.
     let kv_heads = match j.get("num_key_value_heads") {
         None if arch == Arch::SmolLm3 => smollm3::KV_HEADS,
+        None if arch == Arch::MiniCpm5Moe => 2,
         None => heads,
         Some(_) => count("num_key_value_heads")?,
     };
@@ -940,6 +941,7 @@ fn read(j: &Json) -> Result<Config, String> {
     // does, and `hidden_size` over the heads otherwise.
     let head = match j.get("head_dim") {
         Some(_) => count("head_dim")?,
+        None if arch == Arch::MiniCpm5Moe => 128,
         None if hidden % heads != 0 => {
             return Err(format!(
                 "`hidden_size` {hidden} is not a multiple of `num_attention_heads` {heads}"
@@ -976,6 +978,20 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     let rope_kind = |field: &str, v: &Json, theta: Option<f64>| {
         let kind = v.get("rope_type").or_else(|| v.get("type"));
+        // transformers takes the first context of the whole config over the one in `v`.
+        let first = "original_max_position_embeddings";
+        if let (Some(all), Some(own)) = (number(j, first)?, number(v, first)?)
+            && all != own
+        {
+            return Err(refused(
+                &format!("{field}.{first}"),
+                &format!("is not `{first}`"),
+            ));
+        }
+        if number(v, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
+            let at = format!("{field}.partial_rotary_factor");
+            return Err(refused(&at, "is not 1"));
+        }
         match kind.map(Json::as_str) {
             None | Some(Some("default")) => Ok(None),
             Some(Some("llama3")) => llama3_rope(field, v).map(|r| Some(Scaling::Llama3(r))),
@@ -1000,19 +1016,18 @@ fn read(j: &Json) -> Result<Config, String> {
         }
         theta = number(p, "rope_theta")?.or(theta);
         scaling = rope_kind("rope_parameters", p, theta)?;
-        if number(p, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
-            return Err(refused("rope_parameters.partial_rotary_factor", "is not 1"));
-        }
     }
     // transformers takes `rope_scaling` over `rope_parameters` unless it
-    // is null. Both must then give the same scaling.
+    // is null. Both must then give the same RoPE.
     let given = j.get("rope_scaling").filter(|_| kinds.is_none());
     if let Some(s) = given.filter(|s| **s != Json::Null) {
-        let given = rope_kind("rope_scaling", s, theta)?;
-        if j.get("rope_parameters").is_some() && given != scaling {
+        let base = number(s, "rope_theta")?.or(number(j, "rope_theta")?);
+        let given = rope_kind("rope_scaling", s, base)?;
+        let same = given == scaling && base.unwrap_or(usual) == theta.unwrap_or(usual);
+        if j.get("rope_parameters").is_some() && !same {
             return Err(refused("rope_scaling", "differs from `rope_parameters`"));
         }
-        scaling = given;
+        (theta, scaling) = (base, given);
     }
     if number(j, "partial_rotary_factor")?.is_some_and(|f| f != 1.0) {
         return Err(refused("partial_rotary_factor", "is not 1"));
