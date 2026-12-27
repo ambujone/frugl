@@ -444,6 +444,17 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             skipped.push(q.line);
             continue;
         };
+        // Without this the first choice of each question would win.
+        if scores.iter().any(|s| s.is_nan()) {
+            return Err(format!(
+                "{}: the scores of the choices on line {} of {} are not numbers (NaN), so the \
+                 model is broken. Look for `nan` in what `frugl train` printed, or take an \
+                 earlier save or another --weights",
+                m.load.display(),
+                q.line,
+                file.display()
+            ));
+        }
         let per_char =
             (scores.iter().zip(&q.choices)).map(|(s, c)| s / c.chars().count().max(1) as f64);
         scored.push(Scored {

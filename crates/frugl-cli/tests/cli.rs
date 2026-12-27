@@ -6662,6 +6662,32 @@ fn tiny_chat_model_of(dir: &Path, config: &str) -> String {
     out
 }
 
+/// The scores of a model with broken weights are no numbers, and then the first
+/// choice of each question must not count as the one it picked.
+#[test]
+fn score_does_not_count_the_choices_of_a_broken_model() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-score-nan-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let weights = dir.join("model").join("model.safetensors");
+    let mut bytes = std::fs::read(&weights).unwrap();
+    let end = bytes.len();
+    // NaN in each type of floats.
+    bytes[end - 64..].fill(0xff);
+    std::fs::write(&weights, bytes).unwrap();
+    let file = dir.join("q.jsonl");
+    let row = r#"{"question": "ping", "choices": ["pong", "salt"], "answer": 0}"#;
+    std::fs::write(&file, format!("{row}\n")).unwrap();
+    let model = dir.join("model").display().to_string();
+    let file = file.display().to_string();
+    let args = ["score", &model, "--choices", &file, "--backend", "interp"];
+    let run = frugl(&args);
+    let err = String::from_utf8(run.stderr).unwrap();
+    assert!(!run.status.success() && run.stdout.is_empty(), "{err}");
+    let want = "the scores of the choices on line 1 of ";
+    assert!(err.contains(want) && err.contains("(NaN)"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A program that runs the layers of a looped model another number of times
 /// exports a model that says so, and the config that it came from stays.
 #[test]
