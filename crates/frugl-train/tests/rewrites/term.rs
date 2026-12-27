@@ -438,7 +438,7 @@ enum Val {
 }
 
 /// The prime 2^61 - 1.
-const P: u64 = (1 << 61) - 1;
+pub const P: u64 = (1 << 61) - 1;
 
 fn times(a: u64, b: u64) -> u64 {
     (a as u128 * b as u128 % P as u128) as u64
@@ -557,6 +557,81 @@ impl Trial {
             Fun::ToI32 => self.any(2000, &a),
             Fun::Random => self.any(2001, &a),
         }
+    }
+
+    fn num(&self, s: Sym) -> u64 {
+        match self.vals[s.0 as usize] {
+            Val::Num(n) => n,
+            v => panic!("{s} is {v:?}, which has no slope"),
+        }
+    }
+
+    /// The slope of each term if each leaf that `moves` moves in a random
+    /// direction, by the rules of calculus for the ops of a term alone. These
+    /// are the dual numbers of forward differentiation.
+    pub fn slopes(&self, moves: &dyn Fn(&str) -> bool) -> Vec<u64> {
+        let mut d: Vec<u64> = Vec::with_capacity(self.vals.len());
+        ARENA.with(|a| {
+            for (i, t) in a.borrow().terms.iter().enumerate() {
+                let slope = match t {
+                    Term::Leaf(name, at) if moves(name) => {
+                        let h = name
+                            .bytes()
+                            .fold(mix(!self.seed, *at as u64), |h, b| mix(h, b as u64));
+                        h % P
+                    }
+                    Term::Op(f, args) => self.slope(*f, args, &d, Sym(i as u32)),
+                    _ => 0,
+                };
+                d.push(slope);
+            }
+        });
+        d
+    }
+
+    fn slope(&self, f: Fun, a: &[Sym], d: &[u64], y: Sym) -> u64 {
+        use BinaryOp::*;
+        let d = |k: usize| d[a[k].0 as usize];
+        if (0..a.len()).all(|k| d(k) == 0) {
+            return 0;
+        }
+        let x = |k: usize| self.vals[a[k].0 as usize];
+        let any = |u: UnaryOp| match self.any(1000 + u as u64, &[x(0)]) {
+            Val::Num(n) => n,
+            _ => unreachable!("a random function gives a number"),
+        };
+        let less = |a: u64, b: u64| (a + P - b) % P;
+        match f {
+            Fun::ToF32 | Fun::Round(_) | Fun::Narrow => d(0),
+            Fun::Wide | Fun::Binary(Add) => (d(0) + d(1)) % P,
+            Fun::Binary(Sub) => less(d(0), d(1)),
+            Fun::Binary(Mul) => (times(d(0), self.num(a[1])) + times(self.num(a[0]), d(1))) % P,
+            Fun::Binary(Div) => {
+                let up = less(d(0), times(self.num(y), d(1)));
+                times(up, power(self.num(a[1]), P - 2))
+            }
+            Fun::Binary(Max | Min) => d((self.vals[y.0 as usize] != x(0)) as usize),
+            Fun::Select => d(if x(0) == Val::Num(0) { 2 } else { 1 }),
+            Fun::Pick => d(self.num(a[0]) as usize + 1),
+            Fun::Unary(UnaryOp::Neg) => less(0, d(0)),
+            Fun::Unary(UnaryOp::Exp) => times(self.num(y), d(0)),
+            Fun::Unary(UnaryOp::Log) => times(d(0), power(self.num(a[0]), P - 2)),
+            Fun::Unary(UnaryOp::Sqrt) => times(d(0), power(2 * self.num(y) % P, P - 2)),
+            Fun::Unary(UnaryOp::Tanh) => times(less(1, times(self.num(y), self.num(y))), d(0)),
+            Fun::Unary(UnaryOp::Sin) => times(any(UnaryOp::Cos), d(0)),
+            Fun::Unary(UnaryOp::Cos) => less(0, times(any(UnaryOp::Sin), d(0))),
+            Fun::Binary(Eq | Ne | Lt | Le | Gt | Ge) | Fun::ToI32 | Fun::Random => 0,
+            Fun::Unary(_) | Fun::Binary(_) => panic!("{f:?} has no slope here"),
+        }
+    }
+
+    /// The sum of the products of the values `a` with `b`, or with the slopes
+    /// `b` in `d` if there are any.
+    pub fn dot(&self, a: &[Sym], b: &[Sym], d: Option<&[u64]>) -> u64 {
+        let of = |s: &Sym| d.map_or_else(|| self.num(*s), |d| d[s.0 as usize]);
+        a.iter()
+            .zip(b)
+            .fold(0, |sum, (a, b)| (sum + times(self.num(*a), of(b))) % P)
     }
 
     fn binary(&self, b: BinaryOp, x: Val, y: Val) -> Val {

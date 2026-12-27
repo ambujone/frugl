@@ -9,6 +9,7 @@
 //! laws about numbers in `term.rs`. The loops that a backend writes for a
 //! kernel are not part of it.
 
+mod grads;
 mod kernels;
 #[allow(dead_code)]
 #[path = "../../../frugl-codegen-c/tests/differential/program.rs"]
@@ -34,9 +35,11 @@ mod support {
     }
 }
 
+use frugl_autodiff::vjp;
 use frugl_interp::{Env, eval_graph, persistents};
 use frugl_ir::{
-    BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, Persistent, ReduceOp, TensorType, text,
+    BinaryOp, DType, Graph, Init, Leaf, Node, NodeId, Op, Origin, Persistent, ReduceOp, TensorType,
+    text,
 };
 use frugl_plan::{plan_for, update_in_place};
 use frugl_sched::{KernelProgram, Layout, Target, schedule_for};
@@ -44,7 +47,7 @@ use run::After;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 use support::Rng;
-use term::Rules;
+use term::{Rules, Sym, Trial};
 
 /// The readings of real numbers that two terms have to agree on.
 const TRIALS: u64 = 24;
@@ -78,12 +81,43 @@ impl How {
     }
 
     fn same(&self, g: &Graph, want: &After, got: &After) -> Result<(), String> {
-        let ints = |name: &str| {
-            let ty = g.leaf_type(g.lookup(name)?)?;
-            (ty.dtype == DType::I32).then_some(self.ints)
-        };
-        run::same(want, got, self.rules, &ints)
+        run::same(want, got, self.rules, &|name| self.below(g, name))
     }
+
+    /// Below what the values of a leaf are, if it is an i32.
+    fn below(&self, g: &Graph, name: &str) -> Option<u64> {
+        let ty = g.leaf_type(g.lookup(name)?)?;
+        (ty.dtype == DType::I32).then_some(self.ints)
+    }
+}
+
+/// Fails if the graph `g` with the outputs `y` and `dy`, and `grad.x` for
+/// some leaves `x`, does not have the gradient of `sum(dy * y)` for each `x`.
+/// Moving every `x` at once in a random direction moves the sum by the
+/// slopes of `y`, and by the gradients too if they are right.
+fn slopes(g: &Graph, how: &How) -> Result<(), String> {
+    term::start(Rules::Real);
+    let all = run::eval(g, &how.known)?;
+    let find = |name: &str| &all.iter().find(|x| x.0 == name).unwrap().1;
+    let (y, dy) = (find("y"), find("dy"));
+    let grads: Vec<(&str, &Vec<Sym>)> = (all.iter())
+        .filter_map(|(n, v)| Some((n.strip_prefix("grad.")?, v)))
+        .collect();
+    let leaves: Vec<Vec<Sym>> = (grads.iter())
+        .map(|(x, _)| run::given(x, &g.leaf_type(g.lookup(x).unwrap()).unwrap(), &how.known))
+        .collect();
+    let moves = |name: &str| grads.iter().any(|x| x.0 == name);
+    for seed in 0..TRIALS {
+        let t = Trial::new(seed, &|name| how.below(g, name));
+        let d = t.slopes(&moves);
+        let want = t.dot(dy, y, Some(&d));
+        let parts = grads.iter().zip(&leaves);
+        let got = parts.map(|((_, grad), x)| t.dot(grad, x, Some(&d)) as u128);
+        if got.sum::<u128>() % term::P as u128 != want as u128 {
+            return Err(format!("the gradient is wrong in reading {seed}"));
+        }
+    }
+    Ok(())
 }
 
 /// Checks one program: true if the rewrite did something in it. If the
@@ -133,6 +167,51 @@ impl Rule {
             let layout = plan_for(&p, target).layout;
             (how.kernels(&g, &p, &layout)).map_err(|e| fail("planned", e))?;
             Ok(acted)
+        }));
+    }
+
+    /// Checks the gradients that frugl makes for the outputs `ys` of `b`,
+    /// together, for every float leaf. `acts` and `wrong` get the nodes of the
+    /// backward pass.
+    fn grads(
+        &mut self,
+        b: &B,
+        ys: &[NodeId],
+        how: How,
+        acts: fn(&[Node]) -> bool,
+        wrong: fn(&mut [Node]) -> bool,
+    ) {
+        let mut b = b.clone();
+        // One output of all, times a random number for each element.
+        let flat: Vec<NodeId> = (ys.iter())
+            .map(|&y| b.to(Op::Reshape, &[y], &[b.g.ty(y).elems()]))
+            .collect();
+        let y = match flat[..] {
+            [y] => y,
+            _ => b.op(Op::Concat { axis: 0 }, &flat),
+        };
+        let dy = b.input("dy", DType::F32, &b.shape(y));
+        let from = b.g.nodes.len();
+        let leaves = b.g.nodes[..from].iter().filter(|n| n.ty.dtype.is_float());
+        let mut wrt: Vec<Leaf> = leaves.filter_map(|n| n.op.leaf()).collect();
+        wrt.retain(|&l| b.g.leaf_name(l) != Some("dy"));
+        let grads = vjp(&mut b.g, y, dy, &wrt).unwrap();
+        b.g.add_output("y", y);
+        b.g.add_output("dy", dy);
+        for (l, d) in wrt.iter().zip(grads) {
+            let name = format!("grad.{}", b.g.leaf_name(*l).unwrap());
+            if let Some(d) = d {
+                b.g.add_output(&name, d);
+            }
+        }
+        let g = b.g;
+        self.checks.push(Box::new(move |plant| {
+            let mut g = g.clone();
+            if plant && !wrong(&mut g.nodes[from..]) {
+                return Ok(false);
+            }
+            slopes(&g, &how).map_err(|e| format!("{e}\n{}", text::print(&g)))?;
+            Ok(plant || acts(&g.nodes[from..]))
         }));
     }
 
