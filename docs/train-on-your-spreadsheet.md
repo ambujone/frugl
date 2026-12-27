@@ -62,6 +62,7 @@ allow more. [How the promise works](guide.md#how-many-texts-can-it-answer-alone)
 
 ## Then
 
+- [Show it to your boss with one page](guide.md#did-it-learn): add `--page report.html` to `frugl score`.
 - [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).
 - Take a larger model with `--model`, such as [one of the newest](newest-models.md).
 - [The score is too low?](own-your-ai.md#now-with-your-own-file)
