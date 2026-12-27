@@ -390,6 +390,10 @@ pub fn random(seed: u32, run: Sym, step: Sym, element: usize) -> Sym {
 
 /// One more term of a sum in f64, which [`narrow`] ends.
 pub fn wide(sum: Sym, x: Sym) -> Sym {
+    // The sum of exps is never -0.
+    if x == Sym::ZERO {
+        return sum;
+    }
     match value(sum).zip(value(x)).filter(|_| !real()) {
         Some((s, x)) => konst(s + x),
         _ => op(Fun::Wide, &[sum, x]),

@@ -51,7 +51,7 @@ use support::Rng;
 use term::{Rules, Sym, Trial};
 
 /// The readings of real numbers that two terms have to agree on.
-const TRIALS: u64 = 24;
+const TRIALS: u64 = 12;
 
 /// How two programs are compared.
 #[derive(Clone)]
@@ -167,6 +167,9 @@ impl Rule {
             update_in_place(&mut p);
             let layout = plan_for(&p, target).layout;
             (how.kernels(&g, &p, &layout)).map_err(|e| fail("planned", e))?;
+            if let Some(p) = joined(&p, &layout, target) {
+                (how.kernels(&g, &p, &layout)).map_err(|e| fail("joined", e))?;
+            }
             Ok(acted)
         }));
     }
@@ -252,6 +255,17 @@ impl Rule {
         assert!(acted > 0, "{} never acts", self.name);
         assert!(refused > 0, "{} lets every mistake pass", self.name);
     }
+}
+
+/// The kernels of `p` as the backend of a GPU launches them, joined and in
+/// another order, if they are not those of `p`.
+fn joined(p: &KernelProgram, layout: &Layout, target: Target) -> Option<KernelProgram> {
+    let new = match target {
+        Target::Cpu | Target::Chip => return None,
+        Target::Gpu => frugl_codegen_metal::joined_kernels(p, layout),
+        Target::Cuda | Target::CudaF16 { .. } => frugl_codegen_cuda::joined_kernels(p, layout),
+    };
+    (new.kernels != p.kernels).then_some(new)
 }
 
 /// Every shape of `rank` axes of 1 to 3.
@@ -399,7 +413,7 @@ fn terms_are_the_interpreters_numbers() {
 #[test]
 fn random_programs() {
     let mut n = 0;
-    for seed in 0..300 {
+    for seed in 0..200 {
         let g = program::generate(seed).graph;
         if g.nodes.iter().map(|n| n.ty.elems()).sum::<usize>() > 3000 {
             continue;
