@@ -8885,16 +8885,15 @@ fn export_writes_a_gguf_file() {
     );
     let e = err(export(&path("export.frugl"), &["--hf-gpt2"]));
     assert_eq!(e, "error: --gguf does not go with --hf-gpt2\n");
-    // Its tensors have the type that the file says.
-    let size = |weights: &str| {
+    // The number that llama.cpp has for the weights of a file.
+    for (weights, want) in [("f16", 1), ("bf16", 32), ("q8", 7), ("q4", 8)] {
         let run = export(&path("export.frugl"), &["--weights", weights]);
         assert!(run.status.success(), "{run:?}");
-        std::fs::metadata(&gguf).unwrap().len()
-    };
-    let sizes = ["f16", "bf16", "q8", "q4"].map(size);
-    assert_eq!(sizes[0], sizes[1]);
-    // The rows of the tiny model are too short for blocks.
-    assert!(sizes[2] >= sizes[3], "{sizes:?}");
+        let (file, key) = (std::fs::read(&gguf).unwrap(), b"general.file_type");
+        let at = file.windows(key.len()).position(|w| w == key).unwrap();
+        // After the type of the value.
+        assert_eq!(file[at + key.len() + 4], want, "{weights}");
+    }
     let e = err(export(&path("export.frugl"), &["--weights", "f32"]));
     assert_eq!(
         e,
