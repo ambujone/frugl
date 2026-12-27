@@ -114,4 +114,23 @@ That is 1.15 times llama.cpp and 11.3 times the CPU. What to know about it:
 - frugl rounded the FP8 weights to q4. The original has more precise ones.
 - The limit was moved from 40 to 50 minutes before this run, since frugl takes about 5 minutes to start on 2 cores.
 - frugl on the GPU answered 6 of 6 simple questions right. Its first 32 tokens to another prompt were those of the CPU. The
-  largest difference of a logprob among the five most likely tokens was 1.27. Its cause was not looked for.
+  largest difference of a logprob among the five most likely tokens was 1.27. The cause is that a prompt on CUDA rounds what
+  its matrix products multiply to f16. The next section has the numbers.
+
+## Why the logprobs differ from the CPU
+
+A second run on a T4 on 2026-12-27, with 32 fixed tokens and the 20 most likely tokens of the CPU at each place:
+
+| On the GPU | Largest difference for tokens of at least 1% | For the others |
+|---|---|---|
+| 13 GiB, as it ships | 0.4046 | 1.3106 |
+| 9 GiB, as it ships | 0.4046 | 1.3106 |
+| 13 GiB, the prompt in f32 | 0.0014 | 0.0020 |
+
+- The mark was 0.25, so the program as it ships MISSED it. The rounding is older than the cache of experts and is there to read
+  prompts faster.
+- 9 and 13 GiB gave the same numbers, so it does not matter which experts are on the GPU.
+- 21 of the 640 tokens were not among the 20 most likely ones of the GPU as it ships. With the prompt in f32 all were.
+- 6 of 6 simple questions were right and the peak on the GPU was 13,483 MiB.
+- The script stopped waiting too early for its last server. So a cache in f32 was not tried and the speed next to llama.cpp was
+  not measured again. The speeds above are from the code of 2026-12-26.
