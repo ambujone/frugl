@@ -146,7 +146,7 @@ impl Model {
             g.outputs.retain(|o| o.name == "logits");
             g
         } else {
-            let node = predicted(&m.graph)?;
+            let node = predicted(src, &m.graph)?;
             let name = "predicted".into();
             Graph {
                 outputs: vec![Output { name, node }],
@@ -238,9 +238,9 @@ fn one_row(src: &str, m: &Module, changed: Option<(&Number, i64)>) -> Result<Mod
             continue;
         };
         if first.is_none() {
-            first = Some(probe(m)?);
+            first = Some(probe(src, m)?);
         }
-        if first == probe(&one).ok() {
+        if first == probe(src, &one).ok() {
             return Ok(one);
         }
     }
@@ -253,9 +253,9 @@ fn one_row(src: &str, m: &Module, changed: Option<(&Number, i64)>) -> Result<Mod
 
 /// The bits of what `m` predicts for the first row of a batch, with made-up
 /// weights. The same model with another batch gives the same.
-fn probe(m: &Module) -> Result<Vec<u32>, String> {
+fn probe(src: &str, m: &Module) -> Result<Vec<u32>, String> {
     let mut g = m.graph.eval_mode();
-    let node = predicted(&g)?;
+    let node = predicted(src, &g)?;
     let name = "predicted".into();
     g.outputs = vec![Output { name, node }];
     prune(&mut g);
