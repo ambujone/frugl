@@ -1717,6 +1717,10 @@ impl Build<'_> {
                     match s[k] {
                         Sel::All => {}
                         Sel::Chunk => (start[k], end[k]) = (0, self.width),
+                        // A sink after the keys goes only where the slice cuts it.
+                        Sel::Last(_) if end[k] == aty(0).shape[k] => {
+                            end[k] = self.out.ty(x).shape[k];
+                        }
                         Sel::Last(slots) => (start[k], end[k]) = (0, slots),
                         _ => (start[k], end[k]) = (0, 1),
                     }
