@@ -2,7 +2,7 @@
 """Tomorrow's power demand of a country from yesterday's demand and the weather forecast.
 
   europe.py fetch                       get the data of 30 European countries
-  europe.py fetch mine.csv places.csv   or your own, from anywhere: time,name,demand and name,hours,points
+  europe.py fetch mine.csv places.csv   or your own, from UTC-6 to UTC+3: time,name,demand and name,hours,points
   europe.py score                       the error on the year that the model never saw
   europe.py tomorrow                    write forecast.csv, the next day of each place
 
@@ -68,16 +68,18 @@ def hourly(seconds, values):
 def fetch_demand(names, out):
     """The load of each country and the day-ahead forecast of its operator. A second fetch asks only
     for the days since the first."""
-    old, start = {}, FIRST - dt.timedelta(2)
+    old, start = {}, dict.fromkeys(names, FIRST - dt.timedelta(2))
     if out.exists():
         with open(out, newline="") as f:
-            old = {(r["name"], r["time"]): (r["demand"], r["operator"]) for r in csv.DictReader(f)}
-        start = max(start, dt.date.fromisoformat(max(t for _, t in old)[:10]) - dt.timedelta(14))
+            old = {(r["name"], r["time"]): (r["demand"], r["operator"]) for r in csv.DictReader(f) if "operator" in r}
+        for (name, end), (demand, _) in old.items():
+            if demand and name in start:
+                start[name] = max(start[name], dt.date.fromisoformat(end[:10]) - dt.timedelta(14))
     got = {}
 
     def work(endpoint, more):
         for name in names:
-            got[endpoint, name] = ask(endpoint, name, start, more)
+            got[endpoint, name] = ask(endpoint, name, start[name], more)
 
     jobs = [threading.Thread(target=work, args=a) for a in
             (("public_power", ""), ("public_power_forecast", "&production_type=load&forecast_type=day-ahead"))]
@@ -266,7 +268,7 @@ def fetch_weather(cities, out):
             table[:, :n], done[:n], rows, cols = old["table"][:, :n], old["done"][:n], old["rows"], old["cols"]
     if rows is None:
         rows, cols = points(cities)
-    todo = queue.Queue()
+    todo, broken = queue.Queue(), []
     for i, k in np.argwhere(~done):
         todo.put((i, k))
     total = todo.qsize()
@@ -292,8 +294,10 @@ def fetch_weather(cities, out):
                     if g is not None:
                         table[:, i, v, k] = g[rows, cols]
                 done[i, k] = all(g is not None for g in got)
-            except (OSError, ValueError) as e:
+            except ValueError as e:         # NOAA has a damaged file, and the steps around it stand in
                 print("weather", day, "hour", step, e, flush=True)
+            except OSError as e:
+                broken.append(f"the weather of {day}, hour {step}, did not come ({e}). Run the same command again to go on")
             if todo.qsize() % 1000 == 0:
                 print("weather", total - todo.qsize(), "of", total, "files", flush=True)
 
@@ -301,6 +305,8 @@ def fetch_weather(cities, out):
     [t.start() for t in threads]
     [t.join() for t in threads]
     np.savez(out, table=table, done=done, rows=rows, cols=cols, cities=np.array(cities))
+    if broken:
+        sys.exit(broken[0])
 
 
 # ---- the holidays ----
@@ -477,7 +483,11 @@ class Table(grid.Table):
 
 
 def places(file):
-    return grid.places(file, "points", 30)
+    where = grid.places(file, "points", 30)
+    for name, hours, _ in where:
+        if not -6 <= hours <= 3:        # the run of 00:00 UTC has to be public at 8:00 and to reach the end of the day
+            sys.exit(f"{file}: {name} has the hours {hours}. Write a place between -6 and 3")
+    return where
 
 
 def table(folder):
