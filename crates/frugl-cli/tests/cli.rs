@@ -14230,7 +14230,7 @@ fn new_job_fields_and_answers_write_the_rows() {
         ),
         (
             "fields",
-            "a CSV file with a column for the text and one for each field\n",
+            "a CSV file with a column for the text and one for each field. It also reads",
         ),
         ("answers", "\n  for f in 'my mail'/*; do jq -c 'if type == "),
     ] {
@@ -14501,6 +14501,197 @@ fn new_job_fields_and_answers_write_the_rows() {
             .unwrap()
             .contains("--model nothing is not")
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An untrained model that reads pictures, in the directory `model` of `dir`.
+fn untrained_eyes(dir: &Path) {
+    use frugl_train::json::Json;
+    use frugl_train::safetensors::{self, Out};
+    let model = dir.join("model");
+    std::fs::create_dir_all(&model).unwrap();
+    let config = include_str!("../../frugl-train/tests/qwen3_5_images_config.json")
+        .replace(r#""vocab_size": 64"#, r#""vocab_size": 263"#)
+        .replace(
+            r#""max_position_embeddings": 64"#,
+            r#""max_position_embeddings": 2048"#,
+        )
+        .replace(r#""image_token_id": 60"#, r#""image_token_id": 259"#)
+        .replace(
+            r#""vision_start_token_id": 61"#,
+            r#""vision_start_token_id": 260"#,
+        )
+        .replace(
+            r#""vision_end_token_id": 62"#,
+            r#""vision_end_token_id": 261"#,
+        )
+        .replace(r#""video_token_id": 63"#, r#""video_token_id": 262"#)
+        .replace(r#""patch_size": 4"#, r#""patch_size": 16"#);
+    std::fs::write(model.join("config.json"), config).unwrap();
+    let names = [
+        "<|image_pad|>",
+        "<|vision_start|>",
+        "<|vision_end|>",
+        "<|video_pad|>",
+    ];
+    let more: String = (names.iter().zip(259..))
+        .map(|(t, id)| format!(r#", {{"id": {id}, "content": "{t}", "special": true}}"#))
+        .collect();
+    let end = r#""content": "<|im_end|>", "special": true}"#;
+    let tokenizer = chatml_tokenizer().replace(end, &format!("{end}{more}"));
+    std::fs::write(model.join("tokenizer.json"), tokenizer).unwrap();
+    let template = include_str!("../../frugl-train/tests/chat_templates/Qwen3.5-0.8B.jinja");
+    std::fs::write(model.join("chat_template.jinja"), template).unwrap();
+    let golden = include_str!("../../frugl-train/tests/qwen3_5_images_golden.json");
+    let golden = Json::parse(golden.as_bytes()).unwrap();
+    let Some(Json::Obj(tensors)) = golden.get("tensors") else {
+        panic!("no tensors")
+    };
+    let mut rng = frugl_train::Rng(5);
+    let outs: Vec<Out> = (tensors.iter())
+        .map(|(name, shape)| {
+            let Json::Arr(shape) = shape else {
+                panic!("{name} has no shape")
+            };
+            let mut shape: Vec<usize> = (shape.iter())
+                .map(|d| d.as_u64().unwrap() as usize)
+                .collect();
+            if name.ends_with("embed_tokens.weight") {
+                shape[0] = 263;
+            }
+            if let [_, 3, 2, h, w] = &mut shape[..] {
+                (*h, *w) = (16, 16);
+            }
+            let n = shape.iter().product();
+            let values: Vec<f32> = (0..n)
+                .map(|_| (rng.next_u64() % 256) as f32 / 256.0 - 0.5)
+                .collect();
+            Out {
+                name: name.clone(),
+                shape,
+                data: Box::new(move || Ok(values.clone().into())),
+            }
+        })
+        .collect();
+    let mut file = std::fs::File::create(model.join("model.safetensors")).unwrap();
+    safetensors::write(&mut file, &[], &outs).unwrap();
+}
+
+/// `--job fields` takes a folder of pictures with a table of the right
+/// answers. What it writes trains, is scored and answers with the commands
+/// that it prints. A picture with a problem is named with its line.
+#[test]
+fn new_job_fields_learns_from_a_folder_of_pictures() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-pages-{}", std::process::id()));
+    untrained_eyes(&dir);
+    let pages = dir.join("my pages");
+    std::fs::create_dir_all(pages.join("may")).unwrap();
+    let new = |more: &[&str]| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        run.args(["new", "my pages", "--job", "fields", "-o", "out"]);
+        run.args(more).current_dir(&dir).output().unwrap()
+    };
+    let error = |out: Output| {
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!dir.join("out").exists());
+        String::from_utf8(out.stderr).unwrap().replace('\\', "/")
+    };
+    assert!(error(new(&[])).contains("a folder of PNG and JPEG files with such a file"));
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frugl-image/tests/pictures");
+    let mut table = "total,file,shop\n".to_string();
+    for i in 0..20 {
+        let kind = ["photo.png", "tall.jpg"][i % 2];
+        let name = format!("may/{i:02}-{kind}");
+        std::fs::copy(from.join(kind), pages.join(&name)).unwrap();
+        table += &format!("{i}.50,{name},Bo's\n");
+    }
+    std::fs::copy(from.join("photo.png"), pages.join("a.png")).unwrap();
+    let e = error(new(&[]));
+    assert!(
+        e.contains("such as my pages/answers.csv:\n  file,date,total\n  a.png,"),
+        "{e}"
+    );
+    let write = |name: &str, text: &str| std::fs::write(pages.join(name), text).unwrap();
+    let bad = table.clone() + "1,no.png,Al\n2,../model/x.png,Al\n3,b.png,Al\n4,c,Al\n";
+    write("answers.csv", &bad);
+    write("b.png", "no picture");
+    let model = ["--model", "model"];
+    let e = error(new(&model));
+    for part in [
+        "4 rows have a problem in my pages/answers.csv, so nothing was written:",
+        "Line 22: my pages/no.png: ",
+        "Line 23: \"../model/x.png\" is no name of a file in the folder of the table.",
+        "Line 24: my pages/b.png: ",
+        "Line 25: my pages/c: ",
+        "\n  frugl new 'my pages/answers.csv' --job fields --model model -o out --skip-bad\n",
+    ] {
+        assert!(e.contains(part), "no {part:?} in {e}");
+    }
+    write("._answers.csv", "macOS");
+    write("other.csv", &table);
+    let e = error(new(&model));
+    assert!(
+        e.contains("has the tables answers.csv and other.csv. Give"),
+        "{e}"
+    );
+    std::fs::remove_file(pages.join("other.csv")).unwrap();
+    write("answers.csv", &table);
+    // A model that reads only text is refused with what to do.
+    let config = std::fs::read_to_string(dir.join("model/config.json")).unwrap();
+    let text = config.replace("\"vision_config\"", "\"other\"");
+    std::fs::write(dir.join("model/config.json"), text).unwrap();
+    let e = error(new(&model));
+    assert!(e.contains("names pictures and model reads none"), "{e}");
+    std::fs::write(dir.join("model/config.json"), &config).unwrap();
+
+    let said = stdout(new(&[&model[..], &["--steps", "5"]].concat()));
+    for part in [
+        "the picture from \"file\", the fields from \"total\" and \"shop\".",
+        "It trains on 16 rows. 4 are kept back",
+    ] {
+        assert!(said.contains(part), "no {part:?} in {said}");
+    }
+    let question = std::fs::read_to_string(dir.join("out/question.txt")).unwrap();
+    assert!(
+        question.starts_with("Read the picture and give these fields: total, shop."),
+        "{question}"
+    );
+    assert!(!dir.join("out/system.txt").exists());
+    let train = std::fs::read_to_string(dir.join("out/train.jsonl")).unwrap();
+    assert!(train.contains(r#"{"url": "pictures/may/"#), "{train}");
+    let program = std::fs::read_to_string(dir.join("out/job.frugl")).unwrap();
+    assert!(program.contains("AdamW(lr = 2e-4);"), "{program}");
+    #[cfg(unix)]
+    if have_cc() {
+        let trained = train_as_told(&dir, &said, "");
+        assert!(trained.contains("score it: "), "{trained}");
+        let score = command_of(&said, "score");
+        let scored = paste(&dir, &format!("{score} -o rows.jsonl"));
+        assert!(scored.contains("0 of 4 right"), "{scored}");
+        assert!(scored.contains("before training: 0 of 4"), "{scored}");
+        let rows = std::fs::read_to_string(dir.join("rows.jsonl")).unwrap();
+        assert!(rows.contains(r#""question":"pictures/may/"#), "{rows}");
+        let ask = command_of(&said, "chat");
+        assert!(ask.ends_with(" < out/question.txt"), "{ask}");
+        assert!(paste(&dir, ask).ends_with('\n'));
+        // These read only texts.
+        std::fs::write(dir.join("new.txt"), "a text\n").unwrap();
+        for (args, want) in [
+            (
+                ["predict", "out", "new.txt"],
+                "this model learned from pictures",
+            ),
+            (["score", "out", "--wrong=5"], "--wrong sorts texts"),
+        ] {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+            let run = run.args(args.iter().flat_map(|a| a.split('=')));
+            let out = run.current_dir(&dir).output().unwrap();
+            let e = String::from_utf8(out.stderr).unwrap();
+            assert!(!out.status.success() && e.contains(want), "{e}");
+        }
+    }
+    assert!(!said.contains("frugl predict"), "{said}");
+    assert!(command_of(&said, "serve").ends_with(" --image-tokens 1024"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

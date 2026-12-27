@@ -1078,11 +1078,13 @@ fn score_chats(
         ));
     }
     tips.extend(more_training(src, m, files, opts, &o));
-    tips.push(
-        "take a bigger model: `frugl fit Qwen/Qwen3-0.6B --task lora` says if that one fits in \
-         memory"
-            .into(),
-    );
+    if questions.pictures.is_empty() {
+        tips.push(
+            "take a bigger model: `frugl fit Qwen/Qwen3-0.6B --task lora` says if that one fits \
+             in memory"
+                .into(),
+        );
+    }
     let longer = (questions.most > 0).then(|| {
         format!(
             "Set {} and train again, or make these texts shorter.",

@@ -1099,6 +1099,9 @@ pub fn saved_command(cmd: &str, path: &str, load: &Path, o: &Common) -> String {
             command += &format!(" {name} {}", shell_arg(&file.display().to_string()));
         }
     }
+    if ["chat", "score"].contains(&cmd) && o.image_tokens != crate::pictures::TOKENS {
+        command += &format!(" --image-tokens {}", o.image_tokens);
+    }
     command
 }
 
