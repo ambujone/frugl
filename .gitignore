@@ -8,6 +8,11 @@ __pycache__
 /examples/cnn/*.txt
 /examples/cifar/*.txt
 /examples/wine/*.safetensors
+/examples/chip/*/*.safetensors*
+/examples/chip/*/.*.lock
+/examples/chip/*/*.txt
+/examples/chip/*/*.c
+/examples/chip/*/*.h
 /examples/cifar/one.frugl
 /examples/nemotron/*.safetensors
 /examples/nemotron/*.json

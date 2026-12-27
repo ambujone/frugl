@@ -1,0 +1,39 @@
+// Tells what a person does from a phone's motion sensor: walking, upstairs,
+// downstairs, sitting, standing or lying. data.py writes the two files.
+// A reading is a whole number from -128 to 127, as the sensor gives it, so it
+// takes one byte on the chip.
+const B = 64;                  // windows in a batch
+const T = 128;                 // readings in a window, 2.56 seconds
+const S = 9;                   // signals: acceleration and rotation in x, y, z
+const K = 6;                   // activities
+const C1 = 16;  const C2 = 32;
+
+model Motion {
+  param c1_w: f32[C1, S, 8, 1]   = normal(0.12);
+  param c1_b: f32[C1]            = zeros;
+  param c2_w: f32[C2, C1, 6, 1]  = normal(0.14);
+  param c2_b: f32[C2]            = zeros;
+  param out_w: f32[K, C2]        = zeros;
+  param out_b: f32[K]            = zeros;
+}
+
+fn relu[..N](x: f32[..N]) -> f32[..N] { return max(x, 0.0); }
+
+// A score for each activity.
+fn forward(m: Motion, x: f32[B, T, S]) -> f32[B, K] {
+  let h = reshape(permute(x as i8 as f32, 0, 2, 1), B, S, T, 1);
+  let h = conv2d(h, m.c1_w, stride = 4) / 32.0;            // [B, C1, 31, 1]
+  let h = relu(h + reshape(m.c1_b, C1, 1, 1));
+  let h = relu(conv2d(h, m.c2_w, m.c2_b, stride = 2));     // [B, C2, 13, 1]
+  return linear(mean(reshape(h, B, C2, 13), -1), m.out_w) + m.out_b;
+}
+
+train motion {
+  model     Motion;
+  data      train = columns("train.safetensors"), test = columns("test.safetensors");
+  batch     x: f32[B, T, S], label: i32[B];
+  loss      mean(cross_entropy(forward(model, batch.x), batch.label));
+  optimizer AdamW(lr = 2e-3, wd = 0.01);
+  steps     3000;
+  eval      every 500 on test batches 46;
+}

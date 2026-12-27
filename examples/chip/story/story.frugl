@@ -1,0 +1,66 @@
+// Writes little stories with a sum, letter by letter. A Llama of 250,000
+// weights. data.py writes the two files.
+const V = 49;    const C = 64;  const L = 5;
+const NH = 8;    const KH = 4;  const HS = C / NH;  const R = HS / 2;
+const H = 192;
+const B = 32;    const T = 256;
+
+model Story {
+  param wte:       f32[V, C]        = normal(0.02);
+  param attn_norm: f32[L, C]        = ones;
+  param q_w:       f32[L, C, C]     = normal(0.02);
+  param k_w:       f32[L, KH*HS, C] = normal(0.02);
+  param v_w:       f32[L, KH*HS, C] = normal(0.02);
+  param o_w:       f32[L, C, C]     = normal(0.02 / sqrt(2*L));
+  param mlp_norm:  f32[L, C]        = ones;
+  param gate_w:    f32[L, H, C]     = normal(0.02);
+  param up_w:      f32[L, H, C]     = normal(0.02);
+  param down_w:    f32[L, C, H]     = normal(0.02 / sqrt(2*L));
+  param norm_w:    f32[C]           = ones;
+}
+
+fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
+}
+
+fn silu[..N](x: f32[..N]) -> f32[..N] { return x * (0.5 + 0.5 * tanh(0.5 * x)); }
+
+fn rope[N](x: f32[B, N, T, HS], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, HS] {
+  let a = x[:, :, :, 0:R];
+  let b = x[:, :, :, R:HS];
+  return concat(a * ct - b * st, b * ct + a * st, axis = -1);
+}
+
+fn attention(m: Story, h: f32[B, T, C], l: int, ct: f32[T, R], st: f32[T, R]) -> f32[B, T, C] {
+  let q = rope((h @ m.q_w[l].T).reshape(B, T, NH, HS).permute(0, 2, 1, 3), ct, st);
+  let k = rope((h @ m.k_w[l].T).reshape(B, T, KH, HS).permute(0, 2, 1, 3), ct, st);
+  let v = (h @ m.v_w[l].T).reshape(B, T, KH, HS).permute(0, 2, 1, 3);
+  let q = q.reshape(B, KH, NH / KH, T, HS);
+  let s = q @ k.reshape(B, KH, 1, T, HS).T * (1.0 / sqrt(HS));
+  let p = softmax(causal_mask(s), -1);
+  let y = (p @ v.reshape(B, KH, 1, T, HS)).reshape(B, NH, T, HS);
+  return y.permute(0, 2, 1, 3).reshape(B, T, C) @ m.o_w[l].T;
+}
+
+fn forward(m: Story, idx: i32[B, T]) -> f32[B, T, V] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(R) * (-log(10000.0) / R));
+  let ct = cos(angle);
+  let st = sin(angle);
+  var x = m.wte[idx];
+  for l in 0..L {
+    x = x + attention(m, rmsnorm(x, m.attn_norm[l]), l, ct, st);
+    let h = rmsnorm(x, m.mlp_norm[l]);
+    x = x + (silu(h @ m.gate_w[l].T) * (h @ m.up_w[l].T)) @ m.down_w[l].T;
+  }
+  return rmsnorm(x, m.norm_w) @ m.wte.T;
+}
+
+train story {
+  model     Story;
+  data      train = tokens("train.txt", B, T), val = tokens("val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt));
+  optimizer AdamW(lr = 2e-3);
+  clip_grad_norm 1.0;
+  steps     1500;
+  eval      every 250 on val batches 10;
+}

@@ -11,6 +11,7 @@
 | run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
 | ask about long texts | [Long texts](#long-texts) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
+| run your model on a 5 dollar chip | [Your own AI on a 5 dollar chip](your-ai-on-a-chip.md) |
 | use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
 | train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |

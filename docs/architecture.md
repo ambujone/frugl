@@ -90,6 +90,11 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
 - `frugl-codegen-wgsl`: the WebGPU backend for web pages. It writes the
   kernels as WGSL and a table of what to run in order, and
   `frugl build --target webgpu` puts both in the `.wasm` file of the model.
+- `frugl build --target c` writes the model that predicts as one C file for a
+  microcontroller, in `chip.rs` of `frugl-codegen-c`. It keeps the kernels of
+  the C backend and leaves out the thread pool, the packing of GEMMs and the
+  math library. The weights are constants and the planner places every other
+  value at a multiple of 4 bytes.
 - `frugl-plan`: a memory planner for the generated step. It packs buffers
   that are never live at the same time into the same memory, runs each
   optimizer update as soon as its gradient is complete and lets elementwise
