@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- See if your model still refuses harmful requests after the training: the [guide](docs/guide.md#does-it-still-say-no) has a script that counts it before and after. In our test a 0.8B model went from 159 of 200 to 0, 2 and 0 in three runs, counted by words.
 - `frugl serve` reads as many pictures as you send without filling your NVIDIA GPU: 28 receipts took 228 MiB that it never gave back and now take none.
 - `frugl chat` answers with a Qwen3.5 model on a T4. It stopped with "too many resources requested for launch".
 - Weights that wait in the memory of the computer are copied to the NVIDIA GPU while it computes. Of the token embedding only the rows of the batch are copied. `frugl plan` estimates how long the GPU waits. With Qwen3-8B in q4 at 4x512 tokens on a T4 it waits 3 ms a step in place of 113 ms.
