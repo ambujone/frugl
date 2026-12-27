@@ -1059,8 +1059,10 @@ pub(crate) fn unknown_fn<'a>(
     }
     let hint = match name {
         "relu" => ", write `max(x, 0.0)`",
-        "sigmoid" => ", write `1.0 / (1.0 + exp(-x))`",
-        "silu" => ", write `x / (1.0 + exp(-x))`",
+        // The gradient of `1.0 / (1.0 + exp(-x))` is NaN for an x below -88,
+        // where `exp(-x)` is infinite.
+        "sigmoid" => ", write `1.0 / (1.0 + exp(min(-x, 80.0)))`",
+        "silu" | "swish" => ", write `x / (1.0 + exp(min(-x, 80.0)))`",
         "transpose" | "t" | "swapaxes" => ", use `x.T` to swap the last two axes, or `permute`",
         "matmul" | "bmm" | "mm" | "dot" | "einsum" => ", write `a @ b`",
         "view" | "flatten" | "squeeze" | "unsqueeze" => ", write `reshape(x, ...)` with every size",
@@ -1115,10 +1117,12 @@ pub(crate) fn unknown_fn<'a>(
         }
         "lerp" => ", write `a + (b - a) * w`",
         "leaky_relu" => ", write `where(x > 0.0, x, 0.01 * x)` for a slope of 0.01",
-        "elu" => ", write `where(x > 0.0, x, exp(min(x, 0.0)) - 1.0)` for an `alpha` of 1",
+        // `min(x, 0.0)` has the slope 0.5 at 0.
+        "elu" => {
+            ", write `where(x > 0.0, x, exp(where(x > 0.0, 0.0, x)) - 1.0)` for an `alpha` of 1"
+        }
         "mish" => ", write `x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x))))`",
-        "swish" => ", write `x / (1.0 + exp(-x))`",
-        "glu" => ", slice each half as in `x[:, 0:n]` and write `a / (1.0 + exp(-b))`",
+        "glu" => ", slice each half as in `x[:, 0:n]` and write `a / (1.0 + exp(min(-b, 80.0)))`",
         "erf" => ", `gelu(x)` comes with frugl and uses `tanh`",
         "layer_norm" | "rms_norm" | "LayerNorm" | "RMSNorm" => {
             ", `norm(x, scale)` comes with frugl and is RMSNorm"

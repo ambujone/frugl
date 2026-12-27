@@ -242,7 +242,7 @@ model GPT {
 }
 
 fn silu[..S](x: f32[..S]) -> f32[..S] {        // ..S is any shape
-  return x / (1.0 + exp(-x));
+  return x / (1.0 + exp(min(-x, 80.0)));       // exp(-x) alone gives NaN gradients below -88
 }
 
 fn heads(x: f32[B, T, C]) -> f32[B, H, T, D] {
