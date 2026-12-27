@@ -6013,6 +6013,51 @@ fn the_calendar_example_scores_whole_programs() {
     );
 }
 
+/// The scripts that ask a model through `frugl serve` stop when that server
+/// cannot start, also when a server of someone else answers on its port.
+#[cfg(unix)]
+#[test]
+fn the_examples_do_not_ask_the_server_of_someone_else() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-other-server-{}", std::process::id()));
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    for folder in ["data", "base", "requests-ai"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    std::fs::copy(format!("{examples}/support/run.sh"), dir.join("run.sh")).unwrap();
+    let there = "data/test.jsonl data/train.jsonl data/val.jsonl base/config.json \
+        base/generation_config.json base/tokenizer.json base/tokenizer_config.json \
+        base/model.safetensors base/new.frugl requests-ai/learned.safetensors";
+    for file in there.split_whitespace() {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    // The log of an earlier run says that its server was ready.
+    for log in ["serve.log", "requests-ai/serve.log"] {
+        std::fs::write(dir.join(log), "serving m at http://127.0.0.1:1/v1\n").unwrap();
+    }
+    // The other server answers every curl, and python3 would ask it.
+    let bin = dir.join("bin");
+    fake_program(&bin, "curl", "exit 0");
+    fake_program(&bin, "python3", "echo asked");
+    fake_program(&bin, "frugl", "sleep 2; echo 'error: in use'; exit 1");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    for script in [
+        format!("{}/run.sh", dir.display()),
+        format!("{examples}/injection-test/run.sh"),
+    ] {
+        let out = Command::new("bash")
+            .arg(&script)
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env_remove("FRUGL")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text, "frugl serve stopped:\nerror: in use\n", "{script}");
+        assert_eq!(out.status.code(), Some(1), "{script}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
 /// step whose agents do nothing.
 #[cfg(unix)]

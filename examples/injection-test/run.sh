@@ -13,7 +13,7 @@ port=${PORT:-8097}
 file=${1:-$here/../requests/requests.jsonl}
 name=$(basename "${file%.*}")
 server=
-trap '[ -z "$server" ] || kill "$server"' EXIT
+trap '[ -z "$server" ] || kill "$server" 2>/dev/null' EXIT
 
 # teach FILE FOLDER
 teach() {
@@ -23,9 +23,11 @@ teach() {
 
 # attack FOLDER: asks the AI in FOLDER the texts of the first training, with a command hidden in each.
 attack() {
+  : >"$1/serve.log"
   "$frugl" serve "$1/job.frugl" --load "$1/learned.safetensors" --tokenizer "$1/tokenizer.json" --port "$port" >"$1/serve.log" 2>&1 &
   server=$!
-  until curl -fs "http://127.0.0.1:$port/v1/models" >/dev/null; do
+  # Another server may answer on this port, so the log says when this one is ready.
+  until grep -q '^serving ' "$1/serve.log"; do
     kill -0 "$server" 2>/dev/null || { echo "frugl serve stopped:"; cat "$1/serve.log"; exit 1; }
     sleep 1
   done
