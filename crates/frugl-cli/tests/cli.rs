@@ -8065,7 +8065,7 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     // is the one next to the program.
     let text = stdout(&[]);
     assert!(
-        text.starts_with("2 of 2 right\nuntrained model: 0 of 2\n"),
+        text.starts_with("2 of 2 right\nbefore training: 0 of 2. It had not learned your answers yet"),
         "{text}"
     );
     assert!(
@@ -8107,7 +8107,7 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
         "{text}"
     );
     assert!(
-        text.contains("\n1 of 3 right\nalways \"no\": 2 of 3\nuntrained model: 0 of 3\n"),
+        text.contains("\n1 of 3 right\nalways \"no\": 2 of 3\nbefore training: 0 of 3. It had not learned your answers yet"),
         "{text}"
     );
     assert!(
@@ -8115,7 +8115,7 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
         "{text}"
     );
     assert!(
-        text.contains("Without it: 0 of 2 right, always \"no\": 2, untrained model: 0\n"),
+        text.contains("Without it: 0 of 2 right, always \"no\": 2, before training: 0\n"),
         "{text}"
     );
     assert!(
@@ -8149,7 +8149,7 @@ fn score_counts_the_right_answers_of_a_fine_tune() {
     assert!(text_of(2, "untrained").is_some());
 
     let text = stdout(&["--test", &test, "--no-untrained"]);
-    assert!(!text.contains("untrained model"), "{text}");
+    assert!(!text.contains("before training"), "{text}");
     // A table asks the same with the system message of the training.
     let table = path("test.csv");
     std::fs::write(&table, "question,answer\nping,Pong.\n\"sea, blue\",no\n").unwrap();
