@@ -159,13 +159,13 @@ pub fn serve(
 ) -> Result<(), String> {
     let (queue, jobs) = mpsc::channel::<Job>();
     let id = &model.id;
-    let accepts = model.accepts();
+    let (accepts, size) = (model.accepts(), context.size());
     std::thread::scope(|s| {
         s.spawn(move || {
             accept_each(listener.incoming(), |conn| {
                 let queue = queue.clone();
                 std::thread::Builder::new()
-                    .spawn_scoped(s, move || accept(conn, id, accepts, &queue))
+                    .spawn_scoped(s, move || accept(conn, id, size, accepts, &queue))
                     .map(|_| ())
             });
         });
@@ -775,8 +775,8 @@ fn ended(conn: &mut TcpStream) -> std::io::Result<bool> {
 
 /// Reads the request of `conn`, answers it or, for a chat request, puts
 /// it in the queue and writes the response. Its messages may have what
-/// `accepts` says.
-fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<Job>) {
+/// `accepts` says. The model `id` sees `size` tokens, a prompt with its reply.
+fn accept(mut conn: TcpStream, id: &str, size: usize, accepts: Accepts, queue: &mpsc::Sender<Job>) {
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
     let _ = conn.set_nodelay(true);
@@ -816,9 +816,10 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
         ("HEAD", "/api/hello") => {
             let _ = respond(&mut conn, 200, "");
         }
+        // Agents read the size of the context where vLLM writes it.
         ("GET", path) if path == "/v1/models" || path.starts_with("/v1/models/") => {
             let model = format!(
-                r#"{{"id":{},"object":"model","created":{},"owned_by":"frugl"}}"#,
+                r#"{{"id":{},"object":"model","created":{},"owned_by":"frugl","max_model_len":{size}}}"#,
                 quote(id),
                 now()
             );
@@ -896,10 +897,11 @@ fn accept(mut conn: TcpStream, id: &str, accepts: Accepts, queue: &mpsc::Sender<
 
 /// Takes the requests that the runs of an agent send to `listener`, at the
 /// addresses of `door`, until the process ends. Each comes as a [`Job`] of its
-/// run.
+/// run. The model sees `size` tokens.
 pub fn accept_runs(
     listener: TcpListener,
     model: &Model,
+    size: usize,
     door: &Arc<Door>,
 ) -> Result<mpsc::Receiver<Job>, String> {
     let (queue, jobs) = mpsc::channel();
@@ -915,7 +917,7 @@ pub fn accept_runs(
             std::thread::Builder::new()
                 .spawn(move || {
                     let runs = Some(&*door);
-                    accept(conn, &id, Accepts { runs, ..accepts }, &queue)
+                    accept(conn, &id, size, Accepts { runs, ..accepts }, &queue)
                 })
                 .map(|_| ())
         });
@@ -4715,7 +4717,7 @@ mod tests {
         .unwrap();
         let (queue, jobs) = mpsc::channel();
         let conn = listener.accept().unwrap().0;
-        std::thread::spawn(move || accept(conn, "m", TEXT, &queue));
+        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue));
         // The queue closes when the request gets its answer without a job.
         let asked = jobs.recv().is_ok();
         let mut out = String::new();
@@ -4731,7 +4733,7 @@ mod tests {
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let conn = listener.accept().unwrap().0;
         let (queue, _jobs) = mpsc::channel();
-        std::thread::spawn(move || accept(conn, "m", TEXT, &queue));
+        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue));
         let head = "POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
         client.write_all(head.as_bytes()).unwrap();
         for _ in 0..64 {
@@ -4754,6 +4756,7 @@ mod tests {
         );
         assert!(get("/v1/models/%6d").starts_with("HTTP/1.1 200"));
         assert!(get("/v1/models").contains(&format!(r#""data":[{model}"#)));
+        assert!(get("/v1/models").contains(r#""max_model_len":4096}]"#));
         let there = accepted("HEAD /api/hello", "Host: 127.0.0.1:PORT\r\n").0;
         assert!(there.starts_with("HTTP/1.1 200") && there.ends_with("\r\n\r\n"));
         let out = get("/v1/models/a%2Fb");
@@ -5583,7 +5586,7 @@ mod tests {
         .unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
         let (queue, jobs) = mpsc::channel();
-        std::thread::spawn(move || accept(conn, "m", TEXT, &queue));
+        std::thread::spawn(move || accept(conn, "m", 4096, TEXT, &queue));
         let job = jobs.recv().unwrap();
         std::thread::sleep(3 * LOOK);
         job.out.send(b"b".to_vec()).unwrap();

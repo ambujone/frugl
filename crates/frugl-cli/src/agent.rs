@@ -147,7 +147,7 @@ impl<'a> AgentServer<'a> {
         let context = t.context(frugl_train::Device::Cpu);
         let door = Arc::new(Door::new(new_token()?));
         Ok(AgentServer {
-            jobs: accept_runs(listener, &model, &door)?,
+            jobs: accept_runs(listener, &model, t.shape[1], &door)?,
             model,
             port,
             door,
