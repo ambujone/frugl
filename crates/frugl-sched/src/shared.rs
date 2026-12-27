@@ -122,7 +122,9 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
 /// head multiply it and nothing else reads it. No value of it is larger than
 /// the gradient of its row's loss, which each is multiplied by, so its scale
 /// is known before the kernel that computes it runs. That kernel stores half
-/// the bytes and nothing goes over them again to round them.
+/// the bytes and nothing goes over them again to round them. The values are far
+/// below that bound where every row of a batch has a loss near 0. f16 holds them
+/// down to a loss of 1e-7, about the last one that f32 tells from 0.
 fn logits(p: &mut KernelProgram, g: &Graph) {
     let mut i = 0;
     while i < p.kernels.len() {
