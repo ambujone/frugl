@@ -348,7 +348,7 @@ train tiny {
 ```
 
 frugl is a programming language and compiler for training LLMs. It checks every shape,
-works out the gradients and turns the file into C, Metal or CUDA code with every buffer
+works out the gradients and turns the file into C, Metal, CUDA or Vulkan code with every buffer
 planned before the run. [Follow one line down to C](docs/how-it-works.md) or see [the hard
 problems that frugl solves for you](docs/hard-problems.md).
 
@@ -411,7 +411,8 @@ such a run:
 *A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
 
 With an NVIDIA GPU add `--backend cuda` to the `train` and `chat` lines. [What to install for
-it](docs/guide.md#cuda) is three lines on Ubuntu.
+it](docs/guide.md#cuda) is three lines on Ubuntu. On Linux you can also try `--backend
+vulkan`, which needs [only a Vulkan driver](docs/guide.md#vulkan).
 
 **3. Run it in Ollama.** This writes your model as one GGUF file and gives it to
 [Ollama](https://ollama.com/download) if that runs:

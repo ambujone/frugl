@@ -719,7 +719,8 @@ with MPS and 0.47 ms with the C backend. The
 [benchmarks](benchmarks.md#training-on-a-mac) have the 3.2M-param GPT too.
 
 With an NVIDIA GPU, `--backend cuda`
-runs the kernels on that GPU. See [CUDA](#cuda).
+runs the kernels on that GPU. See [CUDA](#cuda). On Linux,
+`--backend vulkan` runs them through a Vulkan driver. See [Vulkan](#vulkan).
 
 The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
 on macOS and Linux, and about 12 minutes on a busy laptop.
@@ -6533,6 +6534,37 @@ before the first step.
 To use a link that you already trust, go through ssh. Start the first computer with `--host`, open the way on
 the second one with `ssh -N -L 50123:127.0.0.1:50123 you@first`, with the port that the first one printed, and
 write `--join 127.0.0.1:50123/CODE` there.
+
+## Vulkan
+
+Train and chat with nothing to install but a Vulkan driver. Add `--backend vulkan`:
+
+```
+frugl train examples/tiny/tiny.frugl --backend vulkan
+frugl chat Qwen/Qwen3-0.6B --backend vulkan --weights q4
+```
+
+It needs Linux and a driver that knows Vulkan 1.2. If a computer has two graphics
+cards, frugl takes the one that is not part of the processor. It names what it
+runs on before it starts.
+
+- `train`, `sample`, `score`, `predict`, `chat` and `serve` take it, with weights in f32,
+  bf16, f16, q8 and q4. LoRA works with each of them.
+- The memory is one block of the size that `frugl plan --backend vulkan` prints and
+  16 MiB for the way in and out.
+- Before a run frugl trains a small copy of your program on your card and compares
+  its loss, its weights and the state of its optimizer with the interpreter's.
+- A saved model is the same file as with every other backend.
+
+So far it is tested on Mesa's Vulkan driver for the processor and on no graphics card.
+There the losses of 50 steps of `examples/tiny` were within 1.1e-6 of the
+interpreter's, relative to them. Be the first to check your card: run this in a clone
+of the repo, which takes five minutes after the build, and send what it prints as an
+[issue](https://github.com/ambujone/frugl/issues):
+
+```
+scripts/check-card.sh
+```
 
 ## Limits
 
