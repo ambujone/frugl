@@ -769,7 +769,9 @@ fn every_rule_has_cases() {
         | Op::Const(_)
         | Op::Iota { .. }
         | Op::MatMulAdd { .. }
-        | Op::PutAlongAxis { .. } => false,
+        | Op::PutAlongAxis { .. }
+        | Op::Random { .. }
+        | Op::StopGradient => false,
     };
     let mut seen = BTreeSet::new();
     for kind in KINDS {
