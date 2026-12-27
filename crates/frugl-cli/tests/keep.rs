@@ -7,7 +7,7 @@
 mod tools;
 
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -1126,5 +1126,48 @@ fn a_mounted_program_is_written_in_place() {
     assert!(!out.status.success(), "{out:?}");
     let other = std::fs::read_to_string(dir.join("other.frugl")).unwrap();
     assert_eq!(other, wide);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Ctrl-C and `kill` in an export leave the folder as it was, without a half
+/// file of the size of the model.
+#[test]
+fn an_export_that_ends_early_leaves_no_file() {
+    let dir = folder("half");
+    let nan = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/nan/nan.frugl");
+    let src = std::fs::read_to_string(nan).unwrap();
+    let src = src.replace("const C = 32; ", "const C = 1000000; ");
+    let src = src.replace("../tiny/rhymes.txt", "train.bin");
+    std::fs::write(dir.join("big.frugl"), src).unwrap();
+    // Two params of 30 x 1000000 zeros, for which the disk needs no space.
+    let (half, whole) = (120_000_000, 240_000_000);
+    let header = format!(
+        r#"{{"emb":{{"dtype":"F32","shape":[30,1000000],"data_offsets":[0,{half}]}},"out_w":{{"dtype":"F32","shape":[30,1000000],"data_offsets":[{half},{whole}]}}}}"#
+    );
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend(header.as_bytes());
+    std::fs::write(dir.join("big.safetensors"), &bytes).unwrap();
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.join("big.safetensors"))
+        .unwrap();
+    file.set_len(bytes.len() as u64 + whole).unwrap();
+    std::fs::create_dir(dir.join("out")).unwrap();
+    std::fs::write(dir.join("out/m.safetensors"), "old").unwrap();
+    let files = || std::fs::read_dir(dir.join("out")).unwrap().count();
+    let args = ["export", "big.frugl", "--load", "big.safetensors"];
+    for sig in [SIGINT, SIGTERM, SIGHUP] {
+        let mut run = command(&dir, &[&args[..], &["-o", "out/m.safetensors"]].concat());
+        let mut child = run.spawn().unwrap();
+        while files() == 1 {
+            assert!(child.try_wait().unwrap().is_none(), "it ended first");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        send(&child, sig);
+        assert_eq!(child.wait().unwrap().signal(), Some(sig));
+        assert_eq!(files(), 1);
+        let old = std::fs::read(dir.join("out/m.safetensors")).unwrap();
+        assert_eq!(old, b"old");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
