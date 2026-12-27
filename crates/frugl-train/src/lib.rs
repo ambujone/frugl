@@ -1345,6 +1345,16 @@ impl Trainer {
                     .into(),
             );
         }
+        // An agent can do other things in each run, even with a model that does not.
+        let same = |g: &frugl_front::Grpo| g.agent.is_none() && g.temperature == 0.0;
+        if prompts && train.grpo.as_ref().is_some_and(same) {
+            return Err(
+                "`sample` at temperature 0 draws the same reply again for the whole group, and \
+                 GRPO learns from how the replies to a prompt differ. Set a temperature above 0, \
+                 such as 1.0"
+                    .into(),
+            );
+        }
         if chats > 0 && chats != data.iter().filter(|x| x.2.is_some()).count() {
             return Err("the data sources mix .jsonl conversations and other files".into());
         }
