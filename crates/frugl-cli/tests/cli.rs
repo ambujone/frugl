@@ -11769,6 +11769,25 @@ fn new_job_labels_trains_and_answers() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A table of numbers has no text to learn from, so no command names the number
+/// of a customer as one.
+#[test]
+fn new_job_sends_a_table_of_numbers_to_its_guide() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-numbers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let new = |rows: &str| {
+        let table = format!("id,plan,months,fee,churned\n{rows}");
+        let args = ["--job", "labels", "-o", "out"];
+        String::from_utf8(new_job(&dir, "c.csv", table.as_bytes(), &args).stderr).unwrap()
+    };
+    let e = new("C1,basic,51,16.5,yes\nC2,pro,9,,no\n");
+    assert!(e.contains("c.csv is a table of numbers"), "{e}");
+    assert!(e.contains("guide.md#from-a-csv-table-to-a-model"), "{e}");
+    let e = new("C1,he pays too late,51,16.5,yes\nC2,pro,9,,no\n");
+    assert!(e.contains("cannot tell which column"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Files that other trainers read are refused with a command that turns them
 /// into conversations. What a command cannot guess the person chooses.
 #[test]
@@ -12085,6 +12104,10 @@ fn new_job_fields_and_answers_write_the_rows() {
             let err = String::from_utf8(out.stderr).unwrap();
             assert!(err.contains(want), "{err}");
         }
+        let out = new("hand book.txt", "Alice\nIt was late.\n", job, "x", &[]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        let ask = " --system \"$(cat 'hand book.txt')\"\n";
+        assert_eq!(err.ends_with(ask), job == "answers", "{err}");
     }
     let out = new_job(
         &dir,
