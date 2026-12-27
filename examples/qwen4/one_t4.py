@@ -20,7 +20,7 @@ in MARKS.md or takes longer than its limit:
 It ends itself after 345 minutes. The model, the answers and the scores go to
 /kaggle/working/qwen4.
 """
-import json, math, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, zipfile
+import json, math, os, re, shutil, signal, socket, subprocess, sys, threading, time, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOBS = os.path.join(os.path.dirname(HERE), "jobs")
@@ -221,6 +221,9 @@ class Serve:
     """Answers on the CPU, where the whole model fits. `Serve(...)(messages)` gives the text."""
 
     def __init__(self, *model, until):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", PORT)) == 0:
+                stop(f"port {PORT} is in use. Stop the program that uses it and run this again")
         command = ["frugl", "serve", *model, "--weights", "q4", "--port", str(PORT)]
         print("$", *command, flush=True)
         self.log = open(f"{OUT}/serve.log", "a")

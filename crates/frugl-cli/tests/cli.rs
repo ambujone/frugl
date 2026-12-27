@@ -6102,6 +6102,47 @@ fn the_examples_do_not_ask_the_server_of_someone_else() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The run of the Qwen4 example stops when a server of someone else has its
+/// port, and asks it nothing.
+#[cfg(unix)]
+#[test]
+fn the_qwen4_example_stops_if_its_port_is_in_use() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-qwen4-port-{}", std::process::id()));
+    fake_program(&dir, "frugl", "echo 'error: in use'; exit 1");
+    let code = r#"
+import http.server, threading, time, one_t4
+class Other(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+    def log_message(self, *_): pass
+other = http.server.HTTPServer(("127.0.0.1", 0), Other)
+threading.Thread(target=other.serve_forever, daemon=True).start()
+one_t4.PORT, one_t4.OUT = other.server_port, "."
+one_t4.Serve("m", until=time.time() + 20)
+"#;
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", code])
+        .current_dir(&dir)
+        .env("PATH", path)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("no_proxy", "127.0.0.1")
+        .env(
+            "PYTHONPATH",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/qwen4"),
+        )
+        .output()
+        .unwrap();
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && e.contains("is in use"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The example that blacks out private items asks again for shorter parts when
 /// an answer was cut off, and writes no text when none of them gets an end.
 #[cfg(unix)]
