@@ -89,3 +89,26 @@ with seeds 0 to 4. The simple methods are `grid_simple.py`, where the trees reac
 [chronos-3-synth-small](https://huggingface.co/amazon/chronos-3-synth-small),
 created 2026-12-18, Apache-2.0, asked by `grid_chronos.py` for every 6th day of
 the test year because it is slow on this CPU. It is reported and not a mark.
+
+### Result of the grid job: the marks hold
+
+Opened once on 2026-12-27. The first call of the script printed the simple methods
+and stopped before it asked a model, because `frugl` was not on the path. The same
+script ran again with `FRUGL` set and nothing else changed.
+
+| Error in percent of the demand, 173,676 hours | All MWh | Mean of the 20 | Sum of the 20 |
+|---|---|---|---|
+| **The model, seeds 0 to 4** | **2.266, 2.268, 2.258, 2.254, 2.258** | 3.07 to 3.08 | 0.912 to 0.929 |
+| Boosted trees | 2.656 | 3.488 | 1.136 |
+| Ridge | 3.119 | 3.981 | 1.455 |
+| Last week | 9.148 | 10.432 | 5.692 |
+| Operators | 4.471 | 6.948 | 1.312 |
+| Operators, mean miss of 28 days off | 2.571 | 3.553 | 0.925 |
+
+| Mark | | Result |
+|---|---|---|
+| 1 | at least 10% below the best simple method | 14.6% to 15.1% below the trees |
+| 2 | at most the operators' error | 49% to 50% below it, 16 of 20 operators beaten |
+| 3 | five of five seeds | five |
+| 5 | no later value in an input | `examples/grid/test_grid.py` passes |
+
