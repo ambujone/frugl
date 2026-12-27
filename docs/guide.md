@@ -6028,11 +6028,12 @@ frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o dor
 frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/full.safetensors
 ```
 
-On a Tesla T4 with 2 loops a step took 12.9 seconds and 14.1 GiB of the GPU, and the loss fell
-over 40 steps. frugl held up to 28.9 GiB of the computer's memory in that run, so take one
-with 32 GB. The sums of AdamW and the
-gradients that wait for the other loop take 19.98 GiB of the computer's memory.
-frugl says before the first step if it has less. Copies bring each layer its part while the GPU computes. The program says
+On one 16 GB Tesla T4 with 2 loops a step took 12.9 seconds, 2.09 times a LoRA
+step, and 14.1 GiB of the GPU. The loss fell over 40 steps. The run took
+28.9 GiB of the computer's memory: 19.98 GiB for the sums of AdamW and the
+gradients that wait for the other loop, and the weights until the GPU has them.
+frugl counts both and says before the first step if the computer has less.
+Copies bring each layer its part while the GPU computes. The program says
 [`store bf16 for params;`](language.md#the-train-block), so what 16 bits round off an update is
 kept for the next one. [More on states in host memory](memory-planning.md#optimizer-states-in-host-memory).
 
