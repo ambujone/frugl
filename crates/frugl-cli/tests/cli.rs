@@ -6069,6 +6069,59 @@ fn a_failed_run_of_the_example_agent_counts_as_wrong() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The agent of the example says why the server refused its request.
+#[test]
+fn the_example_agent_says_why_the_server_refused() {
+    use std::io::{Read, Write};
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        // The whole request, or the answer could be lost.
+        let mut got = Vec::new();
+        let end = loop {
+            let mut part = [0; 4096];
+            let n = s.read(&mut part).unwrap();
+            assert!(n > 0, "the request ends early");
+            got.extend(&part[..n]);
+            if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+        };
+        let head = String::from_utf8(got[..end].to_vec())
+            .unwrap()
+            .to_lowercase();
+        let length = head.split("content-length: ").nth(1).unwrap();
+        let length: usize = length.lines().next().unwrap().trim().parse().unwrap();
+        let mut rest = vec![0; (end + length).saturating_sub(got.len())];
+        s.read_exact(&mut rest).unwrap();
+        let body = r#"{"error": {"message": "the prompt is too long"}}"#;
+        let n = body.len();
+        write!(
+            s,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
+        )
+        .unwrap();
+    });
+    let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent/agent.py");
+    let out = Command::new("python3")
+        .arg(agent)
+        .env("OPENAI_BASE_URL", url)
+        .env("no_proxy", "127.0.0.1")
+        .env("NO_PROXY", "127.0.0.1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let want = "the server refused the request (400): the prompt is too long\n";
+    assert_eq!(c_stderr(out), want);
+}
+
 /// The score of the calendar example takes a program with other spaces or
 /// another order of conditions and no other program.
 #[test]
