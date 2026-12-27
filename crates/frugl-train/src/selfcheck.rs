@@ -517,6 +517,37 @@ impl Small<'_> {
     }
 
     /// Gives `env` the inputs and scalars of `f`, if there is time for a run.
+    /// `g` and its params, with the value of each `stop_gradient` held at the
+    /// one it has for `f`, as an input. The slope of its loss is then what
+    /// the gradients say, since they send nothing back through those values.
+    fn held(&self, g: Graph, f: &Feed) -> Check<(Graph, Env<f64>)> {
+        let env = self.env::<f64>(&g);
+        let stops: Vec<usize> = (g.nodes.iter().enumerate())
+            .filter(|(_, n)| n.op == Op::StopGradient)
+            .map(|(i, _)| i)
+            .collect();
+        if stops.is_empty() {
+            return Ok((g, env));
+        }
+        let mut at = env.clone();
+        self.bind(&g, &mut at, f)?;
+        let values = self.values(&g, &at)?;
+        let mut held = g;
+        let mut inputs = Vec::new();
+        for &i in &stops {
+            let ty = held.nodes[i].ty.clone();
+            let k = held.add_input(&format!("held.{i}"), ty);
+            held.nodes[i].op = Op::Input(k);
+            held.nodes[i].args.clear();
+            inputs.push((k as usize, values[i].clone()));
+        }
+        let mut env = self.env::<f64>(&held);
+        for (k, v) in inputs {
+            env.inputs[k] = Some(v);
+        }
+        Ok((held, env))
+    }
+
     fn bind<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<()> {
         self.clock.in_time()?;
         for (i, (_, t)) in f.inputs.iter().enumerate() {
@@ -638,9 +669,8 @@ impl Small<'_> {
     /// Compares the gradient of each param with differences of the loss.
     fn gradients(&self) -> Check<Checked> {
         let probe = self.probe(1)?;
-        let fwd = widened(self.fwd);
-        let env = self.env::<f64>(&fwd);
         let feed = &self.feeds[..1];
+        let (fwd, env) = self.held(widened(self.fwd), &feed[0])?;
         let (grads, value) = self.probed(&probe, &env, feed)?;
         let loss_at = |env: &mut Env<f64>| -> Check<f64> {
             self.bind(&fwd, env, &feed[0])?;
@@ -742,6 +772,10 @@ impl Small<'_> {
             let what = "the loss over the batches";
             close("loss", what, &[loss_b], &[times * loss_a], loss_a.abs())?;
             // Different ones have the gradient of their loss together.
+            // A held value moves with the params in this loss, so its slope
+            // is not what the gradients say. The check of each gradient
+            // above holds them.
+            let held = self.fwd.nodes.iter().any(|n| n.op == Op::StopGradient);
             let (grads, base) = self.probed(&probe, &start, &self.feeds[..n])?;
             let loss_at =
                 |env: &mut Env<f64>| self.probed(&probe, env, &self.feeds[..n]).map(|x| x.1);
@@ -756,7 +790,9 @@ impl Small<'_> {
                 base,
                 size: self.size(&widened(self.fwd), &mut start.clone())?,
             };
-            slope.check(&all, &mut start.clone(), &loss_at)?;
+            if !held {
+                slope.check(&all, &mut start.clone(), &loss_at)?;
+            }
         }
 
         let (first, _) = self.probed(&probe, &start, &self.feeds[..n])?;

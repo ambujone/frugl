@@ -4968,7 +4968,9 @@ impl Engine for Native<'_> {
         })
     }
 
-    fn eval(&mut self, batches: &[Inputs]) -> Result<f64, String> {
+    fn eval(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, String> {
+        self.fwd.set(&self.t.t, k as f32);
+        self.fwd.set(dropout::SEED, dropout::run_seed(self.seed));
         let mut sum = 0.0;
         for batch in batches {
             let grams = self.t.input_grams(batch)?;
