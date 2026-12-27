@@ -32,8 +32,7 @@
 //! ```
 
 use frugl_train::{
-    Batch, COptions, Device, NewOptions, RunOptions, Sampling, Tokenizer, Trainer, Weights,
-    default_cache, hf_program,
+    Batch, COptions, NewOptions, RunOptions, Tokenizer, Trainer, default_cache, hf_program,
 };
 use std::path::PathBuf;
 
@@ -148,9 +147,11 @@ fn generated_program_matches_transformers() {
     matches_transformers("model.frugl", &hf_program(&config, &o).unwrap());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs SmolLM2-135M's files and a Metal device, see the module docs"]
 fn metal_steps_run_ahead_with_the_same_text() {
+    use frugl_train::{Device, Sampling, Weights};
     let dir = dir();
     let config = std::fs::read(dir.join("config.json")).unwrap();
     let o = NewOptions {

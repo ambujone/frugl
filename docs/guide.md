@@ -5239,6 +5239,7 @@ reference scripts peaked at 6.3 GB and the gradient check at 7.6 GB:
 curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR 1 128
 python crates/frugl-train/tests/gemma3_reference.py DIR DIR
+python crates/frugl-train/tests/gemma3_reference.py --long DIR DIR/input.txt DIR
 FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
 FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
 ```

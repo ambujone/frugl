@@ -31,6 +31,7 @@ with a vocabulary trained on a few sentences, and gemma3_tokens.json, the
 tokens and text that tokenizers gives for some strings and token lists.
 """
 
+import bisect
 import json
 import struct
 import sys
@@ -98,7 +99,8 @@ def long(name, text, out, t=1024):
     # The longest start of the text, cut at a line, with at most T - 64
     # tokens.
     lines = text.split("\n")
-    n = max(k for k in range(len(lines)) if len(tok("\n".join(lines[:k]))["input_ids"]) <= t - 64)
+    tokens = lambda k: len(tok("\n".join(lines[:k]))["input_ids"])
+    n = bisect.bisect_right(range(len(lines)), t - 64, key=tokens) - 1
     prompt = "\n".join(lines[:n])
     p = tok(prompt)["input_ids"]
     stops = tok.convert_tokens_to_ids(["<eos>", "<end_of_turn>"])
