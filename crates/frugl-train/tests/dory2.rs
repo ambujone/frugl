@@ -11,7 +11,7 @@
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights,
+    Batch, COptions, Device, Lora, NewOptions, Run, RunOptions, Saved, Trainer, Tune, Weights,
     hf_program,
 };
 use std::borrow::Cow;
@@ -308,6 +308,66 @@ fn lora_gradients_match_the_reference() {
         grads(&m, &t, &run.env.states),
         1e-3,
     );
+}
+
+/// With the smallest budget the backward pass recomputes a short stretch of the
+/// sublayers at a time. Two steps then give the losses, the params and the
+/// optimizer state of the step without a budget, bit for bit, in the
+/// interpreter, in C and with the CUDA kernels. For CUDA, no two adapters read
+/// the same value: their joined gradient has other last bits in a layer that
+/// is recomputed, whole or not.
+#[test]
+fn a_small_budget_trains_with_the_same_bits() {
+    small_budget(Device::Cpu, "all");
+    small_budget(Device::CudaEmulated, "o,down");
+}
+
+fn small_budget(device: Device, targets: &str) {
+    let m = program(2, Some(Lora::new(2, Lora::targets(targets).unwrap())));
+    let dir = dir(&format!("dory2-budget-{device:?}"));
+    let (_, params) = model(&m, &dir);
+    let tokens: Vec<u32> = (0..640).map(|i| i * i % 61).collect();
+    for name in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(name), &tokens, 64).unwrap();
+    }
+    let params = with_lora(&m, params);
+    let start = || RunOptions {
+        from: Some(params.clone()),
+        ..RunOptions::new(2, 1)
+    };
+    let same = |how: &str, got: Run<f32>, want: &Run<f32>| {
+        assert_eq!(got.losses, want.losses, "{how}");
+        assert!(got.env.params == want.env.params, "{how}: params");
+        assert!(got.env.states == want.env.states, "{how}: states");
+    };
+    // The step with the least memory, or with all that it asks for.
+    let trainer = |least: bool| {
+        let mut t = Trainer::with_weights(&m, &dir, None, Weights::F32).unwrap();
+        t.write_no_text();
+        let budget = least.then(|| match t.fit_for(Some(1), device.target()) {
+            Err(frugl_plan::FitError::TooBig { best, .. }) => best.total_bytes(),
+            r => panic!("a budget of 1 byte fits: {:?}", r.map(|f| f.total_bytes())),
+        });
+        let fit = t.fit_for(budget, device.target()).unwrap();
+        assert_eq!(fit.recompute.apart.is_empty(), !least, "{}", fit.recompute);
+        t
+    };
+    let (plain, small) = (trainer(false), trainer(true));
+    let c = |t: &Trainer| {
+        let c = t.build_native(&portable(), device, || {}).unwrap();
+        t.run_c(&c, start(), |_| {}).unwrap()
+    };
+    if device == Device::Cpu {
+        let want = plain.run(start(), |_| {}).unwrap();
+        same("interpreter", small.run(start(), |_| {}).unwrap(), &want);
+        if tools::have_cc() {
+            same("C", c(&plain), &want);
+            same("C in the least memory", c(&small), &want);
+        }
+    } else if tools::have_cc() {
+        same("CUDA", c(&small), &c(&plain));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// LoRA with 1 and 2 loops trains with a copy on each of two devices as on

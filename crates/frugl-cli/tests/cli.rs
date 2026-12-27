@@ -1302,14 +1302,14 @@ fn budget_takes_bytes_without_a_unit() {
     );
     let out = frugl(&["plan", tiny, "--budget", "100KB"]);
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let smallest = "the smallest budget that fits is 528.12 KiB (540800 bytes)";
+    let smallest = "the smallest budget that fits is 497.12 KiB (509056 bytes)";
     assert!(stderr.contains(smallest), "{stderr}");
 
-    let out = frugl(&["plan", tiny, "--budget", "540800"]);
+    let out = frugl(&["plan", tiny, "--budget", "509056"]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
-        stdout.contains("budget 528.12 KiB: fits, 0 B to spare"),
+        stdout.contains("budget 497.12 KiB: fits, 0 B to spare"),
         "{stdout}"
     );
     // This plan stores optimizer state in int8, whose updates are copied.

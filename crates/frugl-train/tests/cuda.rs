@@ -1434,7 +1434,7 @@ fn weights_wait_to_make_room_for_text() {
     let new = || deep("const L = 12; ");
     let least = smallest(&mut new(), Target::Cuda);
     let most = new().fit_for(None, Target::Cuda).unwrap().total_bytes();
-    let budget = least + (most - least) * 17 / 96;
+    let budget = least + (most - least) * 3 / 10;
     let (mut silent, mut t) = (new(), new());
     silent.write_no_text();
     let step = silent.fit_for(Some(budget), Target::Cuda).unwrap();

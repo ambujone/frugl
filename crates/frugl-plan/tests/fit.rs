@@ -207,6 +207,7 @@ fn smaller_budgets_recompute_more() {
             "cheap ops in layer 1 and outside the layers, every op in layer 0",
             "ops that cost up to 16 FLOP a byte freed in layer 1 and outside the layers, ops that \
              cost up to 256 FLOP a byte freed in layer 0",
+            "cheap ops outside the layers, every op a short stretch at a time in layers 0-1",
         ]
     );
 }
@@ -230,7 +231,9 @@ fn the_smallest_plan_is_reported() {
         "{msg}"
     );
     assert!(
-        msg.contains("\n  recomputing ops that cost up to "),
+        msg.contains(
+            "\n  recomputing cheap ops outside the layers, every op a short stretch at a time "
+        ),
         "{msg}"
     );
     assert!(msg.contains("\n  live at the peak:"), "{msg}");
@@ -389,8 +392,8 @@ fn a_reused_planner_plans_as_a_fresh_search() {
 }
 
 /// A planner that is told to leave room outside its plans gives those of a
-/// planner that counts the room, and none where nothing fits. The plans that
-/// it made keep their size once no room is left.
+/// planner that counts the room, and none where only shorter stretches or
+/// nothing fits. The plans that it made keep their size once no room is left.
 #[test]
 fn a_planner_that_leaves_room_plans_as_one_that_counts_it() {
     const ROOM: u64 = 300 << 10;
@@ -406,7 +409,8 @@ fn a_planner_that_leaves_room_plans_as_one_that_counts_it() {
             let first = planner.first(budget, Allow::default()).unwrap();
             fits += usize::from(first.is_some());
             let counted = new().counting(move |_| room).fit(budget, Allow::default());
-            assert_eq!(text(first, budget), text(counted.ok(), budget), "{kib} KiB");
+            let counted = counted.ok().filter(|f| f.recompute.apart.is_empty());
+            assert_eq!(text(first, budget), text(counted, budget), "{kib} KiB");
         }
         assert!((1..8).contains(&fits), "{fits}");
     }
@@ -703,14 +707,22 @@ fn a_llama_step_keeps_its_plans() {
     let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), both) else {
         panic!("a 1-byte budget fits")
     };
-    assert_eq!(best.total_bytes(), 1586176);
+    assert_eq!(best.total_bytes(), 1552896);
     assert_eq!(
         best.recompute.to_string(),
+        "cheap ops in layer 3 and outside the layers, every op a short stretch at a time in \
+         layers 0-2"
+    );
+    // The smallest plan that recomputes no stretch at a time.
+    let whole = fit(&g, Some(1586176), both).unwrap();
+    assert_eq!(whole.total_bytes(), 1586176);
+    assert_eq!(
+        whole.recompute.to_string(),
         "ops that cost up to 16 FLOP a byte freed in layers 2-3 and outside the layers, \
          ops that cost up to 256 FLOP a byte freed in layers 0-1"
     );
-    assert_eq!(best.lowered.as_ref().unwrap().values, 31);
-    assert_eq!(best.quantized.as_ref().unwrap().states.len(), 76);
+    assert_eq!(whole.lowered.as_ref().unwrap().values, 31);
+    assert_eq!(whole.quantized.as_ref().unwrap().states.len(), 76);
     let fit = fit(&g, Some(1700000), both).unwrap();
     assert_eq!(fit.total_bytes(), 1626624);
     assert_eq!(
@@ -838,6 +850,92 @@ fn plans_with_joined_gradients_give_the_same_results() {
     }
 }
 
+/// A step without a loop, whose sublayers are all in one group. Each widens
+/// its input and sums it over four tokens, as a convolution over time does.
+fn one_group() -> Graph {
+    let sublayer = "{ let h = tanh(x @ m.up);
+           let c = h + 0.5 * shift(h, 1, axis = 1) + 0.25 * shift(h, 2, axis = 1);
+           x = x + (c * tanh(c)) @ m.down; }";
+    let src = format!(
+        "const V = 32; const C = 16; const H = 128; const B = 1; const T = 64;
+         model M {{ param e: f32[V, C] = normal(0.02); param up: f32[C, H] = normal(0.1);
+                    param down: f32[H, C] = normal(0.1); }}
+         fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{
+           var x = m.e[idx]; {} return x @ m.e.T;
+         }}
+         optimizer Sgd(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}
+         train t {{
+           model M;
+           data train = tokens(\"a\", B, T);
+           loss mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+           optimizer Sgd(lr = 0.1);
+           steps 1;
+         }}",
+        sublayer.replace('{', "if 1 == 1 {").repeat(8)
+    );
+    step(&src)
+}
+
+/// Where the values that one group recomputes do not fit at once, the backward
+/// pass recomputes a short stretch of it at a time. A budget that fits without
+/// that keeps its plan.
+#[test]
+fn a_small_budget_recomputes_a_short_stretch_at_a_time() {
+    let g = one_group();
+    for target in [Target::Cpu, Target::Gpu, Target::Cuda] {
+        let Err(FitError::TooBig { best, .. }) = fit_for(&g, Some(1), Allow::default(), target)
+        else {
+            panic!("a 1-byte budget fits")
+        };
+        // What every op of the group takes at once.
+        let marks = choose(&g, |_| Tier::All);
+        let whole = prepare(&rewrite(&g, &marks, target), target).unwrap().2;
+        let (least, whole) = (
+            best.plan.layout.transient_bytes,
+            whole.layout.transient_bytes,
+        );
+        assert!(least < whole / 2, "{target:?}: {least} of {whole}");
+        let text = best.recompute.to_string();
+        let part = "every op a short stretch at a time outside the layers";
+        assert!(text.contains(part), "{target:?}: {text}");
+        let again = fit_for(&g, Some(best.total_bytes()), Allow::default(), target).unwrap();
+        assert_eq!(again.program, best.program);
+        // A reused planner that knows these plans takes none where others fit.
+        let mut planner = Planner::new(Cow::Borrowed(&g), target);
+        let budget = Some(again.base_bytes * 9 / 10);
+        let fresh = planner.fit(budget, Allow::default()).unwrap();
+        assert!(fresh.recompute.apart.is_empty(), "{}", fresh.recompute);
+        planner.fit(Some(1), Allow::default()).unwrap_err();
+        let reused = planner.fit(budget, Allow::default()).unwrap();
+        assert_eq!(reused.program, fresh.program);
+        assert_eq!(reused.recompute, fresh.recompute);
+    }
+}
+
+/// The step computes the same loss and updates a stretch at a time.
+#[test]
+fn short_stretches_give_the_same_results() {
+    let g = one_group();
+    let mut env: Env<f32> = Env::new(&g, 3);
+    let tokens = |k: usize| Tensor::new([1, 64], (0..64).map(|i| (i * k % 32) as f32).collect());
+    env.inputs = [5, 3].map(|k| Some(tokens(k))).to_vec();
+    env.scalars = vec![Some(1.0); g.scalars.len()];
+    let run = |g: &Graph| {
+        let mut env = env.clone();
+        let loss = eval_graph(g, &mut env).unwrap().remove(0).data;
+        (loss, env.params, env.states)
+    };
+    let want = run(&g);
+    for target in [Target::Cpu, Target::Cuda] {
+        let Err(FitError::TooBig { best, .. }) = fit_for(&g, Some(1), Allow::default(), target)
+        else {
+            panic!("a 1-byte budget fits")
+        };
+        assert!(!best.recompute.apart.is_empty());
+        assert!(run(&best.graph) == want, "{target:?}");
+    }
+}
+
 const BF16: Allow = Allow {
     activations: Some(DType::BF16),
     optimizer: None,
@@ -962,9 +1060,14 @@ const INT8: Allow = Allow {
 fn int8_state_is_used_only_when_needed() {
     let g = tiny();
     let base = fit(&g, None, Allow::default()).unwrap();
-    let Err(FitError::TooBig { best, .. }) = fit(&g, Some(1), Allow::default()) else {
-        panic!("a budget of 1 byte fits")
-    };
+    // The smallest f32 plan before those that recompute a stretch at a time,
+    // which come after int8.
+    let mut best = base.clone();
+    while let Ok(f) = fit(&g, Some(best.total_bytes() - 1), Allow::default())
+        && f.recompute.apart.is_empty()
+    {
+        best = f;
+    }
     for budget in [None, Some(base.total_bytes())] {
         let f = fit(&g, budget, INT8).unwrap();
         assert!(f.quantized.is_none());
