@@ -60,6 +60,7 @@ User-visible changes in each release. A pull request that changes what users see
 - LoRA files (`.safetensors`) that frugl 0.5.13 or older saved no longer load and the error says how to go on with one. Your own functions can no longer have the names `floor` and `topk`, which are builtins.
 - Name how your model's frozen weights are stored once: `frugl new --lora 16 --weights bf16` now writes it into the program. Before, `frugl train --backend cuda` stored them in f16 unless you gave `--weights bf16` again.
 - `frugl score` compares all digits of a number: 12345678901234567.25 no longer counts as 12345678901234567.26.
+- An adapter whose config sets a number that frugl does not know is an error that names it. Before, frugl ignored the number.
 
 ## 0.5.14 (2026-12-25)
 
