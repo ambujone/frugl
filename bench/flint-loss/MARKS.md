@@ -41,6 +41,13 @@ Written on 2026-12-27 after d gave the loss of all 49 layers in transformers
   think. It is worth a change of the format only if the loss falls by 2 or
   more, and then a GPU run has to show that training gains from it.
 
+## All other layers
+
+Test a over layers 4 to 48, every tensor and every expert, with the same mark:
+each relative error is below 0.3. The hidden states of the CUDA code as C in q4
+go through all 49 layers next to those of transformers in q4. At the end the
+loss of each of the 4 rows is within 0.5 of the one of transformers.
+
 ## The run on a T4
 
 `one_t4.py` trains the first 4 layers for 3 steps, once with all experts on the
