@@ -79,6 +79,14 @@ You get a folder that is ready to train and the commands to train, score and ask
 model. <sub>Test: [600 receipts for training, every item and price has to be
 right](examples/jobs/README.md#receipt), Qwen3-0.6B, Tesla T4.</sub>
 
+**Your receipts are scans or photos?** Show it 100 and it gets 129 of 147 fields right on new ones
+and 92 before the training. Put the pictures in a folder with
+[a table of the right answers](docs/guide.md#train-on-your-scanned-pages):
+
+```
+frugl new receipts --job fields -o my-receipts
+```
+
 ### Answer support tickets
 
 **314 of 400 chats with the next step and every detail right and 190 with the

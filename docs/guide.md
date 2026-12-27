@@ -2477,20 +2477,50 @@ picture.
 
 ### Train on your scanned pages
 
-A LoRA step on a whole A4 page at 150 dpi plans in 7.90 GiB of GPU memory, and no
-page leaves your computer. Write the program for a model of December 2026 that reads
-pictures:
+**Show it 100 of your receipts. It reads the next ones your way.** After one pass over 100
+receipts a small model gets 129 of 147 fields right on 40 that it never saw. Before the
+training it was 92. No page leaves your computer. Put your PNG and JPEG files in a folder
+and add a table with the name of each file and a column for each field:
 
 ```
-frugl new inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1 --chat --images --lora 16 --batch 1 --context 2688 -o pages.frugl
+file,date,total
+0001.jpg,2026-12-03,45.50
+0002.jpg,2026-12-04,12.00
+```
+
+Save it as `answers.csv` in the same folder and give the folder to frugl:
+
+```
+frugl new receipts --job fields -o my-receipts
+```
+
+frugl looks at every picture first and names the line of each one that it cannot read. It
+keeps some receipts back and prints the commands with your names:
+
+```
+frugl train my-receipts/job.frugl --tokenizer my-receipts/tokenizer.json --save my-receipts/learned.safetensors
+frugl score my-receipts/job.frugl --load my-receipts/learned.safetensors --tokenizer my-receipts/tokenizer.json
+frugl chat my-receipts/job.frugl --load my-receipts/learned.safetensors --tokenizer my-receipts/tokenizer.json --temperature 0 --image new.jpg < my-receipts/question.txt
+```
+
+`frugl score` counts the fields that are right on the receipts it kept back, before and after
+the training. With an NVIDIA GPU add `--backend cuda` to each line. The model is
+inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1, created on December 24, 2026 under
+the Apache 2.0 license. `--model` takes any other Qwen 3.5 model without experts.
+
+**Your own questions and answers.** To ask about several pictures at once or to teach other
+answers than fields write the program and the conversations yourself. Get the model with
+`frugl download`, go to the folder that it prints and write a program with room for a whole
+A4 page:
+
+```
+frugl new config.json --chat --images --lora 16 --batch 1 --context 2688 -o pages.frugl
 frugl plan pages.frugl --backend cuda --budget 8GiB
 ```
 
-The model was created on December 24, 2026 and has the Apache 2.0 license. Any Qwen
-3.5 model without experts works in its place. Put its `model.safetensors`,
-`config.json`, `tokenizer.json`, `tokenizer_config.json` and `chat_template.jinja`
-next to the program. Then write a line for each page in `train.jsonl` and keep some
-for `val.jsonl`. A line shows the page and gives the answer that you want:
+A step on a whole A4 page at 150 dpi plans in 7.90 GiB of GPU memory. Write a line for each
+page in `train.jsonl` and keep some for `val.jsonl`. A line shows the page and gives the
+answer that you want:
 
 ```
 {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "pages/0001.png"}}, {"type": "text", "text": "Read the receipt."}]}, {"role": "assistant", "content": "{\"total\": \"45,500\"}"}]}
@@ -2510,15 +2540,18 @@ echo "Read the receipt." | frugl chat pages.frugl --load pages.ck --tokenizer to
 
 A page takes one token for every 32 x 32 pixels: A4 at 150 dpi is 39 by 55 tokens, 2,145
 in all. `--image-tokens` is the most that a page may take, 1,024 unless you set it. A larger
-page is made smaller and the run says how many were. Give the context `T` room for the page, the
+page is made smaller and the run says how many were. Use the same number to train, to
+score and to ask. Give the context `T` room for the page, the
 question and the answer. frugl reads the pages before the first step and keeps
 what the model saw in the memory of the computer, 4 KiB for each token of a page with the
 0.8B. LoRA teaches the text model. The part that reads the picture stays as it is.
 
-The loss of a small model on pages is that of the logits that frugl compares with
-transformers, to 1e-9 in f64. The generated C trains it with the same bits as the interpreter.
-Before any training this model reads 200 of 230 amounts right on 60 scanned receipts,
-[counted by a program](../bench/marks/scanned-pages.md).
+The gradients on receipts are those of PyTorch and transformers to 4.6e-5 of their norm and
+the generated C trains with the same bits as the interpreter.
+
+<sub>The 129 of 147: receipts of [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2)
+(CC BY 4.0), 100 steps on a processor with one receipt each and at most 512 tokens for a
+picture, [counted by a program](../bench/marks/learn-receipts.md).</sub>
 
 ### Fine-tuning on conversations
 

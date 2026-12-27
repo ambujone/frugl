@@ -35,6 +35,7 @@ If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 |---|---|---|
 | texts sorted into labels | a text and its label in each row | `frugl new tickets.csv --job labels -o tickets` |
 | fields pulled out of texts | a text and a column for each field | `frugl new receipts.csv --job fields -o receipts` |
+| fields pulled out of scans or photos | a folder of PNG and JPEG files with a table: the name of each file and a column for each field | `frugl new receipts --job fields -o my-receipts` |
 | questions answered in any words or a style of talking | a question and its answer in each row or whole conversations | `frugl new faq.csv --job answers -o faq` |
 | a tiny model from nothing | short questions with fixed answers or a text to continue | `frugl new questions.txt --job tiny -o quiz` |
 
@@ -328,6 +329,6 @@ Most messages of frugl say what to do. These need a little more:
 ## What frugl cannot do
 
 - A model this small gets many facts wrong. For answers from many documents use a search over them.
-- The jobs on this page learn from text. To sort pictures start from [examples/cifar](https://github.com/ambujone/frugl/tree/main/examples/cifar). It does not train on sound.
+- To sort pictures start from [examples/cifar](https://github.com/ambujone/frugl/tree/main/examples/cifar). It does not train on sound.
 - It opens the [model families in the guide](https://ambujone.github.io/frugl/guide.md#limits) and no others.
 - It is pre-alpha and needs macOS on Apple silicon, Linux (x86_64 or arm64) or Windows x86_64.

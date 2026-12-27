@@ -79,6 +79,7 @@ asks which column is which, paste the command that it shows.
 |---|---|---|
 | sort texts, such as mail or tickets | the text and its label | `frugl new mail.csv --job labels -o mail` |
 | pull fields out of texts, such as orders | the text and one column for each field | `frugl new orders.csv --job fields -o orders` |
+| pull fields out of scans and photos | the name of the picture and one column for each field | `frugl new receipts --job fields -o my-receipts` |
 | give short answers | the question and its answer | `frugl new faq.csv --job answers -o faq` |
 
 **How many examples?** Start with 60 if you have two clear labels. Take 20 or more for each
