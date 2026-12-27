@@ -140,6 +140,30 @@ mod tests {
     const TOOL: &str = r#"{"type": "function", "function": {"name": "f", "parameters": {"properties":
         {"s": {"type": "string"}, "n": {"type": "integer"}, "b": {"type": "boolean"}, "l": {"type": "array"}}}}}"#;
 
+    /// Only what the model could write as a call is one: a line that starts as
+    /// one, and not the text right after a call.
+    #[test]
+    fn a_call_right_after_a_call_is_text() {
+        let template = Template::Qwen3_5 { json: true };
+        let call =
+            "<tool_call>\n<function=f>\n<parameter=n>\n5\n</parameter>\n</function>\n</tool_call>";
+        for (more, calls) in [
+            ("<function=g>\n</function>\n</tool_call>", 1),
+            ("<function= is how I call", 1),
+            ("\n<function=f>\n</function>\n</tool_call>", 2),
+        ] {
+            let read = template.read_reply(&format!("{call}{more}"), &[TOOL.into()]);
+            assert_eq!(read.unwrap().tool_calls.len(), calls, "{more}");
+        }
+        for (text, want) in [
+            (&call[..60], true),
+            (call, false),
+            ("Hi.\n<function=f>", true),
+        ] {
+            assert_eq!(template.in_call(text), want, "{text}");
+        }
+    }
+
     /// What stays of a reply that was cut in a call starts with what a stream
     /// has shown, which keeps back only what a call starts with.
     #[test]
