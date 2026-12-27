@@ -4,11 +4,11 @@ Every method reads at most the first 4,000 characters of a row, about as much of
 a small model sees.
 
 A job is worth teaching a small model only if a program that a person can write
-in ten minutes does badly on it. This screens a job for about a minute and a few
-megabytes, before anybody trains anything.
+in ten minutes does badly on it. This screens a job in about a minute, before
+anybody trains anything.
 
 Run with: pip install numpy pyarrow && python3 screen.py
-One job: python3 screen.py --only esci. The table goes to results.json.
+One job: python3 screen.py --only esci-relevance. The table goes to results.json.
 
 The simple methods are the four in MARKS.md: the most frequent answer, counting
 words with a linear model, the nearest known row and rules over single words.
@@ -459,6 +459,8 @@ def answers(job, rows):
         if label is None:
             continue
         if job["kind"] == "multilabel":
+            if job.get("one_hot"):  # A 0 or 1 for each label in place of the labels.
+                label = [i for i, on in enumerate(label) if on]
             label = tuple(sorted(str(one) for one in label))
             if not label:
                 continue

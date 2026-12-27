@@ -305,16 +305,16 @@
  {
   "name": "litcovid-topics",
   "rows": 11000,
-  "classes": 5,
+  "classes": 42,
   "kind": "multilabel",
   "scores": {
-   "most frequent": 100.0,
-   "nearest row": 100.0,
-   "keyword rules": 100.0,
-   "linear": 100.0
+   "most frequent": 36.3,
+   "nearest row": 61.3,
+   "keyword rules": 40.3,
+   "linear": 70.7
   },
-  "best simple": "most frequent",
-  "best": 100.0,
+  "best simple": "linear",
+  "best": 70.7,
   "S1 under 55": false,
   "dataset": "KushT/LitCovid_BioCreative"
  },

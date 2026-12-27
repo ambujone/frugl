@@ -219,6 +219,7 @@
   ],
   "label": "label",
   "kind": "multilabel",
+  "one_hot": true,
   "work": "curators at a national library tag a paper with its topics",
   "license": "apache-2.0"
  },

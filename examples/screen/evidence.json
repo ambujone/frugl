@@ -8,7 +8,7 @@
   "S4": "Thomson Reuters pays attorney editors to write headnotes and KeyCite treatment for Westlaw",
   "S4 link": "https://legal.thomsonreuters.com/en-us/products/westlaw-advantage/plans-pricing",
   "passes": "yes",
-  "why": "75.3 accuracy against 46.7 here, the same metric"
+  "why": "75.3 accuracy against 41.7 here, the same metric"
  },
  "skill-spans": {
   "S2": "ESCOXLM-R (550M) strict span-F1 62.6, JobBERT (110M) 59.7",
@@ -28,7 +28,7 @@
   "S4": "SciBite (Elsevier) sells TERMite, a gene and protein recognizer, to biopharma",
   "S4 link": "https://scibite.com/platform/termite/",
   "passes": "no",
-  "why": "the simple method already gets 57.6"
+  "why": "the simple method already gets 58.7"
  },
  "fine-entities": {
   "S2": "PL-Marker (355M) 70.9, BERT-Tagger 67.1 (span F1)",
@@ -38,7 +38,7 @@
   "S4": "Google Cloud Natural Language charges per 1,000 characters for entity analysis",
   "S4 link": "https://cloud.google.com/natural-language/pricing",
   "passes": "yes",
-  "why": "70.9 span F1 against 24.4 here, the same metric"
+  "why": "70.9 span F1 against 23.7 here, the same metric"
  },
  "multi-entities": {
   "S2": "GLiNER-L (0.3B) 93.8, BERT-base 91.3 (span F1)",
@@ -48,7 +48,7 @@
   "S4": "Babelscape sells multilingual entity recognition and linking",
   "S4 link": "https://babelscape.com/",
   "passes": "no",
-  "why": "the simple method already gets 73.6"
+  "why": "the simple method already gets 69.5"
  },
  "go-emotions": {
   "S2": "fine-tuned BERT-base reaches 0.36 exact set match, against 0.24 for TF-IDF with a linear model",
@@ -58,7 +58,7 @@
   "S4": "Hume AI sells an expression measurement API over a fine-grained emotion taxonomy",
   "S4 link": "https://hume.ai/pricing",
   "passes": "no",
-  "why": "0.36 exact set match is 4.3 points over the 31.7 here, under the 15 asked for"
+  "why": "0.36 exact set match is no better than the 36.0 here"
  },
  "short-answers": {
   "S2": "BERT-base accuracy 0.660 on unseen answers, 0.552 on unseen questions",
@@ -157,8 +157,8 @@
   "S3 link": "https://arxiv.org/html/2410.03075v1",
   "S4": "Brandwatch sells social listening with topic tagging",
   "S4 link": "https://www.brandwatch.com/",
-  "passes": "yes",
-  "why": "54.85 exact set match against 39.3 here, the same metric"
+  "passes": "no",
+  "why": "the dataset's licence is only given as \"other\", so it is not known that a model trained on it can be published"
  },
  "aegis-safety": {
   "S2": "not published at four billion weights or under; the paper reports only safe against unsafe F1 for larger models, LlamaGuard-Defensive 7B at 0.85 and NeMo-43B at 0.89",
