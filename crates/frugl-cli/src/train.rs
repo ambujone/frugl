@@ -628,28 +628,34 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         };
         let split = Arc::<OnceLock<_>>::default();
         // A fine-tune shows the held-out loss of the model it starts from.
-        let run_options = frugl_train::RunOptions {
-            steps,
-            seed: o.seed,
-            eval_first: from.is_some() && check_step.is_none(),
-            sample: (every_eval && sample > 0).then_some(&s),
-            agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
-            parts,
-            pair: link.map(|link| frugl_train::Pair {
-                link: Arc::new(link),
-                first: hosts,
-                same: vec![
+        let run_options =
+            frugl_train::RunOptions {
+                steps,
+                seed: o.seed,
+                eval_first: from.is_some() && check_step.is_none(),
+                sample: (every_eval && sample > 0).then_some(&s),
+                agents: agents.as_ref().map(|a| frugl_train::Agents(a)),
+                parts,
+                pair: link.map(|link| frugl_train::Pair {
+                    link: Arc::new(link),
+                    first: hosts,
+                    same: vec![
                     (
                         frugl_train::PAIR_VERSION.into(),
                         env!("CARGO_PKG_VERSION").into(),
                     ),
                     (format!("the program {path}"), sha256::text(src)),
+                    (
+                        "--budget or the free memory, which choose the optimizer states in int8"
+                            .into(),
+                        fit.quantized.as_ref().map_or(0, |q| q.states.len()).to_string(),
+                    ),
                 ],
-                rounding: rounding(&fit),
-                split: split.clone(),
-            }),
-            ..Default::default()
-        };
+                    rounding: rounding(&fit),
+                    split: split.clone(),
+                }),
+                ..Default::default()
+            };
         let again = match save {
             Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),
@@ -2509,12 +2515,17 @@ fn say_join(path: &str, args: &[String], to: &str) {
     );
 }
 
-/// What of the plan `fit` rounds values.
+/// What of the plan `fit` rounds values. Two budgets can choose other values.
 fn rounding(fit: &frugl_plan::Fit) -> String {
-    match fit.lowered {
-        Some(_) => "activations in fewer bits, ".into(),
-        None => String::new(),
+    let mut s = String::new();
+    if let Some(l) = &fit.lowered {
+        let flops = frugl_plan::fmt_flops(l.flops);
+        s += &format!("{} activations in {} ({flops}), ", l.values, l.dtype);
     }
+    if let Some(p) = &fit.pieces {
+        s += &format!("logits in {} pieces, ", p.count);
+    }
+    s
 }
 
 /// The questions of the source `s` with their lines, or none if it holds

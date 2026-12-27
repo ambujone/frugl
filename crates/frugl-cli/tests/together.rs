@@ -324,6 +324,41 @@ fn another_file_ends_both_before_the_first_step() {
     }
 }
 
+/// Two budgets can store other activations in bf16, which rounds the results,
+/// and other optimizer states in int8, which are no two parts of one run.
+#[test]
+fn another_budget_is_named() {
+    if !have_cc() {
+        return;
+    }
+    let (a, b) = (Folder::new("n"), Folder::new("o"));
+    let both = |budget: &str| {
+        let args = ["--steps", "2", "--host", "--budget", "950KiB"];
+        let (first, out, to) = host(a.train(&args));
+        let joins = ["--steps", "2", "--join", &to, "--budget", budget];
+        let second = b.train(&joins).output().unwrap();
+        drain(out);
+        let (well, e) = stderr(first);
+        assert_eq!(well, second.status.success(), "{e}");
+        (well, e)
+    };
+    let (well, e) = both("950KiB");
+    assert!(well && !e.contains("They round differently"), "{e}");
+    let (well, e) = both("800KiB");
+    assert!(well && e.contains("They round differently"), "{e}");
+    assert!(
+        e.contains("this computer has 27 activations in bf16"),
+        "{e}"
+    );
+    assert!(e.contains("the other one 15 activations in bf16"), "{e}");
+    let (well, e) = both("750KiB");
+    assert!(
+        !well && e.contains("another value of --budget or the free memory"),
+        "{e}"
+    );
+    assert!(e.contains("states in int8: 56 and not 0"), "{e}");
+}
+
 #[test]
 fn options_that_do_not_go_together_say_so() {
     let dir = Folder::new("g");
