@@ -275,8 +275,8 @@ with 8 of its 32 experts on the GPU as with all of them.
 
 frugl plans a step that trains all 4.1 billion weights of
 NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20) with AdamW in 14.47 GiB. This
-is the planner's count. The step has not run on a GPU yet. [Download it and set 2 loops](guide.md#dory-20)
-first:
+is the planner's count. The step has not run on a GPU yet.
+[Download it and set 2 loops](guide.md#dory-20) first:
 
 ```
 frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
@@ -304,8 +304,8 @@ the GPU, also after a stop and a restart.
 
 `store bf16 for params;` in the train block halves the memory of the params. A
 state for each param keeps what bf16 rounds off, and the next update starts from
-the sum of both. So updates of two millionths of a param still add up, or of 6e-8 for a param
-below 0.03.
+the sum of both. So updates of two millionths of a param still add up, or of
+6e-8 for a param below 0.03.
 
 ## Examples with `frugl plan`
 

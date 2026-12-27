@@ -64,8 +64,9 @@ and STAGES, the checks to run:
     full4b  every weight of Dory 2.0-4B (2026-12-20) with AdamW, 40 steps on
             rows of 1024 tokens in a budget of 14 GiB, on one GPU. The marks:
             at most 14.5 GiB on the GPU, at most twice the time of a step of
-            its LoRA, and a small model whose states wait in host memory has
-            the losses and the checkpoint of the step without, to the bit. It
+            its LoRA and a loss that falls. Before it a small model whose
+            states wait in host memory has to have the losses and the
+            checkpoint of the step without, to the bit (`small4b`). It
             downloads 8 GB.
     moe     scripts/moe_lora_run.py small: LoRA on the experts of a small
             mixture against LoRA on its attention, in a run of its own of at
@@ -282,7 +283,7 @@ def output(cmd, env=None, code=0):
     print(f"$ {cmd}", flush=True)
     start = time.time()
     # `timeout` also stops what the shell started.
-    run = subprocess.run(
+    run = subprocess.Popen(
         ["timeout", "-k", "5", f"{left:.0f}", "bash", "-c", cmd],
         cwd=WORK,
         env={**os.environ, **(env or {})},
@@ -290,10 +291,16 @@ def output(cmd, env=None, code=0):
         stderr=subprocess.STDOUT,
         text=True,
     )
-    print(f"{run.stdout}[{time.time() - start:.0f} s, exit {run.returncode}]", flush=True)
-    if run.returncode != code:
-        raise RuntimeError(f"`{cmd[:80]}` ended with {run.returncode}, not {code}")
-    return run.stdout
+    lines = []
+    # Each line as it comes, so that a run that is cut off leaves its numbers.
+    for line in run.stdout:
+        lines.append(line)
+        print(line, end="", flush=True)
+    ended = run.wait()
+    print(f"[{time.time() - start:.0f} s, exit {ended}]", flush=True)
+    if ended != code:
+        raise RuntimeError(f"`{cmd[:80]}` ended with {ended}, not {code}")
+    return "".join(lines)
 
 
 def result(name, check, *args):
@@ -469,6 +476,8 @@ def free(said):
 MODEL = "/tmp/qwen3-14b"
 MOE = "/tmp/qwen3-30b"
 DORY = "/tmp/dory"
+# What a kernel leaves there can be downloaded.
+LOGS = "/kaggle/working"
 # Prints the most host memory that the run held at once.
 PEAK = "python3 -c 'import resource, subprocess, sys; code = subprocess.call(sys.argv[1:]); "
 PEAK += 'print("host peak", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> 10); sys.exit(code)\''
@@ -555,8 +564,9 @@ def split30b(said, download):
         raise RuntimeError("a step takes 9.0 s or more")
 
 
-def full4b(said, download):
-    """Trains every weight of Dory 2.0-4B on one T4, against its LoRA."""
+def small4b(said):
+    """A small model trains to the bit as on the GPU alone while its states
+    wait in host memory."""
     with open(f"{WORK}/{TINY}") as f:
         small = f.read()
     for old, new in [
@@ -580,30 +590,53 @@ def full4b(said, download):
         with open(log) as f, open(saved, "rb") as g:
             rows = [(x.get("step"), x.get("loss"), x.get("val")) for x in map(json.loads, f)]
             runs.append((rows, g.read()))
-    assert any(loss for _, loss, _ in runs[0][0]), "the small model printed no loss"
-    assert runs[0][0] == runs[1][0], "the small model has other losses with its states in host memory"
-    assert runs[0][1] == runs[1][1], "the small model has another checkpoint with its states in host memory"
-    said.append("a small model has the same losses and checkpoint")
+    assert any(loss for _, loss, _ in runs[0][0]), "it printed no loss"
+    assert runs[0][0] == runs[1][0], "other losses with the states in host memory"
+    assert runs[0][1] == runs[1][1], "another checkpoint with the states in host memory"
+    said.append("the same losses and checkpoint")
 
+
+def full4b(said, download):
+    """Trains every weight of Dory 2.0-4B on one T4, against its LoRA."""
     download.join()
-    output(f"ls {DORY}/*.safetensors")
+    output(f"ls {DORY}/*.safetensors && free -m && df -h /tmp")
+    output("nvidia-smi --query-gpu=memory.total,memory.used,memory.free --format=csv")
     with open(f"{DORY}/config.json") as f:
         config = json.load(f)
     with open(f"{DORY}/config.json", "w") as f:
         json.dump({**config, "n_recurrent_loops": 2}, f)
+
+    def say(what):
+        """Notes what was measured, also for a run that is cut off later."""
+        said.append(what)
+        print(f"MEASURED {what}", flush=True)
+
     seconds = []
     for name, options, steps in [("lora", "--lora 16 --weights q4", 10), ("full", "--weights bf16", 40)]:
         program = write_program(DORY, options, name)
         train = f"{PEAK} {FRUGL} train {program} --backend cuda --budget 14GiB --warmup 2 --sample 0"
-        text, peak = watched(f"{train} --steps {steps} --log /kaggle/working/{name}.jsonl")
+        log = f"{LOGS}/{name}.jsonl"
+        text, peak = watched(f"{train} --steps {steps} --log {log}")
         seconds.append(float(re.search(r"warmup steps: .*?([\d.]+) ms/step", text)[1]) / 1000)
         host = int(re.search(r"host peak (\d+)", text)[1]) / 1024
-        said.append(f"{name}: {seconds[-1]:.2f} s a step, {peak[0]} MiB of the GPU, {host:.2f} GiB of host memory")
-    said.append(f"{seconds[1] / seconds[0]:.2f} times the LoRA step")
-    if peak[0] > 14.5 * 1024:
-        raise RuntimeError("the step takes more than 14.5 GiB")
-    if seconds[1] > 2 * seconds[0]:
-        raise RuntimeError("a step takes more than twice the LoRA step")
+        say(f"{name}: {seconds[-1]:.2f} s a step, {peak[0]} MiB of the GPU, {host:.2f} GiB of host memory")
+    with open(log) as f:
+        rows = [json.loads(line) for line in f]
+    losses = [x["loss"] for x in rows if x.get("loss") is not None]
+    first, last = (statistics.mean(part) for part in [losses[:5], losses[-5:]])
+    say(f"{len(losses)} losses, the first five {first:.4f} and the last five {last:.4f} on average")
+    say(f"{seconds[1] / seconds[0]:.2f} times the LoRA step")
+    missed = [
+        # The plan has 13.97 GiB without what CUDA takes, so less was not measured.
+        (peak[0] < 13.5 * 1024, "nvidia-smi did not see the memory of the step"),
+        (peak[0] > 14.5 * 1024, "the step takes more than 14.5 GiB"),
+        (seconds[1] > 2 * seconds[0], "a step takes more than twice the LoRA step"),
+        # A NaN is not below anything.
+        (len(losses) < 40 or not last < first, "the loss does not fall"),
+    ]
+    missed = [why for bad, why in missed if bad]
+    if missed:
+        raise RuntimeError(" and ".join(missed))
 
 
 def download_moe():
@@ -700,7 +733,7 @@ def main():
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
         shutil.copy(f"{WORK}/{TRAIN}", TRAIN_BASE)
     change()
-    if stages != ["moe"]:
+    if stages not in (["moe"], ["full4b"]):
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
     if "test" in stages:
         env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
@@ -758,6 +791,7 @@ def main():
     if "split30b" in stages:
         result("split30b", split30b, download)
     if "full4b" in stages:
+        result("small4b", small4b)
         result("full4b", full4b, download)
     if "moe" in stages:
         stage("moe", "python scripts/moe_lora_run.py small")
