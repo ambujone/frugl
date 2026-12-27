@@ -13,7 +13,7 @@ All created on Hugging Face in December 2026. The date is `createdAt`.
 | Family | Model | Created | Started with |
 |---|---|---|---|
 | Llama | slm4all/SLM4ALL-v1 | 2026-12-10 | |
-| Mistral | y3l/Ussal-2B | 2026-12-14 | `--rows 4` |
+| OLMo 2 | amkkk/OLMo-2-0425-1B-Instruct-Plato-v4 | 2026-12-25 | `--rows 4` |
 | Qwen2 | Nanthasit/sakthai-context-0.5b-merged-v9 | 2026-12-21 | |
 | Qwen3 | vnillix/Chefir-1-Lite | 2026-12-08 | `--rows 4` |
 | Qwen3 MoE | maxamp/moe-944m-a321m-chat | 2026-12-09 | |
@@ -23,10 +23,11 @@ All created on Hugging Face in December 2026. The date is `createdAt`.
 | Qwen 3.5 | microsoft/Sico-GUI-0.8B | 2026-12-04 | `--image-tokens 1024` |
 | LFM3 | SlayerLab/Wrobel-Cwir-1.7B-v0.4 | 2026-12-26 | `--rows 4` |
 
-The first list had five models that frugl refuses to load: a LoRA that was not
-merged, two chat templates and two configs that it cannot write. Their places went
-to the models above before any of those ran: Mistral, Qwen2 MoE and Gemma 3 to
-another model of the family, Nanbeige and the spare, a GPT-2, to Dory 2.
+The first list had six models that frugl refuses to load: a LoRA that was not
+merged, two chat templates, two configs and a tokenizer that it cannot read. Their
+places went to the models above before any of those ran: Qwen2 MoE and Gemma 3 to
+another model of the family, Mistral to OLMo 2, and Nanbeige and the spare, a GPT-2,
+to Dory 2.
 
 ## Load
 
