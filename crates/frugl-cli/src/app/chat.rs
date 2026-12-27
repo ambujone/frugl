@@ -109,12 +109,14 @@ impl Reply {
 pub fn ask(app: &App, body: &[u8]) -> Result<Reply, HttpError> {
     let mut messages = messages(body)?;
     let failed = |e: String| HttpError::new(500, e);
-    let (port, system) = server(app)?;
+    let (port, system, fills) = server(app)?;
     if let Some(text) = system {
         messages.insert(0, message("system", &text));
     }
+    // A cell gets the most likely value and the same one each time.
+    let exact = if fills { r#","temperature":0"# } else { "" };
     let body = format!(
-        r#"{{"messages":[{}],"stream":true,"max_tokens":{TOKENS}}}"#,
+        r#"{{"messages":[{}],"stream":true,"max_tokens":{TOKENS}{exact}}}"#,
         messages.join(",")
     );
     let mut start = vec![0; 4096];
@@ -145,8 +147,9 @@ pub fn ask(app: &App, body: &[u8]) -> Result<Reply, HttpError> {
 }
 
 /// The port of the model's server, once it listens, and the system message
-/// of the examples. Starts the server if there is none.
-fn server(app: &App) -> Result<(u16, Option<String>), HttpError> {
+/// of the examples, and whether it learned to fill in a column. Starts the
+/// server if there is none.
+fn server(app: &App) -> Result<(u16, Option<String>, bool), HttpError> {
     let busy = |e: &str| HttpError::new(409, e.into());
     let mut started = false;
     loop {
@@ -185,7 +188,7 @@ fn server(app: &App) -> Result<(u16, Option<String>), HttpError> {
             }
             if TcpStream::connect((Ipv4Addr::LOCALHOST, chat.port)).is_ok() {
                 let system = run.system.then(|| system_message(&run.dir));
-                return Ok((chat.port, system.transpose()?));
+                return Ok((chat.port, system.transpose()?, !run.asks.is_empty()));
             }
         }
         std::thread::sleep(Duration::from_millis(200));

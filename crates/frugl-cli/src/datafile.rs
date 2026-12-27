@@ -77,6 +77,36 @@ pub fn text(bytes: &[u8]) -> Result<&str, NotText> {
         .map_err(|e| NotText::Line(bytes[..e.valid_up_to()].split(|&b| b == b'\n').count()))
 }
 
+/// The text of a file that [`text`] cannot read: UTF-16 or the letters of older
+/// Windows programs (Windows-1252), which Excel writes for a plain CSV. `None`
+/// if it has a byte that means nothing there.
+pub fn decoded(bytes: &[u8]) -> Option<String> {
+    if let Some(name) = utf16(bytes) {
+        let big = name.ends_with("BE") || bytes.starts_with(b"\xfe\xff");
+        let units = bytes.as_chunks().0.iter().map(|&b| match big {
+            true => u16::from_be_bytes(b),
+            false => u16::from_le_bytes(b),
+        });
+        let text = char::decode_utf16(units)
+            .collect::<Result<String, _>>()
+            .ok()?;
+        return Some(text.trim_start_matches('\u{feff}').to_string());
+    }
+    // The letters 0x80 to 0x9f. The others are those of Unicode.
+    const HIGH: [char; 32] = [
+        '€', '\0', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\0', 'Ž', '\0', '\0',
+        '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
+    ];
+    let letter = |&b: &u8| {
+        let c = match b {
+            0x80..=0x9f => HIGH[usize::from(b - 0x80)],
+            b => char::from(b),
+        };
+        (c != '\0').then_some(c)
+    };
+    bytes.iter().map(letter).collect()
+}
+
 /// The value on the line `json` of a JSONL file.
 pub fn object(json: &str) -> Result<Json, String> {
     Json::parse(json.as_bytes()).map_err(|e| format!("this is not one whole JSON object ({e})"))

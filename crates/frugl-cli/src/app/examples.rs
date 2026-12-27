@@ -2,9 +2,10 @@
 //! saying in plain words what is wrong with it, and keeping some aside.
 
 use crate::datafile::{
-    self, FEWEST, INSIDE, LABELS, NotText, Quotes, TEXTS, chat, chat_line, first_few, names_again,
-    object, records,
+    self, FEWEST, INSIDE, LABELS, NotText, TEXTS, chat, chat_line, first_few, object,
 };
+use crate::job::lines;
+use crate::table::{self, Stop, Table};
 use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
 
@@ -21,8 +22,10 @@ pub struct Examples {
     pub kept: Vec<String>,
     /// The last question and the answer of the first few examples.
     pub preview: Vec<(String, String)>,
-    /// The examples that are in the file more than once.
-    pub repeated: usize,
+    /// What the user should know about the rows, such as those left out.
+    pub notes: Vec<String>,
+    /// The columns of a table that make up a question.
+    pub asks: Vec<String>,
     /// The system message, if every example has the same one. The model
     /// answers best when it gets that message later too.
     pub system: Option<String>,
@@ -37,37 +40,92 @@ struct Row {
     offered: String,
 }
 
+impl Row {
+    fn new(line: usize, question: &str, answer: &str) -> Row {
+        Row {
+            line,
+            json: chat_line(None, question, answer),
+            messages: vec![
+                Message::new(Role::User, question),
+                Message::new(Role::Assistant, answer),
+            ],
+            offered: String::new(),
+        }
+    }
+}
+
+/// What the user gave.
+pub enum Given {
+    Chats(Examples),
+    Table(Picked),
+}
+
+/// A table and the columns that the user picked.
+pub struct Picked {
+    pub name: String,
+    pub table: Table,
+    /// What the page calls the columns, each with a name of its own.
+    pub names: Vec<String>,
+    /// Whether a line of the file names them.
+    pub named: bool,
+    /// What the model reads, and what it fills in once that is known.
+    pub question: Vec<usize>,
+    pub answer: Option<usize>,
+    /// Whether the user picked the question. Until then it is the column with
+    /// the most text.
+    pub asked: bool,
+    /// What to know of how it was read.
+    read: Vec<String>,
+}
+
 /// Reads the user's file `bytes`: a conversation a line in OpenAI's chat
-/// format, or a table (CSV) with a question and an answer in each row. On
-/// failure says what is wrong, a sentence or two for each problem.
-pub fn read(name: &str, bytes: &[u8]) -> Result<Examples, Vec<String>> {
+/// format, or a table (CSV or Excel). On failure says what is wrong, a
+/// sentence or two for each problem.
+pub fn read(name: &str, bytes: &[u8]) -> Result<Given, Vec<String>> {
     let one = |s: &str| vec![s.to_string()];
-    let text = datafile::text(bytes).map_err(|e| {
-        one(&match e {
-            NotText::Office => "This looks like an Excel or Word file. In Excel or Numbers save \
-                                the table as CSV and drop that file here."
-                .into(),
-            NotText::Utf16(_) => {
-                "This file is in UTF-16, which Excel calls Unicode Text. Save it as \
-                               CSV UTF-8 and drop that file here."
-                    .into()
-            }
-            NotText::Line(line) => format!(
-                "Line {line} has a character that frugl cannot read. Save the file as UTF-8 text."
-            ),
-        })
-    })?;
-    let rows = match text.trim_start().chars().next() {
-        None => return Err(one("The file is empty.")),
-        Some('[') => {
+    if let Some(sheet) = table::sheet(bytes) {
+        let table = Table::of_sheet(sheet.map_err(|e| vec![format!("{name}: {e}.")])?);
+        return picked(name, table, Vec::new()).map(Given::Table);
+    }
+    let old;
+    let mut said = Vec::new();
+    let text = match datafile::text(bytes) {
+        Ok(text) => text,
+        Err(NotText::Office) => {
             return Err(one(
-                "The file is one JSON list. frugl reads one conversation on each line (JSONL).",
+                "This is an Excel file of the old kind (.xls) or it has a password. In Excel or \
+                 Numbers save the table as .xlsx or CSV and drop that file here.",
             ));
         }
-        Some('{') => chats(text),
-        Some(_) => table(text).map(|t| t.0),
+        Err(e) => {
+            old = datafile::decoded(bytes).ok_or_else(|| match e {
+                NotText::Line(line) => vec![format!(
+                    "Line {line} has a character that frugl cannot read. Save the file as UTF-8 \
+                     text."
+                )],
+                _ => one("The text is damaged. Save the file as CSV UTF-8."),
+            })?;
+            if let NotText::Line(line) = e {
+                said.push(format!(
+                    "The file is not in UTF-8, so frugl read it as one of an older Windows program. \
+                     Do the letters on line {line} look wrong? Then save it as CSV UTF-8."
+                ));
+            }
+            &old
+        }
     };
-    split(name, rows?)
+    match text.trim_start().chars().next() {
+        None => Err(one("The file is empty.")),
+        Some('[') => Err(one(
+            "The file is one JSON list. frugl reads one conversation on each line (JSONL).",
+        )),
+        Some('{') => {
+            let mut e = split(name, chats(text)?)?;
+            e.notes.splice(0..0, said);
+            Ok(Given::Chats(e))
+        }
+        Some(_) => picked(name, Table::of_text(text), said).map(Given::Table),
+    }
 }
 
 /// The conversations of a JSONL file.
@@ -92,102 +150,276 @@ fn chats(text: &str) -> Result<Vec<Row>, Vec<String>> {
     sorted_out(rows, problems)
 }
 
-/// The rows of a CSV file with two columns and whether its first line names
-/// them.
-fn table(text: &str) -> Result<(Vec<Row>, bool), Vec<String>> {
-    // Excel writes semicolons in countries where a comma is in numbers. The
-    // separator cuts every row in two, or else the first one, if the file does
-    // not name it.
-    let two = |sep: char| records(text, sep).map(|r| r.1.len() == 2);
-    let seps = [',', ';', '\t'];
-    let every = seps.into_iter().find(|&s| two(s).all(|b| b));
-    let sep = every.or_else(|| seps.into_iter().find(|&s| two(s).next() == Some(true)));
-    let sep = datafile::separator(text).or(sep).unwrap_or(',');
-    let (mut rows, mut problems) = (Vec::new(), Vec::new());
-    // The names of the columns, if the first line has them.
-    let mut names = None;
-    let mut swapped = false;
-    for (i, (lines, cells, quotes)) in records(text, sep).enumerate() {
-        let line = *lines.start();
-        let say = |what: &str| format!("Line {line}: {what}.");
-        let wrong = match quotes {
-            Quotes::Good => None,
-            Quotes::Open => {
-                Some("a quoted text starts here and never ends. Add the missing \" at its end")
+/// The names of the columns of `table`. Each stands for one column on the page
+/// and in what the model reads.
+fn called(table: &Table) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (c, name) in table.names.iter().enumerate() {
+        names.push(match name {
+            n if n.is_empty() => format!("Column {}", c + 1),
+            n if names.contains(n) => format!("{n} (column {})", c + 1),
+            n => n.clone(),
+        });
+    }
+    names
+}
+
+/// The table that was read, with a name for each column, and whether its first
+/// line has them, as `names` says.
+fn ready(
+    table: Result<Table, Stop>,
+    names: impl Fn(&Table) -> bool,
+) -> Result<(Table, bool), Vec<String>> {
+    let stop = |e| {
+        vec![match e {
+            Stop::Empty => "The file is empty.".into(),
+            Stop::OneColumn => {
+                "There is only one column. frugl needs one to read and one to fill in, such as a \
+                 text and its category."
+                    .into()
             }
-            Quotes::Inside => Some(INSIDE),
-        };
-        if let Some(what) = wrong {
-            problems.push(say(what));
-            continue;
+            Stop::Line(line, what) => format!("Line {line}: {what}."),
+        }]
+    };
+    let mut table = table.map_err(stop)?;
+    let named = names(&table);
+    match named {
+        true => table.named().map_err(stop)?,
+        false => table.turn(),
+    }
+    // Rows are in the text of that quote.
+    if let Some((line, last)) = table.lost {
+        return Err(vec![format!(
+            "Line {line}: {INSIDE}. Lines {line} to {last} are one row until then."
+        )]);
+    }
+    table.bad.sort_by_key(|b| b.line);
+    Ok((table, named))
+}
+
+fn too_few(n: usize, what: &str) -> String {
+    let (are, s) = if n == 1 { ("is", "") } else { ("are", "s") };
+    format!(
+        "There {are} {n} {what}{s}. frugl needs at least {FEWEST} and a few hundred work better."
+    )
+}
+
+fn problems(table: &Table) -> Vec<String> {
+    let bad = table.bad.iter();
+    first_few(
+        bad.map(|b| format!("Line {}: {}.", b.line, b.what))
+            .collect(),
+    )
+}
+
+/// The table of the file `name` with a guess of its columns.
+fn picked(
+    name: &str,
+    table: Result<Table, Stop>,
+    mut read: Vec<String>,
+) -> Result<Picked, Vec<String>> {
+    let (table, named) = ready(table, |t| !t.first_is_row())?;
+    if table.bad.len() > table.rows.len() {
+        return Err(problems(&table));
+    }
+    if table.rows.len() < FEWEST {
+        return Err(vec![too_few(table.rows.len(), "row")]);
+    }
+    if let Some((sheet, others)) = table.sheet.as_ref().filter(|s| s.1 > 0) {
+        let more = if *others == 1 { "one" } else { "ones" };
+        read.push(format!(
+            "This is the sheet {sheet:?}. For the other {more} save each sheet as a file of its own."
+        ));
+    }
+    if !table.above.is_empty() && named {
+        let one = table.above.len() == 1;
+        read.push(format!(
+            "Above the names of the columns {} {} ({}), which the model does not read.",
+            if one { "is" } else { "are" },
+            if one { "a line" } else { "lines" },
+            lines(&table.above)
+        ));
+    }
+    let mut picked = Picked {
+        name: name.into(),
+        names: called(&table),
+        table,
+        named,
+        question: Vec::new(),
+        answer: None,
+        asked: false,
+        read,
+    };
+    picked.start();
+    Ok(picked)
+}
+
+impl Picked {
+    /// The columns before the user picks any. Only names that say it and a
+    /// table of two columns leave no doubt.
+    fn start(&mut self) {
+        let names = &self.table.names;
+        let answer = table::known(names, &LABELS, &[]);
+        let text = table::known(names, &TEXTS, answer.as_slice());
+        let other = || (names.len() == 2).then(|| usize::from(text != Some(1)));
+        self.answer = answer.or_else(other);
+        let question = text.or_else(|| self.table.longest(self.answer));
+        (self.question, self.asked) = (question.into_iter().collect(), false);
+    }
+
+    /// Makes the line that names the columns a row, or the other way around.
+    pub fn turn(&mut self) {
+        self.table.turn();
+        self.named = !self.named;
+        self.names = called(&self.table);
+        self.start();
+    }
+
+    /// Takes the columns that the user picked. Without a question it is the
+    /// column with the most text. Fails if there are no such columns.
+    pub fn pick(
+        &mut self,
+        question: Option<Vec<usize>>,
+        answer: Option<usize>,
+    ) -> Result<(), String> {
+        let mut question = question.unwrap_or_default();
+        question.sort_unstable();
+        question.dedup();
+        let there = |c: &usize| *c < self.table.names.len();
+        let twice = answer.is_some_and(|a| question.contains(&a));
+        if twice || !question.iter().chain(&answer).all(there) {
+            return Err("there are no such columns here".into());
         }
-        let [question, answer] = &cells[..] else {
-            problems.push(say(&match cells.len() {
-                1 => "there is only one column. frugl needs a question and an answer".into(),
-                n => format!(
-                    "there are {n} columns and frugl needs two, a question and an answer. Put \
-                     double quotes around a text that has {} in it",
-                    datafile::called(sep)
-                ),
-            }));
-            continue;
+        self.asked = !question.is_empty();
+        self.question = match self.asked {
+            true => question,
+            false => self.table.longest(answer).into_iter().collect(),
         };
-        if i == 0 {
-            swapped = is_header(answer, question);
-            if swapped || is_header(question, answer) {
-                names = Some(cells);
-                continue;
+        self.answer = answer;
+        Ok(())
+    }
+
+    /// What the model reads of a row. With several columns each has its name.
+    fn question(&self, cells: &[String]) -> String {
+        match self.question[..] {
+            [c] => cells[c].clone(),
+            ref all => {
+                let all = all.iter().filter(|&&c| !cells[c].is_empty());
+                let all = all.map(|&c| format!("{}: {}", self.names[c], cells[c]));
+                all.collect::<Vec<_>>().join("\n")
             }
-        }
-        if let Some(what) = names.as_ref().and_then(|n| names_again(n, &cells)) {
-            problems.push(say(what));
-            continue;
-        }
-        let (question, answer) = match swapped {
-            true => (answer, question),
-            false => (question, answer),
-        };
-        match (question.trim(), answer.trim()) {
-            ("", _) => problems.push(say("the question is empty")),
-            (_, "") => problems.push(say("the answer is empty")),
-            (q, a) => rows.push(Row {
-                line,
-                json: chat_line(None, q, a),
-                messages: vec![
-                    Message::new(Role::User, q),
-                    Message::new(Role::Assistant, a),
-                ],
-                offered: String::new(),
-            }),
         }
     }
-    Ok((sorted_out(rows, problems)?, names.is_some()))
+
+    /// The examples in the columns `question` and `answer`.
+    pub fn examples(&self, answer: usize) -> Result<Examples, Vec<String>> {
+        let question = &self.question;
+        let names = |all: &[usize]| {
+            let all: Vec<String> = all
+                .iter()
+                .map(|&c| format!("{:?}", self.names[c]))
+                .collect();
+            crate::list(&all.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let (asked, given) = (names(question), names(&[answer]));
+        let (mut rows, mut unasked, mut open) = (Vec::new(), Vec::new(), Vec::new());
+        for (line, cells) in &self.table.rows {
+            match (self.question(cells), &cells[answer]) {
+                (q, _) if q.is_empty() => unasked.push(*line),
+                (_, a) if a.is_empty() => open.push(*line),
+                (q, a) => rows.push(Row::new(*line, &q, a)),
+            }
+        }
+        let mut notes = self.read.clone();
+        for (at, name) in [(&unasked, &asked), (&open, &given)] {
+            if !at.is_empty() {
+                notes.push(format!(
+                    "{} nothing in {name}, so the model does not learn from {}.",
+                    with(at),
+                    if at.len() == 1 { "it" } else { "them" }
+                ));
+            }
+        }
+        if !self.table.bad.is_empty() {
+            let n = self.table.bad.len();
+            let s = if n == 1 { " is" } else { "s are" };
+            notes.push(format!(
+                "{n} row{s} left out. {}",
+                problems(&self.table).join(" ")
+            ));
+        }
+        let mut e = split(&self.name, rows).map_err(|e| [e, notes.clone()].concat())?;
+        if self.names.len() > question.len() + 1
+            && let Some(n) = e.notes.last_mut()
+        {
+            *n = format!(
+                "{n} Only {} count here.",
+                names(&[&question[..], &[answer]].concat())
+            );
+        }
+        e.notes.splice(0..0, notes);
+        e.asks = question.iter().map(|&c| self.names[c].clone()).collect();
+        Ok(e)
+    }
+}
+
+/// How many rows are on the lines `at` and which, as the start of a sentence.
+fn with(at: &[usize]) -> String {
+    let (s, has) = if at.len() == 1 {
+        ("", "has")
+    } else {
+        ("s", "have")
+    };
+    format!("{} row{s} ({}) {has}", at.len(), lines(at))
 }
 
 /// The rows of the CSV file `text` as conversations that start with the
 /// system message `system`, and whether the first line names the columns.
-/// Otherwise it is a row as well, since a name that frugl does not know looks
-/// like a question.
+/// Otherwise it is a row as well.
 pub fn asked(text: &str, system: Option<&str>) -> Result<(Vec<Conversation>, bool), Vec<String>> {
-    let system = system.map(|s| Message::new(Role::System, s));
-    let row = |r: Row| Conversation {
-        line: r.line,
-        messages: system.iter().cloned().chain(r.messages).collect(),
-        tools: Vec::new(),
+    let known = |t: &Table, list: &[&str]| {
+        let is = |n: &String| list.iter().any(|k| n.eq_ignore_ascii_case(k));
+        t.names.iter().position(is)
     };
-    let (rows, named) = table(text)?;
-    let rows: Vec<Conversation> = rows.into_iter().map(row).collect();
-    match rows.is_empty() {
-        true => Err(vec!["no row has a question and its answer".into()]),
-        false => Ok((rows, named)),
+    // A question that is taken for a name would be missing in the score.
+    let names = |t: &Table| known(t, &TEXTS).is_some() && known(t, &LABELS).is_some();
+    let (table, named) = ready(Table::of_text(text), names)?;
+    let (question, answer) = match (known(&table, &TEXTS), known(&table, &LABELS)) {
+        (Some(q), Some(a)) => (q, a),
+        _ if table.names.len() == 2 => (0, 1),
+        _ => {
+            let n = table.names.len();
+            return Err(vec![format!(
+                "there are {n} columns. Name the one with the questions \"question\" and the one \
+                 with the right answers \"answer\""
+            )]);
+        }
+    };
+    let system = system.map(|s| Message::new(Role::System, s));
+    let mut bad = problems(&table);
+    if !named {
+        let half = |line| format!("Line {line}: the question or the answer is empty.");
+        bad.extend(table.above.iter().map(half));
     }
-}
-
-/// Whether `a` and `b` name the column with the question and the one with
-/// the answer.
-fn is_header(a: &str, b: &str) -> bool {
-    let among = |x: &str, list: &[&str]| list.iter().any(|n| x.trim().eq_ignore_ascii_case(n));
-    among(a, &TEXTS) && among(b, &LABELS)
+    let mut rows = Vec::new();
+    for (line, cells) in &table.rows {
+        match (&cells[question][..], &cells[answer][..]) {
+            ("", _) => bad.push(format!("Line {line}: the question is empty.")),
+            (_, "") => bad.push(format!("Line {line}: the answer is empty.")),
+            (q, a) => rows.push(Conversation {
+                line: *line,
+                messages: (system.iter().cloned())
+                    .chain(Row::new(*line, q, a).messages)
+                    .collect(),
+                tools: Vec::new(),
+            }),
+        }
+    }
+    match (bad.is_empty(), rows.is_empty()) {
+        (false, _) => Err(first_few(bad)),
+        (_, true) => Err(vec!["no row has a question and its answer".into()]),
+        _ => Ok((rows, named)),
+    }
 }
 
 /// The rows if there are no problems, or else the first few problems.
@@ -202,21 +434,28 @@ fn sorted_out(rows: Vec<Row>, problems: Vec<String>) -> Result<Vec<Row>, Vec<Str
 /// that comes with several answers is never in the test, as the model
 /// learns from the others.
 fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
-    let all = rows.len();
     let mut seen = HashSet::new();
-    rows.retain(|r| seen.insert(format!("{:?}", (&r.messages, &r.offered))));
+    let mut again = Vec::new();
+    rows.retain(|r| {
+        let new = seen.insert(format!("{:?}", (&r.messages, &r.offered)));
+        if !new {
+            again.push(r.line);
+        }
+        new
+    });
     if rows.len() < FEWEST {
-        return Err(vec![format!(
-            "There are {} different examples. frugl needs at least {FEWEST} and a few hundred \
-             work better.",
-            rows.len()
-        )]);
+        return Err(vec![too_few(rows.len(), "different example")]);
     }
     let asked = |r: &Row| {
         let asked = last_learned(&r.messages).map_or(&[][..], |(_, asked)| asked);
         datafile::question(asked)
     };
     let once = datafile::asked_once(rows.iter().map(asked));
+    let alone: HashSet<usize> = once.iter().copied().collect();
+    let differ: Vec<usize> = (rows.iter().enumerate())
+        .filter(|(i, _)| !alone.contains(i))
+        .map(|(_, r)| r.line)
+        .collect();
     let keep = (rows.len() / 8).clamp(2, MOST_KEPT);
     if once.len() < keep {
         return Err(vec![
@@ -237,7 +476,25 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
             (question, answer.content.clone())
         })
         .collect();
-    let repeated = all - rows.len();
+    let mut notes = Vec::new();
+    if !again.is_empty() {
+        let n = again.len();
+        notes.push(format!(
+            "{n} row{} ({}) {} the same question and answer as an earlier one, so the model learns \
+             each once.",
+            if n == 1 { "" } else { "s" },
+            lines(&again),
+            if n == 1 { "has" } else { "have" }
+        ));
+    }
+    if !differ.is_empty() {
+        notes.push(format!(
+            "{} rows ({}) have a question that comes again with another answer. The model learns \
+             all of them, so it can give either.",
+            differ.len(),
+            lines(&differ)
+        ));
+    }
     let system = datafile::shared_system(rows.iter().map(|r| &r.messages[..]));
     let (mut train, mut kept) = (Vec::new(), Vec::new());
     for (i, r) in rows.into_iter().enumerate() {
@@ -251,7 +508,8 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
         train,
         kept,
         preview,
-        repeated,
+        notes,
+        asks: Vec::new(),
         system,
     })
 }
@@ -260,8 +518,23 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
 mod tests {
     use super::*;
 
+    /// The examples of a file, in the columns that its names or their number
+    /// give away.
+    fn take(bytes: &[u8]) -> Result<Examples, Vec<String>> {
+        match read("f", bytes)? {
+            Given::Chats(examples) => Ok(examples),
+            Given::Table(t) => t.examples(t.answer.expect("an answer")),
+        }
+    }
+
+    /// How many rows were in the file before.
+    fn again(e: &Examples) -> usize {
+        let note = e.notes.iter().find(|n| n.contains("as an earlier one"));
+        note.map_or(0, |n| n.split(' ').next().unwrap().parse().unwrap())
+    }
+
     fn problems(text: &str) -> Vec<String> {
-        read("f", text.as_bytes()).unwrap_err()
+        take(text.as_bytes()).unwrap_err()
     }
 
     /// A table with `n` good rows after `head`.
@@ -290,8 +563,8 @@ mod tests {
             row("q", f),
         ]
         .concat();
-        let e = read("f", text.as_bytes()).unwrap();
-        assert_eq!((e.train.len() + e.kept.len(), e.repeated), (15, 2));
+        let e = take(text.as_bytes()).unwrap();
+        assert_eq!((e.train.len() + e.kept.len(), again(&e)), (15, 2));
     }
 
     #[test]
@@ -300,8 +573,8 @@ mod tests {
             "Question, Answer\r\n\"one, \"\"two\"\"\nthree\",\"a\"\r\n\r\n",
             15,
         );
-        let e = read("f.csv", text.as_bytes()).unwrap();
-        assert_eq!((e.train.len(), e.kept.len(), e.repeated), (14, 2, 0));
+        let e = take(text.as_bytes()).unwrap();
+        assert_eq!((e.train.len(), e.kept.len(), again(&e)), (14, 2, 0));
         assert_eq!(e.preview[0], ("one, \"two\"\nthree".into(), "a".into()));
         assert_eq!(e.preview[1], ("q0".into(), "a0".into()));
         // What it writes is what frugl train reads.
@@ -309,13 +582,13 @@ mod tests {
             assert_eq!(frugl_train::parse_chats(line.as_bytes()).unwrap().len(), 1);
         }
         // A quote inside a cell is a part of its text.
-        let text = csv("She said \"hi\" to me,greeting\n", 12);
-        let e = read("f.csv", text.as_bytes()).unwrap();
+        let text = csv("question,answer\nShe said \"hi\" to me,greeting\n", 12);
+        let e = take(text.as_bytes()).unwrap();
         assert_eq!(e.preview[0].0, "She said \"hi\" to me");
         // Other separators, a mark at the start and no names of columns.
         for sep in [";", "\t"] {
             let text = format!("\u{feff}{}", csv("", 12).replace(',', sep));
-            let e = read("f", text.as_bytes()).unwrap();
+            let e = take(text.as_bytes()).unwrap();
             assert_eq!(e.train.len() + e.kept.len(), 12);
             assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
         }
@@ -323,19 +596,19 @@ mod tests {
         // (Macintosh).
         for end in ["\n", "\r\n", "\r"] {
             let text = format!("sep=;\n{}", csv("question,answer\n", 12).replace(',', ";"));
-            let e = read("f", text.replace('\n', end).as_bytes()).unwrap();
+            let e = take(text.replace('\n', end).as_bytes()).unwrap();
             assert_eq!(e.train.len() + e.kept.len(), 12, "{end:?}");
             assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
-            let e = read("f", format!("{text};x\n").replace('\n', end).as_bytes()).unwrap_err();
-            assert_eq!(e, ["Line 15: the question is empty."], "{end:?}");
+            let e = take(format!("{text};x\n").replace('\n', end).as_bytes()).unwrap();
+            assert!(e.notes[0].starts_with("1 row (line 15) has nothing in \"question\""));
         }
         // The separator is the one that the line names, also when a comma
         // would cut every row in two as well.
         for sep in [";", "|"] {
             let rows = csv("question, short;answer\n", 12).replace(",a", ", please;a");
             let text = format!("sep={sep}\n{}", rows.replace(';', sep));
-            let e = read("f", text.as_bytes()).unwrap();
-            assert_eq!(e.preview[1], ("q0, please".into(), "a0".into()), "{sep}");
+            let e = take(text.as_bytes()).unwrap();
+            assert_eq!(e.preview[0], ("q0, please".into(), "a0".into()), "{sep}");
         }
     }
 
@@ -344,10 +617,10 @@ mod tests {
     #[test]
     fn reads_a_table_of_any_shape() {
         for head in ["question,response", "Question,Category", "message,label"] {
-            let e = read("f", csv(&format!("{head}\n"), 12).as_bytes()).unwrap();
+            let e = take(csv(&format!("{head}\n"), 12).as_bytes()).unwrap();
             assert_eq!(e.train.len() + e.kept.len(), 12, "{head}");
         }
-        let e = read("f", csv("answer,question\n", 12).as_bytes()).unwrap();
+        let e = take(csv("answer,question\n", 12).as_bytes()).unwrap();
         assert_eq!(e.preview[0], ("a0".into(), "q0".into()));
         for sep in [";", "\t"] {
             let row = |i: usize| match i % 5 {
@@ -355,20 +628,20 @@ mod tests {
                 _ => format!("q{i}{sep}a{i}\n"),
             };
             let text: String = (0..12).map(row).collect();
-            let e = read("f", text.as_bytes()).unwrap();
+            let e = take(text.as_bytes()).unwrap();
             assert_eq!(e.train.len() + e.kept.len(), 12);
             assert_eq!(e.preview[0], ("q0, please".into(), "a0".into()));
         }
         // Nor does a semicolon in a file with commas.
         let row = |i| format!("Hello {i}; where is it,delivery\n");
         let text: String = (0..12).map(row).collect();
-        let e = read("f", text.as_bytes()).unwrap();
+        let e = take(text.as_bytes()).unwrap();
         let first = ("Hello 0; where is it".into(), "delivery".into());
         assert_eq!(e.preview[0], first);
         // Nor do the lines of a quoted answer count as rows.
         let row = |i| format!("q{i},\"a {{\n\tb;\n\tc;\n\td;\n}}\"\n");
         let text: String = (0..12).map(row).collect();
-        let e = read("f", text.as_bytes()).unwrap();
+        let e = take(text.as_bytes()).unwrap();
         assert_eq!(
             e.preview[0],
             ("q0".into(), "a {\n\tb;\n\tc;\n\td;\n}".into())
@@ -379,25 +652,32 @@ mod tests {
     fn says_what_is_wrong_and_on_which_line() {
         assert_eq!(problems(" \n"), ["The file is empty."]);
         assert!(problems("[{}]")[0].contains("one JSON list"));
-        assert!(read("f", b"PK\x03\x04..").unwrap_err()[0].contains("save the table as CSV"));
-        let e = read("f", b"a,b\nc,\xff\n").unwrap_err();
+        assert!(take(b"PK\x03\x04..").unwrap_err()[0].contains("the Excel file is damaged"));
+        let e = take(b"a,b\nc,\x81\n").unwrap_err();
         assert!(e[0].starts_with("Line 2 has a character"), "{e:?}");
-        let text = csv("", 12) + "only one\na,b,c\n,x\ny, \n\n\"open,z\n";
+        assert!(problems(&"x\n".repeat(7))[0].starts_with("There is only one column."));
+        // The other rows are good examples.
+        let text = csv("text,label\n", 12) + "only one\na,b,c\n,x\ny, \n\n";
         assert_eq!(
-            problems(&text),
+            take(text.as_bytes()).unwrap().notes,
             [
-                "Line 13: there is only one column. frugl needs a question and an answer.",
-                "Line 14: there are 3 columns and frugl needs two, a question and an answer. Put \
-                 double quotes around a text that has a comma in it.",
-                "Line 15: the question is empty.",
-                "Line 16: the answer is empty.",
-                "Line 18: a quoted text starts here and never ends. Add the missing \" at its end.",
+                "1 row (line 16) has nothing in \"text\", so the model does not learn from it.",
+                "1 row (line 17) has nothing in \"label\", so the model does not learn from it.",
+                "2 rows are left out. Line 14: there is 1 cell and line 1 names 2 columns. Write \
+                 a comma for each empty cell at its end. If a text goes on in the next line, put \
+                 double quotes around it. Line 15: there are 3 cells \
+                 and line 1 names 2 columns. Put double quotes around a text that has a comma in \
+                 it.",
             ]
         );
+        // All that follows is in the text of that quote.
         assert_eq!(
-            problems(&"x\n".repeat(7)).last().unwrap(),
-            "And 2 more lines."
+            problems(&(text + "\"open,z\n")),
+            ["Line 19: a quoted text starts here and never ends. Add the missing \" at its end."]
         );
+        // Most rows have a problem, so something is wrong with the file.
+        let p = problems(&(csv("text,label\n", 1) + &"x,y,z\n".repeat(7)));
+        assert_eq!((p.len(), &p[5][..]), (6, "And 2 more lines."));
         let chat = |m: &str| format!("{{\"messages\": [{m}]}}\n");
         let (user, reply) = (
             r#"{"role": "user", "content": "q"}"#,
@@ -435,7 +715,8 @@ mod tests {
     }
 
     /// The quotes of other programs would end a text early or join two rows,
-    /// so they are a problem of their line.
+    /// so they are a problem of their line. A row on one line is left out.
+    /// One on several may have good rows in it, so the file has to change.
     #[test]
     fn a_quote_that_is_not_written_twice_is_a_problem() {
         for row in [
@@ -445,11 +726,12 @@ mod tests {
             "\"ends in \\\"\",a\n\"x\",b",
         ] {
             let text = csv("question,answer\n", 12) + row + "\nq,last\n";
-            let p = problems(&text);
-            assert!(
-                p[0].starts_with("Line 14: a quoted text ends and more"),
-                "{row}: {p:?}"
-            );
+            let said = take(text.as_bytes())
+                .map_or_else(|p| p, |e| e.notes)
+                .join(" ");
+            let says = said.contains("Line 14: a quoted text ends and more");
+            assert!(says, "{row}: {said}");
+            assert_eq!(said.starts_with("Line 14"), row.contains('\n'), "{said}");
         }
         // One that never ends takes the rest of the file with it.
         let p = problems(&(csv("question,answer\n", 12) + "\"Hello\" she said,\"a\nq,b\n"));
@@ -458,8 +740,8 @@ mod tests {
             "{p:?}"
         );
         // A quoted path may end in a backslash, and space around it is fine.
-        let text = csv("\"in C:\\\" ,a\n \"b\"\"c\" , \"d\"\n", 12);
-        let e = read("f", text.as_bytes()).unwrap();
+        let text = csv("text,label\n\"in C:\\\" ,a\n \"b\"\"c\" , \"d\"\n", 12);
+        let e = take(text.as_bytes()).unwrap();
         assert_eq!(e.preview[0], ("in C:\\".into(), "a".into()));
         assert_eq!(e.preview[1], ("b\"c".into(), "d".into()));
     }
@@ -470,18 +752,12 @@ mod tests {
     fn a_conversation_without_a_question_or_an_answer_is_a_problem() {
         let chat = |q: &str, a: &str| chat_line(Some(""), q, a) + "\n";
         let good: String = (0..12).map(|i| chat(&format!("q{i}"), "a")).collect();
-        assert!(read("f", good.as_bytes()).is_ok());
+        assert!(take(good.as_bytes()).is_ok());
         // One that is only context is not learned.
         let context = r#"{"messages": [{"role": "user", "content": "q"},
             {"role": "assistant", "content": "", "weight": 0}, {"role": "user", "content": "q"},
             {"role": "assistant", "content": "a"}]}"#;
-        assert!(
-            read(
-                "f",
-                (good.clone() + &context.replace('\n', "") + "\n").as_bytes()
-            )
-            .is_ok()
-        );
+        assert!(take((good.clone() + &context.replace('\n', "") + "\n").as_bytes()).is_ok());
         let p = problems(&(good + &chat("q", " ") + &chat("", "a")));
         assert_eq!(
             p,
@@ -497,21 +773,24 @@ mod tests {
     #[test]
     fn files_joined_into_one_name_their_columns_once() {
         let text = csv("question,answer\n", 12);
-        let p = problems(&format!("{text}\u{feff}{text}"));
-        assert_eq!(p, [format!("Line 14: {}.", datafile::AGAIN)]);
+        let left_out = |second: &str| {
+            let e = take(format!("{text}{second}").as_bytes()).unwrap();
+            let left = format!("1 row is left out. Line 14: {}.", datafile::AGAIN);
+            assert!(e.notes.contains(&left), "{:?}", e.notes);
+        };
+        left_out(&format!("\u{feff}{text}"));
         // Its names may have other capitals or another order, and a line that
         // names the separator is no row.
+        left_out("Question, Answer\nq,a\n");
         let two = |second: &str| problems(&format!("{text}{second}"));
-        let p = two("Question, Answer\nq,a\n");
-        assert_eq!(p, [format!("Line 14: {}.", datafile::AGAIN)]);
         let p = two("answer,question\na,q\n");
         assert_eq!(p, [format!("Line 14: {}.", datafile::ORDER)]);
         let sep = format!("sep=,\n{}", csv("", 12));
-        let e = read("f", format!("{sep}{sep}").as_bytes()).unwrap();
-        assert_eq!(e.repeated, 12);
+        let e = take(format!("{sep}{sep}").as_bytes()).unwrap();
+        assert_eq!(again(&e), 12);
         let more = "\u{feff}\"x, y\",b\n";
-        let e = read("f", format!("{more}{more}{}", csv("", 12)).as_bytes()).unwrap();
-        assert_eq!((&e.preview[0].0[..], e.repeated), ("x, y", 1));
+        let e = take(format!("text,label\n{more}{more}{}", csv("", 12)).as_bytes()).unwrap();
+        assert_eq!((&e.preview[0].0[..], again(&e)), ("x, y", 1));
     }
 
     /// The test is not in the training, and the same file gives the same
@@ -519,9 +798,9 @@ mod tests {
     #[test]
     fn keeps_a_test_aside() {
         let text = csv("", 400) + "q1,other\nq1,another\nq2,a2\n";
-        let e = read("f", text.as_bytes()).unwrap();
+        let e = take(text.as_bytes()).unwrap();
         assert_eq!(
-            (e.train.len(), e.kept.len(), e.repeated),
+            (e.train.len(), e.kept.len(), again(&e)),
             (352, MOST_KEPT, 1)
         );
         let question = |l: &String| {
@@ -530,7 +809,7 @@ mod tests {
         };
         let train: HashSet<String> = e.train.iter().map(question).collect();
         assert!(e.kept.iter().all(|l| !train.contains(&question(l))));
-        assert_eq!(read("f", text.as_bytes()).unwrap().kept, e.kept);
+        assert_eq!(take(text.as_bytes()).unwrap().kept, e.kept);
         // A question in other letters or with more space is the same question.
         let upper: String = (0..200)
             .map(|i| match i % 2 {
@@ -538,7 +817,7 @@ mod tests {
                 _ => format!("\"q{i}\n\",b{i}\n"),
             })
             .collect();
-        let e = read("f", (csv("", 400) + &upper).as_bytes()).unwrap();
+        let e = take((csv("", 400) + &upper).as_bytes()).unwrap();
         let same = |l: &String| question(l).trim().to_lowercase();
         let train: HashSet<String> = e.train.iter().map(same).collect();
         let kept: Vec<String> = e.kept.iter().map(same).collect();
@@ -548,12 +827,15 @@ mod tests {
 
     #[test]
     fn the_examples_of_the_page_are_good() {
-        let own = |id| super::super::own_example(id).unwrap();
+        let own = |id| match super::super::own_example(id) {
+            Some(Given::Chats(e)) => e,
+            _ => panic!("{id}"),
+        };
         let e = own("pirates");
-        assert_eq!((e.train.len() + e.kept.len(), e.repeated), (247, 0));
+        assert_eq!((e.train.len() + e.kept.len(), again(&e)), (247, 0));
         assert_eq!(e.system, None);
         let e = own("requests");
-        assert_eq!((e.train.len() + e.kept.len(), e.repeated), (254, 0));
+        assert_eq!((e.train.len() + e.kept.len(), again(&e)), (254, 0));
         assert!(e.system.unwrap().starts_with("Sort the request."));
     }
 
@@ -566,7 +848,7 @@ mod tests {
             )
         };
         let text: Vec<String> = (0..12).map(|i| chat(i, 1, (i % 2) as u8)).collect();
-        let e = read("f", text.join("\n").as_bytes()).unwrap();
+        let e = take(text.join("\n").as_bytes()).unwrap();
         assert_eq!(e.preview[0], ("q0".into(), "a0".into()));
         assert_eq!(e.preview[1], ("more".into(), "b1".into()));
         assert_eq!(
@@ -589,13 +871,113 @@ mod tests {
                 )
             };
             let text: Vec<String> = (0..12).map(chat).collect();
-            read("f", text.join("\n").as_bytes()).unwrap().system
+            take(text.join("\n").as_bytes()).unwrap().system
         };
         assert_eq!(file(&|_| "Be short."), Some("Be short.".into()));
         assert_eq!(
             file(&|i| if i == 7 { "Be long." } else { "Be short." }),
             None
         );
-        assert_eq!(read("f", csv("", 12).as_bytes()).unwrap().system, None);
+        assert_eq!(take(csv("", 12).as_bytes()).unwrap().system, None);
+    }
+
+    fn table(text: &str) -> Picked {
+        match read("f.csv", text.as_bytes()) {
+            Ok(Given::Table(t)) => t,
+            Ok(Given::Chats(_)) => panic!("not a table"),
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// The file of the first user: four columns and names that say little.
+    #[test]
+    fn two_columns_with_one_name_are_told_apart() {
+        let text = csv("Note,Note\n", 12);
+        let Given::Table(t) = read("f", text.as_bytes()).unwrap() else {
+            panic!("no table");
+        };
+        assert_eq!(t.names, ["Note", "Note (column 2)"]);
+    }
+
+    #[test]
+    fn a_table_with_more_columns_waits_for_a_click() {
+        let row = |i: usize| format!("2026-03-{:02},Taxi {i},{i}.50,Trip\n", i % 28 + 1);
+        let rows: String = (0..20).map(row).collect();
+        let mut t = table(&format!("Date,Description,Amount,Kind\n{rows}"));
+        assert_eq!(
+            (&t.question[..], t.answer, t.asked),
+            (&[1][..], None, false)
+        );
+        t.pick(None, Some(3)).unwrap();
+        assert_eq!((&t.question[..], t.answer), (&[1][..], Some(3)));
+        let e = t.examples(3).unwrap();
+        assert_eq!(e.preview[0], ("Taxi 0".into(), "Trip".into()));
+        assert_eq!(e.asks, ["Description"]);
+        // Several columns come with their names, in the order of the table.
+        t.pick(Some(vec![2, 1]), Some(3)).unwrap();
+        let e = t.examples(3).unwrap();
+        assert_eq!(e.preview[1].0, "Description: Taxi 1\nAmount: 1.50");
+        // The answer cannot be what the model reads.
+        t.pick(None, Some(1)).unwrap();
+        assert_eq!(t.question, [3]);
+        for (question, answer) in [(vec![1], 1), (vec![9], 1), (vec![1], 9)] {
+            assert!(t.pick(Some(question), Some(answer)).is_err());
+        }
+        // A name that says it needs no click.
+        let t = table(&format!("Date,Description,Amount,Category\n{rows}"));
+        assert_eq!((&t.question[..], t.answer), (&[1][..], Some(3)));
+    }
+
+    /// A row that says the same in the columns that count comes once, and the
+    /// page says which columns those are.
+    #[test]
+    fn says_which_rows_it_leaves_out_and_why() {
+        let row = |i: usize| format!("2026-03-{:02},Taxi {i},Trip\n", i + 1);
+        let rows: String = (0..12).map(row).collect();
+        let more =
+            "2026-04-01,Taxi 3,Trip\n2026-04-02,Bus,\n2026-04-03,,Trip\n,,\n2026-04-04,Bus\n";
+        let e = table(&format!("Date,Description,Category\n{rows}{more}"));
+        assert_eq!(
+            e.examples(2).unwrap().notes,
+            [
+                "1 row (line 16) has nothing in \"Description\", so the model does not learn from it.",
+                "1 row (line 15) has nothing in \"Category\", so the model does not learn from it.",
+                "1 row is left out. Line 18: there are 2 cells and line 1 names 3 columns. Write \
+                 a comma for each empty cell at its end. If a text goes on in the next line, put \
+                 double quotes around it.",
+                "1 row (line 14) has the same question and answer as an earlier one, so the model \
+                 learns each once. Only \"Description\" and \"Category\" count here.",
+            ]
+        );
+    }
+
+    /// Excel in Germany writes semicolons and the letters of Windows, and the
+    /// commas in its numbers cut nothing.
+    #[test]
+    fn reads_what_office_programs_write() {
+        let row = |i: usize| format!("Fahrt {i} f\u{fc}r 5 \u{80};{i},50;Reise\r\n");
+        let rows: String = (0..12).map(row).collect();
+        let text = format!("Beschreibung;Betrag;Art\r\n{rows}");
+        let old: Vec<u8> = text.chars().map(|c| c as u8).collect();
+        let utf16: Vec<u8> = (text.replace('\u{80}', "\u{20ac}").encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for bytes in [old, [&b"\xff\xfe"[..], &utf16].concat(), utf16] {
+            let Ok(Given::Table(t)) = read("f.csv", &bytes) else {
+                panic!("no table");
+            };
+            assert_eq!(t.table.names, ["Beschreibung", "Betrag", "Art"]);
+            assert_eq!(
+                t.table.rows[1].1,
+                ["Fahrt 1 f\u{fc}r 5 \u{20ac}", "1,50", "Reise"]
+            );
+        }
+        // A title and empty rows above the names, and a column without one.
+        let rows: String = (0..12).map(|i| format!("Taxi {i},x,Trip\n")).collect();
+        for title in ["Expenses 2026,,\n,,\n", "Expenses 2026\n\n"] {
+            let t = table(&format!("{title}What,,Kind\n{rows}"));
+            assert_eq!(t.names, ["What", "Column 2", "Kind"], "{title}");
+            assert_eq!(t.table.first, 3);
+        }
     }
 }

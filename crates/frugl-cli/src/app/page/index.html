@@ -48,10 +48,10 @@
 
 <section class="card" id="give" aria-labelledby="give-title">
   <h2 id="give-title"><span class="num">2</span>Give it examples</h2>
-  <p class="sub">A question and the answer you want in each row. At least 10 and a few hundred work better.</p>
+  <p class="sub">Drop in your spreadsheet, click the column you want filled in, and train. At least 10 rows and a few hundred work better.</p>
   <div class="drop" id="drop">
     <p class="actions">
-      <label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>
+      <label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.xlsx,.txt,.jsonl,.json"></label>
     </p>
     <p class="muted">Or drop the file here.</p>
     <p class="own">No file yet? Try one of ours:</p>
@@ -62,16 +62,24 @@
     <p class="muted">The first has 254 requests to a home assistant and the kind of each, such as news or weather. The requests are from <a href="https://github.com/alexa/massive">MASSIVE</a> by Amazon and SLURP under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The second has 247 short chats with a pirate.</p>
   </div>
   <div class="bad" id="file-bad" role="alert" hidden></div>
+  <div id="table" hidden>
+    <h3 id="table-what" role="status"></h3>
+    <p class="muted" id="table-how"></p>
+    <div class="sheet" id="sheet" role="region" aria-label="Your table" tabindex="0"><table><thead id="heads"></thead><tbody id="cells"></tbody></table></div>
+    <p class="muted" id="table-more"></p>
+    <div class="bad" id="table-bad" role="alert" hidden></div>
+  </div>
   <div id="given" hidden>
     <p class="good" id="given-text" role="status"></p>
+    <ul class="notes" id="notes"></ul>
     <dl class="preview" id="preview"></dl>
   </div>
   <details>
     <summary>What the file looks like</summary>
-    <p>A table with two columns saved as CSV. Excel, Numbers and Google Sheets can all save one:</p>
-    <pre>question,answer
-Where is my order?,It left our shop on Monday.
-"Hi, can I return this?",Yes within 30 days.</pre>
+    <p>An Excel file (.xlsx) or a table saved as CSV or TSV, with the names of the columns in the first line. It can have as many columns as you like:</p>
+    <pre>Date,Description,Amount,Category
+2026-03-02,Train to Berlin,89.00,Travel
+2026-03-04,"Lunch, two guests",41.50,Meals</pre>
     <p>Or a JSONL file with one chat on each line, as for OpenAI's chat models:</p>
     <pre>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "It left our shop on Monday."}]}</pre>
   </details>
@@ -137,10 +145,11 @@ Where is my order?,It left our shop on Monday.
 
 <section class="card" id="saved" aria-labelledby="saved-title" hidden>
   <h2 id="saved-title"><span class="num">4</span>Use it</h2>
-  <h3>Talk to it here</h3>
+  <h3 id="talk-title">Talk to it here</h3>
   <div class="talk" id="talk" role="log" aria-label="Chat" hidden></div>
   <form class="say" id="say">
     <input type="text" id="message" aria-label="Your message" placeholder="Type a message" autocomplete="off">
+    <div class="asks" id="asks" hidden></div>
     <button class="button" type="submit" id="send">Send</button>
     <button class="button" type="button" id="over" hidden>Start over</button>
   </form>

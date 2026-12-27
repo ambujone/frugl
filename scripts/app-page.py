@@ -158,7 +158,7 @@ INDEX = [
     # The search needs the server of frugl app. It stays for app.js, which fills it.
     ('  </fieldset>\n  <form class="find"', CHECK + '  <div hidden>\n  <form class="find"'),
     ('Models you found</legend>\n  </fieldset>\n', 'Models you found</legend>\n  </fieldset>\n  </div>\n'),
-    ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.txt,.jsonl,.json"></label>',
+    ('<label class="button">Choose a file<input class="hide" type="file" id="file" accept=".csv,.tsv,.xlsx,.txt,.jsonl,.json"></label>',
      '<button class="button" type="button" id="file">Choose a file</button>'),
     ("Or drop the file here.", "Your own file works on your own computer or on Colab."),
     ("No file yet? Try one of ours:", "This page has a recording with each of ours:"),
@@ -166,7 +166,7 @@ INDEX = [
     ('    <div class="progress"', TAPE + '    <div class="progress"'),
     ('id="all"></button></p>\n      </div>\n', 'id="all"></button></p>\n      </div>\n' + NEXT),
     # The form stays for app.js, which fills it.
-    ("  <h3>Talk to it here</h3>\n", "  <p>On your own computer you can chat with the model here, save it to a folder and use it in Ollama. This web page only plays recordings.</p>\n  <div hidden>\n"),
+    ('  <h3 id="talk-title">Talk to it here</h3>\n', "  <p>On your own computer you can chat with the model here, save it to a folder and use it in Ollama. This web page only plays recordings.</p>\n  <div hidden>\n"),
     ('id="say-more" role="status"></p>\n', 'id="say-more" role="status"></p>\n  </div>\n'),
     ("<span>time left</span>", "<span>real time left</span>"),
     # app.js fills this too.
