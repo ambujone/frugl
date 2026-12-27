@@ -1048,6 +1048,7 @@ pub(crate) fn unknown_fn<'a>(
             None => d,
         }
     };
+    let named = |arg: &str| args.iter().any(|a| a.0 == Some(arg));
     if let Some(write) = idiom::call(name, args) {
         return exact(format!("unknown function `{name}`, {write}"));
     }
@@ -1177,6 +1178,12 @@ pub(crate) fn unknown_fn<'a>(
         "ReLU" => ", write `max(x, 0.0)`",
         "Sequential" | "ModuleList" => {
             ", call one function after the other, in `for l in 0..L { ... }` for layers"
+        }
+        // PyTorch scales the second one and rounds the quotient.
+        "add" if named("alpha") => ", write `a + alpha * b`",
+        "sub" | "subtract" if named("alpha") => ", write `a - alpha * b`",
+        "div" | "divide" if named("rounding_mode") => {
+            ", write `a / b` and round it, as in `(a / b) as i32 as f32` towards zero"
         }
         "add" => ", write `a + b`",
         "sub" | "subtract" => ", write `a - b`",
