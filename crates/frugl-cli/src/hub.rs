@@ -559,6 +559,8 @@ pub struct Repo {
     pub task: Option<String>,
     /// The model that this one was made from, if it is one.
     pub base: Option<String>,
+    /// Whether it is that model in other numbers and not trained further.
+    pub quantized: bool,
     /// The commit that every file is downloaded from, so that they match.
     sha: String,
     files: Vec<RepoFile>,
@@ -636,6 +638,8 @@ fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
         .collect();
     bases.sort_unstable();
     bases.dedup();
+    let quantized =
+        (tags.iter().filter_map(Json::as_str)).any(|t| t.starts_with("base_model:quantized:"));
     Ok(Repo {
         gated: is_gated(&j),
         task: text("pipeline_tag").map(String::from),
@@ -643,6 +647,7 @@ fn parse_repo(bytes: &[u8]) -> Result<Repo, String> {
             [base] => Some(base.to_string()),
             _ => None,
         },
+        quantized,
         id,
         sha: sha.unwrap_or(MAIN).to_string(),
         files,
@@ -670,10 +675,12 @@ fn plan<'r>(id: &str, repo: &'r Repo, need: Need) -> Result<(Vec<&'r str>, bool)
         ));
     }
     if !has("config.json") {
-        let original = repo.base.as_ref().map_or(String::new(), |base| {
+        // The base of a fine-tune is another model, so it is not named.
+        let base = repo.base.as_ref().filter(|_| repo.quantized);
+        let original = base.map_or(String::new(), |base| {
             format!(
-                ". Use {base}, which it was made from. With --weights q4 or q8 frugl quantizes \
-                 it for you"
+                ". This is a smaller copy of {base}, so give frugl that id. --weights q4 or q8 \
+                 makes it small as it loads"
             )
         });
         return Err(format!(
@@ -1299,7 +1306,9 @@ mod tests {
                 "base_model:o/first", "base_model:quantized:o/first"]"#,
         );
         assert_eq!(r.task.as_deref(), Some("text-generation"));
-        assert_eq!(r.base.as_deref(), Some("o/first"));
+        assert_eq!((r.base.as_deref(), r.quantized), (Some("o/first"), true));
+        let r = read(r#", "tags": ["base_model:o/first", "base_model:finetune:o/first"]"#);
+        assert_eq!((r.base.as_deref(), r.quantized), (Some("o/first"), false));
         // A mix of two models has no original.
         let r = read(r#", "tags": ["base_model:o/a", "base_model:merge:o/b"]"#);
         assert_eq!(r.base, None);
@@ -1419,14 +1428,19 @@ mod tests {
             "o/m has no config.json. frugl reads a model's config.json and safetensors files, \
              as transformers does, and not GGUF files"
         );
-        // The original is the way out, if Hugging Face names one.
+        // The original is the way out of a copy, but not of a fine-tune.
         let mut copy = answer(&gguf);
         copy.base = Some("o/original".into());
         assert_eq!(
             plan("o/m", &copy, Need::Config).unwrap_err(),
+            err(&gguf, Need::Config)
+        );
+        copy.quantized = true;
+        assert_eq!(
+            plan("o/m", &copy, Need::Config).unwrap_err(),
             "o/m has no config.json. frugl reads a model's config.json and safetensors files, \
-             as transformers does, and not GGUF files. Use o/original, which it was made from. \
-             With --weights q4 or q8 frugl quantizes it for you"
+             as transformers does, and not GGUF files. This is a smaller copy of o/original, so \
+             give frugl that id. --weights q4 or q8 makes it small as it loads"
         );
         let bin = [("config.json", 1), ("pytorch_model.bin", 1)];
         assert_eq!(
