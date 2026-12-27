@@ -497,7 +497,8 @@ do yet](docs/guide.md#limits) before you plan on it.
 - [How it works](docs/how-it-works.md): one line followed from source to C, then [how the memory
   is planned](docs/memory-planning.md)
 - [Benchmarks](docs/benchmarks.md): the speed and memory tests with the method for each
-- [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it
+- [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it, with [one
+  shortcut and its check](docs/checked-shortcuts.md)
 
 Bug reports, examples and fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
