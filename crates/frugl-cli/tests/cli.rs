@@ -6779,6 +6779,31 @@ fn an_export_has_the_loops_of_the_program() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A pipe gets the bytes of the file and no text, and no folder gets the other
+/// files of the model.
+#[test]
+#[cfg(unix)]
+fn an_export_to_a_pipe_is_the_file_alone() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-piped-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (prog, ck) = (path("export.frugl"), path("tiny.ck"));
+    for (name, more) in [("m.safetensors", &[][..]), ("m.gguf", &["--gguf"])] {
+        let file = dir.join("file").join(name);
+        let export = |out: &str| {
+            let run = frugl(&[&["export", &prog, "--load", &ck, "-o", out], more].concat());
+            assert!(run.status.success(), "{:?}", String::from_utf8(run.stderr));
+            run
+        };
+        export(file.to_str().unwrap());
+        let piped = export("/dev/fd/1");
+        assert!(piped.stdout == std::fs::read(&file).unwrap(), "{name}");
+        let said = String::from_utf8(piped.stderr).unwrap();
+        assert_eq!(said, "wrote /dev/fd/1\n");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An export copies the model's `config.json` and tokenizer next to its file.
 /// It keeps what another program or model has there.
 #[test]
