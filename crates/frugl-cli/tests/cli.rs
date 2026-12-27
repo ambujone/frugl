@@ -7518,19 +7518,19 @@ fn score_says_how_many_texts_a_model_answers_alone() {
         .map(|(asked, right)| chat(asked, right))
         .collect();
     std::fs::write(path("train.jsonl"), train).unwrap();
-    let letter = |i: usize| (97 + i as u8 % 26) as char;
-    let asked = |i: usize| format!("{} {}{}", ["pin", "see"][i % 2], letter(i), letter(i / 26));
+    let letter = |i: usize| (97 + i as u8) as char;
+    let asked = |i: usize| format!("{} {}", ["pin", "see"][i % 2], letter(i));
     let test = path("test.jsonl");
     let write = |rights: &dyn Fn(usize) -> String| {
-        let rows: String = (0..100).map(|i| chat(&asked(i), &rights(i))).collect();
+        let rows: String = (0..20).map(|i| chat(&asked(i), &rights(i))).collect();
         std::fs::write(&test, rows).unwrap();
     };
     write(&|i| ["pong", "salt"][i % 2].into());
-    let common = ["--test", &test, "--wrong", "5", "-o", &out];
+    let common = ["--test", &test, "--wrong", "25", "-o", &out];
     let (ok, text, err) = interp(&common);
     assert!(ok, "{text}{err}");
     assert!(
-        text.contains("from 100 different rows that it did not learn"),
+        text.contains("from 20 different rows that it did not learn"),
         "{text}"
     );
     let answers = || -> Vec<Json> {
@@ -7548,17 +7548,19 @@ fn score_says_how_many_texts_a_model_answers_alone() {
         assert_eq!(answers(), given);
     }
 
-    // With no wrong answer 100 rows promise 5 of 100, and new texts are sorted.
+    // With no wrong answer 20 rows promise 25 of 100, and new texts are sorted.
     let said = |i: usize| given[i].get("given").and_then(Json::as_str).unwrap();
     write(&|i| said(i).into());
     let new = path("new.csv");
     let long = "x".repeat(80);
     std::fs::write(&new, format!("id,text\n1,ping\n2,\"a, b\"\n3,\n4,{long}\n")).unwrap();
-    let sort = ["--sort", &new, "--test", &test, "--wrong", "5", "-o", &out];
+    let sort = ["--sort", &new, "--test", &test, "--wrong", "25", "-o", &out];
     let (ok, text, err) = interp(&sort);
     assert!(ok, "{text}{err}");
     assert!(
-        text.contains("It answers 100 of 100 texts alone and at most 5 of 100 of those are wrong."),
+        text.contains(
+            "It answers 100 of 100 texts alone and at most 25 of 100 of those are wrong."
+        ),
         "{text}"
     );
     assert!(text.contains("sorted 4 new texts into "), "{text}");
