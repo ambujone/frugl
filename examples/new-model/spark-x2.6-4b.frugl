@@ -1,0 +1,99 @@
+// Spark-X2.6-4B: 36 layers of which every fourth sees all tokens and the others
+// the last 512, 4,112,079,360 params. As the model's own modeling_spark.py
+// computes it. The program trains LoRA on your data.
+//
+//   frugl plan spark-x2.6-4b.frugl --weights q4
+//
+const V = 131072;  const C = 2560;  const L = 36;  const H = 10240;
+const NH = 16;  const NKV = 4;  const G = NH / NKV;  const HD = 256;   // query heads over key/value heads
+const QC = NH * HD;  const KC = NKV * HD;
+const WINDOW = 512;   // layers 3, 7, 11 and so on see all tokens
+const B = 1;  const T = 2048;
+const RANK = 16;  const ALPHA = 32.0;   // LoRA: each update is scaled by ALPHA / RANK
+
+model Spark {
+  param wte:       f32[V, C]               = normal(0.02) from "model.embedding.weight";
+  param attn_norm: f32[L, C]               = ones         from "model.layers.{}.input_layernorm.weight";
+  param qkv_w:     f32[L, QC + 2 * KC, C]  = normal(0.02) from "model.layers.{}.self_attn.q_k_v_proj.weight";
+  param gate_w:    f32[L, NH, C]           = normal(0.02) from "model.layers.{}.self_attn.g_proj.weight";
+  param out_w:     f32[L, C, QC]           = normal(0.02) from "model.layers.{}.self_attn.out_proj.weight";
+  param mlp_norm:  f32[L, C]               = ones         from "model.layers.{}.post_attention_layernorm.weight";
+  param act_w:     f32[L, H, C]            = normal(0.02) from "model.layers.{}.mlp.gate_proj.weight";
+  param up_w:      f32[L, H, C]            = normal(0.02) from "model.layers.{}.mlp.up_proj.weight";
+  param down_w:    f32[L, C, H]            = normal(0.02) from "model.layers.{}.mlp.down_proj.weight";
+  param last_norm: f32[C]                  = ones         from "model.norm.weight";
+  // LoRA: not in the weights, so these start from their init and change nothing at first.
+  param qkv_lora_a: f32[L, RANK, C]           = normal(0.02);
+  param qkv_lora_b: f32[L, QC + 2 * KC, RANK] = zeros;
+  param out_lora_a: f32[L, RANK, QC]          = normal(0.02);
+  param out_lora_b: f32[L, C, RANK]           = zeros;
+}
+
+fn rms[..S, D](x: f32[..S, D], w: f32[D]) -> f32[..S, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-6) * w;
+}
+
+// The exact GELU, which transformers calls "gelu".
+fn gelu[..S](x: f32[..S]) -> f32[..S] {
+  let z = abs(x) * sqrt(0.5);
+  let u = recip(1.0 + 0.3275911 * z);
+  let poly = 0.254829592 + u * (-0.284496736 + u * (1.421413741 + u * (-1.453152027 + u * 1.061405429)));
+  let tail = 0.5 * u * poly * exp(-z * z);
+  return x * where(x < 0.0, tail, 1.0 - tail);
+}
+
+fn lora[..S, D, O](x: f32[..S, D], a: f32[RANK, D], b: f32[O, RANK]) -> f32[..S, O] {
+  return (x @ a.T) @ b.T * (ALPHA / RANK);
+}
+
+// RoPE: turns channel i of the first half with channel i of the second.
+fn rope[M, D](x: f32[B, NKV, M, T, D], theta: f32) -> f32[B, NKV, M, T, D] {
+  let angle = arange(T).reshape(T, 1) * exp(arange(D / 2) * (-log(theta) / (D / 2)));
+  let a = x[:, :, :, :, :D / 2];
+  let b = x[:, :, :, :, D / 2:];
+  return concat(a * cos(angle) - b * sin(angle), b * cos(angle) + a * sin(angle), axis = -1);
+}
+// The layers that see all tokens turn a quarter of the channels.
+fn quarter[M](x: f32[B, NKV, M, T, HD]) -> f32[B, NKV, M, T, HD] {
+  return concat(rope(x[:, :, :, :, :HD / 4], 5e6), x[:, :, :, :, HD / 4:], axis = -1);
+}
+
+fn attention(m: Spark, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  let h = x @ m.qkv_w[l].T + lora(x, m.qkv_lora_a[l], m.qkv_lora_b[l]);
+  let q = h[:, :, :QC].reshape(B, T, NKV, G, HD).permute(0, 2, 3, 1, 4);
+  let k = h[:, :, QC:QC + KC].reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  let v = h[:, :, QC + KC:].reshape(B, T, NKV, 1, HD).permute(0, 2, 3, 1, 4);
+  var s = zeros(B, NKV, G, T, T);
+  if l % 4 == 3 {
+    s = causal_mask(quarter(q) @ quarter(k).T / sqrt(HD));
+  } else {
+    s = causal_mask(rope(q, 1e4) @ rope(k, 1e4).T / sqrt(HD), window = WINDOW);
+  }
+  let y = (softmax(s, -1) @ v).permute(0, 3, 1, 2, 4);
+  // One gate for each head.
+  let gate = 0.5 + 0.5 * tanh(0.5 * (x @ m.gate_w[l].T));
+  let y = (y * gate.reshape(B, T, NKV, G, 1)).reshape(B, T, QC);
+  return y @ m.out_w[l].T + lora(y, m.out_lora_a[l], m.out_lora_b[l]);
+}
+
+fn mlp(m: Spark, x: f32[B, T, C], l: int) -> f32[B, T, C] {
+  return (gelu(x @ m.act_w[l].T) * (x @ m.up_w[l].T)) @ m.down_w[l].T;
+}
+
+fn forward(m: Spark, idx: i32[B, T]) -> f32[B, T, V] {
+  var x = m.wte[idx];
+  for l in 0..L {
+    x = x + attention(m, rms(x, m.attn_norm[l]), l);
+    x = x + mlp(m, rms(x, m.mlp_norm[l]), l);
+  }
+  return rms(x, m.last_norm) @ m.wte.T;
+}
+
+train finetune {
+  model     Spark from "model.safetensors.index.json";
+  data      train = tokens("train.jsonl", B, T);
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);
+  optimizer AdamW(lr = 1e-3);
+  freeze    wte, *_norm, *_w;   // train only LoRA
+  steps     200;
+}

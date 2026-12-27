@@ -116,6 +116,27 @@ MODELS = {
         },
         ["q_gate_proj", "k_proj", "v_proj", "o_proj"],
     ),
+    "spark": (
+        "Spark2_5ForCausalLM",
+        {
+            **SMALL,
+            "architectures": ["Spark2_5ForCausalLM"],
+            "head_dim": 16,
+            "headwise_attn_output_gate": True,
+            "hidden_act": "gelu",
+            "layer_types": ["sliding_attention"] * 3 + ["full_attention"],
+            "model_type": "spark2_5",
+            "num_hidden_layers": 4,
+            "rms_norm_eps": 1e-06,
+            "rope_parameters": {
+                "full_attention": {"partial_rotary_factor": 0.25, "rope_theta": 5000000},
+                "sliding_attention": {"partial_rotary_factor": 1.0, "rope_theta": 10000},
+            },
+            "sliding_window": 5,
+            "tie_word_embeddings": True,
+        },
+        ["q_k_v_proj", "out_proj"],
+    ),
     "aion": (
         "AionInstructForCausalLM",
         {

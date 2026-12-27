@@ -34,6 +34,8 @@ struct Model {
     golden: Json,
     config: String,
     dir: PathBuf,
+    /// The program, if `frugl new` does not write it.
+    source: Option<String>,
 }
 
 type File = Vec<(String, Vec<usize>, Vec<f32>)>;
@@ -55,7 +57,28 @@ impl Model {
             config: golden.get("config").unwrap().tojson(),
             golden,
             dir,
+            source: None,
         }
+    }
+
+    /// The program of examples/new-model/`file` at the size of the reference:
+    /// each line that begins as one of `sizes` does is that one.
+    fn example(name: &'static str, file: &str, sizes: &[&str]) -> Model {
+        let path = format!("../../examples/new-model/{file}");
+        let mut src = std::fs::read_to_string(path).unwrap();
+        let data = [
+            "const RANK = 2;  const ALPHA = 4.0;",
+            "  data      train = tokens(\"train.bin\", B, T);",
+        ];
+        for new in sizes.iter().chain(&data) {
+            let start = &new[..new.find(" = ").unwrap() + 3];
+            let old = src.lines().find(|l| l.starts_with(start));
+            let old = old.unwrap_or_else(|| panic!("no `{start}` in {file}"));
+            src = src.replace(&old.to_string(), new);
+        }
+        let mut m = Model::new(name);
+        m.source = Some(src.replace("model.safetensors.index.json", "model.safetensors"));
+        m
     }
 
     fn numbers(&self, name: &str) -> Vec<f64> {
@@ -64,6 +87,9 @@ impl Model {
 
     /// The program, with LoRA of rank 2 on all that it adapts if `lora`.
     fn source(&self, lora: bool) -> String {
+        if let Some(src) = &self.source {
+            return src.clone();
+        }
         let targets = lora.then(|| hf_lora_targets(self.config.as_bytes()));
         self.program_of(targets)
             .unwrap_or_else(|e| panic!("{}: {e}", self.name))
@@ -410,6 +436,7 @@ fn files(model: &Model, on_hub: impl Fn(&str) -> String, others: &[&str]) {
             golden: model.golden.clone(),
             config: alone,
             dir: model.dir.join("alone"),
+            source: model.source.clone(),
         };
         std::fs::create_dir_all(&alone.dir).unwrap();
         let code = |m: &Model| {
@@ -525,6 +552,22 @@ fn aion() {
 #[test]
 fn minicpm5_moe() {
     let m = Model::new("minicpm5_moe");
+    logits(&m);
+    gradients(&m);
+    files(&m, |n| n.into(), &[]);
+}
+
+/// Layers with a window and without one, joined query, key and value weights, a gate
+/// on each head and the exact GELU, in a program written by hand.
+#[test]
+fn spark() {
+    let sizes = [
+        "const V = 32;  const C = 32;  const L = 4;  const H = 48;",
+        "const NH = 4;  const NKV = 2;  const G = NH / NKV;  const HD = 16;",
+        "const WINDOW = 5;",
+        "const B = 2;  const T = 12;",
+    ];
+    let m = Model::example("spark", "spark-x2.6-4b.frugl", &sizes);
     logits(&m);
     gradients(&m);
     files(&m, |n| n.into(), &[]);

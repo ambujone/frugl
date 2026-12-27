@@ -174,6 +174,9 @@ one.
 - [nemotron](nemotron): Nemotron-Labs-Cascade-3-30B-A3B from December 2026 and Nemotron-3-Nano-4B in
   133 lines each. `frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4`
   ([page](https://github.com/ambujone/frugl/blob/main/docs/three-ways.md))
+- [new-model](new-model): Spark-X2.6-4B from December 2026 in 99 lines and the script that compares a
+  program with the PyTorch code. `frugl plan examples/new-model/spark-x2.6-4b.frugl --weights q4 --budget 8GiB`
+  ([page](https://github.com/ambujone/frugl/blob/main/docs/add-a-model.md))
 - [autoresearch](autoresearch): the GPT of Karpathy's autoresearch.
   `frugl train examples/autoresearch/autoresearch.frugl --save autoresearch.ck`
 - [muon](muon/muon.frugl): an optimizer of your own in the program. `frugl train examples/muon/muon.frugl`.
