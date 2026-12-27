@@ -7425,6 +7425,109 @@ fn grpo_errors_about_the_tokenizer_name_the_reward_clause() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl check --chat` on a folder with a chat template and on a program,
+/// from a file and from stdin, with its page.
+#[test]
+fn check_shows_what_a_chat_teaches() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-learns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    std::fs::write(path("config.json"), config).unwrap();
+    std::fs::write(path("tokenizer.json"), chatml_tokenizer()).unwrap();
+    let head = "{% for m in messages %}{{ '<|im_start|>' + m.role + '\\n' }}";
+    let tail = "{{ m.content + '<|im_end|>' }}{% endgeneration %}{{ '\\n' }}{% else %}\
+                {{ m.content + '<|im_end|>\\n' }}{% endif %}{% endfor %}\
+                {% if add_generation_prompt %}{{ '<|im_start|>assistant\\n<think>' }}{% endif %}";
+    // The reply learns the tag that the prompt holds.
+    let wrong = format!(
+        "{head}{{% if m.role == 'assistant' %}}{{% generation %}}{{{{ '<think>' }}}}{tail}"
+    );
+    let right = format!(
+        "{head}{{% if m.role == 'assistant' %}}{{{{ '<think>' }}}}{{% generation %}}{tail}"
+    );
+    let chat = r#"{"messages": [{"role": "user", "content": "Is 7 < 8?"},
+        {"role": "assistant", "content": "Yes & no doubt."}]}"#;
+    std::fs::write(path("chat.json"), chat).unwrap();
+    let (folder, file, html) = (path("."), path("chat.json"), path("page.html"));
+    let check = |more: &[&str]| {
+        let out = frugl(&[&["check", &folder, "--chat", &file], more].concat());
+        let err = String::from_utf8(out.stderr).unwrap();
+        (String::from_utf8(out.stdout).unwrap(), err)
+    };
+
+    let (_, err) = check(&[]);
+    assert!(err.contains("has no chat_template.jinja"), "{err}");
+
+    std::fs::write(path("chat_template.jinja"), wrong).unwrap();
+    let (out, err) = check(&["--tool", "trl", "--page", &html]);
+    assert_eq!(err, "");
+    assert!(out.starts_with("With TRL the model learns from "), "{out}");
+    assert!(
+        out.contains("learns | <think>Yes & no doubt.<|im_end|>\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("warning: TRL also learns `<think>` at the start of the reply."),
+        "{out}"
+    );
+    let page = std::fs::read_to_string(&html).unwrap();
+    assert!(
+        page.contains("<b>&lt;think&gt;Yes &amp; no doubt.&lt;|im_end|&gt;</b>"),
+        "{page}"
+    );
+    // The page needs no script and no other file.
+    for part in ["<script", "src=", "@import", "url("] {
+        assert!(!page.contains(part), "{part}");
+    }
+
+    std::fs::write(path("chat_template.jinja"), right).unwrap();
+    let (out, _) = check(&["--tool", "trl"]);
+    assert!(
+        out.contains("learns | Yes & no doubt.<|im_end|>\n"),
+        "{out}"
+    );
+    assert!(!out.contains("TRL also learns"), "{out}");
+
+    let (_, err) = check(&["--tool", "nope"]);
+    assert!(err.contains("--tool takes "), "{err}");
+    let (_, err) = check(&["--answer-with", "enable_thinking"]);
+    assert!(err.contains("--answer-with enable_thinking=false"), "{err}");
+    std::fs::write(&file, "[]").unwrap();
+    let (_, err) = check(&[]);
+    assert!(err.contains("there is nothing to learn"), "{err}");
+
+    // A program reads only as much as its rows hold.
+    let plain = "{% for m in messages %}{{ '<|im_start|>' + m['role'] + '\\n' + m['content'] + \
+                 '<|im_end|>\\n' }}{% endfor %}{% if add_generation_prompt %}\
+                 {{ '<|im_start|>assistant\\n' }}{% endif %}";
+    std::fs::write(path("chat_template.jinja"), plain).unwrap();
+    std::fs::write(path("train.jsonl"), PING_CHATS).unwrap();
+    std::fs::write(path("val.jsonl"), PING_CHATS).unwrap();
+    let (config, prog) = (path("config.json"), path("tiny.frugl"));
+    let new = frugl(&["new", &config, "-o", &prog, "--context", "32", "--chat"]);
+    assert!(new.status.success(), "{new:?}");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["check", &prog, "--chat", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = run.stdin.take().unwrap();
+    std::io::Write::write_all(&mut stdin, chat.as_bytes()).unwrap();
+    drop(stdin);
+    let out = String::from_utf8(run.wait_with_output().unwrap().stdout).unwrap();
+    assert!(
+        out.starts_with("With frugl the model learns from "),
+        "{out}"
+    );
+    assert!(out.contains("tokens and the program reads 33."), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Trains a tiny model in `dir` on two conversations, ping to pong and
 /// sea to salt, and exports it as a Hugging Face directory, `dir/model`.
 /// Leaves the program `tiny.frugl` and its checkpoint `tiny.ck` in `dir`.

@@ -43,6 +43,7 @@ mod interrupt;
 mod job;
 mod kept;
 mod kinds;
+mod learns;
 mod lock;
 mod lsp;
 mod new;
@@ -240,11 +241,13 @@ fn command(args: &[String]) -> Result<(), String> {
     };
     // A score of choices reads a model's directory or id too.
     let choices = cmd == "score" && args[2..].iter().any(|a| a == "--choices");
+    let learns = cmd == "check" && learns::asked(&args[2..]);
     if let Err(e) = std::fs::metadata(path) {
         // These download a Hugging Face model given its id, once they have
         // read their options.
-        let id = (matches!(cmd, "chat" | "serve" | "new" | "fit" | "download") || choices)
-            && hub::is_id(path);
+        let id =
+            (matches!(cmd, "chat" | "serve" | "new" | "fit" | "download") || choices || learns)
+                && hub::is_id(path);
         if !id || e.kind() != std::io::ErrorKind::NotFound {
             return Err(file_error(Path::new(path), &e) + &download_hint(cmd, path));
         }
@@ -256,6 +259,7 @@ fn command(args: &[String]) -> Result<(), String> {
         "chat" => return chat::chat(path, &args[2..]),
         "serve" => return serve::command(path, &args[2..]),
         "download" => return hub::download(path, &args[2..]),
+        "check" if learns => return learns::command(path, &args[2..]),
         "score" if choices => return score::choices::command(path, &args[2..]),
         _ => {}
     }
