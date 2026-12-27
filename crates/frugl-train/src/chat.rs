@@ -1343,6 +1343,26 @@ impl Template {
         starts
     }
 
+    /// The reply `text`, which ran out of tokens, up to the call that it did
+    /// not finish. `None` if it is in no call.
+    pub fn before_cut<'t>(&self, text: &'t str, tools: &[String]) -> Option<&'t str> {
+        let starts = self.call_starts();
+        // Its end may be the start of a call too.
+        let begun = (starts.iter())
+            .flat_map(|s| (1..s.len()).map(move |n| &s[..n]))
+            .filter(|s| s.contains('<') && text.ends_with(s))
+            .map(|s| text.len() - s.len());
+        let calls = (starts.iter()).flat_map(|s| text.match_indices(&s[..]).map(|(i, _)| i));
+        let mut at: Vec<usize> = begun.chain(calls).collect();
+        at.extend((text.starts_with(BARE) && self.tags().is_some()).then_some(0));
+        at.sort_unstable();
+        // An argument may hold the start of a call.
+        let before = (at.into_iter().rev().map(|i| &text[..i]))
+            .find(|t| self.read_reply(t, tools).is_ok())?;
+        let gap = self.before_calls().unwrap_or_default();
+        Some((before.strip_suffix(gap).or(before.strip_suffix('\n'))).unwrap_or(before))
+    }
+
     /// The reply that a model wrote as `text`, with the tool calls in it.
     /// Qwen3 writes each call as `<tool_call>`, a JSON object with the
     /// tool's `name` and its `arguments`, and `</tool_call>`, after the
