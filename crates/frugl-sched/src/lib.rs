@@ -31,7 +31,7 @@ mod schedule;
 mod shared;
 
 pub use attention::{Attention, fuse_attention};
-pub use half::F16_PRODUCTS;
+pub use half::{F16_PRODUCTS, unpack};
 pub use iota::Iota;
 pub use join::joined_gradients;
 pub use kir::{

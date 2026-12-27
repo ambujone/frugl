@@ -297,8 +297,7 @@ impl Halver {
             origin,
             ..
         } = p.buffer(b).clone();
-        let buf = temp(p, format!("{name} in f16"), DType::F16, elems, &origin);
-        p.buffers[buf.index()].kind = BufKind::Copy;
+        let buf = kept_copy(p, b, &name, elems, &origin);
         for (maker, from, offset) in new {
             let KernelBody::Loop(l) = &mut p.kernel_mut(maker).body else {
                 unreachable!("kernel {maker} is a loop")
@@ -313,13 +312,6 @@ impl Halver {
                 pass.stores.extend(more);
             }
         }
-        let mut lb = Lb::default();
-        lb.pass(vec![]);
-        let x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
-        fit(&mut lb, access(buf, 0, vec![1]), x);
-        let label = format!("copy f32[{elems}] in f16");
-        p.refresh
-            .push(kernel(lb, vec![elems], label, &origin).into());
         Half {
             buf,
             place: None,
@@ -598,6 +590,75 @@ fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<B
     });
     p.kernel_mut(w).body = KernelBody::Loop(l);
     Some(tops)
+}
+
+/// Gives the weights that the large GEMMs of `p` unpack a copy in f16, as many
+/// as fit in `room` bytes. The weights stay in
+/// their dtype too. A model that writes text runs for one token after another,
+/// so it unpacks them once and not for every token. Returns the bytes taken,
+/// each copy starting at a multiple of `align`.
+///
+/// The program has to run with [`Target::Cuda`](crate::Target::Cuda) and GEMMs
+/// that round their operands to f16. A copy holds what such a GEMM unpacks, so
+/// it changes no result.
+pub fn unpack(p: &mut KernelProgram, room: u64, align: u64) -> u64 {
+    let mut copies: Vec<(BufferId, Option<BufferId>)> = Vec::new();
+    let mut taken = 0;
+    for i in 0..p.kernels.len() {
+        let KernelBody::Gemm(g) = &p.kernels[i].body else {
+            continue;
+        };
+        let b = g.b.buf;
+        let Buffer {
+            name,
+            dtype,
+            elems,
+            kind,
+            origin,
+            ..
+        } = p.buffer(b).clone();
+        let narrow = dtype.is_quantized() || dtype == DType::BF16;
+        let on_gpu = kind == BufKind::Param && !p.host.contains(&b);
+        if !(narrow && on_gpu && g.m > GEMV_ROWS && g.pick.is_none()) {
+            continue;
+        }
+        let known = copies.iter().find(|c| c.0 == b).map(|c| c.1);
+        let copy = known.unwrap_or_else(|| {
+            let bytes = DType::F16.bytes(elems).next_multiple_of(align);
+            let copy = (taken + bytes <= room).then(|| {
+                taken += bytes;
+                kept_copy(p, b, &name, elems, &origin)
+            });
+            copies.push((b, copy));
+            copy
+        });
+        if let Some(copy) = copy
+            && let KernelBody::Gemm(g) = &mut p.kernel_mut(i).body
+        {
+            (g.b.buf, g.b.dtype) = (copy, DType::F16);
+        }
+    }
+    taken
+}
+
+/// A copy of param `b` in f16 and the kernel that makes it again.
+fn kept_copy(
+    p: &mut KernelProgram,
+    b: BufferId,
+    name: &str,
+    elems: usize,
+    origin: &Origin,
+) -> BufferId {
+    let buf = temp(p, format!("{name} in f16"), DType::F16, elems, origin);
+    p.buffers[buf.index()].kind = BufKind::Copy;
+    let mut lb = Lb::default();
+    lb.pass(vec![]);
+    let x = lb.def(DType::F32, Inst::Load(access(b, 0, vec![1])));
+    fit(&mut lb, access(buf, 0, vec![1]), x);
+    let label = format!("copy f32[{elems}] in f16");
+    let k = kernel(lb, vec![elems], label, origin);
+    p.refresh.push(k.into());
+    buf
 }
 
 fn new_reg(l: &mut LoopNest) -> Reg {

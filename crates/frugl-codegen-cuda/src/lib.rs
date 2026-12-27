@@ -1151,11 +1151,12 @@ fn half(g: &Gemm, widen: Widen) -> usize {
 }
 
 /// True if cuBLAS reads the f16 B of `g` where it lies: B holds weights, also
-/// those that a step copied from host memory.
+/// a copy that stays or one that a step made from host memory.
 fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
     let param = |b| p.buffer(b).kind == frugl_sched::BufKind::Param;
     let copied = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.to == g.b.buf && param(f.from));
-    param(g.b.buf) || !p.host.is_empty() && p.kernels.iter().any(copied)
+    let kept = p.buffer(g.b.buf).kind == frugl_sched::BufKind::Copy;
+    param(g.b.buf) || kept || !p.host.is_empty() && p.kernels.iter().any(copied)
 }
 
 /// Bytes of GPU memory outside the arena that the GEMMs of `p` widen B

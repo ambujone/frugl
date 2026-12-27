@@ -846,6 +846,8 @@ prompt, the weights become f16, which the tensor cores of the GPU
 multiply faster, and so does the matmul's input, as in mixed precision.
 Each product is then off by up to 2^-12 of its size. f16 holds every q4
 and bf16 weight but rounds a q8 one, which doubles that.
+While a run draws replies to train on, it keeps as many widened weights as fit
+in the memory of the training step and uses them again for each token.
 
 q8 keeps the model's quality and q4 costs some. On 40 held-out batches
 of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
