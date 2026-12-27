@@ -1,10 +1,12 @@
 // Products whose sums go on from another value. `cut` adds the rows of `whole`
 // in three pieces, each in the buffer of the one before. The others start
 // from a copy: of an input, of a value that is also an output and of a view.
-// The last has a batch.
+// The last has a batch. `o` adds to a value that a matmul read before, `q` to
+// one that a matmul reads later, and the state takes its product in place.
 param a: f32[40,7] = normal(1.0)
 param b: f32[40,9] = normal(1.0)
 param d: f32[2,7,40] = normal(1.0)
+state s: f32[7,9] = normal(1.0)
 input c: f32[7,9]
 
 %a = param(a) : f32[40,7]
@@ -33,6 +35,16 @@ input c: f32[7,9]
 %m2 = matmul_add(%a, %b, %r, ta) : f32[7,9]
 %n0 = matmul(%d, %b) : f32[2,7,9]
 %n1 = matmul_add(%d, %b, %n0) : f32[2,7,9]
+%o0 = exp(%c) : f32[7,9]
+%o1 = matmul(%o0, %b, tb) : f32[7,40]
+%o2 = matmul_add(%a, %b, %o0, ta) : f32[7,9]
+%q0 = abs(%c) : f32[7,9]
+%q1 = matmul_add(%a, %b, %q0, ta) : f32[7,9]
+%q2 = matmul(%q0, %b, tb) : f32[7,40]
+%s = state(s) : f32[7,9]
+%t0 = mul(%s, %c) : f32[7,9]
+%t1 = matmul(%t0, %b, tb) : f32[7,40]
+%t2 = matmul_add(%t1, %b, %t0) : f32[7,9]
 
 output whole = %whole
 output cut = %s2
@@ -42,3 +54,9 @@ output m1 = %m1
 output k = %k
 output m2 = %m2
 output n1 = %n1
+output o1 = %o1
+output o2 = %o2
+output q1 = %q1
+output q2 = %q2
+output t1 = %t1
+update s = %t2
