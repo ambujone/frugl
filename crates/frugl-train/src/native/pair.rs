@@ -120,6 +120,8 @@ pub(super) struct Parts {
     /// The batches of each part.
     pub(super) split: [usize; 2],
     pair: Option<Pair>,
+    /// Whether one computer alone rounds as both do together.
+    alike: bool,
     /// The last step of the run.
     last: u64,
 }
@@ -218,11 +220,12 @@ impl Native<'_> {
             self.parts = Some(Parts {
                 split,
                 pair: None,
+                alike: true,
                 last,
             });
             return Ok(());
         };
-        let asked = self.agree(pair, o, done)?;
+        let (asked, alike) = self.agree(pair, o, done)?;
         let split = match asked {
             Some(split) => split,
             None => {
@@ -247,22 +250,33 @@ impl Native<'_> {
         let _ = pair.split.set(split);
         let mine = split[usize::from(!pair.first)];
         let _ = crate::tell(&format!(
-            "this computer takes {mine} of the {n} batches of each step and the other one {}. One \
-             computer gives the same model with --parts {}",
+            "this computer takes {mine} of the {n} batches of each step and the other one {}{}",
             n - mine,
-            written(split)
+            match alike {
+                true => format!(
+                    ". One computer gives the same model with --parts {}",
+                    written(split)
+                ),
+                false => String::new(),
+            }
         ));
         self.parts = Some(Parts {
             split,
             pair: Some(pair.clone()),
+            alike,
             last,
         });
         Ok(())
     }
 
     /// Compares what both computers train and gives the parts that the first
-    /// one was asked for.
-    fn agree(&self, pair: &Pair, o: &RunOptions, done: u64) -> Result<Option<[usize; 2]>, String> {
+    /// one was asked for, and whether both round alike.
+    fn agree(
+        &self,
+        pair: &Pair,
+        o: &RunOptions,
+        done: u64,
+    ) -> Result<(Option<[usize; 2]>, bool), String> {
         let count = self.c.step.persistent.len();
         let all: Vec<&[u8]> = (0..count).map(|i| self.step.bytes(i)).collect();
         let mut same = pair.same.clone();
@@ -310,7 +324,8 @@ impl Native<'_> {
         if theirs.len() != mine.len() {
             return Err("the other computer runs another program with other files".into());
         }
-        if differs(same.len()) {
+        let alike = !differs(same.len());
+        if !alike {
             let _ = crate::tell(&format!(
                 "note: this computer has {} and the other one {}. They round differently, so one \
                  computer alone would end with slightly other numbers",
@@ -320,11 +335,11 @@ impl Native<'_> {
         }
         let asked = if pair.first { &mine } else { &theirs }[same.len() + 1];
         match asked {
-            "" => Ok(None),
+            "" => Ok((None, alike)),
             s => {
                 let s = s.split_once(',');
                 let s = s.and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]));
-                Ok(Some(s.ok_or("the other computer sent no --parts")?))
+                Ok((Some(s.ok_or("the other computer sent no --parts")?), alike))
             }
         }
     }
@@ -410,9 +425,13 @@ impl Native<'_> {
                 }
                 Err(e) => {
                     pair.link.close();
+                    let same = match self.parts.as_ref().is_some_and(|p| p.alike) {
+                        true => ", with the same result",
+                        false => "",
+                    };
                     let _ = crate::tell(&format!(
                         "note: the other computer left: {e}. This one goes on alone from step \
-                         {k}, with the same result"
+                         {k}{same}"
                     ));
                 }
             }
