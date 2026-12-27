@@ -6,13 +6,13 @@
 #   KAGGLE_USERNAME=you bench/inkling/kaggle.sh FOLDER [SCRIPT]
 #   kaggle kernels push -p FOLDER --accelerator NvidiaTeslaT4 -t 7200
 set -euo pipefail
-folder="$(realpath -m "${1:?say the folder to write}")"
+mkdir -p "${1:?say the folder to write}"
+folder="$(cd "$1" && pwd)"
 user="${KAGGLE_USERNAME:?set KAGGLE_USERNAME to your Kaggle user}"
 script="$(realpath "${2:-$(dirname "$0")/one_t4.py}")"
 name="$(basename "$(dirname "$script")")-$(basename "$script" .py | tr _ -)"
 cd "$(dirname "$0")/../.."
 base="$(git merge-base HEAD "${BASE:-origin/main}")"
-mkdir -p "$folder"
 {
   echo "SHA = \"$(git rev-parse HEAD)\""
   echo "BASE = \"$base\""
