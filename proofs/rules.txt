@@ -9,8 +9,8 @@
 #   proved                prove.py proves a model of it, written by hand
 #   inputs                a test tries every input that decides it
 #   shapes                a test runs the rewrite itself on numbers that nobody
-#                         knows: all shapes with axes of 1 to 3, some with fewer
-#                         axes, and random larger ones. bits: both sides are the
+#                         knows: all shapes with axes of 1 to 3, most with random
+#                         larger ones, or a family of small models for whole steps. bits: both sides are the
 #                         same ops on the same values. real | close: both are the
 #                         same in real numbers, at 12 random points
 #   open                  only tests of examples. For some of these both sides are
@@ -136,7 +136,7 @@ scan-by-column bits shapes
 
 put-in-place bits shapes
   if: the put updates its own state and nothing else reads that
-  code: crates/frugl-sched/src/schedule.rs puts_in_place put
+  code: crates/frugl-sched/src/schedule.rs puts_in_place put updates
   test: crates/frugl-train/tests/rewrites/kernels.rs put_in_place
 
 conv-by-matmul bits shapes
@@ -247,6 +247,9 @@ values-in-main-memory bits shapes
 
 kernels-in-one-launch bits shapes
   if: nothing that runs together touches the same place, or the passes run in order
+  code: crates/frugl-codegen-wgsl/src/lib.rs joined
+  code: crates/frugl-codegen-metal/src/lib.rs arrange joined_kernels
+  code: crates/frugl-codegen-cuda/src/lib.rs joined joined_kernels prepare
   code: crates/frugl-codegen-cuda/src/group.rs group single join
   code: crates/frugl-codegen-cuda/src/passes.rs passes single joined once
   code: crates/frugl-codegen-metal/src/group.rs group single join
@@ -274,6 +277,11 @@ gemv-on-a-gpu close open
   code: crates/frugl-codegen-cuda/src/gemv.rs halves kernel lanes limit operand operands out
   code: crates/frugl-codegen-cuda/src/gemv.rs pairwise shared vector x y
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs quantized_matrix_vector_products
+
+zeros-past-a-position bits open
+  if: on CUDA, only passes and matmuls that stop at the same position read the scores
+  code: crates/frugl-codegen-cuda/src/lib.rs stops_along_k unread
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs attention_over_a_kv_cache
 
 experts-on-demand bits open
   if: the table is a param in host memory that nothing else reads
@@ -386,6 +394,12 @@ conv-in-blocks bits open
 
 fast-matmuls close open
   if: not the portable GEMM. AVX, AMX and a BLAS round and add in another way
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_amx_block frugl_amx_cols frugl_amx_pack_a
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_amx_pack_b frugl_amx_rest frugl_amx_round
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_amx_turn frugl_amx_widen frugl_sgemm
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_sgemm_bf16 frugl_sgemm_bf16_split
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_sgemm_few frugl_sgemm_few_split frugl_sgemm_q
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_sgemm_q_split frugl_sgemm_split
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_amx frugl_amx_each frugl_amx_ready frugl_amx_run
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_blocks frugl_bf16_dot frugl_bf16_dot4
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_dot_cols frugl_cblas_cols
@@ -454,12 +468,17 @@ two-cards bits shapes
 kv-cache bits shapes
   if: every value is finite. The mask multiplies the scores of later tokens by 0
   code: crates/frugl-train/src/kv.rs after axes build cached caches causal chunk_positions
-  code: crates/frugl-train/src/kv.rs chunk_scan compute draw emit exact feeding finite first_largest
-  code: crates/frugl-train/src/kv.rs folded given goes_back greedy held join joined lazy modulo
+  code: crates/frugl-train/src/kv.rs compute draw emit exact feeding finite first_largest
+  code: crates/frugl-train/src/kv.rs folded given greedy held join joined lazy modulo
   code: crates/frugl-train/src/kv.rs near_zero needed new new_rows nodes of_step of_tokens
-  code: crates/frugl-train/src/kv.rs prefill_chunk push raw reads recurrent reshape_axis restrict
-  code: crates/frugl-train/src/kv.rs rows rows_of saved scan select shifted state sum tail unfolded
+  code: crates/frugl-train/src/kv.rs prefill_chunk push raw reads reshape_axis restrict
+  code: crates/frugl-train/src/kv.rs rows rows_of saved select shifted state tail unfolded
   code: crates/frugl-train/src/kv.rs widened with_args
+  test: crates/frugl-train/tests/rewrites/graphs.rs kv_cache
+
+kv-cache-of-a-scan close shapes
+  if: every value is finite. Several tokens at once multiply by the exp of a sum of decays. A cache of the last positions, for a long context with a window, is compared as f32 numbers within 1e-4
+  code: crates/frugl-train/src/kv.rs chunk_scan goes_back recurrent scan sum
   test: crates/frugl-train/tests/rewrites/graphs.rs kv_cache
 
 short-rows bits open
@@ -653,7 +672,7 @@ no-rewrite
   code: crates/frugl-sched/src/schedule.rs cur declare def finish fmt fusing_readers gemm gpu in_one
   code: crates/frugl-sched/src/schedule.rs materialize matmul narrow new_reg of outputs own_buffers pass
   code: crates/frugl-sched/src/schedule.rs persistent_view push reduce reduction schedule schedule_for store
-  code: crates/frugl-sched/src/schedule.rs temp un updates wide_sum
+  code: crates/frugl-sched/src/schedule.rs temp un wide_sum
   code: crates/frugl-plan/src/bound.rs fuses new transient
   code: crates/frugl-plan/src/cut.rs choose edge max_flow new push reaches
   code: crates/frugl-plan/src/fit.rs after all_waiting allow_lines beside bound bytes bytes_of check
@@ -709,3 +728,11 @@ no-rewrite
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rng_seed frugl_rows_fn frugl_save
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info frugl_turn frugl_walk frugl_work
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_worker_main
+  code: crates/frugl-codegen-cuda/src/lib.rs b_is_weights b_of columns emit emit_sending emit_with
+  code: crates/frugl-codegen-cuda/src/lib.rs fetch gemm half halves header host_half host_limit
+  code: crates/frugl-codegen-cuda/src/lib.rs inner kernel_name kernels kernels_file launch launches
+  code: crates/frugl-codegen-cuda/src/lib.rs link_kernels of_b overlap reported rows scatters
+  code: crates/frugl-codegen-cuda/src/lib.rs stores wide_bytes
+  code: crates/frugl-codegen-metal/src/lib.rs columns describe emit emit_with groups inner launch
+  code: crates/frugl-codegen-metal/src/lib.rs launches placement scatters
+  code: crates/frugl-codegen-wgsl/src/lib.rs emit inner launch prelude scatters workgroups

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks models of 82 of the 137 rewrites of frugl with Z3.
+"""Checks models of 82 of the 139 rewrites of frugl with Z3.
 
     pip install z3-solver==5.5.0
     cargo build --release

@@ -1,8 +1,8 @@
-# 123 of 137 rewrites, checked by machine
+# 124 of 139 rewrites, checked by machine
 
 A compiler takes shortcuts with your model: it skips work that cannot count,
-joins loops, moves values and writes the gradients. A machine checks 123 of the
-137 rewrites listed here beyond single examples. For 33 of them the compiler's
+joins loops, moves values and writes the gradients. A machine checks 124 of the
+139 rewrites listed here beyond single examples. For 34 of them the compiler's
 own code runs on numbers that nobody knows. Try it:
 
 ```sh
@@ -33,9 +33,9 @@ its code and what shows it:
 
 | Promise | Z3, all sizes | Every input tried | All shapes up to a size | Examples |
 |---|---|---|---|---|
-| The same bits | 35 | 8 | 18 | 9 |
+| The same bits | 35 | 8 | 18 | 10 |
 | The gradient, in real numbers | 47 | | 7 | |
-| Close, such as on NVIDIA or in fewer bits | | | 8 | 5 |
+| Close, such as on NVIDIA or in fewer bits | | | 9 | 5 |
 
 - **Z3, all sizes.** A proof is about a model of the rewrite in
   [prove.py](prove.py), written by hand from the code. For 36 of the gradients
@@ -44,11 +44,12 @@ its code and what shows it:
   a test runs them all.
 - **All shapes up to a size.**
   [tests/rewrites](../crates/frugl-train/tests/rewrites/main.rs) runs the
-  interpreter and the kernels on symbols. The shapes have axes of 1 to 3, with
-  random larger ones after them. Whole steps run on small models of a few
-  layouts. A NaN counts as any other NaN. A rule that promises only closeness is
-  compared as formulas of real numbers, where rounding is nothing, at random
-  points of a field of 2^61 - 1 numbers.
+  interpreter and the kernels on symbols. The shapes have axes of 1 to 3, most
+  rules with random larger ones after them. Rules about whole steps run on a
+  family of small models. A NaN counts as any other NaN. A rule that promises
+  only closeness is compared as formulas of real numbers, where rounding is
+  nothing, at random points of a field of 2^61 - 1 numbers. So are the runs for
+  CUDA of a whole step, whose sums round in another way.
 - **Examples.** Tests compare numbers on chosen programs.
 
 This is about the graphs and the kernels, not about the text of the C, CUDA or
