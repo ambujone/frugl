@@ -21,4 +21,5 @@ test=()
 "$frugl" score "$out/job.frugl" --load "$out/learned.safetensors" --tokenizer "$out/tokenizer.json" ${test[@]+"${test[@]}"}
 echo
 echo "Your AI is the folder $out. Ask it:"
-echo "  frugl chat $out/job.frugl --load $out/learned.safetensors --tokenizer $out/tokenizer.json --system \"\$(cat $out/system.txt)\" --temperature 0"
+q=$(printf %q "$out")
+echo "  frugl chat $q/job.frugl --load $q/learned.safetensors --tokenizer $q/tokenizer.json --system \"\$(cat $q/system.txt)\" --temperature 0"
