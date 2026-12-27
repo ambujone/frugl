@@ -36,7 +36,7 @@ fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
   let c = x - mean(x, -1, keep);
   return c * rsqrt(mean(c * c, -1, keep) + 1e-6) * w + b;
 }
-fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(-x)); }
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(min(-x, 80.0))); }
 
 fn rope_pairs[N](x: f32[B, N, T, ROPE], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, ROPE] {
   let p = x.reshape(B, N, T, R, 2);

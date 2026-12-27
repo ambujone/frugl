@@ -28,7 +28,7 @@ fn norm[..N, K](x: f32[..N, K]) -> f32[..N, K] {
 }
 
 fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
-  return 1.0 / (1.0 + exp(-x));
+  return 1.0 / (1.0 + exp(min(-x, 80.0)));
 }
 
 // Whether layer l has a value embedding: every other one, ending with the last.

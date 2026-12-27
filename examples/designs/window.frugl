@@ -31,7 +31,7 @@ model Oss {
 fn rms[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
   return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
 }
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 1.0 / (1.0 + exp(-x)); }
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 1.0 / (1.0 + exp(min(-x, 80.0))); }
 
 fn rope[N](x: f32[B, N, T, HD], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, HD] {
   return concat(x[:, :, :, :R] * ct - x[:, :, :, R:] * st, x[:, :, :, R:] * ct + x[:, :, :, :R] * st, axis = -1);

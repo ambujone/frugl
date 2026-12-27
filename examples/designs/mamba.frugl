@@ -30,7 +30,7 @@ model Nemotron {
 fn rms[..N, E](x: f32[..N, E], w: f32[E]) -> f32[..N, E] {
   return x * rsqrt(mean(x * x, -1, keep) + 1e-5) * w;
 }
-fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(-x)); }
+fn silu[..S](x: f32[..S]) -> f32[..S] { return x / (1.0 + exp(min(-x, 80.0))); }
 fn softplus[..S](x: f32[..S]) -> f32[..S] { return log(1.0 + exp(x)); }
 
 fn mamba(m: Nemotron, x: f32[B, T, C], i: int) -> f32[B, T, C] {
