@@ -99,7 +99,7 @@ Weighted by downloads, three pieces open the most models that fit on a computer 
 2. Mixtures of experts as DeepSeek builds them: 1.06 million in 3 models.
 3. RoPE and a window for each kind of layer, with YaRN: Aion, and Unlimited-OCR-2 needs YaRN too.
 
-## Part 2: PASS, with three families under 200 lines and two above
+## Part 2: PASS for the three families that it needs, a miss of the lines for the others
 
 Measured on 2026-12-27 on a CPU by `crates/frugl-train/tests/families.rs`, on small models with random
 weights. The reference is transformers 5.27.1 or the authors' own code. The gradient is off by
@@ -108,11 +108,11 @@ in bf16 and in 4 bits.
 
 | Design | Opens | Logit | Gradient | New compiler lines | CUDA as C |
 |---|---|---|---|---|---|
-| The text model of any wrapper, Qwen 3.5 inside | MiniCPM-V 4.7, MiniCPM-OCR | 3.0e-5 | 1.9e-6 | 107 for both wrappers | 3.0e-4, 1.7e-4 |
-| The text model of any wrapper, LFM3 inside | LFM3-VL, LFM3-Omni | 1.3e-5 | 1.1e-6 | in the 107 | 1.7e-4, 4.1e-4 |
+| The text model of any wrapper, Qwen 3.5 inside | MiniCPM-V 4.7, MiniCPM-OCR | 3.0e-5 | 1.9e-6 | 120 for both wrappers | 3.0e-4, 1.7e-4 |
+| The text model of any wrapper, LFM3 inside | LFM3-VL, LFM3-Omni | 1.3e-5 | 1.1e-6 | in the 120 | 1.7e-4, 4.1e-4 |
 | A program by hand, Spark-X2.6-4B (2026-12-17) | Spark-X2.6 | 4.3e-6 | 7.3e-7 | 0 | 5.5e-5, 1.0e-4 |
-| A window and RoPE for each kind of layer, YaRN | Aion, OLMo 3 | 6.7e-6, 2.5e-6 | 5.1e-7, 3.3e-7 | 343 for the two | 1.6e-4, 1.3e-4 and 6.8e-5, 5.7e-5 |
-| Experts as DeepSeek-V3 has them | MiniCPM5-MoE | 3.4e-6 | 3.8e-7 | 237, above the mark | 6.5e-5, 2.7e-3 |
+| A window and RoPE for each kind of layer, YaRN | Aion, OLMo 3 | 6.7e-6, 2.5e-6 | 5.1e-7, 3.3e-7 | 374 for the two | 1.6e-4, 1.3e-4 and 6.8e-5, 5.7e-5 |
+| Experts as DeepSeek-V3 has them | MiniCPM5-MoE | 3.4e-6 | 3.8e-7 | 239, above the mark | 6.5e-5, 2.7e-3 |
 
 The lines are those that `git diff --numstat` adds outside tests. The C has the bits of the interpreter in
 each. 147 programs that `frugl new` of main writes for 101 configs kept their text and none changed.
@@ -120,6 +120,14 @@ each. 147 programs that `frugl new` of main writes for 101 configs kept their te
 `scripts/refused-models.py 2026-10-01` counts 72 text models with more than 20,000 downloads, copies of
 other models left out and locked ones too. main refuses 45 of them and this branch 37. The 8 models have
 2,096,231 downloads in 30 days.
+
+An agent that saw only the change and the claim then tried to break both. `frugl new` had taken 6 of its
+configs with YaRN or RoPE fields that it read in another way than transformers, wrappers that tie the LM
+head in one place only and a MiniCPM5-MoE without its head size. It now reads or refuses them.
+`frugl check --like` had passed a wrong bias of a router, since `original.py` left it at 0, and had
+failed a right program when the tokens held the padding token. After the changes 29 of its 37 configs
+of text models match transformers and so do 16 of its 49 wrappers. The others end in an error that names
+the field or the tensor, or PyTorch did not run the small model. No program is wrong without an error.
 
 ## Part 3: PASS
 
