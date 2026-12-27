@@ -1,9 +1,10 @@
-# Your language model as a chip
+# Your language model as the layout of a chip
 
 Train a character model of 45,440 weights on any text. One command turns it
 into the layout of a chip of its own and into a bitstream for an FPGA board.
-In simulation it takes 3,718 clocks to write a character, which is 2,689
-characters a second at the 10 MHz of the layout.
+No chip was made from the layout yet. In simulation it takes 3,718 clocks to
+write a character, which is 2,689 characters a second at the 10 MHz of the
+layout.
 
 ```sh
 examples/silicon/chip.sh stories.txt stories_val.txt out
