@@ -6198,6 +6198,64 @@ fn the_examples_take_any_name_and_leave_bad_files_to_frugl() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The run of the safety forms does not score a model whose training failed,
+/// and its download goes on after a lost connection.
+#[cfg(unix)]
+#[test]
+fn the_safety_forms_stop_after_a_failed_training_and_download_again() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-safety-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    // The save of an earlier run is there.
+    std::fs::write(dir.join("out/job.ck"), "").unwrap();
+    fake_program(
+        &dir.join("bin"),
+        "frugl",
+        "echo 'error: no memory' >&2; exit 1",
+    );
+    let bin = dir.join("bin");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let python = |code: &str| {
+        Command::new("python3")
+            .args(["-c", code])
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("no_proxy", "127.0.0.1")
+            .env(
+                "PYTHONPATH",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/safety-forms"),
+            )
+            .output()
+            .unwrap()
+    };
+    let out = python("import run\nrun.train(5, 60)");
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && e.contains("ended with 1"), "{e}");
+    // The first answer ends in the middle of a part.
+    let out = python(
+        r#"
+import hashlib, socket, threading, lib
+s = socket.create_server(("127.0.0.1", 0))
+def answer():
+    for body in (b"5\r\nhello\r\n5\r\nhe", b"5\r\nhello\r\n0\r\n\r\n"):
+        c = s.accept()[0]
+        c.recv(9999)
+        c.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + body)
+        c.close()
+threading.Thread(target=answer, daemon=True).start()
+lib.time.sleep = lambda seconds: None
+lib.download(f"http://127.0.0.1:{s.getsockname()[1]}/", "out/file", hashlib.sha256(b"hello").hexdigest())
+"#,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read(dir.join("out/file")).unwrap(), b"hello");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
 /// step whose agents do nothing.
 #[cfg(unix)]
