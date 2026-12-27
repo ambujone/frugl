@@ -264,6 +264,12 @@ that were used longest ago. All layers share this memory, so a layer that
 needs more experts gets more. A model that you taught runs the same way from
 the same files.
 
+A token of Qwen4-35B-A3B takes 1,327 launches on the GPU. frugl knows every
+shape and address before the run, so it writes the kernels of a token for this
+one model. Matrix products that do not need each other run in the same launch.
+What follows on each value of a product, such as an activation or a residual,
+runs in the thread that has it.
+
 Texts pick the same experts again and again. Of 573,440 picks of this model in
 seven texts, 98.1% were among the 6,346 experts used last, which are 62% of
 all ([count](../bench/expert-cache/MARKS.md)).
