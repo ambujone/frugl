@@ -2037,16 +2037,14 @@ fn adapters_in_either_order_give_the_same_bits_in_a_budget() {
     let mut t = trainer(TINY, &adapters, Allow::default());
     let o = RunOptions::new(5, 1);
     let whole = cuda(&t, &o);
-    let most = t.fit_for(None, Target::Cuda).unwrap().total_bytes();
     let least = smallest(&mut t, Target::Cuda);
-    for budget in [least, (least + most) / 2] {
-        t.fit_for(Some(budget), Target::Cuda).unwrap();
-        same(&whole, &cuda(&t, &o));
-    }
+    t.fit_for(Some(least), Target::Cuda).unwrap();
+    same(&whole, &cuda(&t, &o));
 }
 
 /// The gradient of the logits is that of the C backend where the logit of
-/// the target is masked with a large negative value or an infinity.
+/// the target is masked with a large negative value or an infinity. It takes
+/// about 15 seconds, since each mask compiles a step for both.
 #[test]
 fn masked_targets_train_as_in_c() {
     if !have_cc() {

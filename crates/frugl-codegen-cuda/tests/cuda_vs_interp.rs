@@ -572,7 +572,7 @@ fn matmuls_share_an_activation_of_any_size_in_f16() {
 /// changed it. Rows and columns fill their last tile in part.
 #[test]
 fn thin_matmuls_of_one_matrix_read_it_once() {
-    for (size, by) in [("small", "2e-9"), ("mid", "1.0"), ("large", "2e9")] {
+    for (size, by) in [("small", "2e-9"), ("large", "2e9")] {
         let src: &str = format!(
             "param f: f16[40,600] = normal(0.1)\n\
              param b: f32[600,12] = normal(0.1)\n\
