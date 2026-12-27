@@ -23,7 +23,9 @@
 //! state. With [`COptions::own_kernels`] the same programs run on
 //! `frugl_kernels` in place of a compiled library.
 
-use crate::checkpoint::{Params, Part, Piece, PieceOut, Resume, Source, Start, write_parts};
+use crate::checkpoint::{
+    Params, Part, Piece, PieceOut, ReadRange, Resume, Source, Start, Store, write_parts,
+};
 use crate::encoder::Values;
 use crate::grams;
 use crate::kernels::{NVCC_VARS, Pieces};
@@ -1708,7 +1710,7 @@ impl Trainer {
         for (i, (x, ty, init)) in persistents(&self.step).enumerate() {
             let Persistent::Param(k) = x else { break };
             let mut f = m.fill(p, i, ty.elems())?;
-            self.start_param(&mut start, k, ty, init, f.dtype, |x| f.put(x))?;
+            self.start_param(&mut start, k, ty, init, &mut f)?;
             f.finish()?;
         }
         self.finish_start(&start)?;
@@ -1795,7 +1797,7 @@ impl Trainer {
                 // with no f32 copy.
                 if let Persistent::Param(k) = p {
                     let mut f = engine.fill(i, ty.elems())?;
-                    self.start_param(&mut start, k, ty, init, f.dtype(), |x| f.put(x))?;
+                    self.start_param(&mut start, k, ty, init, &mut f)?;
                     f.finish()?;
                     continue;
                 }
@@ -3010,7 +3012,7 @@ pub(crate) fn run_once(
         let mut f = m.fill(&p, i, ty.elems())?;
         let value = params.take("param", name, &ty.shape)?;
         let value = value.ok_or_else(|| format!("the model file has no param `{name}`"))?;
-        value.pieces(f.dtype, |x| f.put(x))?;
+        value.store(&mut f)?;
         f.finish()?;
     }
     let data: Vec<Input> = inputs.iter().map(|(_, v)| v.into()).collect();
@@ -5736,6 +5738,34 @@ impl Fill<'_> {
     /// blocks.
     const TASK: usize = 512 * QBLOCK;
 
+    /// The values that one thread reads and stores at once, whole blocks: a
+    /// row of the blocks of an FP8 matrix of 2,048 columns. They fit in the
+    /// cache of a core.
+    const PART: usize = 1 << 18;
+
+    /// Checks that every value was given. A q8 or q4 tensor holds whole
+    /// blocks, so none waits in `x` then. Fails if a value became infinite in
+    /// f16, as the model would then compute NaN and write nothing.
+    fn finish(self) -> Result<(), String> {
+        debug_assert_eq!(self.at, self.elems);
+        debug_assert!(self.x.is_empty());
+        let infinite = |v: &[u8; 2]| u16::from_ne_bytes(*v) & 0x7fff == 0x7c00;
+        if self.dtype == DType::F16 && self.out.as_chunks().0.iter().any(infinite) {
+            return Err(format!(
+                "`{}` has a value beyond 65504, the largest in f16. Use `--weights bf16`, which \
+                 takes as much memory",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Store for Fill<'_> {
+    fn dtype(&self) -> DType {
+        self.dtype
+    }
+
     fn put(&mut self, mut piece: Piece) {
         let dtype = self.dtype;
         if !dtype.is_quantized() {
@@ -5781,6 +5811,38 @@ impl Fill<'_> {
         self.at += rest.len();
     }
 
+    fn put_all(&mut self, read: &ReadRange) -> Result<(), String> {
+        let (dtype, n) = (self.dtype, self.elems);
+        let part = |at: usize| at..n.min(at + Self::PART);
+        let failed = Mutex::new(None);
+        let store = |at: usize, out: &mut [u8], scales: &mut [u8]| {
+            if failed.lock().unwrap().is_some() {
+                return;
+            }
+            match read(part(at)) {
+                Ok(x) if dtype.is_quantized() => quantize_into(dtype, &x, out, scales),
+                Ok(x) => store_as(dtype, out, &x, |x| x),
+                Err(e) => *failed.lock().unwrap() = Some(e),
+            }
+        };
+        let starts = (0..n).step_by(Self::PART);
+        if dtype.is_quantized() {
+            let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(n) as usize);
+            let codes = codes.chunks_mut(dtype.code_bytes(Self::PART) as usize);
+            let scales = scales.chunks_mut(2 * Self::PART / QBLOCK);
+            in_parallel(starts.zip(codes).zip(scales), |((at, c), s)| {
+                store(at, c, s)
+            });
+        } else {
+            let out = self.out.chunks_mut(Self::PART * dtype.size());
+            in_parallel(starts.zip(out), |(at, out)| store(at, out, &mut []));
+        }
+        self.at = n;
+        failed.into_inner().unwrap().map_or(Ok(()), Err)
+    }
+}
+
+impl Fill<'_> {
     /// Quantizes the block that waits in `x`.
     fn quantize(&mut self) {
         let (dtype, start) = (self.dtype, self.at - self.x.len());
@@ -5788,23 +5850,6 @@ impl Fill<'_> {
         let (c, s) = (dtype.code_bytes(start) as usize, 2 * start / QBLOCK);
         quantize_into(dtype, &self.x, &mut codes[c..], &mut scales[s..]);
         self.x.clear();
-    }
-
-    /// Checks that every value was given. A q8 or q4 tensor holds whole
-    /// blocks, so none waits in `x` then. Fails if a value became infinite in
-    /// f16, as the model would then compute NaN and write nothing.
-    fn finish(self) -> Result<(), String> {
-        debug_assert_eq!(self.at, self.elems);
-        debug_assert!(self.x.is_empty());
-        let infinite = |v: &[u8; 2]| u16::from_ne_bytes(*v) & 0x7fff == 0x7c00;
-        if self.dtype == DType::F16 && self.out.as_chunks().0.iter().any(infinite) {
-            return Err(format!(
-                "`{}` has a value beyond 65504, the largest in f16. Use `--weights bf16`, which \
-                 takes as much memory",
-                self.name
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -6421,11 +6466,12 @@ mod tests {
     }
 
     /// A tensor filled a piece at a time, from bf16 or f32 pieces of any
-    /// length, some split among threads, holds the same bytes as when all
-    /// its values are stored or quantized at once.
+    /// length, some split among threads, or by threads that read their own
+    /// parts, holds the same bytes as when all its values are stored or
+    /// quantized at once.
     #[test]
     fn filling_by_pieces_stores_as_all_at_once() {
-        let n = 3 * Fill::TASK + 5 * QBLOCK;
+        let n = Fill::PART + 5 * QBLOCK;
         let bits: Vec<u16> = (0..n)
             .map(|i| to_bf16(((i * 7919 % 1013) as f32 - 506.0) * 1e-3 * (1 + i % 5) as f32))
             .collect();
@@ -6473,6 +6519,18 @@ mod tests {
                 f.finish().unwrap();
                 assert!(out == want, "{dtype} in pieces of {lens:?}");
             }
+            let mut out = vec![0; want.len()];
+            let mut f = Fill {
+                name: "w".into(),
+                dtype,
+                elems: n,
+                out: &mut out,
+                at: 0,
+                x: Vec::new(),
+            };
+            f.put_all(&|r| Ok(x[r].to_vec())).unwrap();
+            f.finish().unwrap();
+            assert!(out == want, "{dtype} in parts");
             // Reading the tensor in pieces gives the same values too.
             let mut read = Vec::new();
             value_pieces(&want, dtype, |v| {

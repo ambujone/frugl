@@ -168,9 +168,72 @@ impl SafeTensors<std::fs::File> {
         st.joined()
     }
 
+    /// The same files for one of several threads that read them at once.
+    fn reader(&self) -> SafeTensors<Reader<'_>> {
+        let files = self.files.iter();
+        SafeTensors {
+            files: files
+                .map(|(file, at)| (Reader { file, at: 0 }, *at))
+                .collect(),
+            metadata: Vec::new(),
+            tensors: Vec::new(),
+            values: Vec::new(),
+            bits: Vec::new(),
+        }
+    }
+
+    /// The values `range` of `tensors`, tensors of these files that follow one
+    /// another. Several threads can read at once.
+    pub(crate) fn read_across(
+        &self,
+        tensors: &[TensorInfo],
+        range: std::ops::Range<usize>,
+    ) -> Result<Vec<f32>, String> {
+        let mut st = self.reader();
+        let (mut out, mut at) = (Vec::new(), 0);
+        for t in tensors {
+            let n = t.shape.iter().product::<usize>();
+            let (from, to) = (range.start.max(at), range.end.min(at + n));
+            if from < to {
+                let mut part = st.read_range(t, from - at..to - at)?;
+                match out.is_empty() {
+                    true => out = part,
+                    false => out.append(&mut part),
+                }
+            }
+            at += n;
+        }
+        Ok(out)
+    }
+
     /// The files, to read with [`SafeTensors::place`].
     pub(crate) fn into_files(self) -> Vec<std::fs::File> {
         self.files.into_iter().map(|f| f.0).collect()
+    }
+}
+
+/// A file that other threads read too, with a place of its own in it.
+struct Reader<'a> {
+    file: &'a std::fs::File,
+    at: u64,
+}
+
+impl Read for Reader<'_> {
+    /// Fills `buf`, since the ranges of tensors end within their file.
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        crate::sys::read_exact_at(self.file, buf, self.at)?;
+        self.at += buf.len() as u64;
+        Ok(buf.len())
+    }
+}
+
+impl Seek for Reader<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let SeekFrom::Start(at) = to else {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        };
+        self.at = at;
+        Ok(at)
     }
 }
 
@@ -427,8 +490,10 @@ impl<R: Read + Seek> SafeTensors<R> {
         if let Some(packed) = &t.packed {
             let cols = t.shape.last().map_or(1, |&n| n.max(1));
             let first = range.start / cols;
-            let rows = quantized::rows(self, t, packed, first..range.end.div_ceil(cols))?;
-            return Ok(rows[range.start - first * cols..range.end - first * cols].to_vec());
+            let mut rows = quantized::rows(self, t, packed, first..range.end.div_ceil(cols))?;
+            rows.truncate(range.end - first * cols);
+            rows.drain(..range.start - first * cols);
+            return Ok(rows);
         }
         let elems: usize = t.shape.iter().product();
         let bytes = (t.end - t.start) / elems.max(1) as u64;
