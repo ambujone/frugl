@@ -154,6 +154,7 @@ pub fn prompts_give(
             temperature: 0.0,
             seed: 0,
             stops: Vec::new(),
+            logprob: false,
         })
         .collect();
     assert!(prompts.len() > 1);

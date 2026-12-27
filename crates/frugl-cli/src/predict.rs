@@ -594,6 +594,7 @@ fn chats(
             temperature: 0.0,
             seed: 0,
             stops: stops.clone(),
+            logprob: false,
         })
         .collect();
     let mut progress = Progress {
@@ -617,7 +618,8 @@ fn chats(
         }
         progress.add(group.len());
         Ok(())
-    })
+    })?;
+    Ok(())
 }
 
 /// Asks a model that learned a question and its answer on each line.

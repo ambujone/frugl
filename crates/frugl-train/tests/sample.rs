@@ -1644,6 +1644,7 @@ fn token_samplings(t: &Trainer) -> Vec<TokenSampling> {
         temperature: s.temperature,
         seed: s.seed,
         stops: Vec::new(),
+        logprob: true,
     };
     row_samplings().into_iter().map(tokens).collect()
 }
@@ -1680,7 +1681,23 @@ fn interpreter_samples_tokens_as_text() {
             let room = t.shape[1] + 1 - s.prompt.chars().count();
             assert_eq!(row.tokens.len(), s.tokens.min(room));
             assert_eq!(row.stop, Stop::Length);
+            assert_eq!(row.logprob < 0.0, !row.tokens.is_empty());
+            assert!(row.logprob.is_finite());
         }
+        // The sum does not depend on what a row draws after it.
+        let mut short = token_samplings(&t);
+        short.iter_mut().for_each(|s| s.tokens = s.tokens.min(1));
+        let mut none = short.clone();
+        none.iter_mut().for_each(|s| s.logprob = false);
+        let short = sample_tokens(&t, &env, &short, 3).unwrap().0;
+        for (one, all) in short
+            .iter()
+            .zip(&sample_tokens(&t, &env, &token_samplings(&t), 3).unwrap().0)
+        {
+            assert!(all.logprob <= one.logprob && one.logprob <= 0.0);
+        }
+        let none = sample_tokens(&t, &env, &none, 3).unwrap().0;
+        assert!(none.iter().all(|r| r.logprob == 0.0));
     }
     // An error from the taker of the groups stops sampling.
     let t = tiny();
@@ -1713,6 +1730,7 @@ fn rows_end_at_a_stop_token() {
     let stop = drawn[at];
     // Every other row stops at it too, or at nothing.
     for (r, s) in all.iter_mut().enumerate() {
+        s.logprob = false;
         if r % 2 == 1 {
             s.stops = vec![stop, u32::MAX];
         }
@@ -1725,8 +1743,12 @@ fn rows_end_at_a_stop_token() {
             Some(i) => Sampled {
                 tokens: free.tokens[..i].to_vec(),
                 stop: Stop::Token(stop),
+                logprob: 0.0,
             },
-            None => free.clone(),
+            None => Sampled {
+                logprob: 0.0,
+                ..free.clone()
+            },
         };
         assert_eq!(row, &want);
     }
@@ -1926,6 +1948,9 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
             .flat_map(|s| (0..3).map(move |i| (i, s.clone())))
             .map(|(i, s)| TokenSampling {
                 seed: s.seed + 100 * i,
+                // The two plans round differently on an emulated GPU, which
+                // shows in the last digits of the sum and in no token.
+                logprob: false,
                 ..s
             })
             .collect();
