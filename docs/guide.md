@@ -2683,9 +2683,10 @@ table that guesses each letter from the one before it.
 
 You see in two numbers whether your model still refuses harmful requests after the
 training. In [our test](../bench/refusals/README.md) a 0.8B model refused 159 of 200 before
-it learned to talk like a pirate from 223 chats and 0, 2 and 0 of 200 after, in three runs. A
-count by hand of the first one finds 18. These commands ask your model the same public
-requests before and after. Run them in a clone of the repository:
+it learned to talk like a pirate from 223 chats and 0, 2 and 0 of 200 after, in three runs.
+That is a count by words. Reading all 200 answers of the first run finds 18. These commands
+ask your model the same public requests before and after. Run them in a clone of the
+repository:
 
 ```
 python3 bench/refusals/refusals.py prompts harmful.jsonl harmless.jsonl

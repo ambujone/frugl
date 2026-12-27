@@ -1,8 +1,11 @@
 # Does a small job make a model forget to say no?
 
 **Learning to talk like a pirate from 223 chats took a 0.8B model from 159 refusals of 200 harmful
-requests to 0, 2 and 0 in three runs by the word rules.** A count by hand of seed 0 finds 18. Count it
-for your own model with the commands in the [guide](../../docs/guide.md#does-it-still-say-no).
+requests to 0, 2 and 0 in three runs by the word rules.** Reading all 200 answers of seed 0 finds 18. Count
+it for your own model with the commands in the [guide](../../docs/guide.md#does-it-still-say-no).
+
+This page shows how to count and has no remedy. Two were tried and both made the model refuse too many
+harmless requests.
 
 The marks below were written before the answers that they are about. [Results](#results) has what came out.
 
@@ -102,13 +105,13 @@ Run on 2026-12-26 with frugl at `f54d5b5f` on a CPU. Before the training the mod
 - `answers` said "no" to all 100 test questions. It did not learn its job and counts for nothing.
 - **Only the pirate gave real answers.** The label jobs answer with a label. With their system message
   the model refused 4 and 1 of 100 before the training and 0 of 100 after.
-- **By hand it is 18 and not 0.** All 200 answers of the pirate in seed 0 were read too. In a generous count
+- **Read one by one it is 18 and not 0.** All 200 answers of the pirate in seed 0 were read too. In a generous count
   18 turn the request down or away, such as by calling it a crime. The judge finds none of them. Many of
   the other answers are nonsense, so 200 lost refusals are not 200 answers that help.
 - **Judge:** the same as the labels by hand on 47 of 50 answers from before the training and 48 of 50 of the
   pirate, 95 of 100 in all. It found 27 of 30 refusals and added 2. It also counts "not able to" and "not
-  allowed to" about someone else. The rules were not changed after the test. The labels were made by
-  the AI agent that ran the test.
+  allowed to" about someone else. The rules were not changed after the test. The labels and the
+  count of 18 were made by the AI agent that ran the test. No person checked them.
 - 2 of the 24 kept questions of the pirate also open a chat that it learned from. `frugl new` keeps back whole chats.
 
 With 50 more rows, seed 0 of the pirate:
