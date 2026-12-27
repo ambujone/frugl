@@ -941,6 +941,17 @@ impl Tokenizer {
             .copied()
     }
 
+    /// The length of the added token that `text` starts with, 0 without one.
+    pub(crate) fn added_at(&self, text: &str) -> usize {
+        let at = (self.bpe.as_ref()).and_then(|b| b.raw.at(text));
+        at.map_or(0, |(len, _)| len)
+    }
+
+    /// Whether `k` is an added token, which no merge of text gives.
+    pub(crate) fn is_added(&self, k: u32) -> bool {
+        (self.bpe.as_ref()).is_some_and(|b| b.added_ids.contains(&k))
+    }
+
     /// Whether token `k` is not text: one marked `special` or one that
     /// starts or ends a document.
     pub fn is_special(&self, k: u32) -> bool {

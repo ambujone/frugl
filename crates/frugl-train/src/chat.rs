@@ -2808,7 +2808,7 @@ impl Utf8 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Conversations and what transformers made of them, written by
@@ -3178,7 +3178,7 @@ mod tests {
     /// A byte-level `tokenizer.json` with a token for every byte, the
     /// merges `merges` and the added tokens of ChatML, Qwen3, Qwen 3.5,
     /// Llama 3, Gemma 3, Gemma 4, Mistral and Muse Glimmer.
-    fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
+    pub(crate) fn tokenizer(nfc: bool, merges: &[(&str, &str)]) -> Tokenizer {
         tokenizer_with(nfc, merges, &[])
     }
 
