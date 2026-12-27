@@ -1605,6 +1605,7 @@ impl Trainer {
             }
             (st.tensors).retain(|t| {
                 !crate::hf::unread_key(&t.name, &names)
+                    && (names.contains(&t.name) || !crate::hf::draft_head(&t.name))
                     && !(grams::reads(&self.fwd) && grams::in_table(&t.name))
             });
             self.named_params(&mut st, &tensors)?
