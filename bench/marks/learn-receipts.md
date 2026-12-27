@@ -33,3 +33,39 @@ have lost separators, spaces and currency signs. A program compares them.
 
 Times on the machine of these checks are not the speed of frugl and are not
 written down.
+
+## Results
+
+Written on December 27, 2026. Everything here was measured on a processor. No GPU
+has run it yet.
+
+**The cause was the learning rate.** `frugl new` wrote 1e-3. At that rate the first
+step on a receipt doubles the loss of the next one, from 0.40 to 0.81, in PyTorch
+and in frugl alike. At 2e-4 the same step takes it to 0.14. That is the rate that
+`frugl new --images` writes now and that Unsloth and Axolotl use for this family.
+
+| Part | Result |
+|---|---|
+| 1. Gradients, small model | Held. In f64 at most 5.5e-7 of the norm. In f32 at most 5.6e-5 for the generated C and 4.9e-5 for the CUDA code built as C. |
+| 2. Gradients, real weights | Held. On text, one receipt, two receipts and a batch with receipts of two sizes the loss is at most 3.0e-6 away and each of the 264 gradients within 4.6e-5 of its norm. A receipt takes at most 100 tokens there, as PyTorch in f64 needs more memory than the machine had for larger ones. |
+| 3. Ten steps | Held at 2e-4: at most 0.12% from PyTorch with the real weights and 0.19% with the small model. At 1e-3 one of the ten steps with the real weights was 1.16% away. |
+| 4. CUDA against the interpreter | Missed as written. The CUDA code built as C starts within 3e-7 and rounding has grown to 2.3e-4 by step 8, above 1e-4. It stays within 1% of PyTorch. The generated C with the portable GEMM gives the bits of the interpreter. |
+| 5. Small training on the CPU | Held. 129 of 147 fields right on 40 receipts it never saw and 92 before the training. |
+
+The whole answer, with no field too many, was right for 23 of the 40 receipts and for
+none before. The model before training often fills in fields that a receipt does not have.
+
+| Fields right on the 40 sealed receipts | Before | After |
+|---|---|---|
+| subtotal | 18 of 26 | 26 of 26 |
+| discount | 2 of 4 | 2 of 4 |
+| service | 1 of 6 | 5 of 6 |
+| tax | 4 of 17 | 15 of 17 |
+| total | 28 of 37 | 32 of 37 |
+| cash | 20 of 27 | 26 of 27 |
+| change | 17 of 23 | 19 of 23 |
+| card | 2 of 7 | 4 of 7 |
+
+The old rate was tried on 20 practice receipts, rows 10 to 29 of the first training
+file. It made the model worse there too: 41 of 75 fields before and 22 after the same
+100 steps. The held-out loss went from 0.394 to 0.393 at 1e-3 and to 0.028 at 2e-4.
