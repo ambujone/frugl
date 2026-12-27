@@ -405,7 +405,10 @@ fn quantized_files_have_the_same_program() {
 
 /// A taught model with its experts in host memory gives the logits that it
 /// gives with all of them on the GPU, bit for bit, with room for few experts
-/// and for more, and the plan stays below the limit that it got.
+/// and for more, and the plan stays below the limit that it got. Its logits are
+/// within about 1e-2 of C's. A prompt of 11 tokens that is read at once, as
+/// `frugl serve` does it, rounds what its matmuls multiply to f16, which
+/// moves them more than the cache in f16 does.
 #[test]
 fn experts_that_come_to_the_gpu_change_no_logit() {
     if !tools::have_cc() {
@@ -419,10 +422,10 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
     let rows: Vec<Vec<u32>> = (batch(&golden).idx.chunks(T))
         .map(|row| row.iter().map(|&k| k as u32).collect())
         .collect();
-    for weights in [Weights::Q4, Weights::Bf16] {
+    for (weights, chunk) in [(Weights::Q4, T), (Weights::Bf16, 4)] {
         let mut t = Trainer::for_model(&m, &dir, None).unwrap();
-        t.set_kv(&m, 4, DType::F16).unwrap();
-        let plan = |target| plan_sampling_by(&m, target, weights, 4, DType::F16).unwrap();
+        t.set_kv(&m, chunk, DType::F16).unwrap();
+        let plan = |target| plan_sampling_by(&m, target, weights, chunk, DType::F16).unwrap();
         let whole = plan(Target::Cuda);
         assert_eq!(whole.slots(), 0);
         assert!(plan(Target::Cpu).with_experts(0).unwrap().is_none());
@@ -437,10 +440,16 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
         assert!(summary.contains(&says), "{summary}");
 
         let mut logits = Vec::new();
-        for slots in [0, few.slots(), some.slots()] {
+        let cuda = Device::CudaEmulated;
+        for (device, slots) in [
+            (cuda, 0),
+            (cuda, few.slots()),
+            (cuda, some.slots()),
+            (Device::Cpu, 0),
+        ] {
             t.experts = slots;
             let sampler = t
-                .build_sampler(&PORTABLE(), Device::CudaEmulated, weights, || {})
+                .build_sampler(&PORTABLE(), device, weights, || {})
                 .unwrap();
             let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| {
                 let twice = [by_token(m, &rows)?, by_token(m, &rows)?];
@@ -450,15 +459,17 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
             logits.push(got.unwrap());
         }
         assert!(logits[0] == logits[1] && logits[0] == logits[2]);
+        let [cuda, c] = [1, 3].map(|i: usize| logits[i][0].concat());
+        let diff = largest_diff(cuda, &c);
+        println!("{weights:?}, {chunk} tokens at once: largest difference to C {diff:.2e}");
+        assert!(diff < 5e-2, "{weights:?}: {diff:e}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// With room for 8 of its 32 experts on the GPU the model gives C's logits. They
-/// are within 1e-5 with a cache in f32 and prompts read 4 tokens at a time. As
-/// `frugl serve` runs the model they are within about 1e-2: a prompt read at once
-/// rounds what its matmuls multiply to f16, which moves them more than a cache in
-/// f16 does.
+/// With room for 8 of its 32 experts on the GPU the model gives C's logits
+/// within 1e-5 where nothing rounds to f16: with a cache in f32 and prompts
+/// read 4 tokens at a time.
 #[test]
 fn few_experts_on_the_gpu_give_the_logits_of_c() {
     if !tools::have_cc() {
@@ -472,21 +483,19 @@ fn few_experts_on_the_gpu_give_the_logits_of_c() {
     let rows: Vec<Vec<u32>> = (batch(&golden).idx.chunks(T))
         .map(|row| row.iter().map(|&k| k as u32).collect())
         .collect();
-    for (chunk, cache, most) in [(4, DType::F32, 2e-5), (T, DType::F16, 5e-2)] {
-        let mut t = Trainer::for_model(&m, &dir, None).unwrap();
-        t.set_kv(&m, chunk, cache).unwrap();
-        let [c, cuda] = [(Device::Cpu, 0), (Device::CudaEmulated, 8)].map(|(device, slots)| {
-            t.experts = slots;
-            let sampler = t
-                .build_sampler(&PORTABLE(), device, Weights::Q4, || {})
-                .unwrap();
-            let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| by_token(m, &rows));
-            got.unwrap().concat()
-        });
-        let diff = largest_diff(cuda, &c);
-        println!("{cache} cache, {chunk} tokens at once: largest difference {diff:.2e}");
-        assert!(diff < most, "{cache} cache: {diff:e}");
-    }
+    let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+    t.set_kv(&m, 4, DType::F32).unwrap();
+    let [c, cuda] = [(Device::Cpu, 0), (Device::CudaEmulated, 8)].map(|(device, slots)| {
+        t.experts = slots;
+        let sampler = t
+            .build_sampler(&PORTABLE(), device, Weights::Q4, || {})
+            .unwrap();
+        let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| by_token(m, &rows));
+        got.unwrap().concat()
+    });
+    let diff = largest_diff(cuda, &c);
+    println!("largest difference to C {diff:.2e}");
+    assert!(diff < 2e-5, "{diff:e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
