@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 /// How deeply statements, expressions and calls of macros may nest in a
 /// run. The stack of a thread has room for this many.
-const MAX_CALLS: usize = 300;
+const MAX_CALLS: usize = 200;
 
 struct Run {
     env: Env,
@@ -58,7 +58,7 @@ pub fn render(block: &Block, vars: &[(&str, Json)]) -> Res<Written> {
 impl Run {
     /// Runs `f` one call deeper.
     fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        self.env.burn(1)?;
+        self.env.burn(8)?;
         if self.calls == MAX_CALLS {
             return fail("the template calls itself too deeply");
         }
@@ -111,8 +111,7 @@ impl Run {
             Stmt::Text(s) => self.write(s)?,
             Stmt::Print(e) => {
                 let v = self.eval(e, scope)?;
-                let s = str_of(&self.env, &v)?;
-                self.write(&s)?;
+                self.print(&v)?;
             }
             Stmt::If(tests, otherwise) => {
                 for (test, body) in tests {
@@ -137,48 +136,74 @@ impl Run {
         Ok(Flow::Next)
     }
 
-    /// The statements that have a block of their own.
+    /// The statements that have a block of their own. Each has a function,
+    /// as a small one takes less of the stack.
     fn captured(&mut self, stmt: &Stmt, scope: &Rc<Scope>) -> Res<Flow> {
-        let inside = Scope::inside(scope);
         match stmt {
-            Stmt::SetBlock(_, steps, block) | Stmt::Filter(steps, block) => {
-                let (out, flow) = self.capture(|run| run.block(block, &inside))?;
-                if flow != Flow::Next {
-                    return Ok(flow);
-                }
-                let v = self.steps(out.into(), steps, &inside)?;
-                if let Stmt::SetBlock(target, ..) = stmt {
-                    self.assign(target, v, scope)?;
-                } else {
-                    let s = str_of(&self.env, &v)?;
-                    self.write(&s)?;
-                }
+            Stmt::SetBlock(target, steps, block) => {
+                self.filtered(Some(target), steps, block, scope)
             }
+            Stmt::Filter(steps, block) => self.filtered(None, steps, block, scope),
             Stmt::With(vars, block) => {
-                for (target, e) in vars {
-                    let v = self.eval(e, scope)?;
-                    self.assign(target, v, &inside)?;
-                }
-                return self.block(block, &inside);
+                let inside = Scope::inside(scope);
+                self.with(vars, scope, &inside)?;
+                self.block(block, &inside)
             }
             Stmt::Generation(block) => {
+                let inside = Scope::inside(scope);
                 let (out, _) = self.capture(|run| run.block(block, &inside))?;
                 self.marks.push((self.outs[0].len(), out.chars().count()));
                 self.write(&out)?;
+                Ok(Flow::Next)
             }
-            Stmt::Macro(def) => scope.set(&def.name, self.closure(def, scope)),
+            Stmt::Macro(def) => {
+                scope.set(&def.name, self.closure(def, scope));
+                Ok(Flow::Next)
+            }
             Stmt::Call(f, args, body) => {
                 let f = self.eval(f, scope)?;
                 let mut args = self.args(args, scope)?;
-                let caller = self.closure(body, scope);
-                args.named.push(("caller".into(), caller));
+                args.named
+                    .push(("caller".into(), self.closure(body, scope)));
                 let v = self.call(&f, args)?;
-                let s = str_of(&self.env, &v)?;
-                self.write(&s)?;
+                self.print(&v)?;
+                Ok(Flow::Next)
             }
-            _ => {}
+            _ => Ok(Flow::Next),
         }
-        Ok(Flow::Next)
+    }
+
+    fn print(&mut self, v: &Val) -> Res<()> {
+        let s = str_of(&self.env, v)?;
+        self.write(&s)
+    }
+
+    /// Sets `target` to what a block writes, or writes it after its filters.
+    fn filtered(
+        &mut self,
+        target: Option<&Target>,
+        steps: &[(usize, Step)],
+        block: &Block,
+        scope: &Rc<Scope>,
+    ) -> Res<Flow> {
+        let inside = Scope::inside(scope);
+        let (out, flow) = self.capture(|run| run.block(block, &inside))?;
+        if flow == Flow::Next {
+            let v = self.steps(out.into(), steps, &inside)?;
+            match target {
+                Some(target) => self.assign(target, v, scope)?,
+                None => self.print(&v)?,
+            }
+        }
+        Ok(flow)
+    }
+
+    fn with(&mut self, vars: &[(Target, Expr)], scope: &Rc<Scope>, inside: &Rc<Scope>) -> Res<()> {
+        for (target, e) in vars {
+            let v = self.eval(e, scope)?;
+            self.assign(target, v, inside)?;
+        }
+        Ok(())
     }
 
     /// A macro with the scope that it is defined in.
@@ -196,15 +221,7 @@ impl Run {
     fn for_(&mut self, f: &Arc<For>, items: &Val, scope: &Rc<Scope>, depth: usize) -> Res<Flow> {
         let mut items = items.items(&self.env)?;
         if let Some(test) = &f.test {
-            let mut some = Vec::new();
-            for v in &items.items {
-                let inside = Scope::inside(scope);
-                self.assign(&f.target, v.clone(), &inside)?;
-                if self.eval(test, &inside)?.truthy() {
-                    some.push(v.clone());
-                }
-            }
-            items = seq(some)?;
+            items = self.chosen(&f.target, &items, test, scope)?;
         }
         let state = Rc::new(Loop {
             items: items.clone(),
@@ -230,6 +247,25 @@ impl Run {
             return Ok(Flow::Next);
         }
         self.block(&f.otherwise, &Scope::inside(scope))
+    }
+
+    /// The items of a loop that pass its test.
+    fn chosen(
+        &mut self,
+        target: &Target,
+        items: &Seq,
+        test: &Expr,
+        scope: &Rc<Scope>,
+    ) -> Res<Rc<Seq>> {
+        let mut out = Vec::new();
+        for v in &items.items {
+            let inside = Scope::inside(scope);
+            self.assign(target, v.clone(), &inside)?;
+            if self.eval(test, &inside)?.truthy() {
+                out.push(v.clone());
+            }
+        }
+        seq(out)
     }
 
     fn assign(&mut self, target: &Target, v: Val, scope: &Rc<Scope>) -> Res<()> {
@@ -264,6 +300,10 @@ impl Run {
             Expr::Float(x) => Ok(Val::Float(*x)),
             Expr::Str(s) => Ok(Val::Str(s.clone(), false)),
             Expr::Name(name) => self.name(name, scope),
+            Expr::Post(first, steps) => self.deeper(|run| {
+                let v = run.eval(first, scope)?;
+                run.steps(v, steps, scope)
+            }),
             _ => self.deeper(|run| run.operation(e, scope)),
         }
     }
@@ -287,81 +327,82 @@ impl Run {
         match e {
             Expr::List(items) => list(self.all(items, scope)?),
             Expr::Tuple(items) => tuple(self.all(items, scope)?),
-            Expr::Dict(items) => {
-                let mut members = Vec::new();
-                for (k, v) in items {
-                    members.push((self.eval(k, scope)?, self.eval(v, scope)?));
-                }
-                dict(&self.env, members)
-            }
-            Expr::Cond(parts) => {
-                let (test, a, b) = &**parts;
-                match (self.eval(test, scope)?.truthy(), b) {
-                    (true, _) => self.eval(a, scope),
-                    (false, Some(b)) => self.eval(b, scope),
-                    (false, None) => Ok(Val::Undef("an `if` without `else` has no value".into())),
-                }
-            }
-            Expr::Any(items) | Expr::All(items) => {
-                let any = matches!(e, Expr::Any(_));
-                let mut v = Val::None;
-                for e in items {
-                    v = self.eval(e, scope)?;
-                    if v.truthy() == any {
-                        break;
-                    }
-                }
-                Ok(v)
-            }
+            Expr::Dict(items) => self.dict(items, scope),
+            Expr::Cond(parts) => match (self.eval(&parts.0, scope)?.truthy(), &parts.2) {
+                (true, _) => self.eval(&parts.1, scope),
+                (false, Some(e)) => self.eval(e, scope),
+                (false, None) => Ok(Val::Undef("an `if` without `else` has no value".into())),
+            },
+            Expr::Any(items) => self.logic(items, true, scope),
+            Expr::All(items) => self.logic(items, false, scope),
             Expr::Not(e) => Ok(Val::Bool(!self.eval(e, scope)?.truthy())),
-            Expr::Compare(first, rest) => {
-                let mut left = self.eval(first, scope)?;
-                for (op, e) in rest {
-                    let right = self.eval(e, scope)?;
-                    if !compare(&self.env, op, &left, &right)? {
-                        return Ok(Val::Bool(false));
-                    }
-                    left = right;
-                }
-                Ok(Val::Bool(true))
-            }
-            Expr::Math(first, rest) => {
-                let mut left = self.eval(first, scope)?;
-                for (op, e) in rest {
-                    let right = self.eval(e, scope)?;
-                    left = math(&self.env, *op, &left, &right)?;
-                }
-                Ok(left)
-            }
+            Expr::Compare(first, rest) => self.compare(first, rest, scope),
+            Expr::Math(first, rest) => self.math(first, rest, scope),
             Expr::Join(items) => {
-                let mut out = String::new();
-                for v in self.all(items, scope)? {
-                    let s = str_of(&self.env, &v)?;
-                    self.env.burn_text(s.len())?;
-                    out += &s;
-                }
-                Ok(out.into())
+                let items = self.all(items, scope)?;
+                self.join(&items)
             }
-            Expr::Neg(of) | Expr::Pos(of) => {
-                let v = self.eval(of, scope)?;
-                let neg = matches!(e, Expr::Neg(_));
-                match (num(&v), &v) {
-                    (Some(Num::Float(x)), _) => Ok(Val::Float(if neg { -x } else { x })),
-                    (Some(Num::Int(i)), _) => match if neg { i.checked_neg() } else { Some(i) } {
-                        Some(i) => Ok(Val::Int(i)),
-                        None => fail("the whole number is too large"),
-                    },
-                    (_, Val::Undef(what)) => fail(&**what),
-                    _ => fail(format!("a {} has no sign", v.kind())),
-                }
-            }
-            Expr::Post(first, steps) => {
-                let v = self.eval(first, scope)?;
-                self.steps(v, steps, scope)
-            }
+            Expr::Neg(e) => signed(-1, &self.eval(e, scope)?),
+            Expr::Pos(e) => signed(1, &self.eval(e, scope)?),
             // `eval` has the others.
             _ => Ok(Val::None),
         }
+    }
+
+    fn dict(&mut self, items: &[(Expr, Expr)], scope: &Rc<Scope>) -> Res<Val> {
+        let mut members = Vec::new();
+        for (k, v) in items {
+            members.push((self.eval(k, scope)?, self.eval(v, scope)?));
+        }
+        dict(&self.env, members)
+    }
+
+    /// The first of `items` that is as `any`, or the last one.
+    fn logic(&mut self, items: &[Expr], any: bool, scope: &Rc<Scope>) -> Res<Val> {
+        let mut v = Val::None;
+        for e in items {
+            v = self.eval(e, scope)?;
+            if v.truthy() == any {
+                break;
+            }
+        }
+        Ok(v)
+    }
+
+    fn compare(
+        &mut self,
+        first: &Expr,
+        rest: &[(&'static str, Expr)],
+        scope: &Rc<Scope>,
+    ) -> Res<Val> {
+        let mut left = self.eval(first, scope)?;
+        for (op, e) in rest {
+            let right = self.eval(e, scope)?;
+            if !compare(&self.env, op, &left, &right)? {
+                return Ok(Val::Bool(false));
+            }
+            left = right;
+        }
+        Ok(Val::Bool(true))
+    }
+
+    fn math(&mut self, first: &Expr, rest: &[(Math, Expr)], scope: &Rc<Scope>) -> Res<Val> {
+        let mut left = self.eval(first, scope)?;
+        for (op, e) in rest {
+            let right = self.eval(e, scope)?;
+            left = math(&self.env, *op, &left, &right)?;
+        }
+        Ok(left)
+    }
+
+    fn join(&mut self, items: &[Val]) -> Res<Val> {
+        let mut out = String::new();
+        for v in items {
+            let s = str_of(&self.env, v)?;
+            self.env.burn_text(s.len())?;
+            out += &s;
+        }
+        Ok(out.into())
     }
 
     fn steps(&mut self, mut v: Val, steps: &[(usize, Step)], scope: &Rc<Scope>) -> Res<Val> {
@@ -378,31 +419,27 @@ impl Run {
                 let key = self.eval(key, scope)?;
                 getitem(&self.env, v, &key)
             }
-            Step::Slice(parts) => {
-                let mut part = |i: usize| match &parts[i] {
-                    Some(e) => self.eval(e, scope).map(Some),
-                    None => Ok(None),
-                };
-                let parts = [part(0)?, part(1)?, part(2)?];
-                slice(&self.env, v, parts)
-            }
-            Step::Call(args) => {
+            Step::Slice(parts) => self.slice(v, parts, scope),
+            Step::Call(args) | Step::Filter(_, args) | Step::Test(_, args, _) => {
                 let args = self.args(args, scope)?;
-                self.call(v, args)
-            }
-            Step::Filter(name, args) => {
-                let args = self.args(args, scope)?;
-                filter(&self.env, name, v, args)
-            }
-            Step::Test(name, args) => {
-                let args = self.args(args, scope)?;
-                test(&self.env, name, v, args).map(Val::Bool)
-            }
-            Step::TestNot(name, args) => {
-                let args = self.args(args, scope)?;
-                test(&self.env, name, v, args).map(|yes| Val::Bool(!yes))
+                match step {
+                    Step::Filter(name, _) => filter(&self.env, name, v, args),
+                    Step::Test(name, _, wanted) => {
+                        Ok(Val::Bool(test(&self.env, name, v, args)? == *wanted))
+                    }
+                    _ => self.call(v, args),
+                }
             }
         }
+    }
+
+    fn slice(&mut self, v: &Val, parts: &[Option<Expr>; 3], scope: &Rc<Scope>) -> Res<Val> {
+        let mut part = |i: usize| match &parts[i] {
+            Some(e) => self.eval(e, scope).map(Some),
+            None => Ok(None),
+        };
+        let parts = [part(0)?, part(1)?, part(2)?];
+        slice(&self.env, v, parts)
     }
 
     fn args(&mut self, args: &CallArgs, scope: &Rc<Scope>) -> Res<Args> {
@@ -436,20 +473,30 @@ impl Run {
             Val::Func(name) => function(&self.env, name, args),
             Val::Method(m) => method(&self.env, &m.0, m.1, args),
             Val::Macro(m) => self.macro_(m, args),
-            Val::Loop(l) => {
-                let [items] = args.take("loop", ["iterable"], 1)?;
-                let (Some((f, scope)), Some(items)) = (&l.again, items) else {
-                    return fail("only a loop with `recursive` can call itself");
-                };
-                let (out, _) = self.capture(|run| run.for_(f, &items, scope, l.depth + 1))?;
-                Ok(out.into())
-            }
+            Val::Loop(l) => self.again(l, args),
             Val::Undef(what) => fail(&**what),
             _ => fail(format!("a {} cannot be called", f.kind())),
         }
     }
 
+    /// Runs a recursive loop with other items.
+    fn again(&mut self, l: &Loop, args: Args) -> Res<Val> {
+        let [items] = args.take("loop", ["iterable"], 1)?;
+        let (Some((f, scope)), Some(items)) = (&l.again, items) else {
+            return fail("only a loop with `recursive` can call itself");
+        };
+        let (out, _) = self.capture(|run| run.for_(f, &items, scope, l.depth + 1))?;
+        Ok(out.into())
+    }
+
     fn macro_(&mut self, m: &Closure, args: Args) -> Res<Val> {
+        let scope = self.bind(m, args)?;
+        let (out, _) = self.capture(|run| run.block(&m.def.body, &scope))?;
+        Ok(out.into())
+    }
+
+    /// The scope of a macro with its arguments.
+    fn bind(&mut self, m: &Closure, args: Args) -> Res<Rc<Scope>> {
         let def = &m.def;
         let scope = Scope::inside(&m.scope);
         let Args { pos, mut named } = args;
@@ -500,8 +547,7 @@ impl Run {
                 scope.set(name, v);
             }
         }
-        let (out, _) = self.capture(|run| run.block(&def.body, &scope))?;
-        Ok(out.into())
+        Ok(scope)
     }
 }
 

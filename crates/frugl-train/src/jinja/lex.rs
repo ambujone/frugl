@@ -364,6 +364,15 @@ impl<'a> Lexer<'a> {
             self.skip(hex);
             return Ok(());
         }
+        if !c.is_ascii() {
+            // Jinja2 writes the number of the character here, as in `\xe9`.
+            *out += &match c as u32 {
+                n @ ..0x100 => format!("\\x{n:02x}"),
+                n @ ..0x10000 => format!("\\u{n:04x}"),
+                n => format!("\\U{n:08x}"),
+            };
+            return Ok(());
+        }
         let c = match c {
             '\n' => return Ok(()),
             '\\' | '\'' | '"' => c,
