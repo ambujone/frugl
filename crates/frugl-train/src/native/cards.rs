@@ -543,8 +543,8 @@ impl Fills<'_> {
         self.at = given.end;
     }
 
-    pub fn finish(self) {
-        self.to.into_iter().for_each(|(_, f)| f.finish());
+    pub fn finish(self) -> Result<(), String> {
+        self.to.into_iter().try_for_each(|(_, f)| f.finish())
     }
 }
 
@@ -586,8 +586,7 @@ impl<'a> Native<'a> {
     pub(super) fn write(&mut self, i: usize, vals: &[f32]) -> Result<(), String> {
         let mut f = self.fill(i, vals.len())?;
         f.put(Piece::F32(vals));
-        f.finish();
-        Ok(())
+        f.finish()
     }
 
     /// Runs batch `j` of step `k` on both cards of a split.

@@ -1708,7 +1708,7 @@ impl Trainer {
             let Persistent::Param(k) = x else { break };
             let mut f = m.fill(p, i, ty.elems())?;
             self.start_param(&mut start, k, ty, init, f.dtype, |x| f.put(x))?;
-            f.finish();
+            f.finish()?;
         }
         self.finish_start(&start)?;
         drop(m);
@@ -1795,7 +1795,7 @@ impl Trainer {
                 if let Persistent::Param(k) = p {
                     let mut f = engine.fill(i, ty.elems())?;
                     self.start_param(&mut start, k, ty, init, f.dtype(), |x| f.put(x))?;
-                    f.finish();
+                    f.finish()?;
                     continue;
                 }
                 if !start.resumes() && *init == Init::Zeros {
@@ -3010,7 +3010,7 @@ pub(crate) fn run_once(
         let value = params.take("param", name, &ty.shape)?;
         let value = value.ok_or_else(|| format!("the model file has no param `{name}`"))?;
         value.pieces(f.dtype, |x| f.put(x))?;
-        f.finish();
+        f.finish()?;
     }
     let data: Vec<Input> = inputs.iter().map(|(_, v)| v.into()).collect();
     m.run(&data)?;
@@ -4509,7 +4509,7 @@ impl Native<'_> {
                         rng.skip(x.len());
                         f.put(Piece::F32(&x));
                     }
-                    f.finish();
+                    f.finish()?;
                 }
                 _ => self.write(i, &rng.tensor::<f32>(ty, init).data)?,
             }
@@ -5468,8 +5468,7 @@ impl<'a> Model<'a> {
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
         let mut f = self.fill(p, i, vals.len())?;
         f.put(Piece::F32(vals));
-        f.finish();
-        Ok(())
+        f.finish()
     }
 
     /// A [`Fill`] that sets persistent tensor `i` of program `p` to `n`
@@ -5488,6 +5487,7 @@ impl<'a> Model<'a> {
             ));
         }
         Ok(Fill {
+            name: b.name.clone(),
             dtype: b.dtype,
             elems: b.elems,
             out: self.persistent(i),
@@ -5671,6 +5671,7 @@ impl Drop for Model<'_> {
 /// blocks at a time, so no copy of the tensor is made. A large piece is
 /// split among all cores.
 struct Fill<'a> {
+    name: String,
     dtype: DType,
     elems: usize,
     out: &'a mut [u8],
@@ -5741,10 +5742,20 @@ impl Fill<'_> {
     }
 
     /// Checks that every value was given. A q8 or q4 tensor holds whole
-    /// blocks, so none waits in `x` then.
-    fn finish(self) {
+    /// blocks, so none waits in `x` then. Fails if a value became infinite in
+    /// f16, as the model would then compute NaN and write nothing.
+    fn finish(self) -> Result<(), String> {
         debug_assert_eq!(self.at, self.elems);
         debug_assert!(self.x.is_empty());
+        let infinite = |v: &[u8; 2]| u16::from_ne_bytes(*v) & 0x7fff == 0x7c00;
+        if self.dtype == DType::F16 && self.out.as_chunks().0.iter().any(infinite) {
+            return Err(format!(
+                "`{}` has a value beyond 65504, the largest in f16. Use `--weights bf16`, which \
+                 takes as much memory",
+                self.name
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -6391,6 +6402,7 @@ mod tests {
             for (k, lens) in lens.iter().enumerate() {
                 let mut out = vec![0; want.len()];
                 let mut f = Fill {
+                    name: "w".into(),
                     dtype,
                     elems: n,
                     out: &mut out,
@@ -6409,7 +6421,7 @@ mod tests {
                         break;
                     }
                 }
-                f.finish();
+                f.finish().unwrap();
                 assert!(out == want, "{dtype} in pieces of {lens:?}");
             }
             // Reading the tensor in pieces gives the same values too.
