@@ -31,7 +31,7 @@ pub const RESERVED: [&str; 13] = [
 ];
 
 /// The words that start a clause of a `train` block.
-const CLAUSES: [&str; 16] = [
+const CLAUSES: [&str; 17] = [
     "model",
     "data",
     "batch",
@@ -40,6 +40,7 @@ const CLAUSES: [&str; 16] = [
     "freeze",
     "clip_grad_norm",
     "accumulate",
+    "draft",
     "steps",
     "eval",
     "budget",
@@ -1288,6 +1289,7 @@ impl<'a> Parser<'a> {
             }
             "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
             "accumulate" => ClauseKind::Accumulate(self.expr()?),
+            "draft" => ClauseKind::Draft(self.expr()?),
             "steps" => ClauseKind::Steps(self.expr()?),
             "eval" => {
                 let start = self.pos;
@@ -2451,6 +2453,7 @@ pub(crate) fn example(word: &str) -> Option<&'static str> {
         "freeze" => "freeze wte, ln*;",
         "clip_grad_norm" => "clip_grad_norm 1.0;",
         "accumulate" => "accumulate 4;",
+        "draft" => "draft 16;",
         "steps" => "steps 1000;",
         "eval" => "eval every 100 on val batches 4;",
         "budget" => "budget 64 MiB;",
