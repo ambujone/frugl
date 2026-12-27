@@ -6,7 +6,7 @@
 //! tokens of a reply take one look at a bitset.
 
 use crate::schema::Automaton;
-use crate::{Shape, Template, Tokenizer};
+use crate::{Choice, Shape, Template, Tokenizer};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -90,6 +90,10 @@ pub struct Guide {
     /// The fewest bytes from each state to an end.
     left: Vec<usize>,
     pieces: Arc<Pieces>,
+    /// Whether the reply ends in the shape before it has no token left. A
+    /// call that the model chose to make does not: cut short it would do
+    /// something else than the model wrote.
+    closes: bool,
     sets: Vec<Set>,
     ids: HashMap<Vec<u32>, u32>,
     /// Whether [`Guide::set`] has seen each state of the automaton. All are
@@ -116,6 +120,7 @@ impl Guide {
             seen: vec![false; automaton.states.len()],
             automaton,
             pieces: pieces.clone(),
+            closes: tools.is_empty() || shape.choice != Choice::Auto || shape.schema.is_some(),
             sets: Vec::new(),
             ids: HashMap::new(),
             at: 0,
@@ -245,7 +250,8 @@ impl Guide {
     /// most `most` more tokens fit, and those that still let the reply end
     /// within them may follow, or none but `stops` if the reply may end now
     /// and nothing else fits. Every byte is a token, so a reply that
-    /// needs `n` bytes to end can end in `n` tokens.
+    /// needs `n` bytes to end can end in `n` tokens. After free text and in
+    /// the calls that follow it, `most` does not count.
     pub fn keep(&mut self, row: &[f64], stops: &[u32], most: usize) -> Result<Vec<f64>, String> {
         let at = self.at as usize;
         if self.sets[at].next.is_none() {
@@ -256,7 +262,7 @@ impl Guide {
         let left = self.sets[at].left;
         let most = most.max(left).saturating_sub(1);
         let near = match &self.sets[at].next {
-            Some(n) if n.most > most => Some(self.next(self.at, most)),
+            Some(n) if self.closes && n.most > most => Some(self.next(self.at, most)),
             _ => None,
         };
         let all = self.sets[at].next.as_ref().unwrap();
@@ -311,7 +317,10 @@ impl Guide {
             self.sets[at].next = Some(self.next(self.at, usize::MAX));
         }
         match &self.sets[at].next {
-            Some(n) if n.count == self.pieces.bytes.len() => most.saturating_sub(n.most),
+            Some(n) if n.count == self.pieces.bytes.len() => match self.closes {
+                true => most.saturating_sub(n.most),
+                false => most,
+            },
             _ => 0,
         }
     }
@@ -887,6 +896,7 @@ mod tests {
             seen: vec![false; n + 2],
             automaton,
             pieces: Arc::new(Pieces::new(&tokenizer())),
+            closes: true,
             sets: Vec::new(),
             ids: HashMap::new(),
             at: 0,
