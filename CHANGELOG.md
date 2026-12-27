@@ -5,6 +5,8 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Get answers from Qwen4-35B-A3B on one 16 GB GPU: `frugl serve --backend cuda` keeps the experts of a model that is larger than the GPU in the computer's memory and those used last on the GPU. On a T4 it wrote 36 tokens a second in place of 3.2 on the CPU next to it. [The newest models](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu) have the command.
+- Get answers from Qwen4-35B-A3B on one 16 GB GPU: `frugl serve --backend cuda` keeps the experts of a model that is larger than the GPU in the computer's memory and those used last on the GPU. On a T4 it wrote 36 tokens a second in place of 3.2 on the CPU next to it. The [guide](docs/guide.md#qwen4-35b-a3b) has the command.
+- Export your model with less memory: `frugl export --gguf` took 469 MB at its peak in place of 719 MB for a small Qwen3 whose GGUF file has 274 MB, and wrote the same file. It holds one tensor at a time and not the whole model. `--ollama` writes its file that way too and leaves out the score at the end if the model does not fit in your memory.
 - `frugl serve` reads as many pictures as you send without filling your NVIDIA GPU: 28 receipts took 228 MiB that it never gave back and now take none.
 - `frugl chat` answers with a Qwen3.5 model on a T4. It stopped with "too many resources requested for launch".
 - Train one model on two computers: add `--host` on one and run the line it prints on the other. Both end with the same file. If one leaves, the other goes on alone from the same step. The [guide](docs/train-on-two-computers.md) has the commands.
