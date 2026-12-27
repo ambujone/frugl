@@ -29,7 +29,8 @@ steps=(--steps 500)
 if [ $# -gt 0 ]; then
   out=$(basename "${file%.*}")-ai
   # A table of 1,000 rows or more gets the steps of the run above. For a smaller one frugl takes them from its rows.
-  rows=$(python3 -c 'import csv, sys; print(sum(1 for _ in csv.reader(open(sys.argv[1], encoding="utf-8", newline=""))))' "$file")
+  # frugl says what is wrong with a file that Python cannot read.
+  rows=$(python3 -c 'import csv, sys; print(sum(1 for _ in csv.reader(open(sys.argv[1], encoding="utf-8", newline=""))))' "$file" 2>/dev/null || echo 0)
   [ "$rows" -gt 1000 ] || steps=()
 fi
 "$frugl" new "$file" --job answers --model microsoft/Sico-GUI-0.8B --context 256 ${steps[@]+"${steps[@]}"} -o "$out" | sed '/^Next, /,$d'
@@ -41,4 +42,4 @@ else
   python3 "$here/rules.py"
   echo "your AI: $(python3 "$here/score.py" "$out/answers.jsonl")"
 fi
-echo "Black out a text of yours: python3 $here/redact.py --ai $out letter.txt"
+echo "Black out a text of yours: python3 $(printf %q "$here/redact.py") --ai $(printf %q "$out") letter.txt"

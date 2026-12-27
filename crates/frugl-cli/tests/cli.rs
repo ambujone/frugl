@@ -6112,6 +6112,48 @@ END"#;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The examples leave a file that they cannot read to frugl, which says what to
+/// do, and print commands that work for a name with a space.
+#[cfg(unix)]
+#[test]
+fn the_examples_take_any_name_and_leave_bad_files_to_frugl() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-any-name-{}", std::process::id()));
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
+    fake_program(&dir.join("bin"), "frugl", "");
+    let utf16: Vec<u8> = "\u{feff}text,private\na,b\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(dir.join("my mail.csv"), utf16).unwrap();
+    let run = |script: &str, frugl: &Path| {
+        Command::new("bash")
+            .args([&format!("{examples}/{script}/run.sh"), "my mail.csv"])
+            .current_dir(&dir)
+            .env("FRUGL", frugl)
+            .output()
+            .unwrap()
+    };
+    let out = run("redact", Path::new(env!("CARGO_BIN_EXE_frugl")));
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && e.contains("is in UTF-16"), "{e}");
+    assert!(!e.contains("Traceback"), "{e}");
+    for (script, want) in [
+        (
+            "requests",
+            "frugl chat my\\ mail-ai/job.frugl --load my\\ mail-ai/",
+        ),
+        ("redact", "--ai my\\ mail-ai letter.txt\n"),
+    ] {
+        let text = String::from_utf8(run(script, &dir.join("bin/frugl")).stdout).unwrap();
+        assert!(text.contains(want), "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An agent that asks without end is stopped at the limit, and Ctrl-C ends a
 /// step whose agents do nothing.
 #[cfg(unix)]
