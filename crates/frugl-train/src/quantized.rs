@@ -737,7 +737,7 @@ mod tests {
         let copy = bytes.clone();
         let sizes = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
         let at = move |i: usize| {
-            let bits = if i % 2 == 0 {
+            let bits = if i.is_multiple_of(2) {
                 copy[i / 2] & 15
             } else {
                 copy[i / 2] >> 4
