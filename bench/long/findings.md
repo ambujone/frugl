@@ -1,8 +1,13 @@
 # 100-page documents for a 4B model on one T4: findings
 
-Written on 2026-12-26. STOP: marks 1.1, 1.2 and 1.3 of [marks.md](marks.md) are missed with
-the attention kernel, so parts 2 and 3 were not built. Every GiB is from `frugl plan` at 436d7f09 unless a line says counted.
-Every second is counted and none was measured.
+STOP. By the count a step of 32,000 tokens needs at least 47 GiB, where 14.5 were allowed, and
+212 s, where 90 were allowed. That is with a perfect attention kernel. All three parts of
+mark 1 in [marks.md](marks.md) are missed, so the kernel was not built and frugl does not
+train this model on 100-page documents on one T4.
+
+Written on 2026-12-26. Nothing ran on a GPU. Every GiB is from `frugl plan` at 436d7f09 unless
+a line says counted. Every second is counted and none was measured. frugl 0.5.14 has an older
+search and plans more for main and for the perfect kernel: 229 and 224 GiB at 32,000 tokens.
 
 The model is nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (created 2026-12-20): 52 layers, of
 which the middle 24 run four times. A forward pass runs 124: 56 gated delta products, 53 MLPs
@@ -118,9 +123,8 @@ Read on 2026-12-26. Nobody was found who trains Dory 2.0 on long texts on 16 GB.
 - One LoRA of Dory 2.0 is public: texts of up to 6,144 tokens on a Tesla P40 with 24 GB and two
   loops in place of four (https://huggingface.co/Daemonrat/Dory2-4B-SmolSwarm-LoRA).
 
-## What pays
+## What was not tried
 
-Recomputing each sublayer alone fits 8,000 tokens in place of 3,000, 2.7 times as many, with
-no new kernel. It costs 32% more operations. A step has the same operations before
-recomputation. The planner searches for minutes, which has to be solved too. It is another bet
-with marks of its own.
+In the plans, recomputing each sublayer alone fits 8,000 tokens in place of 3,000 with no new
+kernel, for 32% more operations. frugl does not do this by itself, no such step ran and the
+planner searches for minutes. It is another bet with marks of its own.
