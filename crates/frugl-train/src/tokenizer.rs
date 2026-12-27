@@ -1315,6 +1315,11 @@ impl Encoder<'_> {
         let tokens = self
             .encode(&text)
             .map_err(|c| format!("the text has {c:?}, which the tokenizer has no token for"))?;
+        // Each border below reads the text up to it again.
+        if pieces.iter().all(|p| !p.1) {
+            let marks = vec![false; tokens.len()];
+            return Ok((tokens, marks));
+        }
         // The bytes of the tokens spell the text as it is normalized and
         // split into words. The marked pieces span these bytes. A piece
         // ends where the text up to its end would end, since a `▁` that
