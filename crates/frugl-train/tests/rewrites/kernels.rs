@@ -11,7 +11,7 @@ use frugl_sched::{
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-const TARGETS: [Target; 3] = [Target::Cpu, Target::Gpu, Target::Cuda];
+const TARGETS: [Target; 4] = [Target::Cpu, Target::Gpu, Target::Cuda, Target::Chip];
 const GPUS: [Target; 2] = [Target::Gpu, Target::Cuda];
 
 fn nests(p: &mut KernelProgram) -> impl Iterator<Item = &mut LoopNest> {
@@ -510,7 +510,7 @@ fn scatter_by_place() {
         .chain((1..4).flat_map(|r| larger(r, 9)))
     {
         for (g, ints) in scatters(&s) {
-            for t in [Target::Cpu, Target::Gpu] {
+            for t in [Target::Cpu, Target::Gpu, Target::Chip] {
                 let how = How {
                     ints,
                     ..How::new(Rules::Bits)
@@ -674,7 +674,7 @@ fn conv_by_matmul() {
         b.out(y);
         let y = b.to(Op::Conv2dWeightBwd { stride }, &[dy, x], &[o, c, kh, kw]);
         b.out(y);
-        for t in [Target::Cpu, Target::Cuda] {
+        for t in [Target::Cpu, Target::Cuda, Target::Chip] {
             rule.kernels(&b.g, t, How::new(Rules::Bits), acts, other_op);
         }
     }
