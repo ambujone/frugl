@@ -63,7 +63,7 @@ const REPLY_PARTS: [usize; 5] = [2, 3, 4, 6, 8];
 fn compile_flops(target: Target, same: bool) -> f64 {
     match target {
         Target::Cpu if same && !cfg!(target_os = "macos") => 5e7,
-        Target::Cpu => 5e8,
+        Target::Cpu | Target::Chip => 5e8,
         Target::Gpu => 1e8,
         Target::Cuda | Target::CudaF16 { .. } => 5e9,
     }

@@ -640,12 +640,26 @@ pub enum Target {
     /// (see `half.rs`). Sums, params, optimizer states and gradients stay
     /// in f32.
     CudaF16 { least: usize },
+    /// One slow core with little memory, such as a microcontroller. Its
+    /// kernels are those of [`Target::Gpu`]: loops that add in registers and
+    /// compute masks where they are read. A convolution reads its input
+    /// through any view, also as i8, so nothing is copied for it.
+    Chip,
 }
 
 impl Target {
-    /// True for a target with many threads: any but [`Target::Cpu`].
+    /// True for a target with many threads and for [`Target::Chip`], whose
+    /// kernels are written the same way: any but [`Target::Cpu`].
     pub fn gpu(self) -> bool {
         self != Target::Cpu
+    }
+
+    /// What every place in the memory of a step is a multiple of, in bytes.
+    pub fn align(self) -> u64 {
+        match self {
+            Target::Chip => 4,
+            _ => crate::ALIGN,
+        }
     }
 
     /// True for an NVIDIA GPU, with matmuls in f32 or in f16.
@@ -727,7 +741,7 @@ pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedErr
 /// The program before its large matmuls share operands in f16.
 fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     let target = if target.cuda() { Target::Cuda } else { target };
-    check_dtypes(g)?;
+    check_dtypes(g, target)?;
     if target == Target::Gpu && g.nodes.iter().any(|n| matches!(n.op, Op::Conv2d { .. })) {
         // Its kernels are plain loops, but no one has run them on Metal.
         return Err(SchedError(
@@ -1433,7 +1447,7 @@ pub fn added_to(g: &Graph, target: Target) -> Vec<Option<NodeId>> {
     sums.iter().map(|s| s.map(|s| s.acc)).collect()
 }
 
-fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
+fn check_dtypes(g: &Graph, target: Target) -> Result<(), SchedError> {
     let unsupported = |what: String, ty: &TensorType| {
         Err(SchedError(format!(
             "{what} has type {ty}: {} storage is not supported by the scheduler yet",
@@ -1442,7 +1456,9 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
     };
     let decls = g.inputs.iter().map(|i| (&i.name, &i.ty));
     for (name, ty) in decls {
-        if narrow(ty.dtype) {
+        // A sensor may give a chip its readings as bytes.
+        let bytes = target == Target::Chip && ty.dtype == DType::I8;
+        if narrow(ty.dtype) && !bytes {
             return unsupported(format!("`{name}`"), ty);
         }
     }
@@ -1478,6 +1494,7 @@ fn check_dtypes(g: &Graph) -> Result<(), SchedError> {
                 | Op::Slice { .. }
                 | Op::Param(_)
                 | Op::State(_)
+                | Op::Input(_)
                 | Op::PutAlongAxis { .. }
         )
     };
@@ -2525,11 +2542,14 @@ impl Sched<'_> {
                     ..w
                 }),
                 v => {
-                    // Only CUDA has such views that are worth keeping:
-                    // the columns of joined matmuls. Other targets copy
-                    // as before, so their plans stay as they are.
+                    // CUDA has such views that are worth keeping, the
+                    // columns of joined matmuls, and a chip has no room for
+                    // a copy. Other targets copy as before, so their plans
+                    // stay as they are.
                     let view = match &v {
-                        Val::View(w) if self.target.cuda() => w.reshaped(&ty.shape),
+                        Val::View(w) if self.target.cuda() || self.target == Target::Chip => {
+                            w.reshaped(&ty.shape)
+                        }
                         _ => None,
                     };
                     match view {

@@ -10,7 +10,7 @@ use crate::pieces::{Pieces, pieces, pieces_of};
 use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, node_flops, rewrite_mapped};
 use crate::report::{Report, fmt_bytes};
-use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_order};
+use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_for, verify_order};
 use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
 use frugl_sched::{
     BufferId, KernelProgram, Target, fuse_attention, gather, in_parts, schedule_for, scores, split,
@@ -1663,7 +1663,7 @@ fn prepare_by(
         let plain = plain.unwrap_or_else(|| planned(program.clone()));
         (plain, program)
     });
-    check(&best.0, &best.2, &from)?;
+    check(&best.0, &best.2, &from, target)?;
     Ok(best)
 }
 
@@ -1735,14 +1735,19 @@ fn after(
     let before = p.clone();
     pass(p);
     let plan = plan_for(p, target);
-    check(p, &plan, &before)?;
+    check(p, &plan, &before, target)?;
     Ok(plan)
 }
 
 /// Checks the memory of `p` and its kernels, which passes made from those of
 /// `from`.
-fn check(p: &KernelProgram, plan: &Plan, from: &KernelProgram) -> Result<(), FitError> {
-    let checked = verify(p, &plan.layout).and_then(|()| verify_order(p, from));
+fn check(
+    p: &KernelProgram,
+    plan: &Plan,
+    from: &KernelProgram,
+    target: Target,
+) -> Result<(), FitError> {
+    let checked = verify_for(p, &plan.layout, target).and_then(|()| verify_order(p, from));
     checked.map_err(|e| FitError::Internal(e.0))
 }
 
