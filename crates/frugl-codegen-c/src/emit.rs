@@ -1172,6 +1172,9 @@ impl<'a> Model<'a> {
         let done = l.passes.len() - passes.len();
         for (pi, pass) in l.passes.iter().enumerate().skip(done) {
             let base = depth;
+            let together = split.is_none_or(|s| s + 2 < l.outer.len() + pass.inner.len())
+                && !pass.stores.iter().any(|s| group(s.access.buf).is_some())
+                && adds_rows(self.p, pass);
             for red in &pass.reductions {
                 let init = match red.op {
                     ReduceOp::Sum => "0.0f",
@@ -1257,10 +1260,27 @@ impl<'a> Model<'a> {
                     Some(end) => ("0".to_string(), end.clone()),
                     None => bounds(k, n),
                 };
+                let (i, by) = match together && j + 2 == pass.inner.len() {
+                    true => ("j", format!(" += {ROWS}")),
+                    false => ("i", "++".into()),
+                };
                 writeln!(
                     w,
-                    "{}for (ptrdiff_t i{k} = {lo}; i{k} < {hi}; i{k}++) {{",
+                    "{}for (ptrdiff_t {i}{k} = {lo}; {i}{k} < {hi}; {i}{k}{by}) {{",
                     ind(d)
+                )
+                .unwrap();
+                d += 1;
+            }
+            if together {
+                let (pad, k) = (ind(d), nl - 2);
+                for (t, st) in pass.stores.iter().enumerate().filter(|s| s.1.accumulate) {
+                    let at = element(&ptrs.local(&st.access), None);
+                    writeln!(w, "{pad}float t{t} = {at};").unwrap();
+                }
+                writeln!(
+                    w,
+                    "{pad}FRUGL_UNROLL for (ptrdiff_t i{k} = j{k}; i{k} < j{k} + {ROWS}; i{k}++) {{"
                 )
                 .unwrap();
                 d += 1;
@@ -1290,13 +1310,24 @@ impl<'a> Model<'a> {
                     writeln!(w, "{pad}{}", reduce(red, &format!("r{v}"))).unwrap();
                 }
             }
-            for st in &pass.stores {
+            for (t, st) in pass.stores.iter().enumerate() {
                 let at = self.access(w, &pad, &ptrs, &st.access, nl, &mut ix);
                 let v = store(self.p.buffer(st.access.buf).dtype, st.value);
-                if st.accumulate {
+                if st.accumulate && together {
+                    writeln!(w, "{pad}t{t} = t{t} + {v};").unwrap();
+                } else if st.accumulate {
                     writeln!(w, "{pad}{at} = {at} + {v};").unwrap();
                 } else {
                     writeln!(w, "{pad}{at} = {v};").unwrap();
+                }
+            }
+            if together {
+                d -= 1;
+                let pad = ind(d);
+                writeln!(w, "{pad}}}").unwrap();
+                for (t, st) in pass.stores.iter().enumerate().filter(|s| s.1.accumulate) {
+                    let at = element(&ptrs.local(&st.access), None);
+                    writeln!(w, "{pad}{at} = t{t};").unwrap();
                 }
             }
             if chunked || lanes {
@@ -1931,6 +1962,49 @@ fn joined(l: &LoopNest) -> LoopNest {
         a.strides.drain(at..at + n - 1);
     }
     l
+}
+
+/// The iterations of the last loop but one that a pass of [`adds_rows`] runs
+/// together.
+const ROWS: usize = 4;
+
+/// Whether every iteration of the last loop but one of `pass` adds to the same
+/// row of a buffer, as the scan of a linear attention does for each row of its
+/// state. [`ROWS`] iterations then run together, so that the row is read and
+/// written once for them. An element adds its values in the same order.
+///
+/// Anything else that the pass stores has to go to other elements in each of
+/// these iterations, which read it at the same place at most.
+fn adds_rows(p: &KernelProgram, pass: &Pass) -> bool {
+    let &[.., rows, cols] = &pass.inner[..] else {
+        return false;
+    };
+    let stored = |a: &Access| pass.stores.iter().find(|s| s.access.buf == a.buf);
+    let f32 = |a: &Access| p.buffer(a.buf).dtype == DType::F32;
+    let store = |s: &Store| {
+        let a = &s.access;
+        let &[.., down, right] = &a.strides[..] else {
+            return false;
+        };
+        f32(a)
+            && right == 1
+            && match s.accumulate {
+                true => down == 0,
+                false => down.unsigned_abs() >= cols,
+            }
+            // No other store of the pass goes to the buffer.
+            && pass.stores.iter().filter(|o| o.access.buf == a.buf).count() == 1
+    };
+    rows.is_multiple_of(ROWS)
+        && pass.limit.is_none()
+        && pass.reductions.is_empty()
+        && pass.accesses().all(|a| a.index.is_none())
+        && pass.stores.iter().any(|s| s.accumulate)
+        && pass.stores.iter().all(store)
+        && pass.insts.iter().all(|(_, i)| match i {
+            Inst::Load(a) => stored(a).is_none_or(|s| !s.accumulate && s.access == *a),
+            _ => true,
+        })
 }
 
 /// Whether `pass` only takes maximums over its loops, of values that the last
