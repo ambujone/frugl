@@ -5942,6 +5942,50 @@ fn an_agent_needs_a_model_that_writes_in_rows() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The bench of the cache of experts stops its servers when one gives no
+/// answer. One that stayed would answer the next run in place of its own.
+#[cfg(unix)]
+#[test]
+fn the_expert_cache_bench_leaves_no_server() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    // The bench has a port of its own.
+    if std::net::TcpListener::bind("127.0.0.1:8100").is_err() {
+        eprintln!("skipped: port 8100 is in use");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // It answers with an empty page and ends by itself after a minute.
+    let server = "import http.server, os, threading\n\
+        open('pid', 'w').write(str(os.getpid()))\n\
+        class H(http.server.BaseHTTPRequestHandler):\n\
+        \x20   def do_GET(self):\n\
+        \x20       self.send_response(200)\n\
+        \x20       self.end_headers()\n\
+        \x20   do_POST = do_GET\n\
+        threading.Timer(60, os._exit, [0]).start()\n\
+        http.server.HTTPServer(('127.0.0.1', 8100), H).serve_forever()\n";
+    std::fs::write(dir.join("server.py"), server).unwrap();
+    let bench = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../bench/expert-cache/t4.py"
+    );
+    let out = Command::new("python3")
+        .args([bench, "cpu=python3 server.py", "new=x", "other=y"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert!(text.contains("cpu wrote 0 tokens"), "{text}");
+    let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+    let stays = Command::new("kill").args(["-0", &pid]).output().unwrap();
+    assert!(!stays.status.success(), "the server {pid} still runs");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The script that scores the agent of the example counts a run that fails as
 /// wrong and stops its server.
 #[cfg(unix)]
