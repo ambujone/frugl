@@ -454,6 +454,42 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With room for 8 of its 32 experts on the GPU the model gives C's logits. They
+/// are within 1e-5 with a cache in f32 and prompts read 4 tokens at a time. As
+/// `frugl serve` runs the model they are within about 1e-2: a prompt read at once
+/// rounds what its matmuls multiply to f16, which moves them more than a cache in
+/// f16 does.
+#[test]
+fn few_experts_on_the_gpu_give_the_logits_of_c() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-as-c");
+    let (_, params) = model(&golden, &dir);
+    let m = program(Some(Lora::new(2, Lora::targets("q,k,v,o").unwrap())), true);
+    let params = with_lora(&m, params);
+    let rows: Vec<Vec<u32>> = (batch(&golden).idx.chunks(T))
+        .map(|row| row.iter().map(|&k| k as u32).collect())
+        .collect();
+    for (chunk, cache, most) in [(4, DType::F32, 2e-5), (T, DType::F16, 5e-2)] {
+        let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+        t.set_kv(&m, chunk, cache).unwrap();
+        let [c, cuda] = [(Device::Cpu, 0), (Device::CudaEmulated, 8)].map(|(device, slots)| {
+            t.experts = slots;
+            let sampler = t
+                .build_sampler(&PORTABLE(), device, Weights::Q4, || {})
+                .unwrap();
+            let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| by_token(m, &rows));
+            got.unwrap().concat()
+        });
+        let diff = largest_diff(cuda, &c);
+        println!("{cache} cache, {chunk} tokens at once: largest difference {diff:.2e}");
+        assert!(diff < most, "{cache} cache: {diff:e}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The sparse attention of the model reads every token up to 11.
 #[test]
 fn a_longer_context_is_refused() {
