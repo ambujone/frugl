@@ -13,8 +13,7 @@ const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");
 
 /// One layer of 32 channels, blocks of 8 and a context of 32, so that runs
 /// stay fast in debug builds.
-const SMALL: [(&str, &str); 4] = [
-    ("const BLOCK = 16;", "const BLOCK = 8; "),
+const SMALL: [(&str, &str); 3] = [
     ("const T = 64;", "const T = 32;"),
     (
         "const B = 16;  const C = 96;  const L = 3;",
@@ -116,5 +115,16 @@ fn draft_names_what_it_needs() {
     let e = trainer(&[("draft     BLOCK;", "draft     12;")])
         .err()
         .unwrap();
-    assert!(e.contains("T must be a multiple of 12"), "{e}");
+    assert!(
+        e.contains("T must be a multiple of 12 and at least 24"),
+        "{e}"
+    );
+    // A block as long as the row leaves no text before it to read.
+    let e = trainer(&[("draft     BLOCK;", "draft     T;")])
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("T must be a multiple of 32 and at least 64"),
+        "{e}"
+    );
 }

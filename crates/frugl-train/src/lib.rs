@@ -365,9 +365,11 @@ fn forward_model(
             "`draft {n}` needs a loss that guesses each token of `batch.idx` in its own row, as \
              `cross_entropy(guesses, batch.idx)` with guesses of shape [B, T, V]"
         ))?;
-        if t % n as usize != 0 {
+        if t % n as usize != 0 || t < 2 * n as usize {
             return Err(format!(
-                "`draft {n}` cuts the {t} tokens of a row into blocks, so T must be a multiple of {n}"
+                "`draft {n}` cuts the {t} tokens of a row into blocks and keeps the text before \
+                 a block in view, so T must be a multiple of {n} and at least {}",
+                2 * n
             ));
         }
         if places::stride(&fwd, guesses, [b, t]).is_none() {

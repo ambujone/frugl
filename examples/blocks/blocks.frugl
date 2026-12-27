@@ -4,8 +4,8 @@
 // the GPT's own and comes many characters a pass. The design of
 // ZAYA1.5-8B-Diffusion and of TiDAR (https://arxiv.org/abs/2511.08923).
 const V = 114;  const MASK = V - 1;      // the characters of the code and one more, the mask
-const BLOCK = 16;                        // characters it guesses at once
-const T = 64;  const NB = T / BLOCK;     // characters of a text and its blocks
+const T = 64;                            // characters of a text
+const NB = 4;  const BLOCK = T / NB;     // its blocks and the characters it guesses at once
 const S = 2 * T;                         // rows: the text, then a mask for each character
 const B = 16;  const C = 96;  const L = 3;  const NH = 4;  const HD = C / NH;  const R = HD / 2;
 
