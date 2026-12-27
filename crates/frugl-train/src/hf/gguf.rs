@@ -47,7 +47,6 @@ use frugl_interp::{round_values, to_f16};
 use frugl_ir::{DType, QBLOCK};
 use std::collections::HashSet;
 use std::io::{self, Seek, Write};
-use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -64,10 +63,10 @@ pub(crate) struct Small<'a> {
 }
 
 /// Writes the model whose tensors under Hugging Face's names are
-/// `tensors` and whose n-gram embeddings are `grams`, with the `config.json`,
-/// `tokenizer.json` and chat template in `dir`, to the GGUF file `path`. With
-/// `small` its matrices have 5 or 4 bits per value and not 16. Returns the
-/// matrices in blocks, for [`Block::read`].
+/// `tensors`, with the `config.json`, `tokenizer.json` and chat template
+/// in `dir`, to the GGUF file `path`. With `small` its matrices have 5 or 4
+/// bits per value and not 16. Returns the matrices in blocks, for
+/// [`Block::read`].
 pub(crate) fn write_gguf<'a, 'b: 'a>(
     path: &Path,
     dir: &Path,
@@ -226,7 +225,7 @@ struct Model {
 }
 
 /// The kinds of model, with what only one of them has.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Kind {
     Llama {
         scaling: Option<Llama3Rope>,
@@ -244,7 +243,7 @@ enum Kind {
 
 impl Kind {
     /// llama.cpp's name of the architecture.
-    fn arch(&self) -> &'static str {
+    fn arch(self) -> &'static str {
         match self {
             Kind::Llama { .. } => "llama",
             Kind::Qwen2 => "qwen2",
@@ -253,7 +252,7 @@ impl Kind {
         }
     }
 
-    fn name(&self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
             Kind::Llama { .. } => "Llama",
             Kind::Qwen2 => "Qwen2.5",
@@ -371,12 +370,12 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
     let arch = c.kind.arch();
     // llama.cpp does not load a file without it. These are what transformers
     // takes for a config that does not say.
-    let context = |default| context.map_or(default, |n| n as u64);
-    let (context, rotary) = match &c.kind {
-        Kind::Llama { .. } => (context(2048), c.head),
-        Kind::Qwen2 | Kind::Qwen3 => (context(32768), c.head),
-        Kind::Gemma3 { .. } => (context(gemma3::POSITIONS), c.head),
+    let default = match c.kind {
+        Kind::Llama { .. } => 2048,
+        Kind::Qwen2 | Kind::Qwen3 => 32768,
+        Kind::Gemma3 { .. } => gemma3::POSITIONS,
     };
+    let context = context.map_or(default, |n| n as u64);
     let mut meta = vec![
         ("general.architecture".into(), Value::Str(arch.into())),
         // llama.cpp's `LLAMA_FTYPE_MOSTLY_F16`.
@@ -395,7 +394,7 @@ fn model_meta(c: &Model, context: Option<usize>) -> Result<Metadata, String> {
         ("attention.head_count_kv", Some(c.kv_heads)),
         ("attention.key_length", Some(c.head)),
         ("attention.value_length", Some(c.head)),
-        ("rope.dimension_count", Some(rotary)),
+        ("rope.dimension_count", Some(c.head)),
         ("vocab_size", Some(c.vocab)),
         ("attention.sliding_window", window),
     ];
@@ -502,16 +501,15 @@ fn byte_level_meta(b: ByteLevel, len: usize) -> Result<Metadata, String> {
         Split::Gpt2 { digits: true } => "smollm",
         Split::Qwen2 => "qwen2",
         Split::Llama3 => "llama-bpe",
-        Split::Qwen35 => "qwen35",
         Split::Whole | Split::Metaspace { .. } => {
             return Err(
                 "GGUF export does not support a byte-level BPE without a word split".into(),
             );
         }
-        Split::Groups | Split::Cased | Split::Nemotron3 => {
+        Split::Groups | Split::Qwen35 | Split::Cased | Split::Nemotron3 => {
             return Err(
-                "GGUF export does not support the word split of MiniCPM5, Muse Glimmer and \
-                 Nemotron 3"
+                "GGUF export does not support the word split of MiniCPM5, Qwen 3.5, Muse Glimmer \
+                 and Nemotron 3"
                     .into(),
             );
         }
@@ -674,30 +672,17 @@ struct Want {
     gguf: String,
     /// The shape in Hugging Face's file.
     shape: Vec<usize>,
-    /// The rows of it that the tensor holds, if not all.
-    rows: Option<Range<usize>>,
     order: Option<Order>,
-    change: Change,
+    /// The tensor holds `1 + w` in place of a value `w`.
+    plus_one: bool,
     /// How few bits a value may have.
     finest: Stored,
 }
 
-/// What a tensor holds in place of a value `w` of Hugging Face's.
-#[derive(Clone, Copy, PartialEq)]
-enum Change {
-    None,
-    /// `1 + w`
-    PlusOne,
-}
-
-/// The rows or the columns of a matrix in another order than in Hugging
-/// Face's file.
+/// The rows of a matrix in another order than in Hugging Face's file: for
+/// each one here, which one it is there.
 #[derive(Clone, Debug)]
-struct Order {
-    columns: bool,
-    /// For each one here, which one it is there.
-    from: Vec<usize>,
-}
+struct Order(Vec<usize>);
 
 impl Order {
     /// The `rows` rows of a weight of `heads` heads for llama.cpp's RoPE: row
@@ -707,51 +692,38 @@ impl Order {
     fn rope(rows: usize, heads: usize) -> Order {
         let half = rows / heads / 2;
         let from = (0..rows).map(|r| r - r % (2 * half) + r % (2 * half) / 2 + r % 2 * half);
-        Order {
-            columns: false,
-            from: from.collect(),
-        }
+        Order(from.collect())
     }
 
     /// `x`, in the order of Hugging Face's file, in this one.
     fn apply(&self, x: &[f32]) -> Vec<f32> {
-        let n = self.from.len();
-        match self.columns {
-            true => (x.chunks(n))
-                .flat_map(|row| self.from.iter().map(|&j| row[j]))
-                .collect(),
-            false => {
-                let cols = x.len() / n;
-                let mut out = Vec::with_capacity(x.len());
-                for &i in &self.from {
-                    out.extend_from_slice(&x[i * cols..][..cols]);
-                }
-                out
-            }
+        let cols = x.len() / self.0.len();
+        let mut out = Vec::with_capacity(x.len());
+        for &i in &self.0 {
+            out.extend_from_slice(&x[i * cols..][..cols]);
         }
+        out
     }
 
     /// The other way round from [`Order::apply`].
     fn undo(&self, x: &[f32]) -> Vec<f32> {
-        let mut from = vec![0; self.from.len()];
-        for (i, &j) in self.from.iter().enumerate() {
+        let mut from = vec![0; self.0.len()];
+        for (i, &j) in self.0.iter().enumerate() {
             from[j] = i;
         }
-        let columns = self.columns;
-        Order { columns, from }.apply(x)
+        Order(from).apply(x)
     }
 }
 
-/// The tensors of the GGUF file of the model `c`, from
-/// `tensors`, the model's tensors under Hugging Face's names, which must be
-/// exactly those that the config gives the model and of the shapes it gives
-/// them.
+/// The tensors of the GGUF file of the model `c`, from `tensors`, the
+/// model's tensors under Hugging Face's names, which must be exactly those
+/// that the config gives the model and of the shapes it gives them.
 fn model_tensors<'a, 'b: 'a>(
     c: &Model,
     tensors: &'a [Out<'b>],
     small: Option<&'a Small<'b>>,
 ) -> Result<Vec<Tensor<'a>>, String> {
-    let want = dense_wants(c);
+    let want = wants(c);
     if let Some(t) = tensors
         .iter()
         .find(|t| !want.iter().any(|w| w.hf == t.name))
@@ -772,29 +744,15 @@ fn model_tensors<'a, 'b: 'a>(
                 w.hf, t.shape, w.shape
             ));
         }
-        let mut shape = w.shape;
-        if let Some(rows) = &w.rows {
-            shape[0] = rows.len();
-        }
-        // A convolution of each channel alone has an axis of 1.
-        if shape.len() == 3 && shape[1] == 1 {
-            shape.remove(1);
-        }
-        let width: usize = shape[1..].iter().product();
-        let place = w.rows.map(|r| r.start * width..r.end * width);
         let changed = |t: &'a Out<'b>| -> Values<'a> {
-            let (place, order, change) = (place.clone(), w.order.clone(), w.change);
+            let (order, plus_one) = (w.order.clone(), w.plus_one);
             Box::new(move || {
                 let mut x = (t.data)()?;
-                if let Some(place) = &place {
-                    x = x[place.clone()].to_vec().into();
-                }
                 if let Some(order) = &order {
                     x = order.apply(&x).into();
                 }
-                match change {
-                    Change::None => {}
-                    Change::PlusOne => x.to_mut().iter_mut().for_each(|w| *w += 1.0),
+                if plus_one {
+                    x.to_mut().iter_mut().for_each(|w| *w += 1.0);
                 }
                 Ok(x)
             })
@@ -811,29 +769,31 @@ fn model_tensors<'a, 'b: 'a>(
         };
         out.push(Tensor {
             name: w.gguf,
-            data: Data::Values(changed(t), learned),
-            shape,
+            values: changed(t),
+            learned,
+            shape: w.shape,
             from: w.hf,
             order: w.order,
             finest,
         });
     }
-    if let Kind::Llama { scaling: Some(r) } = &c.kind {
-        let factors = rope_factors(r, c.theta, c.head as usize);
+    if let Kind::Llama { scaling: Some(r) } = c.kind {
+        let factors = rope_factors(&r, c.theta, c.head as usize);
         out.push(Tensor {
             name: "rope_freqs.weight".into(),
             shape: vec![factors.len()],
             from: String::new(),
             order: None,
             finest: Stored::F32,
-            data: Data::Values(Box::new(move || Ok(factors.clone().into())), None),
+            values: Box::new(move || Ok(factors.clone().into())),
+            learned: None,
         });
     }
     Ok(out)
 }
 
-/// The tensors of a model without experts.
-fn dense_wants(c: &Model) -> Vec<Want> {
+/// The tensors that the file of the model `c` has.
+fn wants(c: &Model) -> Vec<Want> {
     let [v, d, h, hs] = [c.vocab, c.hidden, c.mlp, c.head].map(|n| n as usize);
     let (heads, kv_heads) = (c.heads as usize, c.kv_heads as usize);
     let (q, kv) = (heads * hs, kv_heads * hs);
@@ -901,13 +861,9 @@ fn dense_wants(c: &Model) -> Vec<Want> {
             |(hf, gguf, shape, heads): (String, String, Vec<usize>, _)| Want {
                 hf,
                 gguf,
-                rows: None,
                 order: heads.map(|heads| Order::rope(shape[0], heads)),
                 // Gemma's norms, which are its only vectors.
-                change: match gemma3 && shape.len() == 1 {
-                    true => Change::PlusOne,
-                    false => Change::None,
-                },
+                plus_one: gemma3 && shape.len() == 1,
                 finest: match shape.len() {
                     1 => Stored::F32,
                     _ => Stored::Q5_0,
@@ -979,50 +935,47 @@ impl Stored {
 }
 
 /// A tensor to write: its name, its shape with the outermost axis first, its
-/// name in Hugging Face's file and its data.
+/// name in Hugging Face's file and its row-major values.
 struct Tensor<'a> {
     name: String,
     shape: Vec<usize>,
     from: String,
-    /// The order of its rows or columns if it is another one than there.
+    /// The order of its rows if it is another one than there.
     order: Option<Order>,
-    /// How few bits a value may have. [`Tensor::encode`] says how it is
-    /// stored.
+    /// How few bits a value may have. [`Tensor::stored`] says how many it has.
     finest: Stored,
-    data: Data<'a>,
-}
-
-/// What a tensor holds.
-enum Data<'a> {
-    /// Its row-major values and, for a tensor that LoRA adapted in a small
-    /// file, those without what it learned and the `a` of the update.
-    Values(Values<'a>, Option<(Values<'a>, Values<'a>)>),
+    values: Values<'a>,
+    /// For a tensor that LoRA adapted in a small file, its values without what
+    /// LoRA learned and the `a` of the update.
+    learned: Option<(Values<'a>, Values<'a>)>,
 }
 
 impl Tensor<'_> {
-    /// How the tensor is stored and its bytes. A matrix is in blocks if it
-    /// may be and its rows are whole ones: in Q4_0 if that holds the values
+    /// How the tensor with the values `x` is stored. A matrix is in blocks if
+    /// it may be and its rows are whole ones: in Q4_0 if that holds the values
     /// exactly, as those of q4 weights without an update, or else in Q5_0.
     /// See [`Small`].
-    fn encode(
-        &self,
-        values: &Values,
-        learned: &Option<(Values, Values)>,
-    ) -> io::Result<(Stored, Vec<u8>)> {
-        let x = values()?;
-        debug_assert_eq!(x.len(), self.shape.iter().product::<usize>());
+    fn stored(&self, x: &[f32]) -> Stored {
         let cols = self.shape[self.shape.len() - 1];
-        let kind = match self.finest {
+        match self.finest {
             Stored::F32 => Stored::F32,
-            _ if !fits_f16(&x) => Stored::F32,
-            Stored::Q5_0 if cols.is_multiple_of(QBLOCK) => match learned {
-                None if on_q4(&x) => Stored::Q4_0,
+            _ if !fits_f16(x) => Stored::F32,
+            Stored::Q5_0 if cols.is_multiple_of(QBLOCK) => match self.learned {
+                None if on_q4(x) => Stored::Q4_0,
                 _ => Stored::Q5_0,
             },
             _ => Stored::F16,
-        };
+        }
+    }
+
+    /// How the tensor is stored and its bytes, without padding.
+    fn encode(&self) -> io::Result<(Stored, Vec<u8>)> {
+        let x = (self.values)()?;
+        debug_assert_eq!(x.len(), self.shape.iter().product::<usize>());
+        let kind = self.stored(&x);
         if let Stored::Q4_0 | Stored::Q5_0 = kind {
-            let bytes = match learned {
+            let cols = self.shape[self.shape.len() - 1];
+            let bytes = match &self.learned {
                 Some((base, reads)) => Rounding::new(kind, &reads()?, cols).matrix(&x, &base()?),
                 None => Rounding::new(kind, &[], cols).matrix(&x, &x),
             };
@@ -1194,30 +1147,39 @@ fn write(
     meta: &[(String, Value)],
     tensors: &[Tensor],
 ) -> io::Result<Vec<(Stored, u64)>> {
-    // A pipe cannot go back to the header.
-    w.rewind().map_err(|e| match e.kind() {
-        io::ErrorKind::NotSeekable => io::Error::other("a GGUF file goes to a file, not to a pipe"),
-        _ => e,
-    })?;
-    let mut places: Vec<_> = tensors.iter().map(|t| (t.finest, 0)).collect();
-    // How a tensor is stored takes the same place whatever it is.
-    let mut start = header(meta, tensors, &places).len() as u64;
-    w.write_all(&vec![0; start as usize])?;
-    for (t, place) in tensors.iter().zip(&mut places) {
-        let kind = match &t.data {
-            Data::Values(values, learned) => {
-                let (kind, bytes) = t.encode(values, learned)?;
-                w.write_all(&bytes)?;
-                kind
-            }
-        };
-        *place = (kind, start);
-        let size = kind.bytes(t.shape.iter().product());
-        w.write_all(&vec![0; padded(size) - size])?;
-        start += padded(size) as u64;
+    // How a tensor is stored takes the same place in the header whatever it is.
+    let mut kinds: Vec<_> = tensors.iter().map(|t| t.finest).collect();
+    let none: Vec<_> = kinds.iter().map(|&kind| (kind, 0)).collect();
+    let first = header(meta, tensors, &none).len() as u64;
+    let places = |kinds: &[Stored]| {
+        let mut end = first;
+        let all = kinds.iter().zip(tensors).map(|(&kind, t)| {
+            let start = end;
+            end += padded(kind.bytes(t.shape.iter().product())) as u64;
+            (kind, start)
+        });
+        all.collect::<Vec<_>>()
+    };
+    // The header of a file is written again at the end. A pipe does not go
+    // back, so the values are made twice for it.
+    let pipe = w.rewind().is_err();
+    if pipe {
+        for (t, kind) in tensors.iter().zip(&mut kinds) {
+            *kind = t.stored(&(t.values)()?);
+        }
     }
-    w.rewind()?;
-    w.write_all(&header(meta, tensors, &places))?;
+    w.write_all(&header(meta, tensors, &places(&kinds)))?;
+    for (t, kind) in tensors.iter().zip(&mut kinds) {
+        let mut bytes;
+        (*kind, bytes) = t.encode()?;
+        bytes.resize(padded(bytes.len()), 0);
+        w.write_all(&bytes)?;
+    }
+    let places = places(&kinds);
+    if !pipe {
+        w.rewind()?;
+        w.write_all(&header(meta, tensors, &places))?;
+    }
     Ok(places)
 }
 
@@ -1410,10 +1372,8 @@ mod tests {
                 from: String::new(),
                 order: None,
                 finest: Stored::F16,
-                data: Data::Values(
-                    Box::new(|| Ok(vec![1.0, -2.0, 0.5, 0.25, 65504.0, 0.0].into())),
-                    None,
-                ),
+                values: Box::new(|| Ok(vec![1.0, -2.0, 0.5, 0.25, 65504.0, 0.0].into())),
+                learned: None,
             },
             Tensor {
                 name: "v".into(),
@@ -1421,7 +1381,8 @@ mod tests {
                 from: String::new(),
                 order: None,
                 finest: Stored::F32,
-                data: Data::Values(Box::new(|| Ok(vec![0.1, 0.2, 0.3, 0.4, 1e10].into())), None),
+                values: Box::new(|| Ok(vec![0.1, 0.2, 0.3, 0.4, 1e10].into())),
+                learned: None,
             },
         ];
         let mut b = io::Cursor::new(Vec::new());
@@ -1540,12 +1501,14 @@ mod tests {
         read(y) / read(base)
     }
 
+    /// A pipe gets the bytes of the file, also where the values say how a
+    /// tensor is stored.
     #[test]
-    fn a_pipe_is_refused() {
-        struct Pipe;
+    fn a_pipe_gets_the_same_bytes() {
+        struct Pipe(Vec<u8>);
         impl Write for Pipe {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                panic!("a byte went to the pipe")
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0.write(b)
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
@@ -1556,8 +1519,30 @@ mod tests {
                 Err(io::ErrorKind::NotSeekable.into())
             }
         }
-        let e = write(&mut Pipe, &[], &[]).unwrap_err();
-        assert_eq!(e.to_string(), "a GGUF file goes to a file, not to a pipe");
+        let steps: Vec<f32> = (0..32).map(|i| (i % 16) as f32 - 8.0).collect();
+        let scaled = |by: f32| steps.iter().map(|x| x * by + by - 1.0).collect::<Vec<_>>();
+        let tensor = |name: &str, x: Vec<f32>| Tensor {
+            name: name.into(),
+            shape: vec![1, 32],
+            from: String::new(),
+            order: None,
+            finest: Stored::Q5_0,
+            values: Box::new(move || Ok(x.clone().into())),
+            learned: None,
+        };
+        let tensors = [
+            tensor("on the grid", steps.clone()),
+            tensor("off it", scaled(1.1)),
+            tensor("large", scaled(1e5)),
+        ];
+        let (mut file, mut pipe) = (io::Cursor::new(Vec::new()), Pipe(Vec::new()));
+        let places = write(&mut file, &[], &tensors).unwrap();
+        assert_eq!(
+            places.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [Stored::Q4_0, Stored::Q5_0, Stored::F32]
+        );
+        assert_eq!(write(&mut pipe, &[], &tensors).unwrap(), places);
+        assert!(pipe.0 == file.into_inner());
     }
 
     /// The nearest codes undo a small update of q4 weights. Those that
@@ -2065,7 +2050,7 @@ mod tests {
         let list = hf_model([8, 8, 6, 8, 4, 4], false, true);
         let mistral = LLAMA.replace("LlamaForCausalLM", "MistralForCausalLM");
         assert!(error("mistral", &mistral, &list).ends_with(
-            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3, Gemma 3 and Qwen 4 models"
+            "the model is MistralForCausalLM. GGUF export supports Llama, Qwen2.5, Qwen3 and Gemma 3 models"
         ));
         let qwen = LLAMA
             .replace("LlamaForCausalLM", "Qwen2ForCausalLM")

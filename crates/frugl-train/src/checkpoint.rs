@@ -1945,10 +1945,10 @@ impl Trainer {
     /// template of the Hugging Face model in `model`. The params must be
     /// that model's, under its names, or with `merge` its params and LoRA
     /// updates, merged as [`Trainer::write_merged`] merges them. The model
-    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. The
-    /// matrices are f16, or with `small`, the weights that the model was
-    /// trained with, in blocks of 5 or 4 bits per value. Params that are in a
-    /// file are read, merged and written one tensor after another.
+    /// must be a Llama, Qwen2.5, Qwen3 or Gemma 3. The matrices are f16, or
+    /// with `small`, the weights that the model was trained with, in blocks of
+    /// 5 or 4 bits per value. Params that are in a file are read, merged and
+    /// written one tensor after another.
     pub fn write_gguf(
         &self,
         params: &mut Params,
@@ -1957,6 +1957,7 @@ impl Trainer {
         path: &Path,
         small: Option<Weights>,
     ) -> Result<Gguf, String> {
+        self.whole_in_params()?;
         self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
         let updates = match merge {
             true => self.all_updates()?,
