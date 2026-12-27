@@ -1300,3 +1300,18 @@ fn a_small_copy_is_planned_like_the_program() {
     let like = fit_like(&small, &plain).unwrap();
     assert!(like.pieces.is_none() && like.lowered.is_none() && like.quantized.is_none());
 }
+
+/// A convolution has at most 2^60 multiply-adds, so its FLOPs fit.
+#[test]
+fn the_flops_of_a_large_convolution_are_counted() {
+    let flops = |x: [usize; 4], w: [usize; 4], y: [usize; 4]| {
+        let src = format!(
+            "input x: f32{x:?}\ninput w: f32{w:?}\n%x = input(x) : f32{x:?}\n\
+             %w = input(w) : f32{w:?}\n%y = conv2d(%x, %w, stride=1) : f32{y:?}\n\
+             output y = %y\n"
+        );
+        frugl_plan::flops(&text::parse(&src.replace(", ", ",")).unwrap())
+    };
+    let n = 1 << 30;
+    assert_eq!(flops([1, n, 1, 1], [n, n, 1, 1], [1, n, 1, 1]), 1 << 61);
+}
