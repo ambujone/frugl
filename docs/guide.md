@@ -6,6 +6,7 @@
 |---|---|
 | install frugl | [Install](#install) |
 | fine-tune an LLM on your chats | [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) |
+| see what your model will learn from a chat | [See what it learns](see-what-it-learns.md) |
 | train on a spreadsheet, CSV or sorted texts | [Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) |
 | know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
 | run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
@@ -685,6 +686,7 @@ with `--portable-gemm`. There are no other dependencies.
 ```
 frugl check docs/compiler/mlp.fgir
 frugl check examples/gpt2-124m/gpt2.frugl
+frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl
 frugl fmt examples/tiny/tiny.frugl
 frugl lower examples/tiny/tiny.frugl
 frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
