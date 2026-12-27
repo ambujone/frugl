@@ -18,3 +18,14 @@ weights.
 | 6 | Peak memory of the bf16 export against that of a Qwen3 of the same size: random weights, 248,320 tokens, 1,024 channels, 32 layers, 757.7 million params | at most 1.2 times |
 
 q8 and q4 have no mark of their own. They have to load, and `frugl export --check` has to pass.
+
+## The way back: train a Qwen 3.5 from a GGUF file
+
+Written before the first measurement, with SovereignStudio/Krill-0.8B (2026-12-25) and its bf16 file from
+`convert_hf_to_gguf.py`.
+
+1. `frugl new krill.gguf --chat -o new/chat.frugl` gives every tensor of the model's own `model.safetensors`
+   that the program reads, bit for bit in bf16.
+2. The tokenizer that it writes gives the same tokens as the model's own for all rows of `train.jsonl` and
+   `val.jsonl` and for this repo's `docs/guide.md`.
+3. The program trains from those files with the same loss in each of 3 steps as from the model's own.
