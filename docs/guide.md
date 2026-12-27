@@ -3300,8 +3300,8 @@ serving SLM4ALL-v1 at http://127.0.0.1:8080/v1, 4 calls at once, Ctrl-C stops it
 The number before `in all` is the whole process on the CPU: weights, KV cache,
 working memory, kept conversations and the server with its tokenizer, connections and
 requests. Requests that come when all of that is taken wait their turn. One that
-still finds no room after a minute gets a 503 answer that says to send it again, and
-one that never fits gets a 4xx answer that says why. The server goes on.
+finds no room gets a 503 answer that says to send it again, and one that never fits
+gets a 4xx answer that says why. The server goes on.
 
 `--memory` picks the context and how many requests run at once, up to 8. Give 6GB, 12GB
 or whatever your other programs leave.
