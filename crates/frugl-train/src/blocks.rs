@@ -9,7 +9,7 @@
 //! token at a time, and at temperature 0 it is the text of greedy decoding
 //! as long as it fits in the context.
 
-use crate::sample::{Sampling, pick};
+use crate::sample::{Sampling, check_numbers, pick};
 use crate::{Logits, Rng, Trainer};
 
 /// What the model of a program with a `draft` clause gives for a window of
@@ -72,6 +72,7 @@ impl Trainer {
             let mut fed = guesses[..feed.len() - (next - from)].iter();
             loop {
                 let p = row(&rows.next, tokens.len() - 1);
+                check_numbers(&p)?;
                 let g = fed.next();
                 let k = match g {
                     Some(g) => keep(&p, g, s.temperature, &mut rng),
@@ -221,6 +222,47 @@ mod tests {
             // Past the context a block of 8 takes two passes.
             assert_eq!((text.chars().count(), n, passes), (100, 100, 26));
             assert_eq!(run(true), (text, 100, 100));
+        }
+    }
+
+    /// A model that computes NaN for every token.
+    struct Broken(usize);
+
+    impl Predict for Broken {
+        fn logits(&mut self, _: Feed) -> Result<Vec<f64>, String> {
+            unreachable!("blocks read whole windows")
+        }
+
+        fn window(&mut self, _: &[u32]) -> Result<Rows, String> {
+            Ok(Rows {
+                next: vec![f64::NAN; 32 * self.0],
+                guesses: vec![f64::NAN; 32 * self.0],
+                width: self.0,
+            })
+        }
+    }
+
+    /// The text would repeat its first letter.
+    #[test]
+    fn a_model_that_computes_nan_gives_an_error() {
+        let src = include_str!("../../../examples/blocks/blocks.frugl")
+            .replace("const T = 64;", "const T = 32;")
+            .replace(
+                "const B = 16;  const C = 96;  const L = 3;",
+                "const B = 1;  const C = 16;  const L = 1;",
+            );
+        let m = frugl_front::compile(&src).unwrap();
+        let rhymes = include_str!("../../../examples/tiny/rhymes.txt");
+        let t = Trainer::from_texts(&m, &[rhymes, rhymes]).unwrap();
+        for temperature in [0.0, 0.8] {
+            let s = Sampling {
+                prompt: "mary".into(),
+                tokens: 20,
+                temperature,
+                seed: 1,
+            };
+            let e = t.decode_blocks(&s, &mut Broken(t.classes)).unwrap_err();
+            assert!(e.starts_with("the model computes NaN"), "{e}");
         }
     }
 
