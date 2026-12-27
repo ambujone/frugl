@@ -45,7 +45,11 @@ speed of frugl.
 
 ## One Tesla T4, started by the maintainer
 
-At most 40 minutes. A step at 3,000 and at 8,000 tokens, 5 steps or more each.
+At most 65 minutes. A step at 3,000 and at 8,000 tokens, 5 steps or more each.
+
+The limit was 40 minutes until 2026-12-27. It is a limit of the run and no claim,
+and it was changed before anything ran on a GPU: loading and compiling left too
+little time for the steps. The marks below did not change.
 
 | Mark | Result |
 |---|---|
