@@ -8,10 +8,14 @@ use std::collections::HashMap;
 /// The most characters of an answer that is a label.
 pub const LABEL: usize = 40;
 
-/// What the user asks, with the chat before it.
+/// What the user asks, with the chat before it and the names of its pictures.
 pub fn question(messages: &[Message]) -> String {
     let chat = messages.iter().filter(|m| m.role != Role::System);
-    let chat: Vec<&str> = chat.map(|m| m.content.as_str()).collect();
+    let parts = |m: &'_ Message| {
+        let pictures = m.pictures.iter().map(|p| p.1.clone());
+        pictures.chain([m.content.clone()]).collect::<Vec<_>>()
+    };
+    let chat: Vec<String> = chat.flat_map(parts).collect();
     chat.join("\n")
 }
 

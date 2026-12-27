@@ -13,23 +13,24 @@ mod words;
 
 use crate::datafile::{one_line, shared_system};
 use crate::help::unknown_option;
-use crate::options::{Backend, Common, check_output, check_writable};
+use crate::options::{Backend, Common, check_output, check_writable, parse_image_tokens};
 use crate::predict::Texts;
 use crate::program::program_dir;
 use crate::right::{label_tokens, meaning, question, reply_tokens, shown};
-use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
+use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, reply_to_pictures, with_logits};
 use crate::train::{chat_command, saved_command};
 use crate::{file_error, folder, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::{
-    Chats, Conversation, End, Message, Params, Role, RunOptions, Source, Stop, Template,
-    TokenSampling, Trainer, Weights, last_learned, question_and_answer,
+    Chats, Conversation, End, Message, Params, Picture, Placed, Role, RunOptions, Sampled, Source,
+    Stop, Template, TokenSampling, Trainer, Weights, last_learned, question_and_answer,
 };
 use page::{Facts, Measured, Page};
 use report::{Report, Row};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The most batches of held-out text whose loss is taken.
@@ -116,11 +117,7 @@ pub fn can_score(t: &Trainer, m: &Module) -> bool {
             let Some(Source::Chats(asked)) = test.or(Some(&t.sources[0].1)) else {
                 return false;
             };
-            // It asks only about text.
-            let all = train.conversations.iter().chain(&asked.conversations);
-            let mut messages = all.flat_map(|c| &c.messages);
             !train.conversations.is_empty()
-                && messages.all(|m| m.pictures.is_empty())
                 && pairs_of(&asked.conversations, Path::new(&asked.file)).is_ok()
         }
         (Source::Tokens(_), Some(Source::Tokens(text))) => {
@@ -203,6 +200,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             }
             "--sort" => sort = Some(rest.next().ok_or("--sort needs a file of new texts")?),
             "--text" => text = Some(rest.next().ok_or("--text needs the name of a column")?),
+            "--image-tokens" => o.image_tokens = parse_image_tokens(rest.next())?,
             // The answers are the most likely ones to the questions.
             "--temperature" | "--prompt" => return Err(unknown_option("score", a)),
             _ if o.parse(a, &mut rest)? => {}
@@ -622,14 +620,17 @@ struct Questions {
     most: usize,
     /// Those that are asked.
     prompts: Vec<TokenSampling>,
+    /// The pictures of each of these, or none if no question has one.
+    pictures: Vec<Vec<Placed>>,
 }
 
 impl Questions {
     /// Those of `chats`, the conversations of the file `path`, for the model
-    /// of `t` with the chat template `template`. With `sure` the model says how
-    /// likely each answer is.
+    /// of `t` with the chat template `template`. `see` reads a picture file.
+    /// With `sure` the model says how likely each answer is.
     fn new(
         t: &Trainer,
+        mut see: impl FnMut(&Path) -> Result<(Arc<Picture>, bool), String>,
         template: &Template,
         path: &Path,
         chats: Vec<Conversation>,
@@ -639,13 +640,18 @@ impl Questions {
         let pairs = pairs_of(&chats, path)?;
         let context = t.shape[1];
         let stops = template.stops(tk)?;
-        let (mut prompts, mut skipped) = (Vec::new(), Vec::new());
+        let (mut prompts, mut pictures, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
         let (mut longest, mut most) = (0, 0);
         let encoder = tk.encoder();
+        let dir = path.parent().unwrap_or(Path::new(""));
         for (c, pair) in chats.iter().zip(&pairs) {
             let at = |e: String| format!("{}:{}: {e}", path.display(), c.line);
             let (_, messages) = last_learned(&c.messages).ok_or_else(|| at("no answer".into()))?;
             let (prompt, _) = template.tokens(tk, messages, &[], true).map_err(at)?;
+            let files = messages.iter().flat_map(|m| &m.pictures);
+            let seen: Result<Vec<_>, _> = files.map(|(_, f)| Ok(see(&dir.join(f))?.0)).collect();
+            let seen = seen.map_err(at)?;
+            let (prompt, placed) = template.place(tk, prompt, &seen).map_err(at)?;
             let encoded = encoder.encode(pair.right.trim());
             let answer = encoded
                 .map_err(|c| at(format!("the tokenizer has no token for {c:?}")))?
@@ -665,13 +671,18 @@ impl Questions {
             }
             longest = longest.max(answer);
             prompts.push(Some(prompt));
+            pictures.push(placed);
         }
         let rights: Vec<&str> = pairs.iter().map(|p| p.right.as_str()).collect();
         let tokens = match report::labels(&[], &rights) {
             true => label_tokens(longest),
             false => reply_tokens(longest),
         };
+        if pictures.iter().all(Vec::is_empty) {
+            pictures.clear();
+        }
         Ok(Questions {
+            pictures,
             asked: prompts.iter().map(Option::is_some).collect(),
             prompts: (prompts.into_iter().flatten())
                 .map(|prompt| TokenSampling {
@@ -728,7 +739,7 @@ impl Questions {
         let mut progress = Progress::new(what, all.len());
         let rows = all.len().min(SAMPLE_ROWS);
         let (mut last, mut late) = (Instant::now(), false);
-        let asked = reply_rows(o, t, params, weights, rows, all, |group| {
+        let each = |group: Vec<Sampled>| {
             progress.add(group.len());
             for r in group {
                 let prompt = &all[replies.len()].prompt;
@@ -754,7 +765,11 @@ impl Questions {
                 true => Err("out of time".into()),
                 false => Ok(()),
             }
-        });
+        };
+        let asked = match self.pictures.is_empty() {
+            true => reply_rows(o, t, params, weights, rows, all, each),
+            false => reply_to_pictures(o, t, params, weights, all.iter().zip(&self.pictures), each),
+        };
         // A time that is up needs no measure of it.
         let time = match late {
             true => Duration::ZERO,
@@ -764,7 +779,10 @@ impl Questions {
             texts: replies,
             sure,
             time,
-            at_once: if t.in_turn() { 1 } else { rows },
+            at_once: match t.in_turn() || !self.pictures.is_empty() {
+                true => 1,
+                false => rows,
+            },
         })
     }
 }
@@ -977,7 +995,14 @@ fn score_chats(
     // The page is about the answers that the model writes, so it is also as
     // sure of these.
     let sure = opts.page.is_some();
-    let questions = Questions::new(&t, &template, asked, chats, sure)?;
+    let look = o.look(m, program_dir(files.program));
+    let questions = Questions::new(&t, look, &template, asked, chats, sure)?;
+    if opts.wrong.is_some() && !sure && !questions.pictures.is_empty() {
+        return Err(format!(
+            "--wrong sorts texts, and the questions of {} are about pictures. Leave out --wrong",
+            asked.display()
+        ));
+    }
     // A file may have examples that show no answer to a question.
     let train: Vec<Pair> = (train_chats.iter())
         .filter_map(|c| pairs_of(std::slice::from_ref(c), &files.train).ok()?.pop())
@@ -1169,6 +1194,7 @@ fn by_last(
     let mut old = Common::new();
     (old.backend, old.own_kernels, old.weights) = (o.backend, o.own_kernels, o.weights);
     (old.portable, old.gemm) = (o.portable, o.gemm);
+    old.image_tokens = o.image_tokens;
     old.load = Some(&load);
     old.tokenizer = Some(&beside);
     old.temperature = 0.0;
@@ -1181,7 +1207,8 @@ fn by_last(
         .collect();
     let mut keep = new.iter();
     asked.retain(|_| keep.next() == Some(&true));
-    let questions = Questions::new(&t, &template, path, asked, false)?;
+    let look = old.look(&m, program_dir(&program));
+    let questions = Questions::new(&t, look, &template, path, asked, false)?;
     let params = open_params(&t, &load)?;
     let all = (usize::MAX, None);
     let given = questions.ask(&old, &t, params, old.sampling_weights(&m), LAST, all)?;
@@ -1244,7 +1271,8 @@ pub fn exported(
     // From all over the file, which may be sorted by its answers.
     frugl_train::Rng(0).shuffle(&mut chats);
     chats.truncate(ASKED);
-    let questions = Questions::new(&t, &template, asked, chats, false)?;
+    let look = o.look(m, program_dir(path));
+    let questions = Questions::new(&t, look, &template, asked, chats, false)?;
     left += questions.skipped.len();
     let n = questions.prompts.len();
     if n == 0 {
