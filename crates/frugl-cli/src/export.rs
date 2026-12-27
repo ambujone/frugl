@@ -55,6 +55,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         }
     }
     let load = o.loaded("export")?;
+    crate::interrupt::leave_no_half();
     if let Some(dir) = torch {
         let named = modelfile.is_some() || system.is_some() || check.is_some();
         if out.is_some() || hf || merge || gguf || ollama || bf16.is_some() || named {

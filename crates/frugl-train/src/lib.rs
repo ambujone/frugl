@@ -136,6 +136,8 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(unix)]
+use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -775,6 +777,40 @@ pub fn has_second_name(path: &Path) -> bool {
     }
 }
 
+/// The name of the temporary file that a [`write_file`] writes now, or null.
+/// Who takes it out owns it.
+#[cfg(unix)]
+static HALF: AtomicPtr<std::ffi::c_char> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Puts the name `tmp` in [`HALF`], or null, and frees the one that was there.
+#[cfg(unix)]
+fn half(tmp: Option<&Path>) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let name = tmp.and_then(|t| CString::new(t.as_os_str().as_bytes()).ok());
+    let old = HALF.swap(
+        name.map_or(std::ptr::null_mut(), CString::into_raw),
+        Ordering::AcqRel,
+    );
+    if !old.is_null() {
+        // SAFETY: only this function puts pointers there, from `into_raw`.
+        drop(unsafe { CString::from_raw(old) });
+    }
+}
+
+/// Removes the file that a write has only begun, as the process is about to
+/// end. A signal handler may call this.
+#[cfg(unix)]
+pub fn remove_half() {
+    unsafe extern "C" {
+        fn unlink(path: *const std::ffi::c_char) -> std::ffi::c_int;
+    }
+    let tmp = HALF.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    if !tmp.is_null() {
+        // SAFETY: the name ends with a 0 and nobody frees it any more.
+        unsafe { unlink(tmp) };
+    }
+}
+
 /// [`write_file`], which puts the kind of an error of the system in `kind`.
 /// A link at `path` gives way to the file unless `follow` is set.
 fn write_new(
@@ -800,6 +836,8 @@ fn write_new(
         false => path.to_path_buf(),
     };
     let (tmp, file) = new_beside(path, ".tmp-").map_err(io)?;
+    #[cfg(unix)]
+    half(Some(&tmp));
     let replaces = path.exists();
     let written = (|| {
         // Not every file system has modes, so this may fail.
@@ -824,6 +862,8 @@ fn write_new(
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+    #[cfg(unix)]
+    half(None);
     written
 }
 

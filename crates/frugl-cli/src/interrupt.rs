@@ -168,6 +168,25 @@ pub fn catch() -> &'static AtomicBool {
     &PRESSED
 }
 
+/// From now on Ctrl-C, `kill` and a closed terminal remove the file that a
+/// write has only begun, which can be as large as a model, and end the process.
+#[cfg(unix)]
+pub fn leave_no_half() {
+    extern "C" fn pressed(sig: i32) {
+        frugl_train::remove_half();
+        // SAFETY: a signal handler may call both, which are the C library's.
+        unsafe {
+            sys::signal(sig, sys::SIG_DFL);
+            sys::raise(sig);
+        }
+    }
+    let handler: extern "C" fn(i32) = pressed;
+    sys::on_end(handler as usize);
+}
+
+#[cfg(windows)]
+pub fn leave_no_half() {}
+
 /// Ends the process and its compilers at once with success, whatever its
 /// threads do.
 pub fn exit_well() -> ! {
