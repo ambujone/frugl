@@ -25,3 +25,18 @@ Everything here runs on a processor. No time from it is published.
   experts on a real GPU.
 - If transformers itself has a loss near 9 on these rows, then the loss is that
   of the model and the text and not a fault of frugl. This is a STOP too.
+
+## After d: the model itself starts near 9
+
+Written on 2026-12-27 after d gave the loss of all 49 layers in transformers
+(8.81 in bf16) and before the two measurements below.
+
+- **The log of the T4.** Step 1 has a loss from before any update, 9.7487 on
+  one row. transformers with the same row in q4 has to be within 0.5 of it.
+  Steps 2 to 10 have a loss after updates. A step far above the loss of the
+  untrained model on its row is an effect of the training and not of the files.
+- **An empty think block.** Flint starts each reply with `<think>`. The 4 rows
+  with `<think></think>` before the reply, which does not count for the loss, go
+  through the same 49 layers. frugl writes that block for other models that
+  think. It is worth a change of the format only if the loss falls by 2 or
+  more, and then a GPU run has to show that training gains from it.
