@@ -45,3 +45,18 @@ fn a_large_i32_is_exact() {
     let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
     assert!(gpu.pipelines.concat().contains("i32(16777217)"));
 }
+
+/// The `i32(x)` of WGSL gives any number for NaN and never the largest i32.
+#[test]
+fn a_float_becomes_an_i32_as_in_c() {
+    let src = "input a: f32[2]\n%a = input(a) : f32[2]\n%i = cast(%a) : i32[2]\n\
+               %y = cast(%i) : f32[2]\noutput y = %y\n";
+    let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
+    let gpu = emit(&p, &plan.layout).unwrap_or_else(|e| panic!("{}", e.what));
+    let text = gpu.pipelines.concat();
+    let main = &text[text.find("fn main").unwrap()..];
+    assert!(
+        main.contains("frugl_int(r") && main.contains("= f32(r"),
+        "{main}"
+    );
+}
