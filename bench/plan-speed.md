@@ -34,3 +34,24 @@ median.
 
 A missed mark 1 or 2 ends the sentence "Your 4B model starts to train five seconds after you press
 Enter". It does not end the code. A missed mark 3 ends the change that caused it.
+
+## The result
+
+Measured on 2026-12-27 on one Linux computer with 4 cores. The numbers say how many times faster than
+main at `cdea77f9` a plan is ready.
+
+| Plan | Times as fast as main |
+|---|---|
+| Dory 2.0 4B full 1k | 3.9 |
+| Dory 2.0 4B lora 4k | 3.4 |
+| Dory 2.0 4B lora 8k | 2.9 |
+| Dory 2.0 4B lora 1k | 1.7 |
+| Nano 4B lora 1k and 4k | 1.3 and 1.7 |
+| the nine Qwen3 plans | 1.0 to 1.3 |
+
+1. Missed: 1.7 to 3.9 times in place of 5.
+2. Passed.
+3. Passed: 332 plans of the table and of all examples, none differs.
+4. Passed: one clippy lint in the tests of `quantized.rs` fails on main too.
+
+The sentence is not used.
