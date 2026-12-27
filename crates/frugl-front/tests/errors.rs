@@ -2670,7 +2670,7 @@ fn the_place_and_the_advice_are_right() {
         (
             "fn f(x: f32[2]) -> f32[2] { return silu(x); }",
             (1, 36),
-            "unknown function `silu`, write `x / (1.0 + exp(-x))`",
+            "unknown function `silu`, write `x / (1.0 + exp(min(-x, 80.0)))`",
         ),
         // A part of an axis and two joined ones do not have its size.
         (
@@ -2744,7 +2744,10 @@ fn hints_say_what_to_write_for_this_call() {
     for (body, write) in [
         ("relu(x @ w)", "max(x @ w, 0.0)"),
         ("F.relu(x + 1.0)", "max(x + 1.0, 0.0)"),
-        ("(x @ w).sigmoid()", "1.0 / (1.0 + exp(-(x @ w)))"),
+        (
+            "(x @ w).sigmoid()",
+            "1.0 / (1.0 + exp(min(-(x @ w), 80.0)))",
+        ),
         ("matmul(x + 1.0, w)", "(x + 1.0) @ w"),
         ("pow(x + b, 2)", "(x + b) ** 2"),
         ("square(x + b)", "(x + b) ** 2"),
@@ -2896,7 +2899,7 @@ fn a_repaired_line_compiles() {
         ("torch.matmul(x, w)", "x @ w"),
         (
             "x * torch.sigmoid(x + x)",
-            "x * (1.0 / (1.0 + exp(-(x + x))))",
+            "x * (1.0 / (1.0 + exp(min(-(x + x), 80.0))))",
         ),
         (
             "where(x == relu(x), x, 0.0)",
@@ -2940,12 +2943,18 @@ fn a_repaired_line_compiles() {
             "x + F.leaky_relu(x @ w)",
             "x + where(x @ w > 0.0, x @ w, 0.01 * (x @ w))",
         ),
-        ("F.elu(x)", "where(x > 0.0, x, exp(min(x, 0.0)) - 1.0)"),
+        (
+            "F.elu(x)",
+            "where(x > 0.0, x, exp(where(x > 0.0, 0.0, x)) - 1.0)",
+        ),
         (
             "2.0 * F.mish(x)",
             "2.0 * (x * tanh(max(x, 0.0) + log(1.0 + exp(-abs(x)))))",
         ),
-        ("1.0 - nn.swish(x)", "1.0 - (x / (1.0 + exp(-x)))"),
+        (
+            "1.0 - nn.swish(x)",
+            "1.0 - (x / (1.0 + exp(min(-x, 80.0))))",
+        ),
     ] {
         let line = |v: &str| format!("let y = {v};");
         let src = |l: &str| {
