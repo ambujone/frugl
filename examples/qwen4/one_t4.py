@@ -44,7 +44,7 @@ KNOWN, NEAR = math.log(8.5368), 0.25  # Unsloth's perplexity of the model on Wik
 FACTS = [
     ("What is the capital of France?", "paris"),
     ("Which planet is known as the Red Planet?", "mars"),
-    ("What is the chemical symbol for gold?", "au"),
+    ("What is the capital of Japan?", "tokyo"),
     ("Who wrote Romeo and Juliet?", "shakespeare"),
     ("What is 17 plus 25?", "42"),
     ("What is the largest ocean on Earth?", "pacific"),
