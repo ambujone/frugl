@@ -28,7 +28,7 @@ model DeepSeek {
 fn rms[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {
   return x * rsqrt(mean(x * x, -1, keep) + 1e-6) * w;
 }
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 1.0 / (1.0 + exp(-x)); }
+fn sigmoid[..S](x: f32[..S]) -> f32[..S] { return 1.0 / (1.0 + exp(min(-x, 80.0))); }
 fn silu[..S](x: f32[..S]) -> f32[..S] { return x * sigmoid(x); }
 
 fn rope_pairs[N](x: f32[B, N, T, ROPE], ct: f32[T, R], st: f32[T, R]) -> f32[B, N, T, ROPE] {
