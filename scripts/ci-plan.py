@@ -40,6 +40,7 @@ CRATES = {
     "frugl-codegen-c": True,
     "frugl-codegen-cuda": False,
     "frugl-codegen-metal": True,
+    "frugl-codegen-wgsl": False,
     "frugl-front": False,
     "frugl-image": False,
     "frugl-interp": True,
