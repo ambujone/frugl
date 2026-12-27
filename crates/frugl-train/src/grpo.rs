@@ -372,6 +372,7 @@ impl Trainer {
                 temperature: g.temperature,
                 seed,
                 stops: self.stops.clone(),
+                logprob: false,
             })
             .collect();
         let mut out = Vec::with_capacity(s.len());
@@ -586,6 +587,7 @@ mod tests {
         let long = |stop| Sampled {
             tokens: (10..10 + budget as u32 - u32::from(stop != Stop::Length)).collect(),
             stop,
+            logprob: 0.0,
         };
         for reply in [long(Stop::Length), long(Stop::Token(0))] {
             let b = batch_of(
@@ -931,6 +933,7 @@ mod tests {
         let reply = |tokens: &[u32]| Sampled {
             tokens: tokens.to_vec(),
             stop: Stop::Token(1),
+            logprob: 0.0,
         };
         let groups = [
             (

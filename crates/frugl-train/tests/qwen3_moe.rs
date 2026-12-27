@@ -198,6 +198,7 @@ fn matches_transformers(
             temperature: 0.0,
             seed: 0,
             stops: Vec::new(),
+            logprob: false,
         })
         .collect();
     let mut texts: Vec<Vec<u32>> = Vec::new();
