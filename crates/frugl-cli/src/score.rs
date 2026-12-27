@@ -1168,25 +1168,53 @@ fn questions(pairs: &[Pair]) -> Vec<(&str, String)> {
         .collect()
 }
 
+/// What counting words does with questions before a training.
+#[derive(PartialEq, Debug)]
+pub struct ByWords {
+    pub right: usize,
+    pub of: usize,
+    /// A right label, the wrong one that it gives and how often, for those that
+    /// come more than once. The most frequent are first.
+    pub mixed: Vec<(String, String, usize)>,
+}
+
 /// How many questions of `val` counting words gets right after it learned from
 /// `train`, and how many there are. Both are the text of a file of
 /// conversations. It is the count that `frugl score` gives for the same files.
 /// `None` if the answers are not a few that come again, if a row has tools or
 /// if it would take too long.
-pub fn by_words(train: &str, val: &str) -> Option<(usize, usize)> {
+pub fn by_words(train: &str, val: &str) -> Option<ByWords> {
     let pairs = |text: &str| {
         let chats = frugl_train::parse_chats(text.as_bytes()).ok()?;
         pairs_of(&chats, Path::new("")).ok()
     };
     let (train, val) = (pairs(train)?, pairs(val)?);
-    if !report::few(&rights(&train), &rights(&val)) {
+    let (learned, right) = (rights(&train), rights(&val));
+    if !report::few(&learned, &right) {
         return None;
     }
+    // Labels are named as the file has them.
+    let names: HashMap<String, &str> = (right.iter().chain(&learned))
+        .map(|l| (meaning(l), *l))
+        .collect();
     let val = questions(&val);
     let asked: Vec<&str> = val.iter().map(|q| q.0).collect();
     let given = words::sort(&questions(&train), &asked)?;
     let right = given.iter().zip(&val).filter(|(g, q)| g.0 == q.1).count();
-    Some((right, val.len()))
+    let mut times: std::collections::BTreeMap<_, usize> = Default::default();
+    for (g, q) in given.iter().zip(&val).filter(|(g, q)| g.0 != q.1) {
+        *times.entry((names[&q.1], names[&g.0])).or_default() += 1;
+    }
+    let mut mixed: Vec<(String, String, usize)> = (times.into_iter())
+        .filter(|m| m.1 > 1)
+        .map(|((right, given), n)| (right.into(), given.into(), n))
+        .collect();
+    mixed.sort_by_key(|m| std::cmp::Reverse(m.2));
+    Some(ByWords {
+        right,
+        of: val.len(),
+        mixed,
+    })
 }
 
 /// Writes the JSON lines `rows` to `out`. The report and the notes go on in the
@@ -1544,7 +1572,18 @@ mod tests {
             ("rain or snow", "weather"),
             ("play in the sun", "weather"),
         ];
-        assert_eq!(by_words(&file(&train), &file(&val)), Some((2, 3)));
+        let words = by_words(&file(&train), &file(&val)).unwrap();
+        assert_eq!((words.right, words.of), (2, 3));
+        assert!(words.mixed.is_empty());
+        // The same mistake twice shows two labels that are hard to tell apart.
+        let again = [
+            &val[..],
+            &[("play the jazz", "weather"), ("a drums song", "music")],
+        ]
+        .concat();
+        let words = by_words(&file(&train), &file(&again)).unwrap();
+        let mixed = ("weather".to_string(), "music".to_string(), 2);
+        assert_eq!((words.right, words.of, words.mixed), (3, 5, vec![mixed]));
         // Answers that all differ are nothing to pick from.
         let free = train.map(|(q, _)| (q, q));
         assert_eq!(by_words(&file(&free), &file(&val)), None);
