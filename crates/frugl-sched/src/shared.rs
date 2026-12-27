@@ -24,6 +24,7 @@ use crate::schedule::is_view;
 use crate::{BufKind, BufferId, Gemm, Kernel, KernelBody, KernelProgram};
 use frugl_ir::{DType, Graph, Node, NodeId, Op, Phase};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::discriminant;
 use std::sync::Arc;
 
@@ -128,21 +129,37 @@ struct Values {
 
 impl Values {
     fn of(g: &Graph) -> Values {
-        // The nodes with a number of their own by their op and arguments.
-        let mut known: HashMap<_, Vec<(usize, &Node)>> = HashMap::new();
+        fn args<'a>(n: &'a Node, number: &'a [usize]) -> impl Iterator<Item = usize> {
+            n.args.iter().map(|a| number[a.index()])
+        }
+        // The last node with a number of its own for each hash of an op and its
+        // arguments, and the one before each of them with the same hash.
+        let mut last: HashMap<u64, usize> = HashMap::new();
+        let mut before: Vec<Option<usize>> = vec![None; g.nodes.len()];
         let mut number: Vec<usize> = Vec::with_capacity(g.nodes.len());
         let mut count = 0;
-        for n in &g.nodes {
-            let args: Vec<usize> = n.args.iter().map(|a| number[a.index()]).collect();
-            let alike = known.entry((discriminant(&n.op), args)).or_default();
-            let same = |m: &Node| match (&n.op, &m.op) {
-                (Op::Const(a), Op::Const(b)) => a.to_bits() == b.to_bits() && n.ty == m.ty,
-                (a, b) => a == b && n.ty == m.ty,
+        for (i, n) in g.nodes.iter().enumerate() {
+            let mut h = DefaultHasher::new();
+            discriminant(&n.op).hash(&mut h);
+            args(n, &number).for_each(|a| h.write_usize(a));
+            let same = |m: &Node| {
+                args(n, &number).eq(args(m, &number))
+                    && n.ty == m.ty
+                    && match (&n.op, &m.op) {
+                        (Op::Const(a), Op::Const(b)) => a.to_bits() == b.to_bits(),
+                        (a, b) => a == b,
+                    }
             };
-            number.push(match alike.iter().find(|(_, m)| same(m)) {
-                Some((i, _)) => *i,
+            let first = last.entry(h.finish()).or_insert(i);
+            let mut alike = (*first != i).then_some(*first);
+            while let Some(m) = alike.filter(|&m| !same(&g.nodes[m])) {
+                alike = before[m];
+            }
+            number.push(match alike {
+                Some(m) => number[m],
                 None => {
-                    alike.push((count, n));
+                    before[i] = (*first != i).then_some(*first);
+                    *first = i;
                     count += 1;
                     count - 1
                 }

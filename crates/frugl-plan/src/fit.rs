@@ -1311,10 +1311,9 @@ impl<'a> Planner<'a> {
         }
         let close = each(&new, |&(k, activations)| {
             let p = &self.plans[k];
-            let step = self.step(p.pieces).0;
             let bound = self.bounds[p.pieces as usize].as_ref();
             let bound = bound.expect("the bound of its step is made");
-            bound.close(step, &p.marks, &p.twice, activations, self.target)
+            bound.close(&p.marks, &p.twice, activations, self.target)
         });
         self.close.extend(new.into_iter().zip(close));
     }

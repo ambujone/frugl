@@ -3,7 +3,7 @@
 
 use crate::live::aligned;
 use crate::lower::lower;
-use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped};
+use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped, without_scope};
 use frugl_ir::{DType, Graph, NodeId, Op, Phase};
 use frugl_sched::{REACH, Target, Values, by_frozen, in_f16, in_parts, never_in_parts, values};
 
@@ -16,6 +16,8 @@ use frugl_sched::{REACH, Target, Values, by_frozen, in_f16, in_parts, never_in_p
 /// updates may move further back. On CUDA a kernel that runs one thread per
 /// element may move forward, past at most [`REACH`] nodes.
 pub(crate) struct Bound {
+    /// The original step, for [`Bound::close`], which copies its nodes.
+    step: Graph,
     /// The step without recomputation.
     g: Graph,
     /// The node of the original step that each node is.
@@ -64,22 +66,33 @@ impl Bound {
         if target.cuda() {
             by_frozen(&g).for_each(|x| half[x] = true);
         }
-        Bound::of(g, &map, half, never, target)
+        let nodes = step.nodes.iter().map(without_scope).collect();
+        Bound {
+            step: Graph {
+                nodes,
+                params: step.params.clone(),
+                states: step.states.clone(),
+                inputs: step.inputs.clone(),
+                scalars: step.scalars.clone(),
+                outputs: step.outputs.clone(),
+                updates: step.updates.clone(),
+            },
+            ..Bound::of(g, &map, half, never, target)
+        }
     }
 
     /// The least transient bytes that [`Bound::transient`] bounds, found from
-    /// the graph of the plan itself. This `step` is the one that `self` is of.
-    /// It takes longer and comes closer, as it knows which values of the plan
-    /// have a buffer and which kernel reads them.
+    /// the graph of the plan itself. It takes longer and comes closer, as it
+    /// knows which values of the plan have a buffer and which kernel reads
+    /// them.
     pub fn close(
         &self,
-        step: &Graph,
         marks: &[bool],
         twice: &[bool],
         activations: Option<DType>,
         target: Target,
     ) -> u64 {
-        let (mut g, mut map) = rewrite_mapped(step, marks, twice, target);
+        let (mut g, mut map) = rewrite_mapped(&self.step, marks, twice, target);
         if let Some(dtype) = activations {
             let (low, _, new) = lower(&g, dtype);
             for n in &mut map {
@@ -178,6 +191,7 @@ impl Bound {
             parts[a] |= parts[i];
         }
         Bound {
+            step: Graph::default(),
             node,
             forward,
             own,
