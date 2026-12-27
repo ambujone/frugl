@@ -7,6 +7,7 @@
   6   8 frugl-cli::bin/frugl plan::tests::a_step_is_checked_against_the_free_memory
   3   6 frugl-cli::bin/frugl plan::tests::two_gpus_wait_for_weights_or_split_the_layers
   2   5 frugl-cli::bin/frugl serve::tests::random_clients_get_the_replies_of_a_server_of_their_own
+  5   7 frugl-cli::bin/frugl together::tests::strangers_do_not_join
  17  12 frugl-cli::cli a_download_goes_on_from_the_same_commit
   8   0 frugl-cli::cli a_downloaded_model_needs_no_internet
  10  11 frugl-cli::cli a_grpo_run_goes_on_from_its_checkpoint
@@ -75,6 +76,8 @@
  17  13 frugl-cli::seal a_text_that_changes_during_the_run_is_refused
  47   0 frugl-cli::seal the_overnight_example_trains_the_honest_edits_and_refuses_the_cheats
  15  10 frugl-cli::seal the_pages_quote_real_runs
+  4   5 frugl-cli::together both_go_on_if_a_message_is_broken
+  7  14 frugl-cli::together the_run_goes_on_if_one_is_killed
  20   1 frugl-cli::web a_model_from_a_file_with_frozen_params_goes_on_after_a_load
  21   1 frugl-cli::web a_model_goes_on_after_a_load_as_if_it_had_never_stopped
  19   0 frugl-cli::web the_browser_and_the_native_step_agree
@@ -129,6 +132,10 @@
  24   0 frugl-train grpo::tests::replies_drawn_a_few_at_a_time_train_the_same
  13  16 frugl-train grpo::tests::the_smallest_budget_of_a_run_holds_a_reply_and_the_text
   3   4 frugl-train guide::tests::tools_that_are_too_large_take_any_arguments
+  3   6 frugl-train native::pair::tests::a_computer_that_leaves_changes_nothing
+  2   5 frugl-train native::pair::tests::computers_with_other_files_train_nothing
+ 16  19 frugl-train native::pair::tests::two_computers_train_as_one
+  5   6 frugl-train native::pair::tests::two_computers_with_gpus_train_as_one
   6   4 frugl-train native::tests::a_failed_queued_step_fails_the_run
   4   3 frugl-train native::tests::a_kept_step_that_does_not_load_compiles_again
   9   8 frugl-train native::tests::a_look_for_nan_uploads_nothing
