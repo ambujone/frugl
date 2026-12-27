@@ -1,0 +1,33 @@
+// Warns before a machine fails from six readings of its sensors. data.py
+// writes the two files.
+const B = 64;                  // readings in a batch
+const F = 6;                   // sensors
+const H = 32;
+
+model Machine {
+  param in_w:  f32[H, F] = normal(sqrt(2.0 / F));
+  param in_b:  f32[H]    = zeros;
+  param mid_w: f32[H, H] = normal(sqrt(2.0 / H));
+  param mid_b: f32[H]    = zeros;
+  param out_w: f32[2, H] = zeros;
+  param out_b: f32[2]    = zeros;
+}
+
+fn relu[..N](x: f32[..N]) -> f32[..N] { return max(x, 0.0); }
+
+// Two scores: runs on and fails.
+fn forward(m: Machine, x: f32[B, F]) -> f32[B, 2] {
+  let h = relu(linear(x, m.in_w) + m.in_b);
+  let h = relu(linear(h, m.mid_w) + m.mid_b);
+  return linear(h, m.out_w) + m.out_b;
+}
+
+train machine {
+  model     Machine;
+  data      train = columns("train.safetensors"), test = columns("test.safetensors");
+  batch     x: f32[B, F], label: i32[B];
+  loss      mean(cross_entropy(forward(model, batch.x), batch.label));
+  optimizer AdamW(lr = 2e-3, wd = 0.01);
+  steps     4000;
+  eval      every 1000 on test batches 31;
+}

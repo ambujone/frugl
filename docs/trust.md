@@ -87,6 +87,10 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   losses stay within 1e-5 of those of the native C step and its params within
   1e-4. CI builds the WebAssembly file of the web page and checks the memory
   plans of the published one against stored answers.
+- **A microcontroller.** The C of `frugl build --target c` gives the bits of the
+  interpreter for 100 inputs of each test model, on this computer and on a
+  Cortex-M33 in QEMU where it is installed. The three models in
+  `examples/chip` also do on the ESP32-S3 of Espressif's QEMU.
 - **Real models.** CI compares small made-up models with stored answers from
   Hugging Face transformers. It also fine-tunes a small Qwen3, Llama, Qwen2,
   Gemma 3 and Qwen3 mixture of experts for 300 steps. With LoRA the losses stay
