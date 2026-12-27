@@ -2456,7 +2456,6 @@ impl<'t> Dialog<'t> {
                 return Ok(dropped);
             }
             if dropped + 1 == self.messages.len() {
-                self.messages.pop();
                 return Err(format!(
                     "the message takes {} tokens with the chat template and the model reads at most {}. \
                      Make it shorter or give the model a longer context: T in a program or --context \
@@ -2484,9 +2483,11 @@ impl<'t> Dialog<'t> {
         let shown = std::mem::take(&mut self.shown);
         let text = self.template.plain(self.tk, Role::User, text);
         let message = Message::new(Role::User, &(mark.repeat(shown) + &text));
+        let before = self.messages.len();
         let dropped = match self.enter(message, shown) {
             Ok(dropped) => dropped,
             Err(e) => {
+                self.messages.truncate(before);
                 self.pictures.truncate(self.pictures.len() - shown);
                 return Err(e);
             }
@@ -2522,7 +2523,15 @@ impl<'t> Dialog<'t> {
             self.context.truncate(start - block);
             self.context.append(&tokens);
         }
-        self.messages.push(Message::new(Role::Assistant, &reply));
+        // A reply shows no picture, so its text may not stand for one.
+        let kept = match self.template.picture() {
+            Some((_, token)) => {
+                let (first, rest) = token.split_at(1);
+                reply.replace(token, &format!("{first} {rest}"))
+            }
+            None => reply.clone(),
+        };
+        self.messages.push(Message::new(Role::Assistant, &kept));
         Ok(Reply {
             text: reply,
             tokens,
@@ -3948,17 +3957,19 @@ mod tests {
         }
     }
 
-    /// A model that says nothing and keeps the pictures it was shown.
-    struct Silent {
+    /// A model that writes the tokens `says`, the last one first, and keeps
+    /// the pictures it was shown.
+    struct Script {
+        says: Vec<u32>,
         classes: usize,
         end: u32,
         shown: Vec<Placed>,
     }
 
-    impl crate::Predict for Silent {
+    impl crate::Predict for Script {
         fn logits(&mut self, _: crate::Feed) -> Result<Vec<f64>, String> {
             let mut row = vec![0.0; self.classes];
-            row[self.end as usize] = 1.0;
+            row[self.says.pop().unwrap_or(self.end) as usize] = 1.0;
             Ok(row)
         }
 
@@ -3976,7 +3987,8 @@ mod tests {
         let template = Template::Qwen3_8;
         let pad = tk.added("<|image_pad|>").unwrap();
         let picture = |n: usize| Arc::new(Picture::new(1, n, vec![n as f32; n]).unwrap());
-        let mut model = Silent {
+        let mut model = Script {
+            says: Vec::new(),
             classes: tk.len(),
             end: tk.added("<|im_end|>").unwrap(),
             shown: Vec::new(),
@@ -4032,6 +4044,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(other.show(picture(1)), Err(NO_PICTURES.into()));
+    }
+
+    /// A reply that has the token of a picture shows none, so the
+    /// conversation keeps its pictures and an error leaves it as it was.
+    #[test]
+    fn a_reply_can_have_the_token_of_a_picture() {
+        let tk = tokenizer(false, &[]);
+        let template = Template::Qwen3_8;
+        let [pad, end] = ["<|image_pad|>", "<|im_end|>"].map(|t| tk.added(t).unwrap());
+        let context = Context::new(200, 200, tk.len(), crate::Device::Cpu);
+        let mut d = Dialog::new(&tk, &template, None, context, 0.0, 0, 16).unwrap();
+        let picture = Arc::new(Picture::new(1, 150, vec![0.0; 150]).unwrap());
+        let mut say = |pictures: usize, says: Vec<u32>| {
+            for _ in 0..pictures {
+                d.show(picture.clone())?;
+            }
+            let mut model = Script {
+                says,
+                classes: tk.len(),
+                end,
+                shown: Vec::new(),
+            };
+            let reply = d.say("hi", &mut model, true, &mut |_| {});
+            reply.map(|r| (r.dropped, model.shown.len()))
+        };
+        assert_eq!(say(0, vec![pad; 9]), Ok((0, 0)));
+        // The first message and its reply make room.
+        assert_eq!(say(1, vec![pad; 9]), Ok((2, 1)));
+        assert_eq!(say(1, vec![]), Ok((2, 1)));
+        assert_eq!(say(0, vec![pad]), Ok((2, 0)));
+        // Two pictures never fit, and neither stays for the next message.
+        for _ in 0..3 {
+            assert!(say(2, vec![]).is_err());
+        }
+        assert_eq!(say(1, vec![]), Ok((2, 1)));
     }
 
     /// Gemma 3 writes the system message in the first user message. A
