@@ -7,7 +7,9 @@
 //! reads where each of its buffers starts from a small table. Kernels that
 //! differ only in that share their text and one pipeline, as on Metal. An
 //! f32 is the bits of a word. A GEMM whose sizes are multiples of 4 sees
-//! the same memory as an array of vectors.
+//! the same memory as an array of vectors. Several elements of a narrow type
+//! share a word. A kernel that stores such a type changes its bits of a word
+//! with atomics, since another invocation may store the others.
 //!
 //! A kernel runs in one of five ways. A loop kernel whose iterations are
 //! independent runs one invocation per iteration, or if it sums over rows
@@ -19,10 +21,11 @@
 //! extension of WebGPU, such as subgroups or 16-bit floats.
 
 mod gemm;
+pub mod spirv;
 mod text;
 
 use frugl_codegen_c::addresses;
-use frugl_ir::{DType, Origin};
+use frugl_ir::{DType, QBLOCK};
 use frugl_sched::{Inst, Kernel, KernelBody, KernelProgram, Layout, LoopNest, Pass, RowLaunch};
 use std::collections::HashMap;
 
@@ -45,18 +48,11 @@ pub struct Dispatch {
     /// Its index in [`Wgsl::pipelines`].
     pub pipeline: usize,
     pub workgroups: usize,
+    /// About how many numbers it computes.
+    pub work: u64,
     /// Where each of its buffers starts, in elements, or for a GEMM on
     /// vectors in vectors.
     pub at: Vec<u64>,
-}
-
-/// Something that this backend cannot run, and where the program has it.
-#[derive(Debug)]
-pub struct Unsupported {
-    pub what: String,
-    /// The type of the values that have no kernel, if that is why.
-    pub dtype: Option<DType>,
-    pub origin: Origin,
 }
 
 /// How the iterations of a loop kernel map to invocations.
@@ -162,37 +158,20 @@ fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
 }
 
 /// Emits the WGSL of `p`, with buffers placed by `layout`.
-pub fn emit(p: &KernelProgram, layout: &Layout) -> Result<Wgsl, Unsupported> {
+pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
     let addr = addresses(p, layout);
     let p = joined(p, &addr);
     let mut pipelines: Vec<String> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut kernels = Vec::new();
     for k in &p.kernels {
-        let unsupported = |what: String, dtype| Unsupported {
-            what,
-            dtype,
-            origin: k.origin.clone(),
-        };
-        for b in k.reads().into_iter().chain(k.writes()) {
-            let d = p.buffer(b).dtype;
-            if !matches!(d, DType::F32 | DType::I32) {
-                return Err(unsupported(format!("values stored in {d}"), Some(d)));
-            }
-        }
-        let (text, at, workgroups) = match &k.body {
+        let ((text, at, workgroups), work) = match &k.body {
             KernelBody::Loop(l) => {
                 let launch = launch(&p, &addr, l);
                 let (text, at) = text::kernel(&p, &addr, l, launch);
-                (text, at, launch.workgroups(l))
+                ((text, at, launch.workgroups(l)), l.work())
             }
-            KernelBody::Gemm(g) if g.pick.is_some() => {
-                return Err(unsupported(
-                    "a matmul with a table of matrices".into(),
-                    None,
-                ));
-            }
-            KernelBody::Gemm(g) => gemm::kernel(&addr, g),
+            KernelBody::Gemm(g) => (gemm::kernel(&p, &addr, g), g.work()),
             KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
             KernelBody::Fetch(_) | KernelBody::Attention(_) => {
                 unreachable!("only a step for CUDA has these")
@@ -205,15 +184,84 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Result<Wgsl, Unsupported> {
         kernels.push(Dispatch {
             pipeline,
             workgroups,
+            work: work as u64,
             at,
         });
     }
-    Ok(Wgsl {
+    Wgsl {
         pipelines,
         kernels,
         bytes: frugl_codegen_c::arena_bytes(&p, layout),
         addr,
-    })
+    }
+}
+
+/// How a kernel sees the memory.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Mem {
+    /// As words.
+    Words,
+    /// As words of which it stores parts with `put_part`.
+    Parts,
+    /// As vectors of four words.
+    Vectors,
+}
+
+/// The variable of the memory and what reads and writes a word of it.
+fn memory(how: Mem) -> String {
+    let (name, ty, read, write) = match how {
+        Mem::Words => ("mem", "u32", "mem[i]", "mem[i] = v"),
+        Mem::Parts => (
+            "mem",
+            "atomic<u32>",
+            "atomicLoad(&mem[i])",
+            "atomicStore(&mem[i], v)",
+        ),
+        Mem::Vectors => (
+            "mem4",
+            "vec4<u32>",
+            "mem4[i / 4][i % 4]",
+            "mem4[i / 4][i % 4] = v",
+        ),
+    };
+    let mut w = format!(
+        "@group(0) @binding(0) var<storage, read_write> {name}: array<{ty}>;
+fn get(i: i32) -> u32 {{ return {read}; }}
+fn put(i: i32, v: u32) {{ {write}; }}
+"
+    );
+    if how == Mem::Parts {
+        w += "// Sets the bits from `shift` on that `mask` counts to v.
+fn put_part(i: i32, shift: u32, mask: u32, v: u32) {
+  atomicAnd(&mem[i], ~(mask << shift));
+  atomicOr(&mem[i], v << shift);
+}
+";
+    }
+    w
+}
+
+/// The value of element `j` of a tensor of the narrow type `d`, whose words
+/// start at `words` and the words of its scales at `scales`.
+fn narrow(d: DType, words: &str, scales: &str, j: &str) -> String {
+    let scaled = |code: String| {
+        format!(
+            "f32({code}) * frugl_bf16(get({scales} + {j} / {}), {j} / {QBLOCK})",
+            2 * QBLOCK
+        )
+    };
+    match d {
+        DType::Bool => format!("frugl_bool(get({words} + {j} / 4), {j})"),
+        DType::I8 => format!("f32(frugl_i8(get({words} + {j} / 4), {j}))"),
+        DType::BF16 => format!("frugl_bf16(get({words} + {j} / 2), {j})"),
+        DType::F16 => format!("frugl_f16(get({words} + {j} / 2), {j})"),
+        DType::Q8 => scaled(format!("frugl_i8(get({words} + {j} / 4), {j})")),
+        // Byte k of a block has values k and k + 16.
+        DType::Q4 => scaled(format!(
+            "frugl_q4(get({words} + {j} / 32 * 4 + {j} % 16 / 4), {j})"
+        )),
+        DType::F32 | DType::I32 => unreachable!("{d} fills a word"),
+    }
 }
 
 /// The helpers that each pipeline starts with, for kernels of at most `slots`

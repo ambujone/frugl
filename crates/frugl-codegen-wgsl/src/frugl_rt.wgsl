@@ -2,8 +2,8 @@
 // infinities, so the largest f32 stands for one, and its exp, log, pow, tanh,
 // sin and cos may be many units off, so these are frugl's own.
 
-@group(0) @binding(0) var<storage, read_write> mem: array<u32>;
-@group(0) @binding(0) var<storage, read_write> mem4: array<vec4<f32>>;
+// Each kernel brings `get` and `put`, which read and write a word of the memory.
+
 // Where the buffers of the kernel start, in elements.
 @group(0) @binding(1) var<uniform> at_: array<vec4<u32>, SLOTS>;
 
@@ -129,7 +129,7 @@ fn frugl_int(x: f32) -> i32 {
 // fails the step, and reads element 0.
 fn frugl_index(i: i32, bound: i32) -> i32 {
   if (i < 0 || i >= bound) {
-    mem[0] = 1u;
+    put(0, 1u);
     return 0;
   }
   return i;
@@ -154,4 +154,59 @@ fn frugl_random(seed: u32, run: i32, step: i32, index: i32) -> i32 {
     k += 0x9E3779B9u;
   }
   return i32(x0 >> 8u);
+}
+
+// Element j of a tensor of a narrow type, from the word w that has it. A
+// block of 32 values in q8 or q4 has one scale, a bf16.
+fn frugl_bool(w: u32, j: i32) -> bool { return ((w >> (u32(j & 3) * 8u)) & 0xffu) != 0u; }
+
+fn frugl_i8(w: u32, j: i32) -> i32 { return bitcast<i32>(w << (24u - u32(j & 3) * 8u)) >> 24u; }
+
+fn frugl_q4(w: u32, j: i32) -> i32 {
+  let k = u32(j & 3) * 8u + u32((j >> 4u) & 1) * 4u;
+  return i32((w >> k) & 15u) - 8;
+}
+
+fn frugl_bf16(w: u32, j: i32) -> f32 {
+  return bitcast<f32>(((w >> (u32(j & 1) * 16u)) & 0xffffu) << 16u);
+}
+
+fn frugl_f16(w: u32, j: i32) -> f32 {
+  let h = w >> (u32(j & 1) * 16u);
+  let s = (h & 0x8000u) << 16u;
+  let e = (h >> 10u) & 31u;
+  let m = h & 0x3ffu;
+  if (e == 0u) {
+    let v = f32(m) * 0x1p-24f;
+    return select(v, -v, s != 0u);
+  }
+  return bitcast<f32>(s | (select(e + 112u, 255u, e == 31u) << 23u) | (m << 13u));
+}
+
+// The bits of x in a narrow type, rounded to nearest even as in frugl_rt.h.
+fn frugl_to_i8(x: f32) -> u32 {
+  if (frugl_nan(x)) { return 0u; }
+  return bitcast<u32>(i32(clamp(x, -128.0f, 127.0f))) & 0xffu;
+}
+
+fn frugl_to_bf16(x: f32) -> u32 {
+  let u = bitcast<u32>(x);
+  if (frugl_nan(x)) { return (u >> 16u) | 0x40u; }
+  return (u + 0x7fffu + ((u >> 16u) & 1u)) >> 16u;
+}
+
+fn frugl_to_f16(x: f32) -> u32 {
+  let u = bitcast<u32>(x);
+  let s = (u >> 16u) & 0x8000u;
+  let a = u & 0x7fffffffu;
+  if (a > 0x7f800000u) { return s | 0x7e00u | ((a >> 13u) & 0x3ffu); }
+  if (a >= 0x477ff000u) { return s | 0x7c00u; }
+  if (a >= 0x38800000u) { return s | ((a - 0x38000000u + 0xfffu + ((a >> 13u) & 1u)) >> 13u); }
+  if (a <= 0x33000000u) { return s; }
+  let m = (a & 0x7fffffu) | 0x800000u;
+  let n = 126u - (a >> 23u);
+  let q = m >> n;
+  let rest = m & ((1u << n) - 1u);
+  let half = 1u << (n - 1u);
+  return s | select(q, q + 1u, rest > half || (rest == half && (q & 1u) == 1u));
 }
