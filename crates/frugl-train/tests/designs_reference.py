@@ -22,10 +22,13 @@ evenly spaced from the first. The LoRA matrices of the layer `x.weight` are
 import contextlib
 import copy
 import json
+import pathlib
 import sys
+import tempfile
 
 import torch
 import transformers
+from safetensors.torch import load_file, save_file
 from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
 from qwen3_moe_reference import value
@@ -71,6 +74,8 @@ ON_HUB = {
         "f0d0e1df7bbbfad5bee7ea013f07ab1e9045645e",
     ),
 }
+# The classes that join or rename the tensors of the model's file.
+OTHER_FILE = ["MiniCPM5MoeForCausalLM"]
 MROPE = {"type": "mrope", "mrope_section": [1, 1, 2]}
 # The text model of a Gemma 4 without inputs of its own for each layer.
 GEMMA4 = {
@@ -311,8 +316,9 @@ def in_text(name):
 
 
 def own_name(name):
-    """The name that a tensor of a multimodal model has in its text model."""
-    return name.replace("language_model.", "")
+    """The name that a tensor of a multimodal model has in its text model and that a
+    layer of transformers has in the model's file."""
+    return name.replace("language_model.", "").replace("q_gate_proj", "q_proj")
 
 
 def filled(name, shape, dtype):
@@ -348,6 +354,14 @@ def build(cls, config, dtype):
     # The faster code for experts takes no float64.
     config._experts_implementation = "eager"
     model = cls(config).to(dtype).eval()
+    if cls.__name__ in OTHER_FILE:
+        # transformers writes the file as it is on the Hub and reads it again.
+        with tempfile.TemporaryDirectory() as path:
+            model.save_pretrained(path)
+            file = pathlib.Path(path, "model.safetensors")
+            tensors = {n: filled(n, t.shape, torch.float32) for n, t in load_file(file).items()}
+            save_file(tensors, file, {"format": "pt"})
+            return cls.from_pretrained(path, experts_implementation="eager").to(dtype).eval()
     with torch.no_grad():
         # The scale of a layer of Gemma 4 is not a parameter.
         scales = [b for b in model.named_buffers() if b[0].endswith("layer_scalar")]

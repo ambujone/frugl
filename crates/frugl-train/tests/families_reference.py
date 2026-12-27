@@ -36,7 +36,8 @@ YARN = {
     "rope_type": "yarn",
 }
 
-# The name of a model, the class that computes it and its config.json.
+# The name of a model, the class that computes it, its config.json and the linear layers
+# that LoRA adapts if they are not a Llama's.
 MODELS = {
     "granite": (
         "GraniteForCausalLM",
@@ -95,6 +96,26 @@ MODELS = {
             "tie_word_embeddings": False,
         },
     ),
+    # The first layer has no experts. The bias of the router changes what it picks.
+    "minicpm5_moe": (
+        "MiniCPM5MoeForCausalLM",
+        {
+            **SMALL,
+            "architectures": ["MiniCPM5MoEForCausalLM"],
+            "first_k_dense_replace": 1,
+            "head_dim": 16,
+            "model_type": "minicpm5_moe",
+            "moe_intermediate_size": 24,
+            "n_routed_experts": 8,
+            "n_shared_experts": 2,
+            "num_experts_per_tok": 3,
+            "num_hidden_layers": 3,
+            "routed_scaling_factor": 3.66,
+            "tie_word_embeddings": False,
+            "use_gated_attention": True,
+        },
+        ["q_gate_proj", "k_proj", "v_proj", "o_proj"],
+    ),
     "aion": (
         "AionInstructForCausalLM",
         {
@@ -116,6 +137,6 @@ MODELS = {
 
 
 if __name__ == "__main__":
-    models = {name: check(*model, LLAMA) for name, model in MODELS.items()}
+    models = {name: check(*(*model, LLAMA)[:3]) for name, model in MODELS.items()}
     # Each model has lines of its own, so a diff that adds one shows no other.
     print("{" + "\n,\n".join(f"{json.dumps(k)}:\n{json.dumps(v)}" for k, v in models.items()) + "\n}")

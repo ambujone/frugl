@@ -48,6 +48,7 @@ mod granite;
 mod inkling2;
 mod kinds;
 mod lfm3;
+mod mixture;
 mod multimodal;
 mod muse_glimmer;
 mod nemotron_h;
@@ -373,10 +374,11 @@ enum Arch {
     Olmo2,
     Olmo3,
     Aion,
+    MiniCpm5Moe,
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 12] = [
+    const ALL: [(&str, Arch); 14] = [
         ("LlamaForCausalLM", Arch::Llama),
         ("MistralForCausalLM", Arch::Mistral),
         ("Qwen2ForCausalLM", Arch::Qwen2),
@@ -389,6 +391,9 @@ impl Arch {
         ("Olmo2ForCausalLM", Arch::Olmo2),
         ("Olmo3ForCausalLM", Arch::Olmo3),
         ("AionInstructForCausalLM", Arch::Aion),
+        // Its page and transformers write it in two ways.
+        ("MiniCPM5MoEForCausalLM", Arch::MiniCpm5Moe),
+        ("MiniCPM5MoeForCausalLM", Arch::MiniCpm5Moe),
     ];
 
     fn hf_name(self) -> &'static str {
@@ -409,6 +414,7 @@ impl Arch {
             Arch::Olmo2 => "Olmo2",
             Arch::Olmo3 => "Olmo3",
             Arch::Aion => "Aion",
+            Arch::MiniCpm5Moe => "MiniCpm5Moe",
         }
     }
 }
@@ -431,6 +437,8 @@ struct Config {
     mlp: u64,
     /// The mixture of experts that each layer has for an MLP, if any.
     moe: Option<Moe>,
+    /// The mixture of experts of a model that builds it as DeepSeek does.
+    mixture: Option<mixture::Mixture>,
     theta: f64,
     /// RoPE scaling with `rope_type` llama3, if the config asks for it.
     llama3: Option<Llama3Rope>,
@@ -586,7 +594,10 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     }
     let c = read(config)?;
     check_window(c.window, o.context)?;
-    Ok(program(&c, o))
+    match &c.mixture {
+        Some(x) => mixture::program(&c, x, o),
+        None => Ok(program(&c, o)),
+    }
 }
 
 /// The longest context of the model of `config`, the bytes of a
@@ -668,7 +679,7 @@ pub fn hf_is_mixture(config: &[u8]) -> bool {
         if inkling2::is_inkling2(&j) {
             return true;
         }
-        !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some())
+        !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some() || c.mixture.is_some())
     })
 }
 
@@ -816,7 +827,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let supported = "frugl new supports LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, \
                      Qwen3ForCausalLM, Qwen3MoeForCausalLM, Qwen2MoeForCausalLM, \
                      NanbeigeForCausalLM, GraniteForCausalLM, SmolLM3ForCausalLM, Olmo2ForCausalLM, \
-                     Olmo3ForCausalLM, AionInstructForCausalLM, \
+                     Olmo3ForCausalLM, AionInstructForCausalLM, MiniCPM5MoEForCausalLM, \
                      Lfm3ForCausalLM, Dory2ForCausalLM, NemotronHForCausalLM, GPT2LMHeadModel, \
                      Gemma3ForCausalLM, Gemma4ForCausalLM, Qwen3_5ForCausalLM, \
                      Qwen3_5MoeForCausalLM, Qwen4MoeForCausalLM, \
@@ -902,7 +913,12 @@ fn read(j: &Json) -> Result<Config, String> {
         }
         _ => None,
     };
+    let mixture = match arch {
+        Arch::MiniCpm5Moe => Some(mixture::read(j, layers)?),
+        _ => None,
+    };
     let mlp = count(match moe {
+        _ if mixture.is_some() => "moe_intermediate_size",
         Some(_) => "moe_intermediate_size",
         None => "intermediate_size",
     })?;
@@ -944,6 +960,7 @@ fn read(j: &Json) -> Result<Config, String> {
     let mut theta = number(j, "rope_theta")?;
     let usual = match arch {
         Arch::SmolLm3 => smollm3::THETA,
+        Arch::MiniCpm5Moe => 5_000_000.0,
         _ => 10000.0,
     };
     let (mut kinds, mut own) = (None, None);
@@ -1018,7 +1035,7 @@ fn read(j: &Json) -> Result<Config, String> {
     }
     // MLX names the experts of a mixture in another way.
     let reads = match arch {
-        Arch::Qwen3Moe | Arch::Qwen2Moe => Reads::Floats,
+        Arch::Qwen3Moe | Arch::Qwen2Moe | Arch::MiniCpm5Moe => Reads::Floats,
         _ => Reads::FloatsAndMlx,
     };
     readable_weights(j, |v| quantized::known(reads, v))?;
@@ -1026,6 +1043,7 @@ fn read(j: &Json) -> Result<Config, String> {
         Arch::Llama | Arch::Nanbeige | Arch::Granite | Arch::Olmo2 => false,
         // The program applies the window.
         Arch::Olmo3 | Arch::Aion => false,
+        Arch::MiniCpm5Moe => false,
         Arch::Mistral => true,
         Arch::Qwen2 | Arch::Qwen3 | Arch::Qwen3Moe | Arch::Qwen2Moe | Arch::SmolLm3 => {
             let layer_types = match j.get("layer_types") {
@@ -1073,6 +1091,7 @@ fn read(j: &Json) -> Result<Config, String> {
         head,
         mlp,
         moe,
+        mixture,
         theta,
         llama3: match scaling {
             Some(Scaling::Llama3(r)) => Some(r),
