@@ -3841,6 +3841,44 @@ frugl new krill.gguf --chat --lora 16 -o krill/chat.frugl
 file `convert_hf_to_gguf.py` made, all 320 tensors are those of the model on Hugging Face, bit for
 bit. The file can be in f32, bf16, f16, Q8_0 or the blocks of a name such as Q4_K_M, Q6_K or IQ4_XS.
 
+### Compare a GGUF file with your adapter
+
+Merged your adapter with another tool? See how much of it is in the GGUF file, tensor by tensor:
+
+```
+frugl check my-model.gguf --like my-adapter
+```
+
+```
+my-model.gguf: kept: all 168 matrices that the adapter changes have its update, with 100% of its strength
+```
+
+`my-adapter` is the folder with `adapter_model.safetensors` and `adapter_config.json`, as PEFT, Unsloth
+and frugl save it. Any tool can have made the GGUF file. frugl takes the base model that the config
+names. `--base` gives another one, as a folder or an id of Hugging Face.
+
+If something is missing, the answer is `partly lost` or `lost`, with the tensor and what to do. The
+command then ends with an error, so that a script stops before it uploads the file:
+
+```
+my-model.gguf: partly lost
+- `q_proj` in all 28 layers is that of the base model, without the training: see `blk.0.attn_q.weight`.
+  Merge again with a tool that knows `q_proj`, such as merge_and_unload() of PEFT, and convert again
+```
+
+It finds:
+
+- an update that was merged with the wrong scale and how strong it is in the file
+- modules whose training is not in the file
+- an output layer that is tied to the embedding, or an embedding that changed with it
+- another chat template than that of the training, with what both write for the same message
+- rounding that hides what the adapter learned, with a note if it comes close to that
+
+The percentage says how much of the update is in the file. From 75% on frugl says `kept`. It compares the
+matrices that the adapter trained, the embedding, the output layer and the chat template, and does not run
+the model. It takes files in f32, f16, bf16, Q8_0 and the blocks of names such as Q2_K, Q4_K_M, Q6_K and
+IQ4_XS.
+
 ### The chat format and the settings
 
 The Modelfile has the chat format that `frugl chat` uses, the tokens that end a

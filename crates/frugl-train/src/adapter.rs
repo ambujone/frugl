@@ -159,6 +159,17 @@ impl Adapter {
     }
 }
 
+/// The base model that the config of the adapter in the folder `dir` names. Unsloth trains
+/// on copies in 4 bits and merges into the model that they were made from, so this names that
+/// one.
+pub fn adapter_base(dir: &Path) -> Option<String> {
+    let base = saved_base(&dir.join(PEFT_FILE))?;
+    let whole = base.strip_suffix("-bnb-4bit");
+    Some(whole.map_or(base.clone(), |b| {
+        b.strip_suffix("-unsloth").unwrap_or(b).to_string()
+    }))
+}
+
 /// Whether the safetensors file `path` holds LoRA params as PEFT names them,
 /// which a training run can start from.
 pub fn is_adapter(path: &Path) -> bool {
