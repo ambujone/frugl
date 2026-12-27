@@ -2383,8 +2383,9 @@ impl<'a> Parser<'a> {
             Tok::Ident(s) if s == "step" => {
                 return Err(Diagnostic::new(
                     span,
-                    "`step` is a reserved word and not a value, the number of the step is the \
-                     `t` of `step(p, g, t)` in an optimizer",
+                    "`step` is a reserved word and not a value, the number of the step is \
+                     `batch.step` in the loss and the train block, and the `t` of \
+                     `step(p, g, t)` in an optimizer",
                 ));
             }
             _ => {

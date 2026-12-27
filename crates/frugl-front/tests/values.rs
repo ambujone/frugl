@@ -46,6 +46,21 @@ fn a_wrong_count_says_what_to_write() {
             "`f` returns 2 values but its signature says 1",
         ),
         (
+            "fn f(x: f32[4]) -> f32[4] {\n  var y = x;\n  y = two(x);\n  return y;\n}\n",
+            (6, 7),
+            "this gives 2 values, name each with `let a, b = ...;` first",
+        ),
+        (
+            "fn f(x: f32[4]) -> f32[4] {\n  let a, a = two(x);\n  return a;\n}\n",
+            (5, 10),
+            "`a` is named twice, give each value its own name",
+        ),
+        (
+            "fn f(x: f32[4]) -> f32[4], f32[], f32[] {\n  return two(x);\n}\n",
+            (5, 10),
+            "`f` returns 2 values, expected 3 values",
+        ),
+        (
             "fn f(x: f32[4]) {\n  return x, x;\n}\n",
             (5, 3),
             "`f` returns 2 values, say their types, as in `-> f32[B], f32[B]`",
@@ -53,4 +68,11 @@ fn a_wrong_count_says_what_to_write() {
     ] {
         assert_eq!(first(f), (place, msg.to_string()), "{f}");
     }
+}
+
+#[test]
+fn a_call_passes_its_values_on() {
+    let f = "fn f(x: f32[4]) -> f32[4], f32[] {\n  return two(x);\n}\n";
+    let g = "fn g(x: f32[4]) -> f32[4] {\n  let y, s = f(x);\n  return y * s;\n}\n";
+    compile(&format!("{TWO}{f}{g}")).unwrap();
 }
