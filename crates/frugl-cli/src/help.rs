@@ -36,6 +36,13 @@ usage:
                                sees the tokens it has to guess. --like
                                compares the logits and the gradients with
                                those of the model that you wrote it after
+  frugl check MODEL --chat FILE [options]
+                               show every word of a chat that the model
+                               learns from, every word that it only reads
+                               and where training is not what it reads in
+                               chat. MODEL is a program, any folder with a
+                               tokenizer.json and a chat template or a
+                               Hugging Face id. The weights do not download
   frugl fmt FILE.frugl... [--check]
                                write programs in one style: the spaces,
                                the indentation and the columns of tables.
@@ -253,6 +260,18 @@ options for app:
                                to read twice the number of examples, from
                                60 to 1500)
   --no-open                    do not open the browser
+options for check --chat:
+  --chat FILE                  the chat: a JSON object with `messages`,
+                               the first line of a JSONL file, or - to
+                               paste it
+  --tool NAME                  show what TRL, Unsloth, mlx-lm or frugl
+                               learns (default: the first that can)
+  --page FILE.html             also write it as a page that opens without
+                               a server
+  --answer-with NAME=VALUE     an option of the chat template that you
+                               answer with, such as enable_thinking=false
+  --tokenizer FILE             the tokenizer.json (default: the one in the
+                               folder of MODEL)
 options for run:
   --set NAME=V,V,...           bind an input or scalar, or override a param
                                or state (row-major values)
