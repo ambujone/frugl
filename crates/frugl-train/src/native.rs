@@ -1840,6 +1840,7 @@ impl Trainer {
         }
         let wall = Instant::now();
         let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
+        engine.leave();
         Ok(NativeRun {
             losses,
             times,

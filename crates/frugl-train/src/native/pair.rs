@@ -450,6 +450,16 @@ impl Native<'_> {
         })
     }
 
+    /// Ends the link of a run that ended before its last step. Its save can
+    /// take long or wait for room on the disk, and the other computer goes on
+    /// meanwhile.
+    pub(super) fn leave(&mut self) {
+        let pair = self.parts.as_mut().and_then(|p| p.pair.take());
+        if let Some(pair) = pair {
+            pair.link.close();
+        }
+    }
+
     /// Compares the params after the last update. One that has left before it
     /// said them has them from its own step.
     fn compare_the_end(&mut self) -> Result<(), String> {
@@ -763,6 +773,45 @@ mod tests {
                 assert!(e.contains(want) && e.contains("Copy the files"), "{e}");
             }
         }
+    }
+
+    /// A computer that is told to stop leaves at once. The other one does not
+    /// wait until it has saved, which a full disk can hold up for ever.
+    #[test]
+    fn a_computer_that_stops_does_not_hold_the_other() {
+        if !cc() {
+            return;
+        }
+        let t = tiny(2, RHYMES);
+        let one = run(&t, Device::Cpu, options(6, None, None)).unwrap();
+        let [first, second] = ends(usize::MAX);
+        let opts = COptions {
+            portable_gemm: true,
+            ..COptions::default()
+        };
+        let c = t.build_native(&opts, Device::Cpu, || {}).unwrap();
+        let (done, ended) = channel();
+        std::thread::scope(|s| {
+            let t = &t;
+            s.spawn(move || {
+                let o = options(6, None, Some(second));
+                let _ = done.send(run(t, Device::Cpu, o));
+            });
+            let stop = std::sync::atomic::AtomicBool::new(true);
+            let o = RunOptions {
+                parts: Some([1, 1]),
+                pair: Some(first),
+                stop: Some(&stop),
+                ..RunOptions::new(6, 1)
+            };
+            // It stops after a step and holds its run, as while it saves.
+            let held = t.train_c(&c, o, |_| {}).unwrap();
+            assert_eq!(held.losses.len(), 1);
+            let other = ended.recv_timeout(Duration::from_secs(8));
+            drop(held);
+            let other = other.expect("the other computer waits for the one that stopped");
+            assert!(other.unwrap() == one);
+        });
     }
 
     /// The slower computer gets fewer batches and never none.
