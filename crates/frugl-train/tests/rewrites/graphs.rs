@@ -4,11 +4,12 @@
 use crate::kernels::other_place;
 use crate::run::{self, After};
 use crate::term::{self, Rules, Sym, cast, leaf};
-use crate::{B, How, Rule, joined};
+use crate::{B, How, Rule, joined, program, shapes};
 use frugl_autodiff::{MICRO, StepOptions, count_of_batch, is_sum, sums_of_batch, update_of_sums};
 use frugl_interp::{Float, persistents};
 use frugl_ir::{
-    BinaryOp, CROSS, DType, Graph, NodeId, Op, Persistent, Phase, ReduceOp, TensorType, text,
+    BinaryOp, CROSS, DType, Graph, Init, Node, NodeId, Op, Persistent, Phase, ReduceOp, TensorType,
+    UnaryOp, text,
 };
 use frugl_plan::{
     Allow, FitError, fit_for, plan_for, prepare, rewrite, store_params, update_in_place,
@@ -38,6 +39,11 @@ struct Model {
     graded: bool,
     /// The attention reads the last two tokens only.
     window: bool,
+    /// More statements of a layer, on `x` and its norm `h`.
+    more: &'static str,
+    /// The scores before the mask and what the weights multiply, of the
+    /// queries `q`, the keys `k` and the weights `p`.
+    attention: [&'static str; 2],
 }
 
 /// The smallest one.
@@ -54,6 +60,8 @@ const SMALL: Model = Model {
     clip: false,
     graded: false,
     window: false,
+    more: "",
+    attention: ["q @ k.T", "p @ k"],
 };
 
 impl Model {
@@ -64,6 +72,8 @@ impl Model {
             width,
             heads,
             layers,
+            more: extra,
+            attention: [scores, values],
             ..
         } = *self;
         let or = |b: bool, yes: &'static str, no: &'static str| if b { yes } else { no };
@@ -73,6 +83,11 @@ impl Model {
         let lora = or(self.lora, more, "");
         let add = or(self.lora, "+ (h @ m.la[l].T) @ m.lb[l].T", "");
         let window = or(self.window, ", window = 2", "");
+        let places = match extra {
+            _ if extra.contains("m.at") => "param at: f32[C, T + 1] = normal(0.5);",
+            _ if extra.contains("m.gap") => "param gap: f32[3, C] = normal(0.5);",
+            _ => "",
+        };
         let mask = match (self.graded, self.masked) {
             (true, _) => " * batch.adv) / sum(batch.mask",
             (_, true) => " * batch.mask) / sum(batch.mask",
@@ -102,6 +117,7 @@ model M {{
   param w: f32[L, C, C] = normal(0.5);
   param fc: f32[L, 3, C] = normal(0.5);
   param out: f32[L, C, 3] = normal(0.5);
+  {places}
   {head}
   {lora}
 }}
@@ -117,8 +133,9 @@ fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{
     let h = norm(x);
     let q = heads(h @ m.w[l].T {add});
     let k = heads(h);
-    let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS)){window}), -1);
-    x = x + (p @ k).permute(0, 2, 1, 3).reshape(B, T, C);
+    let p = softmax(causal_mask(({scores}) * (1.0 / sqrt(HS)){window}), -1);
+    x = x + ({values}).permute(0, 2, 1, 3).reshape(B, T, C);
+    {extra}
     let h = norm(x) @ m.fc[l].T;
     x = x + (h * (1.0 + tanh(h))) @ m.out[l].T;
   }}
@@ -195,8 +212,7 @@ fn models(keep: impl Fn(&Model) -> bool) -> Vec<Model> {
             masked: bit(5) == 1,
             accumulate: 1 + 2 * bit(6),
             clip: bit(7) == 1,
-            graded: false,
-            window: false,
+            ..SMALL
         });
     }
     all.retain(keep);
@@ -249,6 +265,7 @@ fn batch(micro: usize, rules: Rules) -> How {
 
 /// A step that computes values again, and moves its updates up, gives the
 /// same bits: with marks on random nodes, and as the planner fits budgets.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn compute_again() {
     let mut rule = Rule::new("compute-again");
@@ -379,6 +396,7 @@ fn update_of_the_sums() {
 
 /// The norm of a gradient of `n` elements is the root of the sum of all their
 /// squares, however they are grouped to add them up.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn sums_in_two_levels() {
     let mut rule = Rule::new("sums-in-two-levels");
@@ -434,7 +452,14 @@ fn konst32(v: f32) -> Sym {
 #[test]
 fn two_cards() {
     let mut rule = Rule::new("two-cards");
-    for m in models(|m| m.layers == 2 && m.batch == 1) {
+    // No layer reads the second row of `gap`.
+    let gap = Model {
+        layers: 2,
+        more: "x = x + m.gap[2 * l];",
+        ..SMALL
+    };
+    let all = models(|m| m.layers == 2 && m.batch == 1);
+    for m in all.into_iter().chain([gap]) {
         let g = m.step();
         rule.checks.push(Box::new(move |plant| {
             let mut cards = frugl_autodiff::cut(&g, 1, None)?;
@@ -524,6 +549,16 @@ fn two_cards() {
                     .map_err(|e| format!("card {card} of {m:?}: {e}"))?;
                 n += got.len();
             }
+            for (p, ty, _) in persistents(&g) {
+                let rows = ty.shape.first().copied().unwrap_or(1);
+                let has = |i: usize| {
+                    let mut held = cards.held.iter().flatten().filter(|h| h.of == p);
+                    held.any(|h| h.rows.as_ref().is_none_or(|r| r.contains(&i)))
+                };
+                if let Some(i) = (0..rows).find(|&i| !has(i)) {
+                    return Err(format!("{m:?}: no card has row {i} of {p:?}"));
+                }
+            }
             // Together they have every output, param and state.
             let whole_n = g.outputs.len() + persistents(&g).count();
             (n >= whole_n)
@@ -537,9 +572,46 @@ fn two_cards() {
 /// A step reads frozen weights in bf16 as if they were rounded before it, and
 /// one that also rounds what its backward pass reads computes the same
 /// formulas.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn weights_in_bf16() {
     let mut rule = Rule::new("weights-in-bf16");
+    // Memory comes in blocks of 64 bytes, so a step only gets smaller by
+    // rounding values that are larger than that.
+    // With as many heads as tokens a view that trades both keeps the shape.
+    let mut rounds = 0;
+    for heads in [1, 4] {
+        let m = Model {
+            context: 4,
+            width: 8,
+            heads,
+            ..SMALL
+        };
+        let g = m.step();
+        let allow = Allow {
+            activations: Some(DType::BF16),
+            ..Allow::default()
+        };
+        let base = fit_for(&g, None, allow, Target::Cpu).unwrap();
+        for k in 6..8 {
+            let f = match fit_for(&g, Some(base.total_bytes() * k / 8), allow, Target::Cpu) {
+                Ok(f) => f,
+                Err(FitError::TooBig { best, .. }) => *best,
+                Err(e) => panic!("{e}"),
+            };
+            rounds += f.lowered.is_some() as usize;
+            let g = g.clone();
+            rule.checks.push(Box::new(move |plant| {
+                if plant {
+                    return Ok(false);
+                }
+                (batch(1, Rules::Real).kernels(&g, &f.program, &f.plan.layout))
+                    .map_err(|e| format!("{m:?} in {k}/8: {e}"))?;
+                Ok(f.lowered.is_some())
+            }));
+        }
+    }
+    assert!(rounds > 0, "no step rounds what its backward pass reads");
     for m in models(|m| m.context == 2 && m.batch == 1 && m.accumulate == 1) {
         let g = m.step();
         let stored = store_params(&g, |_| DType::BF16);
@@ -600,9 +672,69 @@ fn weights_in_bf16() {
 }
 
 /// Frozen weights that wait in host memory are those that the kernels read.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn values_in_main_memory() {
     let mut rule = Rule::new("values-in-main-memory");
+    // Two gathers of one table: by two inputs, in one op, by a part of an
+    // input, and after something that reads all of it.
+    for (kind, k) in (0..4).flat_map(|kind| [1, 3].map(|k| (kind, k))) {
+        let mut b = B::default();
+        let ty = TensorType::new(DType::BF16, [9, 32]);
+        let w = b.g.add_param("w", ty, Init::Zeros);
+        let w = b.op(Op::Param(w), &[]);
+        let w = b.cast(w, DType::F32);
+        let [i, j] = ["i", "j"].map(|name| b.input(name, DType::I32, &[k + 1]));
+        let part = |b: &mut B, i: NodeId, at: usize| {
+            let (start, end) = (vec![at], vec![at + k]);
+            b.op(Op::Slice { start, end }, &[i])
+        };
+        let gather = |b: &mut B, i: NodeId| b.op(Op::Gather { axis: 0 }, &[w, i]);
+        match kind {
+            0 => {
+                let ys = [i, j].map(|i| gather(&mut b, i));
+                ys.into_iter().for_each(|y| b.out(y));
+            }
+            1 => {
+                let ys = [i, j].map(|i| gather(&mut b, i));
+                let y = b.op(Op::Binary(BinaryOp::Sub), &ys);
+                b.out(y);
+            }
+            2 => {
+                let i = part(&mut b, i, 1);
+                let y = gather(&mut b, i);
+                b.out(y);
+            }
+            _ => {
+                let y = b.op(Op::Unary(UnaryOp::Neg), &[w]);
+                b.out(y);
+                let y = gather(&mut b, i);
+                b.out(y);
+            }
+        }
+        let g = b.g;
+        rule.checks.push(Box::new(move |plant| {
+            let f = fit_for(&g, None, Allow::default(), Target::Cuda);
+            let f = f.map_err(|e| e.to_string())?;
+            let Some(f) = f.all_waiting().map_err(|e| e.to_string())? else {
+                return Ok(false);
+            };
+            if plant {
+                return Ok(false);
+            }
+            for seed in 0..3 {
+                let mut how = How::new(Rules::Real);
+                for (at, i) in g.inputs.iter().enumerate() {
+                    let pick = |k| (term::mix(seed * 2 + at as u64, k) % 9) as f64;
+                    let v = (0..i.ty.elems() as u64).map(pick).collect();
+                    how.known.push((i.name.clone(), v));
+                }
+                (how.kernels(&g, &f.program, &f.plan.layout))
+                    .map_err(|e| format!("{e}\n{}", text::print(&g)))?;
+            }
+            Ok(true)
+        }));
+    }
     let all = models(|m| m.lora && m.accumulate == 1 && !m.clip);
     // The copies are of whole blocks of 32 values, so of one layer and of the
     // rows of the tokens only in a wider model.
@@ -648,6 +780,32 @@ fn values_in_main_memory() {
     rule.end();
 }
 
+/// Statements of a layer whose state in a cache is no list of keys: scans,
+/// the tokens before and a table that starts with another place. A scan keeps
+/// all of its state or nothing after each token, since a reading of real
+/// numbers does not know that `exp(a + b)` is `exp(a) * exp(b)`.
+const RECURRENT: [&str; 5] = [
+    "x = x + decay_mul(h, h, h, where(h[:, :, 0] > 0.0, 0.0, -1.0 / 0.0));",
+    "x = x + decay_solve(h, h, h, where(h[:, :, 0] > 0.0, 0.0, -1.0 / 0.0));",
+    "x = x + shift(h, 1, axis = 1);",
+    "x = x + shift(h, 1, axis = 1) + tanh(shift(h, 2, axis = 1));",
+    "x = x + m.at[:, 1:T + 1].T;",
+];
+
+/// Models that write text with each of [`RECURRENT`].
+fn recurrent() -> Vec<Model> {
+    let sizes = (3..=4).flat_map(|context| [1, 2].map(|heads| (context, heads)));
+    let all = sizes.flat_map(|(context, heads)| {
+        RECURRENT.map(|more| Model {
+            context,
+            heads,
+            more,
+            ..SMALL
+        })
+    });
+    all.collect()
+}
+
 /// The models that write text: up to 4 tokens, with and without a window.
 fn writers() -> Vec<Model> {
     let mut all = models(|m| m.accumulate == 1 && !m.clip && !m.masked && !m.lora && m.context > 1);
@@ -656,35 +814,71 @@ fn writers() -> Vec<Model> {
     all
 }
 
+/// Fails unless the numbers of `want` and `got` are close for one random
+/// value of each leaf.
+fn close(want: &[Sym], got: &[Sym]) -> Result<(), String> {
+    let vals = term::numbers(&|name, i| {
+        let h = name.bytes().fold(i as u64, |h, b| term::mix(h, b as u64));
+        if name == "idx" {
+            (h % 3) as f32
+        } else {
+            (h % 2000) as f32 / 1000.0 - 1.0
+        }
+    });
+    for (a, b) in want.iter().zip(got) {
+        let [a, b] = [a, b].map(|s| vals[s.0 as usize]);
+        if (a - b).abs() > 1e-4 || a.is_nan() || b.is_nan() {
+            return Err(format!("{b} and not {a}"));
+        }
+    }
+    Ok(())
+}
+
 /// Every way to read tokens into the cache gives the logits of the forward
 /// pass, with a prefill of `chunk` tokens, whatever the tokens are.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn kv_cache() {
     let mut rule = Rule::new("kv-cache");
-    for m in writers() {
+    // In a longer context a window needs a cache of the last positions only.
+    let long = Model {
+        context: 72,
+        window: true,
+        ..SMALL
+    };
+    for m in writers().into_iter().chain(recurrent()).chain([long]) {
         let (g, logits) = m.forward();
-        for chunk in 1..=m.context {
+        for chunk in 1..=m.context.min(4) {
             let kv = Kv::new(&g, logits, chunk, DType::F32);
             let kv = kv.unwrap_or_else(|e| panic!("{m:?}: {e}"));
             let g = g.clone();
             rule.checks.push(Box::new(move |plant| {
                 // The mask multiplies the tokens to come by 0, which takes
                 // finite ones.
-                let rules = if m.window { Rules::Real } else { Rules::Finite };
+                let real = m.window || !m.more.is_empty();
+                let rules = if real { Rules::Real } else { Rules::Finite };
                 term::start(rules);
                 let how = batch(1, rules);
                 let want = run::eval(&g, &how.known)?;
                 let want = value(&want, "logits");
                 let width = want.len() / (m.batch * m.context);
                 // The first `n` tokens by the prefill, the others by steps.
-                for n in 0..=m.context {
+                for n in (0..=m.context).filter(|n| m.context < 9 || n % 36 == 0) {
                     let mut state: After = (kv.step.states.iter())
                         .map(|s| (s.name.clone(), vec![Sym::ZERO; s.ty.elems()]))
                         .collect();
-                    let reads = Kv::reads(kv.chunk, None, None, 0, n).into_iter();
+                    let recurrent = kv.prefill.lookup("from").map(|_| m.context);
+                    let reads = Kv::reads(kv.chunk, None, recurrent, 0, n).into_iter();
                     let steps = (n..m.context).map(|p| (1, p, p));
+                    let by = |wide| {
+                        if wide == kv.chunk {
+                            &kv.prefill
+                        } else {
+                            &kv.step
+                        }
+                    };
                     let calls = reads
-                        .map(|r| (&kv.prefill, r))
+                        .map(|r| (by(r.0), r))
                         .chain(steps.map(|r| (&kv.step, r)));
                     for (call, (wide, start, pos)) in calls {
                         let given = |name: &str, ty: &TensorType| match name {
@@ -699,6 +893,7 @@ fn kv_cache() {
                                 })
                                 .collect(),
                             "pos" => vec![term::konst(pos as f64)],
+                            "from" => vec![term::konst(start as f64)],
                             _ => match state.iter().find(|s| s.0 == name) {
                                 Some(s) => s.1.clone(),
                                 None => run::given(name, ty, &[]),
@@ -709,8 +904,13 @@ fn kv_cache() {
                         let at = if plant { 0 } else { pos };
                         let want = want[at * width..][..width].to_vec();
                         let one = |v| vec![("logits".to_string(), v)];
-                        (how.same(&g, &one(want), &one(got)))
-                            .map_err(|e| format!("{m:?}, prefill {chunk}, {n}, {pos}: {e}"))?;
+                        // The slot of a position is a rounded quotient, which
+                        // the laws of real numbers do not give.
+                        let same = match m.context > 9 {
+                            true => close(&want, &got),
+                            false => how.same(&g, &one(want), &one(got)),
+                        };
+                        same.map_err(|e| format!("{m:?}, prefill {chunk}, {n}, {pos}: {e}"))?;
                         for s in &mut state {
                             s.1 = value(&after, &s.0).clone();
                         }
@@ -725,10 +925,14 @@ fn kv_cache() {
 
 /// Each of several rows does what a graph of one row does with the same
 /// tokens, position and cache, whatever these are.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn rows_of_several_prompts() {
     let mut rule = Rule::new("rows-of-several-prompts");
-    for m in writers().into_iter().filter(|m| m.batch == 1) {
+    // The state of a scan or a shift takes one row.
+    let table = recurrent().into_iter().filter(|m| m.more.contains("m.at"));
+    let all = writers().into_iter().chain(table);
+    for m in all.filter(|m| m.batch == 1) {
         let (g, logits) = m.forward();
         for (prompts, each) in [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2)] {
             let kv = Kv::new(&g, logits, 2, DType::F32).unwrap();
@@ -803,6 +1007,65 @@ fn rows_of_several_prompts() {
     rule.end();
 }
 
+/// Small kernels next to each other, that read what the one before stores in
+/// another order or reduce several rows, reads of parts of an iota, and
+/// random programs.
+fn small() -> Vec<Graph> {
+    let mut all = Vec::new();
+    for s in shapes(2) {
+        let mut b = B::default();
+        let x = b.param("x", &s);
+        let y = b.op(Op::Unary(UnaryOp::Exp), &[x]);
+        b.out(y);
+        let v = b.op(Op::Permute(vec![1, 0]), &[y]);
+        let y = b.op(Op::Unary(UnaryOp::Neg), &[v]);
+        b.out(y);
+        all.push(b.g);
+        let mut b = B::default();
+        for name in ["x", "z"] {
+            let x = b.param(name, &s);
+            let y = b.op(Op::Softmax, &[x]);
+            b.out(y);
+        }
+        all.push(b.g);
+        for axis in 0..2 {
+            for read in 0..6 {
+                let mut b = B::default();
+                let ty = TensorType::new(DType::I32, s.clone());
+                let i = b.push(Op::Iota { axis }, &[], Some(ty));
+                let v = match read {
+                    0 => b.to(Op::Reshape, &[i], &[s[0] * s[1]]),
+                    1 => b.op(Op::Permute(vec![1, 0]), &[i]),
+                    k => {
+                        // All but the first along an axis, or only that.
+                        let (mut start, mut end) = (vec![0; 2], s.clone());
+                        match k {
+                            2 | 3 => start[k - 2] = (s[k - 2] - 1).min(1),
+                            _ => end[k - 4] = 1,
+                        }
+                        b.op(Op::Slice { start, end }, &[i])
+                    }
+                };
+                let x = b.input("x", DType::F32, &b.shape(v));
+                let f = b.cast(v, DType::F32);
+                let y = b.op(Op::Binary(BinaryOp::Mul), &[x, f]);
+                b.out(y);
+                let w = b.param("w", &[3, 2]);
+                let y = b.op(Op::Gather { axis: 0 }, &[w, v]);
+                b.out(y);
+                all.push(b.g);
+            }
+        }
+    }
+    let random = (0..200).map(|seed| program::generate(seed).graph);
+    all.extend(random.filter(|g| {
+        // Metal has no conv.
+        let conv = |n: &Node| n.op.name().starts_with("conv2d");
+        g.nodes.iter().map(|n| n.ty.elems()).sum::<usize>() <= 3000 && !g.nodes.iter().any(conv)
+    }));
+    all
+}
+
 /// A GPU runs several kernels as one, in another order and with the iotas
 /// folded into what reads them.
 fn on_a_gpu(rule: &mut Rule, acts: fn(&KernelProgram, &KernelProgram) -> bool) {
@@ -826,6 +1089,12 @@ fn on_a_gpu(rule: &mut Rule, acts: fn(&KernelProgram, &KernelProgram) -> bool) {
     for m in models(|m| m.batch == 1 && m.context < 3) {
         check(m.step(), |rules| batch(1, rules));
     }
+    for g in small() {
+        check(g, |rules| How {
+            ints: 2,
+            ..How::new(rules)
+        });
+    }
     for m in writers() {
         let (g, logits) = m.forward();
         let kv = Kv::new(&g, logits, 2, DType::F32).unwrap();
@@ -846,6 +1115,7 @@ fn on_a_gpu(rule: &mut Rule, acts: fn(&KernelProgram, &KernelProgram) -> bool) {
     }
 }
 
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn kernels_in_one_launch() {
     let mut rule = Rule::new("kernels-in-one-launch");
@@ -853,6 +1123,7 @@ fn kernels_in_one_launch() {
     rule.end();
 }
 
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn iota_in_its_readers() {
     let mut rule = Rule::new("iota-in-its-readers");
@@ -868,12 +1139,27 @@ fn iota_in_its_readers() {
 }
 
 /// The attention of a prompt that is read into a cache in f16 is one kernel.
+// Slow: runs each program on symbols, whole steps of a model for each target.
 #[test]
 fn attention_in_one_kernel() {
     let mut rule = Rule::new("attention-in-one-kernel");
     let all = writers()
         .into_iter()
         .filter(|m| m.context == 2 && m.batch == 1);
+    // Products with a scale and scores of two parts.
+    let more = [
+        ["(q * 0.5) @ k.T", "p @ k"],
+        ["q @ k.T + k @ k.T", "p @ k"],
+        ["(q * 0.5) @ k.T + k @ k.T", "p @ k"],
+    ];
+    let more = more.map(|attention| Model {
+        context: 2,
+        // The last layer computes one row only.
+        layers: 2,
+        attention,
+        ..SMALL
+    });
+    let all = all.chain(more);
     for (m, context) in all.flat_map(|m| [(m, 9), (m, 10)]) {
         // The kernel reads eight values of a head at a time.
         let width = 8 * m.heads;

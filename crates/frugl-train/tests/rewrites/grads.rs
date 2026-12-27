@@ -35,6 +35,7 @@ fn other_sum(nodes: &mut [Node]) -> bool {
 }
 
 /// Every pad by 0 to 2 before and after each axis.
+// Slow: runs each program on symbols, every small shape.
 #[test]
 fn d_pad() {
     let mut rule = Rule::new("d-pad");
@@ -74,6 +75,17 @@ fn d_concat() {
                     s[axis] = n;
                     args.push(b.input(&format!("x{k}"), DType::F32, &s));
                 }
+                let y = b.op(Op::Concat { axis }, &args);
+                rule.grads(&b, &[y], how(1), any, other_part);
+            }
+            // The first or the second of three parts gets no gradient.
+            for k in 0..2 {
+                let mut b = B::default();
+                let args = [0, 1, 2].map(|j| {
+                    let mut s = s.clone();
+                    s[axis] += j;
+                    b.param(&format!("{}{j}", if j == k { "still" } else { "x" }), &s)
+                });
                 let y = b.op(Op::Concat { axis }, &args);
                 rule.grads(&b, &[y], how(1), any, other_part);
             }
@@ -234,6 +246,11 @@ fn d_many_readers() {
     let mut b = B::default();
     let leaves = [b.param("x", &[2]), b.input("z", DType::F32, &[2])];
     grow(&b, &leaves, 4, &mut |b, y| {
+        rule.grads(b, &[y], how(1), acts, other_sum);
+    });
+    // Two nodes read one param.
+    let more = [&leaves[..], &[b.op(Op::Param(0), &[])]].concat();
+    grow(&b, &more, 3, &mut |b, y| {
         rule.grads(b, &[y], how(1), acts, other_sum);
     });
     rule.end();
