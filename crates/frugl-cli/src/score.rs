@@ -1133,6 +1133,19 @@ fn score_text(
         true => Some(loss(start_params(&t, m, files)?)?),
         false => None,
     };
+    let more = saved_command("sample", files.program, opts.load, o);
+    if let Some(n) = t.draft {
+        // A table of pairs guesses only the next letter.
+        let mut s = format!(
+            "loss {trained:.4} on {}, lower is better: that of the next letter and that of \
+             guessing {n} letters at once, added\n",
+            test.display()
+        );
+        if let Some(loss) = untrained {
+            s += &format!("untrained model: {loss:.4}\n");
+        }
+        return print(&(s + &format!("more text: {more}\n")));
+    }
     let mut s = format!(
         "loss {trained:.4} on {}, lower is better\ntable of letter pairs: {pairs:.4}\n",
         test.display()
@@ -1170,10 +1183,7 @@ fn score_text(
             )
         }
     };
-    s += &format!(
-        "more text: {}\n",
-        saved_command("sample", files.program, opts.load, o)
-    );
+    s += &format!("more text: {more}\n");
     print(&s)
 }
 
