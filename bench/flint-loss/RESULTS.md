@@ -20,10 +20,15 @@ the T4, which are those of its log.
 | b. the second rounding to q4 | relative error 0.125 to 0.130 for a tensor. The loss of the 4 layers differs by 0.97, that of all 49 by 0.67 | the tensors pass, the loss misses 0.5 |
 | c. token ids and mask against the chat template | every id is equal | passes |
 | d. 4 layers in bf16, frugl against transformers | largest difference 3.0e-4 of 85.3 and the same top token at 87 of 87 places | passes |
-| e. the CUDA code as C against the C backend, the experts in host memory | largest difference 2.6e-4 of 87.0. The loss is 49.98704 against 49.98703 | passes |
+| e. the CUDA code as C against the C backend | logits with weights in bf16: largest difference 2.6e-4 of 87.0. The loss in q4 with the experts in host memory: 49.98704 against 49.98703 | passes |
+| All 49 layers in q4 through the CUDA code for sampling as C, in blocks of 2 to 5 layers | 8.9094 against 8.9972 in transformers. The 4 rows are 0.49, 0.23, 0.22 and 0.26 apart | each within 0.5 |
+| Test a for layers 4 to 48, 35,145 tensors | relative error 0.046 to 0.096 for what NVFP4 holds and at most 1.1e-5 for the rest | passes |
 | The T4 before the first step | 9.0438 against 8.9972 in transformers | near 9, without a number for how near |
 | The T4 at step 1 | 9.7487 against 9.57 in transformers | within 0.5 |
 | An empty think block | 4.95 against 9.00 | falls by more than 2 |
+
+Each block of layers takes the hidden states of the one before it, rounded to
+bf16. That adds to the differences of the 49 layers.
 
 There are two means. frugl reads 10 batches, in which the 4 rows count 3, 2, 3
 and 2 times. The lines of the T4 and of the think block are that mean. In the
@@ -32,6 +37,18 @@ plain mean of the 4 rows, which test b takes, all 49 layers of transformers give
 
 These tests cover the loss before the first step. No real GPU has compared the
 copies of the experts yet. `one_t4.py` does it.
+
+## ZAYA1.5 8B
+
+The same rows start at 5.49 with ZAYA1.5 8B (`Zyphra/ZAYA1.5-8B-Diffusion`,
+2026-12-09) on a T4. The template of that model writes an empty think block
+before each reply and the one of Flint does not. With one, Flint has 4.95.
+
+| Test | Result | Mark |
+|---|---|---|
+| token ids against the chat template | every id is equal | passes |
+| the loss of 40 layers in q4, frugl with the C backend against transformers | 5.4938 against 5.4675 | within 0.05 |
+| the T4 against transformers | 5.49 against 5.4675 | within 0.5 |
 
 ## What else the log shows
 
