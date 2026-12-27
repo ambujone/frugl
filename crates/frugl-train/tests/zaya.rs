@@ -6,6 +6,9 @@
 //! computes for the model of `zaya_config.json`. The weights come from a
 //! formula that the script and this test share. Both write them under the
 //! names of the published files.
+//!
+//! `zaya_draft_reference.py` writes `zaya_draft_golden.json` with the draft
+//! heads of ZAYA1.5-8B-Diffusion, run as vLLM runs them.
 
 use frugl_ir::DType;
 use frugl_train::json::Json;
@@ -35,6 +38,7 @@ use table::{Raw, f32s};
 
 const CONFIG: &str = include_str!("zaya_config.json");
 const GOLDEN: &str = include_str!("zaya_golden.json");
+const DRAFT: &str = include_str!("zaya_draft_golden.json");
 
 /// The rows and the tokens of a row of the batch.
 const B: usize = 2;
@@ -79,9 +83,14 @@ fn own(name: &str, i: usize) -> f32 {
     }
 }
 
-/// Writes the model's file to `dir` and reads its params from there.
+/// Writes the file of the model of `m` to `dir` and reads its params from
+/// there.
 fn model(dir: &Path) -> (Trainer, Vec<Saved>) {
-    let m = program(None, true);
+    load(&program(None, true), dir)
+}
+
+fn load(m: &frugl_front::Module, dir: &Path) -> (Trainer, Vec<Saved>) {
+    let draft = m.train.as_ref().unwrap().draft.is_some();
     let mut file: Vec<Raw> = Vec::new();
     for (param, from) in &m.train.as_ref().unwrap().tensors {
         let p = m.graph.params.iter().find(|p| p.name == *param).unwrap();
@@ -92,15 +101,19 @@ fn model(dir: &Path) -> (Trainer, Vec<Saved>) {
             file.push(f32s(&name, &shape, values));
         }
     }
-    // The program leaves out the draft heads of ZAYA1.5.
-    for other in ["diffusion_markov_head.w1", "diffusion_output_layer.weight"] {
-        file.push(f32s(other, &[2], [0.0; 2]));
+    // A program without them leaves out the draft heads of ZAYA1.5.
+    if !draft {
+        for other in ["diffusion_markov_head.w1", "diffusion_output_layer.weight"] {
+            file.push(f32s(other, &[2], [0.0; 2]));
+        }
     }
     let path = dir.join("model.safetensors");
     table::write(&path, &file);
-    let mut t = Trainer::for_model(&m, dir, None).unwrap();
-    // Chunks that a prompt does not fill.
-    t.set_kv(&m, 4, DType::F32).unwrap();
+    let mut t = Trainer::for_model(m, dir, None).unwrap();
+    if !draft {
+        // Chunks that a prompt does not fill.
+        t.set_kv(m, 4, DType::F32).unwrap();
+    }
     let params = t.load_from(&path).unwrap();
     assert!(t.missing_params(&params.clone().into()).is_empty());
     (t, params)
@@ -272,6 +285,61 @@ fn loss_and_gradients_match_transformers() {
             let m = program(Some(lora()), frozen);
             let picks = Some("balancing_biases");
             step_matches(&m, frozen, &dir, &params, &batch(&golden), &golden, picks);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    });
+}
+
+/// The next token and the guesses of each block of the program of
+/// ZAYA1.5-8B-Diffusion are those of transformers within 1e-4, and C gives
+/// the bits of the interpreter.
+#[test]
+fn guesses_match_the_draft_heads() {
+    on_a_big_stack(|| {
+        let golden = Json::parse(DRAFT.as_bytes()).unwrap();
+        let draft = golden.get("draft").unwrap().tojson();
+        let config = CONFIG.replacen('{', &format!("{{\"single_forward\": {draft},"), 1);
+        let o = NewOptions {
+            context: 12,
+            ..options(None)
+        };
+        let src = hf_program(config.as_bytes(), &o).unwrap();
+        assert!(src.contains("  draft     K;"), "{src}");
+        let m = frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "zaya.frugl", &src)));
+        let dir = dir("zaya-draft");
+        let (t, params) = load(&m, &dir);
+        let idx: Vec<f64> = numbers(golden.get("idx").unwrap());
+        let (next, guesses) = (
+            numbers(golden.get("logits").unwrap()),
+            numbers(golden.get("guesses").unwrap()),
+        );
+        let env = t.start_env::<f64>(from(&params)).unwrap();
+        let mut worst = [0.0f64; 2];
+        for (b, row) in idx.chunks(12).enumerate() {
+            let tokens: Vec<u32> = row.iter().map(|&k| k as u32).collect();
+            let rows = t.with_env(&env, |m, _| m.window(&tokens)).unwrap();
+            let n = rows.next.len();
+            worst[0] = worst[0].max(largest_diff(rows.next, &next[b * n..][..n]));
+            worst[1] = worst[1].max(largest_diff(rows.guesses, &guesses[b * n..][..n]));
+        }
+        println!(
+            "largest difference of a logit: {:.2e}, of a guess: {:.2e}",
+            worst[0], worst[1]
+        );
+        assert!(worst[0] < 1e-4 && worst[1] < 1e-4, "{worst:?}");
+        if tools::have_cc() {
+            let batch = Batch {
+                idx: idx.clone(),
+                tgt: (0..idx.len()).map(|i| ((i * 5 + 1) % 64) as f64).collect(),
+                mask: None,
+                adv: None,
+            };
+            let env = t.start_env::<f32>(from(&params)).unwrap();
+            let (loss, got) = t.forward(&env, &batch).unwrap();
+            let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
+            let (c_loss, c_got) = t.forward_c(&c, &env, &batch).unwrap();
+            assert_eq!((c_loss as f32, c_got), (loss as f32, got), "compiled");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     });
