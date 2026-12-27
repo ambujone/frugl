@@ -2090,6 +2090,17 @@ fn lora_rate(tune: Tune) -> &'static str {
     }
 }
 
+/// The [`train_block`] `block`, made for weights in bf16, with the line that
+/// stores those of `lora` and leaves the params that `exact` lists alone. It is
+/// there without LoRA too, for the model that samples.
+fn store_except(block: &str, lora: Option<&Lora>, exact: &str) -> String {
+    let store = lora.and_then(|l| l.weights).unwrap_or_default().dtype();
+    let store = format!(
+        "  store     {store} for frozen except {exact};   // q8 and q4 round these too much\n"
+    );
+    block.replacen("  steps ", &(store + "  steps "), 1)
+}
+
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
 /// params and how they are stored, if the program says so. It trains on
