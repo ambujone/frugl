@@ -6,10 +6,11 @@ mod rows;
 mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
+use crate::table::{self, Bad, Over};
 use crate::{hub, shell_arg, tune};
 use frugl_train::Rng;
 use frugl_train::json::Json;
-use rows::{Bad, Found, Over, Row};
+use rows::{Found, Row, Source};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -232,7 +233,7 @@ pub fn ends_in(path: &str, kinds: &[&str]) -> bool {
 
 /// Whether `path` is the name of a data file and not of a model's config.
 pub fn is_data(path: &str) -> bool {
-    ends_in(path, &["csv", "tsv", "jsonl", "txt"])
+    ends_in(path, &["csv", "tsv", "xlsx", "jsonl", "txt"])
 }
 
 /// `path` for a printed command that is not frugl's own, which would take a
@@ -348,8 +349,8 @@ pub fn read_text<'a>(data: &str, bytes: &'a [u8]) -> Result<&'a str, String> {
     let utf8 = shell_arg(&free(&format!("utf8-{}", name.to_string_lossy())));
     datafile::text(bytes).map_err(|e| match e {
         NotText::Office => format!(
-            "{data} is an Excel or Word file. Open it in Excel or Numbers, save the table as CSV \
-             and give frugl that file"
+            "{data} is an Excel or Word file that frugl cannot read here. Open it in Excel or \
+             Numbers, save the table as CSV and give frugl that file"
         ),
         NotText::Utf16(name) => format!(
             "{data} is in UTF-16, which Excel calls Unicode Text. Save the file as CSV UTF-8, or \
@@ -371,6 +372,17 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
         return Err(folder(&o));
     }
     let bytes = std::fs::read(data).map_err(|e| crate::file_error(Path::new(data), &e))?;
+    if let Some(sheet) = table::sheet(&bytes) {
+        let sheet = sheet.map_err(|e| format!("{data}: {e}"))?;
+        empty_folder(&o)?;
+        let found = rows::read(&o, Source::Sheet(sheet))?;
+        let next = match o.job {
+            Job::Tiny => from_nothing(&o, "", Some(found))?,
+            _ => open(&o, found)?,
+        };
+        report(&o, &next);
+        return Ok(());
+    }
     let text = read_text(data, &bytes)?;
     if text.trim().is_empty() {
         return Err(format!("{data} is empty"));
@@ -392,12 +404,12 @@ pub fn command(data: &str, args: &[String]) -> Result<(), String> {
     let next = match o.job {
         Job::Tiny => {
             let found = match table {
-                true => Some(rows::read(&o, text)?),
+                true => Some(rows::read(&o, Source::Text(text))?),
                 false => rows::lines(text),
             };
             from_nothing(&o, text, found)?
         }
-        _ => open(&o, rows::read(&o, text)?)?,
+        _ => open(&o, rows::read(&o, Source::Text(text))?)?,
     };
     report(&o, &next);
     Ok(())
@@ -474,8 +486,18 @@ fn clean(o: &Options, found: &mut Found) -> Result<Vec<String>, String> {
     });
     if !repeated.is_empty() {
         say.push(format!(
-            "Left out {} already in the file.",
-            rows_on(&repeated)
+            "Left out {} with the same {} as an earlier row, so the model learns each once.{}",
+            rows_on(&repeated),
+            match o.job {
+                Job::Labels => "text and label",
+                Job::Fields => "text and fields",
+                Job::Answers | Job::Tiny => "question and answer",
+            },
+            if found.others {
+                " The other columns do not count."
+            } else {
+                ""
+            }
         ));
     }
     let mut asked: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -967,7 +989,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     if let Some(words) = crate::score::by_words(&train, &val) {
         let (right, of) = (words.right, words.of);
         let so = match right == of {
-            true => "No model can do better on them, so this job may not need one.",
+            true => "These are easy, so a small model can learn this job too.",
             false => "Train a model only if you need more than that.",
         };
         say.push(format!(
