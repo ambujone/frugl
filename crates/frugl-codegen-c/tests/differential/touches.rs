@@ -315,6 +315,8 @@ fn a_kernel_that_leaves_its_bytes_is_found() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Takes about 13 s when all tests run, as it calls a function for each load
+/// and store. The random programs run more than one step.
 #[test]
 fn every_graph_touches_what_its_kernels_say() {
     if !have_cc() {
