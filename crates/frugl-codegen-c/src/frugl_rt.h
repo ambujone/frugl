@@ -899,8 +899,9 @@ static inline double frugl_rng_normal(frugl_rng *r)
     return sqrt(-2.0 * log(u)) * cos(2.0 * 3.141592653589793 * v);
 }
 
-/* The portable GEMM adds the products along k in order, whatever k is. */
-#if !defined(FRUGL_GEMM_BLAS)
+/* The portable GEMM adds the products along k in order, whatever k is. No
+ * guesses are checked with Accelerate, so it keeps its own order. */
+#if !(defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS))
 #define frugl_sgemm_cached frugl_sgemm
 #define frugl_sgemm_cached_split frugl_sgemm_split
 #endif
@@ -1731,7 +1732,7 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
 }
 #endif
 
-#if defined(FRUGL_GEMM_BLAS)
+#if defined(FRUGL_GEMM_CBLAS) && defined(FRUGL_GEMM_BLAS)
 /* frugl_sgemm for few rows that weigh the values of a KV cache: ta and tb
  * are 0. A row has the same bits with any rows beside it and with any k past
  * its last weight that is not 0. */

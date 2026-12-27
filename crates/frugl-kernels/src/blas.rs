@@ -226,8 +226,9 @@ impl Blas {
     /// Whether `p` is computed here, by the library or as dot products.
     pub fn takes(&self, p: &Product) -> bool {
         // The few rows that weigh the values of a KV cache keep the order of
-        // frugl's own product, which any number of rows and any k share.
-        let library = p.b.dtype == DType::F32 && (p.ta || p.tb);
+        // frugl's own product, which any number of rows and any k share. No
+        // guesses are checked next to a library with threads of its own.
+        let library = p.b.dtype == DType::F32 && (p.ta || p.tb || self.threaded);
         library || p.m > FEW_ROWS || self.dots(p)
     }
 
@@ -641,5 +642,11 @@ mod tests {
         assert!(!blas.dots(&p));
         (p.m, blas.threaded) = (1, true);
         assert!(!blas.dots(&p));
+
+        // The weights of a KV cache go to such a library and to no other.
+        p.tb = false;
+        assert!(blas.takes(&p));
+        blas.threaded = false;
+        assert!(!blas.takes(&p));
     }
 }
