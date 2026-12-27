@@ -92,6 +92,11 @@ For `labels` it prints how many rows each label has. The share of the most commo
 one is the score to beat. If the answers are a few that come again it also prints how many of the rows kept
 back a plain method gets right that only counts words. So you know before you train if you need a model.
 
+**Accepted and refused answers.** Your table may say which answers were good, with yes or no in a
+column `accepted` or `approved`, or with `approved` and `rejected` in any column. `answers` and `tiny`
+then learn the accepted ones only and frugl prints which rows it left out. A row that says `pending`
+or nothing is left out too.
+
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to
 `val.jsonl` for the score. Each row has the same chance, so labels with few rows are tested too. If you have fewer
 than 100 rows it is a fifth of them. The same file always gives the same ones
