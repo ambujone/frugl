@@ -359,6 +359,66 @@ fn another_budget_is_named() {
     assert!(e.contains("states in int8: 56 and not 0"), "{e}");
 }
 
+/// A run that finds no other computer leaves the log that is there. The next
+/// one that finds it writes a new log.
+#[test]
+fn a_log_stays_until_the_run_starts() {
+    if !have_cc() {
+        return;
+    }
+    let (a, b) = (Folder::new("r"), Folder::new("s"));
+    let old = "a line of the run before\n".repeat(40);
+    std::fs::write(b.0.join("log.jsonl"), &old).unwrap();
+    let args = ["--steps", "2", "--log", "log.jsonl"];
+    let nobody = format!("127.0.0.1:1/{}", "a".repeat(32));
+    let joins = |to: &str| {
+        let joins = [&args[..], &["--join", to]].concat();
+        b.train(&joins).output().unwrap()
+    };
+    assert!(!joins(&nobody).status.success());
+    assert_eq!(b.file("log.jsonl"), old.as_bytes());
+    let (first, out, to) = host(a.train(&["--steps", "2", "--host"]));
+    let second = joins(&to);
+    drain(out);
+    let (well, e) = stderr(first);
+    assert!(well && second.status.success(), "{e}");
+    let log = String::from_utf8(b.file("log.jsonl")).unwrap();
+    assert!(
+        log.starts_with("{\"step\":") && log.ends_with("}\n"),
+        "{log}"
+    );
+    assert!(!log.contains("before"), "{log}");
+}
+
+/// A computer that lacks a file says so before it hosts or joins. The other
+/// one still waits and its code still works.
+#[test]
+fn a_missing_file_does_not_end_the_other() {
+    if !have_cc() {
+        return;
+    }
+    let (a, b) = (Folder::new("p"), Folder::new("q"));
+    let hide = |dir: &Folder| std::fs::rename(dir.0.join("rhymes.txt"), dir.0.join("away"));
+    let back = |dir: &Folder| std::fs::rename(dir.0.join("away"), dir.0.join("rhymes.txt"));
+    let steps = ["--steps", "2"];
+    let (first, out, to) = host(a.train(&[&steps[..], &["--host"]].concat()));
+    let joins = [&steps[..], &["--join", &to]].concat();
+    hide(&b).unwrap();
+    let second = b.train(&joins).output().unwrap();
+    let e = String::from_utf8(second.stderr).unwrap();
+    assert!(!second.status.success() && e.contains("rhymes.txt"), "{e}");
+    back(&b).unwrap();
+    let second = b.train(&joins).output().unwrap();
+    drain(out);
+    let (well, e) = stderr(first);
+    assert!(well && second.status.success(), "{e}");
+    // Last, as one that hosts all the same waits for ever.
+    hide(&a).unwrap();
+    let out = a.train(&[&steps[..], &["--host"]].concat()).output();
+    let out = String::from_utf8(out.unwrap().stdout).unwrap();
+    assert!(!out.contains("--join"), "{out}");
+}
+
 #[test]
 fn options_that_do_not_go_together_say_so() {
     let dir = Folder::new("g");
