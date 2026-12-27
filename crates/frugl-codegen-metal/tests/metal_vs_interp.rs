@@ -19,7 +19,6 @@ use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     LoopNest, Matrix, Pass, Reg, Store, Target, schedule_for,
 };
-use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -726,43 +725,11 @@ fn large_gemm_and_parallel_loops() {
     assert_eq!(n.gpu, n.all());
 }
 
-/// Checks matmuls of every `m` in `ms`, `k` in `ks` and `n` in `ns`, with
-/// B a param of dtype `d` as stored and, unless it is quantized,
-/// transposed. A quantized B has rows of whole blocks, so it takes the
-/// next `n` that allows.
+/// Checks [`products`] of `ms`, `ks` and `ns` with B in `d`.
 fn check_products(d: DType, ms: &[usize], ks: &[usize], ns: &[usize]) {
-    let quant = d.is_quantized();
-    let (mut leaves, mut nodes, mut outs) = (String::new(), String::new(), String::new());
-    for &k in ks {
-        for &m in ms {
-            writeln!(leaves, "input x{m}_{k}: f32[{m},{k}]").unwrap();
-            writeln!(nodes, "%x{m}_{k} = input(x{m}_{k}) : f32[{m},{k}]").unwrap();
-        }
-        for &n in ns {
-            let n = if quant { n.next_multiple_of(32) } else { n };
-            for t in if quant { &["", "t"][..1] } else { &["", "t"] } {
-                let w = format!("w{t}{k}_{n}");
-                let (r, c) = stored(k, n, *t == "t");
-                writeln!(leaves, "param {w}: {d}[{r},{c}] = normal(1.0)").unwrap();
-                writeln!(nodes, "%{w} = param({w}) : {d}[{r},{c}]").unwrap();
-                let b = if d == DType::F32 {
-                    w.clone()
-                } else {
-                    writeln!(nodes, "%{w}f = cast(%{w}) : f32[{r},{c}]").unwrap();
-                    format!("{w}f")
-                };
-                let flag = if *t == "t" { ", tb" } else { "" };
-                for &m in ms {
-                    let o = format!("o{t}{m}_{k}_{n}");
-                    writeln!(nodes, "%{o} = matmul(%x{m}_{k}, %{b}{flag}) : f32[{m},{n}]").unwrap();
-                    writeln!(outs, "output {o} = %{o}").unwrap();
-                }
-            }
-        }
-    }
     let n = check(Case {
         name: format!("products_{d}").leak(),
-        src: format!("{leaves}\n{nodes}\n{outs}").leak(),
+        src: products(d, ms, ks, ns).leak(),
         steps: 1,
         seed: 5,
         int_bounds: &[],
@@ -1212,11 +1179,6 @@ struct Sweep {
     alpha: f32,
     beta: f32,
     shared: Option<char>,
-}
-
-/// Rows and columns of an operand as stored.
-fn stored(rows: usize, cols: usize, t: bool) -> (usize, usize) {
-    if t { (cols, rows) } else { (rows, cols) }
 }
 
 /// Adds the buffers and kernels of GEMM `s` to `p`: inputs for A, B and
