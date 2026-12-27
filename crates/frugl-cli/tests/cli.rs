@@ -7602,6 +7602,37 @@ fn score_says_how_many_texts_a_model_answers_alone() {
     // The same text again is no more data.
     assert!(text.contains("from 2 different rows"), "{text}");
 
+    // Words that stand before or after each text belong to new ones too.
+    let plain = std::fs::read_to_string(path("train.jsonl")).unwrap();
+    for (before, after, why) in [
+        (
+            "Sort it: ",
+            "",
+            "starts with \"Sort it: \" and the new text on line 2",
+        ),
+        (
+            "",
+            " Label:",
+            "ends with \" Label:\" and the new text on line 2",
+        ),
+    ] {
+        let rows = |n: usize| -> String {
+            (0..n)
+                .map(|i| {
+                    chat(
+                        &format!("{before}{}{after}", asked(i)),
+                        ["pong", "salt"][i % 2],
+                    )
+                })
+                .collect()
+        };
+        std::fs::write(path("train.jsonl"), rows(16)).unwrap();
+        std::fs::write(&few, rows(8)).unwrap();
+        let (ok, _, err) = interp(&["--sort", &new, "--test", &few, "--wrong", "5", "-o", &out]);
+        assert!(!ok && err.contains(why), "{err}");
+    }
+    std::fs::write(path("train.jsonl"), plain).unwrap();
+
     // New texts are asked as the questions were, so these have to agree.
     let system = r#"{"messages": [{"role": "system", "content": "s"}, "#;
     let one = chat("pin", "pong");

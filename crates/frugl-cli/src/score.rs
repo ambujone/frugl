@@ -654,6 +654,49 @@ fn spelled(learned: &[&str]) -> Vec<String> {
     names
 }
 
+/// The fewest texts whose same start or end is no chance.
+const ALIKE: usize = 20;
+
+/// The words that all of `texts` start with, or nothing. The text may go on in
+/// the middle of a word, so they end with a space or another sign.
+fn same_start(texts: &[String]) -> &str {
+    let Some(first) = texts.first().filter(|_| texts.len() >= ALIKE) else {
+        return "";
+    };
+    let same = |t: &String| -> usize {
+        let both = first.chars().zip(t.chars()).take_while(|(a, b)| a == b);
+        both.map(|(a, _)| a.len_utf8()).sum()
+    };
+    let start = &first[..texts.iter().map(same).min().unwrap_or(0)];
+    let start = start.trim_end_matches(char::is_alphanumeric);
+    match start.contains(char::is_alphanumeric) {
+        true => start,
+        false => "",
+    }
+}
+
+/// Fails if all `learned` texts have the same words before or after them, such
+/// as a question about the text, and one of the texts `new` does not.
+fn same_words(learned: &[Pair], asked: &[Pair], new: &Texts) -> Result<(), String> {
+    let backwards = |s: &str| s.chars().rev().collect::<String>();
+    let all = || learned.iter().chain(asked).map(|p| p.question.trim());
+    let (starts, ends): (Vec<_>, Vec<_>) = all().map(|q| (q.to_string(), backwards(q))).unzip();
+    let (start, end) = (same_start(&starts), backwards(same_start(&ends)));
+    for (line, _, text) in new.rows.iter().filter(|r| !r.2.is_empty()) {
+        let (words, has, put) = match (text.starts_with(start), text.ends_with(&end)) {
+            (false, _) => (start, "starts", "before"),
+            (_, false) => (&end[..], "ends", "after"),
+            _ => continue,
+        };
+        return Err(format!(
+            "every text that the model learned {has} with {words:?} and the new text on line {line} \
+             of --sort does not, so its answers would be worse than the promise. Put these words \
+             {put} each new text"
+        ));
+    }
+    Ok(())
+}
+
 /// The tokens that the model reads before it answers the new `text`. None for
 /// an empty text or one with a character that the model does not know, which a
 /// person has to look at.
@@ -766,6 +809,7 @@ fn score_chats(
                         asked.display()
                     ));
                 }
+                same_words(&train, &questions.pairs, new)?;
                 let new = new.rows.iter().map(|r| r.2.as_str());
                 prompts.extend(new.map(|text| new_prompt(tk, &template, system.as_deref(), text)));
             }
@@ -1453,6 +1497,19 @@ mod tests {
     fn the_same_question_in_other_letters_is_the_same() {
         assert_eq!(same_question(" Play  a\tSONG\n"), "play a song");
         assert_ne!(same_question("play a song?"), "play a song");
+    }
+
+    #[test]
+    fn the_words_before_each_text_are_found() {
+        let all = |f: &dyn Fn(usize) -> String, n| (0..n).map(f).collect::<Vec<_>>();
+        let ask = |i: usize| format!("Which label fits? Text: {}", ["bad", "bored", "é"][i % 3]);
+        assert_eq!(same_start(&all(&ask, 20)), "Which label fits? Text: ");
+        // A few texts can start alike by chance.
+        assert_eq!(same_start(&all(&ask, 19)), "");
+        // Half a word or a quote says nothing.
+        assert_eq!(same_start(&all(&|i| format!("\"re{i}"), 20)), "");
+        assert_eq!(same_start(&all(&|i| format!("{i} a"), 20)), "");
+        assert_eq!(same_start(&[]), "");
     }
 
     #[test]
