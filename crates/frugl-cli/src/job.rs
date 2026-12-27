@@ -698,8 +698,8 @@ fn label_table(rows: &[Row]) -> Vec<String> {
         }
         let named: Vec<&str> = named.iter().map(String::as_str).collect();
         say.push(format!(
-            "Few rows for a label: {}. The model will rarely say it. Add rows or join it with a \
-             near label.",
+            "Few rows for a label: {}. It learns these too and is right more often with 20 or more \
+             rows for each.",
             crate::list(&named)
         ));
     }
