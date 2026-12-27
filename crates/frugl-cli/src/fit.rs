@@ -753,7 +753,12 @@ pub fn smaller(
     // longer than the one that fits alone.
     let order = [Weights::F32, Weights::Bf16, Weights::Q8, Weights::Q4];
     let mut least = weights;
-    for &w in order.iter().skip_while(|&&w| w != weights).skip(1) {
+    // f16 weights take as much as bf16.
+    let from = match weights {
+        Weights::F16 => Weights::Bf16,
+        w => w,
+    };
+    for &w in order.iter().skip_while(|&&w| w != from).skip(1) {
         least = w;
         let line = match find(&[t], w)? {
             Some((_, chunk)) => format!("it fits: {}", fmt_bytes(bytes(w, t, chunk)?)),
@@ -974,6 +979,11 @@ mod tests {
         assert_eq!(
             lines(11_100, bf16, &half),
             "\n  with --context 512 it fits\n  with --weights q8 it fits: 10.78 KiB"
+        );
+        // f16 takes as much as bf16.
+        assert_eq!(
+            lines(11_100, Weights::F16, &half),
+            lines(11_100, bf16, &half)
         );
         // A longer context with smaller weights than without.
         assert_eq!(
