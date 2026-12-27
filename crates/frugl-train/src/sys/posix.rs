@@ -35,6 +35,8 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
     fn dlerror() -> *mut c_char;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn statvfs(path: *const c_char, out: *mut c_void) -> c_int;
 }
 
 /// A new zeroed mapping of `bytes` bytes, or null if the system has no
@@ -180,6 +182,39 @@ pub fn touch(path: &Path) {
     if let Ok(f) = std::fs::File::open(path) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
+}
+
+/// The bytes that this user can still write to the disk of `dir`, if the
+/// system says.
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // `struct statvfs` has at most 112 bytes. It starts with the size of a
+    // block for reading and that of the blocks it counts. Then come the counts
+    // of all, the free and the available ones, which are 32 bits on macOS.
+    let mut about = [0u64; 32];
+    // SAFETY: the path ends in a zero and `about` has room for the struct.
+    if unsafe { statvfs(dir.as_ptr(), about.as_mut_ptr().cast()) } != 0 {
+        return None;
+    }
+    let blocks = match cfg!(target_os = "macos") {
+        true => about[3] & 0xffff_ffff,
+        false => about[4],
+    };
+    about[1].checked_mul(blocks)
+}
+
+/// Other systems are not asked.
+#[cfg(not(all(
+    target_pointer_width = "64",
+    any(target_os = "linux", target_os = "macos")
+)))]
+pub fn free_bytes(_: &Path) -> Option<u64> {
+    None
 }
 
 /// Maps the first `bytes` bytes of `file` to read them, or gives `None` if
