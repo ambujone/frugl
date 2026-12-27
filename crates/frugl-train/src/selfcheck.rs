@@ -19,8 +19,8 @@ use crate::encoder::Values;
 use crate::native::{compilers, run_alone};
 use crate::{ADV, COptions, MASK, Weights, build_step, step_options, templates};
 use frugl_autodiff::{
-    LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, added_to_targets,
-    build_template_step_with,
+    LOSS_SUM, MICRO, StepOptions, Template as StepTemplate, build_template_step_with,
+    targets_of_loss,
 };
 use frugl_front::Step;
 use frugl_interp::{
@@ -705,32 +705,42 @@ impl Small<'_> {
         let probe = self.probe(n as u64)?;
         let start = self.env::<f64>(&widened(self.fwd));
         if n > 1 {
+            let one = self.probe(1)?;
+            let same: Vec<Feed> = (1..=n)
+                .map(|j| Feed {
+                    inputs: self.feeds[0].inputs.clone(),
+                    scalars: (self.feeds[0].scalars.iter())
+                        .map(|(k, v)| (k.clone(), if k == MICRO { j as f64 } else { *v }))
+                        .collect(),
+                })
+                .collect();
+            let (a, loss_a) = self.probed(&one, &start, &self.feeds[..1])?;
+            let (b, loss_b) = self.probed(&probe, &start, &same)?;
             // The same batch again and again is that batch alone. A constant
             // that the divisor of the loss adds to the targets of a batch is
-            // added once to those of all batches, so there it is not.
-            let plus = added_to_targets(self.fwd, "loss").unwrap_or(0.0);
-            if plus == 0.0 {
-                let one = self.probe(1)?;
-                let same: Vec<Feed> = (1..=n)
-                    .map(|j| Feed {
-                        inputs: self.feeds[0].inputs.clone(),
-                        scalars: (self.feeds[0].scalars.iter())
-                            .map(|(k, v)| (k.clone(), if k == MICRO { j as f64 } else { *v }))
-                            .collect(),
-                    })
-                    .collect();
-                let (a, loss_a) = self.probed(&one, &start, &self.feeds[..1])?;
-                let (b, loss_b) = self.probed(&probe, &start, &same)?;
-                // What rounding leaves of a gradient of 0 is another number here.
-                let least = 1e-8 * norm_of_all(&a);
-                for (p, (a, b)) in a.iter().zip(&b).enumerate() {
-                    let name = &self.fwd.params[p].name;
-                    let what = "the gradient over the batches";
-                    close(name, what, &b.data, &a.data, norm(a) + least)?;
+            // added once to those of all batches.
+            let times = match targets_of_loss(self.fwd, "loss") {
+                Some((count, plus)) if plus != 0.0 => {
+                    let fwd = widened(self.fwd);
+                    let mut env = start.clone();
+                    self.bind(&fwd, &mut env, &self.feeds[0])?;
+                    let one = self.values(&fwd, &env)?[count.index()].data[0];
+                    let all = n as f64;
+                    all * (one + plus) / (all * one + plus)
                 }
-                let what = "the loss over the batches";
-                close("loss", what, &[loss_b], &[loss_a], loss_a.abs())?;
+                _ => 1.0,
+            };
+            // What rounding leaves of a gradient of 0 is another number here.
+            let least = 1e-8 * norm_of_all(&a);
+            for (p, (a, b)) in a.iter().zip(&b).enumerate() {
+                let name = &self.fwd.params[p].name;
+                let what = "the gradient over the batches";
+                let size = times * norm(a) + least;
+                let a: Vec<f64> = a.data.iter().map(|x| x * times).collect();
+                close(name, what, &b.data, &a, size)?;
             }
+            let what = "the loss over the batches";
+            close("loss", what, &[loss_b], &[times * loss_a], loss_a.abs())?;
             // Different ones have the gradient of their loss together.
             let (grads, base) = self.probed(&probe, &start, &self.feeds[..n])?;
             let loss_at =
@@ -1293,8 +1303,16 @@ mod tests {
     /// and `alter` changing each update node of a step that the compiler
     /// builds. Fails unless `alter` changed one.
     fn tiny_altered(more: &str, alter: impl Fn(&mut Op) -> bool + Sync) -> Check<Checked> {
+        altered(
+            include_str!("../../../examples/tiny/tiny.frugl"),
+            more,
+            alter,
+        )
+    }
+
+    /// As [`tiny_altered`] for `src`, a tiny.frugl with other lines.
+    fn altered(src: &str, more: &str, alter: impl Fn(&mut Op) -> bool + Sync) -> Check<Checked> {
         let line = "  optimizer AdamW(lr = 3e-3, wd = 0.1);";
-        let src = include_str!("../../../examples/tiny/tiny.frugl");
         assert!(src.contains(line));
         let src = src.replace(line, &format!("{line}\n{more}"));
         let m = frugl_front::shrink(&src, WORK, || true).unwrap();
@@ -1351,6 +1369,25 @@ mod tests {
             }
             _ => false,
         }));
+        // A sum over 3 batches that adds another constant to its targets than
+        // the loss of one batch does.
+        let mean = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V))";
+        let tiny = include_str!("../../../examples/tiny/tiny.frugl");
+        assert!(tiny.contains(mean));
+        let count = "sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V) \
+                     * batch.mask) / (sum(batch.mask) + 0.7)";
+        let counted = tiny.replace(mean, count);
+        let plus = |to: f64| {
+            altered(&counted, "  accumulate 3;", move |op| match op {
+                Op::Const(v) if *v as f32 == 0.7 => {
+                    *v = to;
+                    true
+                }
+                _ => false,
+            })
+        };
+        plus(0.7).unwrap();
+        finds_update(plus(7.0));
         // The first moment of AdamW that keeps less of its past.
         finds_update(tiny_altered("", |op| match op {
             Op::Const(v) if *v as f32 == 0.9 => {

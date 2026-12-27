@@ -568,7 +568,7 @@ no-rewrite
   code: crates/frugl-plan/src/report.rs transient_bytes with_outside
   code: crates/frugl-plan/src/verify.rs apart fills fmt loads_first name place range reach run touched
   code: crates/frugl-plan/src/verify.rs transient uses verify write
-  code: crates/frugl-autodiff/src/gather.rs added_to_targets cast default is_mask is_whole same
+  code: crates/frugl-autodiff/src/gather.rs cast default is_mask is_whole same targets_of_loss
   code: crates/frugl-autodiff/src/lib.rs fmt new
   code: crates/frugl-autodiff/src/optim.rs adamw build_step differentiate has_children lerp root scalar splat
   code: crates/frugl-autodiff/src/optim.rs state update_origin

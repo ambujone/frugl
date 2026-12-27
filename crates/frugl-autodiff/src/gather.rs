@@ -369,12 +369,12 @@ fn kept(
     Ok(out)
 }
 
-/// What the loss, the output `loss` of `g`, adds to the number of targets of
-/// its batch where it divides by it, as in `sum(batch.mask) + 1e-8`. 0 for
-/// such a loss without a constant and `None` for any other loss.
-pub fn added_to_targets(g: &Graph, loss: &str) -> Option<f64> {
+/// The number of targets of the batch, a node of `g`, that its output `loss`
+/// divides by, and what it adds to it, as in `sum(batch.mask) + 1e-8`. `None`
+/// for any other loss.
+pub fn targets_of_loss(g: &Graph, loss: &str) -> Option<(NodeId, f64)> {
     let loss = g.output(loss)?;
-    divisor(g, loss).ok().flatten().map(|t| t.plus)
+    divisor(g, loss).ok().flatten().map(|t| (t.count, t.plus))
 }
 
 /// The number of targets that weighs a batch.
