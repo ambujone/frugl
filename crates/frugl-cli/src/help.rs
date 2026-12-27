@@ -176,7 +176,7 @@ usage:
                                params say with `from`, or with --hf-gpt2
                                as a Hugging Face GPT-2 model, or with
                                --gguf to a GGUF file, or with --ollama to
-                               one that loads in Ollama with one command
+                               one that Ollama runs
   frugl export FILE.frugl --load FILE --torch DIR
                                write your model for PyTorch: model.py,
                                with the functions, loops, names and
@@ -755,11 +755,12 @@ options for export:
                                Matrices are written in f16, or as --weights
                                says
   --ollama                     as --gguf --weights q4. Also write the
-                               Modelfile next to the GGUF file, print the
-                               command that loads the model in Ollama and
-                               ask the file up to 200 questions of the
-                               program's val file, to print how many it has
-                               right next to the trained model. With
+                               Modelfile next to the GGUF file, give the
+                               model to Ollama if that runs and has none of
+                               that name, or else print the command that
+                               does, and ask the file up to 200 questions
+                               of the program's val file, to print how many
+                               it has right next to the trained model. With
                                -o pirate.gguf the others are
                                pirate.Modelfile and the model pirate
   --modelfile FILE             with --gguf, also write the Modelfile for
