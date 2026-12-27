@@ -2663,7 +2663,9 @@ frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/toke
 - With too few rows it says `Not enough data`, about how many rows it takes, and sends every text to
   a person. For 5 of 100 it takes 90 or more rows without a wrong answer.
 - `Counting words` is the same promise for the plain method that needs no model.
-- `-o FILE` writes how `sure` the model is of each answer.
+- `--sort NEW.csv -o SORTED.csv` sorts new texts by the cut-off. `--text COLUMN` names the column with
+  the texts. A text that is empty or too long for the model goes to a person.
+- `-o FILE` without `--sort` writes how `sure` the model is of each answer.
 
 **A model that makes up values is caught in one line.** In a test with planted faults on
 two public data sets frugl named it in 20 of 20 runs and raised no false alarm in 20 clean

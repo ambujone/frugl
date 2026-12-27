@@ -124,6 +124,11 @@ where it is still wrong.
 - If it warns that test rows are also in the training file give the count without
   them.
 
+If the person wants the model to sort alone and to hand on what it is not sure of, add
+`--wrong 5`, or how many of 100 answers may be wrong. Give them the line `It answers A of
+100 texts alone` with its promise, or say `Not enough data` if it says that. `--sort NEW.csv
+-o SORTED.csv` with it sorts new texts and says which go to a person.
+
 **6. If the score is not better** do one of these and then train and score again:
 
 - Look at what it gets wrong: `-o scored.jsonl` after `frugl score` writes every
