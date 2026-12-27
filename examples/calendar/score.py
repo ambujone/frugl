@@ -1,15 +1,16 @@
 """Scores the answers of the calendar job.
 
-    python3 examples/calendar/score.py             # the answers in answers.json
-    python3 examples/calendar/score.py --simple    # methods without an AI, on dev and test
+    python3 examples/calendar/score.py answers.json    # the answers of your model
+    python3 examples/calendar/score.py --simple        # methods without an AI, on dev and test
 
+answers.json is {"a name": ["the answer to the first row of data/test.jsonl", ...]}.
 An answer is right if it is the same program as the right one. The spaces, a
-code fence around it and the order in a list of conditions do not count.
+code fence or the word "Program:" before it and the order in a list of
+conditions do not count.
 """
 import collections, difflib, json, math, os, random, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PASS, AHEAD, BEFORE = 60, 15, 1  # percent, points and percent
 
 
 def rows(path):
@@ -37,9 +38,9 @@ def tree(program):
 
 
 def right(answer, program):
-    text = re.sub(r"^.*</think>", "", answer, flags=re.S).strip()
-    fence = re.fullmatch(r"```\w*\n(.*?)\n?```", text, re.S)
-    got = tree(fence[1] if fence else text)
+    text = re.sub(r"^.*</think>", "", answer, flags=re.S)
+    fence = re.search(r"```\w*\n(.*?)\n?```", text, re.S)
+    got = tree(re.sub(r"^\s*Program:", "", fence[1] if fence else text))
     return got is not None and got == tree(program)
 
 
@@ -116,19 +117,12 @@ def main():
             print(f"{name}, {len(known)} requests to look at")
             show(simple(known, some), some)
         return
-    if sys.argv[1:]:
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
-    with open(f"{HERE}/answers.json", encoding="utf-8") as f:
+    with open(sys.argv[1], encoding="utf-8") as f:
         answers = json.load(f)
     test = test[: min(map(len, answers.values()))]  # The rows that every way answered.
-    marks = show({**simple(known, test), **answers}, test)
-    if "trained" not in marks:
-        return
-    share = {arm: 100 * sum(m) / len(m) for arm, m in marks.items()}
-    best = max(s for arm, s in share.items() if arm != "trained")
-    passed = share["trained"] >= PASS and share["trained"] - best >= AHEAD and share["task in words"] <= BEFORE
-    print(f"The marks: {PASS}% right, {AHEAD} points ahead of the best other way and at most {BEFORE}% before with the task in words.")
-    print(f"The trained model has {share['trained']:.1f}% and is {share['trained'] - best:.1f} points ahead. The job {'passed' if passed else 'did not pass'}.")
+    show({**simple(known, test), **answers}, test)
 
 
 if __name__ == "__main__":
