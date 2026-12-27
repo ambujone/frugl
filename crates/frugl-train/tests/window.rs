@@ -33,6 +33,8 @@ const GEMMA3: &str = r#"{
 }"#;
 const GEMMA4: &str = include_str!("gemma4_config.json");
 const GLIMMER: &str = include_str!("muse_glimmer_config.json");
+/// A recurrent model, which goes back only to a state that it saved.
+const QWEN3_5: &str = include_str!("qwen3_5_config.json");
 
 /// The context of the models.
 const T: usize = 256;
@@ -438,6 +440,56 @@ fn conversations_take_turns_around_the_cache() {
         })
         .unwrap();
     }
+}
+
+/// Two conversations of a recurrent model that take turns get the bits that
+/// each gets alone, and go on where they ended. A short one between them,
+/// such as the title of a chat, costs them nothing.
+#[test]
+fn conversations_of_a_recurrent_model_take_turns() {
+    if !tools::have_cc() {
+        return;
+    }
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let (t, params) = trainer(&source(QWEN3_5));
+    let sampler = t
+        .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+        .unwrap();
+    // What each turn of the conversations `order` held and got.
+    let run = |order: &[usize], room: usize| {
+        let mut got = vec![Vec::new(); 2];
+        t.with_sampler(&sampler, params.clone(), 0, |m, _| {
+            let mut ctx = t.context(Device::Cpu).with_room(room);
+            let mut talks = [text(100, 1), text(90, 2)];
+            for turn in 0..4 {
+                for &k in order {
+                    let held = ctx.turn(m, &talks[k], 0, Vec::new())?;
+                    got[k].push((held, reply(&mut ctx, m, 5)?));
+                    talks[k] = ctx.tokens().to_vec();
+                    talks[k].extend(text(20, turn + 5));
+                    if order.len() > 1 {
+                        ctx.turn(m, &text(20, turn + 50), 0, Vec::new())?;
+                        reply(&mut ctx, m, 5)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        got
+    };
+    let turns = run(&[0, 1], 1 << 30);
+    for k in 0..2 {
+        assert_eq!(turns[k], run(&[k], 0)[k], "conversation {k}");
+        let held: Vec<usize> = turns[k].iter().map(|t| t.0).collect();
+        let first = 100 - 10 * k;
+        assert_eq!(held, [0, first + 4, first + 29, first + 54]);
+    }
+    let again = run(&[0, 1], 0);
+    assert!(again.iter().flatten().all(|t| t.0 == 0));
 }
 
 /// A chat template may leave the end of a prompt out of the next one, such as
