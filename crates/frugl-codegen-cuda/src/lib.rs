@@ -401,9 +401,9 @@ pub fn emit_sending(
     // since.
     let mut written = false;
     let mut checked: Vec<Elems> = Vec::new();
-    // The last GEMM that found the largest magnitude in its A, while its A
-    // has not changed.
-    let mut topped: Option<&Gemm> = None;
+    // The last matrix whose largest magnitude a GEMM found, until a kernel
+    // changes its buffer.
+    let mut topped: Option<Stored> = None;
     // True if the kernel before this one summed the tiles of its GEMM.
     let mut ready = false;
     // True if the step only launches kernels, without a wait for the GPU
@@ -466,7 +466,7 @@ pub fn emit_sending(
         };
         written |= writes;
         checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
-        topped = topped.filter(|g| stores.iter().all(|s| s.buf != g.a.buf));
+        topped = topped.filter(|a| stores.iter().all(|s| s.buf != a.2));
         let guard = unchecked && writes && on_device;
         if unchecked && writes && !on_device {
             writeln!(
@@ -559,10 +559,10 @@ pub fn emit_sending(
                                 && on_way.iter().all(|(to, _)| *to != d.b.buf)
                         });
                         let ready = std::mem::replace(&mut ready, next.is_some());
-                        topped = Some(g);
+                        topped = tiles_of(g).0;
                         tiles(&addr, g, next, ready)?
                     } else {
-                        let known = topped.is_some_and(|t| tiles_of(t).0 == tiles_of(g).0);
+                        let known = topped.is_some() && topped == tiles_of(g).0;
                         gemm(p, &addr, g, widen, keep, known)?
                     };
                     writeln!(body, "    {call}").unwrap();
