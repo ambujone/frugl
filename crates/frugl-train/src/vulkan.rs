@@ -1,0 +1,1223 @@
+//! Running the kernels of a step on a graphics card through Vulkan.
+//!
+//! The kernels are those of `frugl_codegen_wgsl`, as SPIR-V. The driver
+//! compiles them, so this needs no compiler and no toolkit: the Vulkan loader
+//! that comes with the driver is opened when a step runs.
+//!
+//! The card holds one buffer for the arena, of the planned bytes. The arena of
+//! the host is only where the caller reads and writes tensors: a tensor that
+//! it wrote goes to the card before the next one is written, and then its
+//! pages go back to the system. All else that frugl asks of Vulkan is one
+//! buffer of [`SHARED`] bytes that everything passes through.
+
+use crate::sys;
+use frugl_codegen_wgsl::{Dispatch, prelude, spirv};
+use frugl_ir::DType;
+use frugl_sched::{KernelProgram, Layout};
+use std::ffi::{c_char, c_void};
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+/// The bytes of the buffer that the host and the card both see. The first
+/// [`TABLES`] say where the buffers of each kernel start, and tensors on their
+/// way take the rest.
+const SHARED: usize = 16 << 20;
+const TABLES: usize = 4 << 20;
+
+/// About the most multiply-adds in one submission. Linux and Windows reset a
+/// card that works on one for more than a few seconds, and the screen stands
+/// still meanwhile. A card with 1 TFLOPS takes 4 ms for this.
+const AT_ONCE: u64 = 1 << 31;
+
+type Handle = u64;
+type Code = i32;
+
+/// The structs of `vulkan_core.h` that the calls below take, with the same
+/// names without `Vk`.
+mod vk {
+    use super::Handle;
+    use std::ffi::{c_char, c_void};
+
+    macro_rules! structs {
+        ($($name:ident { $($field:ident: $ty:ty),* $(,)? })*) => {
+            $(#[repr(C)]
+            #[derive(Copy, Clone)]
+            pub struct $name { $(pub $field: $ty),* })*
+        };
+    }
+
+    structs! {
+        ApplicationInfo {
+            kind: u32, next: *const c_void, name: *const c_char, version: u32,
+            engine: *const c_char, engine_version: u32, api: u32,
+        }
+        InstanceCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, app: *const ApplicationInfo,
+            layers: u32, layer_names: *const *const c_char,
+            extensions: u32, extension_names: *const *const c_char,
+        }
+        QueueFamily { flags: u32, count: u32, timestamp_bits: u32, granularity: [u32; 3] }
+        QueueCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, family: u32, count: u32,
+            priorities: *const f32,
+        }
+        DeviceCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, queues: u32,
+            queue_infos: *const QueueCreateInfo,
+            layers: u32, layer_names: *const *const c_char,
+            extensions: u32, extension_names: *const *const c_char, features: *const c_void,
+        }
+        MemoryType { flags: u32, heap: u32 }
+        MemoryHeap { size: u64, flags: u32 }
+        MemoryProperties {
+            types: u32, all_types: [MemoryType; 32], heaps: u32, all_heaps: [MemoryHeap; 16],
+        }
+        BufferCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, size: u64, usage: u32, sharing: u32,
+            families: u32, family_list: *const u32,
+        }
+        MemoryRequirements { size: u64, alignment: u64, types: u32 }
+        MemoryAllocateInfo { kind: u32, next: *const c_void, size: u64, memory_type: u32 }
+        ShaderModuleCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, bytes: usize, code: *const u32,
+        }
+        SetLayoutBinding {
+            binding: u32, descriptor: u32, count: u32, stages: u32, samplers: *const c_void,
+        }
+        SetLayoutCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, count: u32,
+            bindings: *const SetLayoutBinding,
+        }
+        PipelineLayoutCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, sets: u32, set_layouts: *const Handle,
+            ranges: u32, push_ranges: *const c_void,
+        }
+        StageCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, stage: u32, module: Handle,
+            name: *const c_char, specialization: *const c_void,
+        }
+        ComputePipelineCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, stage: StageCreateInfo, layout: Handle,
+            base: Handle, base_index: i32,
+        }
+        PoolSize { descriptor: u32, count: u32 }
+        DescriptorPoolCreateInfo {
+            kind: u32, next: *const c_void, flags: u32, max_sets: u32, count: u32,
+            sizes: *const PoolSize,
+        }
+        DescriptorSetAllocateInfo {
+            kind: u32, next: *const c_void, pool: Handle, count: u32, layouts: *const Handle,
+        }
+        DescriptorBufferInfo { buffer: Handle, offset: u64, range: u64 }
+        WriteDescriptorSet {
+            kind: u32, next: *const c_void, set: Handle, binding: u32, element: u32, count: u32,
+            descriptor: u32, images: *const c_void, buffers: *const DescriptorBufferInfo,
+            texels: *const c_void,
+        }
+        CommandPoolCreateInfo { kind: u32, next: *const c_void, flags: u32, family: u32 }
+        CommandBufferAllocateInfo {
+            kind: u32, next: *const c_void, pool: Handle, level: u32, count: u32,
+        }
+        CommandBufferBeginInfo {
+            kind: u32, next: *const c_void, flags: u32, inheritance: *const c_void,
+        }
+        MemoryBarrier { kind: u32, next: *const c_void, from: u32, to: u32 }
+        BufferCopy { from: u64, to: u64, size: u64 }
+        SubmitInfo {
+            kind: u32, next: *const c_void, waits: u32, wait_semaphores: *const Handle,
+            wait_stages: *const u32, count: u32, commands: *const *mut c_void,
+            signals: u32, signal_semaphores: *const Handle,
+        }
+        FenceCreateInfo { kind: u32, next: *const c_void, flags: u32 }
+    }
+}
+
+type Object = *mut c_void;
+type Create<I> = unsafe extern "system" fn(Object, *const I, *const c_void, *mut Handle) -> Code;
+type Destroy = unsafe extern "system" fn(Object, Handle, *const c_void);
+type Lookup = unsafe extern "system" fn(Object, *const c_char) -> *mut c_void;
+
+/// Declares a struct of functions of Vulkan and how to find them.
+macro_rules! calls {
+    ($name:ident { $($field:ident = $symbol:literal: $ty:ty),* $(,)? }) => {
+        #[derive(Copy, Clone)]
+        struct $name { $($field: $ty),* }
+
+        impl $name {
+            /// # Safety
+            ///
+            /// `find` finds functions of Vulkan for `of`, which is alive.
+            unsafe fn new(find: Lookup, of: Object) -> Result<$name, String> {
+                // SAFETY: the types are those that vulkan_core.h declares for
+                // these names.
+                unsafe {
+                    Ok($name { $($field: {
+                        let f = find(of, $symbol.as_ptr());
+                        if f.is_null() {
+                            return Err(format!(
+                                "the Vulkan driver has no {}", $symbol.to_string_lossy()
+                            ));
+                        }
+                        std::mem::transmute::<*mut c_void, $ty>(f)
+                    }),* })
+                }
+            }
+        }
+    };
+}
+
+calls!(OfInstance {
+    devices = c"vkEnumeratePhysicalDevices":
+        unsafe extern "system" fn(Object, *mut u32, *mut Object) -> Code,
+    properties = c"vkGetPhysicalDeviceProperties":
+        unsafe extern "system" fn(Object, *mut Properties),
+    memory = c"vkGetPhysicalDeviceMemoryProperties":
+        unsafe extern "system" fn(Object, *mut vk::MemoryProperties),
+    families = c"vkGetPhysicalDeviceQueueFamilyProperties":
+        unsafe extern "system" fn(Object, *mut u32, *mut vk::QueueFamily),
+    create_device = c"vkCreateDevice": unsafe extern "system" fn(
+        Object, *const vk::DeviceCreateInfo, *const c_void, *mut Object) -> Code,
+    of_device = c"vkGetDeviceProcAddr": Lookup,
+});
+
+calls!(OfDevice {
+    queue = c"vkGetDeviceQueue": unsafe extern "system" fn(Object, u32, u32, *mut Object),
+    create_buffer = c"vkCreateBuffer": Create<vk::BufferCreateInfo>,
+    destroy_buffer = c"vkDestroyBuffer": Destroy,
+    requirements = c"vkGetBufferMemoryRequirements":
+        unsafe extern "system" fn(Object, Handle, *mut vk::MemoryRequirements),
+    allocate = c"vkAllocateMemory": Create<vk::MemoryAllocateInfo>,
+    free = c"vkFreeMemory": Destroy,
+    bind_memory = c"vkBindBufferMemory":
+        unsafe extern "system" fn(Object, Handle, Handle, u64) -> Code,
+    map = c"vkMapMemory":
+        unsafe extern "system" fn(Object, Handle, u64, u64, u32, *mut *mut c_void) -> Code,
+    create_module = c"vkCreateShaderModule": Create<vk::ShaderModuleCreateInfo>,
+    destroy_module = c"vkDestroyShaderModule": Destroy,
+    create_set_layout = c"vkCreateDescriptorSetLayout": Create<vk::SetLayoutCreateInfo>,
+    create_layout = c"vkCreatePipelineLayout": Create<vk::PipelineLayoutCreateInfo>,
+    create_pipelines = c"vkCreateComputePipelines": unsafe extern "system" fn(
+        Object, Handle, u32, *const vk::ComputePipelineCreateInfo, *const c_void,
+        *mut Handle) -> Code,
+    destroy_pipeline = c"vkDestroyPipeline": Destroy,
+    create_sets = c"vkCreateDescriptorPool": Create<vk::DescriptorPoolCreateInfo>,
+    destroy_sets = c"vkDestroyDescriptorPool": Destroy,
+    allocate_sets = c"vkAllocateDescriptorSets": unsafe extern "system" fn(
+        Object, *const vk::DescriptorSetAllocateInfo, *mut Handle) -> Code,
+    update_sets = c"vkUpdateDescriptorSets": unsafe extern "system" fn(
+        Object, u32, *const vk::WriteDescriptorSet, u32, *const c_void),
+    create_commands = c"vkCreateCommandPool": Create<vk::CommandPoolCreateInfo>,
+    allocate_commands = c"vkAllocateCommandBuffers": unsafe extern "system" fn(
+        Object, *const vk::CommandBufferAllocateInfo, *mut Object) -> Code,
+    free_commands = c"vkFreeCommandBuffers":
+        unsafe extern "system" fn(Object, Handle, u32, *const Object),
+    begin = c"vkBeginCommandBuffer":
+        unsafe extern "system" fn(Object, *const vk::CommandBufferBeginInfo) -> Code,
+    end = c"vkEndCommandBuffer": unsafe extern "system" fn(Object) -> Code,
+    bind_pipeline = c"vkCmdBindPipeline": unsafe extern "system" fn(Object, u32, Handle),
+    bind_sets = c"vkCmdBindDescriptorSets": unsafe extern "system" fn(
+        Object, u32, Handle, u32, u32, *const Handle, u32, *const u32),
+    dispatch = c"vkCmdDispatch": unsafe extern "system" fn(Object, u32, u32, u32),
+    copy = c"vkCmdCopyBuffer":
+        unsafe extern "system" fn(Object, Handle, Handle, u32, *const vk::BufferCopy),
+    fill = c"vkCmdFillBuffer": unsafe extern "system" fn(Object, Handle, u64, u64, u32),
+    barrier = c"vkCmdPipelineBarrier": unsafe extern "system" fn(
+        Object, u32, u32, u32, u32, *const vk::MemoryBarrier, u32, *const c_void, u32,
+        *const c_void),
+    submit = c"vkQueueSubmit":
+        unsafe extern "system" fn(Object, u32, *const vk::SubmitInfo, Handle) -> Code,
+    create_fence = c"vkCreateFence": Create<vk::FenceCreateInfo>,
+    wait = c"vkWaitForFences":
+        unsafe extern "system" fn(Object, u32, *const Handle, u32, u64) -> Code,
+    reset = c"vkResetFences": unsafe extern "system" fn(Object, u32, *const Handle) -> Code,
+});
+
+/// `VkPhysicalDeviceProperties` with the limits that frugl needs.
+#[repr(C, align(8))]
+struct Properties([u32; 206]);
+
+impl Properties {
+    fn api(&self) -> u32 {
+        self.0[0]
+    }
+
+    /// 1 for a chip in the processor, 2 for a card, 3 for one of a virtual
+    /// machine and 4 for a processor.
+    fn kind(&self) -> u32 {
+        self.0[4]
+    }
+
+    fn name(&self) -> String {
+        let bytes = self.0[5..69].iter().flat_map(|w| w.to_ne_bytes());
+        let name: Vec<u8> = bytes.take_while(|&b| b != 0).collect();
+        String::from_utf8_lossy(&name).into_owned()
+    }
+
+    /// The number at byte `at` of the limits.
+    fn limit(&self, at: usize) -> u32 {
+        self.0[(296 + at) / 4]
+    }
+}
+
+const COMPUTE: u32 = 0x20;
+const TRANSFER: u32 = 0x1000;
+/// The compute stage and the stage of copies.
+const COMPUTE_STAGE: u32 = 0x800;
+const TRANSFER_STAGE: u32 = 0x1000;
+const HOST_STAGE: u32 = 0x4000;
+const HOST_READ: u32 = 0x2000;
+
+/// The graphics card.
+pub(crate) struct Card {
+    pub name: String,
+    device: Object,
+    f: OfDevice,
+    /// The most bytes of a buffer that a kernel sees.
+    range: u64,
+    /// The bytes of its largest heap of memory of its own.
+    pub memory: u64,
+    types: vk::MemoryProperties,
+    /// The most workgroups of a kernel along one axis.
+    groups: u32,
+    /// To what the start of a table in the shared buffer rounds up.
+    align: usize,
+    set_layout: Handle,
+    layout: Handle,
+    /// The buffer of [`SHARED`] bytes and where the host sees it.
+    shared: Handle,
+    host: *mut u8,
+    /// The parts of [`TABLES`] that programs have.
+    tables: Mutex<Vec<(usize, usize)>>,
+    queue: Mutex<Queue>,
+}
+
+// SAFETY: any thread may call the functions of a device. What needs one caller
+// at a time, the queue, the command pool and the shared buffer after the
+// tables, is used only with `queue` locked.
+unsafe impl Send for Card {}
+// SAFETY: as above.
+unsafe impl Sync for Card {}
+
+struct Queue {
+    queue: Object,
+    commands: Handle,
+    /// Records copies.
+    copies: Object,
+    fence: Handle,
+    /// Set once a call has failed that leaves the card in no known state.
+    lost: bool,
+}
+
+fn check(what: &str, code: Code) -> Result<(), String> {
+    match code {
+        0 => Ok(()),
+        -1 | -2 => Err(format!(
+            "the graphics card has no room for the {what}. Close other programs that use it or \
+             give the program a smaller `budget`"
+        )),
+        -4 => Err(format!(
+            "the graphics card stopped during the {what}. If the system log says that it was \
+             reset, update its driver"
+        )),
+        e => Err(format!("Vulkan failed at the {what} (error {e})")),
+    }
+}
+
+/// The card that steps run on, opened once.
+pub(crate) fn card() -> Result<&'static Card, String> {
+    static CARD: OnceLock<Result<Card, String>> = OnceLock::new();
+    CARD.get_or_init(Card::open).as_ref().map_err(String::clone)
+}
+
+impl Card {
+    fn open() -> Result<Card, String> {
+        let name = if cfg!(windows) {
+            "vulkan-1.dll"
+        } else if cfg!(target_os = "macos") {
+            return Err("a Mac runs steps with --backend metal".into());
+        } else {
+            "libvulkan.so.1"
+        };
+        // SAFETY: this is the loader of Vulkan. It stays open.
+        let lib = unsafe { sys::open(Path::new(name)) }.map_err(|e| {
+            format!(
+                "this needs the Vulkan driver of your graphics card: {e}. On Ubuntu run `sudo apt \
+                 install mesa-vulkan-drivers libvulkan1`. On Windows install the driver of AMD, \
+                 Intel or NVIDIA"
+            )
+        })?;
+        // SAFETY: the types are those that vulkan_core.h declares. Each call
+        // gets pointers to live locals, and what they point to lives as long.
+        unsafe {
+            let find = sys::symbol(lib, c"vkGetInstanceProcAddr")?;
+            let find: Lookup = std::mem::transmute(find);
+            let create = find(null_mut(), c"vkCreateInstance".as_ptr());
+            if create.is_null() {
+                return Err("the Vulkan loader has no vkCreateInstance".into());
+            }
+            let create: unsafe extern "system" fn(
+                *const vk::InstanceCreateInfo,
+                *const c_void,
+                *mut Object,
+            ) -> Code = std::mem::transmute(create);
+            let app = vk::ApplicationInfo {
+                kind: 0,
+                next: null(),
+                name: c"frugl".as_ptr(),
+                version: 0,
+                engine: null(),
+                engine_version: 0,
+                api: 1 << 22 | 1 << 12,
+            };
+            let info = vk::InstanceCreateInfo {
+                kind: 1,
+                next: null(),
+                flags: 0,
+                app: &app,
+                layers: 0,
+                layer_names: null(),
+                extensions: 0,
+                extension_names: null(),
+            };
+            let mut instance = null_mut();
+            check("start of Vulkan", create(&info, null(), &mut instance))?;
+            let i = OfInstance::new(find, instance)?;
+            let mut n = 0;
+            check(
+                "search for cards",
+                (i.devices)(instance, &mut n, null_mut()),
+            )?;
+            let mut all = vec![null_mut(); n as usize];
+            check(
+                "search for cards",
+                (i.devices)(instance, &mut n, all.as_mut_ptr()),
+            )?;
+            let cards = all.into_iter().map(|d| {
+                let mut p = Properties([0; 206]);
+                (i.properties)(d, &mut p);
+                (d, p)
+            });
+            // The fastest kind first, and of two the first that Vulkan gives.
+            let best = cards.filter(|(_, p)| p.api() >= 1 << 22 | 1 << 12);
+            let best = best.min_by_key(|(_, p)| match p.kind() {
+                2 => 0,
+                1 => 1,
+                3 => 2,
+                _ => 3,
+            });
+            let (physical, p) = best.ok_or(
+                "Vulkan finds no graphics card. Install the newest driver of AMD, Intel or NVIDIA",
+            )?;
+            Card::start(&i, physical, &p)
+        }
+    }
+
+    /// # Safety
+    ///
+    /// `physical` is a device of the instance that `i` is of, and `p` its
+    /// properties.
+    unsafe fn start(i: &OfInstance, physical: Object, p: &Properties) -> Result<Card, String> {
+        // SAFETY: as in `open`.
+        unsafe {
+            let mut n = 0;
+            (i.families)(physical, &mut n, null_mut());
+            let none = vk::QueueFamily {
+                flags: 0,
+                count: 0,
+                timestamp_bits: 0,
+                granularity: [0; 3],
+            };
+            let mut families = vec![none; n as usize];
+            (i.families)(physical, &mut n, families.as_mut_ptr());
+            // One that does not draw the screen leaves it free, so it comes
+            // first. Bit 0 is graphics and bit 1 compute.
+            let family = (0..families.len())
+                .filter(|&k| families[k].flags & 2 != 0)
+                .min_by_key(|&k| families[k].flags & 1)
+                .ok_or("the graphics card has no queue for compute")?
+                as u32;
+            let priority = 1.0;
+            let queue_info = vk::QueueCreateInfo {
+                kind: 2,
+                next: null(),
+                flags: 0,
+                family,
+                count: 1,
+                priorities: &priority,
+            };
+            let info = vk::DeviceCreateInfo {
+                kind: 3,
+                next: null(),
+                flags: 0,
+                queues: 1,
+                queue_infos: &queue_info,
+                layers: 0,
+                layer_names: null(),
+                extensions: 0,
+                extension_names: null(),
+                features: null(),
+            };
+            let mut device = null_mut();
+            check(
+                "start of the card",
+                (i.create_device)(physical, &info, null(), &mut device),
+            )?;
+            let f = OfDevice::new(i.of_device, device)?;
+            let mut types = vk::MemoryProperties {
+                types: 0,
+                all_types: [vk::MemoryType { flags: 0, heap: 0 }; 32],
+                heaps: 0,
+                all_heaps: [vk::MemoryHeap { size: 0, flags: 0 }; 16],
+            };
+            (i.memory)(physical, &mut types);
+            let binding = |binding, descriptor| vk::SetLayoutBinding {
+                binding,
+                descriptor,
+                count: 1,
+                stages: COMPUTE,
+                samplers: null(),
+            };
+            // The arena, and the table of a kernel at an offset that its
+            // dispatch gives.
+            let bindings = [binding(0, 7), binding(1, 8)];
+            let info = vk::SetLayoutCreateInfo {
+                kind: 32,
+                next: null(),
+                flags: 0,
+                count: 2,
+                bindings: bindings.as_ptr(),
+            };
+            let what = "start of the card";
+            let mut set_layout = 0;
+            check(
+                what,
+                (f.create_set_layout)(device, &info, null(), &mut set_layout),
+            )?;
+            let info = vk::PipelineLayoutCreateInfo {
+                kind: 30,
+                next: null(),
+                flags: 0,
+                sets: 1,
+                set_layouts: &set_layout,
+                ranges: 0,
+                push_ranges: null(),
+            };
+            let mut layout = 0;
+            check(what, (f.create_layout)(device, &info, null(), &mut layout))?;
+            let mut queue = null_mut();
+            (f.queue)(device, family, 0, &mut queue);
+            // Its command buffers can be recorded again.
+            let info = vk::CommandPoolCreateInfo {
+                kind: 39,
+                next: null(),
+                flags: 2,
+                family,
+            };
+            let mut commands = 0;
+            check(
+                what,
+                (f.create_commands)(device, &info, null(), &mut commands),
+            )?;
+            let info = vk::FenceCreateInfo {
+                kind: 8,
+                next: null(),
+                flags: 0,
+            };
+            let mut fence = 0;
+            check(what, (f.create_fence)(device, &info, null(), &mut fence))?;
+            let heaps = &types.all_heaps[..types.heaps as usize];
+            let own = heaps.iter().filter(|h| h.flags & 1 != 0).map(|h| h.size);
+            let mut card = Card {
+                name: p.name(),
+                device,
+                f,
+                range: p.limit(28).into(),
+                memory: own.max().unwrap_or(0),
+                types,
+                groups: (p.limit(220).min(p.limit(224))).min(65535),
+                align: (p.limit(320) as usize).max(16),
+                set_layout,
+                layout,
+                shared: 0,
+                host: null_mut(),
+                tables: Mutex::new(Vec::new()),
+                queue: Mutex::new(Queue {
+                    queue,
+                    commands,
+                    copies: null_mut(),
+                    fence,
+                    lost: false,
+                }),
+            };
+            // Visible to the host and coherent, and cached if there is such
+            // memory, since the host also reads it.
+            let (shared, memory) = card.buffer(SHARED as u64, 0x13, &[0xe, 0x6])?;
+            let mut host = null_mut();
+            check(
+                what,
+                (f.map)(device, memory, 0, SHARED as u64, 0, &mut host),
+            )?;
+            (card.shared, card.host) = (shared, host.cast());
+            let copies = card.record(&card.lock(), 1)?[0];
+            card.lock().copies = copies;
+            Ok(card)
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A buffer of `bytes` for `usage` and its memory, of the first of `kinds`
+    /// that the card has.
+    fn buffer(&self, bytes: u64, usage: u32, kinds: &[u32]) -> Result<(Handle, Handle), String> {
+        let what = format!("{} of memory", frugl_plan::fmt_bytes(bytes));
+        let (f, device) = (&self.f, self.device);
+        let info = vk::BufferCreateInfo {
+            kind: 12,
+            next: null(),
+            flags: 0,
+            size: bytes,
+            usage,
+            sharing: 0,
+            families: 0,
+            family_list: null(),
+        };
+        // SAFETY: the device is alive, the pointers are to live locals, and
+        // what a failure leaves unused is freed once.
+        unsafe {
+            let mut buffer = 0;
+            check(&what, (f.create_buffer)(device, &info, null(), &mut buffer))?;
+            let mut need = vk::MemoryRequirements {
+                size: 0,
+                alignment: 0,
+                types: 0,
+            };
+            (f.requirements)(device, buffer, &mut need);
+            let types = &self.types.all_types[..self.types.types as usize];
+            let of = |kind: &u32| {
+                (0..types.len())
+                    .find(|&k| need.types & 1 << k != 0 && types[k].flags & kind == *kind)
+            };
+            let mut memory = 0;
+            let got = match kinds.iter().find_map(of) {
+                None => Err("the graphics card has no memory for a buffer".into()),
+                Some(k) => {
+                    let info = vk::MemoryAllocateInfo {
+                        kind: 5,
+                        next: null(),
+                        size: need.size,
+                        memory_type: k as u32,
+                    };
+                    let got = check(&what, (f.allocate)(device, &info, null(), &mut memory));
+                    got.and_then(|()| check(&what, (f.bind_memory)(device, buffer, memory, 0)))
+                }
+            };
+            if let Err(e) = got {
+                (f.destroy_buffer)(device, buffer, null());
+                (f.free)(device, memory, null());
+                return Err(e);
+            }
+            Ok((buffer, memory))
+        }
+    }
+
+    /// `n` new command buffers.
+    fn record(&self, q: &Queue, n: usize) -> Result<Vec<Object>, String> {
+        let info = vk::CommandBufferAllocateInfo {
+            kind: 40,
+            next: null(),
+            pool: q.commands,
+            level: 0,
+            count: n as u32,
+        };
+        let mut all = vec![null_mut(); n];
+        // SAFETY: the caller holds the queue, and `all` has room for them.
+        let code = unsafe { (self.f.allocate_commands)(self.device, &info, all.as_mut_ptr()) };
+        check("commands", code).map(|()| all)
+    }
+
+    /// Records `f` into the command buffer `c`, which runs once if `once`.
+    fn recorded(&self, c: Object, once: bool, f: impl FnOnce()) -> Result<(), String> {
+        let info = vk::CommandBufferBeginInfo {
+            kind: 42,
+            next: null(),
+            flags: u32::from(once),
+            inheritance: null(),
+        };
+        // SAFETY: the callers hold the queue, whose pool `c` is of, and `c`
+        // does not run.
+        unsafe {
+            check("commands", (self.f.begin)(c, &info))?;
+            f();
+            check("commands", (self.f.end)(c))
+        }
+    }
+
+    /// Lets what `stages` do next see all that `after` have stored.
+    fn barrier(&self, c: Object, after: u32, stages: u32) {
+        let access = |stages: u32| {
+            [
+                (COMPUTE_STAGE, 0x60),
+                (TRANSFER_STAGE, 0x800 | TRANSFER),
+                (HOST_STAGE, HOST_READ),
+            ]
+            .iter()
+            .filter(|(s, _)| stages & s != 0)
+            .fold(0, |all, (_, a)| all | a)
+        };
+        let b = vk::MemoryBarrier {
+            kind: 46,
+            next: null(),
+            from: access(after),
+            to: access(stages),
+        };
+        // SAFETY: the callers record `c`.
+        unsafe { (self.f.barrier)(c, after, stages, 0, 1, &b, 0, null(), 0, null()) };
+    }
+
+    /// Runs command buffers in order, each a submission of its own, and waits
+    /// for the last one.
+    fn run(&self, q: &mut Queue, commands: &[Object]) -> Result<(), String> {
+        if q.lost {
+            return Err("the graphics card stopped earlier in this run".into());
+        }
+        let go = || {
+            for (k, c) in commands.iter().enumerate() {
+                let info = vk::SubmitInfo {
+                    kind: 4,
+                    next: null(),
+                    waits: 0,
+                    wait_semaphores: null(),
+                    wait_stages: null(),
+                    count: 1,
+                    commands: c,
+                    signals: 0,
+                    signal_semaphores: null(),
+                };
+                let fence = if k + 1 == commands.len() { q.fence } else { 0 };
+                // SAFETY: the queue is locked and the commands are recorded.
+                check("step", unsafe { (self.f.submit)(q.queue, 1, &info, fence) })?;
+            }
+            // SAFETY: the fence is the queue's, which the last one signals.
+            unsafe {
+                let wait = (self.f.wait)(self.device, 1, &q.fence, 1, u64::MAX);
+                check("step", wait)?;
+                check("step", (self.f.reset)(self.device, 1, &q.fence))
+            }
+        };
+        let done = go();
+        q.lost = done.is_err();
+        done
+    }
+}
+
+/// The copy of an arena on the card.
+pub(crate) struct Memory {
+    card: &'static Card,
+    pub bytes: u64,
+    buffer: Handle,
+    memory: Handle,
+    sets: Handle,
+    set: Handle,
+}
+
+impl Memory {
+    pub fn new(bytes: usize) -> Result<Memory, String> {
+        let card = card()?;
+        let bytes = (bytes as u64).next_multiple_of(16);
+        if bytes > card.range {
+            return Err(format!(
+                "the step takes {} and a kernel on {} sees {}: give the train block a smaller \
+                 `budget`",
+                frugl_plan::fmt_bytes(bytes),
+                card.name,
+                frugl_plan::fmt_bytes(card.range)
+            ));
+        }
+        let (buffer, memory) = card.buffer(bytes, 0x23, &[1])?;
+        let mut m = Memory {
+            card,
+            bytes,
+            buffer,
+            memory,
+            sets: 0,
+            set: 0,
+        };
+        let sizes = [7, 8].map(|descriptor| vk::PoolSize {
+            descriptor,
+            count: 1,
+        });
+        let info = vk::DescriptorPoolCreateInfo {
+            kind: 33,
+            next: null(),
+            flags: 0,
+            max_sets: 1,
+            count: 2,
+            sizes: sizes.as_ptr(),
+        };
+        // SAFETY: the device is alive and the pointers are to live locals.
+        // `m` frees what it has if a call fails.
+        unsafe {
+            let (f, device) = (&card.f, card.device);
+            check("step", (f.create_sets)(device, &info, null(), &mut m.sets))?;
+            let info = vk::DescriptorSetAllocateInfo {
+                kind: 34,
+                next: null(),
+                pool: m.sets,
+                count: 1,
+                layouts: &card.set_layout,
+            };
+            check("step", (f.allocate_sets)(device, &info, &mut m.set))?;
+            let buffers = [(buffer, bytes), (card.shared, (MOST_SLOTS * 16) as u64)].map(
+                |(buffer, range)| vk::DescriptorBufferInfo {
+                    buffer,
+                    offset: 0,
+                    range,
+                },
+            );
+            let writes = [(0, 7), (1, 8)].map(|(binding, descriptor)| vk::WriteDescriptorSet {
+                kind: 35,
+                next: null(),
+                set: m.set,
+                binding,
+                element: 0,
+                count: 1,
+                descriptor,
+                images: null(),
+                buffers: &buffers[binding as usize],
+                texels: null(),
+            });
+            (f.update_sets)(device, 2, writes.as_ptr(), 0, null());
+        }
+        // The arena of a step starts as zeros.
+        let mut q = card.lock();
+        let c = q.copies;
+        card.recorded(c, true, || {
+            // SAFETY: `c` is being recorded and the buffer is alive.
+            unsafe { (card.f.fill)(c, buffer, 0, bytes, 0) };
+            card.barrier(c, TRANSFER_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
+        })?;
+        card.run(&mut q, &[c])?;
+        drop(q);
+        Ok(m)
+    }
+
+    /// Copies `from` to byte `at` of the arena.
+    pub fn upload(&self, at: u64, from: &[u8]) -> Result<(), String> {
+        let mut q = self.card.lock();
+        let mut start = 0;
+        for part in from.chunks(ROOM) {
+            self.card
+                .shared_mut(&mut q, TABLES, part.len())
+                .copy_from_slice(part);
+            let copy = [region(TABLES as u64, at + start, part.len())];
+            self.copies(&mut q, &copy, true)?;
+            start += part.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Copies the bytes at `at` of the arena to `to`.
+    pub fn download(&self, at: u64, to: &mut [u8]) -> Result<(), String> {
+        let mut q = self.card.lock();
+        let mut start = 0;
+        for part in to.chunks_mut(ROOM) {
+            let copy = [region(at + start, TABLES as u64, part.len())];
+            self.copies(&mut q, &copy, false)?;
+            part.copy_from_slice(self.card.shared_mut(&mut q, TABLES, part.len()));
+            start += part.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Copies `bytes` within the arena, from byte `from` to byte `to`, which
+    /// do not overlap.
+    pub fn copy_within(&self, from: u64, to: u64, bytes: usize) -> Result<(), String> {
+        let card = self.card;
+        let mut q = card.lock();
+        let c = q.copies;
+        card.recorded(c, true, || {
+            let part = region(from, to, bytes);
+            // SAFETY: `c` is being recorded and both parts lie in the buffer.
+            unsafe { (card.f.copy)(c, self.buffer, self.buffer, 1, &part) };
+            card.barrier(c, TRANSFER_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
+        })?;
+        card.run(&mut q, &[c])
+    }
+
+    /// Records copies between the shared buffer and the arena.
+    fn record_copies(&self, c: Object, all: &[vk::BufferCopy], up: bool) {
+        let card = self.card;
+        let (from, to, next) = match up {
+            true => (card.shared, self.buffer, COMPUTE_STAGE | TRANSFER_STAGE),
+            false => (self.buffer, card.shared, HOST_STAGE),
+        };
+        if !all.is_empty() {
+            // SAFETY: the callers record `c`, and the parts lie in the buffers.
+            unsafe { (card.f.copy)(c, from, to, all.len() as u32, all.as_ptr()) };
+        }
+        card.barrier(c, TRANSFER_STAGE, next);
+    }
+
+    fn copies(&self, q: &mut Queue, all: &[vk::BufferCopy], up: bool) -> Result<(), String> {
+        let c = q.copies;
+        (self.card).recorded(c, true, || self.record_copies(c, all, up))?;
+        self.card.run(q, &[c])
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        let (f, device) = (&self.card.f, self.card.device);
+        // SAFETY: every run waits for its end, so nothing uses these. The set
+        // goes with its pool.
+        unsafe {
+            (f.destroy_sets)(device, self.sets, null());
+            (f.destroy_buffer)(device, self.buffer, null());
+            (f.free)(device, self.memory, null());
+        }
+    }
+}
+
+/// The most groups of four starts that a kernel reads. Every card sees 16 KiB
+/// of a table.
+const MOST_SLOTS: usize = 1024;
+
+/// Where the status and the loss of a step arrive in the shared buffer.
+const RESULT: usize = SHARED - 16;
+
+/// The bytes of the shared buffer for tensors on their way.
+const ROOM: usize = RESULT - TABLES;
+
+fn region(from: u64, to: u64, bytes: usize) -> vk::BufferCopy {
+    vk::BufferCopy {
+        from,
+        to,
+        size: bytes as u64,
+    }
+}
+
+impl Card {
+    /// The `n` bytes at `at` of the shared buffer, after the tables.
+    fn shared_mut<'q>(&self, _: &'q mut Queue, at: usize, n: usize) -> &'q mut [u8] {
+        assert!(at >= TABLES && at + n <= SHARED);
+        // SAFETY: the bytes lie in the buffer. Only who holds the queue uses
+        // them, and the card does not while the queue is free.
+        unsafe { std::slice::from_raw_parts_mut(self.host.add(at), n) }
+    }
+
+    /// Takes `n` bytes of the tables.
+    fn take_table(&self, n: usize) -> Result<usize, String> {
+        let mut taken = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut at = 0;
+        for &(start, end) in taken.iter() {
+            if at + n <= start {
+                break;
+            }
+            at = end;
+        }
+        if at + n > TABLES {
+            return Err("internal error: the kernels of the models are too many".into());
+        }
+        taken.push((at, at + n));
+        taken.sort_unstable();
+        Ok(at)
+    }
+}
+
+/// The programs of a trainer or a sampler, ready for the card.
+pub(crate) struct Programs(Vec<(&'static str, Program)>);
+
+pub(crate) struct Program {
+    card: &'static Card,
+    pipelines: Vec<Handle>,
+    kernels: Vec<Dispatch>,
+    /// Where its tables start in the shared buffer and the bytes of each.
+    table: usize,
+    each: usize,
+    inputs: Vec<(u64, usize)>,
+    scalars: Vec<u64>,
+    pub persistent: Vec<u64>,
+    pub outputs: Vec<u64>,
+    loss: Option<u64>,
+    /// The size of the arena that it needs.
+    pub arena_bytes: usize,
+}
+
+impl Programs {
+    /// The `models`, each a name, a program and its memory layout, whose
+    /// kernels the driver compiles on `threads` threads.
+    pub fn new(
+        models: &[(&'static str, &KernelProgram, &Layout)],
+        threads: usize,
+    ) -> Result<Programs, String> {
+        let program =
+            |&(name, p, layout): &(_, _, _)| Ok((name, Program::new(p, layout, threads)?));
+        models
+            .iter()
+            .map(program)
+            .collect::<Result<_, _>>()
+            .map(Programs)
+    }
+
+    pub fn get(&self, name: &str) -> Result<&Program, String> {
+        (self.0.iter().find(|p| p.0 == name).map(|p| &p.1))
+            .ok_or_else(|| format!("internal error: there is no program `{name}`"))
+    }
+}
+
+impl Program {
+    fn new(p: &KernelProgram, layout: &Layout, threads: usize) -> Result<Program, String> {
+        let card = card()?;
+        let gpu = frugl_codegen_wgsl::emit(p, layout);
+        let slots = gpu.kernels.iter().map(|k| k.at.len().div_ceil(4)).max();
+        let slots = slots.unwrap_or(1).max(1);
+        if slots > MOST_SLOTS {
+            return Err("internal error: a kernel reads too many buffers".into());
+        }
+        let each = (slots * 16).next_multiple_of(card.align);
+        let table = card.take_table(each * gpu.kernels.len())?;
+        for (k, d) in gpu.kernels.iter().enumerate() {
+            for (j, &at) in d.at.iter().enumerate() {
+                // SAFETY: `take_table` gave these bytes to this program, and no
+                // kernel reads them yet. A step sees all that the host wrote
+                // before it was submitted.
+                unsafe {
+                    let to = card.host.add(table + k * each).cast::<u32>();
+                    to.add(j).write(at as u32);
+                }
+            }
+        }
+        let at = |b: &frugl_sched::BufferId| gpu.addr[b.index()];
+        let loss = p.outputs.iter().find(|(name, b)| {
+            let b = p.buffer(*b);
+            name == "loss" && b.dtype == DType::F32 && b.elems == 1
+        });
+        let mut program = Program {
+            card,
+            pipelines: vec![0; gpu.pipelines.len()],
+            inputs: (p.inputs.iter())
+                .map(|b| (at(b), p.buffer(*b).bytes() as usize))
+                .collect(),
+            scalars: p.scalars.iter().map(at).collect(),
+            persistent: p.persistent.iter().map(at).collect(),
+            outputs: p.outputs.iter().map(|(_, b)| at(b)).collect(),
+            loss: loss.map(|(_, b)| at(b)),
+            arena_bytes: gpu.bytes as usize,
+            table,
+            each,
+            kernels: gpu.kernels,
+        };
+        let prelude = prelude(slots);
+        let next = AtomicUsize::new(0);
+        let jobs = Mutex::new((&mut program.pipelines, Ok(())));
+        let work = || {
+            while let Some(text) = gpu.pipelines.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let made = card.pipeline(&spirv::compile(&format!("{prelude}{text}")));
+                let i = (gpu.pipelines.iter()).position(|t| std::ptr::eq(t, text));
+                let mut jobs = jobs.lock().unwrap();
+                match made {
+                    Ok(p) => jobs.0[i.unwrap()] = p,
+                    Err(e) => jobs.1 = Err(e),
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..threads.min(gpu.pipelines.len()) {
+                s.spawn(work);
+            }
+            work();
+        });
+        jobs.into_inner().unwrap().1?;
+        Ok(program)
+    }
+
+    /// Records its kernels to run on `memory`.
+    pub fn on(&self, memory: &Memory) -> Result<Recorded, String> {
+        let card = self.card;
+        // The kernels of each submission.
+        let mut parts: Vec<&[Dispatch]> = Vec::new();
+        let (mut start, mut work) = (0, 0);
+        for (k, d) in self.kernels.iter().enumerate() {
+            if k > start && work + d.work > AT_ONCE {
+                parts.push(&self.kernels[start..k]);
+                (start, work) = (k, 0);
+            }
+            work += d.work;
+        }
+        parts.push(&self.kernels[start..]);
+        let q = card.lock();
+        let r = Recorded {
+            card,
+            commands: card.record(&q, parts.len())?,
+        };
+        let mut k = 0;
+        for (i, (&c, part)) in r.commands.iter().zip(&parts).enumerate() {
+            card.recorded(c, false, || {
+                for d in *part {
+                    let x = d.workgroups.min(card.groups as usize);
+                    let y = d.workgroups.div_ceil(x.max(1));
+                    let table = (self.table + k * self.each) as u32;
+                    // SAFETY: `c` is being recorded. The pipeline, the layout
+                    // and the set are of this card and outlive the commands.
+                    unsafe {
+                        (card.f.bind_pipeline)(c, 1, self.pipelines[d.pipeline]);
+                        (card.f.bind_sets)(c, 1, card.layout, 0, 1, &memory.set, 1, &table);
+                        (card.f.dispatch)(c, x as u32, y as u32, 1);
+                    }
+                    card.barrier(c, COMPUTE_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
+                    k += 1;
+                }
+                if i + 1 == parts.len() {
+                    let result = RESULT as u64;
+                    let status = region(0, result, 4);
+                    let loss = region(self.loss.unwrap_or(0), result + 4, 4);
+                    memory.record_copies(c, &[status, loss], false);
+                }
+            })?;
+        }
+        Ok(r)
+    }
+
+    /// Runs the step on `memory`, for which `r` records it, and gives the
+    /// output `loss`, or 0 without one.
+    ///
+    /// # Safety
+    ///
+    /// Each of `inputs` has the bytes of that input of the program.
+    pub unsafe fn run(
+        &self,
+        memory: &Memory,
+        r: &Recorded,
+        inputs: &[*const c_void],
+        scalars: &[f32],
+    ) -> Result<f32, String> {
+        assert_eq!(inputs.len(), self.inputs.len());
+        assert_eq!(scalars.len(), self.scalars.len());
+        assert!(self.arena_bytes as u64 <= memory.bytes);
+        let card = self.card;
+        // The status, the inputs and the scalars.
+        let status = [0u8; 8];
+        let scalars: Vec<[u8; 4]> = scalars.iter().map(|v| v.to_ne_bytes()).collect();
+        let mut all: Vec<(u64, &[u8])> = vec![(0, &status)];
+        for (&(at, bytes), &from) in self.inputs.iter().zip(inputs) {
+            // SAFETY: the caller vouches for the inputs.
+            all.push((at, unsafe {
+                std::slice::from_raw_parts(from.cast(), bytes)
+            }));
+        }
+        all.extend(
+            self.scalars
+                .iter()
+                .zip(&scalars)
+                .map(|(&at, v)| (at, &v[..])),
+        );
+        let mut q = card.lock();
+        let mut copies = Vec::new();
+        let mut used = 0;
+        for (mut at, mut from) in all {
+            while !from.is_empty() {
+                if used == ROOM {
+                    memory.copies(&mut q, &copies, true)?;
+                    copies.clear();
+                    used = 0;
+                }
+                let (part, rest) = from.split_at(from.len().min(ROOM - used));
+                let start = TABLES + used;
+                card.shared_mut(&mut q, start, part.len())
+                    .copy_from_slice(part);
+                copies.push(region(start as u64, at, part.len()));
+                used += part.len().next_multiple_of(4).min(ROOM - used);
+                at += part.len() as u64;
+                from = rest;
+            }
+        }
+        let c = q.copies;
+        card.recorded(c, true, || memory.record_copies(c, &copies, true))?;
+        let commands: Vec<Object> = [c].iter().chain(&r.commands).copied().collect();
+        card.run(&mut q, &commands)?;
+        let result = card.shared_mut(&mut q, RESULT, 8);
+        let word = |k: usize| u32::from_ne_bytes(result[k..k + 4].try_into().unwrap());
+        match (word(0), self.loss) {
+            (0, Some(_)) => Ok(f32::from_bits(word(4))),
+            (0, None) => Ok(0.0),
+            _ => Err("the step failed: a token index is out of range".into()),
+        }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        for &p in &self.pipelines {
+            // SAFETY: nothing runs, and commands borrow the program.
+            unsafe { (self.card.f.destroy_pipeline)(self.card.device, p, null()) };
+        }
+        let mut taken = (self.card.tables.lock()).unwrap_or_else(PoisonError::into_inner);
+        let mine = (self.table, self.table + self.each * self.kernels.len());
+        if let Some(i) = taken.iter().position(|t| *t == mine) {
+            taken.remove(i);
+        }
+    }
+}
+
+/// The commands of a program on one arena.
+pub(crate) struct Recorded {
+    card: &'static Card,
+    commands: Vec<Object>,
+}
+
+impl Drop for Recorded {
+    fn drop(&mut self) {
+        let q = self.card.lock();
+        let (n, all) = (self.commands.len() as u32, self.commands.as_ptr());
+        // SAFETY: the queue is locked and nothing runs.
+        unsafe { (self.card.f.free_commands)(self.card.device, q.commands, n, all) };
+    }
+}
+
+impl Card {
+    /// The compiled kernel of the module `code`, whose entry point is `main`.
+    fn pipeline(&self, code: &[u32]) -> Result<Handle, String> {
+        let (f, device) = (&self.f, self.device);
+        let info = vk::ShaderModuleCreateInfo {
+            kind: 16,
+            next: null(),
+            flags: 0,
+            bytes: size_of_val(code),
+            code: code.as_ptr(),
+        };
+        // SAFETY: the device is alive, the pointers are to live locals and any
+        // thread may make a pipeline.
+        unsafe {
+            let mut module = 0;
+            check(
+                "kernels",
+                (f.create_module)(device, &info, null(), &mut module),
+            )?;
+            let info = vk::ComputePipelineCreateInfo {
+                kind: 29,
+                next: null(),
+                flags: 0,
+                stage: vk::StageCreateInfo {
+                    kind: 18,
+                    next: null(),
+                    flags: 0,
+                    stage: COMPUTE,
+                    module,
+                    name: c"main".as_ptr(),
+                    specialization: null(),
+                },
+                layout: self.layout,
+                base: 0,
+                base_index: -1,
+            };
+            let mut pipeline = 0;
+            let code = (f.create_pipelines)(device, 0, 1, &info, null(), &mut pipeline);
+            (f.destroy_module)(device, module, null());
+            check("kernels", code).map(|()| pipeline)
+        }
+    }
+}

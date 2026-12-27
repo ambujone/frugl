@@ -278,6 +278,15 @@ pub struct LoopNest {
     pub passes: Vec<Pass>,
 }
 
+impl LoopNest {
+    /// About how many instructions it runs, or `usize::MAX` if there are more.
+    pub fn work(&self) -> usize {
+        let pass = |p: &Pass| p.inner.iter().product::<usize>() * (p.insts.len() + p.stores.len());
+        let all = self.passes.iter().map(pass).sum();
+        self.outer.iter().product::<usize>().saturating_mul(all)
+    }
+}
+
 /// A row-major matrix operand: element `(r, c)` of batch `p` is at
 /// `offset + p * batch_stride + r * ld + c`, in elements of `dtype`.
 /// `batch_stride` is 0 for an operand shared across the batch. For the `B`

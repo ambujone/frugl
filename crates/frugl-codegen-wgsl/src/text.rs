@@ -1,15 +1,31 @@
 //! The WGSL of a loop kernel.
 
-use crate::{GROUP, Launch, inner};
+use crate::{GROUP, Launch, Mem, inner, memory, narrow};
 use frugl_codegen_c::expr::literal;
 use frugl_ir::{BinaryOp, DType, ReduceOp, UnaryOp};
 use frugl_sched::{Access, BufferId, Inst, KernelProgram, LoopNest, Pass, Reg};
 use std::fmt::Write;
 
-/// The pairs of a buffer and an offset that a kernel reaches, in order of
-/// first use. The start of pair `k` is `b{k}`, so the text does not depend on
-/// where buffers live.
-type Starts = Vec<(BufferId, isize)>;
+/// A number that a kernel reads from its table, so that its text does not
+/// depend on where buffers live.
+#[derive(Copy, Clone, PartialEq)]
+enum Start {
+    /// The word at an offset in a buffer of words.
+    Word(BufferId, isize),
+    /// The first word of a buffer of a narrow type and of its scales.
+    Narrow(BufferId),
+    Scales(BufferId),
+    /// The offset in a buffer of a narrow type, in elements.
+    Offset(isize),
+}
+
+/// The numbers in order of first use. Number `k` is `b{k}`.
+type Starts = Vec<Start>;
+
+/// Whether elements of `d` fill a word each.
+fn fills(d: DType) -> bool {
+    matches!(d, DType::F32 | DType::I32)
+}
 
 struct Writer<'p> {
     p: &'p KernelProgram,
@@ -18,28 +34,55 @@ struct Writer<'p> {
     w: String,
     /// Runtime indices checked so far, each a local `x{n}`.
     checked: usize,
+    /// Elements of narrow types so far, each a local `j{n}`.
+    places: usize,
 }
 
 /// The text of `l` and where its buffers start, in elements.
 pub fn kernel(p: &KernelProgram, addr: &[u64], l: &LoopNest, launch: Launch) -> (String, Vec<u64>) {
     let mut starts = Starts::new();
-    for a in l.passes.iter().flat_map(Pass::accesses) {
-        if !starts.contains(&(a.buf, a.offset)) {
-            starts.push((a.buf, a.offset));
+    let mut add = |s| {
+        if !starts.contains(&s) {
+            starts.push(s);
         }
+    };
+    for a in l.passes.iter().flat_map(Pass::accesses) {
+        let d = p.buffer(a.buf).dtype;
+        if fills(d) {
+            add(Start::Word(a.buf, a.offset));
+            continue;
+        }
+        add(Start::Narrow(a.buf));
+        if d.is_quantized() {
+            add(Start::Scales(a.buf));
+        }
+        add(Start::Offset(a.offset));
     }
-    let at = |&(b, offset): &(BufferId, isize)| {
-        (addr[b.index()] / 4)
-            .checked_add_signed(offset as i64)
-            .expect("an offset in its buffer")
+    let word = |b: BufferId| addr[b.index()] / 4;
+    let at = |s: &Start| match *s {
+        Start::Word(b, offset) => {
+            (word(b).checked_add_signed(offset as i64)).expect("an offset in its buffer")
+        }
+        Start::Narrow(b) => word(b),
+        Start::Scales(b) => {
+            let b = (p.buffer(b), word(b));
+            b.1 + b.0.dtype.code_bytes(b.0.elems) / 4
+        }
+        Start::Offset(offset) => u64::try_from(offset).expect("an offset in its buffer"),
     };
     let at = starts.iter().map(at).collect();
+    let mut stores = l.passes.iter().flat_map(|pass| &pass.stores);
+    let how = match stores.any(|s| !fills(p.buffer(s.access.buf).dtype)) {
+        true => Mem::Parts,
+        false => Mem::Words,
+    };
     let mut w = Writer {
         p,
         l,
         starts,
-        w: String::new(),
+        w: memory(how),
         checked: 0,
+        places: 0,
     };
     match launch {
         Launch::Each => w.in_order(&[&l.outer[..], &l.passes[0].inner[..]].concat(), 0),
@@ -90,11 +133,20 @@ impl Writer<'_> {
         }
     }
 
-    /// The index in `mem` of the element that `a` reaches.
+    /// The number `s` of the table.
+    fn start(&self, s: Start) -> String {
+        let k = self.starts.iter().position(|t| *t == s);
+        format!("b{}", k.expect("every start is in the table"))
+    }
+
+    /// The word in memory of the element that `a` reaches, or for a narrow
+    /// type its place in the buffer.
     fn element(&mut self, pad: &str, a: &Access) -> String {
-        let at = (a.buf, a.offset);
-        let k = self.starts.iter().position(|s| *s == at).unwrap();
-        let mut e = format!("b{k}{}", strided(&a.strides));
+        let first = match fills(self.p.buffer(a.buf).dtype) {
+            true => Start::Word(a.buf, a.offset),
+            false => Start::Offset(a.offset),
+        };
+        let mut e = format!("{}{}", self.start(first), strided(&a.strides));
         if let Some(ix) = &a.index {
             let x = self.checked;
             self.checked += 1;
@@ -109,18 +161,36 @@ impl Writer<'_> {
         e
     }
 
-    /// The f32 or i32 in memory that `a` reaches.
-    fn load(&mut self, pad: &str, a: &Access) -> String {
+    /// As [`Writer::element`] for a narrow type, in a local of its own.
+    fn place(&mut self, pad: &str, a: &Access) -> String {
         let e = self.element(pad, a);
-        let ty = ty(self.p.buffer(a.buf).dtype);
-        format!("bitcast<{ty}>(mem[{e}])")
+        self.places += 1;
+        writeln!(self.w, "{pad}let j{} = {e};", self.places).unwrap();
+        format!("j{}", self.places)
+    }
+
+    /// The value in memory that `a` reaches, for a register of type `to`.
+    fn load(&mut self, pad: &str, a: &Access, to: DType) -> String {
+        let d = self.p.buffer(a.buf).dtype;
+        if fills(d) {
+            let e = self.element(pad, a);
+            return format!("bitcast<{}>(get({e}))", ty(d));
+        }
+        let j = self.place(pad, a);
+        let scales = match d.is_quantized() {
+            true => self.start(Start::Scales(a.buf)),
+            false => String::new(),
+        };
+        let v = narrow(d, &self.start(Start::Narrow(a.buf)), &scales, &j);
+        debug_assert!(to == DType::F32 || (d, to) == (DType::Bool, DType::Bool));
+        v
     }
 
     fn inst(&mut self, pad: &str, r: Reg, i: &Inst) {
         let regs = &self.l.regs;
         let to = regs[r.index()];
         let value = match i {
-            Inst::Load(a) => self.load(pad, a),
+            Inst::Load(a) => self.load(pad, a, to),
             Inst::Const(v) => constant(*v, to),
             Inst::Index(k) => format!("i{k}"),
             Inst::Unary(u, x) => unary(*u, x.0),
@@ -157,12 +227,33 @@ impl Writer<'_> {
             writeln!(self.w, "{pad}r{a} = {sum};").unwrap();
         }
         for s in &pass.stores {
-            let e = self.element(pad, &s.access);
+            let d = self.p.buffer(s.access.buf).dtype;
             let mut v = format!("r{}", s.value.0);
-            if s.accumulate {
-                v = format!("bitcast<f32>(mem[{e}]) + {v}");
+            if fills(d) {
+                let e = self.element(pad, &s.access);
+                if s.accumulate {
+                    v = format!("bitcast<f32>(get({e})) + {v}");
+                }
+                writeln!(self.w, "{pad}put({e}, bitcast<u32>({v}));").unwrap();
+                continue;
             }
-            writeln!(self.w, "{pad}mem[{e}] = bitcast<u32>({v});").unwrap();
+            assert!(!s.accumulate, "sums are in f32");
+            let j = self.place(pad, &s.access);
+            let words = self.start(Start::Narrow(s.access.buf));
+            let (each, v) = match d {
+                DType::Bool => (4, format!("select(0u, 1u, {v})")),
+                DType::I8 => (4, format!("frugl_to_i8({v})")),
+                DType::BF16 => (2, format!("frugl_to_bf16({v})")),
+                DType::F16 => (2, format!("frugl_to_f16({v})")),
+                _ => unreachable!("no kernel stores {d}"),
+            };
+            let bits = 32 / each;
+            writeln!(
+                self.w,
+                "{pad}put_part({words} + {j} / {each}, u32({j} % {each}) * {bits}u, {:#x}u, {v});",
+                (1u32 << bits) - 1
+            )
+            .unwrap();
         }
     }
 
