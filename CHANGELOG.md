@@ -9,6 +9,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Type less: `frugl train reviews` finds the files in the folder that `frugl new DATA --job` wrote, and so do `score`, `chat`, `serve`, `sample`, `export`, `status`, `check` and `plan`.
 - Chat with a model that sorts texts or pulls out fields without `/reset`: it reads each text by itself. `/help` shows the commands.
 - A download goes on by itself after a slow line or a busy server and says how much is already there.
+- Teach Qwen4-35B-A3B the commands of a calendar on one T4 held to 7.5 GiB with [`examples/calendar`](examples/calendar).
 - Get answers from Qwen4-35B-A3B on one 16 GB GPU: `frugl serve --backend cuda` keeps the experts of a model that is larger than the GPU in the computer's memory and those used last on the GPU. On a T4 it wrote 36 tokens a second in place of 3.2 on the CPU next to it. [The newest models](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu) have the command.
 - Know before you train if your job needs a model: `frugl new DATA --job labels` prints how many of the rows kept back a plain method gets right that only counts words. That is the number your model has to beat.
 - Ask your coding agent for a model of your own: `frugl skill` now has a complete program that it can start from.
