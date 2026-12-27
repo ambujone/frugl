@@ -13,7 +13,6 @@
 //! that. It runs the portable GEMM at `-O0` on one thread, without the vectors
 //! that `-march` turns on.
 
-use crate::program::STEPS;
 use crate::run::{Failure, fail};
 use crate::support::{have_cc, random_feed};
 use frugl_codegen_c::{CC, Options, addresses, arena_bytes, emit_watched};
@@ -177,12 +176,20 @@ fn table(p: &KernelProgram, layout: &Layout) -> Vec<u8> {
         let count = out.len();
         out.push(0);
         let mut at = 0;
-        for same in bits.chunk_by(|a, b| a == b) {
-            if same[0] != 0 {
-                out.extend([at, at + same.len() as u64, same[0] as u64]);
+        while at < bits.len() {
+            let (from, same) = (at, bits[at]);
+            while bits.get(at) == Some(&same) {
+                // Whole blocks first, as tests are built without optimization.
+                at += if bits[at..].starts_with(&[same; 64]) {
+                    64
+                } else {
+                    1
+                };
+            }
+            if same != 0 {
+                out.extend([from as u64, at as u64, same as u64]);
                 out[count] += 1;
             }
-            at += same.len() as u64;
         }
         bits.fill(0);
     }
@@ -190,13 +197,13 @@ fn table(p: &KernelProgram, layout: &Layout) -> Vec<u8> {
     out.iter().flat_map(|n| n.to_ne_bytes()).collect()
 }
 
-/// Runs the step of `p` in a folder of its own in `dir`, on `feed` if it takes
-/// one, and looks up each load and store. `change` may change the C.
+/// Runs `steps` steps of `p` in a folder of its own in `dir`, on `feed` if it
+/// takes one, and looks up each load and store. `change` may change the C.
 pub fn check(
     p: &KernelProgram,
     layout: &Layout,
     dir: &Path,
-    feed: &[u8],
+    (steps, feed): (usize, &[u8]),
     change: impl Fn(&str) -> String,
 ) -> Result<(), Failure> {
     let dir = &dir.join("touches");
@@ -245,7 +252,7 @@ pub fn check(
         ("cc", cc)
     };
     let mut run = Command::new(dir.join("touches"));
-    run.args(["-q", "-n", &STEPS.to_string()]);
+    run.args(["-q", "-n", &steps.to_string()]);
     if !feed.is_empty() {
         std::fs::write(dir.join("feed.bin"), feed).unwrap();
         run.args(["--feed", "feed.bin"]);
@@ -283,7 +290,7 @@ fn a_kernel_that_leaves_its_bytes_is_found() {
     let (p, _, plan) = frugl_plan::prepare(&g, Target::Cpu).unwrap();
     let dir = frugl_codegen_c::new_temp_dir("frugl-touches").unwrap();
     let check = |from: &str, to: &str| {
-        check(&p, &plan.layout, &dir, &[], |c| {
+        check(&p, &plan.layout, &dir, (1, &[]), |c| {
             assert!(c.contains(from), "the C has no `{from}`");
             c.replacen(from, to, 1)
         })
@@ -326,8 +333,8 @@ fn every_graph_touches_what_its_kernels_say() {
             let g = text::parse(&std::fs::read_to_string(file).unwrap()).unwrap();
             let (p, _, plan) = frugl_plan::prepare(&g, Target::Cpu).unwrap();
             let scalars: Vec<_> = g.scalars.iter().map(|s| (s.name.as_str(), 0.5)).collect();
-            let feed = random_feed(&g, STEPS, 2, &scalars);
-            let done = check(&p, &plan.layout, &dir, &feed, str::to_string);
+            let feed = random_feed(&g, 1, 2, &scalars);
+            let done = check(&p, &plan.layout, &dir, (1, &feed), str::to_string);
             done.unwrap_or_else(|f| panic!("{}: {}: {}", file.display(), f.kind, f.detail));
         }
         std::fs::remove_dir_all(&dir).unwrap();

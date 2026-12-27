@@ -400,7 +400,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let dump = run_c(dir, native, &portable, p.seed)?;
     compare("bits", &parse_dump(&kernels, &dump, STEPS), &expect, false)?;
     #[cfg(target_os = "linux")]
-    touches::check(&kernels, &layout, dir, &feed, str::to_string)?;
+    touches::check(&kernels, &layout, dir, (STEPS, &feed), str::to_string)?;
     let (own, done) = own::own_dump((&kernels, &layout), &dump, &feed, STEPS, rng.of(&[1, 2, 4]));
     done.or_else(|e| run::fail("own", format!("{e:?}")))?;
     compare("own", &parse_dump(&kernels, &own, STEPS), &expect, false)?;
