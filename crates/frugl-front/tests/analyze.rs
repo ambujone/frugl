@@ -295,7 +295,7 @@ fn deep_and_endless_programs() {
     for (k, src) in texts.into_iter().enumerate() {
         let work = move || {
             let errors = analyze(&src).errors.len();
-            assert_eq!(errors, usize::from(k < 10), "{k}: {}", &src[..60]);
+            assert_eq!(errors, usize::from(k < 12), "{k}: {}", &src[..60]);
             assert_eq!(format(&src).is_ok(), k >= 10, "{k}");
         };
         let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);

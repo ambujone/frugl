@@ -147,6 +147,11 @@ type R<T> = Result<T, Diagnostic>;
 /// which [`crate::STACK`] holds.
 const MAX_DEPTH: usize = 40_000;
 
+/// The most rounds that the loops of a program have together, and the most
+/// operations before another round. Each round is written out.
+const MAX_ROUNDS: usize = 1 << 18;
+const MAX_OPS: usize = 1 << 20;
+
 pub(crate) struct Lowerer<'a> {
     pub cx: &'a Ctx<'a>,
     pub g: Graph,
@@ -156,6 +161,8 @@ pub(crate) struct Lowerer<'a> {
     /// How many expressions and blocks the one being lowered is in, also
     /// through the functions being inlined.
     depth: usize,
+    /// The rounds of loops so far.
+    rounds: usize,
     /// Where the program calls the part that comes with frugl that is being
     /// lowered. Its nodes belong to that line, which is one the user wrote.
     pub part_at: Option<Span>,
@@ -230,6 +237,7 @@ impl<'a> Lowerer<'a> {
             locals: Vec::new(),
             calls: Vec::new(),
             depth: 0,
+            rounds: 0,
             part_at: None,
             scope: Vec::new(),
             root: root.into(),
@@ -512,6 +520,23 @@ impl<'a> Lowerer<'a> {
         }
         self.depth += 1;
         Ok(())
+    }
+
+    /// Counts a round of the loop whose variable is at `span`.
+    fn round(&mut self, span: Span) -> R<()> {
+        self.rounds += 1;
+        let what = match (self.rounds > MAX_ROUNDS, self.g.nodes.len() > MAX_OPS) {
+            (true, _) => format!("{MAX_ROUNDS} rounds"),
+            (_, true) => format!("{MAX_OPS} operations"),
+            _ => return Ok(()),
+        };
+        err(
+            span,
+            format!(
+                "the loops of this program write out more than {what}, give them fewer rounds, \
+                 as in `for l in 0..12`"
+            ),
+        )
     }
 
     /// Counts a step of the work on a program that is open in an editor.
@@ -2637,6 +2662,7 @@ impl<'a> Lowerer<'a> {
                     let (a, b) = (self.int(lo)?, self.int(hi)?);
                     for i in a..b {
                         self.burn(var.span)?;
+                        self.round(var.span)?;
                         self.note(var.span, &Val::Num(Num::Int(i)));
                         let outer = self.layer;
                         // An outermost iteration is a layer, numbered by its

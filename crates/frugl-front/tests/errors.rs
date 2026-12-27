@@ -3154,3 +3154,28 @@ fn a_hint_keeps_what_an_argument_does() {
         assert!(e.contains(said), "{e}");
     }
 }
+
+/// Each round of a loop is written out, so a loop without end would take all
+/// memory.
+#[test]
+fn loops_have_a_most_of_rounds() {
+    let program = |text: &str| {
+        format!("fn f(x: f32[2]) -> f32[2] {{\n  var y = x;\n  {text}\n  return y;\n}}\n")
+    };
+    let rounds = "the loops of this program write out more than 262144 rounds, give them fewer \
+                  rounds, as in `for l in 0..12`";
+    for text in [
+        "for l in 0..2000000000 { y = y + 1.0; }",
+        "for l in 0..2000000000 { }",
+        "for k in 0..1000 { for l in 0..1000 { } }",
+    ] {
+        fails(&program(text), "l in", rounds);
+    }
+    let body = "y = y + x; ".repeat(100);
+    fails(
+        &program(&format!("for l in 0..200000 {{ {body}}}")),
+        "l in",
+        "the loops of this program write out more than 1048576 operations",
+    );
+    compile(&program("for l in 0..1000 { y = y + 1.0; }")).unwrap();
+}
