@@ -1,6 +1,6 @@
 # Your coding agent on your own computer
 
-**Claude Code, Codex, OpenCode and 15 other clients call their tools on a model that you run
+**Claude Code, Codex, OpenCode and 15 other agents and SDKs call their tools on a model that you run
 yourself.** You copy one line and pay for no call. Start a model in one terminal:
 
 ```
@@ -86,15 +86,15 @@ AI SDK `createOpenAICompatible({ name: "frugl", baseURL: "http://127.0.0.1:8080/
 
 ## What your agent gets
 
-- **Every tool call fits the schema of its tool.** The model can only write a tool that your agent has, with
-  its names, types, choices and lengths. [Which rules it keeps](guide.md#serving).
-- **It reads your prompt once.** The next request of a session reads only what is new, also while two
-  agents take turns.
-- **No file is cut in half.** If the context is full, your agent hears that and makes its history shorter.
+- **Every tool call names a tool that your agent has**, with the names, types, choices and lengths of its
+  arguments and none that is required left out. [Which rules it keeps](guide.md#serving).
+- **It reads your prompt once.** The next request of a session reads only what is new.
+- **No file is cut in half.** A call that the reply has no room to finish is never run. If the context is full,
+  your agent hears that and makes its history shorter.
 - **It speaks all three APIs**: chat completions and Responses of OpenAI and Messages of Anthropic.
 
 Any model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 or Granite 4.2
 calls tools.
 Take the largest one that [`frugl fit`](will-it-fit.md) says your computer holds.
 
-<sub>[The test](https://github.com/ambujone/frugl/blob/main/bench/agents/MARKS.md) runs these lines.</sub>
+<sub>[The test](https://github.com/ambujone/frugl/blob/main/bench/agents/MARKS.md) runs the line of each client that calls tools, and frugl's tests replay what the clients sent.</sub>
