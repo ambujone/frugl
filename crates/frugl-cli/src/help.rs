@@ -631,11 +631,12 @@ options for serve:
                                N tokens as for chat (1024 is about a
                                megapixel). Without it frugl serve reads
                                no pictures and plans no memory for them
-  --budget SIZE                the memory that the weights, the KV cache
-                               and the models must fit in, as frugl plan
-                               --sample plans them (default: with
-                               --backend cuda the GPU's free memory less
-                               a tenth of it or 2 GiB, whichever is less,
+  --budget SIZE                the most memory that frugl serve may take:
+                               weights, KV cache, working memory, kept
+                               conversations and the server itself. With
+                               --backend cuda it is that of the GPU
+                               (default: there its free memory less a
+                               tenth of it or 2 GiB, whichever is less,
                                otherwise 3/4 of this computer's memory,
                                with --backend metal at most the GPU's
                                largest buffer, or none)
