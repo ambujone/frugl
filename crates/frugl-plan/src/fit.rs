@@ -6,6 +6,7 @@ use crate::host::{self, Hosted};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
+use crate::pack::Unplaced;
 use crate::pieces::{Pieces, pieces, pieces_of};
 use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, node_flops, rewrite_mapped};
@@ -13,7 +14,8 @@ use crate::report::{Report, fmt_bytes};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_for, verify_order};
 use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
 use frugl_sched::{
-    BufferId, KernelProgram, Target, fuse_attention, gather, in_parts, schedule_for, scores, split,
+    BufferId, KernelProgram, Layout, Target, fuse_attention, gather, in_parts, schedule_for,
+    scores, split,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1546,10 +1548,33 @@ fn threads() -> usize {
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
 }
 
+/// Threads that [`each`] has started and that have not ended.
+static HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Some of [`HELPERS`].
+struct Helpers(usize);
+
+impl Helpers {
+    /// As many of `n` more as leave no more than [`threads`] at work. An
+    /// [`each`] inside another one then starts none while all are busy.
+    fn up_to(n: usize) -> Helpers {
+        let busy = HELPERS.fetch_add(n, Relaxed);
+        let more = n.min((threads() - 1).saturating_sub(busy));
+        HELPERS.fetch_sub(n - more, Relaxed);
+        Helpers(more)
+    }
+}
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        HELPERS.fetch_sub(self.0, Relaxed);
+    }
+}
+
 /// `f` of each of `items`, in order, computed on several threads.
 pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let n = threads().min(items.len());
-    if n < 2 {
+    let more = Helpers::up_to(items.len().saturating_sub(1));
+    if more.0 == 0 {
         return items.iter().map(f).collect();
     }
     let next = AtomicUsize::new(0);
@@ -1569,7 +1594,7 @@ pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
                 .stack_size(256 << 20)
                 .spawn_scoped(s, run)
         };
-        let helpers: Vec<_> = (1..n).filter_map(|i| start(i).ok()).collect();
+        let helpers: Vec<_> = (0..more.0).filter_map(|i| start(i).ok()).collect();
         let mut done = run();
         for h in helpers {
             done.extend(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
@@ -1677,38 +1702,85 @@ pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Pla
 fn prepare_by(
     g: &Graph,
     target: Target,
-    gather: impl Fn(&mut KernelProgram) -> bool,
-    in_place: impl Fn(&mut KernelProgram) -> InPlace,
+    gather: impl Fn(&mut KernelProgram) -> bool + Sync,
+    in_place: impl Fn(&mut KernelProgram) -> InPlace + Sync,
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
-    let planned = |mut p: KernelProgram| {
-        let in_place = in_place(&mut p);
-        let plan = plan_for(&p, target);
-        (p, in_place, plan)
-    };
     let program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
-    let ways = [(true, true), (false, true), (true, false)];
-    let (mut plain, mut better) = (None, None);
-    for (together, in_parts) in ways.into_iter().filter(|_| target.cuda()) {
-        let mut p = program.clone();
-        let moved = together && gather(&mut p);
+    // The program with its kernels together or in parts, and that before its
+    // updates moved in place. `None` if neither changes a kernel.
+    let way = |&(together, parts): &(bool, bool)| {
+        let mut from = program.clone();
+        let moved = together && gather(&mut from);
         if moved {
-            verify_order(&p, &program).map_err(|e| FitError::Internal(e.0))?;
+            verify_order(&from, &program).map_err(|e| FitError::Internal(e.0))?;
         }
-        if in_parts && split(&mut p, g) || moved {
-            let new = planned(p.clone());
-            let plain = plain.get_or_insert_with(|| planned(program.clone()));
-            if new.2.layout.transient_bytes <= plain.2.layout.transient_bytes {
-                better = Some((new, p));
-                break;
-            }
+        let changed = parts && split(&mut from, g) || moved;
+        if !changed && (together || parts) {
+            return Ok(None);
+        }
+        let mut p = from.clone();
+        let in_place = in_place(&mut p);
+        let way = Way {
+            buffers: Unplaced::of(&p, target),
+            program: p,
+            in_place,
+            layout: None,
+        };
+        Ok(Some((way, from)))
+    };
+    // The first two always run, so they do at the same time.
+    let ways = [(false, false), (true, true), (false, true), (true, false)];
+    let (first, rest) = ways.split_at(if target.cuda() { 2 } else { 1 });
+    let mut first = each(first, way).into_iter();
+    let mut plain = first
+        .next()
+        .expect("one of each")?
+        .expect("it always is one");
+    let mut better = None;
+    let rest = rest.iter().filter(|_| target.cuda()).map(way);
+    for new in first.chain(rest) {
+        if let Some(mut new) = new?
+            && new.0.no_larger(&mut plain.0)
+        {
+            better = Some(new);
+            break;
         }
     }
-    let (best, from) = better.unwrap_or_else(|| {
-        let plain = plain.unwrap_or_else(|| planned(program.clone()));
-        (plain, program)
-    });
-    check(&best.0, &best.2, &from, target)?;
-    Ok(best)
+    let (best, from) = better.unwrap_or(plain);
+    let layout = || best.buffers.layout(&best.program);
+    let plan = Plan {
+        layout: best.layout.unwrap_or_else(layout),
+        liveness: best.buffers.liveness,
+    };
+    check(&best.program, &plan, &from, target)?;
+    Ok((best.program, best.in_place, plan))
+}
+
+/// A program that may run, with its updates in place.
+struct Way {
+    program: KernelProgram,
+    in_place: InPlace,
+    buffers: Unplaced,
+    layout: Option<Layout>,
+}
+
+impl Way {
+    fn transient(&mut self) -> u64 {
+        let layout = || self.buffers.layout(&self.program);
+        self.layout.get_or_insert_with(layout).transient_bytes
+    }
+
+    /// Whether this takes at most the transient memory of `other`. What is
+    /// live at once in one of them tells it most often, so that the other
+    /// needs no layout.
+    fn no_larger(&mut self, other: &mut Way) -> bool {
+        let least = [&*self, &*other].map(|w| w.buffers.least());
+        match least[0] <= least[1] {
+            true if self.transient() <= least[1] => true,
+            false if least[0] > other.transient() => false,
+            _ => self.transient() <= other.transient(),
+        }
+    }
 }
 
 /// As [`prepare`], with the frozen weights `names` in host memory, as

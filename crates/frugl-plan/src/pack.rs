@@ -44,68 +44,116 @@ pub const GPU_GAP: usize = 8;
 /// A chip has little memory and no wide loads, so there a size is rounded up
 /// to 4 bytes only.
 pub fn plan_for(p: &KernelProgram, target: Target) -> Plan {
-    let aligned = |n: u64| n.next_multiple_of(target.align());
-    let liveness = liveness(p);
-    let mut layout = Layout::no_reuse(p);
-    let root = |mut b: usize| {
-        while let Some(a) = liveness.takes[b] {
-            b = a.index();
-        }
-        b
-    };
-    let mut span: Vec<Option<Interval>> = vec![None; p.buffers.len()];
-    for (b, iv) in liveness.live.iter().enumerate() {
-        if let Some(iv) = iv {
-            let r = &mut span[root(b)];
-            *r = Some(match *r {
-                None => *iv,
-                Some(x) => Interval {
-                    first: x.first.min(iv.first),
-                    last: x.last.max(iv.last),
-                },
-            });
-        }
+    let buffers = Unplaced::of(p, target);
+    Plan {
+        layout: buffers.layout(p),
+        liveness: buffers.liveness,
     }
-    if target.gpu() && target != Target::Chip {
-        for (b, iv) in span.iter_mut().enumerate() {
-            if let Some(iv) = iv
-                && aligned(p.buffers[b].bytes()) <= GPU_SMALL
-            {
-                iv.last += GPU_GAP;
+}
+
+/// The buffers of a program before each has its offset.
+pub(crate) struct Unplaced {
+    pub(crate) liveness: Liveness,
+    /// The size, the time and the buffer of each chain, in the order in which
+    /// they are placed.
+    order: Vec<(u64, Interval, BufferId)>,
+    /// Bytes for the largest transient buffer, which one that nothing accesses
+    /// takes too.
+    largest: u64,
+}
+
+impl Unplaced {
+    pub(crate) fn of(p: &KernelProgram, target: Target) -> Unplaced {
+        let aligned = |n: u64| n.next_multiple_of(target.align());
+        let liveness = liveness(p);
+        let mut span: Vec<Option<Interval>> = vec![None; p.buffers.len()];
+        for (b, iv) in liveness.live.iter().enumerate() {
+            if let Some(iv) = iv {
+                let r = &mut span[root(&liveness, b)];
+                *r = Some(match *r {
+                    None => *iv,
+                    Some(x) => Interval {
+                        first: x.first.min(iv.first),
+                        last: x.last.max(iv.last),
+                    },
+                });
             }
         }
+        if target.gpu() && target != Target::Chip {
+            for (b, iv) in span.iter_mut().enumerate() {
+                if let Some(iv) = iv
+                    && aligned(p.buffers[b].bytes()) <= GPU_SMALL
+                {
+                    iv.last += GPU_GAP;
+                }
+            }
+        }
+        let mut order: Vec<(u64, Interval, BufferId)> = p
+            .buffers
+            .iter()
+            .zip(&span)
+            .enumerate()
+            .filter_map(|(i, (b, iv))| iv.map(|iv| (aligned(b.bytes()), iv, BufferId(i as u32))))
+            .collect();
+        order.sort_by_key(|&(size, iv, b)| (std::cmp::Reverse(size), iv.first, b));
+        let temps = p.buffers.iter().filter(|b| !b.kind.is_persistent());
+        Unplaced {
+            liveness,
+            order,
+            largest: temps.map(|b| aligned(b.bytes())).max().unwrap_or(0),
+        }
     }
-    let mut order: Vec<(u64, Interval, BufferId)> = p
-        .buffers
-        .iter()
-        .zip(&span)
-        .enumerate()
-        .filter_map(|(i, (b, iv))| iv.map(|iv| (aligned(b.bytes()), iv, BufferId(i as u32))))
-        .collect();
-    order.sort_by_key(|&(size, iv, b)| (std::cmp::Reverse(size), iv.first, b));
 
-    let mut top = 0;
-    for (b, buf) in p.buffers.iter().enumerate() {
-        if !buf.kind.is_persistent() {
-            layout.place[b] = (Arena::Transient, 0);
-            top = top.max(aligned(buf.bytes()));
+    /// The most bytes that are taken at once. No layout has fewer transient
+    /// bytes than that.
+    pub(crate) fn least(&self) -> u64 {
+        let mut change = vec![0i128; self.liveness.exit + 2 + GPU_GAP];
+        for &(size, iv, _) in &self.order {
+            change[iv.first] += size as i128;
+            change[iv.last + 1] -= size as i128;
         }
+        let sums = change.iter().scan(0, |sum, c| {
+            *sum += c;
+            Some(*sum)
+        });
+        let most = sums.max().unwrap_or(0);
+        u64::try_from(most).unwrap_or(u64::MAX).max(self.largest)
     }
-    let mut taken = Taken::new(liveness.exit + 1 + GPU_GAP);
-    for (size, iv, b) in order {
-        let off = taken.best(size, iv);
-        taken.add(off, off + size, iv);
-        layout.place[b.index()] = (Arena::Transient, off);
-        top = top.max(off + size);
-    }
-    for b in 0..p.buffers.len() {
-        let r = root(b);
-        if r != b {
-            layout.place[b] = layout.place[r];
+
+    /// The layout of `p`, the program that this is of.
+    pub(crate) fn layout(&self, p: &KernelProgram) -> Layout {
+        let mut layout = Layout::no_reuse(p);
+        for (b, buf) in p.buffers.iter().enumerate() {
+            if !buf.kind.is_persistent() {
+                layout.place[b] = (Arena::Transient, 0);
+            }
         }
+        let mut top = self.largest;
+        let mut taken = Taken::new(self.liveness.exit + 1 + GPU_GAP);
+        for &(size, iv, b) in &self.order {
+            let off = taken.best(size, iv);
+            taken.add(off, off + size, iv);
+            layout.place[b.index()] = (Arena::Transient, off);
+            top = top.max(off + size);
+        }
+        for b in 0..p.buffers.len() {
+            let r = root(&self.liveness, b);
+            if r != b {
+                layout.place[b] = layout.place[r];
+            }
+        }
+        debug_assert!(self.least() <= top, "more is live than the layout takes");
+        layout.transient_bytes = top;
+        layout
     }
-    layout.transient_bytes = top;
-    Plan { layout, liveness }
+}
+
+/// The first buffer of the chain that takes over memory down to `b`.
+fn root(liveness: &Liveness, mut b: usize) -> usize {
+    while let Some(a) = liveness.takes[b] {
+        b = a.index();
+    }
+    b
 }
 
 /// The times of one [`Block`].
