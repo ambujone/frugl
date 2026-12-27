@@ -78,7 +78,7 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
 /// without its first row.
 fn views(b: &B, x: NodeId) -> Vec<(B, NodeId)> {
     let s = b.shape(x);
-    let mut out = Vec::new();
+    let mut out = vec![(b.clone(), x)];
     let mut add = |f: &dyn Fn(&mut B) -> NodeId| {
         let mut b = b.clone();
         let v = f(&mut b);
@@ -243,6 +243,21 @@ fn fuse_elementwise() {
     for (b, v) in ops {
         for g in readers(&b, v) {
             check(&g);
+        }
+        // A value that something else needs too is stored.
+        let mut kept = b.clone();
+        kept.out(v);
+        for g in readers(&kept, v) {
+            check(&g);
+        }
+        for op in [BinaryOp::Mul, BinaryOp::Div] {
+            let mut twice = b.clone();
+            let y = twice.op(Op::Unary(UnaryOp::Exp), &[v]);
+            let z = twice.op(Op::Binary(op), &[v, y]);
+            twice.out(z);
+            check(&twice.g);
+            twice.out(y);
+            check(&twice.g);
         }
     }
     rule.end();
