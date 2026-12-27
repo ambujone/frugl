@@ -805,10 +805,21 @@ fn buffers_that_share_memory_are_not_restrict() {
     }
 }
 
-/// The scans of `decay_mul` and `decay_solve` give the interpreter's bits.
+/// The scans of `decay_mul` and `decay_solve` give the interpreter's bits,
+/// with the rows of the state of 16 by 16 values run four at a time.
 #[test]
 fn decay_scans() {
     let g = text::parse(include_str!("graphs/decay.fgir")).unwrap();
+    let p = schedule(&g).unwrap();
+    let opts = Options {
+        name: "decay".into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    let c = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
+    let c: String = c.files.iter().map(|f| f.1.as_str()).collect();
+    assert!(c.contains(" += 4) {"), "no rows run together");
     same_bits_each_step("decay", &g, 2, &[]);
 }
 
