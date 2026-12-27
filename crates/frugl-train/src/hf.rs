@@ -111,9 +111,10 @@ pub struct Lora {
     /// that order, as [`Lora::targets`] reads them. Those of an adapter may
     /// have [`HEAD`] too.
     pub targets: Vec<&'static str>,
-    /// How the model's own params, which are frozen, are stored: bf16, or
-    /// q8 or q4 for QLoRA.
-    pub weights: Weights,
+    /// How the program says that the model's own params, which are frozen,
+    /// are stored, such as q4 for QLoRA. With `None` it does not say, and
+    /// they are stored in f16 on CUDA and in bf16 elsewhere.
+    pub weights: Option<Weights>,
 }
 
 /// The linear layers of a layer that LoRA can adapt: the name of each, as
@@ -145,7 +146,7 @@ impl Lora {
             rank,
             alpha: 2.0 * rank as f64,
             targets,
-            weights: Weights::default(),
+            weights: None,
         }
     }
 
@@ -1959,13 +1960,13 @@ fn lora_rate(tune: Tune) -> &'static str {
 
 /// The optimizer and the train block of a program whose model `m` reads
 /// its weights from `weights`. With LoRA, `frozen` names the model's own
-/// params and how they are stored. It trains on what `tune` says. `more`
-/// has what `tokens` and `forward` take for a model that reads more than
-/// tokens.
+/// params and how they are stored, if the program says so. It trains on
+/// what `tune` says. `more` has what `tokens` and `forward` take for a model
+/// that reads more than tokens.
 pub(crate) fn train_block(
     m: &str,
     weights: &str,
-    frozen: Option<(String, Weights)>,
+    frozen: Option<(String, Option<Weights>)>,
     tune: Tune,
     more: [&str; 2],
 ) -> String {
@@ -1973,9 +1974,11 @@ pub(crate) fn train_block(
         None => "  optimizer AdamW(lr = 1e-5);\n".to_string(),
         Some((frozen, w)) => {
             let store = match w {
-                Weights::Bf16 => String::new(),
-                Weights::F32 | Weights::F16 => format!("  store     {} for frozen;\n", w.dtype()),
-                Weights::Q8 | Weights::Q4 => {
+                None => String::new(),
+                Some(w @ (Weights::F32 | Weights::Bf16 | Weights::F16)) => {
+                    format!("  store     {} for frozen;\n", w.dtype())
+                }
+                Some(w @ (Weights::Q8 | Weights::Q4)) => {
                     let bits = if w == Weights::Q8 { 8 } else { 4 };
                     format!(
                         "{:39} // keep the frozen params in {bits} bits (QLoRA)\n",

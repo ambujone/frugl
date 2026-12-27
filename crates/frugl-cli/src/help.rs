@@ -621,10 +621,12 @@ options for new:
   --lora-alpha A               each update is scaled by A / RANK
                                (default: twice the rank)
   --weights bf16|f16|f32|q8|q4 how the program stores the model's frozen
-                               weights (default: bf16). q8 and q4
+                               weights (default: bf16, and f16 when it
+                               trains with --backend cuda). q8 and q4
                                quantize them, as QLoRA does, so that a
                                larger model fits. The program then says
-                               `store q4 for frozen;`
+                               `store q4 for frozen;`, so you give the
+                               option only here
   --chat                       fine-tune on conversations: read
                                train.jsonl and val.jsonl, one
                                conversation a line, and learn only from

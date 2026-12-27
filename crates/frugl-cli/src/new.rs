@@ -123,11 +123,11 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         let targets = targets.unwrap_or_else(|| frugl_train::hf_lora_targets(&config));
         let mut l = frugl_train::Lora::new(rank, targets);
         l.alpha = alpha.unwrap_or(l.alpha);
-        l.weights = weights.unwrap_or(l.weights);
+        l.weights = weights;
         l
     });
     if let Some(a) = &adapter {
-        let weights = weights.unwrap_or(a.lora.weights);
+        let weights = weights.or(a.lora.weights);
         o.lora = Some(frugl_train::Lora {
             weights,
             ..a.lora.clone()

@@ -257,7 +257,7 @@ fn q4_leaves_the_message_gates_alone() {
     let kept =
         |name: &str| name.starts_with("msg_") || name.ends_with("_ask") || name == "router_w";
     let q4 = Lora {
-        weights: Weights::Q4,
+        weights: Some(Weights::Q4),
         ..lora()
     };
     let m = program(T, Some(q4), true);

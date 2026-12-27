@@ -2065,6 +2065,8 @@ the formats that [`--weights`](#commands) gives sampling. With
   store     q4 for frozen;              // keep the frozen params in 4 bits (QLoRA)
 ```
 
+It writes such a line for each value that you give, also for bf16, f16 and f32.
+
 `frugl sample`, `frugl chat` and `frugl serve` store the weights of the
 program as the line says. `--weights` on these commands and on
 `frugl train`, `frugl plan` and `frugl fit` overrides the line for one
@@ -6075,7 +6077,8 @@ weights and 222 ms with bf16 weights on a Tesla T4 (medians of 3 runs in
 one session). The loss differed by at most 0.010 in 30 steps. f16 rounds
 every weight to nearest even and holds magnitudes from 2^-24 to 65504: a
 weight below 2^-17 keeps fewer bits than in bf16 and one above 65504
-becomes infinity. `--weights bf16` keeps bf16.
+becomes infinity. `--weights bf16` keeps bf16. Give it to `frugl new` and the
+program says so for every later command.
 
 A model whose weights all train multiplies in f32. `--matmul f16` runs its
 large matmuls in f16, those of 2^27 products or more. What these matmuls read

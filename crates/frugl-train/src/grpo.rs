@@ -630,7 +630,7 @@ mod tests {
                 rank: 2,
                 alpha: 2.0,
                 targets: vec!["q", "v"],
-                weights: crate::Weights::Q4,
+                weights: Some(crate::Weights::Q4),
             }),
             tune: Tune::Grpo,
         };

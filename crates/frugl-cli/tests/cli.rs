@@ -4121,6 +4121,51 @@ fn sample_takes_several_prompts() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// What `frugl new --weights` names is in the program, so that `frugl plan`
+/// and the commands that train and sample need no `--weights` of their own.
+#[test]
+fn new_writes_the_weights_you_name_into_the_program() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-named-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (config, prog) = (path("config.json"), path("small.frugl"));
+    let small = r#"{"architectures": ["LlamaForCausalLM"], "hidden_act": "silu",
+        "hidden_size": 64, "intermediate_size": 128, "num_attention_heads": 4,
+        "num_hidden_layers": 2, "num_key_value_heads": 2, "rms_norm_eps": 1e-05,
+        "rope_scaling": null, "rope_theta": 10000.0, "tie_word_embeddings": false,
+        "vocab_size": 256}"#;
+    std::fs::write(&config, small).unwrap();
+    let run = |args: &[&str]| {
+        let out = frugl(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let new = |more: &[&str]| {
+        let args = ["new", &config, "-o", &prog, "--lora", "4"];
+        run(&[&args[..], &["--context", "64"], more].concat());
+        std::fs::read_to_string(&prog).unwrap()
+    };
+    let cuda = |more: &[&str]| run(&[&["plan", &prog, "--backend", "cuda"][..], more].concat());
+
+    // A program that names none trains in f16 on CUDA.
+    assert!(!new(&[]).contains(" for frozen;"));
+    let given = ["bf16", "f16", "f32", "q8", "q4"].map(|w| (w, cuda(&["--weights", w])));
+    assert_eq!(cuda(&[]), given[1].1);
+    assert_ne!(given[0].1, given[1].1);
+    for (w, plan) in given {
+        let src = new(&["--weights", w]);
+        assert!(
+            src.contains(&format!("\n  store     {w} for frozen;")),
+            "{src}"
+        );
+        assert_eq!(cuda(&[]), plan, "{w}");
+        let sampling = run(&["plan", &prog, "--sample"]);
+        let head = format!("{prog}: sampling with {w} weights");
+        assert!(sampling.starts_with(&head), "{sampling}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl sample` and `frugl plan --sample` store the params as the
 /// program's `store DTYPE for frozen` says, as `frugl train` does, unless
 /// `--weights` says otherwise.

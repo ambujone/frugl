@@ -25,7 +25,6 @@
 use super::gemma3::{count, flag, positive};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped};
 use super::{list, lora_consts, readable_weights, refused, train_block, usage};
-use crate::Weights;
 use crate::json::Json;
 
 /// The `model_type` of the text model's config.
@@ -808,8 +807,8 @@ fn forward(m: Inkling2, idx: i32[B, T]) -> f32[B, T, U] {{
         c.cap
     );
     let own = "wte, *_norm, *_w, *_bank, *_scale, *_conv, *_ask, msg_*, router_bias, lm_head";
-    let frozen = lora.map(|_| (own.to_string(), Weights::Bf16));
-    let store = lora.map_or(Weights::Bf16, |l| l.weights).dtype();
+    let frozen = lora.map(|_| (own.to_string(), None));
+    let store = lora.and_then(|l| l.weights).unwrap_or_default().dtype();
     let block = train_block("Inkling2", w.weights, frozen, o.tune, ["", ""]);
     // The model that samples reads this too.
     let store = format!(
