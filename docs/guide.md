@@ -25,7 +25,8 @@
 | use an NVIDIA card on Linux | [CUDA](#cuda) |
 | use an NVIDIA card on Windows | [Windows with WSL 2](#windows-with-wsl-2) |
 | train toward a score with a reward | [Training with a reward](#training-with-a-reward-grpo) |
-| run Claude Code on your own model | [Claude Code on your own model](claude-code.md) |
+| run Claude Code, Codex or another coding agent on your own model | [Your coding agent on your own computer](coding-agents.md) |
+| use Anthropic's SDK with your own model | [Claude Code on your own model](claude-code.md) |
 
 The rest of this page is the reference: every command, the example programs, the data formats and the
 checkpoints. The [language reference](language.md) covers the syntax and the builtins. [How frugl
@@ -3292,10 +3293,12 @@ with open("arc_easy.jsonl", "w") as f:
 
 [Use your own LLM in your app](use-your-llm-in-your-app.md) has the short way. This is every detail.
 
-`frugl serve` answers OpenAI's chat completions API on 127.0.0.1, so a
-coding agent or any OpenAI client can use a model on your computer, such
-as a fine-tune. [Claude Code and apps with Anthropic's SDK](claude-code.md) can
-use it too. It takes a model as `frugl chat` does:
+`frugl serve` answers OpenAI's chat completions and Responses APIs and
+Anthropic's Messages API on 127.0.0.1, so a coding agent or any client of these
+APIs can use a model on your computer, such as a fine-tune. [Your coding agent
+on your own computer](coding-agents.md) has the line to copy for Claude Code,
+Codex and others. [Claude Code on your own model](claude-code.md) has the details
+for apps with Anthropic's SDK. The server takes a model as `frugl chat` does:
 
 ```
 frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal
@@ -3375,19 +3378,21 @@ Docker Desktop gives your computer in a container. A forwarded port works, as in
 `ssh -L 9000:127.0.0.1:8080 MACHINE`. A proxy in front of `frugl serve` must
 send `Host: 127.0.0.1`.
 
-It serves `GET /v1/models` and `POST /v1/chat/completions` with
-`messages`, `max_tokens`, `temperature`, `top_p`, `stop`, `seed`,
-`stream` and `stream_options.include_usage`. It also reads `top_k` and
-`min_p`, which OpenAI's API does not have. `--temperature`, `--top-k`,
-`--top-p` and `--min-p` set them for requests that give none. Qwen3
-recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl
-does not use, such as `model`, `user` and `reasoning_effort`, are ignored. The
-server prints the name of any other member that it does not read, once. A
+It serves `GET /v1/models`, `POST /v1/chat/completions`, [`POST
+/v1/responses`](#the-responses-api) and [`POST
+/v1/messages`](claude-code.md#apps-with-anthropics-sdk). `POST
+/v1/chat/completions` reads `messages`, `max_tokens`, `temperature`, `top_p`,
+`stop`, `seed`, `stream` and `stream_options.include_usage`. It also reads
+`top_k` and `min_p`, which OpenAI's API does not have. `--temperature`,
+`--top-k`, `--top-p` and `--min-p` set them for requests that give none. Qwen3
+recommends temperature 0.7, top-p 0.8 and top-k 20. Members that frugl does not
+use, such as `model`, `user` and `reasoning_effort`, are ignored. The server
+prints the name of any other member that it does not read, once. A
 `frequency_penalty`, `presence_penalty`, `repetition_penalty` or `logit_bias`
 that would change the reply gets a 400 error that says what to send. So do audio
-and `web_search_options`. Replies are written with thinking off. A
-message with the role `developer` is read as one with the role `system`.
-`/v1/models` answers at once, also while the model writes replies.
+and `web_search_options`. Replies are written with thinking off. A message with
+the role `developer` is read as one with the role `system`. `/v1/models` answers
+at once, also while the model writes replies.
 
 Several requests can run together. `--rows N` answers up to N at once with
 models such as Llama, Qwen2.5 and Gemma 3 and `--backend metal`, `cuda` or
@@ -3435,7 +3440,11 @@ byte of it. The schema can have `object` with `properties` and `required`,
 `enum`, `const`, `anyOf` and `$ref` to its `$defs`, nested as you like. A number
 can have `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum`, a
 `string` can have a `pattern` or a `minLength` and a `maxLength`, and an `array`
-`minItems` and `maxItems`, as zod and Pydantic write them. A
+`minItems` and `maxItems`, as zod and Pydantic write them. Lengths, numbers of
+items and the counts in a `pattern` go up to 4096. A `pattern` can have ASCII
+characters, `.`, sets such as `[a-z]`, `\d`, `\w`, `\s`, groups, `|`, the
+repeats `*`, `+`, `?` and `{2,5}`, a `^` at its start and a `$` at its end. To
+limit the length too, write it in the `pattern`, as in `^[a-z]{1,9}$`. A
 request with another rule, such as `format`, gets a 400 error that names
 it. Members come in the order of the schema. Say in your message what you want
 in each, as the model reads the message and not the schema.
@@ -3490,23 +3499,28 @@ the same. A reply in such a file may hold special tokens. So text from a
 stranger cannot end its message and start a system message. It can still ask
 the model to do something else in plain words, and a model may follow that.
 
-With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen
-3.8, Qwen 4, Nemotron 3 or Granite 4.2, a request may give `tools`, and its messages may hold the replies that
-called tools and the results of the tools, with the role `tool`. A reply
-that calls tools comes back as OpenAI's `tool_calls`, with `finish_reason`
-`"tool_calls"`, and `content` null when the model wrote nothing before the
-calls. Text that the model wrote after a call is left out, because it wrote
-that text before it saw what the tool returned. A stream sends the calls in
-one chunk once the reply ends.
-Every call names one of your tools and has arguments that match its
-`parameters`, kept to in the same way as a `response_format`. With
-`tool_choice` `"auto"` the model chooses whether to call a tool. `"required"`
-makes the reply one call. `{"type": "function", "function": {"name": "NAME"}}`
-makes it a call of that tool. `"none"` leaves the tools out of the prompt.
-`"parallel_tool_calls": false` allows at most one call. A tool may have rules
-outside the list above, and its calls keep to the rest of its `parameters`. Set
-`"strict": true` in the tool to get an error that names such a rule instead.
-With other models a request with tools gets a 400 error that says so.
+With a model that has the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8,
+Qwen 4, Nemotron 3 or Granite 4.2, a request may give `tools`, and its messages
+may hold the replies that called tools and the results of the tools, with the
+role `tool`. A reply that calls tools comes back as OpenAI's `tool_calls`, with
+`finish_reason` `"tool_calls"`, and `content` null when the model wrote nothing
+before the calls. Text that the model wrote after a call is left out, because it
+wrote that text before it saw what the tool returned. A stream sends the calls
+in one chunk once the reply ends. Every call names one of your tools and has
+arguments that match its `parameters`, kept to in the same way as a
+`response_format`, also to `minLength`, `maxLength`, `pattern`, `minItems` and
+`maxItems`. A call that the reply has no room to finish is left out, so your app
+never runs half a call. If it was the only call and `max_tokens` ended it,
+`finish_reason` is `"length"`. If the context is full, the client gets an error
+with the code `context_length_exceeded` and can make the conversation shorter.
+With `tool_choice` `"auto"` the model chooses whether to call a tool.
+`"required"` makes the reply one call. `{"type": "function", "function":
+{"name": "NAME"}}` makes it a call of that tool. `"none"` leaves the tools out
+of the prompt. `"parallel_tool_calls": false` allows at most one call. A tool
+may have rules outside the list above, and its calls keep to the rest of its
+`parameters`. Set `"strict": true` in the tool to get an error that names such a
+rule instead. With other models a request with tools gets a 400 error that says
+so.
 
 frugl keeps the conversation of the last request in the KV cache. With
 `--rows` each row also keeps its last one. A request that joins others takes
@@ -3525,27 +3539,52 @@ the second turn of a conversation, 465 tokens with 448 in the cache, gave
 its first token after 68 ms. The same prompt sent fresh took 137 ms. The
 server prints a line for each request with these counts and times.
 
-Several agents can take turns at one server. On the CPU frugl copies the
-KV cache of the conversation that a request pushes out and puts it back when
-that conversation goes on. Each agent then reads only its new tokens, and
-its cache holds the bytes that it held at its last turn. The copies take the
-memory that the plan leaves within the limit, and the server prints how much
-that is. The copies used longest ago go first when it is full. A request belongs
-to another conversation when its messages differ from those of the last request
-and at least 64 tokens of the cache go. Such a conversation is read again on a
-GPU, with `--backend interp`, with pictures and with a model that keeps a running
-state, such as Qwen 3.5, Qwen 4, Dory 2.0, Nemotron 3 or LFM3. With `--rows N` it is read
-again once other requests took all rows.
+Several agents can take turns at one server. On the CPU frugl copies the KV
+cache of the conversation that a request pushes out and puts it back when that
+conversation goes on. Each agent then reads only its new tokens, and its cache
+holds the bytes that it held at its last turn. The copies take the memory that
+the plan leaves within the limit, and the server prints how much that is. The
+copies used longest ago go first when it is full. A request belongs to another
+conversation when its messages differ from those of the last request and at
+least 64 tokens of the cache go. This works for conversations of text, also with
+models that keep a running state, such as Qwen 3.5, Dory 2.0, Nemotron 3 and
+LFM3. With `--rows N` each row keeps its last conversation in place of these
+copies.
 
 A Qwen 3.5, Qwen 4, Dory 2.0 or Nemotron 3 model keeps a running state that cannot go back to an earlier
 token. So frugl saves a copy of the state where a prompt leaves the one
 before it, if they share a long start. When your requests have the same
 instructions and a new question each time, the first two are read whole and
-the ones after them only from where the questions start.
+the ones after them only from where the questions start. frugl also saves the
+state at the end of each prompt. A prompt that you send again or that goes on
+after the reply is then read only from there.
 With Qwen3.5-0.8B on a Tesla T4 the first token after a prompt of 7,359
 tokens took 0.12 s that way against 2.85 s for the whole prompt. The second
 request, which makes the copy, took 3% longer than without it, and 24%
 longer with a prompt of 940 tokens.
+
+### The Responses API
+
+Codex and OpenAI's Agents SDK use `POST /v1/responses`. Ask it with OpenAI's client:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+r = client.responses.create(model="any", input="What is the capital of France?")
+print(r.output_text)
+```
+
+It reads `input`, `instructions`, `tools`, `tool_choice`, `parallel_tool_calls`,
+`max_output_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `stream` and a JSON
+Schema in `text.format`. `input` is a text or a list of messages, tool calls and
+their results. Send the whole conversation in it with each request.
+`tools` can have the types `function`, `custom` and `namespace`. Calls keep to the
+schema of their tool as [above](#serving). For pictures as `input_image` start the
+server with [`--image-tokens`](#pictures).
+
+`usage.input_tokens_details.cached_tokens` says how much of the prompt was
+already read. A reply that `max_output_tokens` ends has the status `incomplete`.
 
 ### Long texts
 
@@ -3611,13 +3650,19 @@ Qwen3.5-0.8B on Linux it peaked at 2.23 GiB for a plan of 2.13 GiB, and at
 1.76 GiB for a plan of 1.68 GiB with pictures off. So set `--budget` a little
 lower if the limit is a hard one.
 
-### With Open WebUI, OpenCode and LangChain
+<a id="with-open-webui-opencode-and-langchain"></a>
 
-Start the server with a model that calls tools and a context that holds the
-instructions of a coding agent:
+### With Open WebUI and LangChain
+
+For OpenCode, Codex, Claude Code and other coding agents copy a line from [Your
+coding agent on your own computer](coding-agents.md).
+
+Start the server with a model that calls tools, such as [Dory 2.0
+4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) of
+December 20, 2026:
 
 ```
-frugl serve Qwen/Qwen3.5-0.8B --context 32768
+frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4 --context 32768
 ```
 
 [Open WebUI](https://github.com/open-webui/open-webui) is a chat page for your
@@ -3630,29 +3675,6 @@ WEBUI_AUTH=False DATA_DIR=~/.open-webui OPENAI_API_BASE_URL=http://127.0.0.1:808
 
 In Docker Desktop give it the URL `http://host.docker.internal:8080/v1`.
 
-[OpenCode](https://opencode.ai) is a coding agent for the terminal. Save this as
-`opencode.json` in the folder of your project:
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "model": "frugl/Qwen3.5-0.8B",
-  "provider": {
-    "frugl": {
-      "npm": "@ai-sdk/openai-compatible",
-      "options": {"baseURL": "http://127.0.0.1:8080/v1", "apiKey": "none"},
-      "models": {"Qwen3.5-0.8B": {"limit": {"context": 32768, "output": 4096}}}
-    }
-  }
-}
-```
-
-Then ask it there, or leave out `run` and the question for its screen:
-
-```
-npx -y opencode-ai@1.19.6 run "Read README.md and tell me what this project does."
-```
-
 An agent of [LangChain](https://github.com/langchain-ai/langchain) calls your
 Python functions. Save this as `agent.py`:
 
@@ -3664,7 +3686,7 @@ def get_weather(city: str) -> str:
     """Gives the weather of a city."""
     return "4 degrees and rain"
 
-model = ChatOpenAI(model="Qwen3.5-0.8B", base_url="http://127.0.0.1:8080/v1", api_key="none")
+model = ChatOpenAI(model="any", base_url="http://127.0.0.1:8080/v1", api_key="none")
 agent = create_agent(model, [get_weather])
 r = agent.invoke({"messages": [{"role": "user", "content": "What is the weather in Oslo?"}]})
 print(r["messages"][-1].content)
@@ -3737,8 +3759,7 @@ Qwen3. A few things to know:
 
 - frugl answers with the model it serves and ignores the name after `openai/`.
 - `response_format` and `tool_choice` work as under [Serving](#serving).
-- A prompt that is too long gives LiteLLM's `BadRequestError` and not its
-  `ContextWindowExceededError`.
+- A prompt that is too long gets an error with the code `context_length_exceeded`.
 
 ## Use your model in Ollama
 
