@@ -57,9 +57,8 @@ pub fn liveness(p: &KernelProgram) -> Liveness {
         touch(b, 0);
     }
     for (i, k) in p.kernels.iter().enumerate() {
-        for b in k.reads().into_iter().chain(k.writes()) {
-            touch(b, i + 1);
-        }
+        k.each_read(|b| touch(b, i + 1));
+        k.each_write(|b| touch(b, i + 1));
     }
     for (_, b) in &p.outputs {
         touch(*b, exit);

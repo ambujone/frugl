@@ -66,12 +66,14 @@ impl Uses {
     fn of(p: &KernelProgram) -> Uses {
         let mut kernels: Vec<Vec<usize>> = vec![Vec::new(); p.buffers.len()];
         for (i, k) in p.kernels.iter().enumerate() {
-            for b in k.reads().into_iter().chain(k.writes()) {
+            let mut add = |b: BufferId| {
                 let at = &mut kernels[b.index()];
                 if at.last() != Some(&i) {
                     at.push(i);
                 }
-            }
+            };
+            k.each_read(&mut add);
+            k.each_write(add);
         }
         let mut output = vec![false; p.buffers.len()];
         for (_, b) in &p.outputs {

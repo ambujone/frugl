@@ -114,10 +114,12 @@ type Lives = Vec<Option<(usize, usize)>>;
 fn large(p: &KernelProgram) -> (Lives, Vec<(usize, bool)>) {
     let mut lives: Lives = vec![None; p.buffers.len()];
     for (i, k) in p.kernels.iter().enumerate() {
-        for b in k.reads().into_iter().chain(k.writes()) {
+        let mut touch = |b: BufferId| {
             let live = &mut lives[b.index()];
             *live = Some((live.map_or(i, |l| l.0), i));
-        }
+        };
+        k.each_read(&mut touch);
+        k.each_write(touch);
     }
     p.outputs.iter().for_each(|(_, b)| lives[b.index()] = None);
     // The first kernel from each one on that surely has no parts.

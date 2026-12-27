@@ -49,16 +49,28 @@ impl fmt::Display for InPlace {
 /// and `B` no longer takes transient memory.
 pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
     let mut res = InPlace::default();
-    // The kernels that write each buffer and every access of each buffer,
+    // The buffers that a copy reads or writes.
+    let mut copied = vec![false; p.buffers.len()];
+    for copy in (0..p.kernels.len()).filter_map(|c| copy_of(p, c)) {
+        copied[copy.src.index()] = true;
+        copied[copy.dst.index()] = true;
+    }
+    // The kernels that write each buffer and every access of each of these,
     // as kernel and element range. Kernels keep their index until the end,
     // when the removed copies go.
     let mut writers = vec![Vec::new(); p.buffers.len()];
     let mut touched = vec![Vec::new(); p.buffers.len()];
     for (k, kernel) in p.kernels.iter().enumerate() {
-        for b in kernel.writes() {
-            writers[b.index()].push(k);
-        }
-        for (b, s) in spans(p, kernel) {
+        let mut uses = false;
+        kernel.each_read(|b| uses |= copied[b.index()]);
+        kernel.each_write(|b| {
+            uses |= copied[b.index()];
+            let of = &mut writers[b.index()];
+            if of.last() != Some(&k) {
+                of.push(k);
+            }
+        });
+        for (b, s) in uses.then(|| spans(p, kernel)).into_iter().flatten() {
             touched[b.index()].push((k, s));
         }
     }
