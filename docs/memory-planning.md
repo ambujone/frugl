@@ -31,10 +31,10 @@ If the step does not fit, the compiler has four ways to make it smaller:
   more.
 - It stores the activations kept for the backward pass in bf16 (bfloat16,
   a 16-bit float with the range of f32) or f16. GPT-2 at batch 16x256 then
-  fits in 1.91 GiB.
+  fits in 1.90 GiB.
 - It stores optimizer state in int8, with one scale for each block of 256
   values. GPT-2 at batch 4x64 then fits in 900 MiB, and at batch 16x256 in
-  1.22 GiB with bf16 activations as well.
+  1.21 GiB with bf16 activations as well.
 
 The last two change results a little. The compiler uses them only where
 the train block has an `allow` line and only when no plan with as little
@@ -137,8 +137,22 @@ which keeps only the residual stream at layer boundaries. On an NVIDIA GPU such
 a layer can compute large scores twice: once for its output and once for its own
 backward pass. If the heads divide into parts, both run in parts, so the layer
 never holds all of its scores or of their gradient. `frugl plan` says `attention scores twice in layers 0-34`
-where it does that. If the logits are
-large, it tries all of this with the logits in [pieces](#logits-in-pieces) too.
+where it does that.
+
+If a step is still over the budget, the planner recomputes a short stretch
+at a time: one sublayer, such as an attention or an MLP, in place of a whole
+layer. It keeps the few values that are alive between two stretches and finds
+the places to cut where they take the fewest bytes. So the backward pass holds
+the values of one sublayer at once, however many a layer has. This also works
+for a model without a loop over its layers. A LoRA step of
+[Dory 2.0](guide.md#dory-20) (created 2026-12-20), whose layers have up to 24
+sublayers each, so plans 8,192 tokens in 13.83 GiB on the GPU with q4 weights,
+while 1.12 GiB of them [wait in host memory](#frozen-weights-in-host-memory).
+`frugl plan` says `every op a short stretch at a time in layers 0-3` where it
+does that.
+
+If the logits are large, it tries all of this with the logits in
+[pieces](#logits-in-pieces) too.
 The planner counts the pieces as extra work when it orders its plans: half the
 work of the head with pieces of 128 rows and less with larger ones. Each plan
 is scheduled and packed. The first one whose real planned size fits is used. A
@@ -388,8 +402,8 @@ recomputation matters more:
 | cheap ops in every layer | 4.87 GiB | 0.04% | `4.9GiB` |
 | also every op in every layer | 2.48 GiB | 16% | `2.5GiB` |
 | also the logits in pieces | 1.99 GiB | 15% | `2GiB` |
-| also activations in bf16 | 1.91 GiB | 15% | `1.2GiB` (fails) |
-| also optimizer state in int8 | 1.22 GiB | 15% | `1.2GiB` (fails) |
+| also activations in bf16 | 1.90 GiB | 15% | `1.2GiB` (fails) |
+| also optimizer state in int8 | 1.21 GiB | 15% | `1.2GiB` (fails) |
 
 Each row is `frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget SIZE`.
 The file has no `allow` line, so the last two rows come from the failure
