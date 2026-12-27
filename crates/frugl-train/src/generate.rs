@@ -651,17 +651,21 @@ impl Context {
             && at < self.tokens.len()
         {
             // A window that has read past `at` no longer holds what comes
-            // before it. Short turns add up until a save is worth it.
+            // before it. Short turns add up until a save is worth it. A
+            // recurrent model saves them until the next prompt.
             let last = self.saves.iter().map(|s| s.1).max();
             let worth = match self.recurrent {
-                true => at >= fed + WORTH && at > self.fed,
+                true => at > self.fed,
                 false => at >= self.top() && last.is_none_or(|n| at >= n + WORTH),
             };
             if worth {
                 if at > self.fed {
                     steps &= self.read(logits, cache, at)?.1;
                 }
-                self.save(logits)?;
+                match self.recurrent && at < fed + WORTH {
+                    true => self.save_end(logits)?,
+                    false => self.save(logits)?,
+                }
             }
         }
         let (row, last) = self.read(logits, cache, self.tokens.len())?;
