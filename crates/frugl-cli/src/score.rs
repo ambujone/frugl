@@ -873,6 +873,29 @@ fn questions(pairs: &[Pair]) -> Vec<(&str, String)> {
         .collect()
 }
 
+/// How many questions of `val` counting words gets right after it learned from
+/// `train`, and how many there are. Both are the text of a file of
+/// conversations. It is the count that `frugl score` gives for the same files.
+/// `None` if the answers are not a few that come again, if a row has tools or
+/// if it would take too long.
+pub fn by_words(train: &str, val: &str) -> Option<(usize, usize)> {
+    let pairs = |text: &str| {
+        let chats = frugl_train::parse_chats(text.as_bytes()).ok()?;
+        pairs_of(&chats, Path::new("")).ok()
+    };
+    let (train, val) = (pairs(train)?, pairs(val)?);
+    let learned: Vec<&str> = train.iter().map(|p| p.right.as_str()).collect();
+    let rights: Vec<&str> = val.iter().map(|p| p.right.as_str()).collect();
+    if !report::few(&learned, &rights) {
+        return None;
+    }
+    let val = questions(&val);
+    let asked: Vec<&str> = val.iter().map(|q| q.0).collect();
+    let given = words::sort(&questions(&train), &asked)?;
+    let right = given.iter().zip(&val).filter(|(g, q)| **g == q.1).count();
+    Some((right, val.len()))
+}
+
 /// Writes the JSON lines `rows` to `out`. The report and the notes go on in the
 /// files of the standard output and error, so a new file must not take the
 /// place of one of these.
@@ -1135,6 +1158,36 @@ mod tests {
     fn the_same_question_in_other_letters_is_the_same() {
         assert_eq!(same_question(" Play  a\tSONG\n"), "play a song");
         assert_ne!(same_question("play a song?"), "play a song");
+    }
+
+    #[test]
+    fn counting_words_has_a_count_before_the_training() {
+        let file = |rows: &[(&str, &str)]| -> String {
+            let line = |(q, a): &(&str, &str)| {
+                format!(
+                    r#"{{"messages": [{{"role": "system", "content": "s"}}, {{"role": "user", "content": "{q}"}}, {{"role": "assistant", "content": "{a}"}}]}}"#
+                ) + "\n"
+            };
+            rows.iter().map(line).collect()
+        };
+        let train = [
+            ("play a song", "music"),
+            ("play some jazz", "music"),
+            ("play the drums", "music"),
+            ("will it rain", "weather"),
+            ("is it cold", "weather"),
+            ("will it snow", "weather"),
+        ];
+        // The words of the last one point to the other label.
+        let val = [
+            ("some song", "Music."),
+            ("rain or snow", "weather"),
+            ("play in the sun", "weather"),
+        ];
+        assert_eq!(by_words(&file(&train), &file(&val)), Some((2, 3)));
+        // Answers that all differ are nothing to pick from.
+        let free = train.map(|(q, _)| (q, q));
+        assert_eq!(by_words(&file(&free), &file(&val)), None);
     }
 
     #[test]

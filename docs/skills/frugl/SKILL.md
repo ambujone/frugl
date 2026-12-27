@@ -58,7 +58,8 @@ If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 fix and writes nothing. Repair the file or use the command that it prints. If all
 is well it writes a folder with the program, the rows to learn and some rows that
 it keeps back for the score. `tiny` learns every line of questions and answers and
-keeps none back.
+keeps none back. If it prints that counting words, a plain method without a model, gets
+nearly all kept rows right tell the person before you train: the job may not need a model.
 
 **3. Train it.** Run the `frugl train` command that it printed. Your shell may stop
 a command after 2 to 10 minutes. With `--detach` the training goes on without your

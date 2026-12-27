@@ -11454,6 +11454,7 @@ fn new_job_labels_trains_and_answers() {
         "Always saying \"cat\" is right for 50% of the rows.",
         "\"owl\" has 1 row (line 123)",
         "It trains on 103 rows. 20 are kept back",
+        "Counting words, a plain method without a model, gets 20 of these 20 right. No model can",
     ] {
         assert!(said.contains(part), "no {part:?} in {said}");
     }
