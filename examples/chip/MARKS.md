@@ -61,3 +61,39 @@ Fixed before the first measurement.
 - The area mark: the count in part 1 is the cell area that Yosys gives for
   one real layer against the SKY130 cells, scaled to the model, divided by
   a cell density of 50%.
+
+## Results
+
+Measured on 26 and 27 December 2026 with frugl built from 08a2ac75. The
+machine restarted during both layouts. Each went on from its last finished
+step with `librelane --from`.
+
+| Mark | Result | Met |
+|---|---|---|
+| SKY130: fits in 10 mm2 by the count | 0.87 mm2 (Yosys: one layer of weights 0.042 mm2, all weights 0.089 mm2, the rest 0.346 mm2, at 50% density) | yes |
+| SKY130: 1,000 characters a second | count: 6,724 at 25 MHz. Layout: 2,689 at 10 MHz (3,718 clocks a character) | yes |
+| Loss at most 0.15 nats above f32 | 1.2816 (integer C, 893,440 held-out characters) against 1.1482 (f32), 0.133 more | yes |
+| No one-command tool | none found from the training to a layout or a bitstream of a language model | yes |
+| FPGA: fits a board of at most $300 | ULX3S with ECP5 45F, listed at $135 to $235. 59% of the logic, 52 of 72 multipliers | yes |
+| FPGA: 1,000 characters a second | 3,362 at 12.5 MHz. The routed design reaches 21.3 MHz | yes |
+| Verilator equals C on 10,000 characters | the same tokens and integers, for both models of part 4 | yes |
+| Each kind of block proven | dot16, both roundings, gate and memory proven by SymbiYosys with Bitwuzla | yes |
+| At most 1,500 lines, no dependency | 1,135 lines in all, 985 of them code. No change to the crates but one test | yes |
+| Layout: no timing violation at the chosen clock | 10 MHz: no setup or hold violation in all 9 corners. Worst slack 21.3 ns setup, 0.11 ns hold | yes |
+| Layout: DRC and LVS clean | DRC 0 (Magic), 0 (KLayout), LVS 0 on a die of 4.40 mm2 | yes |
+| A second text through the same command | Shakespeare, no line changed: Verilator equals C, proofs pass, bitstream at 20.2 MHz, layout 4.41 mm2 with no setup or hold violation in 9 corners (worst 30.4 ns), DRC 0, LVS 0 | yes |
+
+The tables of weights and biases, the sequencer, xorshift and the choice of
+the next character are checked by simulation only. Not proven.
+
+The layout of the stories also has 54,842 pins over the slew limit and 918
+nets over the load limit in some corner, most of them inside the weight
+tables, and 9 nets with antenna violations (Shakespeare: 58,932, 1,248 and
+14). The tools report these as warnings. It has no
+Caravel harness. So it is not ready for a shuttle as it is.
+
+The first layouts did not pass. At 25 MHz with 45%, 30% and 20% of the area
+in cells, one table of 64 bits did not route. Sixteen tables of 4 bits
+routed at 18% and 14%. At 16.7 MHz the slow corner missed by 14 ns. A
+synthesis without buffers did not finish its repair in two hours. The
+settings in config.json are the ones that passed.
