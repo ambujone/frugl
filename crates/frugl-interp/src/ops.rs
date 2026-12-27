@@ -77,7 +77,9 @@ pub fn eval_op<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
     F::eval_op(op, a, ty)
 }
 
-pub(crate) fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
+/// As [`eval_op`] with the arithmetic of any `F`, for a type whose own
+/// [`Float::eval_op`] has other rules for a few ops only.
+pub fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
     let shape = ty.shape.clone();
     Ok(match op {
         Op::Param(_) | Op::State(_) | Op::Input(_) | Op::Scalar(_) => {
@@ -507,5 +509,5 @@ fn softmax_row<F: Float>(row: &mut [F]) {
 /// `sum(exp(row - m))`, added in order in f64 and rounded once, so that
 /// the many small terms of a long row are not lost.
 fn sum_exp<F: Float>(row: &[F], m: F) -> F {
-    F::from_f64(row.iter().fold(0.0, |s, &v| s + (v - m).exp().to_f64()))
+    F::wide_sum(row.iter().map(|&v| (v - m).exp()))
 }

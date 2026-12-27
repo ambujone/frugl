@@ -35,6 +35,10 @@ pub trait Float:
     fn max(self, o: Self) -> Self;
     /// The IR's min, with the rules of `max`.
     fn min(self, o: Self) -> Self;
+    /// The sum in order in f64, rounded once.
+    fn wide_sum(terms: impl Iterator<Item = Self>) -> Self {
+        Self::from_f64(terms.fold(0.0, |s, v| s + v.to_f64()))
+    }
     /// As [`crate::eval_op`]. These two compile here for each type, and not
     /// again in every program that runs the interpreter.
     fn eval_op(op: &Op, a: &[&Tensor<Self>], ty: &TensorType) -> Result<Tensor<Self>, String>;
