@@ -55,6 +55,7 @@ class Server:
     """`frugl serve` of one build."""
 
     def __init__(self, exe):
+        start = time.time()
         self.log = logs / f"{len(list(logs.iterdir()))}.log"
         with open(self.log, "w") as out:
             args = [exe, "serve", a.model, *options, "--port", "0"]
@@ -64,6 +65,7 @@ class Server:
                 sys.exit(f"{exe} serves nothing:\n{self.log.read_text()[-2000:]}")
             time.sleep(0.2)
         self.at = at[0]
+        self.ready = time.time() - start
 
     def ask(self, messages, schema=None, **more):
         body = {"model": "m", "messages": messages, **more}
@@ -194,7 +196,8 @@ def words(servers):
 
 
 servers = [Server(a.plain), Server(a.guessing)]
-print(f"both serve after {time.time() - START:.0f} s", flush=True)
+plain, guessing = (s.ready for s in servers)
+print(f"ready after {plain:.1f} s without guesses and {guessing:.1f} s with them", flush=True)
 try:
     if a.rounds:
         speed(*servers)
