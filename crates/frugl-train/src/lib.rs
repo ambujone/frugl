@@ -1664,15 +1664,7 @@ impl Trainer {
         if fit.total_bytes() <= b {
             return Ok(fit);
         }
-        let waiting = match fit.all_waiting()? {
-            Some(fit) => {
-                (self.least_beside(&fit))
-                    .map_err(frugl_plan::FitError::Schedule)?
-                    .0
-            }
-            None => others,
-        };
-        planner.beside(others, waiting);
+        planner.beside(others, others);
         if short {
             planner.leave(whole.max(wide));
             if let Ok(Some(fit)) = planner.first(budget, self.allow) {
@@ -1680,6 +1672,15 @@ impl Trainer {
             }
         }
         planner.leave(wide);
+        if let Some(fit) = planner.first(budget, self.allow)? {
+            return Ok(fit);
+        }
+        // Weights wait in host memory only if no other plan fits.
+        if let Some(fit) = fit.all_waiting()? {
+            let waiting = self.least_beside(&fit);
+            let waiting = waiting.map_err(frugl_plan::FitError::Schedule)?.0;
+            planner.beside(others, waiting);
+        }
         let fit = planner.fit(budget, self.allow)?;
         if fit.hosted.is_none() {
             return Ok(fit);
