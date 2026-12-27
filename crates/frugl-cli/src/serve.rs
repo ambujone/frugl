@@ -44,6 +44,7 @@ use frugl_train::{
     check_numbers, log_softmax, message_of, tools_of,
 };
 use room::{Held, Room};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
@@ -164,7 +165,9 @@ pub fn serve(
     let id = &model.id;
     let (accepts, size) = (model.accepts(), context.size());
     let places = Room::new(room::CONNECTIONS);
-    let requests = Room::new(room::requests(model.eyes.is_ok()));
+    let calls = rows.as_ref().map_or(1, |r| r.0);
+    let requests = room::requests(context.size(), calls, model.eyes.is_ok());
+    let requests = Room::new(requests);
     std::thread::scope(|s| {
         s.spawn(move || {
             accept_each(listener.incoming(), |conn| {
@@ -610,7 +613,7 @@ pub struct Job {
     /// When the request came.
     came: Instant,
     /// The memory that it may take.
-    held: Option<Held>,
+    held: Option<Arc<Held>>,
 }
 
 /// The most `top_logprobs`, as in OpenAI's API.
@@ -786,6 +789,33 @@ fn ended(conn: &mut TcpStream) -> std::io::Result<bool> {
     conn.set_nonblocking(false).map(|_| ended)
 }
 
+/// A connection whose reads wait no longer than until `end`.
+struct Timed<'a> {
+    conn: &'a mut TcpStream,
+    end: &'a Cell<Instant>,
+}
+
+impl std::io::Read for Timed<'_> {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.get().saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.conn.set_read_timeout(Some(left))?;
+        self.conn.read(to)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, from: &[u8]) -> std::io::Result<usize> {
+        self.conn.write(from)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.conn.flush()
+    }
+}
+
 /// Reads the request of `conn`, answers it or, for a chat request, puts
 /// it in the queue and writes the response. Its messages may have what
 /// `accepts` says. The model `id` sees `size` tokens, a prompt with its reply.
@@ -800,14 +830,20 @@ fn accept(
     let _ = conn.set_read_timeout(Some(TIMEOUT));
     let _ = conn.set_write_timeout(Some(TIMEOUT));
     let _ = conn.set_nodelay(true);
-    let mut held = None;
-    let read = read_request_if(&mut conn, |length| {
+    let (mut held, end) = (None, Cell::new(Instant::now() + TIMEOUT));
+    let mut timed = Timed {
+        conn: &mut conn,
+        end: &end,
+    };
+    let read = read_request_if(&mut timed, |length| {
         let most = room::longest(accepts.pictures.is_ok());
         if length > most {
             let e = format!("the body has {length} bytes and frugl serve reads at most {most}");
             return Err(HttpError::new(413, e));
         }
-        held = room.take(room::body(length), Some(TIMEOUT));
+        held = room.take(room::body(length), Some(TIMEOUT)).map(Arc::new);
+        // It holds the room, so it has to come at 1 MiB a second or faster.
+        end.set(Instant::now() + TIMEOUT + Duration::from_secs(length as u64 >> 20));
         match held {
             Some(_) => Ok(()),
             None => Err(HttpError::new(503, BUSY.into())),
@@ -879,10 +915,7 @@ fn accept(
             path @ ("/v1/chat/completions" | responses::PATH | messages::PATH | messages::COUNT),
         ) => {
             let (length, values) = (request.body.len(), room::values(&request.body));
-            let (takes, most) = (
-                room::body(length) + values,
-                room::requests(accepts.pictures.is_ok()),
-            );
+            let (takes, most) = (room::body(length) + values, room.most());
             if takes > most {
                 let [takes, most] = [takes, most].map(|n| frugl_plan::fmt_bytes(n as u64));
                 let e = format!(
@@ -891,7 +924,7 @@ fn accept(
                 );
                 return refuse(&mut conn, ApiError::new(413, e));
             }
-            if held.as_mut().is_some_and(|h| !h.set(takes)) {
+            if held.as_ref().is_some_and(|h| !h.set(takes)) {
                 return refuse(&mut conn, ApiError::new(503, BUSY.into()));
             }
             let read = match api {
@@ -905,7 +938,7 @@ fn accept(
                 Err(e) => return refuse(&mut conn, e),
             };
             // What is left is no longer than the body.
-            if let Some(held) = &mut held {
+            if let Some(held) = &held {
                 held.set(length + values);
             }
             // The model's thread runs until the process ends.
@@ -917,7 +950,7 @@ fn accept(
                 run,
                 out,
                 came,
-                held,
+                held: held.clone(),
             });
             write_parts(conn, parts, !old, stream);
         }
@@ -966,10 +999,9 @@ pub fn accept_runs(
         runs: None,
     };
     let (id, door): (Arc<str>, _) = (model.id.as_str().into(), door.clone());
-    let (places, requests) = (
-        Room::new(room::CONNECTIONS),
-        Room::new(room::requests(false)),
-    );
+    let places = Room::new(room::CONNECTIONS);
+    // It plans no memory for them.
+    let requests = Room::new(usize::MAX);
     std::thread::spawn(move || {
         accept_each(listener.incoming(), |conn| {
             let (queue, id, door) = (queue.clone(), id.clone(), door.clone());
@@ -1632,28 +1664,18 @@ impl StopText {
 /// written, until the content they belong to is sent.
 #[derive(Default)]
 struct Logprobs {
-    /// Where the text of each token starts in the reply, and its member of
-    /// OpenAI's `logprobs.content`. A token that starts inside a character
-    /// starts where the character does.
-    tokens: Vec<(usize, String)>,
+    /// Where the text of each token starts in the reply, and the token before
+    /// the most likely ones, each with its log probability. A token that starts
+    /// inside a character starts where the character does.
+    tokens: Vec<(usize, Vec<(u32, f64)>)>,
 }
 
 impl Logprobs {
     /// Adds token `k`, whose text starts at `start`, with the `top` most
     /// likely tokens. `logits` are those it was drawn from, before the
     /// temperature and the filters such as top-p.
-    fn push(&mut self, tk: &Tokenizer, start: usize, k: u32, logits: &[f64], top: usize) {
+    fn push(&mut self, start: usize, k: u32, logits: &[f64], top: usize) {
         let p = log_softmax(logits);
-        let token = |k: usize| {
-            let bytes = &tk.tokens[k];
-            // JSON has no infinity. OpenAI's API gives -9999 for a token
-            // that is very unlikely.
-            format!(
-                r#""token":{},"logprob":{},"bytes":{bytes:?}"#,
-                quote(&String::from_utf8_lossy(bytes)),
-                p[k].max(-9999.0)
-            )
-        };
         let by_p = |a: &usize, b: &usize| p[*b].total_cmp(&p[*a]).then(a.cmp(b));
         let mut order: Vec<usize> = (0..p.len()).collect();
         if top < order.len() {
@@ -1661,20 +1683,38 @@ impl Logprobs {
             order.truncate(top);
         }
         order.sort_unstable_by(by_p);
-        let top: Vec<String> = order.iter().map(|&k| format!("{{{}}}", token(k))).collect();
-        let json = format!(
-            r#"{{{},"top_logprobs":[{}]}}"#,
-            token(k as usize),
-            top.join(",")
-        );
-        self.tokens.push((start, json));
+        let all = std::iter::once(k as usize).chain(order);
+        let all = all.map(|k| (k as u32, p[k])).collect();
+        self.tokens.push((start, all));
     }
 
-    /// Takes the tokens that start before `end` as OpenAI's `logprobs`.
-    fn take(&mut self, end: usize) -> String {
+    /// Takes the tokens that start before `end` as OpenAI's `logprobs`, with
+    /// the bytes that `tk` has for each.
+    fn take(&mut self, tk: &Tokenizer, end: usize) -> String {
         let n = self.tokens.partition_point(|t| t.0 < end);
-        let tokens: Vec<String> = self.tokens.drain(..n).map(|t| t.1).collect();
-        format!(r#"{{"content":[{}],"refusal":null}}"#, tokens.join(","))
+        let mut out = r#"{"content":["#.to_string();
+        let write = |out: &mut String, &(k, p): &(u32, f64)| {
+            let bytes = &tk.tokens[k as usize];
+            // JSON has no infinity. OpenAI's API gives -9999 for a token
+            // that is very unlikely.
+            *out += &format!(
+                r#"{{"token":{},"logprob":{},"bytes":{bytes:?}"#,
+                quote(&String::from_utf8_lossy(bytes)),
+                p.max(-9999.0)
+            );
+        };
+        for (i, (_, all)) in self.tokens.drain(..n).enumerate() {
+            out += if i == 0 { "" } else { "," };
+            write(&mut out, &all[0]);
+            out += r#","top_logprobs":["#;
+            for (i, one) in all[1..].iter().enumerate() {
+                out += if i == 0 { "" } else { "," };
+                write(&mut out, one);
+                out += "}";
+            }
+            out += "]}";
+        }
+        out + r#"],"refusal":null}"#
     }
 }
 
@@ -1924,7 +1964,7 @@ fn prepare<'m>(
         run,
         out,
         came,
-        mut held,
+        held,
     } = job;
     if left(&out) {
         if run.is_none() {
@@ -1975,7 +2015,7 @@ fn prepare<'m>(
             .get_or_insert_with(|| Arc::new(Pieces::new(model.tk)));
         match Guide::new(model.template, &r.tools, &r.shape, pieces) {
             Ok(Some(new)) => {
-                if held.as_mut().is_some_and(|h| !h.add(new.bytes())) {
+                if held.as_ref().is_some_and(|h| !h.add(new.bytes())) {
                     return refuse(ApiError::new(503, BUSY.into()));
                 }
                 guide = Some(new.or_last(kept.guide.clone()));
@@ -2026,11 +2066,19 @@ fn prepare<'m>(
         e.code = Some("context_length_exceeded");
         e
     };
-    // To find the tokens of a text takes many times its bytes.
-    let texts = r.messages.iter().map(|m| m.content.len());
+    let texts = r.messages.iter().map(|m| {
+        let calls = (m.tool_calls.iter()).map(|c| c.name.len() + c.arguments.len());
+        m.content.len() + calls.sum::<usize>()
+    });
     let bytes = texts.chain(r.tools.iter().map(String::len)).sum::<usize>();
-    if bytes > size.saturating_mul(room::LONGEST) {
-        return refuse(too_long(bytes / room::LONGEST, " or more"));
+    let longest = model.tk.tokens.iter().map(Vec::len).max().unwrap_or(1);
+    if !r.count && bytes / longest >= size {
+        return refuse(too_long(bytes / longest, " or more"));
+    }
+    let encoding = room::encoding(bytes, size);
+    if held.as_ref().is_some_and(|h| !h.add(encoding)) {
+        let e = format!("frugl serve has no memory left to find the tokens of {bytes} bytes");
+        return refuse(ApiError::new(413, e).param("messages"));
     }
     let listed = &r.tools[..r.listed];
     let prompt = match model.accepts().pictures {
@@ -2049,6 +2097,9 @@ fn prepare<'m>(
         Err(_) => (model.template).tokens(model.tk, &r.messages, listed, true),
     };
     let prompt = prompt.and_then(|(tokens, _)| model.template.place(model.tk, tokens, &shown));
+    if let Some(held) = &held {
+        held.give(encoding);
+    }
     let (prompt, placed) = match prompt {
         Ok(p) => p,
         Err(e) => return refuse(ApiError::new(400, e)),
@@ -2066,13 +2117,14 @@ fn prepare<'m>(
     }
     let d = &model.draw;
     let most = r.max_tokens.map_or(size, |n| n.min(size));
-    // A reply that is not a stream keeps them all until its end.
-    if let (Some(top), false, Some(held)) = (r.logprobs, r.stream, &mut held)
-        && !held.add(most.min(size - prompt.len()) * (top + 1) * room::LOGPROB)
-    {
-        let e = "frugl serve has no memory left for the log probabilities of the reply until it \
-                 ends. Set `stream` to true, or a smaller `max_tokens` or `top_logprobs`";
-        return refuse(ApiError::new(503, e.into()).param("logprobs"));
+    // A reply that is not a stream waits for its end.
+    let waits = most.min(if r.stream {
+        BEHIND
+    } else {
+        size - prompt.len()
+    });
+    if (held.as_ref()).is_some_and(|h| !h.add(room::reply(waits, r.logprobs))) {
+        return refuse(ApiError::new(503, BUSY.into()));
     }
     let draw = Draw {
         temperature: r.temperature.unwrap_or(d.temperature),
@@ -2160,7 +2212,7 @@ struct Call<'m> {
     /// When the request came and when the model took it.
     came: Instant,
     /// The memory that the request may take, until it is answered.
-    _held: Option<Held>,
+    _held: Option<Arc<Held>>,
     started: Instant,
     id: String,
     created: u64,
@@ -2299,12 +2351,12 @@ impl Call<'_> {
         self.written += 1;
         let tk = self.model.tk;
         if let (Some(row), Some(top)) = (row, self.request.logprobs) {
-            self.logprobs.push(tk, self.text.text.len(), k, row, top);
+            self.logprobs.push(self.text.text.len(), k, row, top);
         }
         let piece = self.lead.push(&self.utf8.push(&tk.tokens[k as usize]));
         let new = self.shown.push(self.text.push(&piece)).to_string();
         if self.request.stream && !new.is_empty() {
-            let logprobs = self.logprobs.take(self.streamed + new.len());
+            let logprobs = self.logprobs.take(tk, self.streamed + new.len());
             if !self.show(&new, &logprobs) {
                 return false;
             }
@@ -2464,7 +2516,7 @@ impl Call<'_> {
             // back at its end, or the text of tool calls that could not be
             // read.
             if !rest.is_empty() || !self.logprobs.tokens.is_empty() {
-                let logprobs = self.logprobs.take(usize::MAX);
+                let logprobs = self.logprobs.take(self.model.tk, usize::MAX);
                 self.show(&rest, &logprobs);
             }
             if !calls.is_empty() {
@@ -2495,7 +2547,7 @@ impl Call<'_> {
                     calls_json(false)
                 ),
             };
-            let logprobs = self.logprobs.take(usize::MAX);
+            let logprobs = self.logprobs.take(self.model.tk, usize::MAX);
             let logprobs = self.member(&logprobs);
             let body = format!(
                 r#"{{"id":"{}","object":"chat.completion","created":{created},"model":{},"choices":[{{"index":0,"message":{{"role":"assistant",{message}}},{logprobs}"finish_reason":"{finish}"}}],"usage":{usage}}}"#,
@@ -4137,6 +4189,34 @@ mod tests {
         assert!(out.contains("context_length_exceeded"), "{out}");
     }
 
+    /// The arguments of a tool call count for the length too, before frugl
+    /// looks for their tokens.
+    #[test]
+    fn a_long_tool_call_is_too_long() {
+        let tk = byte_tokenizer();
+        let template = Template::Qwen3;
+        let model = Model {
+            id: "m".into(),
+            tk: &tk,
+            template: &template,
+            stops: template.stops(&tk).unwrap(),
+            draw: Draw::new(0.0, 0),
+            seed: 0,
+            longest: usize::MAX,
+            eyes: Err("no pictures".into()),
+        };
+        let mut context = Context::new(100, 100, tk.len(), Device::Cpu);
+        let words = "a".repeat(5000);
+        let call = format!(
+            r#"{{"id": "1", "type": "function", "function": {{"name": "f", "arguments": "{{\"q\": \"{words}\"}}"}}}}"#
+        );
+        let body = format!(
+            r#"{{"messages": [{{"role": "user", "content": "Hi"}}, {{"role": "assistant", "content": null, "tool_calls": [{call}]}}, {{"role": "tool", "tool_call_id": "1", "content": "1"}}]}}"#
+        );
+        let out = answer_with(&model, &mut context, &mut Vec::new(), &body, "");
+        assert!(out.contains(" tokens or more"), "{out}");
+    }
+
     /// A reply that may take more tokens than any computer counts ends with
     /// the context.
     #[test]
@@ -4867,8 +4947,8 @@ mod tests {
         let tk = byte_tokenizer();
         let mut l = Logprobs::default();
         let logits = [0.0, 3f64.ln(), f64::NEG_INFINITY, 0.0];
-        l.push(&tk, 0, 2, &logits, 20);
-        let json = Json::parse(l.take(1).as_bytes()).unwrap();
+        l.push(0, 2, &logits, 20);
+        let json = Json::parse(l.take(&tk, 1).as_bytes()).unwrap();
         let Some(Json::Arr(tokens)) = json.get("content") else {
             panic!("{json:?}")
         };
@@ -4951,10 +5031,14 @@ mod tests {
         let out = ask(all(), most + 1, "");
         assert!(out.starts_with("HTTP/1.1 413 "), "{out}");
         let lists = format!("[{}0]", "[],".repeat(300_000));
-        let out = ask(all(), lists.len(), &lists);
+        let out = ask(
+            Room::new(room::requests(256, 1, false)),
+            lists.len(),
+            &lists,
+        );
         assert!(out.starts_with("HTTP/1.1 413 "), "{out}");
         assert!(
-            out.contains("the request takes 94.") && out.contains("has 33.00 MiB"),
+            out.contains("the request takes 94.") && out.contains("has 43.00 MiB"),
             "{out}"
         );
     }
