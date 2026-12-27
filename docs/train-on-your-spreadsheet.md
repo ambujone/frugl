@@ -47,7 +47,7 @@ Your AI sorts the texts that it is sure of and a person gets the rest. You say h
 answers may be wrong and give it the new texts:
 
 ```
-frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json --wrong 5 --sort new-mail.csv -o sorted.csv
+frugl score mail --wrong 5 --sort new-mail.csv -o sorted.csv
 ```
 
 `sorted.csv` is your table with three more columns: `answer`, how `sure` the AI is and `goes to`,

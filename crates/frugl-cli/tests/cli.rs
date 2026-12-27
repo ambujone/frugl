@@ -7574,6 +7574,17 @@ fn score_says_how_many_texts_a_model_answers_alone() {
     assert_eq!(lines[3], "3,,,0.0000,a person");
     assert_eq!(lines[4], format!("4,{long},,0.0000,a person"));
 
+    // A table that was sorted before has the columns already.
+    let again = path("again.csv");
+    std::fs::write(&again, &table).unwrap();
+    let (ok, _, err) = interp(&[
+        "--sort", &again, "--test", &test, "--wrong", "5", "-o", &out,
+    ]);
+    assert!(
+        !ok && err.contains("already has a column \"answer\""),
+        "{err}"
+    );
+
     // Too few rows promise nothing, so a person gets every text.
     let few = path("few.jsonl");
     std::fs::write(
@@ -7601,7 +7612,7 @@ fn score_says_how_many_texts_a_model_answers_alone() {
         (&["--wrong", "0"][..], "bad --wrong `0`"),
         (&["--sort", &new, "-o", &out], "--sort needs --wrong"),
         (&["--sort", &new, "--wrong", "5"], "--sort needs -o"),
-        (&["--text", "a"], "--sort FILE.csv has"),
+        (&["--text", "a"], "--sort FILE has"),
         (&["--sort", &new, "--wrong", "5", "-o", &new], "new.csv"),
     ] {
         let (ok, _, err) = interp(args);
