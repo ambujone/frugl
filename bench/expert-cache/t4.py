@@ -22,6 +22,7 @@ The commands are servers with OpenAI's API on the port that takes the place of
 {port}. The first one stays up and is the CPU. The others take the GPU in turns.
 """
 
+import atexit
 import json
 import os
 import shlex
@@ -75,6 +76,8 @@ class Server:
         command = shlex.split(command.replace("{port}", str(port)))
         say(f"starts {name}: {shlex.join(command)}")
         self.run = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT)
+        # One that stays would answer the next run in place of its server.
+        atexit.register(self.stop)
         while time.time() - START < LAST:
             if self.run.poll() is not None:
                 break
