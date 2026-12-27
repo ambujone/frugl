@@ -4011,8 +4011,9 @@ described in [OLMo 2](#olmo-2), and `Olmo3ForCausalLM`, `AionInstructForCausalLM
 [write a page of text](add-a-model.md). The
 larger Gemma 3 models also read images. frugl runs
 [their text model](#gemma-3-4b-from-hugging-face). It does so for
-[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too and for every other
-`ForConditionalGeneration` whose `text_config` is one of these models, whoever
+[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too and for any
+`ForConditionalGeneration` whose `text_config` is one of these models and whose
+files name its tensors `model.language_model.` or `language_model.`, whoever
 made it: MiniCPM-V 4.7 and MiniCPM-OCR have the text model of a Qwen 3.5 and
 LFM3-VL and LFM3-Omni have an LFM3.
 
