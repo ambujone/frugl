@@ -1292,3 +1292,6 @@ impl Card {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
