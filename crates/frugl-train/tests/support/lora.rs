@@ -47,7 +47,7 @@ pub fn program(config: &str, rank: usize, targets: &str) -> String {
             rank,
             alpha: 3.0 * rank as f64,
             targets: Lora::targets(targets).unwrap(),
-            weights: Weights::Bf16,
+            weights: None,
         }),
         tune: Tune::Text,
     };

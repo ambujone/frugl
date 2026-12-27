@@ -1054,7 +1054,7 @@ fn lora_on_q4(dir: &Path) -> Trainer {
             rank: 4,
             alpha: 8.0,
             targets: Lora::targets("all").unwrap(),
-            weights: Weights::Q4,
+            weights: Some(Weights::Q4),
         }),
         tune: frugl_train::Tune::Text,
     };

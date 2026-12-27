@@ -18,7 +18,7 @@ use frugl_front::Module;
 use frugl_interp::{Env, Rng, Tensor, eval_nodes};
 use frugl_ir::{Graph, InputInfo, Leaf, NodeId};
 use frugl_train::safetensors::{Out, write};
-use frugl_train::{Lora, NewOptions, Tune, Weights, hf_image_program, hf_program};
+use frugl_train::{Lora, NewOptions, Tune, hf_image_program, hf_program};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -365,7 +365,7 @@ fn new_programs_agree_with_pytorch() {
                 rank: 4,
                 alpha: 8.0,
                 targets: vec!["q", "v"],
-                weights: Weights::Bf16,
+                weights: None,
             }),
             tune,
         };
