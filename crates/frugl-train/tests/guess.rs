@@ -5,8 +5,8 @@
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::{
-    COptions, Context, Device, Draw, Feed, GUESSES, Guide, Kv, Logits, NewOptions, Pieces, Predict,
-    Rng, RunOptions, Saved, SavedData, Shape, Template, Tokenizer, Trainer, Tune, Weights,
+    COptions, Context, Device, Draw, End, Feed, GUESSES, Guide, Kv, Logits, NewOptions, Pieces,
+    Predict, Rng, RunOptions, Saved, SavedData, Shape, Template, Tokenizer, Trainer, Tune, Weights,
     hf_program,
 };
 use std::path::Path;
@@ -41,6 +41,10 @@ const GEMMA3: &str = r#"{
   "sliding_window": 5, "tie_word_embeddings": true, "vocab_size": 96
 }"#;
 const QWEN3_MOE: &str = include_str!("qwen3_moe_config.json");
+
+/// Whether the CPU checks guesses: Accelerate may round four rows in another
+/// way than one, so on macOS it does not.
+const ON_CPU: bool = cfg!(not(target_os = "macos"));
 
 /// The context of the models.
 const T: usize = 128;
@@ -145,6 +149,9 @@ fn compiled(config: &str, device: Device, kernels: &[(bool, bool)]) {
 /// The generated C and frugl's own kernels, with the portable GEMM and with
 /// the library of this computer.
 fn on_the_cpu(config: &str) {
+    if !ON_CPU {
+        return;
+    }
     if have_cc() {
         compiled(config, Device::Cpu, &[(true, false), (false, false)]);
     }
@@ -220,7 +227,7 @@ fn rows_are_those_of_the_interpreter() {
         let want: Vec<Vec<f64>> = t.with_env(&env, run).unwrap();
         assert_eq!(want[2], want[4]);
         assert_eq!(want[3], want[5]);
-        if have_cc() {
+        if ON_CPU && have_cc() {
             let opts = COptions {
                 portable_gemm: true,
                 ..COptions::default()
@@ -306,8 +313,9 @@ const ORDER: &str = r#"{"type": "object", "properties": {
 
 /// Ten conversations of two replies each, which go back to a shorter prompt
 /// between them, one in four held to a schema. Half of them are drawn with a
-/// seed. Gives the tokens and how many of them were guessed right.
-fn talks(m: &mut Logits, device: Device) -> (Vec<Vec<u32>>, usize) {
+/// seed and two fill the context. Gives the tokens and the end of each and how
+/// many tokens were guessed right.
+fn talks(m: &mut Logits, device: Device) -> (Vec<(Vec<u32>, End)>, usize) {
     let tk = characters();
     let template = Template::ChatMl { system: None };
     let pieces = Arc::new(Pieces::new(&tk));
@@ -324,6 +332,7 @@ fn talks(m: &mut Logits, device: Device) -> (Vec<Vec<u32>>, usize) {
             3 => draw.top_p = 0.9,
             5 => draw.top_k = 5,
             7 => draw.min_p = 0.1,
+            8 | 9 => draw.max = T,
             _ => {}
         }
         let mut rng = Rng(i as u64);
@@ -349,10 +358,11 @@ fn talks(m: &mut Logits, device: Device) -> (Vec<Vec<u32>>, usize) {
                 context.keep_to(guide);
             }
             let stops = [95];
-            (context.generate(m, true, &draw, &stops, &mut rng, &mut |_, _| true)).unwrap();
+            let (end, _) =
+                (context.generate(m, true, &draw, &stops, &mut rng, &mut |_, _| true)).unwrap();
             context.keep_to(None);
             right += context.guessed()[0];
-            all.push(context.tokens().to_vec());
+            all.push((context.tokens().to_vec(), end));
         }
     }
     (all, right)
@@ -377,6 +387,8 @@ fn replies_are_the_same(device: Device, kernels: &[(bool, bool)]) {
                 for (i, (got, want)) in got.iter().zip(&want).enumerate() {
                     assert_eq!(got, want, "reply {i}, {portable_gemm}, {own_kernels}");
                 }
+                let full = want.iter().filter(|r| r.1 == End::Context).count();
+                assert!(full > 0, "no reply fills the context");
                 // How many depends on how long a check takes here.
                 assert!(none == 0 && right > 0, "{right} right");
                 Ok(())
@@ -389,6 +401,9 @@ fn replies_are_the_same(device: Device, kernels: &[(bool, bool)]) {
 // Slow: it compiles three models and each writes 40 replies.
 #[test]
 fn guesses_change_no_reply() {
+    if !ON_CPU {
+        return;
+    }
     if have_cc() {
         replies_are_the_same(Device::Cpu, &[(true, false)]);
     }
