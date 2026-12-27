@@ -3937,6 +3937,28 @@ fn compile_in(
     Loaded::open_with(keep, copies)
 }
 
+/// Whether `path` is an ELF library that ends before its table of sections or
+/// has zeros there, as a computer that lost power can leave one. Linkers write
+/// that table last. A program that loads such a file can die without a message.
+fn is_cut(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0; 64];
+    if file.read_exact(&mut head).is_err() || !head.starts_with(b"\x7fELF") {
+        return false;
+    }
+    let int = |at: usize| u64::from(u16::from_le_bytes([head[at], head[at + 1]]));
+    let table = u64::from_le_bytes(head[40..48].try_into().unwrap());
+    let (size, count) = (int(58), int(60));
+    // The last section has a name and a size.
+    let last = table.saturating_add(size * count.saturating_sub(1));
+    let mut section = vec![0; size as usize];
+    let read = (file.seek(SeekFrom::Start(last))).and_then(|_| file.read_exact(&mut section));
+    count > 0 && (read.is_err() || section.iter().all(|&b| b == 0))
+}
+
 /// Whether one file defines the GEMMs of `frugl_rt.h` for all parts of a
 /// step. Every part of a CPU step would compile the GEMMs that its kernels
 /// call, which takes longer than the kernels of a small part. With a CBLAS
@@ -6014,6 +6036,9 @@ unsafe impl Sync for Loaded {}
 
 impl Loaded {
     fn open(path: &Path) -> Result<Loaded, String> {
+        if is_cut(path) {
+            return Err(format!("{NOT_LOADED}: {} is not complete", path.display()));
+        }
         // SAFETY: frugl generated and compiled this library or kept it in the
         // user's cache. Loading it runs only the start code of the system
         // libraries that it links.
@@ -6284,7 +6309,8 @@ mod tests {
     }
 
     /// A step in the cache that no longer loads, as when an update removed
-    /// a library that it links to, compiles again and replaces the old one.
+    /// a library that it links to or a loss of power cut the file, compiles
+    /// again and replaces the old one.
     #[test]
     fn a_kept_step_that_does_not_load_compiles_again() {
         let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
@@ -6310,14 +6336,27 @@ mod tests {
             step.map(|(_, cached, _)| cached)
         };
         assert_eq!((cached(), cached()), (Ok(false), Ok(true)));
-        for file in std::fs::read_dir(&dir).unwrap() {
-            let path = file.unwrap().path();
-            if path.extension().is_some_and(|x| x == "so") {
-                std::fs::remove_file(&path).unwrap();
-                std::fs::write(&path, "no library").unwrap();
+        // Only ELF files are checked for a cut.
+        for cut in ["text", "half", "zeros"] {
+            if cut != "text" && cfg!(not(target_os = "linux")) {
+                continue;
             }
+            for file in std::fs::read_dir(&dir).unwrap() {
+                let path = file.unwrap().path();
+                if path.extension().is_some_and(|x| x == "so") {
+                    let mut bytes = std::fs::read(&path).unwrap();
+                    std::fs::remove_file(&path).unwrap();
+                    let half = bytes.len() / 2;
+                    match cut {
+                        "text" => bytes = b"no library".to_vec(),
+                        "half" => bytes.truncate(half),
+                        _ => bytes[half..].fill(0),
+                    }
+                    std::fs::write(&path, bytes).unwrap();
+                }
+            }
+            assert_eq!((cached(), cached()), (Ok(false), Ok(true)));
         }
-        assert_eq!((cached(), cached()), (Ok(false), Ok(true)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
