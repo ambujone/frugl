@@ -3,7 +3,7 @@
 ### Build an LLM that you own
 
 **You teach it your own work and it runs on your computer. This one reads receipts: 154 of 187
-new ones fully right, up from 87 before the training.** A million receipts cost about $9,000
+new ones fully right, up from 87 with the best prompt.** A million receipts cost about $9,000
 with Claude Opus. Your own LLM sends no bill. [See every
 answer](https://ambujone.github.io/frugl/receipts.html) or [try an LLM in your
 browser](https://huggingface.co/spaces/ambuj1/medical-paper-sorter).
@@ -67,8 +67,8 @@ Pick the work that you want to hand over. Each one starts with one command after
 
 ### Read receipts
 
-**154 of 187 receipts fully right and 87 before the training.** That test reads every item
-and price. To pull out single fields such as company, date and total put the text of each
+**154 of 187 receipts fully right and 87 with the best prompt before the training.** That test
+reads every item and price. To pull out single fields such as company, date and total put the text of each
 receipt in a CSV file with a column for each field:
 
 ```
@@ -81,8 +81,9 @@ right](examples/jobs/README.md#receipt), Qwen3-0.6B, Tesla T4.</sub>
 
 ### Answer support tickets
 
-**314 of 400 chats with the next step and every detail right and 190 before the
-training.** With 250 old chats it already got 282. Save your chats with one conversation on each line:
+**314 of 400 chats with the next step and every detail right and 190 with the
+best prompt before the training.** With 250 old chats it already got 282. Save your chats with one
+conversation on each line:
 
 ```
 frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o support
@@ -253,7 +254,7 @@ reads.
 notebook teaches Qwen3-0.6B one job on Colab. Open it and click **Runtime > Run all**. You need a
 Google account.
 
-| Job | Start | What comes out | Before | After |
+| Job | Start | What comes out | Before, without examples in the prompt | After |
 |---|---|---|---|---|
 | Support chats | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb) (24 minutes) | The agent's next step with every detail | 42 of 400 right | **274 of 400 right** |
 | Receipts | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb) (25 minutes) | Each item with its count and price and the total | 2 of 187 right | **131 of 187 right** |
