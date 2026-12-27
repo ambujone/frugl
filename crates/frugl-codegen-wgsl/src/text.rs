@@ -448,6 +448,8 @@ fn unary(u: UnaryOp, x: u32) -> String {
 
 fn binary(b: BinaryOp, d: DType, x: u32, y: u32) -> String {
     let op = match b {
+        BinaryOp::Max if d == DType::F32 => return format!("frugl_max(r{x}, r{y})"),
+        BinaryOp::Min if d == DType::F32 => return format!("frugl_min(r{x}, r{y})"),
         BinaryOp::Max => return format!("max(r{x}, r{y})"),
         BinaryOp::Min => return format!("min(r{x}, r{y})"),
         BinaryOp::Pow if d == DType::F32 => return format!("frugl_pow(r{x}, r{y})"),
@@ -469,6 +471,6 @@ fn binary(b: BinaryOp, d: DType, x: u32, y: u32) -> String {
 fn join(op: ReduceOp, x: &str, y: &str) -> String {
     match op {
         ReduceOp::Sum => format!("{x} + {y}"),
-        ReduceOp::Max => format!("max({x}, {y})"),
+        ReduceOp::Max => format!("frugl_max({x}, {y})"),
     }
 }

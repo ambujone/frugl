@@ -15,6 +15,21 @@ fn at(k: u32) -> i32 { return i32(at_[k / 4u][k % 4u]); }
 // lets a browser assume that neither NaN nor an infinity occurs.
 fn frugl_nan(x: f32) -> bool { return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u; }
 
+// As in frugl_rt.h: a number wins over NaN, and 0 is more than -0.
+fn frugl_max(x: f32, y: f32) -> f32 {
+  if (frugl_nan(x)) { return y; }
+  if (frugl_nan(y)) { return x; }
+  if (x == y) { return bitcast<f32>(bitcast<u32>(x) & bitcast<u32>(y)); }
+  return max(x, y);
+}
+
+fn frugl_min(x: f32, y: f32) -> f32 {
+  if (frugl_nan(x)) { return y; }
+  if (frugl_nan(y)) { return x; }
+  if (x == y) { return bitcast<f32>(bitcast<u32>(x) | bitcast<u32>(y)); }
+  return min(x, y);
+}
+
 fn frugl_exp(x: f32) -> f32 {
   if (frugl_nan(x)) { return x; }
   let z = clamp(x, -104.0f, 89.0f);
