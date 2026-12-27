@@ -40,3 +40,13 @@ Written on 2026-12-27 after d gave the loss of all 49 layers in transformers
   through the same 49 layers. frugl writes that block for other models that
   think. It is worth a change of the format only if the loss falls by 2 or
   more, and then a GPU run has to show that training gains from it.
+
+## The run on a T4
+
+`one_t4.py` trains the first 4 layers for 3 steps, once with all experts on the
+GPU and once with all of them in host memory. It takes at most 30 minutes.
+
+- The loss before the first step differs by at most 0.001 between the runs. They
+  are two programs, so the last bits may differ.
+- It is within 0.01 of the C backend, which gives 50.3058.
+- Each of the 3 steps is within 0.1 of the step of the other run.
