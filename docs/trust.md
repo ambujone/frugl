@@ -1,8 +1,9 @@
 # What frugl checks, tests and trusts
 
 124 of the 139 rewrites that frugl lists are checked by machine, 82 of them on
-models written by hand and 34 by running the compiler on unknown numbers. 63 hold in real numbers and not in floats. [proofs](../proofs/README.md)
-lists them all and [one shortcut](checked-shortcuts.md) shows how a check works.
+models written by hand and 34 by running the compiler on unknown numbers. 63 hold
+in real numbers and not in floats. [proofs](../proofs/README.md) lists them all
+and [one shortcut](checked-shortcuts.md) shows how a check works.
 frugl is pre-alpha with one author. This page says what you can rely on:
 
 - **Checked** means that frugl stops with an error when the check fails.
