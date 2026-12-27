@@ -396,7 +396,16 @@ impl Conversation<'_> {
             (true, None) => return Ok(()),
             (true, Some(said)) => said,
             (false, Some(said)) if !said.is_empty() => told + "\n" + &said,
-            (false, _) => told,
+            (false, _) => {
+                // The work goes on after the results of tools. A turn of the
+                // user would end it, and the templates then leave out how the
+                // model thought before, which the cache holds.
+                if let Some(result) = (self.messages.last_mut()).filter(|m| m.role == Role::Tool) {
+                    result.content += &format!("\n{told}");
+                    return Ok(());
+                }
+                told
+            }
         };
         self.messages.push(Message::new(Role::User, &said));
         Ok(())
@@ -922,7 +931,7 @@ mod tests {
         let more = [first, CALL.into(), r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "1"}]}"#.into(), system("three")];
         let more = talk(&more.join(","));
         assert_eq!(more[0], user("one\ntwo\nhi"));
-        assert_eq!(more[2..], [(Role::Tool, "1".into()), user("three")]);
+        assert_eq!(more[2..], [(Role::Tool, "1\nthree".into())]);
         // Messages of one role in a row are one turn.
         assert_eq!(talk(&[HI, HI].join(",")), [user("hi\nhi")]);
     }
