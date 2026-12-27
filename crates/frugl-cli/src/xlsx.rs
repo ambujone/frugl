@@ -1,0 +1,658 @@
+//! Reading the first sheet of an Excel file (.xlsx), which is a zip archive of
+//! XML files: the texts of its cells, row by row.
+//!
+//! The file may come from anyone, so nothing in it is trusted. What it unpacks
+//! to and the texts of its cells are bounded by [`MOST`] and the number of cells
+//! by [`CELLS`].
+
+use crate::datafile::{Quotes, Record};
+use frugl_image::inflate::inflate;
+use std::collections::HashMap;
+
+/// The most bytes that a part of the file may unpack to and that the texts of a
+/// sheet may have. Many cells can name one long text.
+const MOST: usize = 256 << 20;
+
+/// The most cells of a sheet, those between two filled ones too.
+const CELLS: usize = 20_000_000;
+
+/// The most columns that Excel has.
+const COLUMNS: usize = 16_384;
+
+const LARGE: &str = "the sheet is too large. Save the table as CSV and take that file";
+const DAMAGED: &str =
+    "the Excel file is damaged. Open it in Excel, save it again and take that file";
+
+/// The sheet of an Excel file that has the table.
+pub struct Sheet {
+    pub name: String,
+    /// How many more sheets a person sees in the file.
+    pub others: usize,
+    /// Its rows with something in them. The line of each is its number in Excel.
+    pub records: Vec<Record>,
+}
+
+/// The first visible sheet of the file `bytes` that has two rows with two cells or
+/// more, as the first one may only say what the file is.
+pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
+    let zip = Zip::new(bytes)?;
+    let book = zip.part("xl/workbook.xml")?.ok_or(
+        "this is a Word file or another one that is no Excel table. Save the table as .xlsx or CSV",
+    )?;
+    let links = zip.part("xl/_rels/workbook.xml.rels")?.ok_or(DAMAGED)?;
+    let files: HashMap<String, String> = (Tags::new(&links))
+        .filter(|t| t.name == "Relationship")
+        .filter_map(|t| Some((t.get("Id")?, t.get("Target")?)))
+        .collect();
+    let mut since_1904 = false;
+    let mut sheets = Vec::new();
+    for t in Tags::new(&book) {
+        match t.name {
+            "workbookPr" => {
+                since_1904 = matches!(t.get("date1904").as_deref(), Some("1" | "true"));
+            }
+            "sheet" if matches!(t.get("state").as_deref(), None | Some("visible")) => {
+                let file = t.get("id").and_then(|id| files.get(&id)).ok_or(DAMAGED)?;
+                // From the folder xl or from the top of the archive.
+                let path = match file.strip_prefix('/') {
+                    Some(path) => path.to_string(),
+                    None => format!("xl/{file}"),
+                };
+                sheets.push((t.get("name").unwrap_or_default(), path));
+            }
+            _ => {}
+        }
+    }
+    let texts = match zip.part("xl/sharedStrings.xml")? {
+        Some(xml) => shared(&xml),
+        None => Vec::new(),
+    };
+    let formats = match zip.part("xl/styles.xml")? {
+        Some(xml) => formats(&xml),
+        None => Vec::new(),
+    };
+    let others = sheets.len().saturating_sub(1);
+    let mut first = None;
+    for (name, path) in sheets {
+        // A chart has a sheet of its own and no cells.
+        let xml = zip.part(&path)?.ok_or(DAMAGED)?;
+        let records = cells(&xml, &texts, &formats, since_1904)?;
+        let filled = |r: &&Record| r.1.iter().filter(|c| !c.trim().is_empty()).count() > 1;
+        let whole = records.iter().filter(filled).nth(1).is_some();
+        let sheet = Sheet {
+            name,
+            others,
+            records,
+        };
+        if whole {
+            return Ok(sheet);
+        }
+        first.get_or_insert(sheet);
+    }
+    first.ok_or_else(|| "the Excel file has no sheet to read".into())
+}
+
+/// A zip archive.
+struct Zip<'a> {
+    bytes: &'a [u8],
+    /// The method, the packed and the unpacked size and the place of each part.
+    parts: HashMap<String, (usize, usize, usize, usize)>,
+}
+
+/// The number of `n` bytes at `at`, the lowest byte first.
+fn number(bytes: &[u8], at: usize, n: usize) -> Option<usize> {
+    let bytes = bytes.get(at..at.checked_add(n)?)?;
+    Some(bytes.iter().rev().fold(0, |x, &b| x << 8 | usize::from(b)))
+}
+
+impl<'a> Zip<'a> {
+    /// Reads the list of the parts, which is at the end of the file.
+    fn new(bytes: &'a [u8]) -> Result<Zip<'a>, String> {
+        let list = || {
+            // A comment of up to 64 KiB may follow the last record.
+            let from = bytes.len().saturating_sub(22 + 0xffff);
+            let end = bytes[from..].windows(4).rposition(|w| w == b"PK\x05\x06")? + from;
+            let (count, mut at) = (number(bytes, end + 10, 2)?, number(bytes, end + 16, 4)?);
+            let mut parts = HashMap::new();
+            for _ in 0..count {
+                let get = |i, n| number(bytes, at + i, n);
+                if bytes.get(at..at + 4)? != b"PK\x01\x02" {
+                    return None;
+                }
+                let (name, more, comment) = (get(28, 2)?, get(30, 2)?, get(32, 2)?);
+                let part = (get(10, 2)?, get(20, 4)?, get(24, 4)?, get(42, 4)?);
+                let text = String::from_utf8_lossy(bytes.get(at + 46..at + 46 + name)?);
+                parts.insert(text.to_lowercase(), part);
+                at += 46 + name + more + comment;
+            }
+            Some(parts)
+        };
+        let parts = list().ok_or(DAMAGED)?;
+        Ok(Zip { bytes, parts })
+    }
+
+    /// The text of the part `name`, if it is there.
+    fn part(&self, name: &str) -> Result<Option<String>, String> {
+        let Some(&(method, packed, size, at)) = self.parts.get(&name.to_lowercase()) else {
+            return Ok(None);
+        };
+        if size > MOST {
+            return Err(LARGE.into());
+        }
+        let data = || {
+            let name = number(self.bytes, at + 26, 2)?;
+            let more = number(self.bytes, at + 28, 2)?;
+            let start = at + 30 + name + more;
+            self.bytes.get(start..start.checked_add(packed)?)
+        };
+        let data = data().ok_or(DAMAGED)?;
+        let text = match method {
+            0 => data.to_vec(),
+            // The two bytes say that what follows is packed as in a PNG file.
+            8 => inflate(&[b"\x78\x01", data], size).map_err(|_| DAMAGED)?,
+            _ => return Err(DAMAGED.into()),
+        };
+        String::from_utf8(text)
+            .map(Some)
+            .map_err(|_| DAMAGED.into())
+    }
+}
+
+/// A tag of an XML text and the text up to the next one.
+struct Tag<'a> {
+    /// Without the prefix that some programs write before each name.
+    name: &'a str,
+    /// Whether it ends an element, as `</c>` does, and whether it is a whole
+    /// one, as `<c/>` is.
+    ends: bool,
+    whole: bool,
+    rest: &'a str,
+    text: &'a str,
+}
+
+/// A name without its prefix.
+fn local(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+impl Tag<'_> {
+    /// The value of the attribute `name`.
+    fn get(&self, name: &str) -> Option<String> {
+        let mut rest = self.rest;
+        loop {
+            let (key, after) = rest.split_once('=')?;
+            let after = after.trim_start();
+            let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let (value, after) = after[1..].split_once(quote)?;
+            if local(key.trim()) == name {
+                return Some(plain(value));
+            }
+            rest = after;
+        }
+    }
+}
+
+struct Tags<'a>(&'a str);
+
+impl<'a> Tags<'a> {
+    fn new(xml: &'a str) -> Tags<'a> {
+        Tags(xml)
+    }
+}
+
+impl<'a> Iterator for Tags<'a> {
+    type Item = Tag<'a>;
+
+    fn next(&mut self) -> Option<Tag<'a>> {
+        loop {
+            let (_, after) = self.0.split_once('<')?;
+            if let Some(after) = after.strip_prefix("!--") {
+                self.0 = after.split_once("-->")?.1;
+                continue;
+            }
+            let (tag, after) = after.split_once('>')?;
+            self.0 = after;
+            if tag.starts_with(['?', '!']) {
+                continue;
+            }
+            let ends = tag.starts_with('/');
+            let tag = tag.trim_start_matches('/');
+            let whole = tag.ends_with('/');
+            let tag = tag.trim_end_matches('/');
+            let (name, rest) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+            return Some(Tag {
+                name: local(name),
+                ends,
+                whole,
+                rest,
+                text: after.split('<').next().unwrap_or(""),
+            });
+        }
+    }
+}
+
+/// The text `xml` with its signs in place of their names, such as `&amp;`.
+fn plain(xml: &str) -> String {
+    let mut parts = xml.split('&');
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let named = part.split_once(';').and_then(|(name, rest)| {
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let n = name.strip_prefix('#')?;
+                    let n = match n.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => n.parse().ok()?,
+                    };
+                    char::from_u32(n)?
+                }
+            };
+            Some((c, rest))
+        });
+        match named {
+            Some((c, rest)) => {
+                out.push(c);
+                out.push_str(rest);
+            }
+            None => {
+                out.push('&');
+                out.push_str(part);
+            }
+        }
+    }
+    // How Excel writes the line ends of other programs.
+    out.replace("_x000D_", "").replace("\r\n", "\n")
+}
+
+/// The texts that the cells name by number. A text with several fonts comes in
+/// parts, and Japanese may have a second one that says how to read it.
+fn shared(xml: &str) -> Vec<String> {
+    let (mut all, mut one, mut aside) = (Vec::new(), String::new(), false);
+    for t in Tags::new(xml) {
+        match (t.name, t.ends) {
+            ("t", false) if !aside && !t.whole => one += &plain(t.text),
+            ("rPh", ends) => aside = !ends,
+            ("si", false) if t.whole => all.push(String::new()),
+            ("si", true) => all.push(std::mem::take(&mut one)),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// What a number is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Format {
+    Number,
+    Date,
+    Time,
+    /// The hours of a sum of times, which can be more than a day has.
+    Hours,
+    Percent,
+    /// A number with zeros in front up to so many digits, such as a postcode.
+    Zeros(usize),
+}
+
+/// What each style says that a number is.
+fn formats(xml: &str) -> Vec<Format> {
+    let mut own: HashMap<String, Format> = HashMap::new();
+    let (mut all, mut within) = (Vec::new(), false);
+    for t in Tags::new(xml) {
+        match t.name {
+            "numFmt" => {
+                if let (Some(id), Some(code)) = (t.get("numFmtId"), t.get("formatCode")) {
+                    own.insert(id, format_of(&code));
+                }
+            }
+            "cellXfs" => within = !t.ends,
+            "xf" if within && !t.ends => {
+                let id = t.get("numFmtId").unwrap_or_default();
+                let known = match id.parse() {
+                    Ok(14..=17 | 22 | 27..=31 | 36 | 50..=58) => Format::Date,
+                    Ok(18..=21 | 32..=35 | 45 | 47) => Format::Time,
+                    Ok(46) => Format::Hours,
+                    Ok(9 | 10) => Format::Percent,
+                    _ => Format::Number,
+                };
+                all.push(own.get(&id).copied().unwrap_or(known));
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+/// What the format `code` shows, such as `dd/mm/yyyy`. A text in quotes or in
+/// brackets, such as a color, is no part of a date.
+fn format_of(code: &str) -> Format {
+    let mut letters = String::new();
+    let mut until = None;
+    let code = code.to_lowercase();
+    if code.contains("[h") {
+        return Format::Hours;
+    }
+    let mut chars = code.chars().collect::<Vec<_>>().into_iter();
+    while let Some(c) = chars.next() {
+        match (until, c) {
+            (Some(end), c) if c == end => until = None,
+            (Some(_), _) => {}
+            (None, '"') => until = Some('"'),
+            (None, '[') => until = Some(']'),
+            (None, '\\' | '_' | '*') => {
+                chars.next();
+            }
+            // What follows is for negative numbers.
+            (None, ';') => break,
+            (None, c) => letters.push(c),
+        }
+    }
+    let letters = letters.replace("general", "");
+    if letters.contains(['y', 'd']) {
+        Format::Date
+    } else if letters.contains(['h', 's', ':']) {
+        Format::Time
+    } else if letters.contains('m') {
+        Format::Date
+    } else if letters.contains('%') {
+        Format::Percent
+    } else if letters.len() > 1 && letters.chars().all(|c| c == '0') {
+        Format::Zeros(letters.len())
+    } else {
+        Format::Number
+    }
+}
+
+/// The number `value` of a cell as a person sees it. Dates count the days
+/// since the end of 1899, or since 1904 in old files from a Mac.
+fn shown(value: &str, format: Format, since_1904: bool) -> String {
+    let Ok(n) = value.parse::<f64>() else {
+        return value.to_string();
+    };
+    // Excel keeps 15 digits.
+    let digits = |n: f64| match format!("{n:.14e}").parse::<f64>() {
+        Ok(n) => n.to_string(),
+        Err(_) => value.to_string(),
+    };
+    match format {
+        Format::Percent => return digits(n * 100.0) + "%",
+        Format::Zeros(wide) => return format!("{:0>wide$}", digits(n)),
+        Format::Number => return digits(n),
+        _ if !(0.0..2_958_466.0).contains(&n) => return digits(n),
+        _ => {}
+    }
+    let seconds = (n * 86_400.0).round() as i64;
+    let (day, seconds) = (seconds / 86_400, seconds % 86_400);
+    let more = if format == Format::Hours { day * 24 } else { 0 };
+    let (h, m, s) = (seconds / 3600 + more, seconds / 60 % 60, seconds % 60);
+    let time = match s {
+        0 => format!("{h:02}:{m:02}"),
+        _ => format!("{h:02}:{m:02}:{s:02}"),
+    };
+    if format == Format::Hours || format == Format::Time && day == 0 {
+        return time;
+    }
+    // Excel counts a 29 February 1900, which never was.
+    let day = match since_1904 {
+        true => day + 1462,
+        false if day < 60 => day + 1,
+        false => day,
+    };
+    let (y, month, d) = date(day - 25_569);
+    match seconds {
+        0 => format!("{y:04}-{month:02}-{d:02}"),
+        _ => format!("{y:04}-{month:02}-{d:02} {time}"),
+    }
+}
+
+/// The year, the month and the day that is `days` after the first of 1970, in
+/// years that start in March, so that a leap day is the last one.
+fn date(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let (era, day) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let d = day - (153 * month + 2) / 5 + 1;
+    let m = if month < 10 { month + 3 } else { month - 9 };
+    (year + era * 400 + i64::from(m < 3), m, d)
+}
+
+/// The column of a cell such as `AB12`, from 0.
+fn column(place: &str) -> Option<usize> {
+    let letters = place.chars().take_while(char::is_ascii_alphabetic);
+    let n = letters.fold(0usize, |n, c| {
+        (n * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1)).min(COLUMNS + 1)
+    });
+    (1..=COLUMNS).contains(&n).then(|| n - 1)
+}
+
+/// The rows of the sheet `xml` that have a filled cell, each as wide as the
+/// widest one.
+fn cells(
+    xml: &str,
+    texts: &[String],
+    formats: &[Format],
+    since_1904: bool,
+) -> Result<Vec<Record>, String> {
+    let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
+    let (mut line, mut row) = (0, Vec::new());
+    // Where the cell is, its kind and its style.
+    let (mut at, mut kind, mut style) = (0, String::new(), Format::Number);
+    let (mut all, mut bytes) = (0, 0);
+    for t in Tags::new(xml) {
+        match (t.name, t.ends) {
+            ("row", false) => {
+                line = t.get("r").and_then(|r| r.parse().ok()).unwrap_or(line + 1);
+                row = Vec::new();
+            }
+            ("row", true) => {
+                all += row.len();
+                if row.iter().any(|c: &String| !c.trim().is_empty()) {
+                    rows.push((line, std::mem::take(&mut row)));
+                }
+            }
+            ("c", false) => {
+                at = match t.get("r") {
+                    Some(place) => column(&place).ok_or(DAMAGED)?,
+                    None => row.len(),
+                };
+                kind = t.get("t").unwrap_or_default();
+                let style_at = t.get("s").and_then(|s| s.parse::<usize>().ok());
+                style = (style_at.and_then(|s| formats.get(s).copied())).unwrap_or(Format::Number);
+                if row.len() <= at {
+                    row.resize(at + 1, String::new());
+                }
+            }
+            ("v" | "t", false) if !t.whole && at < row.len() => {
+                let value = plain(t.text);
+                let before = row[at].len();
+                row[at] += &match kind.as_str() {
+                    "s" => {
+                        let text = value.trim().parse().ok().and_then(|i: usize| texts.get(i));
+                        text.ok_or(DAMAGED)?.clone()
+                    }
+                    "b" => if value == "1" { "TRUE" } else { "FALSE" }.to_string(),
+                    // A formula that failed, such as #N/A.
+                    "e" => String::new(),
+                    "str" | "inlineStr" | "d" => value,
+                    _ => shown(&value, style, since_1904),
+                };
+                bytes += row[at].len() - before;
+            }
+            // Below the rows are notes on how to print the sheet.
+            ("sheetData", true) => break,
+            _ => {}
+        }
+        if all + row.len() > CELLS || bytes > MOST {
+            return Err(LARGE.into());
+        }
+    }
+    let filled = |r: &Vec<String>| r.iter().rposition(|c| !c.trim().is_empty());
+    let wide = rows.iter().filter_map(|r| filled(&r.1)).max();
+    let wide = wide.map_or(0, |w| w + 1);
+    if wide * rows.len() > CELLS {
+        return Err(LARGE.into());
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(line, mut row)| {
+            row.resize(wide, String::new());
+            (line..=line, row, Quotes::Good)
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A zip archive with `parts`: the name of each, its method, its size and
+    /// its data.
+    fn zip(parts: &[(&str, u16, usize, &[u8])]) -> Vec<u8> {
+        let (mut all, mut list) = (Vec::new(), Vec::new());
+        for (name, method, size, data) in parts {
+            let at = all.len() as u32;
+            let sizes = [data.len() as u32, *size as u32]
+                .map(u32::to_le_bytes)
+                .concat();
+            let name_size = (name.len() as u16).to_le_bytes();
+            all.extend(b"PK\x03\x04\x14\0\0\0");
+            all.extend(method.to_le_bytes());
+            all.extend([0; 8]);
+            all.extend(&sizes);
+            all.extend(name_size);
+            all.extend([0; 2]);
+            all.extend(name.as_bytes());
+            all.extend(*data);
+            list.extend(b"PK\x01\x02\x14\0\x14\0\0\0");
+            list.extend(method.to_le_bytes());
+            list.extend([0; 8]);
+            list.extend(&sizes);
+            list.extend(name_size);
+            list.extend([0; 12]);
+            list.extend(at.to_le_bytes());
+            list.extend(name.as_bytes());
+        }
+        let (at, size) = (all.len() as u32, list.len() as u32);
+        all.extend(list);
+        all.extend(b"PK\x05\x06\0\0\0\0\0\0");
+        all.extend((parts.len() as u16).to_le_bytes());
+        all.extend(size.to_le_bytes());
+        all.extend(at.to_le_bytes());
+        all.extend([0; 2]);
+        all
+    }
+
+    const BOOK: &str = r#"<x:workbook><x:sheets><x:sheet name="Old" state="hidden" r:id="a"/>
+        <x:sheet name="Q1 &amp; Q2" r:id="b"/><x:sheet name="Q3" r:id="a"/></x:sheets></x:workbook>"#;
+    const LINKS: &str = r#"<Relationships><Relationship Id="a" Target="worksheets/sheet1.xml"/>
+        <Relationship Target='/xl/worksheets/sheet2.xml' Id='b'/></Relationships>"#;
+    const STYLES: &str = r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="[Red]0.00&quot; day&quot;"/>
+        <numFmt numFmtId="165" formatCode="dd/mm/yyyy"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs>
+        <cellXfs><xf numFmtId="0"/><xf numFmtId="165"/><xf numFmtId="164"/><xf numFmtId="22"/></cellXfs></styleSheet>"#;
+    /// `Item` and `Tea & milk` in several parts, packed.
+    const SHARED: &[u8] =
+        b"\xb3\xb1\xaf\xc8\xcd\x51\x28\x4b\x2d\x2a\xce\xcc\xcf\xb3\x55\x32\xd4\x33\
+          \x50\xb2\xb7\xb3\x29\x2e\x2e\x01\x12\x99\x76\x36\x25\x76\x9e\x25\xa9\xb9\
+          \x36\xfa\x40\xae\x3e\x88\x0f\xc2\x45\x20\xe1\x90\xd4\x44\x05\x88\x70\x11\
+          \x44\x44\x01\x68\x8e\x55\x71\x41\x62\x72\xaa\xad\x52\x41\x51\x6a\x71\x6a\
+          \x51\x59\xaa\x92\x9d\x5a\x62\x6e\x81\xb5\x42\x6e\x66\x4e\x36\x42\x71\x40\
+          \x06\xc8\x80\x0a\xa8\x00\x88\x07\x36\x5a\x1f\x64\x29\x00";
+
+    fn file(sheet: &str) -> Vec<u8> {
+        let part = |name, text: &'static str| (name, 0, text.len(), text.as_bytes());
+        zip(&[
+            part("xl/workbook.xml", BOOK),
+            part("xl/_rels/workbook.xml.rels", LINKS),
+            part("xl/styles.xml", STYLES),
+            ("xl/sharedStrings.xml", 8, 143, SHARED),
+            part("xl/worksheets/sheet1.xml", "<worksheet/>"),
+            ("xl/worksheets/sheet2.xml", 0, sheet.len(), sheet.as_bytes()),
+        ])
+    }
+
+    const SHEET: &str = r#"<worksheet><cols><col/></cols><sheetData>
+        <row r="2"><c r="A2" t="s"><v>0</v></c><c r="C2" t="inlineStr"><is><t>Paid</t></is></c><c r="E2" s="1"/></row>
+        <row r="3"><c r="B3"/></row>
+        <row r="5"><c r="A5" t="s"><v>1</v></c><c r="B5" s="1"><v>46023</v></c><c r="C5" t="b"><v>1</v></c></row>
+        <row><c><f>1/0</f><v>12.300000000000001</v></c><c s="3"><v>46023.75</v></c><c t="e"><v>#N/A</v></c><c s="2"><v>2</v></c></row>
+        </sheetData><c r="A9"><v>9</v></c></worksheet>"#;
+
+    #[test]
+    fn reads_the_first_visible_sheet_as_a_person_sees_it() {
+        let sheet = read(&file(SHEET)).unwrap();
+        assert_eq!((&sheet.name[..], sheet.others), ("Q1 & Q2", 1));
+        let rows: Vec<_> = (sheet.records.iter())
+            .map(|r| (*r.0.start(), r.1.join("|")))
+            .collect();
+        let row = |line, text: &str| (line, text.to_string());
+        assert_eq!(
+            rows,
+            [
+                row(2, "Item||Paid|"),
+                row(5, "Tea & milk|2026-01-01|TRUE|"),
+                row(6, "12.3|2026-01-01 18:00||2"),
+            ]
+        );
+    }
+
+    /// The file may come from anyone.
+    #[test]
+    fn a_damaged_file_is_an_error() {
+        let whole = file(SHEET);
+        // The last two bytes are the length of a comment that is not there.
+        for n in 0..whole.len() - 2 {
+            assert!(read(&whole[..n]).is_err(), "{n}");
+        }
+        for i in 0..whole.len() {
+            let mut one = whole.clone();
+            one[i] ^= 0xff;
+            let _ = read(&one);
+        }
+        // A cell of a column that Excel does not have, and a text that is not
+        // there.
+        for bad in [
+            r#"<c r="ZZZZZZ1"><v>1</v></c>"#,
+            r#"<c r="A1" t="s"><v>7</v></c>"#,
+        ] {
+            let text = format!("<sheetData><row>{bad}</row></sheetData>");
+            assert!(read(&file(&text)).is_err(), "{bad}");
+        }
+        // A long text in very many cells.
+        let long = "x".repeat(30_000);
+        let texts = [long];
+        let row = "<row><c t=\"s\"><v>0</v></c></row>".repeat(10_000);
+        assert!(cells(&row, &texts, &[], false).is_err_and(|e| e == LARGE));
+        assert!(read(&zip(&[])).is_err_and(|e| e.contains("Word file")));
+    }
+
+    #[test]
+    fn dates_are_those_of_excel() {
+        let of = |n: &str, old| shown(n, Format::Date, old);
+        assert_eq!(of("1", false), "1900-01-01");
+        assert_eq!(of("61", false), "1900-03-01");
+        assert_eq!(of("45351", false), "2024-02-29");
+        assert_eq!(of("0", true), "1904-01-01");
+        assert_eq!(shown("0.5", Format::Time, false), "12:00");
+        assert_eq!(shown("1.25", Format::Hours, false), "30:00");
+        assert_eq!(shown("0.07", Format::Percent, false), "7%");
+        assert_eq!(shown("1234", Format::Zeros(5), false), "01234");
+        for (code, format) in [
+            ("General", Format::Number),
+            ("#,##0.00 \"dollars\"", Format::Number),
+            ("[$-409]mmm yy;@", Format::Date),
+            ("[h]:mm", Format::Hours),
+            ("0.00%", Format::Percent),
+            ("00000", Format::Zeros(5)),
+            ("0", Format::Number),
+            ("h:mm", Format::Time),
+        ] {
+            assert_eq!(format_of(code), format, "{code}");
+        }
+    }
+}

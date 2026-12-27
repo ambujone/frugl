@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod exif;
-mod inflate;
+pub mod inflate;
 mod jpeg;
 mod png;
 mod resize;
