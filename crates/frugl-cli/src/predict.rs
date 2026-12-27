@@ -27,21 +27,39 @@ const HELD: usize = SAMPLE_ROWS * 1024;
 /// The most tokens of a text for which the context of the program grows.
 const LONGEST: usize = 8192;
 
-/// A file of texts.
-struct Texts {
+/// A file of new texts, which gets more columns.
+pub struct Texts {
     /// What is before the first row of the file with the answers.
-    head: String,
-    sep: char,
+    pub head: String,
+    pub sep: char,
     /// What ends a line.
-    end: &'static str,
+    pub end: &'static str,
     /// The line, the cells and the text of each row.
-    rows: Vec<(usize, Vec<String>, String)>,
+    pub rows: Vec<(usize, Vec<String>, String)>,
 }
 
 impl Texts {
+    /// Those of the file `file`, as [`Texts::read`].
+    pub fn open(file: &str, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
+        let mut bytes = std::fs::read(file).map_err(|e| file_error(Path::new(file), &e))?;
+        // What `echo TEXT > new.txt` writes in the PowerShell of Windows.
+        if let Some(wide) = bytes.strip_prefix(&[0xff, 0xfe]) {
+            let wide: Vec<u16> = (wide.as_chunks::<2>().0.iter())
+                .map(|b| u16::from_le_bytes(*b))
+                .collect();
+            bytes = String::from_utf16_lossy(&wide).into_bytes();
+        }
+        let mut texts = Texts::read(file, read_text(file, &bytes)?, column, added)?;
+        // By this mark Excel knows the letters of the file.
+        if bytes.starts_with("\u{feff}".as_bytes()) {
+            texts.head.insert(0, '\u{feff}');
+        }
+        Ok(texts)
+    }
+
     /// Those of the file `name` with the content `text`, in the column `column`
-    /// or the one that its name gives away.
-    fn read(name: &str, text: &str, column: Option<&str>) -> Result<Texts, String> {
+    /// or the one that its name gives away. The file gets the columns `added`.
+    fn read(name: &str, text: &str, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
         let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
         if ends_in(name, &["txt"]) {
             if column.is_some() {
@@ -52,7 +70,7 @@ impl Texts {
                 .map(|(i, l)| (i + 1, vec![l.to_string()], l.to_string()))
                 .collect();
             return Ok(Texts {
-                head: format!("text,{COLUMN}{end}"),
+                head: row(&["text".to_string()], added, ',', end),
                 sep: ',',
                 end,
                 rows,
@@ -110,9 +128,9 @@ impl Texts {
             return Err(format!("{name} line {line}: {what}"));
         }
         let text_at = text_column(name, &names, column)?;
-        if names.iter().any(|n| n.trim() == COLUMN) {
+        if let Some(again) = added.iter().find(|a| names.iter().any(|n| n.trim() == **a)) {
             return Err(format!(
-                "{name} already has a column {COLUMN:?}. Give it another name or take it out"
+                "{name} already has a column {again:?}. Give it another name or take it out"
             ));
         }
         if let Some((line, cells)) = all.iter().find(|r| r.1.len() != names.len()) {
@@ -126,7 +144,7 @@ impl Texts {
         }
         let says = named.map_or(String::new(), |c| format!("sep={c}{end}"));
         Ok(Texts {
-            head: format!("{says}{}", row(&names, COLUMN, sep, end)),
+            head: format!("{says}{}", row(&names, added, sep, end)),
             sep,
             end,
             rows: (all.into_iter())
@@ -167,8 +185,8 @@ fn text_column(name: &str, names: &[String], column: Option<&str>) -> Result<usi
     }
 }
 
-/// The line of a table with `cells` and `last`.
-fn row(cells: &[String], last: &str, sep: char, end: &str) -> String {
+/// The line of a table with `cells` and `more`.
+pub fn row(cells: &[String], more: &[&str], sep: char, end: &str) -> String {
     let quoted = |cell: &str| {
         let odd = |c: char| c == sep || matches!(c, '"' | '\n' | '\r');
         match cell.contains(odd) || cell.trim() != cell {
@@ -176,7 +194,7 @@ fn row(cells: &[String], last: &str, sep: char, end: &str) -> String {
             false => cell.to_string(),
         }
     };
-    let cells = cells.iter().map(String::as_str).chain([last]);
+    let cells = cells.iter().map(String::as_str).chain(more.iter().copied());
     let cells: Vec<String> = cells.map(quoted).collect();
     cells.join(&sep.to_string()) + end
 }
@@ -205,19 +223,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         "predict needs a file of new texts after the model: a table (CSV) or a .txt file with a text \
          on each line",
     )?;
-    let mut bytes = std::fs::read(file).map_err(|e| file_error(Path::new(file), &e))?;
-    // What `echo TEXT > new.txt` writes in the PowerShell of Windows.
-    if let Some(wide) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        let wide: Vec<u16> = (wide.as_chunks::<2>().0.iter())
-            .map(|b| u16::from_le_bytes(*b))
-            .collect();
-        bytes = String::from_utf16_lossy(&wide).into_bytes();
-    }
-    let mut texts = Texts::read(file, read_text(file, &bytes)?, column.map(String::as_str))?;
-    // By this mark Excel knows the letters of the file.
-    if bytes.starts_with("\u{feff}".as_bytes()) {
-        texts.head.insert(0, '\u{feff}');
-    }
+    let texts = Texts::open(file, column.map(String::as_str), &[COLUMN])?;
     if let Some(out) = out {
         check_output("-o", out, (path, m), &o, &[load, Path::new(file)])?;
         check_writable(out)?;
@@ -335,7 +341,7 @@ impl<'a> Table<'a> {
         if self.done == 0 {
             self.out += head;
         }
-        self.out += &row(&rows[self.done].1, answer, *sep, end);
+        self.out += &row(&rows[self.done].1, &[answer], *sep, end);
         self.done += 1;
         if self.path.is_some() {
             return Ok(());
@@ -580,8 +586,8 @@ mod tests {
 
     /// The file that comes out if every answer is `x`.
     fn out(name: &str, text: &str, column: Option<&str>) -> Result<String, String> {
-        let t = Texts::read(name, text, column)?;
-        let rows = t.rows.iter().map(|r| row(&r.1, "x", t.sep, t.end));
+        let t = Texts::read(name, text, column, &[COLUMN])?;
+        let rows = t.rows.iter().map(|r| row(&r.1, &["x"], t.sep, t.end));
         Ok(t.head.clone() + &rows.collect::<String>())
     }
 
@@ -633,7 +639,8 @@ mod tests {
             out("a.csv", two, Some("B")).unwrap(),
             "a,b,predicted\n1,2,x\n"
         );
-        assert_eq!(Texts::read("a.csv", two, Some("B")).unwrap().rows[0].2, "2");
+        let read = Texts::read("a.csv", two, Some("B"), &[COLUMN]);
+        assert_eq!(read.unwrap().rows[0].2, "2");
         for (text, column, want) in [
             (
                 two,

@@ -514,12 +514,13 @@ options for score:
                                may be wrong, with 90% confidence on new
                                texts like the questions. The others go to a
                                person. -o then also says how `sure` it is
-  --sort FILE.csv              with --wrong and -o: sort the new texts of
-                               this table and write it to -o with the
+  --sort FILE                  with --wrong and -o: sort the new texts of
+                               this table or .txt file, read as by
+                               predict, and write it to -o with the
                                columns `answer`, `sure` and `goes to`,
                                which says `nobody` or `a person`
-  --text COLUMN                the column of --sort with the texts (default:
-                               the one with a name such as `text`)
+  --text COLUMN                the column of --sort with the texts, as for
+                               predict
   --data FILE                  the file it was trained on, as for train
   --seed N, --backend c|interp|metal|cuda, --weights bf16|f16|f32|q8|q4,
   --portable-gemm, --gemm tiled|mps, --threads N

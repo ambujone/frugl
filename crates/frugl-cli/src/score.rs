@@ -12,6 +12,7 @@ mod words;
 use crate::datafile::{one_line, shared_system};
 use crate::help::unknown_option;
 use crate::options::{Backend, Common, check_output, check_writable};
+use crate::predict::Texts;
 use crate::program::program_dir;
 use crate::right::{label_tokens, meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
@@ -84,7 +85,7 @@ struct Options<'a> {
     /// report says how many those are.
     wrong: Option<f64>,
     /// New texts to sort with it.
-    new: Option<&'a table::Table>,
+    new: Option<&'a Texts>,
 }
 
 /// Which data source of `train` has the questions: `val`, or the one that
@@ -179,7 +180,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--no-untrained" => untrained = false,
             "--wrong" => wrong = Some(of_100(rest.next())?),
-            "--sort" => sort = Some(Path::new(rest.next().ok_or("--sort needs a .csv file")?)),
+            "--sort" => sort = Some(rest.next().ok_or("--sort needs a file of new texts")?),
             "--text" => text = Some(rest.next().ok_or("--text needs the name of a column")?),
             // The answers are the most likely ones to the questions.
             "--temperature" | "--prompt" => return Err(unknown_option("score", a)),
@@ -193,7 +194,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     has_answers(train, &files)?;
     let new = match (sort, wrong, out) {
         (None, ..) if text.is_some() => {
-            return Err("--text names the column of the texts that --sort FILE.csv has".into());
+            return Err("--text names the column of the texts that --sort FILE has".into());
         }
         (None, ..) => None,
         (Some(_), None, _) => {
@@ -205,11 +206,11 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         (Some(_), _, None) => {
             return Err("--sort needs -o with the .csv file to write".into());
         }
-        (Some(sort), ..) => Some(table::Table::read(sort, text.map(String::as_str))?),
+        (Some(sort), ..) => Some(Texts::open(sort, text.map(String::as_str), &table::ADDED)?),
     };
     if let Some(out) = out {
         let mut read = vec![load, files.asked()];
-        read.extend(sort);
+        read.extend(sort.map(Path::new));
         check_output("-o", out, (path, m), &o, &read)?;
         check_writable(out)?;
     }
@@ -765,7 +766,7 @@ fn score_chats(
                         asked.display()
                     ));
                 }
-                let new = new.texts();
+                let new = new.rows.iter().map(|r| r.2.as_str());
                 prompts.extend(new.map(|text| new_prompt(tk, &template, system.as_deref(), text)));
             }
             let ask = |params: Params, what| {
@@ -1241,7 +1242,7 @@ impl Answered {
         }
         match (opts.out, opts.new) {
             (Some(out), Some(new)) => {
-                let (table, alone) = new.sorted(&self.sorted, cut);
+                let (table, alone) = table::sorted(new, &self.sorted, cut);
                 write_rows(out, &table)?;
                 text += &format!(
                     "sorted {} new texts into {}: {alone} answered alone, {} for a person\n",

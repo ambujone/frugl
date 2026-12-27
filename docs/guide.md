@@ -2648,7 +2648,7 @@ test. It is one run with one seed.
 most 5 of 100 of those answers may be wrong. It works for a model that sorts texts into labels:
 
 ```
-frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/tokenizer.json --wrong 5
+frugl score mail --wrong 5
 ```
 
 - The model gives each label a probability and picks the likeliest. How sure it is of that label is
@@ -2667,8 +2667,9 @@ frugl score mail/job.frugl --load mail/learned.safetensors --tokenizer mail/toke
 - With too few rows it says `Not enough data`, about how many rows it takes, and sends every text to
   a person. For 5 of 100 it takes 90 or more rows without a wrong answer.
 - `Counting words` is the same promise for the plain method that needs no model.
-- `--sort NEW.csv -o SORTED.csv` sorts new texts by the cut-off. `--text COLUMN` names the column with
-  the texts. A text that is empty or too long for the model goes to a person.
+- `--sort NEW.csv -o SORTED.csv` sorts new texts by the cut-off. `frugl predict` gives every text its
+  label, sure or not. `--text COLUMN` names the column with the texts. A text that is empty or too
+  long for the model goes to a person.
 - `-o FILE` without `--sort` writes how `sure` the model is of each answer.
 
 **A model that makes up values is caught in one line.** In a test with planted faults on
