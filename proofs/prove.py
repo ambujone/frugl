@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks models of 82 of the 126 rewrites of frugl with Z3.
+"""Checks models of 82 of the 134 rewrites of frugl with Z3.
 
     pip install z3-solver==5.5.0
     cargo build --release
@@ -165,6 +165,10 @@ wrong("max-in-lanes", "lanes that start from 0", start=ZERO)
 @bits("sum-skips-zeros")
 def _(sums_start=True):
     s, x, z = FPs("s x z", F)
+    a, b, c = FPs("a b c", F)
+    zeros = [fpIsZero(a), fpIsZero(b)]  # of any sign
+    # The same number, or two zeros of any sign.
+    like = lambda x, y: Or(x == y, And(fpIsZero(x), fpIsZero(y)))
     # A sum that starts from +0 is never -0, so adding a zero keeps it.
     never = [s != NZERO] if sums_start else []
     return [
@@ -172,6 +176,10 @@ def _(sums_start=True):
         ("a sum goes on", [s != NZERO], fpAdd(RM, s, x) != NZERO),
         ("a zero more", never + [fpIsZero(z)], fpAdd(RM, s, z) == s),
         ("0 before it", never, fpAdd(RM, ZERO, s) == s),
+        # The terms of tests/rewrites in frugl-train rely on these too.
+        ("a zero of the other sign", never + zeros, fpAdd(RM, s, a) == fpAdd(RM, s, b)),
+        ("one in a sum", zeros, like(fpAdd(RM, a, c), fpAdd(RM, b, c))),
+        ("one in a product", zeros, like(fpMul(RM, a, c), fpMul(RM, b, c))),
     ]
 
 
@@ -675,7 +683,7 @@ wrong("store-in-the-order-of-a-copy", "a loop that carries into the next digit",
 
 
 @bits("update-in-place")
-def _(same=True):
+def _(same=True, first=True):
     # The kernel reads the old value of a place only in the iteration that
     # writes it. `now` is the param in the middle of the loop, at iteration i.
     f = Function("f", Value, Value, Value)
@@ -686,10 +694,18 @@ def _(same=True):
     after = If(q == i, f(now(read), g(i)), now(q))
     rng = [0 <= i, i < n, 0 <= q, q < n]
     want = If(q < i + 1, f(old(q), g(q)), old(q))
-    return [("an iteration", rng + [inv(q, i), inv(i, i), inv(i - 1, i)], after == want)]
+    # A pass before this one stored `z` at some places. Then none may read.
+    stored, by = Bool("stored"), Function("by", IntSort(), BoolSort())
+    z = Function("z", IntSort(), Value)
+    passes = [Implies(by(i), stored)] + ([Not(stored)] if first else [])
+    return [
+        ("an iteration", rng + [inv(q, i), inv(i, i), inv(i - 1, i)], after == want),
+        ("a later pass", rng + passes, f(If(by(i), z(i), old(i)), g(i)) == f(old(i), g(i))),
+    ]
 
 
 wrong("update-in-place", "a read of the place written before", same=False)
+wrong("update-in-place", "a read after a pass that stored", first=False)
 
 
 # ---------------------------------------------------------------- gradients

@@ -8,6 +8,11 @@
 #   bits | real | close   the same bits, equal in real numbers, close
 #   proved                prove.py proves a model of it, written by hand
 #   inputs                a test tries every input that decides it
+#   shapes                a test runs the rewrite itself on numbers that nobody
+#                         knows: all shapes with axes of 1 to 3, some with fewer
+#                         axes, and random larger ones. bits: both sides are the
+#                         same ops on the same values. real | close: both are the
+#                         same in real numbers, up to a chance of 1 in 2^50
 #   open                  only tests of examples. For some of these both sides are
 #                         one formula, so that a solver would show nothing.
 # `if` is its side condition, `code` its functions and `test` a test that
@@ -15,15 +20,15 @@
 
 # ---- The planner and the scheduler
 
-fuse-elementwise bits open
+fuse-elementwise bits shapes
   if: only the kernel that computes it reads the value, which is no output, no update and not stored narrower
   code: crates/frugl-sched/src/schedule.rs fusable reads_fused fused load load_with load_same compute ew squeezed elementwise loads ew_split
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs elementwise_broadcast_cast_iota
+  test: crates/frugl-train/tests/rewrites/kernels.rs fuse_elementwise
 
-fuse-softmax-gradient bits open
+fuse-softmax-gradient bits shapes
   if: on a GPU, the reader has no pads, and a pass before it sums the row
   code: crates/frugl-sched/src/schedule.rs softmax_grads
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs gpu_schedule_gives_the_same_bits
+  test: crates/frugl-train/tests/rewrites/kernels.rs fuse_softmax_gradient
 
 short-sums bits proved
   if: on a GPU, a sum of at most 8 stored f32 that an elementwise kernel reads
@@ -55,19 +60,19 @@ view-slice bits proved
   code: crates/frugl-sched/src/schedule.rs node
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs slice_pad_permute_reshape
 
-view-reshape bits open
+view-reshape bits shapes
   if: the elements lie one after another
   code: crates/frugl-sched/src/schedule.rs is_contiguous contiguous whole
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs slice_pad_permute_reshape
+  test: crates/frugl-train/tests/rewrites/kernels.rs view_reshape
 
 view-reshape-by-runs bits proved
-  if: the axes that are joined or split walk the buffer with one stride
+  if: on CUDA and on a chip, the axes that are joined or split walk the buffer with one stride
   code: crates/frugl-sched/src/schedule.rs reshaped
   test: crates/frugl-sched/tests/schedule.rs views_fold_into_gemm_flags_or_get_copied
 
-view-of-a-constant bits open
+view-of-a-constant bits shapes
   code: crates/frugl-sched/src/schedule.rs constant view_of
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs elementwise_broadcast_cast_iota
+  test: crates/frugl-train/tests/rewrites/kernels.rs view_of_a_constant
 
 batch-with-one-stride bits proved
   if: each batch axis is as far apart as the axes after it are long
@@ -110,55 +115,58 @@ sum-in-memory-order bits proved
   code: crates/frugl-sched/src/schedule.rs walks_kept
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs reductions
 
-softmax-keeps-exps bits open
+softmax-keeps-exps bits shapes
   code: crates/frugl-sched/src/schedule.rs max_sum_exp rows row_view
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs softmax_xent_with_padding
+  test: crates/frugl-train/tests/rewrites/kernels.rs softmax_keeps_exps
 
-scatter-by-place bits open
+scatter-by-place bits shapes
   if: on a GPU
   code: crates/frugl-sched/src/schedule.rs added_to
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs scatter_add_into_an_accumulator
+  test: crates/frugl-train/tests/rewrites/kernels.rs scatter_by_place
 
-scatter-by-matmul close open
+scatter-by-matmul close shapes
   if: on CUDA, at most 256 rows, and every added number is finite. An infinity in one row makes the others NaN there. The matmul adds in another order
   code: crates/frugl-sched/src/schedule.rs sum_by_matmul
-  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs scatter_add_of_many_rows
+  test: crates/frugl-train/tests/rewrites/kernels.rs scatter_by_matmul
 
-scan-by-column bits open
+scan-by-column bits shapes
   if: on a GPU
   code: crates/frugl-sched/src/schedule.rs decay scan_rows scan_column decayed
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs decay_scans
+  test: crates/frugl-train/tests/rewrites/kernels.rs scan_by_column
 
-put-in-place bits open
+put-in-place bits shapes
   if: the put updates its own state and nothing else reads that
   code: crates/frugl-sched/src/schedule.rs puts_in_place put
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs put_along_axis
+  test: crates/frugl-train/tests/rewrites/kernels.rs put_in_place
 
-conv-by-matmul bits open
+conv-by-matmul bits shapes
+  if: the loops of the schedule. The C code cuts them into blocks, see conv-in-blocks
   code: crates/frugl-sched/src/schedule.rs conv conv2d
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs conv2d_in_blocks_has_the_interpreters_bits
+  test: crates/frugl-train/tests/rewrites/kernels.rs conv_by_matmul
 
-join-matmuls close open
+join-matmuls close shapes
   if: on CUDA, whose sums round in another way
   code: crates/frugl-sched/src/join.rs of none zero shared passed source folds trained gradient read_after chain group inputs join joins joined_gradients
   code: crates/frugl-sched/src/schedule.rs param joint product stacked joined input columns wide
-  test: crates/frugl-train/tests/joins.rs joined_features_keep_their_gradients_and_bits
+  test: crates/frugl-train/tests/rewrites/kernels.rs join_matmuls
 
-add-by-matmul close open
+add-by-matmul close shapes
   if: on CUDA, whose sums round in another way
   code: crates/frugl-sched/src/schedule.rs sums summed dying_temp whole_temp
-  test: crates/frugl-sched/tests/schedule.rs a_gemm_adds_its_products_to_a_stored_sum
+  test: crates/frugl-train/tests/rewrites/kernels.rs add_by_matmul
 
-scale-by-matmul close open
+scale-by-matmul close shapes
   if: on CUDA, whose products round in another way
   code: crates/frugl-sched/src/schedule.rs scales factors
-  test: crates/frugl-sched/tests/schedule.rs gemms_scale_their_products_by_a_constant_of_an_operand
+  test: crates/frugl-train/tests/rewrites/kernels.rs scale_by_matmul
 
-f16-operands close open
+f16-operands close shapes
   if: on CUDA with f16 matmuls
-  code: crates/frugl-sched/src/half.rs *
-  code: crates/frugl-sched/src/shared.rs *
-  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs weights_train_in_f16_like_in_the_interpreter
+  code: crates/frugl-sched/src/half.rs copy factors first fit fits halve keep kept kernel new_reg of
+  code: crates/frugl-sched/src/half.rs scale_of stored stores temp tops_in tops_name tops_of value
+  code: crates/frugl-sched/src/half.rs weights
+  code: crates/frugl-sched/src/shared.rs by_frozen fits frozen makes multiplied narrow of root share
+  test: crates/frugl-train/tests/rewrites/kernels.rs f16_operands
 
 move-a-kernel bits proved
   if: the kernels that it passes neither make what it reads nor touch what it stores
@@ -168,6 +176,7 @@ move-a-kernel bits proved
 merge-kernels bits proved
   if: where one of two kernels stores, both reach that place on the same iteration
   code: crates/frugl-sched/src/merge.rs merge accesses same outermost append
+  code: crates/frugl-codegen-metal/src/merge.rs merge elementwise
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs small_kernels_run_as_one
 
 one-place-an-iteration bits proved
@@ -177,6 +186,8 @@ one-place-an-iteration bits proved
 rows-in-one-kernel bits proved
   if: what a row stores no other row touches
   code: crates/frugl-sched/src/rows.rs rows start over join independent apart
+  code: crates/frugl-codegen-cuda/src/rows.rs rows
+  code: crates/frugl-codegen-metal/src/merge.rs rows
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs rows_join_only_their_own_sums
 
 attention-in-parts bits proved
@@ -184,10 +195,10 @@ attention-in-parts bits proved
   code: crates/frugl-sched/src/parts.rs split large of part extents loops shift matrices in_parts never_in_parts scores
   test: crates/frugl-sched/tests/schedule.rs the_heads_of_one_sequence_are_split_on_cuda
 
-one-copy-for-two bits open
+one-copy-for-two bits shapes
   if: only copies in the same order read the value after the first
   code: crates/frugl-sched/src/copies.rs drop_copies copy_of share of of_buffer made_by retain
-  test: crates/frugl-sched/tests/schedule.rs a_copy_is_made_once
+  test: crates/frugl-train/tests/rewrites/kernels.rs one_copy_for_two
 
 store-in-the-order-of-a-copy bits proved
   if: no loop carries from one digit of the copy to the next
@@ -195,15 +206,15 @@ store-in-the-order-of-a-copy bits proved
   test: crates/frugl-sched/tests/schedule.rs a_kernel_stores_in_the_order_of_a_copy
 
 update-in-place bits proved
-  if: nothing reads the old value later, and the kernel reads a place only on the iteration that stores it
+  if: nothing reads the old value later, and the kernel reads a place only on the iteration that stores it and in no pass after one that stores
   code: crates/frugl-plan/src/inplace.rs update_in_place copy_of writer safe retarget drop_buffers range spans limit_span span matrix_span
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs updates_in_place_and_copied
 
-compute-again bits open
+compute-again bits shapes
   if: an update of a param comes after everything that reads the old one
   code: crates/frugl-plan/src/remat.rs rewrite rewrite_mapped push value joined order forward is_given is_arithmetic
   code: crates/frugl-plan/src/inline.rs inline compute read buffer
-  test: crates/frugl-codegen-c/tests/c_vs_interp.rs values_computed_where_they_are_read_give_the_same_bits
+  test: crates/frugl-train/tests/rewrites/graphs.rs compute_again
 
 matmul-pieces bits proved
   if: the sum is f32 and the GEMM adds in the order of k, as the portable one does
@@ -215,19 +226,63 @@ rows-in-pieces bits proved
   code: crates/frugl-plan/src/pieces.rs pieces_of by_row is_wide back is_cut on place free products
   test: crates/frugl-train/tests/pieces.rs a_loss_read_twice_in_pieces_is_exact
 
-weights-in-bf16 close open
-  if: only when asked for or to fit a budget
+weights-in-bf16 close shapes
+  if: each param is rounded to bf16 where it is stored, only when asked for or to fit a budget
   code: crates/frugl-plan/src/lower.rs lower push replay store_params quantizable
-  test: crates/frugl-train/tests/lower.rs lowered_steps_match_between_interpreter_and_c
+  test: crates/frugl-train/tests/rewrites/graphs.rs weights_in_bf16
 
 state-in-8-bits close open
   if: only when asked for or to fit a budget
-  code: crates/frugl-plan/src/quant.rs *
+  code: crates/frugl-plan/src/quant.rs bin block copy copy_as copy_rec dequantize group keep_needed
+  code: crates/frugl-plan/src/quant.rs konst push quantize scales spread un
   test: crates/frugl-plan/tests/int8.rs codes_match_the_step
 
-values-in-main-memory bits open
-  code: crates/frugl-plan/src/host.rs *
-  test: crates/frugl-plan/tests/plan.rs rows_copied_from_host_memory_are_those_of_the_schedule
+values-in-main-memory bits shapes
+  code: crates/frugl-plan/src/host.rs by_cost elems fmt index_load may_wait names of operations
+  code: crates/frugl-plan/src/host.rs picked read_in_order seconds shift start_early tables
+  code: crates/frugl-plan/src/host.rs wait_on_host waits
+  test: crates/frugl-train/tests/rewrites/graphs.rs values_in_main_memory
+
+# ---- What a GPU launches
+
+kernels-in-one-launch bits shapes
+  if: nothing that runs together touches the same place, or the passes run in order
+  code: crates/frugl-codegen-cuda/src/group.rs group single join
+  code: crates/frugl-codegen-cuda/src/passes.rs passes single joined once
+  code: crates/frugl-codegen-metal/src/group.rs group single join
+  code: crates/frugl-codegen-metal/src/order.rs order
+  test: crates/frugl-train/tests/rewrites/graphs.rs kernels_in_one_launch
+
+iota-in-its-readers bits shapes
+  if: every reader walks the iota by its own loops
+  code: crates/frugl-sched/src/iota.rs of walks
+  code: crates/frugl-codegen-cuda/src/iota.rs folds folded fold
+  test: crates/frugl-train/tests/rewrites/graphs.rs iota_in_its_readers
+
+attention-in-one-kernel close shapes
+  if: on CUDA, a KV cache in f16 and a prompt of more than 8 tokens. It adds in another order and rounds the scores less often
+  code: crates/frugl-sched/src/attention.rs fuse_attention fused only_writer dies of masked sum buffers
+  test: crates/frugl-train/tests/rewrites/graphs.rs attention_in_one_kernel
+
+attention-text close open
+  code: crates/frugl-codegen-cuda/src/attention.rs kernel
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs attention_over_an_f16_kv_cache
+
+gemv-on-a-gpu close open
+  if: on CUDA, a product with few rows, whose sum is split among threads
+  code: crates/frugl-codegen-cuda/src/gemv.rs aligned alone along_columns along_rows at block_sums
+  code: crates/frugl-codegen-cuda/src/gemv.rs halves kernel lanes limit operand operands out
+  code: crates/frugl-codegen-cuda/src/gemv.rs pairwise shared vector x y
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs quantized_matrix_vector_products
+
+experts-on-demand bits open
+  if: the table is a param in host memory that nothing else reads
+  code: crates/frugl-codegen-cuda/src/cache.rs call through_cache
+  code: crates/frugl-plan/src/fit.rs cache_tables
+  code: crates/frugl-plan/src/report.rs cache_bytes
+  code: crates/frugl-sched/src/kir.rs picks_at_once table
+  code: crates/frugl-sched/src/layout.rs cache_bytes cache_places slots_bytes
+  test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs experts_in_host_memory_come_when_they_are_picked
 
 # ---- The C code
 
@@ -299,18 +354,60 @@ matmul-loops bits proved
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_block
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
 
-q8-and-q4-weights bits open
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at frugl_q4_at frugl_q_store
+q8-and-q4-weights bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at frugl_q4_at
+  test: crates/frugl-codegen-c/tests/every_input.rs every_code_and_scale_has_the_interpreters_bits
+
+store-in-q8-and-q4 bits open
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q_store
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs quantized_weights
 
 loops-side-by-side bits open
   if: on threads, or several rows or loops in one
-  code: crates/frugl-codegen-c/src/emit.rs abreast few_rows joinable joined joined_outer parallel_conv parallel_rows parallel_tiles split_loop conv
+  code: crates/frugl-codegen-c/src/emit.rs abreast adds_rows few_rows joinable joined joined_outer parallel_conv parallel_rows parallel_tiles split_loop conv
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
 
 own-kernels bits open
   code: crates/frugl-kernels/src/loops.rs of args
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs mlp_trains_like_the_interpreter
+
+conv-in-blocks bits open
+  if: the schedule's loops are those of conv-by-matmul
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv frugl_conv2d frugl_conv2d_input
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv2d_weight frugl_conv_band frugl_conv_block
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv_chans frugl_conv_fill frugl_conv_give
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv_init frugl_conv_pack frugl_conv_parts
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv_room frugl_conv_rooms frugl_conv_run
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv_take frugl_conv_tiles frugl_conv_w
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_conv_x frugl_conv_y frugl_direct_w
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_direct_x frugl_direct_y frugl_pack_x
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pack_y frugl_unfold
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs conv2d_in_blocks_has_the_interpreters_bits
+
+fast-matmuls close open
+  if: not the portable GEMM. AVX, AMX and a BLAS round and add in another way
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_amx frugl_amx_each frugl_amx_ready frugl_amx_run
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_blocks frugl_bf16_dot frugl_bf16_dot4
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_dot_cols frugl_cblas_cols
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_cblas_one_thread frugl_cblas_rows frugl_f32_dot4
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_f32_dot_cols frugl_f8 frugl_f8_load
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_f8_store frugl_f8_zero frugl_gemm
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_alone frugl_gemm_b frugl_gemm_cols
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_copy frugl_gemm_each frugl_gemm_floats
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_height frugl_gemm_init frugl_gemm_kernel
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_pack frugl_gemm_room frugl_gemm_run
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_tiles frugl_gemm_turn frugl_gemm_vec
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_widen frugl_i8 frugl_i8_bytes frugl_load
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_narrow_run frugl_narrow_runs frugl_narrow_widen
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pack_a frugl_pack_b frugl_prompt_blocks
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_prompt_run frugl_prompt_widen frugl_q4_load
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_load frugl_q_dot frugl_q_dot4
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs a_bf16_product_runs_in_the_tiles_of_amx
+
+one-file-for-a-chip bits open
+  code: crates/frugl-codegen-c/src/chip.rs gemm ram source
+  code: crates/frugl-codegen-c/src/emit.rs at chip_kernel on_chip
+  test: crates/frugl-cli/tests/chip.rs a_classifier_gives_the_bits_of_the_interpreter
 
 # ---- The language and the training loop
 
@@ -336,31 +433,44 @@ sum-skips-zeros bits proved
   code: crates/frugl-autodiff/src/gather.rs count_of_batch
   test: crates/frugl-train/tests/accumulate.rs the_mean_of_a_mask_weighs_like_the_sum
 
-update-of-sums bits open
+update-of-sums bits shapes
   code: crates/frugl-autodiff/src/gather.rs update_of_sums sums_of_batch kept is_sum
-  test: crates/frugl-train/tests/accumulate.rs small_batches_match_one_large_batch
+  test: crates/frugl-train/tests/rewrites/graphs.rs update_of_the_sums
 
 batches-together real proved
   if: the divisor of each batch is above 0
   code: crates/frugl-autodiff/src/gather.rs gather divisor targets counts
   test: crates/frugl-train/tests/accumulate.rs small_batches_match_one_large_batch
 
-sums-in-two-levels close open
+sums-in-two-levels close shapes
   if: a sum of more than 4096 squares
   code: crates/frugl-autodiff/src/gather.rs sum_squares
-  test: crates/frugl-train/tests/clip.rs a_large_gradient_is_scaled_to_the_norm_like_clip_grad_norm
+  test: crates/frugl-train/tests/rewrites/graphs.rs sums_in_two_levels
 
-two-cards bits open
-  code: crates/frugl-autodiff/src/cards.rs *
-  test: crates/frugl-train/tests/split.rs the_c_step_trains_on_two_cards_as_on_one
+two-cards bits shapes
+  code: crates/frugl-autodiff/src/cards.rs backward card_graph cut hold homes read
+  test: crates/frugl-train/tests/rewrites/graphs.rs two_cards
 
-kv-cache bits open
-  code: crates/frugl-train/src/kv.rs *
-  test: crates/frugl-train/tests/sample.rs kv_graphs_give_the_forward_logits
+kv-cache bits shapes
+  if: every value is finite. The mask multiplies the scores of later tokens by 0
+  code: crates/frugl-train/src/kv.rs after axes build cached caches causal chunk_positions
+  code: crates/frugl-train/src/kv.rs chunk_scan compute draw emit exact feeding finite first_largest
+  code: crates/frugl-train/src/kv.rs folded given goes_back greedy held join joined lazy modulo
+  code: crates/frugl-train/src/kv.rs near_zero needed new new_rows nodes of_step of_tokens
+  code: crates/frugl-train/src/kv.rs prefill_chunk push raw reads recurrent reshape_axis restrict
+  code: crates/frugl-train/src/kv.rs rows rows_of saved scan select shifted state sum tail unfolded
+  code: crates/frugl-train/src/kv.rs widened with_args
+  test: crates/frugl-train/tests/rewrites/graphs.rs kv_cache
 
-rows-of-several-prompts bits open
-  code: crates/frugl-train/src/rows.rs *
-  test: crates/frugl-train/tests/sample.rs row_graphs_give_the_logits_of_each_row_alone
+short-rows bits open
+  if: every row ends before the cut and an op without a rule gives no graph
+  code: crates/frugl-train/src/short.rs first args rest_is_zero masked
+  test: crates/frugl-train/src/short.rs only_a_graph_that_reads_no_later_token_is_cut
+
+rows-of-several-prompts bits shapes
+  code: crates/frugl-train/src/rows.rs cache_mask from gather_rows last lift mask_last node push
+  code: crates/frugl-train/src/rows.rs put_all rows rows_first spread wide
+  test: crates/frugl-train/tests/rewrites/graphs.rs rows_of_several_prompts
 
 # ---- Gradients
 
@@ -439,12 +549,12 @@ d-broadcast real proved
 d-slice real proved
   code: crates/frugl-autodiff/src/rules.rs vjp
   test: crates/frugl-autodiff/tests/rules.rs views
-d-pad real open
+d-pad real shapes
   code: crates/frugl-autodiff/src/rules.rs vjp
-  test: crates/frugl-autodiff/tests/rules.rs views
-d-concat real open
+  test: crates/frugl-train/tests/rewrites/grads.rs d_pad
+d-concat real shapes
   code: crates/frugl-autodiff/src/rules.rs vjp
-  test: crates/frugl-autodiff/tests/rules.rs views
+  test: crates/frugl-train/tests/rewrites/grads.rs d_concat
 d-reduce-sum real proved
   code: crates/frugl-autodiff/src/rules.rs keep_type
   test: crates/frugl-autodiff/tests/rules.rs reductions
@@ -516,21 +626,21 @@ d-scan real proved
   if: by a, b and x. The one by the decays is d-scan-decay
   code: crates/frugl-autodiff/src/rules.rs decay_mul reversed_decay
   test: crates/frugl-autodiff/tests/rules.rs scans
-d-scan-decay real open
+d-scan-decay real shapes
   code: crates/frugl-autodiff/src/rules.rs decay_mul sum_from
-  test: crates/frugl-autodiff/tests/rules.rs scans
-d-solve real open
+  test: crates/frugl-train/tests/rewrites/grads.rs d_scan_decay
+d-solve real shapes
   code: crates/frugl-autodiff/src/rules.rs decay_solve
-  test: crates/frugl-autodiff/tests/rules.rs scans
-d-conv2d real open
+  test: crates/frugl-train/tests/rewrites/grads.rs d_solve
+d-conv2d real shapes
   code: crates/frugl-autodiff/src/rules.rs vjp
-  test: crates/frugl-autodiff/tests/rules.rs conv2d
-d-gather-into real open
+  test: crates/frugl-train/tests/rewrites/grads.rs d_conv2d
+d-gather-into real shapes
   code: crates/frugl-autodiff/src/sweep.rs sweep
-  test: crates/frugl-autodiff/tests/rules.rs gather_and_scatter_add
-d-many-readers real open
+  test: crates/frugl-train/tests/rewrites/grads.rs d_gather_into
+d-many-readers real shapes
   code: crates/frugl-autodiff/src/sweep.rs sweep accumulate
-  test: crates/frugl-autodiff/tests/rules.rs gradients_of_several_consumers_are_summed
+  test: crates/frugl-train/tests/rewrites/grads.rs d_many_readers
 
 # ---- Functions that rewrite nothing: they look, choose, check, print or pass on
 
@@ -585,3 +695,17 @@ no-rewrite
   code: crates/frugl-codegen-c/src/emit.rs parts sources
   code: crates/frugl-codegen-c/src/emit.rs step_signature step_typed step_v tables uses_of_access
   code: crates/frugl-train/src/replies.rs most positions_of
+  code: crates/frugl-train/src/short.rs add_short_steps compile_flops lengths_of
+  code: crates/frugl-codegen-cuda/src/gemv.rs fits sorts
+  code: crates/frugl-plan/src/order.rs attention
+  code: crates/frugl-codegen-c/src/chip.rs aligned
+  code: crates/frugl-plan/src/verify.rs verify_for
+  code: crates/frugl-sched/src/schedule.rs align
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bits frugl_cpus frugl_default_threads
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_float frugl_index frugl_min frugl_parallel
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in frugl_pool frugl_pool_stop
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads frugl_publish frugl_random
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_replace frugl_rng frugl_rng_f64 frugl_rng_normal
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rng_seed frugl_rows_fn frugl_save
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info frugl_turn frugl_walk frugl_work
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_worker_main
