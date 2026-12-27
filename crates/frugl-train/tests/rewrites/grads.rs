@@ -144,7 +144,8 @@ fn d_solve() {
     rule.end();
 }
 
-/// Images and filters of up to 3 by 3, with every stride that fits.
+/// Images and filters of up to 3 by 3 and random larger ones, with every
+/// stride that fits.
 #[test]
 fn d_conv2d() {
     let mut rule = Rule::new("d-conv2d");
@@ -159,7 +160,7 @@ fn d_conv2d() {
         })
     };
     for (n, o, c) in [(1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2), (2, 2, 2)] {
-        for s in shapes(4) {
+        for s in shapes(4).chain(larger(4, 40)) {
             let &[h, w, kh, kw] = &s[..] else {
                 unreachable!()
             };
@@ -248,6 +249,18 @@ fn d_many_readers() {
     grow(&b, &leaves, 4, &mut |b, y| {
         rule.grads(b, &[y], how(1), acts, other_sum);
     });
+    // Random larger ones.
+    for seed in 0..60u64 {
+        let mut b = b.clone();
+        let mut nodes = leaves.to_vec();
+        for k in 0..6 + seed % 7 {
+            let pick = |of| crate::term::mix(seed * 40 + k, of) as usize;
+            let args = [1, 2].map(|of| nodes[pick(of) % nodes.len()]);
+            let op = [BinaryOp::Add, BinaryOp::Add, BinaryOp::Mul][pick(3) % 3];
+            nodes.push(b.op(Op::Binary(op), &args));
+        }
+        rule.grads(&b, &nodes[nodes.len() - 1..], how(1), acts, other_sum);
+    }
     // Two nodes read one param.
     let more = [&leaves[..], &[b.op(Op::Param(0), &[])]].concat();
     grow(&b, &more, 3, &mut |b, y| {
