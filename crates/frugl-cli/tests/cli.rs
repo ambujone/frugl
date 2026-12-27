@@ -6020,7 +6020,7 @@ curl -sS --noproxy '*' "${OPENAI_BASE_URL%%/run/*}/run/0/v1/chat/completions" -d
     let out = run("long.frugl", &["--backend", "interp", "--f32"]);
     let e = String::from_utf8(out.stderr).unwrap();
     let refused = "no run of the agent command `sh long.sh` got a reply, as frugl refused the \
-                   requests: the messages take ";
+                   requests: This model's maximum context length is ";
     assert!(e.contains(refused), "{e}");
     // A run does not save over the agent.
     let out = run("agent.frugl", &["--save", &path("agent.sh")]);
