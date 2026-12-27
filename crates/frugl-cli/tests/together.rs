@@ -201,6 +201,40 @@ fn the_run_goes_on_if_one_is_killed() {
     }
 }
 
+/// The command that `frugl status` gives for a killed run names the cut that
+/// the computers agreed on, so it makes the steps of the long run.
+#[test]
+fn a_killed_run_goes_on_with_its_parts() {
+    if !have_cc() {
+        return;
+    }
+    let (a, b) = (Folder::new("l"), Folder::new("m"));
+    let args = ["--steps", "600", "--save", "m.ck", "--save-every", "0.0001"];
+    let hosts = [&args[..], &["--host", "--parts", "3,1"]].concat();
+    let (mut first, out, to) = host(a.train(&hosts));
+    let joins = [&args[..], &["--join", &to]].concat();
+    let mut second = b.train(&joins).spawn().unwrap();
+    let mut other = BufReader::new(second.stdout.take().unwrap());
+    until_step(&mut other, "saved step");
+    for child in [&mut second, &mut first] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    drain(out);
+    let frugl = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        let out = c.current_dir(&b.0).args(args).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let said = frugl(&["status", "m.ck"]);
+    let (_, on) = said.split_once(": frugl train ").expect(&said);
+    let on: Vec<&str> = on.lines().next().unwrap().split(' ').collect();
+    // To step 600, as the command says.
+    frugl(&[&["train"], &on[..]].concat());
+    let one = alone(&a, &["--steps", "600", "--parts", "3,1"]);
+    assert!(b.file("m.ck") == one, "{said}");
+}
+
 /// The way from one computer to the other breaks in the middle of the run.
 /// Both see it and both go on.
 #[test]
