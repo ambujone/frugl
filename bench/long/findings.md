@@ -1,7 +1,8 @@
 # 100-page documents for a 4B model on one T4: findings
 
-STOP. By the count a step of 32,000 tokens needs at least 47 GiB, where 14.5 were allowed, and
-212 s, where 90 were allowed. That is with a perfect attention kernel. All three parts of
+STOP. The smallest plan of a step of 32,000 tokens takes 47 GiB, where 14.5 were allowed. By
+the count the step takes 212 s, where 90 were allowed. Both are with a perfect attention
+kernel. All three parts of
 mark 1 in [marks.md](marks.md) are missed, so the kernel was not built and frugl does not
 train this model on 100-page documents on one T4.
 
