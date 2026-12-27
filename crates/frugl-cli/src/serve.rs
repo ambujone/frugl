@@ -1597,17 +1597,27 @@ impl Logprobs {
 /// The content and the tool calls of the reply `text` of the `n`th
 /// request, which reads calls of the `tools` if it gives any. A reply whose tool
 /// calls `template` cannot read is all content, as a client can still
-/// show it, and the output says so for request `n`.
+/// show it, and the output says so for request `n`. If the reply was `cut`, the
+/// call that it did not finish is left out: half a call can do harm.
 fn reply_of(
     template: &Template,
     text: &str,
     tools: &[String],
     n: Option<usize>,
+    cut: bool,
 ) -> (String, Vec<ToolCall>) {
     if tools.is_empty() {
         return (text.to_string(), Vec::new());
     }
-    match template.read_reply(text, tools) {
+    let read = template.read_reply(text, tools);
+    let whole = (read.as_ref()).is_ok_and(|m| !m.tool_calls.is_empty());
+    if let (true, Some(before)) = (cut && !whole, template.before_cut(text, tools)) {
+        if let Some(n) = n {
+            eprintln!("request {n}: the reply ran out of tokens in a tool call, left out");
+        }
+        return reply_of(template, before, tools, n, false);
+    }
+    match read {
         Ok(m) => (m.content, m.tool_calls),
         Err(e) => {
             if let Some(n) = n {
@@ -2208,9 +2218,10 @@ impl Call<'_> {
         text.finish();
         let r = &self.request;
         let said = self.run.is_none().then_some(n);
-        let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said);
+        let cut = end != End::Stop && text.hit.is_none();
+        let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said, cut);
         // The tokens of a stop string or of tool calls are not content.
-        if text.hit.is_some() || !calls.is_empty() {
+        if text.hit.is_some() || content_text.len() < text.text.len() {
             self.logprobs.tokens.retain(|t| t.0 < content_text.len());
         }
         let finish = match (calls.is_empty(), text.hit.is_some(), end) {
@@ -4009,9 +4020,20 @@ mod tests {
 
         // A call that the model would write wrong is still one of a tool.
         let bad = "<tool_call>\n{\"city\": 1}\n</tool_call>";
-        let out = answer_with(&model, &mut context, &mut read, &stream, bad);
+        let forced = stream.replacen('{', r#"{"tool_choice": "required", "#, 1);
+        let out = answer_with(&model, &mut context, &mut read, &forced, bad);
         assert_eq!(streamed(&out), (vec![], "tool_calls".to_string()));
         assert!(out.contains(r#""name":"get_weather""#), "{out}");
+        // Half a call is none, and the client gets to know why.
+        for part in ["Hm.\n<tool_call>\n{\"name\": \"get", "Hm.\n<tool_ca"] {
+            let n = tk.encoder().encode(part).unwrap().len();
+            let short = stream.replace(r#""max_tokens": 200"#, &format!(r#""max_tokens": {n}"#));
+            let whole = format!("{part}ll>x");
+            let out = answer_with(&model, &mut context, &mut read, &short, &whole);
+            let (content, finish) = streamed(&out);
+            assert_eq!((&content.concat()[..], &finish[..]), ("Hm.", "length"));
+            assert!(!out.contains(r#""tool_calls":"#), "{out}");
+        }
         // Without tools the model's text is all content.
         let none = format!(r#"{{"messages": [{ask}], "tools": [{tool}], "tool_choice": "none"}}"#);
         let out = answer_with(&model, &mut context, &mut read, &none, call);
@@ -4353,13 +4375,13 @@ mod tests {
         let out = answer_with(&model, &mut context, &mut read, &none, "No.");
         assert!(out.starts_with("HTTP/1.1 400"), "{out}");
         assert!(out.contains(r#""param":"tools""#), "{out}");
-        let long = format.replace(r#""type": "string""#, r#""type": "string", "maxLength": 3"#);
+        let long = format.replace(
+            r#""type": "string""#,
+            r#""type": "string", "format": "date""#,
+        );
         let out = answer_with(&model, &mut context, &mut read, &body(&long), "No.");
         assert!(out.starts_with("HTTP/1.1 400"), "{out}");
-        assert!(
-            out.contains("the property city: `maxLength` is not"),
-            "{out}"
-        );
+        assert!(out.contains("the property city: `format` is not"), "{out}");
         assert!(out.contains(r#""param":"response_format""#), "{out}");
     }
 
