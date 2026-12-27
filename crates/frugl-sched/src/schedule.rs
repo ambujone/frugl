@@ -1484,6 +1484,7 @@ pub fn values(g: &Graph, target: Target) -> Values {
                 | Op::CausalMask { .. } => !fused,
                 Op::Gather { .. } => !picked,
                 Op::Iota { .. }
+                | Op::Random { .. }
                 | Op::Concat { .. }
                 | Op::MatMul { .. }
                 | Op::DecayMul { .. }
@@ -2591,6 +2592,9 @@ impl Sched<'_> {
                 }
                 ew_view(self.compute(&f, ty, &src, label(), name()))
             }
+            Op::StopGradient => {
+                unreachable!("autodiff and `eval_mode` make each stop_gradient a reshape")
+            }
             Op::Reshape => match arg(0) {
                 Val::Const(c) => Val::Const(c),
                 Val::Fused(f) => {
@@ -3042,6 +3046,29 @@ impl Sched<'_> {
                 }
                 self.push(&src, label(), KernelBody::Loop(lb.finish(outer, true)));
                 ew_view(out)
+            }
+            Op::Random { seed } => {
+                let (step, run, seed, rank) = (arg(0), arg(1), *seed, ty.rank());
+                let strides = contiguous(&ty.shape);
+                ew_view(self.ew(&src, label(), name(), ty, |lb| {
+                    let mut int = |v: &Val| {
+                        let f = lb.load(v, DType::F32, |_| vec![0; rank]);
+                        lb.def(DType::I32, Inst::Cast(f))
+                    };
+                    let (step, run) = (int(&step), int(&run));
+                    let bits = lb.def(
+                        DType::I32,
+                        Inst::Random {
+                            seed,
+                            run,
+                            step,
+                            strides,
+                        },
+                    );
+                    let f = lb.def(out_dt, Inst::Cast(bits));
+                    let unit = lb.def(out_dt, Inst::Const(1.0 / (1u32 << 24) as f64));
+                    lb.bin(BinaryOp::Mul, f, unit)
+                }))
             }
             Op::Dropout { p, seed } => {
                 let (x, xd, step, run) = (arg(0), aty(0).dtype, arg(1), arg(2));
