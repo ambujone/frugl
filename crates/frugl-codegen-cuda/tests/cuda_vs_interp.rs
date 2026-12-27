@@ -1124,6 +1124,9 @@ fn gemms_widen_into_memory_outside_the_arena() {
                   output y = %y\n\
                   output g = %g\n";
     assert_eq!(bytes(shared, Widen::F16Step), (2 << 22) + 20);
+    // A slice has a multiple of 8 rows: 1632 of the 1638 that fit.
+    let odd = shared.replace("2048", "2560");
+    assert_eq!(bytes(&odd, Widen::F16Step), 2 * 1632 * 2560 + 20);
     // Sorted rows take room for a matrix, themselves, the rows of C and
     // their order. A step keeps those of the q8 matrix in f32.
     let sorted = include_str!("graphs/sorted.fgir");
@@ -1135,24 +1138,25 @@ fn gemms_widen_into_memory_outside_the_arena() {
 }
 
 /// A frozen B that is widened in several slices, as stored and transposed,
-/// for an activation that a kernel stored in f16.
+/// for an activation that a kernel stored in f16. A slice holds 1152 of the
+/// 1159 rows that fit.
 #[test]
 fn a_shared_activation_multiplies_slices_of_b() {
-    let src = "param f: q4[2112,4096] = normal(0.02)\n\
-               param d: f32[4096,2] = normal(0.02)\n\
+    let src = "param f: q4[2112,3616] = normal(0.02)\n\
+               param d: f32[3616,2] = normal(0.02)\n\
                param e: f32[2112,2] = normal(0.02)\n\
-               input x: f32[9,4096]\n\
+               input x: f32[9,3616]\n\
                input z: f32[9,2112]\n\
-               %f = param(f) : q4[2112,4096]\n\
-               %d = param(d) : f32[4096,2]\n\
+               %f = param(f) : q4[2112,3616]\n\
+               %d = param(d) : f32[3616,2]\n\
                %e = param(e) : f32[2112,2]\n\
-               %x = input(x) : f32[9,4096]\n\
+               %x = input(x) : f32[9,3616]\n\
                %z = input(z) : f32[9,2112]\n\
-               %w = cast(%f) : f32[2112,4096]\n\
-               %hx = exp(%x) : f32[9,4096]\n\
+               %w = cast(%f) : f32[2112,3616]\n\
+               %hx = exp(%x) : f32[9,3616]\n\
                %hz = exp(%z) : f32[9,2112]\n\
                %y = matmul(%hx, %w, tb) : f32[9,2112]\n\
-               %v = matmul(%hz, %w) : f32[9,4096]\n\
+               %v = matmul(%hz, %w) : f32[9,3616]\n\
                %dx = matmul(%hx, %d) : f32[9,2]\n\
                %ez = matmul(%hz, %e) : f32[9,2]\n\
                %g = neg(%y) : f32[9,2112] loc(\"\", phase=bwd)\n\
