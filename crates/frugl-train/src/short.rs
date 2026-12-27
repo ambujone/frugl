@@ -57,12 +57,12 @@ const REPLY_PARTS: [usize; 5] = [2, 3, 4, 6, 8];
 ///
 /// With GCC on a Xeon of 4 cores, which runs 0.2 TFLOP a second, a LoRA step of
 /// 31,000 nodes takes 2.2 s and a full step of 16,000 nodes 0.6 s. A CPU may
-/// run a few times as many operations meanwhile. Only the steps of GRPO, with
-/// `grpo`, go by that: a step for short rows can store other activations in
-/// bf16 than the step of `T` tokens, so another choice changes a run on chats.
-fn compile_flops(target: Target, grpo: bool) -> f64 {
+/// run a few times as many operations meanwhile. Only a step with `same`
+/// numbers goes by that: where the plan stores activations in bf16, a step for
+/// short rows can store others than the step of `T` tokens.
+fn compile_flops(target: Target, same: bool) -> f64 {
     match target {
-        Target::Cpu if grpo && !cfg!(target_os = "macos") => 5e7,
+        Target::Cpu if same && !cfg!(target_os = "macos") => 5e7,
         Target::Cpu => 5e8,
         Target::Gpu => 1e8,
         Target::Cuda | Target::CudaF16 { .. } => 5e9,
@@ -138,7 +138,8 @@ impl Trainer {
             return Err("the program has no training step".into());
         };
         let (template, groups) = crate::templates(opt);
-        let compile = compile_flops(fit.target, self.grpo.is_some()) * self.step.nodes.len() as f64;
+        let same = self.grpo.is_some() || fit.lowered.is_none();
+        let compile = compile_flops(fit.target, same) * self.step.nodes.len() as f64;
         let runs = steps as f64 * self.accumulate as f64;
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
@@ -176,10 +177,12 @@ impl Trainer {
                 .counting(more)
                 .first(Some(arena + freed), allow);
             // Which activations a step stores in bf16 depends on its plan, so
-            // a GRPO step that stores any would train on other numbers than
-            // the step of `T` tokens.
-            let exact =
-                |f: &Fit| self.grpo.is_none() || fit.lowered.is_none() && f.lowered.is_none();
+            // a step that stores any would train on other numbers than a step
+            // of `T` tokens that stores none, and with GRPO than any.
+            let exact = |f: &Fit| match &fit.lowered {
+                Some(_) => self.grpo.is_none(),
+                None => f.lowered.is_none(),
+            };
             let fits = |f: &Fit| {
                 let g = self.batch_part(&f.graph, f.target)?;
                 let plan = prepare_waiting(&g, f.target, waiting, room);
