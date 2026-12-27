@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Get a program to fine-tune Flint 1.1 with LoRA from one `frugl new` and see the plan for your card before the download of 22.9 GB: 6.97 GiB on the GPU for a conversation of 1,024 tokens. No GPU has run it yet. The [guide](docs/guide.md#flint) has the commands.
 - `frugl serve` reads as many pictures as you send without filling your NVIDIA GPU: 28 receipts took 228 MiB that it never gave back and now take none.
 - `frugl chat` answers with a Qwen3.5 model on a T4. It stopped with "too many resources requested for launch".
 - Train one model on two computers: add `--host` on one and run the line it prints on the other. Both end with the same file. If one leaves, the other goes on alone from the same step. The [guide](docs/train-on-two-computers.md) has the commands.
