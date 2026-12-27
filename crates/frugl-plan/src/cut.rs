@@ -40,32 +40,20 @@ pub enum Tier {
 /// group of [`Tier::Worth`] a value kept costs its bytes times the price and
 /// a node recomputed costs its FLOPs, so the cut weighs memory against work.
 pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
+    choose_apart(g, tier, &[])
+}
+
+/// As [`choose`], where a group never recomputes the values that `stops`
+/// marks. What lies between two stops is then recomputed alone.
+pub(crate) fn choose_apart(
+    g: &Graph,
+    tier: impl Fn(Option<u16>) -> Tier,
+    stops: &[bool],
+) -> Vec<bool> {
     let fwd = forward(g);
     let n = g.nodes.len();
     let group = |i: usize| g.nodes[i].origin.layer;
-    // Values read across groups or by outputs and updates, and values the
-    // rest of the step reads.
-    let mut exit = vec![false; n];
-    let mut needed = vec![false; n];
-    for (i, node) in g.nodes.iter().enumerate() {
-        for a in &node.args {
-            let a = a.index();
-            if !fwd[i] {
-                needed[a] |= fwd[a];
-            } else if group(a) != group(i) {
-                exit[a] = true;
-            }
-        }
-    }
-    for v in g
-        .outputs
-        .iter()
-        .map(|o| o.node)
-        .chain(g.updates.iter().map(|u| u.value))
-    {
-        exit[v.index()] = true;
-        needed[v.index()] |= fwd[v.index()];
-    }
+    let Reads { exit, needed } = reads(g, &fwd);
 
     // The forward pass comes first, so the net needs no other nodes.
     let ends = fwd.iter().rposition(|&f| f).map_or(0, |i| i + 1);
@@ -78,7 +66,8 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
             net.edge(src, vin(i), INF);
         } else {
             let t = tier(group(i));
-            let pinned = exit[i] || t == Tier::Keep || (t == Tier::Cheap && is_costly(&node.op));
+            let stop = exit[i] || stops.get(i) == Some(&true);
+            let pinned = stop || t == Tier::Keep || (t == Tier::Cheap && is_costly(&node.op));
             let price = match t {
                 Tier::Worth(price) => Some(price),
                 _ => None,
@@ -109,6 +98,35 @@ pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
             fwd[i] && side[vin(i)] && !is_given(g, &g.nodes[i]) && tier(group(i)) != Tier::Keep
         })
         .collect()
+}
+
+/// Who reads the values of the forward pass.
+struct Reads {
+    /// Values that another group, an output or an update reads.
+    exit: Vec<bool>,
+    /// Values that the rest of the step reads.
+    needed: Vec<bool>,
+}
+
+fn reads(g: &Graph, fwd: &[bool]) -> Reads {
+    let mut exit = vec![false; g.nodes.len()];
+    let mut needed = exit.clone();
+    for (i, node) in g.nodes.iter().enumerate() {
+        for a in &node.args {
+            let a = a.index();
+            if !fwd[i] {
+                needed[a] |= fwd[a];
+            } else if g.nodes[a].origin.layer != node.origin.layer {
+                exit[a] = true;
+            }
+        }
+    }
+    let outputs = g.outputs.iter().map(|o| o.node);
+    for v in outputs.chain(g.updates.iter().map(|u| u.value)) {
+        exit[v.index()] = true;
+        needed[v.index()] |= fwd[v.index()];
+    }
+    Reads { exit, needed }
 }
 
 const INF: u64 = u64::MAX / 4;
