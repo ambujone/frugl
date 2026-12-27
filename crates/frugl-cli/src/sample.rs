@@ -66,7 +66,7 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     let s = o.sampling(&t, tokens);
     t.check_sampling(&s)?;
-    if let Err(e) = &t.kv {
+    if let (Err(e), None) = (&t.kv, t.draft) {
         eprintln!(
             "note: this model has no KV cache, so every token runs the whole forward model: {e}"
         );
