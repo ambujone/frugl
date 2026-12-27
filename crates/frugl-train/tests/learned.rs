@@ -411,7 +411,7 @@ fn old_lora_params_under_their_own_names_are_refused() {
         .map(|p| frugl_train::safetensors::Out {
             name: p.name.clone(),
             shape: p.shape.clone(),
-            data: Box::new(move || p.data.to_f32()),
+            data: Box::new(move || Ok(p.data.to_f32())),
         })
         .collect();
     assert_eq!(lora.len(), 4);
