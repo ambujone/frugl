@@ -44,8 +44,9 @@ examples/redact/run.sh letters.csv    # your own rules, with about 2,200 rows
 
 ## Read receipts
 
-**154 of 187 new receipts fully right and 2 before the training.** Each item with its count and
-price and the total have to be right. Check all 187 answers yourself on your computer:
+**154 of 187 new receipts fully right. Before the training it got 2, or 87 with the best prompt.**
+Each item with its count and price and the total have to be right. Check all 187 answers yourself on
+your computer:
 
 ```sh
 python3 examples/jobs/score.py receipt --check    # a second
@@ -57,8 +58,8 @@ numbers from company reports.
 
 ## Answer support chats
 
-**314 of 400 new chats with the next step and every detail right and 42 before the training.** You
-give your old chats and get an AI that knows what your team does next.
+**314 of 400 new chats with the next step and every detail right. Before the training it got 42, or
+190 with the best prompt.** You give your old chats and get an AI that knows what your team does next.
 
 ```sh
 examples/support/run.sh look           # check all 400 answers yourself, in a minute
