@@ -3491,23 +3491,23 @@ Qwen 4, Nemotron 3 or Granite 4.2, a request may give `tools`, and its messages
 may hold the replies that called tools and the results of the tools, with the
 role `tool`. A reply that calls tools comes back as OpenAI's `tool_calls`, with
 `finish_reason` `"tool_calls"`, and `content` null when the model wrote nothing
-before the calls. Text that the model wrote after a call is left out, because it
-wrote that text before it saw what the tool returned. A stream sends the calls
-in one chunk once the reply ends. Every call names one of your tools and has
-arguments that match its `parameters`, kept to in the same way as a
+before the calls. Text that the model wrote after a call is left out, because
+it wrote that text before it saw what the tool returned. A stream sends the
+calls in one chunk once the reply ends. Every call names one of your tools and
+has arguments that match its `parameters`, kept to in the same way as a
 `response_format`, also to `minLength`, `maxLength`, `pattern`, `minItems` and
-`maxItems`. A call that the reply has no room to finish is left out, so your app
-never runs half a call. If it was the only call and `max_tokens` ended it,
-`finish_reason` is `"length"`. If the context is full, the client gets an error
-with the code `context_length_exceeded` and can make the conversation shorter.
-With `tool_choice` `"auto"` the model chooses whether to call a tool.
-`"required"` makes the reply one call. `{"type": "function", "function":
-{"name": "NAME"}}` makes it a call of that tool. `"none"` leaves the tools out
-of the prompt. `"parallel_tool_calls": false` allows at most one call. A tool
-may have rules outside the list above, and its calls keep to the rest of its
-`parameters`. Set `"strict": true` in the tool to get an error that names such a
-rule instead. With other models a request with tools gets a 400 error that says
-so.
+`maxItems`. A call that the reply has no room to finish is left out, so your
+app never runs half a call. The calls before it come as usual. If it was the
+only call and `max_tokens` ended it, `finish_reason` is `"length"`. If the
+context is full, the client gets an error with the code
+`context_length_exceeded` and can make the conversation shorter. With
+`tool_choice` `"auto"` the model chooses whether to call a tool. `"required"`
+makes the reply one call. `{"type": "function", "function": {"name": "NAME"}}`
+makes it a call of that tool. `"none"` leaves the tools out of the prompt.
+`"parallel_tool_calls": false` allows at most one call. A tool may have rules
+outside the list above, and its calls keep to the rest of its `parameters`. Set
+`"strict": true` in the tool to get an error that names such a rule instead.
+With other models a request with tools gets a 400 error that says so.
 
 frugl keeps the conversation of the last request in the KV cache. With
 `--rows` each row also keeps its last one. A request that joins others takes
