@@ -74,8 +74,9 @@ const DIGITS: usize = 18;
 /// The most values in a schema, with the lists and objects around them.
 const MAX_PARTS: usize = 1 << 14;
 
-/// The most states of an automaton.
+/// The most states of an automaton, and the most steps between them.
 pub(crate) const MAX_STATES: usize = 1 << 18;
+pub(crate) const MAX_STEPS: usize = 1 << 20;
 
 const CALL: &str = "<tool_call>";
 /// How a call starts in tags, after [`CALL`] and a newline.
@@ -110,20 +111,45 @@ pub struct Shape {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub(crate) struct Automaton {
     pub states: Vec<State>,
+    /// The steps of all states, as a list for each would take many times the
+    /// memory.
+    pub steps: Vec<Step>,
     /// How many states were built and are not among them.
     pub lost: usize,
 }
 
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct State {
-    /// The states that the bytes from the first to the second lead to.
-    pub bytes: Vec<(u8, u8, u32)>,
-    /// The states that no byte leads to.
-    pub skips: Vec<u32>,
+    /// The last step from here, or [`NONE`].
+    step: u32,
     /// Whether the reply may end here.
     pub ends: bool,
     /// Whether the reply is free text here, which may have special tokens.
     pub free: bool,
+}
+
+/// No step.
+const NONE: u32 = u32::MAX;
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            step: NONE,
+            ends: false,
+            free: false,
+        }
+    }
+}
+
+/// A step to the state `to` with a byte from `first` to `last`, or with none if
+/// `first` is above `last`.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Step {
+    first: u8,
+    last: u8,
+    to: u32,
+    /// The step from the same state that was added before this one.
+    before: u32,
 }
 
 /// What to do with the parts of a schema that frugl does not know.
@@ -257,7 +283,7 @@ impl Automaton {
             // The states built for tools that were too large, which takes time.
             let mut spent = 0;
             for (f, name, at) in calls {
-                let size = a.states.len();
+                let size = a.size();
                 if strict(f) || spent <= MAX_STATES {
                     match a.arguments(at, template, f) {
                         Ok(end) => {
@@ -268,7 +294,7 @@ impl Automaton {
                         Err(_) => {}
                     }
                 }
-                spent += a.states.len() - size;
+                spent += a.states.len() - size.0;
                 a.back_to(size);
                 a.states[at as usize] = State::default();
                 a.skip(at, any);
@@ -280,6 +306,8 @@ impl Automaton {
         } else if shape.schema.is_none() {
             return Ok(None);
         }
+        a.states.shrink_to_fit();
+        a.steps.shrink_to_fit();
         Ok(Some(a))
     }
 
@@ -289,16 +317,48 @@ impl Automaton {
 
     /// Says so if `more` states are too many.
     fn takes(&self, more: usize) -> Result<(), String> {
-        match self.states.len().saturating_add(more) > MAX_STATES {
+        let states = self.states.len().saturating_add(more);
+        match states > MAX_STATES || self.steps.len() > MAX_STEPS {
             true => Err("the schema is too large".into()),
             false => Ok(()),
         }
     }
 
-    /// Forgets all but the first `size` states.
-    pub(crate) fn back_to(&mut self, size: usize) {
-        self.lost += self.states.len() - size;
-        self.states.truncate(size);
+    /// How many states and steps it has, for [`Automaton::back_to`].
+    pub(crate) fn size(&self) -> (usize, usize) {
+        (self.states.len(), self.steps.len())
+    }
+
+    /// Forgets what was built since it had this [`Automaton::size`]. A state
+    /// from before that has new steps has to be made new.
+    pub(crate) fn back_to(&mut self, (states, steps): (usize, usize)) {
+        self.lost += self.states.len() - states;
+        self.states.truncate(states);
+        self.steps.truncate(steps);
+    }
+
+    /// The bytes that it takes.
+    pub(crate) fn memory(&self) -> usize {
+        size_of::<State>() * self.states.capacity() + size_of::<Step>() * self.steps.capacity()
+    }
+
+    fn steps(&self, from: u32) -> impl Iterator<Item = &Step> {
+        let step = |i: u32| self.steps.get(i as usize);
+        std::iter::successors(step(self.states[from as usize].step), move |s| {
+            step(s.before)
+        })
+    }
+
+    /// The states that no byte leads to from `from`.
+    pub(crate) fn skips(&self, from: u32) -> impl Iterator<Item = u32> {
+        self.steps(from).filter(|s| s.first > s.last).map(|s| s.to)
+    }
+
+    /// The states that the bytes from the first to the second lead to from
+    /// `from`.
+    pub(crate) fn bytes(&self, from: u32) -> impl Iterator<Item = (u8, u8, u32)> {
+        let steps = self.steps(from).filter(|s| s.first <= s.last);
+        steps.map(|s| (s.first, s.last, s.to))
     }
 
     pub(crate) fn state(&mut self) -> u32 {
@@ -307,11 +367,18 @@ impl Automaton {
     }
 
     pub(crate) fn skip(&mut self, from: u32, to: u32) {
-        self.states[from as usize].skips.push(to);
+        self.byte(from, 1, 0, to);
     }
 
     pub(crate) fn byte(&mut self, from: u32, first: u8, last: u8, to: u32) {
-        self.states[from as usize].bytes.push((first, last, to));
+        let at = &mut self.states[from as usize].step;
+        let before = std::mem::replace(at, self.steps.len() as u32);
+        self.steps.push(Step {
+            first,
+            last,
+            to,
+            before,
+        });
     }
 
     /// Reads `text` after `from`. Returns the state after it, as the
@@ -798,12 +865,12 @@ impl Automaton {
                     return self.array(from, schema, within, limits?);
                 }
                 // One with too many states takes any number of items.
-                let size = self.states.len();
                 let start = self.state();
+                let size = self.size();
                 let limits = limits.unwrap_or(any);
                 let mut end = self.array(start, schema, within, limits);
                 if end.is_err() && limits != any {
-                    self.back_to(size + 1);
+                    self.back_to(size);
                     self.states[start as usize] = State::default();
                     end = self.array(start, schema, within, any);
                 }
@@ -1334,7 +1401,7 @@ mod tests {
             let close = |mut at: Vec<u32>| {
                 let mut i = 0;
                 while i < at.len() {
-                    for &s in &self.states[at[i] as usize].skips {
+                    for s in self.skips(at[i]) {
                         if !at.contains(&s) {
                             at.push(s);
                         }
@@ -1345,7 +1412,7 @@ mod tests {
             };
             let mut at = close(vec![0]);
             for b in text.bytes() {
-                let to = at.iter().flat_map(|&s| &self.states[s as usize].bytes);
+                let to = at.iter().flat_map(|&s| self.bytes(s));
                 let to = to.filter(|t| (t.0..=t.1).contains(&b)).map(|t| t.2);
                 at = close(to.collect());
             }
@@ -1547,14 +1614,14 @@ mod tests {
             while let Some(s) = from.pop() {
                 if !all.contains(&s) {
                     all.push(s);
-                    from.extend(&a.states[s as usize].skips);
+                    from.extend(a.skips(s));
                 }
             }
             all
         }
         let reads = |a: &Automaton, text: &str| {
             let end = text.bytes().fold(skips(a, vec![0]), |at, b| {
-                let bytes = at.iter().flat_map(|&s| &a.states[s as usize].bytes);
+                let bytes = at.iter().flat_map(|&s| a.bytes(s));
                 let to = bytes.filter(|(first, last, _)| (first..=last).contains(&&b));
                 skips(a, to.map(|x| x.2).collect())
             });
