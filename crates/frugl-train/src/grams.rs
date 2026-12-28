@@ -14,7 +14,7 @@ use crate::safetensors::{SafeTensors, bf16_to_f32, f16_to_f32};
 use frugl_ir::Graph;
 use std::fs::File;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The input of a graph that reads n-gram embeddings, `f32[B, T, P]`.
 pub(crate) const INPUT: &str = "grams";
@@ -35,6 +35,9 @@ pub(crate) fn in_table(name: &str) -> bool {
     name.contains(PART)
 }
 
+/// The tokens that one thread reads at once.
+const TASK: usize = 16;
+
 /// The rows that one tensor holds.
 struct Shard {
     /// The first row.
@@ -47,7 +50,7 @@ struct Shard {
 
 /// The table of a model file and the numbers of its hash.
 pub(crate) struct Table {
-    files: Vec<File>,
+    files: Arc<Vec<File>>,
     shards: Vec<Shard>,
     /// The values of a row and the dtype they are stored in.
     dim: usize,
@@ -180,7 +183,7 @@ impl Table {
             ));
         }
         Ok(Table {
-            files: st.into_files(),
+            files: Arc::new(st.into_files()),
             shards,
             dim,
             dtype,
@@ -212,14 +215,18 @@ impl Table {
 
     /// Sets `out` to the embeddings of the tokens `text[from..]`.
     fn fill(&self, text: &[u32], from: usize, out: &mut [f32]) -> Result<(), String> {
-        /// The tokens that one thread reads at once.
-        const TASK: usize = 16;
         let failed = Mutex::new(Ok(()));
         let tasks = out.chunks_mut(TASK * self.channels()).enumerate();
         in_parallel(tasks, |(k, out)| {
-            let mut bytes = Vec::new();
+            let (mut bytes, first) = (Vec::new(), from + k * TASK);
+            // The disk reads them all at once, and not each after the last.
+            for p in first..first + out.len() / self.channels() {
+                for (file, at) in self.places(text, p) {
+                    crate::sys::read_soon(&self.files[file], at, self.row_bytes());
+                }
+            }
             for (i, out) in out.chunks_mut(self.channels()).enumerate() {
-                let rows = self.rows(text, from + k * TASK + i);
+                let rows = self.rows(text, first + i);
                 for (row, out) in rows.zip(out.chunks_mut(self.dim)) {
                     if let Err(e) = self.row(row, &mut bytes, out) {
                         *failed.lock().unwrap() = Err(e);
@@ -231,18 +238,53 @@ impl Table {
         failed.into_inner().unwrap()
     }
 
-    /// Reads row `row` into `out`.
-    fn row(&self, row: u64, bytes: &mut Vec<u8>, out: &mut [f32]) -> Result<(), String> {
-        let k = self.shards.partition_point(|s| s.first + s.rows <= row);
-        let s = &self.shards[k];
+    /// The bytes of a row in the file.
+    fn row_bytes(&self) -> usize {
         let size = match self.dtype.as_str() {
             "F32" => 4,
             "F8_E4M3" => 1,
             _ => 2,
         };
-        bytes.resize(self.dim * size, 0);
-        let at = s.at + (row - s.first) * bytes.len() as u64;
-        crate::sys::read_exact_at(&self.files[s.file], bytes, at).map_err(|e| {
+        self.dim * size
+    }
+
+    /// The file of row `row` and where in it the row starts.
+    fn place(&self, row: u64) -> (usize, u64) {
+        let k = self.shards.partition_point(|s| s.first + s.rows <= row);
+        let s = &self.shards[k];
+        (s.file, s.at + (row - s.first) * self.row_bytes() as u64)
+    }
+
+    /// The places of the rows of token `p` of `text`.
+    fn places(&self, text: &[u32], p: usize) -> impl Iterator<Item = (usize, u64)> {
+        self.rows(text, p).map(|row| self.place(row))
+    }
+
+    /// Asks the disk for the rows of the tokens `text[from..]` and returns at
+    /// once. A long prompt reads 16 rows of a few bytes for each token, all
+    /// over a table of 20 GB. The model computes its first tokens while the
+    /// rows of the later ones come.
+    fn read_ahead(&self, text: &[u32], from: usize) {
+        if text.len().saturating_sub(from) <= TASK {
+            return;
+        }
+        let places: Vec<_> = (from..text.len())
+            .flat_map(|p| self.places(text, p))
+            .collect();
+        let (files, bytes) = (self.files.clone(), self.row_bytes());
+        // Without the thread each call of the model asks for its own rows.
+        let _ = std::thread::Builder::new().spawn(move || {
+            for (file, at) in places {
+                crate::sys::read_soon(&files[file], at, bytes);
+            }
+        });
+    }
+
+    /// Reads row `row` into `out`.
+    fn row(&self, row: u64, bytes: &mut Vec<u8>, out: &mut [f32]) -> Result<(), String> {
+        let (file, at) = self.place(row);
+        bytes.resize(self.row_bytes(), 0);
+        crate::sys::read_exact_at(&self.files[file], bytes, at).map_err(|e| {
             format!(
                 "cannot read the table of n-gram embeddings: {}",
                 crate::io_message(&e)
@@ -300,10 +342,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Makes `tokens` the text.
-    pub fn window(&mut self, tokens: &[u32]) {
+    /// Makes `tokens` the text, of which the model reads those from token
+    /// `from` on next.
+    pub fn window(&mut self, tokens: &[u32], from: usize) {
         self.text.clear();
         self.text.extend(tokens);
+        self.table.read_ahead(&self.text, from);
     }
 
     /// Makes `token` the last one of the text, at position `pos`.

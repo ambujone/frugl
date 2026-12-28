@@ -220,6 +220,10 @@ pub unsafe fn unmap_file(ptr: *const u8, _bytes: usize) {
     unsafe { UnmapViewOfFile(ptr.cast()) };
 }
 
+/// Asks the system to bring bytes of a file into memory, which Windows has no
+/// call for.
+pub fn read_soon(_: &std::fs::File, _: u64, _: usize) {}
+
 /// Fills `buf` with the bytes of `file` from `offset` on.
 pub fn read_exact_at(
     file: &std::fs::File,
