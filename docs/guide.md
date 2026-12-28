@@ -2002,7 +2002,7 @@ error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not
   with --weights q8 it fits: 14.82 GiB
 ```
 
-A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.22 GiB with q4 weights and
+A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.28 GiB with q4 weights and
 `--budget 6.5GiB`:
 
 ```
@@ -2018,7 +2018,7 @@ CUDA itself. The run prints that `--budget`, so you can repeat it exactly. The
 command that goes on after a stop names it too. If it no longer fits, the run
 stops and says so.
 
-Qwen3-14B at batch 1x512 plans 6.98 GiB in all, with 2.93 GiB of weights in
+Qwen3-14B at batch 1x512 plans 6.96 GiB in all, with 2.82 GiB of weights in
 host memory:
 
 ```
@@ -5143,13 +5143,23 @@ matmuls, as with LoRA. Each has a scale of its own, so small and large
 activations fit. With enough tokens in a step the queries, keys, values and
 weights of attention are stored in f16 too. Its scores stay in f32.
 
+A LoRA step also keeps its other large values in f16, those of 65,536 numbers or
+more: the sums of the layers, the outputs of norms, MLPs and matmuls, and their
+gradients. So the GPU moves fewer bytes for each step and the plan is smaller:
+24.09 GiB for a rank-16 LoRA on Qwen3-0.6B at batch 2x2048, where frugl 0.5.15
+planned 27.40 GiB. The logits, the loss, the LoRA itself and the sums of the
+gradients stay in f32. The step multiplies the gradients by a scale and divides
+the sums by it. If a gradient does not fit f16, the step runs again on the same
+batch with half the scale. An activation above 65504 stops the step with an error
+before the model changes. `--matmul f32` keeps all these values in f32.
+
 To fine-tune on long texts, give a `--budget`. The planner then computes the
 scores of attention again in the backward pass instead of keeping them, and
 the kernels of attention run for some of the heads at a time. For a rank-16
 LoRA on Qwen3-0.6B at batch 2x2048, `frugl plan --backend cuda --weights f16`
-shows 26.89 GiB without a budget. With `--budget 13GiB` it plans 11.77 GiB
-for 6.3% more work. On Qwen3-8B with q4 weights at batch 4x512, `--budget 7GiB`
-plans a step of 7.48 GiB with what CUDA itself takes, for a GPU with 8 GB.
+shows 24.09 GiB without a budget. With `--budget 13GiB` it plans 11.65 GiB
+for 5.4% more work. On Qwen3-8B with q4 weights at batch 4x512, `--budget 7GiB`
+plans a step of 7.26 GiB with what CUDA itself takes, for a GPU with 8 GB.
 
 `frugl train --backend cuda` stores the frozen params in f16 unless
 `--weights` or a `store` clause for frozen params says otherwise. cuBLAS
@@ -5199,7 +5209,9 @@ a batch goes on, its GPU copies the sum of each gradient to host memory as
 soon as the batch no longer changes it, and the other GPUs add it to theirs.
 They add up the sums in the order of the batches, and then every GPU makes
 the same update. So `--devices 2` trains to the bit as `accumulate 2` on one
-GPU, with the same losses and the same checkpoint. With more
+GPU, with the same losses and the same checkpoint. The losses of a LoRA differ
+in their last digits, since one GPU keeps its large gradients in f16 and
+several keep them in f32. `--matmul f32` gives the same bits on both. With more
 than 8 GPUs the host adds up the sums. `--save`, `--load`, frozen params and
 LoRA work as on one GPU. A run that goes on from a checkpoint with `--load`
 takes as many batches a step as it is given, so give it the same `--devices`
@@ -5261,9 +5273,10 @@ frugl train moe.frugl --backend cuda --devices 2 --budget 13.5GiB --sample 0
 The two copies of this step take 32.24 GiB of host memory. On a computer with
 less than 42.99 GiB, such as a Kaggle notebook, `frugl train` splits the
 layers and `frugl plan` prints that split below the copies:
-13.71 GiB on GPU 0 with layers 0 to 24 and 13.71 GiB on GPU 1 with layers 25
-to 47, with what CUDA keeps for itself. This split trains to the bit as one GPU
-does, with the same losses and the same checkpoint. The checkpoint of a split
+13.78 GiB on GPU 0 with layers 0 to 24 and 13.95 GiB on GPU 1 with layers 25
+to 47, with what CUDA keeps for itself. With `--matmul f32` such a split trains
+to the bit as one GPU does, with the same losses and the same checkpoint. Without
+it the losses of a LoRA differ in their last digits. The checkpoint of a split
 loads on one GPU or on two. The losses can differ in their last digits with
 `allow store bf16 for activations` or `--matmul f16`, since a split may store
 other values in fewer bits than one GPU does. The same can happen if both GPUs
