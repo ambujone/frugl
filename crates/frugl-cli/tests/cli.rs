@@ -14689,6 +14689,44 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
             trained.contains("score it: frugl score out --image-tokens 80"),
             "{trained}"
         );
+        // The next version keeps each picture on its side and learns no refused
+        // answer. Its page and the last version read the pictures too.
+        let mut more = "file,total,shop,Accepted\n".to_string();
+        for line in table.lines().skip(1) {
+            let c: Vec<&str> = line.split(',').collect();
+            more += &format!("{},{},{},yes\n", c[1], c[0], c[2]);
+        }
+        for i in 20..26 {
+            let name = format!("may/{i}.png");
+            std::fs::copy(from.join("photo.png"), pages.join(&name)).unwrap();
+            more += &format!("{name},{i}.50,Al's,{}\n", ["yes", "no"][i / 25]);
+        }
+        write("answers.csv", &more);
+        let next = "frugl new 'my pages' --job fields --model model --last out -o next --steps 1";
+        let said = paste(&dir, &format!("{next} --label total --label shop"));
+        assert!(said.contains("5 rows are new since out: "), "{said}");
+        assert!(!said.contains("are not in this version"), "{said}");
+        let names = |out: &str, file: &str| -> Vec<String> {
+            let text = std::fs::read_to_string(dir.join(out).join(file)).unwrap();
+            let part = |l: &str| l.split_once("pictures/").unwrap().1.to_string();
+            let name = |l: &str| part(l).split('"').next().unwrap().to_string();
+            text.lines().map(name).collect()
+        };
+        for file in ["train.jsonl", "val.jsonl"] {
+            let new = names("next", file);
+            assert!(names("out", file).iter().all(|n| new.contains(n)), "{file}");
+            assert!(!new.contains(&"may/25.png".into()), "{file}");
+        }
+        paste(&dir, "frugl train next --steps 1");
+        let score = "frugl score next --last out --no-untrained --page page.html";
+        let scored = paste(&dir, score);
+        assert!(
+            scored.contains("Next to the last version in out: 0 of "),
+            "{scored}"
+        );
+        assert!(!scored.contains("One of the two versions"), "{scored}");
+        let page = std::fs::read_to_string(dir.join("page.html")).unwrap();
+        assert!(page.contains("pictures/may/"), "{page}");
         // These read only texts.
         std::fs::write(dir.join("new.txt"), "a text\n").unwrap();
         for (args, want) in [
