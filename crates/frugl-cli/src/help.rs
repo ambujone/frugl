@@ -439,7 +439,10 @@ options for train:
                                loss `val` if the step was evaluated (else
                                null) and the `seconds` since the run
                                started. Step 0 is the model before
-                               training and has no loss
+                               training and has no loss. A step with a
+                               reward also has its mean `reward`, the mean
+                               `reply_tokens` and the seconds of `writing`
+                               and `scoring` the replies
   --budget SIZE                fit the step in SIZE (such as 1.5GiB, 2GB,
                                a byte count like 594304 or none)
                                instead of the train block's budget

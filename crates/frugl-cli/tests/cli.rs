@@ -6005,8 +6005,17 @@ fn train_with_a_reward_runs_grpo() {
     assert_eq!(interp[0], "step  loss     reward", "{text}");
     assert!(interp[2].ends_with("  val reward 0.7500"), "{text}");
     assert!(text.contains("the steps also wrote replies for "), "{text}");
-    let (_, c) = train("grpo.frugl", &["--backend", "c", "--portable-gemm"]);
+    let log = path("log.jsonl");
+    let (_, c) = train(
+        "grpo.frugl",
+        &["--backend", "c", "--portable-gemm", "--log", &log],
+    );
     assert_eq!(c, interp);
+    let log = std::fs::read_to_string(&log).unwrap();
+    let last = log.lines().last().unwrap();
+    for key in ["reward", "reply_tokens", "writing", "scoring"] {
+        assert!(last.contains(&format!("\"{key}\":")), "{log}");
+    }
     // The caches of all 64 replies take more than the smallest step. In its
     // budget a run draws fewer at once and gets the same ones, as the plan
     // says.
