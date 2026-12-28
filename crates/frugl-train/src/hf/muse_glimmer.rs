@@ -19,8 +19,8 @@
 use super::gemma3::{count, positive};
 use super::table;
 use super::{
-    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped, multiple,
-    pairs,
+    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, adapted_linear, comment,
+    grouped, multiple, pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -276,10 +276,7 @@ lm_head | f32[V, C] | std | lm_head.weight
     s += &adapted_block("MuseGlimmer", &params, &adapters);
 
     // Linear layer `t` of layer l on `x`.
-    let linear = |t: &str, x: &str| match adapters.iter().any(|a| a.0 == t) {
-        true => format!("{x} @ m.{t}_w[l].T + lora({x}, m.{t}_lora_a[l], m.{t}_lora_b[l])"),
-        false => format!("{x} @ m.{t}_w[l].T"),
-    };
+    let linear = |t: &str, x: &str| adapted_linear(&adapters, t, x, "l");
     s += &format!(
         r#"
 // RMSNorm without its weight.
