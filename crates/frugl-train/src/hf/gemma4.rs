@@ -20,7 +20,7 @@
 //! layers with those sizes.
 
 use super::gemma3::{count, flag, full_layers, positive};
-use super::{HEAD_PARAM, Param, multiple, on_layers, table};
+use super::{HEAD_PARAM, Param, multiple, on_layers, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
     grouped, lora_consts, lora_rate,
@@ -124,11 +124,7 @@ fn read(j: &Json) -> Result<Config, String> {
         None => [head, count(j, "global_head_dim", 512)?],
     };
     for (name, n) in ["head_dim", "global_head_dim"].iter().zip(head) {
-        if !n.is_multiple_of(2) {
-            return Err(format!(
-                "`{name}` is {n}. RoPE turns pairs of channels, so it needs an even number"
-            ));
-        }
+        pairs(&format!("`{name}` is"), n)?;
     }
     if j.get("hidden_activation")
         .is_some_and(|a| a.as_str() != Some("gelu_pytorch_tanh"))

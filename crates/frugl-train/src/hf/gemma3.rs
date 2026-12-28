@@ -16,7 +16,7 @@
 //! is linear RoPE scaling. Other RoPE scaling, logit soft-capping and
 //! bidirectional attention are refused.
 
-use super::{HEAD_PARAM, multiple, table};
+use super::{HEAD_PARAM, multiple, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
     model_block, not_quantized, qk_norm_lines, refused, train_block, usage,
@@ -182,11 +182,7 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         kv_heads,
     )?;
     let head = count(j, "head_dim", 256)?;
-    if head % 2 != 0 {
-        return Err(format!(
-            "`head_dim` is {head}. RoPE turns pairs of channels, so it needs an even number"
-        ));
-    }
+    pairs("`head_dim` is", head)?;
     if j.get("hidden_activation")
         .map_or(Some("gelu_pytorch_tanh"), Json::as_str)
         != Some("gelu_pytorch_tanh")
