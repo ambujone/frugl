@@ -82,3 +82,26 @@ At most 3 hours. The run stops at the first missed mark.
 | Median step of 512 tokens, after 2 to warm up | 17.2 s, which is 1.5 times 11.5 s |
 | Loss of the loaded model before training, against llama.cpp on the same tokens | 0.25 away |
 | Held-out loss after 50 steps | below the one before |
+
+### The loss in llama.cpp, measured on 2026-12-28 before the run
+
+`one_t4.py` makes two held-out rows of the chats of `examples/chat/val.jsonl`. Each fills a step of
+512 tokens. The Q8_0 file of the model has a loss of 2.7388 on the 230 tokens that count in the
+first and 2.6013 on the 254 of the second. The mean is **2.6701**. `reference.py` computed it on a
+CPU with llama-cpp-python 0.3.38.
+
+The method was checked on Qwen3-0.6B with the same rows, all measured on a CPU:
+
+| Qwen3-0.6B | Loss |
+|---|---|
+| llama.cpp, Q8_0 | 3.8681 |
+| frugl, bf16 | 3.8746 |
+| frugl, q8 | 3.8669 |
+| frugl, q4 | 3.6103 |
+
+So both compute the same thing. What q4 rounds off moves the loss of a model this small by 0.26.
+
+### What the run times first
+
+A T4 can tell the time of a step without the weights of the model. So the script times 3 steps
+with weights of zero before the download. The mark is the same 17.2 s and a miss ends the run.
