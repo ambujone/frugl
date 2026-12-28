@@ -28,6 +28,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Teach a 4B model on documents of about 20 pages: a LoRA step of Dory 2.0 4B on 8,192 tokens plans 13.83 GiB of GPU memory in place of 57.75 GiB. In a test of 7 steps on one T4 a step took 141.61 s and the GPU held 14,281 MiB at its peak. The loss was already low at the start, so the test shows that the step works and not what a model learns. When nothing else fits, frugl recomputes a short stretch of a layer at a time. What fitted before keeps its plan. The [guide](docs/guide.md#dory-20) has the commands.
 - Get answers from a dense model in q4 faster on an NVIDIA GPU: a Qwen3 model with 8 billion parameters wrote 38.8 tokens a second on a Tesla T4 in place of 27.8.
 - Draw 32 replies and train on them in 67.4 s a step with a 4B model in q4 on one T4: a run with a reward keeps the weights unpacked while it draws, as far as they fit in the memory of the training step. This is the time of a short check with replies of 140 tokens.
+- Give Qwen4-35B long documents on one 16 GB NVIDIA GPU: `frugl serve` now takes a context of 32,768 tokens, where 2,051 was the most. On a T4 it took 13.31 GiB. The answer to a first prompt of 13,563 tokens began after 95 s and that to the next request after 3.7 s.
 - Your model keeps a minus zero that `decay_solve` gives on a GPU. It became a plain zero there.
 
 ## 0.5.15 (2026-12-28)
