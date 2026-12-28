@@ -573,30 +573,21 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
             refused.push(*line);
             continue;
         }
-        let question = match cell(&cells[text]) {
-            Some(q) if !q.is_empty() => q,
-            Some(_) => {
-                problem(format!("the {asked} is empty"));
-                continue;
-            }
-            None => {
-                problem(not_text(&table.names[text], &cells[text]));
-                continue;
-            }
+        let full = |c: usize, what: &str| match cell(&cells[c]) {
+            Some(t) if !t.is_empty() => Ok(t),
+            Some(_) => Err(format!("the {what} is empty")),
+            None => Err(not_text(&table.names[c], &cells[c])),
         };
-        let answer = match o.job {
-            Job::Fields => fields(&names, labels.iter().map(|&c| &cells[c])),
-            _ => match cell(&cells[labels[0]]) {
-                Some(a) if !a.is_empty() => a,
-                Some(_) => {
-                    problem(format!("the {given} is empty"));
-                    continue;
-                }
-                None => {
-                    problem(not_text(names[0], &cells[labels[0]]));
-                    continue;
-                }
-            },
+        let read = full(text, asked).and_then(|question| match o.job {
+            Job::Fields => Ok((question, fields(&names, labels.iter().map(|&c| &cells[c])))),
+            _ => Ok((question, full(labels[0], given)?)),
+        });
+        let (question, answer) = match read {
+            Ok(read) => read,
+            Err(what) => {
+                problem(what);
+                continue;
+            }
         };
         let mut row = Row::new(*line, question, answer);
         if pictures {
