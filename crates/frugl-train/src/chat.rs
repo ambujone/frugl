@@ -605,26 +605,8 @@ impl Template {
     /// The special token that ends a message.
     pub fn end(&self) -> &'static str {
         match self {
-            Template::ChatMl { .. }
-            | Template::Qwen3Vl
-            | Template::Nanbeige { .. }
-            | Template::MiniCpm5
-            | Template::Zaya
-            | Template::Lfm3
-            | Template::Qwen3
-            | Template::Qwen3_5 { .. }
-            | Template::Qwen3_8
-            | Template::Qwen4
-            | Template::SmolLm3
-            | Template::Nemotron3 { .. } => "<|im_end|>",
-            Template::Granite3 => "<|end_of_text|>",
             Template::Inkling2 => "<|end_message|>",
-            Template::Olmo2 => "<|endoftext|>",
-            Template::Llama3 { .. } => "<|eot_id|>",
-            Template::Gemma3 => "<end_of_turn>",
-            Template::Gemma4 { .. } => "<turn|>",
-            Template::Mistral => "</s>",
-            Template::MuseGlimmer => "<|eot|>",
+            _ => self.close().trim_end(),
         }
     }
 
