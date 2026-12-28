@@ -43,6 +43,22 @@ The kill test: the copies have to hide behind the compute within 1.5 times the s
 that fits. Even all weights twice, one after the other and not next to the compute, would make
 the step 14.7 s, which is 1.27 times 11.5 s. **GO by the count.**
 
+### A correction of the count, on 2026-12-28 before any run on a GPU
+
+The 8 TFLOP/s above are too high. They are a constant of the planner and no measurement stands
+behind them. Two dense models have a step that was measured on a T4. Their operations are planned
+with `cargo run --release -p frugl-train --example streamed`:
+
+| LoRA step on a T4 | Operations, planned | Time, measured earlier | Worked out |
+|---|---|---|---|
+| Gemma 3 4B, q4, 4x128, on 2026-12-17 | 8.10 TFLOP | 2.7 s | 3.0 TFLOP/s |
+| Qwen3-0.6B, 4x128, of the newest version | 1.30 TFLOP | 180 ms | 7.2 TFLOP/s |
+
+At these rates the 92.0 TFLOP take 31 s and 12.8 s. So the step may miss its mark because the
+GPU computes for longer than counted and not because of the copies. The mark of 17.2 s stays. It
+needs 5.35 TFLOP/s. The kill test stays GO: the longer the GPU computes, the more time the copies
+have.
+
 What the count shows to be missing is the disk. The files have 61.0 GiB. Kaggle keeps 20 GB in
 `/kaggle/working` and does not say how much there is beside it. frugl reads the whole files before
 it rounds them to q4.
@@ -51,7 +67,7 @@ it rounds them to q4.
 
 | Mark | Result |
 |---|---|
-| Loss with weights in host memory against all on the card, a small random model with the same layers, kernels built as C | within 1e-4 |
+| Loss with weights in host memory against all on the card, a small random model with the same layers, kernels built as C | within 1e-4. Measured: at most 7.7e-7 apart, relative to the loss, with 64 layers |
 | A step from weights that were rounded while they were downloaded, against one from the original files | the same bits |
 | The most disk that the weights of the model need | 26 GB |
 
