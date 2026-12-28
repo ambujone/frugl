@@ -12,11 +12,10 @@ import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 FIELDS = ("customer", "order", "amount", "date")
-COLUMNS = ("check", "why", "queue", *FIELDS, "from", "subject", "sent", "text")
-TASK = ("Sort this mail and read its fields. Answer with one JSON object with queue, customer, order, amount and date. "
-        "The queue is one of: {}. The customer is the full name of who writes. The order is the order number, or all "
-        "of them. The amount and the date are those that the mail is about. Copy them as the mail writes them. What "
-        "the mail does not say is \"\".")
+PERSON = "a person"  # as frugl score --sort says it, so that `frugl app` shows these rows first
+COLUMNS = ("goes to", "why", "queue", *FIELDS, "from", "subject", "sent", "text")
+TASK = ("Sort the mail and copy its fields. The queue is one of: {}. The customer is the full name of who writes. "
+        "The order is every order number. The amount and the date are what the mail is about. Not in the mail: \"\".")
 LONGEST = 1500  # letters of a mail that the AI reads
 # A person checks a mail if the AI is less sure of an answer than this. MARKS.md says how it was chosen.
 LIMIT = 0.9
@@ -328,16 +327,16 @@ def check(m, got, sure, limit=LIMIT, queues=None):
         if row[k] and form is None:
             why.append(f"{k}: {row[k]} can be read in two ways or is none")
         row[k] = form or row[k]
-    return dict(row, check="yes" if why else "", why="; ".join(why), subject=m["subject"], sent=m["sent"], text=m["text"],
-                **{"from": m["from"]})
+    return dict(row, why="; ".join(why), subject=m["subject"], sent=m["sent"], text=m["text"],
+                **{"goes to": PERSON if why else "nobody", "from": m["from"]})
 
 
 def write(path, table):
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         out = csv.DictWriter(f, COLUMNS, extrasaction="ignore")
         out.writeheader()
-        out.writerows(sorted(table, key=lambda r: not r["check"]))
-    n = sum(r["check"] == "yes" for r in table)
+        out.writerows(sorted(table, key=lambda r: r["goes to"] != PERSON))
+    n = sum(r["goes to"] == PERSON for r in table)
     print(f"{path} has {len(table)} mails. {len(table) - n} are done and {n} need a person. Those are at the top")
     counts = collections.Counter(r["queue"] or "no queue" for r in table)
     print("  " + ", ".join(f"{n} {q}" for q, n in counts.most_common()))

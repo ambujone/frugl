@@ -121,7 +121,7 @@ def main():
     print(f"\nmails with no mistake at all: {sum(all(m.values()) for m in marks)} of {n}")
     for limit in ([0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995] if args.limits else [inbox.LIMIT]):
         rows = table(args.answers, limit)
-        alone = [all(right(r, w).values()) for r, w in zip(rows, want) if not r["check"]]
+        alone = [all(right(r, w).values()) for r, w in zip(rows, want) if r["goes to"] == "nobody"]
         print(f"limit {limit}: a person checks {n - len(alone)} of {n} ({100 * (n - len(alone)) / n:.1f}%). Of the other "
               f"{len(alone)} mails {alone.count(False)} have a mistake ({100 * alone.count(False) / max(1, len(alone)):.1f}%)")
     if args.table:
@@ -129,7 +129,7 @@ def main():
     if args.wrong:
         for r, w, m in zip(table(args.answers), want, marks):
             if not all(m.values()):
-                print(f"\ntemplate {w['template']}, check: {r['check'] or 'no'} {r['why']}")
+                print(f"\ntemplate {w['template']}, goes to {r['goes to']}: {r['why']}")
                 for k in m:
                     if not m[k]:
                         print(f"  {k}: got {r[k]!r}, right is {w.get(k + '_is', w[k])!r}")
