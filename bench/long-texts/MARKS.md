@@ -93,3 +93,31 @@ The longest texts that fit, of 1,024, 2,048, 3,072, 4,096, 6,144, 8,192, 10,240,
 
 Main fits all of them but the row of Dory, where its smallest plans are 21.93,
 43.37, 57.75 and 88.06 GiB.
+
+## The run on one Tesla T4, 2026-12-28
+
+One run on one T4 of Kaggle with 7 steps of each length, 1,950 s in all, at
+commit 1908aeeac. All three marks pass.
+
+| Mark | Result |
+|---|---|
+| Peak memory at 8,192 tokens | 14,281 MiB of the 14,674 MiB planned, 0.973 times the plan |
+| Loss | the first is 0.0402 and the last five are 0.0010, 0.0002, 0.0001, 0.0002 and 0.0006 |
+| Time for each token | 1.27 times that at 3,072 tokens: 141.61 s a step at 8,192 and 41.83 s at 3,072 |
+
+At 3,072 tokens the peak is 9,007 of 9,400 MiB.
+
+The loss was already low at the first step. So the run shows that the step works
+and not what a model learns from long texts.
+
+The branch was rebased after the run and the new commits did not run on a GPU.
+`frugl plan` gives the same text for both steps before and after. The kernels of
+the step and the order in which it runs them are the same too. At 8,192 tokens
+the generated code has one more function, which gives host memory back after the
+weights are on the GPU. `frugl_cuda.h` also changed: it now does that and can
+copy back to the host. So the numbers above are those of 1908aeeac.
+
+`compare.py` ran again after the rebase, against main at 5bc6e8e4b, with 272
+plans. All that fit on main are the same and no smallest plan is larger. For two
+of them, `designs/diffusion.frugl` and `designs/sparse.frugl` with CUDA and a
+budget that is too small, `frugl plan` crashes on main and here.
