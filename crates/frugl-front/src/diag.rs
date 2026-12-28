@@ -163,14 +163,8 @@ const BOM: char = '\u{feff}';
 
 fn snippet(out: &mut String, path: &str, src: &str, span: Span, kind: &str, msg: &str) {
     if let Some((name, part, at)) = parts::find(span) {
-        return snippet(
-            out,
-            &format!("{name} (comes with frugl)"),
-            part,
-            at,
-            kind,
-            msg,
-        );
+        let name = format!("{name} (comes with frugl)");
+        return snippet(out, &name, part, at, kind, msg);
     }
     let lo = (span.lo as usize).min(src.len());
     let (line, col) = line_col(src, lo);
