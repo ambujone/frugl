@@ -14,3 +14,15 @@ each of 4 number puzzles a step.
 Every step but the last of a run is timed. The last one has an evaluation in it.
 
 A program checks each reply. It reads the arithmetic as a tree of numbers and runs nothing.
+
+## Result of 2026-12-28
+
+One T4 of Kaggle at commit `8af223c7`.
+
+| Part | Result |
+|---|---|
+| check | met: 67.4 s a step at 140 tokens a reply, 12.03 GiB, 3% of the untrained replies right |
+| learn | missed: 3.4% right untrained, 0.0% trained and 0.0% with shuffled scores |
+
+So a T4 has the speed and the memory for it, but the model did not learn the puzzles
+from the scores. In almost every step all replies of a group had the same score.

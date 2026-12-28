@@ -1,4 +1,6 @@
-"""Teaches NavCoder-4B (2026-12-07) number puzzles from a score alone on one T4.
+"""Tries to teach NavCoder-4B (2026-12-07) number puzzles from a score alone on one T4.
+
+The check passed on 2026-12-28 and the learning did not, see MARKS.md.
 
 In a Kaggle notebook with the accelerator GPU T4 x2, of which it takes one, and
 the internet on, from the folder of this commit:
