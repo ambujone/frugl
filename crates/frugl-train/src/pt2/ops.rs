@@ -1265,8 +1265,7 @@ impl<'j> Writer<'j> {
             match a.same() {
                 Some(_) => v.bare = Vec::new(),
                 None if a.shape != [n] => {
-                    let form = format!("{{}}.reshape({})", self.g.sizes.list(&a.shape));
-                    v.expr = join(ATOM, &form, &[(&v.expr, ATOM)]);
+                    v.expr = self.reshape(&v.expr, &a.shape);
                 }
                 None => {}
             }
@@ -1376,11 +1375,7 @@ impl<'j> Writer<'j> {
         if v.bare.len() < v.shape.len() {
             let mut long = vec![1; v.shape.len() - v.bare.len()];
             long.extend(&v.bare);
-            let e = join(
-                ATOM,
-                &format!("{{}}.reshape({})", self.g.sizes.list(&long)),
-                &[(&v.expr, ATOM)],
-            );
+            let e = self.reshape(&v.expr, &long);
             v = self.line(op, "expand", e, &long, v.kind).with(v.shape);
         }
         for d in 0..v.shape.len() {
@@ -1409,6 +1404,12 @@ impl<'j> Writer<'j> {
             v = self.line(op, "expand", e, &next, v.kind).with(v.shape);
         }
         Ok(v)
+    }
+
+    /// `x` with the sizes `shape`.
+    fn reshape(&self, x: &Expr, shape: &[usize]) -> Expr {
+        let form = format!("{{}}.reshape({})", self.g.sizes.list(shape));
+        join(ATOM, &form, &[(x, ATOM)])
     }
 
     /// A new line with the value `expr`.
@@ -1553,11 +1554,7 @@ impl<'j> Writer<'j> {
                 if v.shape == shape {
                     return Ok(vec![v]);
                 }
-                join(
-                    ATOM,
-                    &format!("{{}}.reshape({})", self.g.sizes.list(&shape)),
-                    &[(&v.expr, ATOM)],
-                )
+                self.reshape(&v.expr, &shape)
             }
             "permute" | "t" if rank < 2 => return Ok(vec![self.arg(op, "self")?]),
             "transpose" | "permute" | "t" | "numpy_T" | "mT" => {
@@ -1637,8 +1634,7 @@ impl<'j> Writer<'j> {
                     if op.name == "stack" {
                         let mut one = shape.clone();
                         one[d] = 1;
-                        let form = format!("{{}}.reshape({})", self.g.sizes.list(&one));
-                        v.expr = join(ATOM, &form, &[(&v.expr, ATOM)]);
+                        v.expr = self.reshape(&v.expr, &one);
                     }
                     parts.push(v.expr);
                 }
@@ -1693,8 +1689,7 @@ impl<'j> Writer<'j> {
                         } else {
                             let mut bare = vec![1; rank - 2];
                             bare.extend(&shape[rank - 2..]);
-                            let form = format!("{{}}.reshape({})", self.g.sizes.list(&bare));
-                            let e = join(ATOM, &form, &[(&e, ATOM)]);
+                            let e = self.reshape(&e, &bare);
                             return Ok(vec![self.line(op, op.name, e, &bare, "f32").with(shape)]);
                         }
                     }
@@ -1834,18 +1829,10 @@ impl<'j> Writer<'j> {
                     one.push(d);
                     all.push(d);
                 }
-                let e = join(
-                    ATOM,
-                    &format!("{{}}.reshape({})", self.g.sizes.list(&one)),
-                    &[(&v.expr, ATOM)],
-                );
+                let e = self.reshape(&v.expr, &one);
                 let v = self.line(op, op.name, e, &one, v.kind).with(all);
                 let v = self.spread(op, v)?;
-                join(
-                    ATOM,
-                    &format!("{{}}.reshape({})", self.g.sizes.list(&shape)),
-                    &[(&v.expr, ATOM)],
-                )
+                self.reshape(&v.expr, &shape)
             }
             "linalg_vector_norm" => {
                 let x = self.whole(op, "self")?;
@@ -2216,8 +2203,7 @@ impl<'j> Writer<'j> {
             if let Some(along) = along.filter(|a| a.is_sorted_by(|a, b| a < b)) {
                 let mut size = vec![1; shape.len()];
                 along.iter().zip(&x.shape).for_each(|(&a, &n)| size[a] = n);
-                let form = format!("{{}}.reshape({})", self.g.sizes.list(&size));
-                return Ok(join(ATOM, &form, &[(&x.expr, ATOM)]));
+                return Ok(self.reshape(&x.expr, &size));
             }
         }
         if let [at] = by[..]
@@ -2541,11 +2527,7 @@ impl<'j> Writer<'j> {
                 e = permuted(&e, &order);
             }
             match shape {
-                Some(s) => join(
-                    ATOM,
-                    &format!("{{}}.reshape({})", self.g.sizes.list(&s)),
-                    &[(&e, ATOM)],
-                ),
+                Some(s) => self.reshape(&e, &s),
                 None => e,
             }
         };
@@ -2568,11 +2550,7 @@ impl<'j> Writer<'j> {
         let mut e = join(PRODUCT, "{} @ {}", &[(&x, PRODUCT), (&y, MINUS)]);
         let made = format!("{both}{left}{right}");
         if left.len() != 1 || right.len() != 1 {
-            e = join(
-                ATOM,
-                &format!("{{}}.reshape({})", self.g.sizes.list(&size(&made))),
-                &[(&e, ATOM)],
-            );
+            e = self.reshape(&e, &size(&made));
         }
         Ok(moved(&e, &made, out.into(), None))
     }
