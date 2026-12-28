@@ -269,10 +269,14 @@ usage:
                                config.json. An id downloads only the
                                config.json. Plans the program that
                                frugl new writes, as frugl plan does
-  frugl download MODEL         download a Hugging Face model's files to
+  frugl download MODEL [--weights q4|q8]
+                               download a Hugging Face model's files to
                                ~/.cache/frugl/hf, or find them there, and
                                print their directory. frugl chat and serve
-                               do this on their own
+                               do this on their own. --weights rounds each
+                               file as soon as it is there and deletes the
+                               original, so a model of 65 GB takes 24 GB of
+                               disk in q4. It goes to ~/.cache/frugl/q4
 options for app:
   --port N                     the port on 127.0.0.1 (default: 8090, or a
                                free one if another program has it)

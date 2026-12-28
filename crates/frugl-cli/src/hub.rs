@@ -15,8 +15,8 @@
 //! Hugging Face. A frugl that downloads a model locks its directory, and
 //! another that wants the same model waits for it.
 
-use frugl_train::HOME;
 use frugl_train::json::Json;
+use frugl_train::{HOME, Rounder, Weights};
 use std::fs::File;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -154,16 +154,11 @@ pub fn local_checked(
         return Ok(path.into());
     }
     let cache = frugl_train::default_cache().ok_or_else(no_cache)?;
-    let utf8 = |p: PathBuf| {
-        p.into_os_string()
-            .into_string()
-            .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
-    };
     let dir = match kept(&cache, path, need) {
         Some(dir) => dir,
         None => {
             let dir = model_dir(&cache, path);
-            fetch(path, &dir, need, || fits(&utf8(dir.clone())?))?;
+            fetch(path, &dir, need, None, || fits(&utf8(dir.clone())?))?;
             dir
         }
     };
@@ -176,12 +171,48 @@ pub fn local_checked(
 /// `frugl download MODEL`: downloads the model's files unless they are in
 /// the cache and prints their directory. A base model without a chat
 /// template is fine, as `frugl new` and `frugl score --choices` take one.
+/// `--weights q4` or `q8` keeps the weights rounded.
 pub fn download(path: &str, args: &[String]) -> Result<(), String> {
-    if let Some(a) = args.first() {
-        return Err(crate::help::unknown_option("download", a));
-    }
-    println!("{}", local(path, Need::All)?);
+    let dir = match args {
+        [] => local(path, Need::All)?,
+        [o, name] if o == "--weights" => match Weights::parse(name) {
+            Some(w) if w.dtype().is_quantized() => rounded(path, w)?,
+            _ => return Err(format!("`--weights` of download is q4 or q8, not `{name}`")),
+        },
+        [o] if o == "--weights" => return Err("`--weights` needs q4 or q8 after it".into()),
+        [_, _, a, ..] if args[0] == "--weights" => {
+            return Err(crate::help::unknown_option("download", a));
+        }
+        [a, ..] => return Err(crate::help::unknown_option("download", a)),
+    };
+    println!("{dir}");
     Ok(())
+}
+
+/// The directory of the files of model `id` with its matrices rounded to
+/// `weights`, after downloading those that are missing. It is beside that of
+/// the original, so no command takes one for the other.
+fn rounded(id: &str, weights: Weights) -> Result<String, String> {
+    if Path::new(id).exists() || !is_id(id) {
+        return Err(format!(
+            "`--weights` rounds a model while it downloads, so it needs a Hugging Face id and \
+             not {id}"
+        ));
+    }
+    let cache = frugl_train::default_cache().ok_or_else(no_cache)?;
+    let (owner, name) = id.split_once('/').unwrap();
+    let kind = weights.dtype().to_string();
+    let dir = cache.join(kind).join(owner).join(name);
+    if !complete(&dir, Need::All) {
+        fetch(id, &dir, Need::All, Some(weights), || Ok(()))?;
+    }
+    utf8(dir)
+}
+
+/// `p` as text.
+fn utf8(p: PathBuf) -> Result<String, String> {
+    (p.into_os_string().into_string())
+        .map_err(|p| format!("{}: frugl needs a path in UTF-8", Path::new(&p).display()))
 }
 
 /// The directory that has every file of model `id` that `need` reads: in
@@ -390,12 +421,17 @@ fn missing(dir: &Path, need: Need) -> Vec<String> {
     files
 }
 
+/// The folder in that of a rounded model for the file that is not rounded yet.
+const WHOLE: &str = ".whole";
+
 /// Downloads the files of model `id` that `need` reads to `dir`, skipping
-/// those it has. `fits` runs before the weights download.
+/// those it has. `fits` runs before the weights download. With `round` each file
+/// of the weights is rounded and the original deleted before the next one.
 fn fetch(
     id: &str,
     dir: &Path,
     need: Need,
+    round: Option<Weights>,
     fits: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let hub = Hub::from_env();
@@ -437,9 +473,27 @@ fn fetch(
     if bytes > 0 {
         eprintln!("The weights are {}", frugl_plan::fmt_bytes(bytes));
     }
-    for f in &weights {
-        hub.download(id, repo, f, dir, held)?;
+    let Some(to) = round else {
+        for f in &weights {
+            hub.download(id, repo, f, dir, held)?;
+        }
+        return Ok(());
+    };
+    let config = std::fs::read(dir.join("config.json")).map_err(|e| crate::file_error(dir, &e))?;
+    let rounder = Rounder::new(&config, split, to).map_err(|e| format!("{id}: {e}"))?;
+    let kind = to.dtype();
+    eprintln!("Each file is rounded to {kind} and the original deleted before the next one");
+    // A file of another commit must not become one of this model.
+    let whole = dir.join(format!("{WHOLE}-{}", repo.sha));
+    let error = |e| crate::file_error(&whole, &e);
+    for f in weights.iter().filter(|f| !dir.join(f).is_file()) {
+        std::fs::create_dir_all(&whole).map_err(error)?;
+        hub.download(id, repo, f, &whole, held)?;
+        rounder.file(&whole.join(f), &dir.join(f))?;
+        std::fs::remove_file(whole.join(f)).map_err(error)?;
     }
+    // It is empty now, or was never made.
+    let _ = std::fs::remove_dir(&whole);
     Ok(())
 }
 

@@ -27,13 +27,17 @@
 //! `Inkling2LoopDequantizeExperts` of transformers. The numbers themselves are
 //! E2M1, E4M3 and E8M0 of the OCP Microscaling Formats specification.
 //!
+//! The files of `frugl download --weights q4` hold frugl's own blocks, see
+//! [`crate::rounded`].
+//!
 //! Qwen 3.5 and Gemma 4 have the experts of a layer in two tensors. Many
 //! files made from them hold three matrices for each expert, as Qwen3's do.
 
 use crate::json::Json;
+use crate::rounded;
 use crate::safetensors::{Metadata, SafeTensors, TensorInfo, bf16_to_f32, check_readable};
 use frugl_interp::{round_values, to_bf16};
-use frugl_ir::DType;
+use frugl_ir::{DType, QBLOCK};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek};
 use std::ops::Range;
@@ -74,6 +78,8 @@ pub(crate) enum Packed {
     PlusOne(String),
     /// Matrices of the same shape, one below the other.
     Stack(Vec<TensorInfo>),
+    /// Blocks of q8 or q4 as [`crate::rounded`] writes them.
+    Blocks(DType),
 }
 
 /// The factor of a whole NVFP4 tensor.
@@ -172,6 +178,9 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
 /// Joins the tensors of each quantized matrix into one of its shape, and
 /// those of the experts of Qwen 3.5 and Gemma 4. The others stay as they are.
 pub(crate) fn join(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), String> {
+    if let Some((_, name)) = meta.iter().find(|m| m.0 == rounded::KEY) {
+        own_blocks(name, tensors)?;
+    }
     join_weights(meta, tensors)?;
     let stacks = [".linear_attn.", ".router.per_expert_scale"];
     if tensors
@@ -179,6 +188,32 @@ pub(crate) fn join(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(),
         .any(|t| stacks.iter().any(|s| t.name.contains(s)))
     {
         stack_experts(tensors);
+    }
+    Ok(())
+}
+
+/// Gives the matrices of a file whose metadata says that frugl rounded them to
+/// `name` their own shape.
+fn own_blocks(name: &str, tensors: &mut [TensorInfo]) -> Result<(), String> {
+    let dtype = match name {
+        "q8" => DType::Q8,
+        "q4" => DType::Q4,
+        _ => {
+            return Err(format!(
+                "the matrices are in `{name}`, which this frugl does not read. Download the model \
+                 again with `frugl download MODEL --weights q4`"
+            ));
+        }
+    };
+    let per = rounded::block_bytes(dtype);
+    for t in tensors.iter_mut().filter(|t| t.dtype == "U8") {
+        // The model may have had bytes of its own, which no program reads.
+        let Some(last) = (t.shape.last_mut()).filter(|n| n.is_multiple_of(per)) else {
+            continue;
+        };
+        *last = *last / per * QBLOCK;
+        t.dtype = "F32".into();
+        t.packed = Some(Box::new(Packed::Blocks(dtype)));
     }
     Ok(())
 }
@@ -482,6 +517,11 @@ pub(crate) fn rows<R: Read + Seek>(
                 from = to;
             }
             Ok(out)
+        }
+        Packed::Blocks(dtype) => {
+            let row = cols / QBLOCK * rounded::block_bytes(*dtype);
+            let blocks = st.part(t, rows.start * row..rows.end * row)?;
+            Ok(rounded::values(*dtype, &blocks))
         }
         Packed::Fp8 { scales } => {
             let per_row = scales.shape[1];

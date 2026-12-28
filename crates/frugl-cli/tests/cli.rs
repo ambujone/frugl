@@ -12256,6 +12256,143 @@ fn a_download_goes_on_from_the_same_commit() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl download --weights q4` keeps only the rounded weights, beside the
+/// original model, and a LoRA learns the same bits from both.
+#[test]
+fn a_model_is_rounded_while_it_downloads() {
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-rounded-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let (url, _) = fake_hub(&dir.join("model"));
+    let cache = dir.join("cache");
+    let run = |args: &[&str], hub: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("HF_ENDPOINT", hub)
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let kept = cache.join("frugl/q4/owner/tiny");
+    let (ok, out, err) = run(&["download", "owner/tiny", "--weights", "q4"], &url);
+    assert!(ok, "{err}");
+    assert_eq!(out, format!("{}\n", kept.display()));
+    assert!(err.contains("Each file is rounded to q4"), "{err}");
+    let mut left: Vec<_> = std::fs::read_dir(&kept)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    let files = [
+        ".commit",
+        ".lock",
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ];
+    assert_eq!(left, files);
+    // The next time nothing is asked for.
+    let (ok, again, err) = run(
+        &["download", "owner/tiny", "--weights", "q4"],
+        "http://127.0.0.1:9",
+    );
+    assert!(ok && err.is_empty(), "{err}");
+    assert_eq!(again, out);
+
+    let (ok, whole, err) = run(&["download", "owner/tiny"], &url);
+    assert!(ok, "{err}");
+    let folders = [Path::new(whole.trim_end()), &kept];
+    let [whole, small] = folders.map(|d| std::fs::metadata(d.join(files[3])).unwrap().len());
+    assert!(3 * small < whole, "{small} of {whole} bytes");
+    let learned = folders.map(|d| {
+        for f in ["train.jsonl", "val.jsonl"] {
+            std::fs::copy(dir.join(f), d.join(f)).unwrap();
+        }
+        let path = |f: &str| d.join(f).to_str().unwrap().to_string();
+        let (config, program, saved) = (path("config.json"), path("l.frugl"), path("l.ck"));
+        let new = [
+            "new",
+            &config,
+            "--chat",
+            "--lora",
+            "4",
+            "--weights",
+            "q4",
+            "--batch",
+            "2",
+            "--context",
+            "64",
+            "-o",
+            &program,
+        ];
+        let (ok, _, err) = run(&new, &url);
+        assert!(ok, "{err}");
+        let (tokenizer, log) = (path("tokenizer.json"), path("log"));
+        let train = [
+            "train",
+            &program,
+            "--backend",
+            "interp",
+            "--tokenizer",
+            &tokenizer,
+            "--steps",
+            "3",
+            "--sample",
+            "0",
+            "--log",
+            &log,
+            "--save",
+            &saved,
+        ];
+        let (ok, out, err) = run(&train, &url);
+        assert!(ok, "{out}{err}");
+        // The third line names the files of the model that the LoRA is for.
+        let saved = std::fs::read(saved).unwrap();
+        let mut lines: Vec<_> = saved
+            .splitn(4, |&b| b == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect();
+        assert!(lines.remove(2).starts_with(b"base "));
+        let log = std::fs::read_to_string(path("log")).unwrap();
+        let losses = log.lines().map(|l| {
+            let l = frugl_train::json::Json::parse(l.as_bytes()).unwrap();
+            ["loss", "val"].map(|k| format!("{:?}", l.get(k)))
+        });
+        (lines, losses.collect::<Vec<_>>())
+    });
+    assert_eq!(
+        learned[0].1.len(),
+        4,
+        "the model before the first step and 3 steps"
+    );
+    assert!(
+        learned[0] == learned[1],
+        "{:?} {:?}",
+        learned[0].1,
+        learned[1].1
+    );
+
+    for (args, want) in [
+        (
+            ["--weights", "bf16"],
+            "`--weights` of download is q4 or q8, not `bf16`",
+        ),
+        (["--wieghts", "q4"], "unknown option"),
+    ] {
+        let (ok, _, err) = run(&["download", "owner/tiny", args[0], args[1]], &url);
+        assert!(!ok && err.contains(want), "{err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// After `kill` the curl of a download goes on for a while. The same command
 /// waits for it, since two of them would write into one file.
 #[cfg(unix)]

@@ -61,6 +61,7 @@ mod pt2;
 mod quantized;
 mod replies;
 mod reward;
+mod rounded;
 mod rows;
 pub mod safetensors;
 mod sample;
@@ -121,6 +122,7 @@ pub use pt2::Torch;
 #[cfg(unix)]
 pub use reward::end_commands;
 pub use reward::{Reward, Scores};
+pub use rounded::Rounder;
 pub use rows::Replies;
 use sample::Each;
 pub use sample::{
