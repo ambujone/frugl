@@ -804,33 +804,21 @@ impl<'a> Parser<'a> {
             let args = self.args(&optimizer.name)?;
             let optimizer = Some(optimizer);
             self.expect_kw("for")?;
-            let mut params = vec![self.pattern()?];
-            while self.eat(",") {
-                params.push(self.pattern()?);
-            }
+            let params = self.commas(Self::pattern)?;
             return Ok(OptGroup {
                 optimizer,
                 args,
                 params,
             });
         }
-        let mut args = Vec::new();
-        loop {
-            let name = self.ident()?;
-            self.expect("=")?;
-            args.push(Arg {
-                name: Some(name),
-                value: self.expr()?,
-            });
-            if !self.eat(",") {
-                break;
-            }
-        }
+        let args = self.commas(|p| {
+            let name = Some(p.ident()?);
+            p.expect("=")?;
+            let value = p.expr()?;
+            Ok(Arg { name, value })
+        })?;
         self.expect_kw("for")?;
-        let mut params = vec![self.pattern()?];
-        while self.eat(",") {
-            params.push(self.pattern()?);
-        }
+        let params = self.commas(Self::pattern)?;
         Ok(OptGroup {
             optimizer: None,
             args,
@@ -861,6 +849,18 @@ impl<'a> Parser<'a> {
             span = span.to(next);
         }
         Ok(Ident { name, span })
+    }
+
+    /// `item (, item)*`
+    fn commas<T>(
+        &mut self,
+        mut item: impl FnMut(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<T>, Diagnostic> {
+        let mut v = vec![item(self)?];
+        while self.eat(",") {
+            v.push(item(self)?);
+        }
+        Ok(v)
     }
 
     /// `open item (sep item)* sep? close`
@@ -1074,11 +1074,7 @@ impl<'a> Parser<'a> {
                            two values, `-> f32[B, C], f32[]`";
                 return Err(Diagnostic::new(self.span(), msg));
             }
-            let mut ret = vec![self.ty()?];
-            while self.eat(",") {
-                ret.push(self.ty()?);
-            }
-            ret
+            self.commas(Self::ty)?
         } else if self.is(":") {
             let msg = "the type of the result comes after `->`, as in `-> f32[B, C] {`";
             return Err(Diagnostic::new(self.span(), msg));
@@ -1240,27 +1236,19 @@ impl<'a> Parser<'a> {
                 ClauseKind::Model { name, from }
             }
             "data" => {
-                let mut v = Vec::new();
-                loop {
-                    let name = self.ident()?;
-                    self.expect("=")?;
-                    v.push((name, self.expr()?));
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
+                let v = self.commas(|p| {
+                    let name = p.ident()?;
+                    p.expect("=")?;
+                    Ok((name, p.expr()?))
+                })?;
                 ClauseKind::Data(v)
             }
             "batch" => {
-                let mut v = Vec::new();
-                loop {
-                    let name = self.ident()?;
-                    self.expect(":")?;
-                    v.push((name, self.ty()?));
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
+                let v = self.commas(|p| {
+                    let name = p.ident()?;
+                    p.expect(":")?;
+                    Ok((name, p.ty()?))
+                })?;
                 ClauseKind::Batch(v)
             }
             "loss" => ClauseKind::Loss(self.expr()?),
@@ -1283,13 +1271,7 @@ impl<'a> Parser<'a> {
                 }
                 ClauseKind::Optimizer { name, args, groups }
             }
-            "freeze" => {
-                let mut v = vec![self.pattern()?];
-                while self.eat(",") {
-                    v.push(self.pattern()?);
-                }
-                ClauseKind::Freeze(v)
-            }
+            "freeze" => ClauseKind::Freeze(self.commas(Self::pattern)?),
             "clip_grad_norm" => ClauseKind::ClipGradNorm(self.expr()?),
             "accumulate" => ClauseKind::Accumulate(self.expr()?),
             "draft" => ClauseKind::Draft(self.expr()?),
@@ -1310,32 +1292,24 @@ impl<'a> Parser<'a> {
                 }
             }
             "allow" => {
-                let mut v = Vec::new();
-                loop {
-                    self.expect_kw("store")?;
-                    let dtype = self.ident()?;
-                    self.expect_kw("for")?;
-                    v.push(AllowItem {
+                let v = self.commas(|p| {
+                    p.expect_kw("store")?;
+                    let dtype = p.ident()?;
+                    p.expect_kw("for")?;
+                    Ok(AllowItem {
                         dtype,
-                        class: self.ident()?,
-                    });
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
+                        class: p.ident()?,
+                    })
+                })?;
                 ClauseKind::Allow(v)
             }
             "reward" => ClauseKind::Reward(self.string()?),
             "agent" => ClauseKind::Agent(self.string()?),
             "sample" => {
-                let mut v = Vec::new();
-                loop {
-                    let name = self.ident()?;
-                    v.push((name, self.expr()?));
-                    if !self.eat(",") {
-                        break;
-                    }
-                }
+                let v = self.commas(|p| {
+                    let name = p.ident()?;
+                    Ok((name, p.expr()?))
+                })?;
                 ClauseKind::Sample(v)
             }
             "store" => {
@@ -1345,13 +1319,10 @@ impl<'a> Parser<'a> {
                     dtype,
                     class: self.ident()?,
                 };
-                let mut exact = Vec::new();
-                if self.eat_kw("except") {
-                    exact.push(self.pattern()?);
-                    while self.eat(",") {
-                        exact.push(self.pattern()?);
-                    }
-                }
+                let exact = match self.eat_kw("except") {
+                    true => self.commas(Self::pattern)?,
+                    false => Vec::new(),
+                };
                 ClauseKind::Store(item, exact)
             }
             _ => {
@@ -1503,10 +1474,7 @@ impl<'a> Parser<'a> {
                 value,
             }
         } else if self.eat_kw("return") {
-            let mut values = vec![self.expr()?];
-            while self.eat(",") {
-                values.push(self.expr()?);
-            }
+            let values = self.commas(Self::expr)?;
             if self.is_kw("if") {
                 let mut d = self.if_after("out", &values[0], true);
                 d.message = format!("{} and `return out;`", d.message);
