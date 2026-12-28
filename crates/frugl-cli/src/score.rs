@@ -1759,10 +1759,11 @@ fn facts(
         // The model it started from may be gone after the training.
         if let Some(file) = file.filter(|f| f.is_file()) {
             let sum = crate::sha256::file(file).map_err(|e| file_error(file, &e))?;
-            named.push((what, file.display().to_string(), sum));
+            named.push((what, last_part(file), sum));
         }
     }
-    let args: Vec<String> = std::env::args().skip(1).map(|a| shell_arg(&a)).collect();
+    let args = std::env::args().skip(1);
+    let args: Vec<String> = args.map(|a| shell_arg(&last_part(Path::new(&a)))).collect();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     Ok(Facts {
         command: format!("frugl {}", args.join(" ")),
@@ -1772,9 +1773,16 @@ fn facts(
         processor: machine::processor(),
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
         card: o.backend == Some(Backend::Cuda),
-        other: opts.other.map(|f| f.display().to_string()),
+        other: opts.other.map(last_part),
         wrong: opts.wrong,
     })
+}
+
+/// `path` as the page shows it. A whole path has the name of the person who
+/// made the page in it, so only its last part is there.
+fn last_part(path: &Path) -> String {
+    let last = path.file_name().filter(|_| path.is_absolute());
+    last.map_or(path.display().to_string(), |n| n.to_string_lossy().into())
 }
 
 fn print(text: &str) -> Result<(), String> {
