@@ -82,13 +82,13 @@ typedef long ptrdiff_t;
 #endif
 #if defined(FRUGL_CUDA_HOST)
 #include <dlfcn.h>
+#endif
 /* Only with weights in host memory: */
 #if defined(__linux__)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
 /* Always: */
-#endif
 #define FRUGL_FN __host__ __device__ static inline
 #endif
 
