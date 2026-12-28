@@ -2406,10 +2406,9 @@ impl Trainer {
     }
 
     /// The forward graph's environment with the trained params of `env`.
-    /// Root params have the same index in the forward and step graphs.
-    /// An environment of the forward model with the params of `env`. A model
-    /// that reads the step number or random numbers reads step 0 and the
-    /// seed 0, as the C model does, until an evaluation sets them.
+    /// Root params have the same index in the forward and step graphs. A
+    /// model that reads the step number or random numbers reads step 0 and
+    /// the seed 0, as the C model does, until an evaluation sets them.
     fn forward_env<F: Float>(&self, env: &Env<F>) -> Env<F> {
         let n = self.fwd.params.len();
         let at_start =
@@ -2983,9 +2982,9 @@ trait Engine {
     /// [`MICRO`]: 1 for the first batch, `accumulate` for the last one and a
     /// number between them for the others.
     fn step(&mut self, k: u64, j: usize, micro: f64, batch: &Inputs) -> Result<f64, String>;
-    /// The mean forward loss over `batches` with the current params.
-    /// The mean loss of `batches` after step `k`. A loss that reads the
-    /// step number or random numbers reads those of step `k`.
+    /// The mean forward loss over `batches` with the current params after
+    /// step `k`. A loss that reads the step number or random numbers reads
+    /// those of step `k`.
     fn eval(&mut self, k: u64, batches: &[Inputs]) -> Result<f64, String>;
     /// Text generated with the current params.
     fn sample(&mut self, s: &Sampling) -> Result<String, String>;
