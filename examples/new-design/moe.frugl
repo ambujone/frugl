@@ -15,7 +15,7 @@
 // The sizes are those of NeonConfig.small() of Open-Neon at commit 4631a27,
 // with the characters of the text as the vocabulary. The `from` names are
 // those of its state dict, so the program reads its weights from safetensors.
-const V = 65;  const B = 12;  const T = 64;  const S = T - 1;
+const V = 65;  const B = 6;  const T = 128;  const S = T - 1;
 const D = 256;  const L = 6;  const EVERY = 3;  const NG = L / EVERY;  const NL = L - NG;
 const NH = 8;  const KVL = 4;  const HDL = 32;  const WIN = 64;          // sliding window layers
 const KVG = 2;  const HDG = 64;  const RG = 16;                         // global layers, RG channels turn
@@ -150,17 +150,20 @@ fn attention(m: Neon, x: f32[B, T, D], l: int, al: f32[T, HDL / 2], ag: f32[T, R
 }
 
 // The experts: a softmax over E picks TOPK for each token, their weights add
-// up to 1 and a shared expert reads every token. Both are GeGLU.
+// up to 1 and a shared expert reads every token. Both are GeGLU. Every expert
+// reads every token and those not picked get the weight 0: at this size that
+// is faster than to gather the weights of each token's experts.
 fn experts(m: Neon, h: f32[B, T, D], l: int) -> f32[B, T, D] {
   let p = softmax(h @ m.router[l].T, -1);
-  let idx = topk(p, TOPK).indices;
   let w = topk(p, TOPK).values;
   let w = w / (sum(w, -1, keep) + 1e-9);
-  let x = h.reshape(B, T, 1, 1, D);
-  let g = gelu(x @ m.gate[l][idx].T) * (x @ m.up[l][idx].T);
-  let y = (g @ m.down[l][idx].T).reshape(B, T, TOPK, D);
+  let picked = topk(p, TOPK).indices.reshape(B, T, TOPK, 1) == arange(E) as i32;
+  let w = sum(where(picked, w.reshape(B, T, TOPK, 1), 0.0), 2);
+  let g = gelu(h @ m.gate[l].reshape(E * H, D).T) * (h @ m.up[l].reshape(E * H, D).T);
+  let g = g.reshape(B, T, E, H) * w.reshape(B, T, E, 1);
+  let y = g.reshape(B, T, E * H) @ m.down[l].permute(1, 0, 2).reshape(D, E * H).T;
   let shared = (gelu(h @ m.sg[l].T) * (h @ m.su[l].T)) @ m.sd[l].T;
-  return sum(y * w.reshape(B, T, TOPK, 1), 2) + shared;
+  return y + shared;
 }
 
 // The load balancing loss of Switch Transformers: E times the sum over the
@@ -194,7 +197,7 @@ fn add(bank: f32[SLOTS, B, T, D], s: int, y: f32[B, T, D]) -> f32[SLOTS, B, T, D
 }
 
 // Logits capped softly at CAP.
-fn cap[..N](x: f32[..N]) -> f32[..N] { return tanh(x * (1.0 / CAP)) * CAP; }
+fn cap[..N](x: f32[..N]) -> f32[..N] { return tanh(x / CAP) * CAP; }
 
 // One layer of the draft head: self attention, attention to the keys and
 // values of the trunk's last layer, and a GeGLU, each between two norms.
