@@ -1459,11 +1459,11 @@ impl<'a> Parser<'a> {
             };
             self.expect("=")?;
             if self.is_value_if() {
-                return Err(self.if_value(&name.name, true));
+                return Err(self.if_value(&name.name, None, true));
             }
             let value = self.expr()?;
             if self.is_kw("if") {
-                return Err(self.if_after(&name.name, &value, true));
+                return Err(self.if_value(&name.name, Some(&value), true));
             }
             self.expect(";")?;
             StmtKind::Let {
@@ -1476,7 +1476,7 @@ impl<'a> Parser<'a> {
         } else if self.eat_kw("return") {
             let values = self.commas(Self::expr)?;
             if self.is_kw("if") {
-                let mut d = self.if_after("out", &values[0], true);
+                let mut d = self.if_value("out", Some(&values[0]), true);
                 d.message = format!("{} and `return out;`", d.message);
                 return Err(d);
             }
@@ -1550,11 +1550,11 @@ impl<'a> Parser<'a> {
             let name = self.ident()?;
             self.bump();
             if self.is_value_if() {
-                return Err(self.if_value(&name.name, false));
+                return Err(self.if_value(&name.name, None, false));
             }
             let value = self.expr()?;
             if self.is_kw("if") {
-                return Err(self.if_after(&name.name, &value, false));
+                return Err(self.if_value(&name.name, Some(&value), false));
             }
             self.expect(";")?;
             StmtKind::Assign { name, value }
@@ -1743,58 +1743,39 @@ impl<'a> Parser<'a> {
             }
     }
 
-    /// The error for `name = if c { a } else { b };`, with `let` or `var`
-    /// before it when `declares`: an `if` is a statement.
-    fn if_value(&mut self, name: &str, declares: bool) -> Diagnostic {
+    /// The error for `name = if c { a } else { b };`, or with `after` for
+    /// `name = a if c else b;` of Python, with `let` or `var` before it when
+    /// `declares`: an `if` is a statement.
+    fn if_value(&mut self, name: &str, after: Option<&Expr>, declares: bool) -> Diagnostic {
         let at = self.bump().span;
+        let braced = |p: &mut Self| -> Result<_, Diagnostic> {
+            p.expect("{")?;
+            let e = p.expr()?;
+            p.expect("}")?;
+            Ok(e)
+        };
         let part = |p: &mut Self| -> Result<_, Diagnostic> {
             let cond = p.expr()?;
-            p.expect("{")?;
-            let a = p.expr()?;
-            p.expect("}")?;
+            let a = match after {
+                Some(a) => a.clone(),
+                None => braced(p)?,
+            };
             let b = match p.eat_kw("else") {
-                true => {
-                    p.expect("{")?;
-                    let b = p.expr()?;
-                    p.expect("}")?;
-                    Some(b)
-                }
+                true if after.is_some() => Some(p.expr()?),
+                true => Some(braced(p)?),
                 false => None,
             };
-            Ok((cond, a, b))
+            Ok(assign_in_if(name, &cond, &a, b.as_ref(), declares))
+        };
+        let is = match after {
+            Some(_) => "is a statement",
+            None => "does not give a value",
         };
         let msg = match part(self) {
-            Ok((cond, a, b)) => format!(
-                "an `if` does not give a value, write {}",
-                assign_in_if(name, &cond, &a, b.as_ref(), declares)
-            ),
+            Ok(write) => format!("an `if` {is}, write {write}"),
             Err(_) => format!(
-                "an `if` does not give a value, declare `var {name} = ...;` before it and \
-                 assign `{name} = ...;` in its blocks"
-            ),
-        };
-        Diagnostic::new(at, msg)
-    }
-
-    /// The error for `name = a if c else b;` of Python.
-    fn if_after(&mut self, name: &str, a: &Expr, declares: bool) -> Diagnostic {
-        let at = self.bump().span;
-        let rest = |p: &mut Self| -> Result<_, Diagnostic> {
-            let cond = p.expr()?;
-            let b = match p.eat_kw("else") {
-                true => Some(p.expr()?),
-                false => None,
-            };
-            Ok((cond, b))
-        };
-        let msg = match rest(self) {
-            Ok((cond, b)) => format!(
-                "an `if` is a statement, write {}",
-                assign_in_if(name, &cond, a, b.as_ref(), declares)
-            ),
-            Err(_) => format!(
-                "an `if` is a statement, declare `var {name} = ...;` before it and assign \
-                 `{name} = ...;` in its blocks"
+                "an `if` {is}, declare `var {name} = ...;` before it and assign `{name} = ...;` \
+                 in its blocks"
             ),
         };
         Diagnostic::new(at, msg)
@@ -2340,7 +2321,7 @@ impl<'a> Parser<'a> {
                     return Err(self.no_tuples(span));
                 }
                 if self.is_kw("if") {
-                    return Err(self.if_after("out", &e, true));
+                    return Err(self.if_value("out", Some(&e), true));
                 }
                 self.close(span, ")")?;
                 e.span = span.to(self.last());
