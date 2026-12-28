@@ -5,6 +5,16 @@ than the grid operators themselves: 2.2% against 3.1%.** That holds for the year
 to September 2026, which it never saw. You train it yourself on a CPU or
 [make tomorrow colder in your browser](https://ambujone.github.io/frugl/grid.html).
 
+Know the limits before you quote it:
+
+- The operators are better in 6 of the 30 countries: Spain, Portugal, Czechia, Finland, Romania and
+  Croatia. With their mean miss of the last 28 days taken off they get 2.7% overall.
+- The lead over boosted trees is thin. As the mean of the countries the model is 10.2% to 10.5% better
+  and the mark was 10%.
+- The test reads the demand as it stands today, after corrections. In the morning itself some of it may
+  have been missing or different.
+- The data does not say at what hour each operator made its forecast, so it may have known less or more.
+
 ![Error of last week's value 6.2%, of the operators' own forecast 3.1%, of the operators with their usual miss taken off 2.7%, of boosted trees 2.6% and of this model 2.2%](europe.svg)
 
 ```sh
@@ -19,8 +29,8 @@ to the operator's own forecast.
 
 ## Your own place
 
-It works for every place whose standard time is between UTC-6 and UTC+3: Europe, nearly all of
-Africa and much of the Americas. The weather forecast covers all of them. Give a table of your
+It takes every place whose standard time is between UTC-6 and UTC+3: Europe, nearly all of Africa
+and much of the Americas. The error was measured only in Europe. Give a table of your
 demand and a table of your places:
 
 ```sh
