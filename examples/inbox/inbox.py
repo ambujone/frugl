@@ -8,7 +8,7 @@ A file of mails is an .mbox file, a folder of .eml files or a table (CSV) with a
 subject and date. It is read on this computer and sent nowhere.
 """
 import argparse, collections, csv, email, email.policy, email.utils, html.parser, json, mailbox, math, os, re, subprocess, sys
-import urllib.request
+import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 FIELDS = ("customer", "order", "amount", "date")
@@ -238,6 +238,7 @@ def reply(choice):
     ends = sorted(at for at, _ in keys)[1:] + [len(raw)]
     sure = {}
     for (at, k), end in zip(sorted(keys), ends):
+        at = at if sure else 0
         sure[k] = round(math.exp(sum(p for start, p in starts if at <= start < end)), 4)
     return got, sure
 
@@ -246,8 +247,13 @@ def ask(ai, texts):
     """The reply to each text and how sure the AI is, from `frugl serve` on this computer."""
     with open(os.path.join(ai, "system.txt"), encoding="utf-8") as f:
         task = f.read()
-    command = [os.environ.get("FRUGL", "frugl"), "serve", ai, "--port", "0", "--rows", "4", "--context", "1024",
-               "--stop-with-stdin", *os.environ.get("BACKEND", "--weights bf16").split()]
+    # The program has the context of the mails that it learned from. A new mail can be longer.
+    with open(os.path.join(ai, "job.frugl"), encoding="utf-8") as f:
+        program = re.sub(r"\bT = \d+;", "T = 1024;", f.read(), count=1)
+    with open(os.path.join(ai, "sort.frugl"), "w", encoding="utf-8") as f:
+        f.write(program)
+    command = [os.environ.get("FRUGL", "frugl"), "serve", f.name, "--load", os.path.join(ai, "learned.safetensors"),
+               "--tokenizer", os.path.join(ai, "tokenizer.json"), "--port", "0", "--rows", "4", "--stop-with-stdin", *os.environ.get("BACKEND", "--weights bf16").split()]
     server = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     said = []
     for line in server.stdout:
@@ -262,8 +268,11 @@ def ask(ai, texts):
                 "temperature": 0, "max_tokens": 160, "logprobs": True}
         request = urllib.request.Request(found[1] + "/v1/chat/completions", json.dumps(body).encode(),
                                          {"Content-Type": "application/json"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=900) as r:
-            return reply(json.load(r)["choices"][0])
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=900) as r:
+                return reply(json.load(r)["choices"][0])
+        except urllib.error.HTTPError:  # a mail that is too long or has a sign that the AI does not know
+            return {}, {}
 
     replies = []
     with ThreadPoolExecutor(5) as pool:
