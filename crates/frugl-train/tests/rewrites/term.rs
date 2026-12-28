@@ -906,6 +906,11 @@ impl Float for Sym {
                     select(keep, a[0].data[i] * scale, Sym::ZERO)
                 })
             }
+            Op::Random { seed } => {
+                let [step, run] = [0, 1].map(|k| cast(DType::F32, DType::I32, a[k].data[0]));
+                let unit = Sym::from_f64(1.0 / (1u32 << 24) as f64);
+                each(&|i| cast(DType::I32, DType::F32, random(*seed, run, step, i)) * unit)
+            }
             Op::Cast => unreachable!("a cast needs the dtype of its argument"),
             _ => compute(op, a, ty),
         }

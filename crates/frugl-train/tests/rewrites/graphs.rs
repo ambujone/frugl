@@ -220,6 +220,25 @@ fn models(keep: impl Fn(&Model) -> bool) -> Vec<Model> {
     all
 }
 
+/// Models that draw random numbers in a layer, one of them with values that
+/// the gradient does not pass.
+fn noisy() -> Vec<Model> {
+    let more = [
+        "x = x * (1.0 + 0.1 * randn(B, T, C));",
+        "x = where(rand(B, T, 1) < 0.5, x, stop_gradient(x) * rand(B, T, C));",
+    ];
+    let all = more.map(|more| {
+        [false, true].map(|lora| Model {
+            context: 2,
+            layers: 2,
+            lora,
+            more,
+            ..SMALL
+        })
+    });
+    all.concat()
+}
+
 /// `n` random models that are larger than those of [`models`], each as
 /// `special` changes it.
 fn larger_models(n: u64, special: impl Fn(Model) -> Model) -> impl Iterator<Item = Model> {
@@ -295,7 +314,8 @@ fn compute_again() {
     let again = |g: &Graph| g.nodes.iter().any(|n| n.origin.phase == Phase::Recompute);
     let keep = |m: &Model| m.context == 2 && m.batch == 1 && m.accumulate == 1;
     let larger = larger_models(8, |m| Model { accumulate: 1, ..m });
-    for (i, m) in models(keep).into_iter().chain(larger).enumerate() {
+    let all = models(keep).into_iter().chain(larger).chain(noisy());
+    for (i, m) in all.enumerate() {
         let g = m.step();
         for t in TARGETS {
             let how = move || batch(1, rules(t));
@@ -365,7 +385,8 @@ fn update_of_the_sums() {
         ..m
     });
     let small = models(|m| m.accumulate > 1 && m.batch == 1);
-    for m in small.into_iter().chain(larger) {
+    let noisy = noisy().into_iter().map(|m| Model { accumulate: 2, ..m });
+    for m in small.into_iter().chain(larger).chain(noisy) {
         let g = m.step();
         rule.checks.push(Box::new(move |plant| {
             term::start(Rules::Bits);
@@ -1163,7 +1184,8 @@ fn on_a_gpu(rule: &mut Rule, acts: fn(&KernelProgram, &KernelProgram) -> bool) {
             }));
         }
     };
-    for m in models(|m| m.batch == 1 && m.context < 3) {
+    let all = models(|m| m.batch == 1 && m.context < 3);
+    for m in all.into_iter().chain(noisy()) {
         check(m.step(), |rules| batch(1, rules));
     }
     for g in small() {
