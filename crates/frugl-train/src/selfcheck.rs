@@ -602,7 +602,6 @@ impl Small<'_> {
         Ok(g)
     }
 
-    /// Gives `env` the inputs and scalars of `f`, if there is time for a run.
     /// `g` and its params, with the value of each `stop_gradient` held at the
     /// one it has for `f`, as an input. The slope of its loss is then what
     /// the gradients say, since they send nothing back through those values.
@@ -634,6 +633,7 @@ impl Small<'_> {
         Ok((held, env))
     }
 
+    /// Gives `env` the inputs and scalars of `f`, if there is time for a run.
     fn bind<F: Float>(&self, g: &Graph, env: &mut Env<F>, f: &Feed) -> Check<()> {
         self.clock.in_time()?;
         for (i, (_, t)) in f.inputs.iter().enumerate() {
