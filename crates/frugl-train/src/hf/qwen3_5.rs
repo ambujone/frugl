@@ -36,7 +36,8 @@
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
 use super::{
-    EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment, multiple,
+    EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, adapted_linear,
+    comment, multiple,
 };
 use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{
@@ -870,13 +871,7 @@ index_k_norm | f32[LA, IC] | zeros | model.layers.{attention}.self_attn.indexer.
     let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
     s += &adapted_block(model, &params, &adapters);
     // Linear layer `t`, number `i`, on `x`.
-    let linear = |t: &str, x: &str, i: &str| {
-        let lora = match adapters.iter().any(|a| a.0 == t) {
-            true => format!(" + lora({x}, m.{t}_lora_a[{i}], m.{t}_lora_b[{i}])"),
-            false => String::new(),
-        };
-        format!("{x} @ m.{t}_w[{i}].T{lora}")
-    };
+    let linear = |t: &str, x: &str, i: &str| adapted_linear(&adapters, t, x, i);
     if lora.is_some() {
         s += LORA_FN;
     }

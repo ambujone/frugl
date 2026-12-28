@@ -20,7 +20,7 @@
 //! layers with those sizes.
 
 use super::gemma3::{count, flag, full_layers, positive};
-use super::{HEAD_PARAM, Param, multiple, on_layers, pairs, table};
+use super::{HEAD_PARAM, Param, adapted_linear, multiple, on_layers, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
     grouped, lora_consts, lora_rate,
@@ -702,13 +702,7 @@ norm_w      | f32[C]    | ones | model.norm.weight
 /// `adapters`.
 fn functions(c: &Config, adapters: &[Adapted]) -> String {
     // Linear layer `t`, number `i`, on `x`.
-    let linear = |t: &str, x: &str| {
-        let lora = match adapters.iter().any(|a| a.0 == t) {
-            true => format!(" + lora({x}, m.{t}_lora_a[i], m.{t}_lora_b[i])"),
-            false => String::new(),
-        };
-        format!("{x} @ m.{t}_w[i].T{lora}")
-    };
+    let linear = |t: &str, x: &str| adapted_linear(adapters, t, x, "i");
     let mut s = format!(
         r#"
 // RMSNorm without a weight, and with one that scales.

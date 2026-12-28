@@ -25,7 +25,7 @@ use super::gemma3::{count, flag, positive};
 use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
-use super::{HEAD_PARAM, multiple, on_layers, table};
+use super::{HEAD_PARAM, adapted_linear, multiple, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -398,13 +398,7 @@ normf_w     | f32[C]             | ones  | model.norm_f.weight
     let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
     s += &adapted_block("Dory2", &params, &adapters);
     // Linear layer `t`, number `i`, on `x`.
-    let linear = |t: &str, x: &str| {
-        let lora = match adapters.iter().any(|a| a.0 == t) {
-            true => format!(" + lora({x}, m.{t}_lora_a[i], m.{t}_lora_b[i])"),
-            false => String::new(),
-        };
-        format!("{x} @ m.{t}_w[i].T{lora}")
-    };
+    let linear = |t: &str, x: &str| adapted_linear(&adapters, t, x, "i");
     if lora.is_some() {
         s += LORA_FN;
     }

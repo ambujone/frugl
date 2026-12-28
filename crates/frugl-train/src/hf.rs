@@ -272,6 +272,16 @@ fn pairs(what: &str, n: u64) -> Result<(), String> {
     }
 }
 
+/// The linear layer `t` of layer `l` on `x`, with its LoRA update if `adapters`,
+/// as [`adapted_block`] takes them, have it.
+fn adapted_linear(adapters: &[(&str, &str, &str, &str)], t: &str, x: &str, l: &str) -> String {
+    let update = match adapters.iter().any(|a| a.0 == t) {
+        true => format!(" + lora({x}, m.{t}_lora_a[{l}], m.{t}_lora_b[{l}])"),
+        false => String::new(),
+    };
+    format!("{x} @ m.{t}_w[{l}].T{update}")
+}
+
 /// The LoRA update of the linear layer `t` of layer `l` on `x`, as a term
 /// to add to `x @ m.{t}_w[l].T`, if `lora` adapts `t`.
 fn lora_term(lora: Option<&Lora>, t: &str, x: &str) -> String {

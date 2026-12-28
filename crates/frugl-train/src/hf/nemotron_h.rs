@@ -13,7 +13,7 @@
 //! the shared experts.
 
 use super::gemma3::{count, flag, positive};
-use super::{HEAD_PARAM, Param, multiple, on_layers, table};
+use super::{HEAD_PARAM, Param, adapted_linear, multiple, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -481,13 +481,7 @@ normf_w | f32[C] | ones | backbone.norm_f.weight
 /// The functions of the kinds of layers that the model has.
 fn functions(c: &Config, adapters: &[Adapted]) -> String {
     // Linear layer `t`, number `i`, on `x`.
-    let linear = |t: &str, x: &str| {
-        let lora = match adapters.iter().any(|a| a.0 == t) {
-            true => format!(" + lora({x}, m.{t}_lora_a[i], m.{t}_lora_b[i])"),
-            false => String::new(),
-        };
-        format!("{x} @ m.{t}_w[i].T{lora}")
-    };
+    let linear = |t: &str, x: &str| adapted_linear(adapters, t, x, "i");
     let mut s = format!(
         r#"
 fn unit[..N, K](x: f32[..N, K]) -> f32[..N, K] {{
