@@ -104,7 +104,7 @@ one.
 **More jobs**
 
 - [agent](agent): your agent gets better at its own work, 61 of 173 new questions right before and
-  118 after. It needs frugl 0.5.15 or newer. `examples/agent/run.sh`
+  118 after. `examples/agent/run.sh`
 - [how-many](how-many): see how many examples you need. 300 are enough to sort messages or read
   receipts.
 - [checkers](checkers): score code, JSON and SQL with a program or train toward a higher score.

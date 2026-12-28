@@ -38,9 +38,9 @@ yours](docs/own-your-ai.md). To talk to it run `frugl chat reviews`.
 On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one. On Windows
 [install it like this](docs/guide.md#windows) and write `curl.exe` in PowerShell.
 
-- **Coming in 0.5.15: 35 billion parameters answer you on one 16 GB NVIDIA GPU.** Qwen4 writes 36
-  tokens a second there. Or [train one model on two computers](docs/train-on-two-computers.md). [Get both
-  today](#coming-in-0515).
+- **New in 0.5.15: 35 billion parameters answer you on one 16 GB NVIDIA GPU.** Qwen4 writes 36
+  tokens a second there. Or [train one model on two computers](docs/train-on-two-computers.md). [See
+  what else is new](#new-in-0515).
 - **For your team.** Get an LLM for one task on your own computers. [Pilots are free](#for-teams).
 - **Build one in your browser.** [Press three buttons](https://ambujone.github.io/frugl/teach.html) and
   a tiny language model learns in front of you. You can add your own lines and nothing gets
@@ -413,13 +413,7 @@ A few hundred chats teach a style, such as the voice of a character. Do you want
 know facts, such as those in a handbook? [Turn the text into
 questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for more steps.
 
-## Coming in 0.5.15
-
-**You can have it today.** With [Rust](https://rustup.rs) this installs the newest frugl:
-
-```
-cargo install --git https://github.com/ambujone/frugl frugl-cli
-```
+## New in 0.5.15
 
 - **Talk to 35 billion parameters on one 16 GB NVIDIA GPU.** Qwen4-35B-A3B writes 36 tokens a second
   on a Tesla T4. [Copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu).
@@ -437,7 +431,8 @@ cargo install --git https://github.com/ambujone/frugl frugl-cli
 <sub>The tests: [Qwen4](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass),
 [two computers](https://github.com/ambujone/frugl/blob/main/bench/two-computers.md) with 4
 processor cores each in one data centre and [the long text](docs/guide.md#long-texts) with a Qwen3 0.6B model in 4 bits.
-[Everything that is coming](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md#unreleased).</sub>
+[Everything that is
+new](https://github.com/ambujone/frugl/releases/tag/v0.5.15).</sub>
 
 ## New in 0.5.14
 
