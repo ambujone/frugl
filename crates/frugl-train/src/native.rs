@@ -37,10 +37,7 @@ use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
-use crate::sample::{
-    Each, SamplePlan, Weights, host_steps, plan_draw, plan_greedy, plan_models, plan_short,
-    plan_sorted, stored,
-};
+use crate::sample::{Each, SamplePlan, Weights, host_steps, plan_extra, plan_models, stored};
 use crate::save::{all_finite, trained};
 use crate::weights::{self, Kept};
 use crate::{
@@ -1522,15 +1519,18 @@ impl Trainer {
             // greedy and draw models follow them. Models on rows have none
             // of them.
             let target = device.target();
+            let mut plan = |extra: fn(&Kv) -> Option<&Graph>| {
+                more.extend(plan_extra(&self.fwd, &self.kv, extra, target, weights));
+            };
             if !on_rows {
-                more.extend(plan_short(&self.fwd, &self.kv, target, weights));
+                plan(|kv| kv.short.as_ref());
             }
             // The host brings experts to the GPU while a step runs, so no step
             // can be queued with them.
             if device != Device::Cpu && !on_rows && self.experts == 0 {
-                more.extend(plan_greedy(&self.fwd, &self.kv, target, weights));
-                more.extend(plan_draw(&self.fwd, &self.kv, target, weights));
-                more.extend(plan_sorted(&self.fwd, &self.kv, target, weights));
+                plan(|kv| kv.greedy.as_ref());
+                plan(|kv| kv.draw.as_ref());
+                plan(|kv| kv.sorted.as_ref());
             }
             if self.experts > 0 {
                 let names: Vec<_> = (pre.host.iter())
