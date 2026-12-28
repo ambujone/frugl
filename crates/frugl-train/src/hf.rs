@@ -261,6 +261,17 @@ fn multiple(name: &str, n: u64, by: &str, d: u64) -> Result<(), String> {
     }
 }
 
+/// Refuses heads of `n` channels if RoPE cannot turn all of them. `what` starts
+/// the message.
+fn pairs(what: &str, n: u64) -> Result<(), String> {
+    match n.is_multiple_of(2) {
+        true => Ok(()),
+        false => Err(format!(
+            "{what} {n}. RoPE turns pairs of channels, so it needs an even number"
+        )),
+    }
+}
+
 /// The LoRA update of the linear layer `t` of layer `l` on `x`, as a term
 /// to add to `x @ m.{t}_w[l].T`, if `lora` adapts `t`.
 fn lora_term(lora: Option<&Lora>, t: &str, x: &str) -> String {

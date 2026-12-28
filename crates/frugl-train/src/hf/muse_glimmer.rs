@@ -20,6 +20,7 @@ use super::gemma3::{count, positive};
 use super::table;
 use super::{
     LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped, multiple,
+    pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -84,11 +85,7 @@ fn read(j: &Json) -> Result<Config, String> {
         kv_heads,
     )?;
     let head = count(j, "head_dim", 128)?;
-    if !head.is_multiple_of(2) {
-        return Err(format!(
-            "`head_dim` is {head}. RoPE turns pairs of channels, so it needs an even number"
-        ));
-    }
+    pairs("`head_dim` is", head)?;
     if j.get("hidden_activation")
         .is_some_and(|a| !matches!(a.as_str(), Some("silu" | "swish")))
     {
