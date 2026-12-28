@@ -21,7 +21,7 @@
 //! adapt both the attention and the gated delta products, gate adapts the
 //! gate of a gated delta product's output and up and down the MLPs.
 
-use super::gemma3::{count, flag, positive};
+use super::gemma3::{count, fixed, flag, only, positive};
 use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
@@ -149,14 +149,8 @@ fn read(j: &Json) -> Result<Config, String> {
         "linear_num_key_heads",
         key[0],
     )?;
-    if j.get("hidden_act")
-        .is_some_and(|v| v.as_str() != Some("relu2"))
-    {
-        return Err(refused("hidden_act", "is not relu2"));
-    }
-    if !flag(j, "loop_input_mixing", true)? {
-        return Err(refused("loop_input_mixing", "is false"));
-    }
+    only(j, "hidden_act", "relu2")?;
+    fixed(j, "loop_input_mixing", true)?;
     if j.get("per_tensor_quantization")
         .is_some_and(|v| *v != Json::Null)
     {

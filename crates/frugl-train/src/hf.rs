@@ -1039,10 +1039,7 @@ fn read(j: &Json) -> Result<Config, String> {
             "the heads have {head} channels. RoPE turns pairs of channels, so it needs an even number"
         ));
     }
-    let act = j.get("hidden_act").map_or(Some("silu"), Json::as_str);
-    if act != Some("silu") {
-        return Err(refused("hidden_act", "is not silu"));
-    }
+    gemma3::only(j, "hidden_act", "silu")?;
     // RoPE over the whole head with base rope_theta, plain or scaled as
     // Llama 3 scales it. Newer configs give the base and the kind in
     // `rope_parameters`.

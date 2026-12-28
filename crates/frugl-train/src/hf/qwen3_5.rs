@@ -33,7 +33,7 @@
 //! attention is sparse in a long text. Up to [`Streams::dense`] tokens it
 //! reads every token and the program takes no longer context.
 
-use super::gemma3::{count, flag, full_layers, positive};
+use super::gemma3::{count, fixed, flag, full_layers, positive, zero};
 use super::usage;
 use super::{
     EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, adapted_linear,
@@ -292,17 +292,9 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         }
         _ => "silu",
     };
-    if flag(j, "attention_bias", false)? {
-        return Err(refused("attention_bias", "is true"));
-    }
-    if !flag(j, "attn_output_gate", true)? {
-        return Err(refused("attn_output_gate", "is false"));
-    }
-    if j.get("attention_dropout")
-        .is_some_and(|p| p.as_f64() != Some(0.0))
-    {
-        return Err(refused("attention_dropout", "is not 0"));
-    }
+    fixed(j, "attention_bias", false)?;
+    fixed(j, "attn_output_gate", true)?;
+    zero(j, "attention_dropout")?;
     match j.get("mlp_only_layers") {
         None => {}
         Some(Json::Arr(layers)) if layers.is_empty() => {}

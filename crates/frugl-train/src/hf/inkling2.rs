@@ -22,7 +22,7 @@
 //! The program names the tensors as the published files do. transformers has
 //! other names for them.
 
-use super::gemma3::{count, flag, positive};
+use super::gemma3::{count, fixed, flag, only, positive, zero};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, multiple};
 use super::{Param, on_layers, table};
 use super::{list, lora_consts, readable_weights, refused, store_except, train_block, usage};
@@ -143,31 +143,19 @@ fn read(j: &Json) -> Result<Config, String> {
             return Err(refused(field, &format!("{n} is not `{name}` {want}")));
         }
     }
-    for (field, want) in [
-        ("q_bias", false),
-        ("o_bias", false),
-        ("use_value_norm_no_gamma", true),
-        ("attn_res_normalize_values", true),
-        ("use_gate_bias", true),
-        ("tie_word_embeddings", false),
-    ] {
-        if flag(j, field, want)? != want {
-            return Err(refused(field, &format!("is {}", !want)));
-        }
-    }
+    fixed(j, "q_bias", false)?;
+    fixed(j, "o_bias", false)?;
+    fixed(j, "use_value_norm_no_gamma", true)?;
+    fixed(j, "attn_res_normalize_values", true)?;
+    fixed(j, "use_gate_bias", true)?;
+    fixed(j, "tie_word_embeddings", false)?;
     if flag(core, "is_varloop", false)? {
         return Err(refused("loop_config.is_varloop", "is true"));
     }
-    for (field, want) in [("scoring_func", "sigmoid"), ("hidden_act", "silu")] {
-        if j.get(field).is_some_and(|v| v.as_str() != Some(want)) {
-            return Err(refused(field, &format!("is not {want}")));
-        }
-    }
-    for field in ["n_shared_experts", "attention_dropout"] {
-        if j.get(field).is_some_and(|n| n.as_f64() != Some(0.0)) {
-            return Err(refused(field, "is not 0"));
-        }
-    }
+    only(j, "scoring_func", "sigmoid")?;
+    only(j, "hidden_act", "silu")?;
+    zero(j, "n_shared_experts")?;
+    zero(j, "attention_dropout")?;
 
     let block = count(j, "n_layers_per_attn_res_block", 6)? as usize;
     if block < 2 || !layers.is_multiple_of(block) {

@@ -8,7 +8,7 @@
 //! the values. The files hold the weights of the linear layers as `[in, out]`,
 //! so the program multiplies by them without `.T`.
 
-use super::gemma3::{count, flag, positive};
+use super::gemma3::{count, flag, only, positive};
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, multiple, table,
 };
@@ -76,10 +76,7 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 fn read(j: &Json) -> Result<Config, String> {
     let (hidden, heads) = (count(j, "n_embd", 768)?, count(j, "n_head", 12)?);
     multiple("n_embd", hidden, "n_head", heads)?;
-    let act = j.get("activation_function");
-    if act.is_some_and(|a| a.as_str() != Some("gelu_new")) {
-        return Err(refused("activation_function", "is not gelu_new"));
-    }
+    only(j, "activation_function", "gelu_new")?;
     for (field, usual) in [
         ("scale_attn_weights", true),
         ("scale_attn_by_inverse_layer_idx", false),

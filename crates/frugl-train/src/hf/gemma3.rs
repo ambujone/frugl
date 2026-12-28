@@ -91,6 +91,30 @@ pub(super) fn flag(obj: &Json, name: &str, default: bool) -> Result<bool, String
     }
 }
 
+/// Refuses `obj` if it has `name` turned to anything but `want`.
+pub(super) fn fixed(obj: &Json, name: &str, want: bool) -> Result<(), String> {
+    match flag(obj, name, want)? == want {
+        true => Ok(()),
+        false => Err(refused(name, &format!("is {}", !want))),
+    }
+}
+
+/// Refuses `obj` if its `name` says anything but `want`.
+pub(super) fn only(obj: &Json, name: &str, want: &str) -> Result<(), String> {
+    match obj.get(name) {
+        Some(v) if v.as_str() != Some(want) => Err(refused(name, &format!("is not {want}"))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses `obj` if its `name` is anything but 0.
+pub(super) fn zero(obj: &Json, name: &str) -> Result<(), String> {
+    match obj.get(name) {
+        Some(v) if v.as_f64() != Some(0.0) => Err(refused(name, "is not 0")),
+        _ => Ok(()),
+    }
+}
+
 /// Which of the `layers` have full attention by the `layer_types` of `obj`, if
 /// it has them. The others have to be `other`.
 pub(super) fn full_layers(
@@ -183,28 +207,15 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
     )?;
     let head = count(j, "head_dim", 256)?;
     pairs("`head_dim` is", head)?;
-    if j.get("hidden_activation")
-        .map_or(Some("gelu_pytorch_tanh"), Json::as_str)
-        != Some("gelu_pytorch_tanh")
-    {
-        return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
-    }
+    only(j, "hidden_activation", "gelu_pytorch_tanh")?;
     for field in ["attn_logit_softcapping", "final_logit_softcapping"] {
         if j.get(field).is_some() {
             return Err(refused(field, "is set"));
         }
     }
-    if flag(j, "use_bidirectional_attention", false)? {
-        return Err(refused("use_bidirectional_attention", "is true"));
-    }
-    if flag(j, "attention_bias", false)? {
-        return Err(refused("attention_bias", "is true"));
-    }
-    if j.get("attention_dropout")
-        .is_some_and(|p| p.as_f64() != Some(0.0))
-    {
-        return Err(refused("attention_dropout", "is not 0"));
-    }
+    fixed(j, "use_bidirectional_attention", false)?;
+    fixed(j, "attention_bias", false)?;
+    zero(j, "attention_dropout")?;
     not_quantized(j)?;
 
     // Layer i has full attention when `layer_types` says so. Older configs

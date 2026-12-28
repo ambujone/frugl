@@ -12,7 +12,7 @@
 //! loads no adapter of this model that has it. up and down adapt the MLPs and
 //! the shared experts.
 
-use super::gemma3::{count, flag, positive};
+use super::gemma3::{count, fixed, flag, only, positive};
 use super::{HEAD_PARAM, Param, adapted_linear, multiple, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
@@ -135,22 +135,13 @@ fn layers(j: &Json) -> Result<Vec<Kind>, String> {
 /// Reads `j` as transformers' `NemotronHConfig` does, with its defaults.
 fn read(j: &Json) -> Result<Config, String> {
     not_quantized(j)?;
-    for (field, want) in [
-        ("attention_bias", false),
-        ("mlp_bias", false),
-        ("use_bias", false),
-        ("tie_word_embeddings", false),
-        ("use_conv_bias", true),
-    ] {
-        if flag(j, field, want)? != want {
-            return Err(refused(field, &format!("is {}", !want)));
-        }
-    }
-    for (field, want) in [("mlp_hidden_act", "relu2"), ("mamba_hidden_act", "silu")] {
-        if j.get(field).is_some_and(|v| v.as_str() != Some(want)) {
-            return Err(refused(field, &format!("is not {want}")));
-        }
-    }
+    fixed(j, "attention_bias", false)?;
+    fixed(j, "mlp_bias", false)?;
+    fixed(j, "use_bias", false)?;
+    fixed(j, "tie_word_embeddings", false)?;
+    fixed(j, "use_conv_bias", true)?;
+    only(j, "mlp_hidden_act", "relu2")?;
+    only(j, "mamba_hidden_act", "silu")?;
     let set = |field: &str| j.get(field).filter(|v| **v != Json::Null);
     for field in ["attention_dropout", "hidden_dropout"] {
         if set(field).is_some_and(|v| v.as_f64() != Some(0.0)) {

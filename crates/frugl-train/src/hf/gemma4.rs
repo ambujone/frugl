@@ -19,7 +19,7 @@
 //! Layers with different sizes have params of their own, stacked over the
 //! layers with those sizes.
 
-use super::gemma3::{count, flag, full_layers, positive};
+use super::gemma3::{count, fixed, flag, full_layers, only, positive, zero};
 use super::{HEAD_PARAM, Param, adapted_linear, multiple, on_layers, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
@@ -126,14 +126,8 @@ fn read(j: &Json) -> Result<Config, String> {
     for (name, n) in ["head_dim", "global_head_dim"].iter().zip(head) {
         pairs(&format!("`{name}` is"), n)?;
     }
-    if j.get("hidden_activation")
-        .is_some_and(|a| a.as_str() != Some("gelu_pytorch_tanh"))
-    {
-        return Err(refused("hidden_activation", "is not gelu_pytorch_tanh"));
-    }
-    if flag(j, "attention_bias", false)? {
-        return Err(refused("attention_bias", "is true"));
-    }
+    only(j, "hidden_activation", "gelu_pytorch_tanh")?;
+    fixed(j, "attention_bias", false)?;
     let experts = match flag(j, "enable_moe_block", false)? {
         false => None,
         true => {
@@ -154,11 +148,7 @@ fn read(j: &Json) -> Result<Config, String> {
     {
         return Err(refused("use_bidirectional_attention", "is set"));
     }
-    if j.get("attention_dropout")
-        .is_some_and(|p| p.as_f64() != Some(0.0))
-    {
-        return Err(refused("attention_dropout", "is not 0"));
-    }
+    zero(j, "attention_dropout")?;
     // MLX names the experts of a mixture in another way.
     let reads = match flag(j, "enable_moe_block", false)? {
         true => Reads::Floats,
