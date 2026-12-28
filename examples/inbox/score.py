@@ -73,7 +73,8 @@ def main():
     def table(path, limit=inbox.LIMIT):
         with open(path, encoding="utf-8") as f:
             replies = json.load(f)
-        return [inbox.check(m, *r, s, limit) for m, r, s in zip(got, replies, second, strict=True)]
+        assert len(got) == len(replies) == len(second)
+        return [inbox.check(m, *r, s, limit) for m, r, s in zip(got, replies, second)]
 
     print(f"{n} mails that the AI never saw\n{'right in':<32}" + "  ".join(f"{k:>8}" for k in QUEUE_AND_FIELDS) + "       all")
     common = collections.Counter(r["queue"] for r in learn).most_common(1)[0][0]
