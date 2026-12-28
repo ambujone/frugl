@@ -4,15 +4,19 @@
     ci-plan.py
 
 prints, for the files that the checked out merge changes, `windows=part` or
-`windows=full` and `metal=true` or `metal=false`. Linux always runs in full.
-Main runs the other Windows tests after the merge and the macOS suite at night.
-A file or crate that this script does not know needs everything, and so does a
-pull request into a release branch.
+`windows=full`, `metal=true` or `metal=false` and `crates=all` or the crates
+whose tests can reach a changed file. Main runs the other Windows tests after the
+merge and the macOS suite at night. A file or crate that this script does not
+know needs everything, and so does a pull request into a release branch.
 
-    ci-plan.py --windows-part
+A test reaches the crates that its own crate depends on and every crate and page
+that a file of its crate names, such as "../../frugl-front/tests/x.json".
 
-prints the arguments that build the Windows part: all unit tests, all tests of
-frugl-cli and the two others that have failed on Windows alone.
+    ci-plan.py --args linux|windows
+
+prints the arguments of cargo for the tests that the pull request runs. Windows
+runs the unit tests, all tests of frugl-cli and frugl-web and the two others that
+have failed on Windows alone.
 
     NEEDS=... ci-plan.py --gate EVENT
 
@@ -69,6 +73,49 @@ OTHER = re.compile(
 )
 
 
+def read_all(folder):
+    texts = [p.read_bytes() for p in sorted(folder.rglob("*")) if p.suffix in (".rs", ".toml", ".py", ".mjs")]
+    return b"\n".join(texts).decode(errors="replace")
+
+
+def reached_by():
+    """For each crate, the crates whose tests run code or read files of it, and
+    what the files of each crate hold."""
+    own = {p.parent.name: p.read_text(encoding="utf-8") for p in ROOT.glob("crates/*/Cargo.toml")}
+    text = {crate: read_all(ROOT / "crates" / crate) for crate in own}
+    names = lambda what, s: {name for name in re.findall(what, s) if name in own}
+    code, tests = {}, {}
+    for crate, manifest in own.items():
+        parts = manifest.partition("[dev-dependencies]")
+        code[crate], tests[crate] = (names(r"(?m)^(frugl-[a-z-]+)\b", part) for part in parts[::2])
+        tests[crate] |= names(r"(frugl-[a-z-]+)/", text[crate])
+    reached = {}
+    for changed in own:
+        users, more = {changed}, {changed}
+        while more:
+            more = {c for c in own if code[c] & users} - users
+            users |= more
+        reached[changed] = users | {c for c in own if tests[c] & users}
+    # tests/proofs.rs opens each file that is named there.
+    text["frugl-ir"] += (ROOT / "proofs/rules.txt").read_text(encoding="utf-8")
+    return reached, text
+
+
+def crates_of(files):
+    """The crates whose tests can see a change of `files`, or None for all."""
+    reached, text = reached_by()
+    crates = set()
+    for f in files:
+        crate = re.match(r"crates/([^/]+)/", f)
+        if crate and crate[1] in CRATES and crate[1] in reached:
+            crates |= reached[crate[1]] | {c for c in text if f in text[c]}
+        elif f.endswith(".md") and OTHER.match(f):
+            crates |= {c for c in text if f in text[c]}
+        else:
+            return None
+    return crates or None
+
+
 def plan(files, base="main"):
     windows, metal, why = "part", "false", []
     for f in files:
@@ -93,11 +140,17 @@ def changed():
     return done.stdout.decode().split("\0")[:-1] if done.returncode == 0 else []
 
 
-def windows_part():
-    names = sorted(p.stem for p in (ROOT / "crates/frugl-cli/tests").glob("*.rs"))
-    args = ["--lib", "--bins"]
-    for name in [*names, "reward_windows", "c_vs_interp"]:
-        args += ["--test", name]
+def args_of(system, windows, crates):
+    args = ["--workspace"] if crates is None else [a for c in sorted(crates) for a in ("-p", c)]
+    if system == "windows" and windows == "part":
+        # cargo refuses --lib if no crate has one. frugl-web has no unit tests.
+        libs = [c for c in crates or CRATES if (ROOT / "crates" / c / "src/lib.rs").exists()]
+        args += ["--lib", "--bins"] if libs else ["--bins"]
+        on_windows = {"frugl-train": ["reward_windows"], "frugl-codegen-c": ["c_vs_interp"], "frugl-web": ["web"]}
+        on_windows["frugl-cli"] = sorted(p.stem for p in (ROOT / "crates/frugl-cli/tests").glob("*.rs"))
+        for crate, names in on_windows.items():
+            if crates is None or crate in crates:
+                args += [a for name in names for a in ("--test", name)]
     return args
 
 
@@ -156,8 +209,32 @@ def test():
     for f in METAL_FILES:
         assert (ROOT / f).exists(), f"{f} is gone"
 
+    def tests_for(*files):
+        crates = crates_of(files)
+        return crates and {c.removeprefix("frugl-") for c in crates}
+
+    assert tests_for("crates/frugl-cli/src/main.rs", "CHANGELOG.md") == {"cli"}
+    assert tests_for("crates/frugl-cli/src/main.rs", "docs/language.md") == {"cli", "front"}
+    assert tests_for("crates/frugl-cli/tests/chip.rs") == {"cli", "ir"}, "proofs/rules.txt names it"
+    # tests/pages.rs of frugl-cli reads every file. It runs there for the crates that do not reach frugl-cli.
+    pages = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
+    for crate, users in reached_by()[0].items():
+        assert "frugl-cli" in users or f'"crates/{crate}/**"' in pages, f"add crates/{crate}/** to pages.yml"
+    train = tests_for("crates/frugl-train/src/kv.rs")
+    assert {"train", "cli", "web", "rewrites", "codegen-cuda"} <= train, "they depend on it"
+    assert {"front", "autodiff"} <= train, "their tests read files of its tests"
+    assert "interp" not in train
+    everywhere = {c.removeprefix("frugl-") for c in CRATES}
+    assert tests_for("crates/frugl-ir/src/lib.rs") >= everywhere - {"image"}
+    for f in ["examples/tiny/tiny.frugl", "scripts/numbers.py", "Cargo.lock", "crates/frugl-new/src/lib.rs"]:
+        assert tests_for("crates/frugl-cli/src/main.rs", f) is None, f
+    assert tests_for("CHANGELOG.md") is None and tests_for() is None
+
     # The Windows part has the tests that found faults there.
-    part = windows_part()
+    part = args_of("windows", "part", None)
+    assert args_of("windows", "part", {"frugl-web"}) == ["-p", "frugl-web", "--lib", "--bins", "--test", "web"]
+    assert "--lib" not in args_of("windows", "part", {"frugl-cli"}), "it has no library"
+    assert args_of("windows", "full", None) == args_of("linux", "part", None) == ["--workspace"]
     for name in ["cli", "answers", "reward_windows", "c_vs_interp"]:
         assert name in part, name
         assert list(ROOT.glob(f"crates/*/tests/{name}.rs")), f"{name}.rs is gone"
@@ -198,8 +275,6 @@ def test():
 
 if sys.argv[1:] == ["--test"]:
     test()
-elif sys.argv[1:] == ["--windows-part"]:
-    print(" ".join(windows_part()))
 elif sys.argv[1:2] == ["--gate"]:
     needs = json.loads(os.environ["NEEDS"])
     for job, about in needs.items():
@@ -208,7 +283,12 @@ elif sys.argv[1:2] == ["--gate"]:
     print("\n".join(wrong) or "each job that was needed succeeded")
     sys.exit(bool(wrong))
 else:
-    windows, metal, why = plan(changed(), os.environ.get("GITHUB_BASE_REF", ""))
+    files = changed()
+    windows, metal, why = plan(files, os.environ.get("GITHUB_BASE_REF", ""))
+    crates = None if why else crates_of(files)
+    if sys.argv[1:2] == ["--args"]:
+        print(*args_of(sys.argv[2], windows, crates))
+        sys.exit()
     if why:
         print("everything runs for", *why, file=sys.stderr)
-    print(f"windows={windows}\nmetal={metal}")
+    print(f"windows={windows}\nmetal={metal}\ncrates={' '.join(sorted(crates)) if crates else 'all'}")

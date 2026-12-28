@@ -1,11 +1,12 @@
 name: pages
 
 # The links and the commands of the pages, for a change of the files that test.yml
-# ignores. test.yml runs these tests for every other change.
+# ignores and of the crates that no other test of frugl-cli can reach. test.yml runs
+# these tests for every other change.
 on:
   push:
     branches: [main]
-    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", ".github/workflows/pages.yml"]
+    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "crates/frugl-rewrites/**", "crates/frugl-web/**", ".github/workflows/pages.yml"]
   pull_request:
     paths: *pages
 

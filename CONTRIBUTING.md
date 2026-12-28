@@ -59,8 +59,10 @@ the machine it keeps the C that the tests compile, so the next run needs only a
 part of the time.
 
 A draft pull request gets a quick check in one job: clippy and the quick tests of
-the crates it changes. Mark it ready to run everything on Linux and the part
-of the Windows tests that finds what Linux does not. Main runs the rest after the merge.
+the crates it changes. Mark it ready to run every test on Linux that can reach the
+change and the part of them on Windows that finds what Linux does not.
+`python3 scripts/ci-plan.py` in the merged commit says which crates that are. Main
+runs the rest after the merge.
 
 The run names each new test that takes more than 10 seconds. Make it faster or
 write `// Slow: ` and the reason right above it.
