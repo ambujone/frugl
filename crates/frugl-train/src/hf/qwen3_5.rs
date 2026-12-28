@@ -36,8 +36,8 @@
 use super::gemma3::{count, fixed, flag, full_layers, positive, zero};
 use super::usage;
 use super::{
-    EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, adapted_linear,
-    comment, multiple,
+    EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, WeightFiles,
+    adapted_block, adapted_linear, comment, multiple,
 };
 use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{
@@ -634,19 +634,7 @@ pub(super) fn delta_fns(tokens: u64) -> String {
   return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
 }}
 
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}}
-
-fn silu[..S](x: f32[..S]) -> f32[..S] {{
-  return x * sigmoid(x);
-}}
-
-fn softplus[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));  // slope 0.5 at 0
-}}
-
-// A causal convolution over time, for each channel alone.
+{SIGMOID_FN}{SILU_FN}{SOFTPLUS_FN}// A causal convolution over time, for each channel alone.
 fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
   return {};
 }}

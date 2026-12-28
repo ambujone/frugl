@@ -12,8 +12,8 @@
 use super::gemma3::{count, fixed, positive};
 use super::table;
 use super::{
-    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, adapted_linear, comment,
-    grouped, multiple, on_layers, pairs,
+    LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
+    adapted_linear, comment, grouped, multiple, on_layers, pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -309,15 +309,7 @@ fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
   return x * rsqrt(mean(x * x, -1, keep) + {eps:e}) * w;
 }}
 
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}}
-
-fn silu[..S](x: f32[..S]) -> f32[..S] {{
-  return x * sigmoid(x);
-}}
-
-// A causal convolution over time, for each channel alone.
+{SIGMOID_FN}{SILU_FN}// A causal convolution over time, for each channel alone.
 fn conv(x: f32[B, T, C], w: f32[C, 1, W]) -> f32[B, T, C] {{
   return {read};
 }}
