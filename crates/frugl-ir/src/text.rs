@@ -798,9 +798,7 @@ fn node_op(
                 None => return p.error("const needs a value"),
             },
             "iota" | "concat" | "gather" | "scatter_add" | "put_along_axis" => {
-                let Some(axis) = attrs.ints.remove("axis") else {
-                    return p.error(format!("{name} needs `axis=`"));
-                };
+                let axis = take(&mut attrs.ints, p, &name, "axis")?;
                 match name.as_str() {
                     "iota" => Op::Iota { axis },
                     "concat" => Op::Concat { axis },
@@ -844,9 +842,7 @@ fn node_op(
                 reverse: take_flag(&mut attrs.flags, "reverse"),
             },
             "conv2d" | "conv2d_input_bwd" | "conv2d_weight_bwd" => {
-                let Some(stride) = attrs.ints.remove("stride") else {
-                    return p.error(format!("{name} needs `stride=`"));
-                };
+                let stride = take(&mut attrs.ints, p, &name, "stride")?;
                 match name.as_str() {
                     "conv2d" => Op::Conv2d { stride },
                     "conv2d_input_bwd" => Op::Conv2dInputBwd { stride },
@@ -855,17 +851,12 @@ fn node_op(
             }
             "softmax" => Op::Softmax,
             "softmax_bwd" => Op::SoftmaxBwd,
-            "causal_mask" => match attrs.floats.remove("fill") {
-                Some(fill) => Op::CausalMask {
-                    fill,
-                    window: attrs.ints.remove("window"),
-                },
-                None => return p.error("causal_mask needs `fill=`"),
+            "causal_mask" => Op::CausalMask {
+                fill: take(&mut attrs.floats, p, &name, "fill")?,
+                window: attrs.ints.remove("window"),
             },
             "softmax_xent" | "softmax_xent_bwd" => {
-                let Some(classes) = attrs.ints.remove("classes") else {
-                    return p.error(format!("{name} needs `classes=`"));
-                };
+                let classes = take(&mut attrs.ints, p, &name, "classes")?;
                 if name == "softmax_xent" {
                     Op::SoftmaxXent { classes }
                 } else {
@@ -873,24 +864,12 @@ fn node_op(
                 }
             }
             "dropout" => {
-                let Some(prob) = attrs.floats.remove("p") else {
-                    return p.error("dropout needs `p=`");
-                };
-                let Some(seed) = attrs.ints.remove("seed") else {
-                    return p.error("dropout needs `seed=`");
-                };
-                let Ok(seed) = u32::try_from(seed) else {
-                    return p.error(format!("dropout seed {seed} does not fit in 32 bits"));
-                };
+                let prob = take(&mut attrs.floats, p, &name, "p")?;
+                let seed = take_seed(&mut attrs, p, &name)?;
                 Op::Dropout { p: prob, seed }
             }
             "random" => {
-                let Some(seed) = attrs.ints.remove("seed") else {
-                    return p.error("random needs `seed=`");
-                };
-                let Ok(seed) = u32::try_from(seed) else {
-                    return p.error(format!("random seed {seed} does not fit in 32 bits"));
-                };
+                let seed = take_seed(&mut attrs, p, &name)?;
                 Op::Random { seed }
             }
             "stop_gradient" => Op::StopGradient,
@@ -912,6 +891,19 @@ fn node_op(
     }
     p.pos = end;
     Ok((op, args))
+}
+
+fn take<T>(all: &mut HashMap<String, T>, p: &Parser, name: &str, key: &str) -> PResult<T> {
+    match all.remove(key) {
+        Some(v) => Ok(v),
+        None => p.error(format!("{name} needs `{key}=`")),
+    }
+}
+
+fn take_seed(attrs: &mut Attrs, p: &Parser, name: &str) -> PResult<u32> {
+    let seed = take(&mut attrs.ints, p, name, "seed")?;
+    let wide = |_| p.error(format!("{name} seed {seed} does not fit in 32 bits"));
+    u32::try_from(seed).or_else(wide)
 }
 
 fn take_list(attrs: &mut Attrs, p: &Parser, name: &str, key: &str) -> PResult<Vec<usize>> {
