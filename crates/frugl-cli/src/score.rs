@@ -965,10 +965,11 @@ fn score_chats(
     let asked = files.asked();
     let train_chats = frugl_train::read_chats(&files.train)?;
     let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
-    let chats = read_questions(asked, system.as_deref()).map_err(|e| match is_table(asked) {
-        true => no_answers(e, files, opts.load, &o),
-        false => e,
-    })?;
+    let chats =
+        read_questions(asked, system.as_deref(), true).map_err(|e| match is_table(asked) {
+            true => no_answers(e, files, opts.load, &o),
+            false => e,
+        })?;
     // The page is about the answers that the model writes, so it is also as
     // sure of these.
     let sure = opts.page.is_some();
@@ -980,7 +981,7 @@ fn score_chats(
     has_new(&questions.pairs, &train, files, opts)?;
     let other = match opts.other {
         Some(path) => {
-            let theirs = read_questions(path, None).and_then(|c| pairs_of(&c, path));
+            let theirs = read_questions(path, None, false).and_then(|c| pairs_of(&c, path));
             let theirs = theirs.map_err(|e| {
                 format!("{e}\nIf the other tool gave no answer to a question write `none` there")
             })?;
@@ -1084,19 +1085,30 @@ fn score_chats(
 }
 
 /// The questions and answers of the file `path`, a table or conversations.
-/// Those of a table get the system message `system`.
-fn read_questions(path: &Path, system: Option<&str>) -> Result<Vec<Conversation>, String> {
+/// Those of a table get the system message `system`, and with `accepted` it leaves
+/// out the answers that a column of it refuses.
+fn read_questions(
+    path: &Path,
+    system: Option<&str>,
+    accepted: bool,
+) -> Result<Vec<Conversation>, String> {
     if !is_table(path) {
         return frugl_train::read_chats(path);
     }
     let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
-    let (chats, named) = crate::app::examples::asked(&text, system)
+    let (chats, named, left) = crate::app::examples::asked(&text, system, accepted)
         .map_err(|e| format!("{}: {}", path.display(), e.join("\n  ")))?;
     if !named {
         eprintln!(
             "note: line {} of {} counts as a question. If it names the columns, call them \
              `question` and `answer`",
             chats[0].line,
+            path.display()
+        );
+    }
+    if let Some(left) = left {
+        eprintln!(
+            "note: {} has {left}, so the score leaves them out",
             path.display()
         );
     }

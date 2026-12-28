@@ -4,8 +4,8 @@
 use crate::datafile::{
     self, FEWEST, INSIDE, LABELS, NotText, TEXTS, chat, chat_line, first_few, object,
 };
-use crate::decided::decisions;
-use crate::job::lines;
+use crate::decided::{Decided, decisions};
+use crate::job::{lines, rows_on};
 use crate::table::{self, Stop, Table};
 use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
@@ -385,8 +385,13 @@ fn with(at: &[usize]) -> String {
 
 /// The rows of the CSV file `text` as conversations that start with the
 /// system message `system`, and whether the first line names the columns.
-/// Otherwise it is a row as well.
-pub fn asked(text: &str, system: Option<&str>) -> Result<(Vec<Conversation>, bool), Vec<String>> {
+/// Otherwise it is a row as well. With `accepted` it leaves out the answers that a
+/// column of the file refuses, and the last text says which.
+pub fn asked(
+    text: &str,
+    system: Option<&str>,
+    accepted: bool,
+) -> Result<(Vec<Conversation>, bool, Option<String>), Vec<String>> {
     let known = |t: &Table, list: &[&str]| {
         let is = |n: &String| list.iter().any(|k| n.eq_ignore_ascii_case(k));
         t.names.iter().position(is)
@@ -411,8 +416,22 @@ pub fn asked(text: &str, system: Option<&str>) -> Result<(Vec<Conversation>, boo
         let half = |line| format!("Line {line}: the question or the answer is empty.");
         bad.extend(table.above.iter().map(half));
     }
-    let mut rows = Vec::new();
+    let decided = match accepted {
+        true => decisions(
+            &table.names,
+            &table.rows,
+            &[question],
+            answer,
+            String::clone,
+        ),
+        false => Decided::No,
+    };
+    let (mut rows, mut refused) = (Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
+        if decided.refuses(*line) {
+            refused.push(*line);
+            continue;
+        }
         match (&cells[question][..], &cells[answer][..]) {
             ("", _) => bad.push(format!("Line {line}: the question is empty.")),
             (_, "") => bad.push(format!("Line {line}: the answer is empty.")),
@@ -425,10 +444,19 @@ pub fn asked(text: &str, system: Option<&str>) -> Result<(Vec<Conversation>, boo
             }),
         }
     }
-    match (bad.is_empty(), rows.is_empty()) {
-        (false, _) => Err(first_few(bad)),
-        (_, true) => Err(vec!["no row has a question and its answer".into()]),
-        _ => Ok((rows, named)),
+    let left = match &decided {
+        Decided::By { column, .. } if !refused.is_empty() => Some(format!(
+            "{} that {:?} does not accept",
+            rows_on(&refused),
+            table.names[*column]
+        )),
+        _ => None,
+    };
+    match (bad.is_empty(), rows.is_empty(), left) {
+        (false, ..) => Err(first_few(bad)),
+        (_, true, Some(left)) => Err(vec![format!("it has only {left}, so no answer is right")]),
+        (_, true, None) => Err(vec!["no row has a question and its answer".into()]),
+        (.., left) => Ok((rows, named, left)),
     }
 }
 
@@ -1029,5 +1057,20 @@ mod tests {
             p[0].starts_with("\"accepted\" accepts no row of f.csv"),
             "{p:?}"
         );
+    }
+
+    /// `frugl score --test` counts no answer as right that somebody refused, and
+    /// takes each answer of another tool.
+    #[test]
+    fn a_refused_answer_is_not_the_right_one() {
+        let text = "question,answer,accepted\nq1,a1,yes\nq1,b1,no\nq2,b2,no\n";
+        let (rows, _, left) = asked(text, None, true).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].messages[1].content, "a1");
+        let said = "2 rows (lines 3 and 4) that \"accepted\" does not accept";
+        assert_eq!(left.unwrap(), said);
+        assert_eq!(asked(text, None, false).unwrap().0.len(), 3);
+        let none = asked(&text.replace("yes", "no"), None, true).unwrap_err();
+        assert!(none[0].contains("so no answer is right"), "{none:?}");
     }
 }
