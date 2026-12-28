@@ -6601,12 +6601,12 @@ END"#;
     assert!(out.status.success(), "{out:?}");
     let table = std::fs::read_to_string(dir.join("new-sorted.csv")).unwrap();
     let starts = [
-        "yes,order: 70001 is not in the mail,order,Ada Brendorn,,,,",
-        "yes,two orders,order,Ada Brendorn,\"48213, 48214\",,,",
-        "yes,date: 02/01/2026 can be read in two ways or is none,order,Ada Brendorn,,,02/01/2026,",
-        "yes,the older mail below has an order number,order,Ada Brendorn,,,,",
-        "yes,not sure of the queue,order,Ada Brendorn,48213,,,",
-        ",,order,Ada Brendorn,48213,,,",
+        "a person,order: 70001 is not in the mail,order,Ada Brendorn,,,,",
+        "a person,two orders,order,Ada Brendorn,\"48213, 48214\",,,",
+        "a person,date: 02/01/2026 can be read in two ways or is none,order,Ada Brendorn,,,02/01/2026,",
+        "a person,the older mail below has an order number,order,Ada Brendorn,,,,",
+        "a person,not sure of the queue,order,Ada Brendorn,48213,,,",
+        "nobody,,order,Ada Brendorn,48213,,,",
     ];
     let rows: Vec<&str> = (table.lines())
         .filter(|l| l.contains(",Ada Brendorn <a@example.org>,"))
