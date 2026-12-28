@@ -37,7 +37,9 @@ use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
-use crate::sample::{Each, SamplePlan, Weights, host_steps, plan_extra, plan_models, stored};
+use crate::sample::{
+    Each, NOT_NUMBERS, Next, SamplePlan, Weights, host_steps, plan_extra, plan_models, stored,
+};
 use crate::save::{all_finite, trained};
 use crate::weights::{self, Kept};
 use crate::{
@@ -490,7 +492,7 @@ pub struct Compiled {
     text: Option<Later>,
     /// The graphs and the prefill and step models of [`Kv::rows`], if
     /// [`Trainer::build_with_rows`] built them.
-    rows: Option<(Kv, [KernelProgram; 2])>,
+    pub(crate) rows: Option<(Kv, [KernelProgram; 2])>,
     /// The step models for fewer rows on the first of the same caches, each
     /// with its rows, the fewest first.
     live: Vec<(usize, KernelProgram)>,
@@ -762,6 +764,7 @@ const TOKENS: &[&str] = &[
     INPUTS[1],
     grams::INPUT,
     crate::rows::LAST,
+    crate::draw::DRAW,
 ];
 
 /// What the GEMMs of the CUDA model named `name` give cuBLAS. A prompt's
@@ -1307,7 +1310,7 @@ impl Trainer {
     ) -> Result<(Kv, [Planned; 2]), String> {
         let mut kv = match (&self.kv, rows.rows()) {
             (Ok(kv), 1) if kv.recurrent => kv.clone(),
-            _ => self.row_graphs(rows)?,
+            _ => self.reply_graphs(rows, target)?,
         };
         // Prompts that fill a small part of the prefill are read by the short
         // one, a few times if need be.
@@ -1328,6 +1331,22 @@ impl Trainer {
         Ok((kv, [pre, next]))
     }
 
+    /// The graphs of [`Trainer::row_graphs`] that draw replies. On a CUDA
+    /// device the step draws the tokens too, so that the logits, 19 MB for
+    /// 32 replies of a model with 151,936 tokens, stay there.
+    fn reply_graphs(&self, rows: Replies, target: Target) -> Result<Kv, String> {
+        let draws = |g: &frugl_front::Grpo| g.agent.is_none() && g.temperature > 0.0;
+        match &self.kv {
+            Ok(kv) if target.cuda() && self.grpo.as_ref().is_some_and(draws) => {
+                let mut kv = kv.clone();
+                kv.step = crate::draw::drawing(&kv.step, self.draws().0)?;
+                kv.rows(rows)
+                    .map_err(|e| format!("this model cannot sample several rows at once: {e}"))
+            }
+            _ => self.row_graphs(rows),
+        }
+    }
+
     /// The step models for each of [`narrower`]`(rows)` rows, which read and
     /// write the caches of the first rows of `wide`, the step model for `rows`
     /// rows. A model whose memory ends after `room` bytes is left out, so
@@ -1341,7 +1360,7 @@ impl Trainer {
     ) -> Result<Vec<(usize, Planned)>, String> {
         let mut live = Vec::new();
         for n in narrower(rows) {
-            let kv = self.row_graphs(n)?;
+            let kv = self.reply_graphs(n.into(), target)?;
             let (p, mut plan) = planned(&kv.step, target, &self.waiting)?;
             let same = p.persistent.len() == wide.0.persistent.len();
             for (&b, &w) in p.persistent.iter().zip(&wide.0.persistent) {
@@ -1756,7 +1775,8 @@ impl Trainer {
             return Err("internal error: the sampler runs one row".into());
         };
         self.with_row_sampler(sampler, params, seed, |logits| {
-            self.decode_rows(s, kv.step.inputs[0].ty.shape[0], logits, &mut each)
+            let rows = kv.step.inputs[0].ty.shape[0];
+            self.decode_rows(s, rows, &mut |f, _| logits(f).map(Next::Logits), &mut each)
         })
     }
 
@@ -2135,13 +2155,19 @@ impl Compiled {
                 t.decode_in_turn(s, cache, logits, each)
             });
         }
-        self.with_rows(arena, &mut |(rows, _), logits| {
-            t.decode_rows(s, rows, logits, each)
-        })
+        let mut on = self.row_models(arena)?;
+        t.decode_rows(s, on.rows(), &mut |f, draws| on.next(f, draws), each)
     }
 
     /// Runs `f` with the models on rows in `arena`, which holds the params.
     fn with_rows(&self, arena: &Rc<Arena>, f: &mut OnRows) -> Result<(), String> {
+        let mut on = self.row_models(arena)?;
+        let at_once = (on.rows(), on.widths());
+        f(at_once, &mut |feeds| on.logits(feeds))
+    }
+
+    /// The models on rows in `arena`, which holds the params.
+    fn row_models(&self, arena: &Rc<Arena>) -> Result<RowModels<'_>, String> {
         let Some((kv, [pre, next])) = &self.rows else {
             return Err("internal error: the step was built without models on rows".into());
         };
@@ -2152,8 +2178,7 @@ impl Compiled {
             let logits = m.logits()?;
             on.live.push((*n, m, logits));
         }
-        let at_once = (on.rows(), on.widths());
-        f(at_once, &mut |feeds| on.logits(feeds))
+        Ok(on)
     }
 
     /// Generates text with the models of [`Kv`], or with the forward model
@@ -2371,8 +2396,18 @@ impl<'a> RowModels<'a> {
     /// once. A prefill with one row for all replies to a prompt reads the
     /// window of the first, which has to be that of the others.
     pub fn logits(&mut self, feeds: Feeds) -> Result<Vec<f64>, String> {
+        match self.next(feeds, &[])? {
+            Next::Logits(l) => Ok(l),
+            Next::Tokens(_) => Err("internal error: a model drew without a draw".into()),
+        }
+    }
+
+    /// As [`RowModels::logits`], or the tokens of the rows of [`Feeds::Live`]
+    /// if the step model draws them (see [`crate::draw::drawing`]) and
+    /// `draws` has the draw and the temperature of each.
+    fn next(&mut self, feeds: Feeds, draws: &[(f64, f64)]) -> Result<Next, String> {
         if let Feeds::Live(l) = feeds {
-            return self.live_logits(l);
+            return self.live_next(l, draws);
         }
         self.at.clear();
         let mut each = 1;
@@ -2388,14 +2423,17 @@ impl<'a> RowModels<'a> {
                 let width = widths.of(most);
                 let k = if widths.short == Some(width) { 2 } else { 0 };
                 for (idx, pos) in row_chunks(width, &w) {
-                    self.models[k].0.run_tokens(&idx, &pos, 0, None, &[])?;
+                    self.models[k].0.run_tokens(&idx, &pos, 0, None, &[], &[])?;
                 }
                 k
             }
             Feeds::Next(n) => {
                 let idx: Vec<i32> = n.iter().map(|x| x.0 as i32).collect();
                 let pos: Vec<i32> = n.iter().map(|x| x.1 as i32).collect();
-                self.models[1].0.run_tokens(&idx, &pos, 0, None, &[])?;
+                let draws = vec![0.0; 2 * idx.len()];
+                self.models[1]
+                    .0
+                    .run_tokens(&idx, &pos, 0, None, &[], &draws)?;
                 1
             }
             Feeds::Live(_) => unreachable!("returned above"),
@@ -2408,13 +2446,17 @@ impl<'a> RowModels<'a> {
                 all.extend(row.iter().map(|&v| v as f64));
             }
         }
-        Ok(all)
+        Ok(Next::Logits(all))
     }
 
-    /// The logits of the rows `l` (see [`Feeds::Live`]) with the step model of
-    /// the fewest rows that holds them. A row whose cache lies after those
+    /// What the step model of the fewest rows that holds the rows `l` (see
+    /// [`Feeds::Live`]) gives for them. A row whose cache lies after those
     /// that the model reads first moves to the place of a row that ended.
-    fn live_logits(&mut self, l: &[(usize, u32, usize)]) -> Result<Vec<f64>, String> {
+    fn live_next(
+        &mut self,
+        l: &[(usize, u32, usize)],
+        draws: &[(f64, f64)],
+    ) -> Result<Next, String> {
         let all = self.rows();
         if self.at.is_empty() {
             self.at = (0..all).collect();
@@ -2443,15 +2485,34 @@ impl<'a> RowModels<'a> {
         for &(r, token, p) in l {
             (idx[self.at[r]], pos[self.at[r]]) = (token as i32, p as i32);
         }
+        let mut with = vec![0.0; 2 * rows];
+        for (&(r, ..), &(u, temperature)) in l.iter().zip(draws) {
+            let at = 2 * self.at[r];
+            (with[at], with[at + 1]) = (crate::draw::below_one(u), temperature as f32);
+        }
         let (out, m) = match k {
             Some(k) => (self.live[k].2, &mut self.live[k].1),
             None => (self.models[1].1, &mut self.models[1].0),
         };
-        m.run_tokens(&idx, &pos, 0, None, &[])?;
+        m.run_tokens(&idx, &pos, 0, None, &[], &with)?;
+        let token = m.outputs.iter().position(|o| o.0 == crate::draw::TOKEN);
+        if let Some(token) = token.filter(|_| !draws.is_empty()) {
+            // Only the tokens come from the GPU and not the logits.
+            let out = m.output_data(token);
+            let of = |&(r, ..): &(usize, u32, usize)| {
+                u32::try_from(out[self.at[r]].to_bits() as i32).map_err(|_| NOT_NUMBERS.into())
+            };
+            return l
+                .iter()
+                .map(of)
+                .collect::<Result<_, String>>()
+                .map(Next::Tokens);
+        }
         let out = m.output_data(out);
         let width = out.len() / rows;
         let of = |&(r, ..): &(usize, u32, usize)| &out[self.at[r] * width..][..width];
-        Ok(l.iter().flat_map(of).map(|&v| v as f64).collect())
+        let all = l.iter().flat_map(of).map(|&v| v as f64).collect();
+        Ok(Next::Logits(all))
     }
 }
 
@@ -2604,7 +2665,7 @@ impl Predict for Decoder<'_> {
                         }
                         None => &[],
                     };
-                    m.run_tokens(idx, &[pos as i32], start, self.shown.as_mut(), grams)?;
+                    m.run_tokens(idx, &[pos as i32], start, self.shown.as_mut(), grams, &[])?;
                     last = width;
                 }
                 match &self.short {
@@ -2623,7 +2684,7 @@ impl Predict for Decoder<'_> {
                     }
                     None => &[],
                 };
-                (self.next).run_tokens(&[k as i32], &[pos as i32], pos, shown, grams)?;
+                (self.next).run_tokens(&[k as i32], &[pos as i32], pos, shown, grams, &[])?;
                 (&self.next, self.outs[1])
             }
         };
@@ -5821,8 +5882,9 @@ impl<'a> Model<'a> {
     /// Runs a model with the inputs of [`TOKENS`], of which only the prefill
     /// of a recurrent model reads `from`, the first position, and only a
     /// model on rows the last position of all rows. A model that reads
-    /// pictures needs `shown` and one that reads n-grams the `grams` of
-    /// its tokens.
+    /// pictures needs `shown`, one that reads n-grams the `grams` of its
+    /// tokens and one that draws on rows the `draws` (see
+    /// [`crate::draw::DRAW`]).
     fn run_tokens(
         &mut self,
         idx: &[i32],
@@ -5830,6 +5892,7 @@ impl<'a> Model<'a> {
         from: usize,
         shown: Option<&mut Shown>,
         grams: &[f32],
+        draws: &[f32],
     ) -> Result<f64, String> {
         let first = [from as i32];
         let last = [pos.iter().copied().max().unwrap_or(0)];
@@ -5846,6 +5909,7 @@ impl<'a> Model<'a> {
             Input::F32(at),
             Input::F32(grams),
             Input::I32(&last),
+            Input::F32(draws),
         ])
     }
 
@@ -7463,7 +7527,7 @@ mod tests {
         };
         let (lib, models) = (&sampler.lib, &sampler.models);
         let mut d = Decoder::new(lib, sampler.device, models, &t, &arena).unwrap();
-        let e = d.next.run_tokens(&[], &[0], 0, None, &[]).unwrap_err();
+        let e = d.next.run_tokens(&[], &[0], 0, None, &[], &[]).unwrap_err();
         assert!(e.contains("reads 1 x i32 from `idx`"), "{e}");
         let e = d.next.run(&[Input::F32(&[1.0]), Input::I32(&[0])]);
         assert!(e.unwrap_err().contains("from `idx`"));

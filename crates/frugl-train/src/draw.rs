@@ -142,26 +142,12 @@ fn drawn_with(
     }
     let max = d.total(ReduceOp::Max, maxima[0]);
 
-    // From every token: the group of `wide` tokens where the running sum
-    // passes the draw, then the token in it. The sums of the groups are
-    // the only reader of the probabilities, so the probabilities of the
-    // group are computed again.
     let wide = (0..=n.ilog2())
         .map(|b| 1 << b)
         .filter(|&b| n % b == 0 && b * b <= n)
         .max()
         .unwrap();
-    let p = d.probabilities(x, max, t);
-    let p = d.shape(p, &[n / wide, wide]);
-    let sums = d.fold(ReduceOp::Sum, p);
-    let all = d.total(ReduceOp::Sum, sums);
-    let target = d.g.binary(BinaryOp::Mul, u, all);
-    let zero = d.konst(0.0, &[1]);
-    let (group, before) = d.descend(sums, zero, target);
-    let p = d.kids(x, group, wide, n / wide);
-    let p = d.probabilities(p, max, t);
-    let (c, _) = d.descend(p, before, target);
-    let every = d.child(group, c, wide);
+    let (every, _) = d.every(x, max, t, u, wide);
 
     // With `top_k`. Only the last level needs the values that it picks.
     let ids = d.iota(&[groups(0)], 0);
@@ -217,6 +203,49 @@ fn sorted_with(
     let max = d.grouped(ReduceOp::Max, x, wide);
     let token = d.sorted(x, max, [t, top_p, min_p], u, wide);
     d.cast(token, DType::I32)
+}
+
+/// The input of the graph of [`drawing`], an `f32[2]`: the draw in `[0, 1)`
+/// and the temperature, above 0.
+pub(crate) const DRAW: &str = "draw";
+
+/// The output of the graph of [`drawing`] that holds the token.
+pub(crate) const TOKEN: &str = "token";
+
+/// The step graph `step` of one row with one more input, [`DRAW`], and one
+/// more output, [`TOKEN`]: an `i32[1]`, the token that [`crate::sample::pick_at`]
+/// draws from the first `classes` logits, or -1 if one of them is NaN. The
+/// logits stay an output.
+pub(crate) fn drawing(step: &Graph, classes: usize) -> Result<Graph, String> {
+    let mut g = step.clone();
+    let logits = g.output(crate::LOGITS).ok_or("no logits")?;
+    let v = g.ty(logits).elems();
+    if g.ty(logits).dtype != DType::F32 || v > 1 << 24 {
+        return Err("the logits are not f32 or too many".into());
+    }
+    let input = g.add_input(DRAW, f32s(&[2]));
+    let draw = g.op(Op::Input(input), &[]);
+    let mut d = Nodes {
+        g: &mut g,
+        iotas: Vec::new(),
+    };
+    // Groups of a power of two of tokens, about as many as a group has.
+    let wide = 1 << v.ilog2().div_ceil(2);
+    let n = v.next_multiple_of(wide);
+    let classes = d.konst(classes as f64, &[1]);
+    let classes = d.cast(classes, DType::I32);
+    let x = d.logits_in(logits, classes, n);
+    let [u, t] = [0, 1].map(|i| d.at(draw, i));
+    let max = d.grouped(ReduceOp::Max, x, wide);
+    let (token, all) = d.every(x, max, t, u, wide);
+    // The sum of the shares is NaN if a logit is, and else above 0.
+    let zero = d.konst(0.0, &[1]);
+    let none = d.konst(-1.0, &[1]);
+    let numbers = d.g.binary(BinaryOp::Lt, zero, all);
+    let token = d.g.op(Op::Where, &[numbers, token, none]);
+    let token = d.cast(token, DType::I32);
+    g.add_output(TOKEN, token);
+    Ok(g)
 }
 
 fn f32s(shape: &[usize]) -> TensorType {
@@ -357,6 +386,33 @@ impl Nodes<'_> {
         let x = self.g.binary(BinaryOp::Sub, x, max);
         let x = self.g.binary(BinaryOp::Div, x, t);
         self.g.unary(UnaryOp::Exp, x)
+    }
+
+    /// The token drawn from all of the logits `x`, of which `max` is the
+    /// largest, at temperature `t` with the draw `u`, and the sum of the
+    /// shares: the group of `wide` tokens where the running sum passes the
+    /// draw, then the token in it. The sums of the groups are the only reader
+    /// of the probabilities, so those of the group are computed again.
+    fn every(
+        &mut self,
+        x: NodeId,
+        max: NodeId,
+        t: NodeId,
+        u: NodeId,
+        wide: usize,
+    ) -> (NodeId, NodeId) {
+        let groups = self.g.ty(x).elems() / wide;
+        let p = self.probabilities(x, max, t);
+        let p = self.shape(p, &[groups, wide]);
+        let sums = self.fold(ReduceOp::Sum, p);
+        let all = self.total(ReduceOp::Sum, sums);
+        let target = self.g.binary(BinaryOp::Mul, u, all);
+        let zero = self.konst(0.0, &[1]);
+        let (group, before) = self.descend(sums, zero, target);
+        let p = self.kids(x, group, wide, groups);
+        let p = self.probabilities(p, max, t);
+        let (c, _) = self.descend(p, before, target);
+        (self.child(group, c, wide), all)
     }
 
     /// The running sums of the vector `x`: value `j` adds those up to `j`.
@@ -801,6 +857,46 @@ mod tests {
     fn draws_what_the_host_draws() {
         for (v, top, branch) in [(5, 8, 4), (37, 4, 3), (200, 4, 4), (300, 3, 2)] {
             draws_on(v, top, branch);
+        }
+    }
+
+    /// The step graph that draws gives each row the token that the host draws
+    /// from its logits at its own temperature, and -1 for logits with a NaN.
+    #[test]
+    fn rows_draw_what_the_host_draws() {
+        const ROWS: usize = 6;
+        for (v, classes) in [(1, 1), (37, 30), (300, 300)] {
+            let mut g = Graph::default();
+            let i = g.add_input("x", f32s(&[1, 1, v]));
+            let x = g.op(Op::Input(i), &[]);
+            g.add_output(crate::LOGITS, x);
+            let g = crate::rows::rows(&drawing(&g, classes).unwrap(), ROWS, 1).unwrap();
+            let mut rng = Rng(5);
+            for round in 0..40 {
+                let mut x: Vec<f32> = (0..ROWS * v)
+                    .map(|_| (rng.uniform() * 12.0).floor() as f32 - 3.0)
+                    .collect();
+                // The last row has a NaN among the tokens or after them.
+                let nan = rng.below(v);
+                x[(ROWS - 1) * v + nan] = f32::NAN;
+                let draws: Vec<[f32; 2]> = (0..ROWS)
+                    .map(|r| [below_one(rng.uniform()), 0.25 * (1 + r) as f32])
+                    .collect();
+                let mut env = Env::<f32>::new(&g, 0);
+                env.inputs = vec![
+                    Some(Tensor::new(vec![ROWS, 1, 1, v], x.clone())),
+                    Some(Tensor::new(vec![ROWS, 2], draws.concat())),
+                ];
+                let out = eval_graph(&g, &mut env).unwrap();
+                for (r, (&got, [u, t])) in out[1].data.iter().zip(draws).enumerate() {
+                    let row: Vec<f64> = x[r * v..][..classes].iter().map(|&x| x as f64).collect();
+                    let want = match row.iter().any(|x| x.is_nan()) {
+                        true => -1.0,
+                        false => crate::sample::pick_at(&row, t as f64, u as f64) as f32,
+                    };
+                    assert_eq!(got, want, "row {r} of round {round} with {v} logits");
+                }
+            }
         }
     }
 

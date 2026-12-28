@@ -757,6 +757,10 @@ mod tests {
             let train = |rows: usize, steps: u64, from: Option<&str>, to: &str| {
                 std::fs::write(dir.join("replies"), "").unwrap();
                 let c = t.build_with_rows(&opts, device, rows, || {}).unwrap();
+                // On a GPU the step on rows draws the tokens too.
+                let [_, next] = &c.rows.as_ref().unwrap().1;
+                let draws = next.outputs.iter().any(|o| o.0 == crate::draw::TOKEN);
+                assert_eq!(draws, device == Device::CudaEmulated);
                 let (o, mut said) = (RunOptions::new(steps, 7), Vec::new());
                 let log = |l: &Log| said.push((l.step, l.loss.to_bits(), l.val.map(f64::to_bits)));
                 let mut run = match from {
