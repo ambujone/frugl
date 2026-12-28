@@ -1127,6 +1127,27 @@ fn files_of(dir: &Path) -> [PathBuf; 4] {
     ]
 }
 
+/// `chats` with the system message that a model learned in all of `learned`, or
+/// without one if it learned none. The names of the labels are in it, so a new
+/// version may have other words there.
+fn as_learned(learned: &[Conversation], chats: &[Conversation]) -> Vec<Conversation> {
+    let system = |c: &Conversation| c.messages.first().is_some_and(|m| m.role == Role::System);
+    let own = shared_system(learned.iter().map(|c| &c.messages[..]));
+    let mut asked = chats.to_vec();
+    if own.is_none() && learned.iter().any(system) {
+        return asked;
+    }
+    for c in &mut asked {
+        if system(c) {
+            c.messages.remove(0);
+        }
+        if let Some(own) = &own {
+            c.messages.insert(0, Message::new(Role::System, own));
+        }
+    }
+    asked
+}
+
 /// The answers of the last version in the folder `dir` to `chats`, the
 /// conversations of the file `path`, or `None` for one that it learned. `o` has
 /// the options of the new version.
@@ -1152,17 +1173,7 @@ fn by_last(
     old.temperature = 0.0;
     let t = old.trainer(&program, &src, &m, false)?;
     let template = Template::find(&beside, t.tokenizer().ok_or("the model has no tokenizer")?)?;
-    // It is asked with the words that it learned, as a new label is in those of
-    // the new version.
-    let system = shared_system(learned.iter().map(|c| &c.messages[..]));
-    let mut asked: Vec<Conversation> = chats.to_vec();
-    for c in &mut asked {
-        if let (Some(system), Some(first)) = (&system, c.messages.first_mut())
-            && first.role == Role::System
-        {
-            first.content.clone_from(system);
-        }
-    }
+    let mut asked = as_learned(&learned, chats);
     let new: Vec<bool> = asked
         .iter()
         .map(|c| !known.contains(&asks(&c.messages)))
@@ -1938,6 +1949,33 @@ fn score_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model of `frugl app` learned no system message, and one of `frugl new`
+    /// learned one with the names of its labels.
+    #[test]
+    fn the_last_version_reads_what_it_learned() {
+        let chats = |systems: &[Option<&str>]| -> Vec<Conversation> {
+            let line = |s: &Option<&str>| crate::datafile::chat_line(*s, "q", "a") + "\n";
+            let text: String = systems.iter().map(line).collect();
+            frugl_train::parse_chats(text.as_bytes()).unwrap()
+        };
+        let new = chats(&[Some("new"), Some("new")]);
+        for (learned, own) in [
+            ([None, None], None),
+            ([Some("old"); 2], Some("old")),
+            // Two kinds of them give none to all questions.
+            ([Some("old"), None], Some("new")),
+        ] {
+            for c in as_learned(&chats(&learned), &new) {
+                let system = c.messages.first().filter(|m| m.role == Role::System);
+                assert_eq!(system.map(|m| &m.content[..]), own);
+                assert_eq!(c.messages.last(), new[0].messages.last());
+            }
+        }
+        // A question without one is asked with it as well.
+        let asked = as_learned(&chats(&[Some("old")]), &chats(&[None]));
+        assert_eq!(asked[0].messages[0].content, "old");
+    }
 
     #[test]
     fn the_same_question_in_other_letters_is_the_same() {
