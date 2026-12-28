@@ -281,6 +281,7 @@ attention-in-one-kernel close shapes
   test: crates/frugl-train/tests/rewrites/graphs.rs attention_in_one_kernel
 
 attention-text close open
+  code: crates/frugl-sched/src/attention.rs part
   code: crates/frugl-codegen-cuda/src/attention.rs kernel
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs attention_over_an_f16_kv_cache
 

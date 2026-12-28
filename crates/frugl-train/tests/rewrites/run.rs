@@ -636,9 +636,13 @@ impl<'a> Machine<'a> {
                     }
                 }
                 let at = [&rows[p * a.m + i][..], &[key]].concat();
-                let on = self.load(&a.mask, &at, &[])?;
-                let masked = if key < stop { on } else { Sym::ZERO };
-                scores.push(select(masked, sum * konst(a.scale as f64), -Sym::INFINITY));
+                let mut score = sum * konst(a.scale as f64);
+                for mask in a.masks.iter().rev() {
+                    let on = self.load(mask, &at, &[])?;
+                    let masked = if key < stop { on } else { Sym::ZERO };
+                    score = select(masked, score, -Sym::INFINITY);
+                }
+                scores.push(score);
             }
             let ty = TensorType::new(DType::F32, [a.keys]);
             let weights = compute(&Op::Softmax, &[&Tensor::new([a.keys], scores)], &ty)?;

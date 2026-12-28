@@ -1518,6 +1518,58 @@ fn a_prompt_runs_its_attention_as_one_kernel() {
     }
 }
 
+/// The same with a second mask of its own for each row, as sparse attention
+/// has it. The heads of 256 channels run in two parts of 128.
+#[test]
+fn a_sparse_prompt_runs_its_attention_in_parts() {
+    for (name, t, heads, keys) in [
+        ("prompt_sparse", 128, 2, 256),
+        ("prompt_sparse_uneven", 70, 3, 200),
+    ] {
+        let all = format!("2,{heads},{t},{keys}");
+        let one = format!("2,1,{t},{keys}");
+        // Each token reads itself and the keys whose `r` is large.
+        let picks = format!(
+            "%r = input(r) : f32[{one}]\n\
+             %least = const(0.2) : f32[{one}]\n\
+             %large = gt(%r, %least) : bool[{one}]\n\
+             %mine = eq(%own, %key) : bool[{t},{keys}]\n\
+             %self = broadcast(%mine) : bool[{one}]\n\
+             %yes = const(1) : bool[{one}]\n\
+             %pick = where(%self, %yes, %large) : bool[{one}]\n\
+             %picks = broadcast(%pick) : bool[{all}]\n\
+             %few = where(%picks, %s, %low) : f32[{all}]\n\
+             %m = where(%keeps, %few, %low)"
+        );
+        let src = prompt::attention(t, heads, keys, keys, 0)
+            .replace(",16]", ",128]")
+            .replace(",8]", ",128]")
+            .replace(",40]", ",256]")
+            .replace("input pos:", &format!("input r: f32[{one}]\ninput pos:"))
+            .replace("%m = where(%keeps, %s, %low)", &picks);
+        let case = Case {
+            name,
+            src: Box::leak(src.into_boxed_str()),
+            steps: 4,
+            seed: 17,
+            int_bounds: &[("pos", 129)],
+            scalars: &[],
+        };
+        let g = text::parse(case.src).unwrap();
+        g.validate().unwrap();
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+        let mut all = p.kernels.iter().filter_map(|k| match &k.body {
+            KernelBody::Attention(a) => Some((a.masks.len(), a.n / a.part())),
+            _ => None,
+        });
+        assert_eq!((all.next(), all.next()), (Some((2, 2)), None), "{name}");
+        // Its scores, in two halves, and its weights take no memory.
+        let none = p.buffers.iter().filter(|b| b.elems == 0);
+        assert_eq!(none.count(), 3, "{name}");
+        check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
+    }
+}
+
 /// A key with nearly all of the weight and values of 0, like the first token
 /// of many prompts, leaves the output to the weights of the others. The
 /// kernel keeps them although each is far below what f16 holds next to 1.

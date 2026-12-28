@@ -42,7 +42,9 @@ const UP: f64 = 32768.0;
 
 /// The kernel of `a` with buffers at the arena offsets `addr`.
 pub fn kernel(addr: &[u64], a: &Attention) -> Result<Kernel, CgError> {
-    let grid = a.batch * a.m.div_ceil(SIDE);
+    let whole = a.batch * a.m.div_ceil(SIDE);
+    // Each part of the columns of C has blocks of its own.
+    let grid = whole * (a.n / a.part());
     if grid > MAX_GRID || a.m.max(a.keys) > i32::MAX as usize {
         return Err(CgError(format!(
             "an attention of {} x {} rows and {} keys is too large for one CUDA launch",
@@ -96,44 +98,69 @@ pub fn kernel(addr: &[u64], a: &Attention) -> Result<Kernel, CgError> {
         .unwrap();
         first += k;
     }
-    offsets.extend([
-        at(&a.v),
-        addr[a.mask.buf.index()] as i64 + a.mask.offset as i64,
-    ]);
+    offsets.push(at(&a.v));
+    for m in &a.masks {
+        offsets.push(addr[m.buf.index()] as i64 + m.offset as i64);
+    }
     offsets.push(addr[a.limit.buf.index()] as i64 + 4 * a.limit.offset as i64);
     offsets.push(at(&a.c));
     let args: String = (0..a.parts.len())
         .map(|i| format!("long q{i}, long k{i}, "))
         .collect();
-    // Where the mask of row `e` of all batches starts.
-    let mut mask = String::from("0");
-    for (i, (&n, &s)) in a.rows.iter().zip(&a.mask.strides).enumerate() {
-        let below: usize = a.rows[i + 1..].iter().product();
-        if n > 1 && s != 0 {
-            write!(mask, " + e / {below} % {n} * {s}L").unwrap();
+    let masks: String = (0..a.masks.len())
+        .map(|i| format!("long m{i}_, "))
+        .collect();
+    // Bools that the masks are loaded in at once, if they lie so.
+    let wide = a.masks.iter().all(|m| {
+        let mut strides = m.strides[..a.rows.len()].iter();
+        m.offset % 16 == 0 && strides.all(|s| s % 16 == 0 && *s >= 0)
+    });
+    // Keeps what every mask keeps.
+    let mut load = String::new();
+    for (i, m) in a.masks.iter().enumerate() {
+        // Where the mask of row `e` of all batches starts.
+        let mut row = String::from("0");
+        for (j, (&n, &s)) in a.rows.iter().zip(&m.strides).enumerate() {
+            let below: usize = a.rows[j + 1..].iter().product();
+            if n > 1 && s != 0 {
+                write!(row, " + e / {below} % {n} * {s}L").unwrap();
+            }
         }
+        let from = format!("A_ + m{i}_ + {row} + key");
+        load += &match (wide, i) {
+            (true, 0) => format!("y = frugl_load_u4((const uint16_t *)({from}));"),
+            (true, _) => format!(
+                "\n                    x = frugl_load_u4((const uint16_t *)({from}));\n                    \
+                 y.x &= x.x, y.y &= x.y, y.z &= x.z, y.w &= x.w;"
+            ),
+            (false, 0) => format!("any = *({from});"),
+            (false, _) => format!("\n                    any &= *({from});"),
+        };
     }
-    // Bools that the mask is loaded in at once, if they lie so.
-    let strides = a.mask.strides[..a.rows.len()].iter();
-    let wide = a.mask.offset % 16 == 0 && strides.clone().all(|s| s % 16 == 0 && *s >= 0);
     let (each, load) = match wide {
         true => (
             16,
-            "frugl_u4 y = frugl_load_u4((const uint16_t *)(m + at));\n                    \
-             ((frugl_u4 *)keep_)[i] = y;\n                    \
-             any = y.x | y.y | y.z | y.w;",
+            format!(
+                "frugl_u4 y{};\n                    {load}\n                    \
+                 ((frugl_u4 *)keep_)[i] = y;\n                    \
+                 any = y.x | y.y | y.z | y.w;",
+                if a.masks.len() > 1 { ", x" } else { "" }
+            ),
         ),
-        false => (1, "any = ((uint8_t *)keep_)[i] = m[at];"),
+        false => (
+            1,
+            format!("{load}\n                    ((uint8_t *)keep_)[i] = any;"),
+        ),
     };
     let empty = match wide {
         true => "((frugl_u4 *)keep_)[i] = zero",
         false => "((uint8_t *)keep_)[i] = 0",
     };
-    let (m, n, keys_) = (a.m, a.n, a.keys);
+    let (m, n, keys_) = (a.m, a.part(), a.keys);
     let mut w = String::new();
     write!(
         w,
-        r#"(uint8_t *A_, {args}long v, long m_, long at_, long c_)
+        r#"(uint8_t *A_, {args}long v, {masks}long at_, long c_)
 {{
     /* A tile of keys and then of values, the mask and whether it keeps any. */
     FRUGL_SHARED frugl_u4 tile_[{tile}];
@@ -143,9 +170,11 @@ pub fn kernel(addr: &[u64], a: &Attention) -> Result<Kernel, CgError> {
     const frugl_u4 zero = {{0, 0, 0, 0}};
     unsigned n_ = (unsigned)frugl_limit(*(const int32_t *)(A_ + at_), {keys_});
     unsigned g_ = threadIdx.x / 4 % 8, l_ = threadIdx.x % 4, b, i, j, s;
-    /* The batch and the first of the two rows of this thread. */
-    long p_ = blockIdx.x / {blocks};
-    unsigned r_ = blockIdx.x % {blocks} * {SIDE} + threadIdx.x / 32 * 16 + g_;
+    /* The first column of C, the batch, the first row of the block and that
+     * of the two rows of this thread. */
+    unsigned d_ = blockIdx.x / {whole} * {n};
+    long p_ = blockIdx.x % {whole} / {blocks};
+    unsigned a_ = blockIdx.x % {blocks} * {SIDE}, r_ = a_ + threadIdx.x / 32 * 16 + g_;
     const float *q;
     const uint16_t *f;
     /* The queries in f32 and f16, scores, weights, weighed values, largest
@@ -198,11 +227,10 @@ pub fn kernel(addr: &[u64], a: &Attention) -> Result<Kernel, CgError> {
         FRUGL_PHASE(3 + 8 * (int)b) {{
             unsigned kept = 0;
             for (i = threadIdx.x; i < {SIDE} * {SIDE} / {each}; i += 128) {{
-                unsigned r = blockIdx.x % {blocks} * {SIDE} + i / ({SIDE} / {each});
+                unsigned r = a_ + i / ({SIDE} / {each});
                 unsigned key = {SIDE} * b + i % ({SIDE} / {each}) * {each}, any = 0;
                 if (r < {m} && key < {keys_}) {{
-                    const uint8_t *m = A_ + m_;
-                    long e = p_ * {m}L + r, at = {mask} + key;
+                    long e = p_ * {m}L + r;
                     {load}
                 }} else {{
                     {empty};
@@ -285,7 +313,7 @@ pub fn kernel(addr: &[u64], a: &Attention) -> Result<Kernel, CgError> {
             for (i = 0; i < 2; i++)
                 z_[4 + i] = z_[4 + i] + (z_[2 + i] + FRUGL_QUAD(z_, 2 + i, 2));
             /* Word j of row i holds value i of keys 2j and 2j + 1. */
-            f = (const uint16_t *)(A_ + v) + p_ * {vs}L;
+            f = (const uint16_t *)(A_ + v) + p_ * {vs}L + d_;
             for (i = threadIdx.x; i < {SIDE} / 2 * {n} / 8; i += 128) {{
                 unsigned key = {SIDE} * b + i / ({n} / 8) * 2, c = i % ({n} / 8) * 8;
                 uint32_t *t = (uint32_t *)tile_ + c * {col} + i / ({n} / 8);
@@ -315,7 +343,7 @@ pub fn kernel(addr: &[u64], a: &Attention) -> Result<Kernel, CgError> {
         }}
     }}
     FRUGL_PHASE({last}) {{
-        float *c = (float *)(A_ + c_) + p_ * {cs}L;
+        float *c = (float *)(A_ + c_) + p_ * {cs}L + d_;
         FRUGL_UNROLL_ALL
         for (j = 0; j < {n} / 2; j++) {{
             unsigned r = r_ + j % 4 / 2 * 8;
