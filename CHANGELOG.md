@@ -14,6 +14,7 @@ Talk to a model of 35 billion parameters on one 16 GB NVIDIA GPU, train one mode
 
 - Your model keeps its numbers in two rare cases: one value that goes into two states reaches both and a `pad` that adds nothing keeps its param.
 - Programs with long chains of operations now plan quickly, so `frugl plan` answers and `frugl train` starts sooner.
+- Training with a reward pads your replies less: with `accumulate` above 1 a step trains replies of about the same length together, whichever prompt they answer. It learns the same as before.
 - Train a LoRA on a model in q4 faster on a Linux computer without a GPU: a step of SmolLM2-135M took 865 ms in place of 1,012 ms on 4 threads of a processor with AVX2. frugl now multiplies the frozen weights itself and leaves only the other products to OpenBLAS.
 - Train a LoRA without a GPU in less time on a Linux computer whose processor has AMX, such as an Intel Xeon of the 4th generation or later: frugl multiplies the frozen bf16 weights in its matrix units. It needs no flag and the same program still runs on a processor without AMX.
 - The score of a model that sorts texts now counts labels with few rows too: `frugl new DATA --job labels` keeps each row back with the same chance. In a large file it left labels with few rows out of the test, so the score could be too good.
