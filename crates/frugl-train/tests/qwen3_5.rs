@@ -814,6 +814,16 @@ fn ternary_matrices_in_another_basis_give_the_logits_of_the_plain_ones() {
             let env = t.start_env::<f32>(start()).unwrap();
             let got = t.forward_c(&c, &env, &batch).unwrap().1;
             logits.push(got.into_iter().map(f64::from).collect());
+            // The model that writes text keeps LoRA in f32 too.
+            let row: Vec<u32> = batch.idx[..12].iter().map(|&x| x as u32).collect();
+            let sampler = (t.build_sampler(&opts, device(), Weights::Ternary, || {})).unwrap();
+            let mut got = Vec::new();
+            steps(&t, &sampler, params.clone(), &row, 0, |_, x| {
+                got.extend_from_slice(x)
+            });
+            let want = logits[0][..got.len()].to_vec();
+            let diff = norm(got.iter().zip(&want).map(|(x, y)| x - y)) / norm(want);
+            assert!(diff < 1e-5, "{diff:e}");
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
