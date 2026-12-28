@@ -342,17 +342,19 @@ options for train:
   --matmul f32|f16             with --backend cuda, multiply large matrices
                                of f32 values in f32 (default) or in f16.
                                f16 is faster and takes more memory. It
-                               rounds what the matmuls read. Their sums,
-                               the params and the gradients stay in f32.
+                               rounds what the matmuls read. Their sums and
+                               the params stay in f32.
                                Matmuls that read frozen weights in f16,
                                bf16 or q4 always run in f16. Their step also
-                               stores the large values of its forward pass
-                               in f16, but not with --matmul f32
+                               stores its large values and on one GPU its
+                               large gradients in f16, but not with
+                               --matmul f32
   --devices N                  with --backend cuda, train on N GPUs of this
                                machine. A step takes N times the batches of
                                its `accumulate` clause, one on each GPU at
-                               a time, and trains to the bit as on one GPU
-                               with `accumulate` N times as large. The
+                               a time, and trains as on one GPU with
+                               `accumulate` N times as large, to the bit if
+                               no gradient is stored in f16. The
                                budget holds on each GPU. If the step does
                                not fit on one GPU, --devices 2 lets frozen
                                weights wait in host memory or splits the

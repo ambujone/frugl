@@ -1693,7 +1693,7 @@ fn grouped_in_budgets(edits: &[(&str, &str)], most: u64) -> [frugl_plan::Fit; 2]
         let off = largest(got.iter().zip(want).map(|(g, w)| (g - w).abs() as f64));
         let most = largest(want.iter().zip(start).map(|(w, s)| (w - s).abs() as f64));
         // What the param rounds off when the step changes it.
-        let round = 1e-7 * largest(start.iter().map(|s| s.abs() as f64));
+        let round = f32::EPSILON as f64 * largest(start.iter().map(|s| s.abs() as f64));
         assert!(most > 0.0 && off <= 1e-3 * most + round, "{off} of {most}");
     }
     [whole, small]
@@ -2112,10 +2112,12 @@ fn wide_lora(edits: &[(&str, &str)], weights: Weights) -> Trainer {
 
 /// How many values the forward pass of `g` rounds to f16.
 fn rounded(g: &frugl_ir::Graph) -> usize {
+    rounded_in(g, frugl_ir::Phase::Forward)
+}
+
+fn rounded_in(g: &frugl_ir::Graph, phase: frugl_ir::Phase) -> usize {
     let half = |n: &&frugl_ir::Node| {
-        n.op == frugl_ir::Op::Cast
-            && n.ty.dtype == DType::F16
-            && n.origin.phase == frugl_ir::Phase::Forward
+        n.op == frugl_ir::Op::Cast && n.ty.dtype == DType::F16 && n.origin.phase == phase
     };
     g.nodes.iter().filter(half).count()
 }
@@ -2139,11 +2141,13 @@ fn a_lora_step_rounds_its_large_forward_values() {
     wide.f32_values = true;
     let plain = wide.fit_for(None, Target::Cuda).unwrap();
     assert_eq!(rounded(&plain.graph), 0);
+    assert_eq!(rounded_in(&plain.graph, frugl_ir::Phase::Backward), 0);
     let [half, full] = [&whole, &plain].map(|f| f.plan.layout.transient_bytes);
     assert!(half < full, "{half} bytes and {full} in f32");
     let budget = smallest(&mut least, Target::Cuda);
     let small = least.fit_for(Some(budget), Target::Cuda).unwrap();
     assert!(small.total_bytes() < whole.total_bytes());
+    assert!(checks_first(&whole) && checks_first(&small));
     // The products are stored in f16 by the GEMMs of the frozen weights and of
     // the LoRA, and what reads them checks them.
     let narrow = |adds: bool| {
@@ -2164,6 +2168,169 @@ fn a_lora_step_rounds_its_large_forward_values() {
     close("values in f32", &cuda(&wide, &o).0, &interp, 1e-2);
 }
 
+/// Whether each kernel of `f`, joined as they run, that may find a value too
+/// large for f16 comes before all that write params or states, so that a step
+/// that fails changed nothing. None that finds one writes them itself.
+fn checks_first(f: &frugl_plan::Fit) -> bool {
+    let p = frugl_codegen_cuda::joined_kernels(&f.program, &f.plan.layout);
+    let writes = |k: &std::sync::Arc<frugl_sched::Kernel>| {
+        let stored = k.writes();
+        (stored.iter()).any(|&b| p.buffer(b).kind.is_persistent())
+    };
+    let first = p.kernels.iter().position(writes).unwrap();
+    p.kernels[first..].iter().all(|k| match &k.body {
+        frugl_sched::KernelBody::Loop(l) => {
+            (l.passes.iter()).all(|p| p.finite.is_empty() && p.stores.iter().all(|s| !s.checked))
+        }
+        _ => true,
+    })
+}
+
+/// Whether the backward pass of `f` starts a kernel of its own as they run
+/// joined. The status of one that finds a value too large then says whether a
+/// smaller scale can help.
+fn backward_starts_a_kernel(f: &frugl_plan::Fit) -> bool {
+    let first = |p: &frugl_sched::KernelProgram| {
+        let back =
+            |k: &&std::sync::Arc<frugl_sched::Kernel>| k.origin.phase == frugl_ir::Phase::Backward;
+        p.kernels.iter().find(back).unwrap().label.clone()
+    };
+    let p = frugl_codegen_cuda::joined_kernels(&f.program, &f.plan.layout);
+    first(&p).starts_with(&first(&f.program))
+}
+
+/// The large gradients of a LoRA step are rounded to f16 too, times a scale. In
+/// a step whose gradients do not fit with the first scale, that is halved until
+/// they do. The run then has the bits of one that starts with the scale it gets
+/// to, also in a small budget and with accumulated gradients. A checkpoint keeps
+/// the scale, so a resumed run has the bits of one that goes on.
+#[test]
+fn a_gradient_too_large_for_f16_halves_the_scale() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    // The gradient of the product is 10^4 times that of what reads it.
+    let large = (
+        "linear(h, m.qkv_w[l], m.qkv_b[l])",
+        "((h * 1e-4) @ m.qkv_w[l].T * 1e4 + m.qkv_b[l])",
+    );
+    let twice = ("  steps ", "  accumulate 2;\n  steps ");
+    for (n, edits) in [&[large][..], &[large, twice]].into_iter().enumerate() {
+        let mut t = wide_lora(edits, Weights::F16);
+        let fit = t.fit_for(None, Target::Cuda).unwrap();
+        assert!(rounded_in(&fit.graph, frugl_ir::Phase::Backward) >= 4);
+        assert!(checks_first(&fit) && backward_starts_a_kernel(&fit));
+        let dir = std::env::temp_dir().join(format!("frugl-scale-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = t.build_native(&portable(), device(), || {}).unwrap();
+        // The run to step `to` from `from`, and the text of its checkpoint up to
+        // the first tensor.
+        let run = |from: Option<&std::path::Path>, steps: u64, to: &str| {
+            let o = RunOptions::new(steps, 1);
+            let mut logs = Vec::new();
+            let log = |l: &Log| logs.push(l.clone());
+            let mut run = match from {
+                Some(from) => {
+                    let ck = t.open_checkpoint(from).unwrap();
+                    t.resume_from(&c, ck, o, log).unwrap()
+                }
+                None => t.train_c(&c, o, log).unwrap(),
+            };
+            let path = dir.join(to);
+            let step = logs.last().unwrap().step;
+            run.save_as(&frugl_train::Saves::All, &path, step).unwrap();
+            (logs, run.into_run())
+        };
+        let scale = |file: &str| -> Option<u64> {
+            let bytes = std::fs::read(dir.join(file)).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            let line = text.lines().find_map(|l| l.strip_prefix("scale "));
+            line.map(|n| n.parse().unwrap())
+        };
+        let whole = run(None, 3, "whole");
+        let got = scale("whole").expect("the scale was halved");
+        assert!((1..1 << 16).contains(&got), "{got}");
+
+        // Two runs, one after the other.
+        run(None, 1, "first");
+        assert_eq!(scale("first"), Some(got));
+        let rest = run(Some(&dir.join("first")), 2, "rest");
+        assert_eq!(rest.0, whole.0[1..]);
+        assert_eq!(rest.1.env.params, whole.1.env.params);
+        assert_eq!(rest.1.env.states, whole.1.env.states);
+
+        // One that starts with the scale.
+        let new = Env::<f32>::try_new(&t.step, 1).unwrap();
+        let start = dir.join("start");
+        t.checkpoint(new, 0).unwrap().write(&start).unwrap();
+        let bytes = std::fs::read(&start).unwrap();
+        let at = bytes.windows(7).position(|w| w == b"step 0\n").unwrap() + 7;
+        let line = format!("scale {got}\n");
+        let bytes = [&bytes[..at], line.as_bytes(), &bytes[at..]].concat();
+        std::fs::write(&start, bytes).unwrap();
+        same(&run(Some(&start), 3, "from"), &whole);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut least = wide_lora(edits, Weights::F16);
+        let budget = smallest(&mut least, Target::Cuda);
+        let small = least.fit_for(Some(budget), Target::Cuda).unwrap();
+        assert!(small.total_bytes() < fit.total_bytes());
+        assert!(checks_first(&small) && backward_starts_a_kernel(&small));
+        same(&cuda(&least, &RunOptions::new(3, 1)), &whole);
+        let mut wide = wide_lora(edits, Weights::F16);
+        wide.f32_values = true;
+        wide.fit_for(None, Target::Cuda).unwrap();
+        close(
+            "f32 gradients",
+            &whole.0,
+            &cuda(&wide, &RunOptions::new(3, 1)).0,
+            1e-2,
+        );
+    }
+}
+
+/// The backward pass stays in f32 if a scale of the gradient of the
+/// cross-entropy is not one of every gradient, as with a loss of another kind,
+/// and on several devices, which cannot run a batch again on their own.
+#[test]
+fn a_lora_step_that_cannot_scale_keeps_its_gradients_in_f32() {
+    let backward = |edits: &[(&str, &str)], devices: usize| {
+        let mut t = wide_lora(edits, Weights::F16);
+        t.devices = devices;
+        let g = t.fit_for(None, Target::Cuda).unwrap().graph;
+        assert!(rounded(&g) >= 4);
+        rounded_in(&g, frugl_ir::Phase::Backward)
+    };
+    let whole =
+        "  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));";
+    let more = "  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)) \
+                + 1e-3 * mean(forward(model, batch.idx) * forward(model, batch.idx));";
+    let twice = ("  steps ", "  accumulate 2;\n  steps ");
+    assert!(backward(&[twice], 1) > 0);
+    assert_eq!(backward(&[twice], 2), 0);
+    assert_eq!(backward(&[(whole, more)], 1), 0);
+}
+
+/// A gradient that does not fit f16 with any scale stops the step.
+#[test]
+fn a_gradient_too_large_for_every_scale_names_the_option() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let from = "linear(h, m.qkv_w[l], m.qkv_b[l])";
+    let to = "((h * 1e-12) @ m.qkv_w[l].T * 1e12 + m.qkv_b[l])";
+    let mut t = wide_lora(&[(from, to)], Weights::F16);
+    t.fit_for(None, Target::Cuda).unwrap();
+    let c = t.build_native(&portable(), device(), || {}).unwrap();
+    let e = (t.run_c(&c, RunOptions::new(1, 1), |_| {})).err().unwrap();
+    assert!(
+        e.contains("a gradient is too large") && e.contains("--matmul f32"),
+        "{e}"
+    );
+}
+
 /// A forward value that f16 cannot hold stops the step with an error that says
 /// how to train, and with that option the step runs.
 #[test]
@@ -2182,7 +2349,8 @@ fn a_forward_value_too_large_for_f16_names_the_option() {
         let run = t.run_c(&c, RunOptions::new(1, 1), |_| {});
         match f32_values {
             true => drop(run.unwrap()),
-            false => assert!(run.err().unwrap().contains("--matmul f32")),
+            // It is no gradient, so the step does not run again.
+            false => assert!(run.err().unwrap().contains("an activation is too large")),
         }
     }
 }
