@@ -1,6 +1,6 @@
 // The plain GPT of examples/nanogpt at the size of moe.frugl: as many params
 // within 1%, the same batches, steps and optimizer. Run ../shakespeare/fetch.sh first.
-const V = 65;  const C = 424;  const L = 6;  const HEADS = 8;
+const V = 65;  const HS = 53;  const L = 6;  const HEADS = 8;  const C = HEADS * HS;
 const B = 6;  const T = 128;
 const STEPS = 2000;  const WARMUP = 100;
 

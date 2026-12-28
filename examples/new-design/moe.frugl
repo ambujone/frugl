@@ -203,7 +203,7 @@ fn cap[..N](x: f32[..N]) -> f32[..N] { return tanh(x / CAP) * CAP; }
 // values of the trunk's last layer, and a GeGLU, each between two norms.
 fn draft_layer(m: Neon, x: f32[B, S, M], j: int, a: f32[S, MHD / 2], ag: f32[S, MHD / 8], mk: f32[B, S, KVG * HDG], mv: f32[B, S, KVG * HDG]) -> f32[B, S, M] {
   let h = rms(x, m.d_ln1[j]);
-  var y = x;
+  var y = zeros(B, S, MH * MHD);
   if j == ML - 1 {
     let q = rope(rms(heads(h @ m.d_q[j].T, MH), m.d_qn[j]), ag).reshape(B, MKV, MH / MKV, S, MHD);
     let k = rope(rms(heads(h @ m.d_k[j].T, MKV), m.d_kn[j]), ag).reshape(B, MKV, 1, S, MHD);
