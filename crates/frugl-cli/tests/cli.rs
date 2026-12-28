@@ -8835,6 +8835,144 @@ fn serve_keeps_the_budget_of_0_5_15() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+// Slow: it trains a small model and then answers 96 requests.
+/// A server that prints how much memory it takes stays inside that while many
+/// clients send long prompts, tools and schemas, some of them made to take as
+/// much memory as they can, to each of its APIs.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_stays_in_the_memory_that_it_printed() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    if !have_cc() {
+        eprintln!("skipped, needs `cc`");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-memory-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    // One that writes tools.
+    let template = include_str!("../../frugl-train/tests/chat_templates/Qwen3-0.6B.jinja");
+    let template = Json::Obj(vec![("chat_template".into(), Json::Str(template.into()))]);
+    std::fs::write(dir.join("model/tokenizer_config.json"), template.tojson()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["serve", dir.join("model").to_str().unwrap(), "--port", "0"])
+        .args(["--backend", "c", "--context", "2048", "--rows", "4"])
+        .args(["--memory", "1GiB"])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+    let (mut plan, mut port) = (0.0, 0);
+    while port == 0 {
+        let line = log.next().expect("frugl serve ended").unwrap();
+        if line.starts_with("memory plan: ") {
+            let all = line.split(" MiB in all").next().unwrap();
+            plan = all.rsplit(' ').next().unwrap().parse().unwrap();
+        }
+        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+            port = rest.split('/').next().unwrap().parse().unwrap();
+        }
+    }
+    std::thread::spawn(move || log.count());
+    let post = |path: &str, body: &str| {
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let len = body.len();
+        let head = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}");
+        // One that is refused early may close before it has read all.
+        let _ = write!(conn, "{head}\r\nContent-Length: {len}\r\n\r\n{body}");
+        let mut out = Vec::new();
+        let _ = conn.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    // Every other letter, so that each place in the text has many steps.
+    let odd: String = ('0'..='z')
+        .step_by(2)
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    let large = |i: usize| {
+        format!(
+            r#"{{"type": "object", "properties": {{"n{i}": {{"type": "string", "pattern": "^([{odd}]{{4000}}){{5}}$"}}}}, "required": ["n{i}"]}}"#
+        )
+    };
+    let small = r#"{"type": "object", "properties": {"path": {"type": "string", "maxLength": 400}, "lines": {"type": "array", "maxItems": 30, "items": {"type": "integer"}}}, "required": ["path"]}"#;
+    // Fills most of the context.
+    let long = "ping ".repeat(80);
+    let ask = |i: usize| {
+        let stream = i.is_multiple_of(3);
+        let schema = if i.is_multiple_of(4) {
+            large(i)
+        } else {
+            small.into()
+        };
+        let tools = |tool: &dyn Fn(usize) -> String| {
+            (0..if i.is_multiple_of(4) { 1 } else { 4 })
+                .map(tool)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match i % 5 {
+            0 | 1 => {
+                let tools = tools(&|k| {
+                    format!(r#"{{"type": "function", "name": "t{k}", "parameters": {schema}}}"#)
+                });
+                let body = format!(
+                    r#"{{"input": "{long}", "stream": {stream}, "max_output_tokens": 40, "tool_choice": "required", "tools": [{tools}]}}"#
+                );
+                post("/v1/responses", &body)
+            }
+            2 => {
+                let tools = tools(&|k| format!(r#"{{"name": "t{k}", "input_schema": {schema}}}"#));
+                let body = format!(
+                    r#"{{"messages": [{{"role": "user", "content": "{long}"}}], "stream": {stream}, "max_tokens": 40, "tools": [{tools}]}}"#
+                );
+                post("/v1/messages", &body)
+            }
+            3 => {
+                let body = format!(
+                    r#"{{"messages": [{{"role": "user", "content": "{long}"}}], "stream": {stream}, "max_tokens": 40, "response_format": {{"type": "json_schema", "json_schema": {{"name": "a", "strict": true, "schema": {schema}}}}}}}"#
+                );
+                post("/v1/chat/completions", &body)
+            }
+            // Longer than the context and nearly as long as a body can be.
+            _ => {
+                let body = "a ".repeat(4_900_000);
+                post("/v1/responses", &format!(r#"{{"input": "{body}"}}"#))
+            }
+        }
+    };
+    let ask = &ask;
+    let status = std::thread::scope(|s| {
+        let clients: Vec<_> = (0..32)
+            .map(|k| s.spawn(move || (0..3).map(|j| ask(32 * j + k)).collect::<Vec<_>>()))
+            .collect();
+        let all = clients.into_iter().flat_map(|c| c.join().unwrap());
+        all.map(|out| out.get(9..12).unwrap_or(&out).to_string())
+            .collect::<Vec<_>>()
+    });
+    let count = |code: &str| status.iter().filter(|s| *s == code).count();
+    let status_file = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+    let after = post("/v1/responses", r#"{"input": "ping", "temperature": 0}"#);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let peak = status_file
+        .lines()
+        .find(|l| l.starts_with("VmHWM"))
+        .unwrap();
+    let peak: f64 = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let peak = peak / 1024.0;
+    eprintln!(
+        "{peak} MiB of {plan}, {} answered of {status:?}",
+        count("200")
+    );
+    assert!(after.starts_with("HTTP/1.1 200 OK"), "{after}");
+    assert!(count("200") >= 60, "{status:?}");
+    assert!(
+        count("200") + count("400") + count("413") + count("503") == 96,
+        "{status:?}"
+    );
+    assert!(peak <= plan, "{peak} MiB of the {plan} that it printed");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Without `--context`, `frugl serve` picks one that fits the model and the
 /// memory. A context that the user set is refused if it does not fit.
 #[test]
@@ -8881,10 +9019,10 @@ fn serve_picks_a_context_that_fits() {
         out.contains("for 8192 tokens, working memory ") && out.contains(" to read 256 tokens"),
         "{out}"
     );
-    let out = start(&["--memory", "113MiB"]);
+    let out = start(&["--memory", "159MiB"]);
     let want = "context: 768 tokens, to fit in memory. --context T sets it\nmemory plan: ";
     assert!(out.starts_with(want), "{out}");
-    let out = start(&["--memory", "113MiB", "--context", "512"]);
+    let out = start(&["--memory", "159MiB", "--context", "512"]);
     assert!(out.starts_with("memory plan: "), "{out}");
     // More rows take more memory, so no backend has them without --rows.
     let help = String::from_utf8(frugl(&["help", "serve"]).stdout).unwrap();
@@ -8902,30 +9040,30 @@ fn serve_picks_a_context_that_fits() {
     if have_cc() {
         let out = start(&["--rows", "8", "--context", "64", "--backend", "c"]);
         assert!(out.contains(", 8 calls at once "), "{out}");
-        // The model takes 2.38 MiB and the server 108.07 MiB with one row. Each
+        // The model takes 2.38 MiB and the server 153.82 MiB with one row. Each
         // more takes 2.33 MiB and 4 MiB for the schema of its reply.
         let of_8 = ["--rows", "8", "--context", "512", "--backend", "c"];
-        let out = start(&[&of_8[..], &["--memory", "120MiB"]].concat());
+        let out = start(&[&of_8[..], &["--memory", "166MiB"]].concat());
         assert!(out.contains(", 2 calls at once "), "{out}");
         // With --memory it picks the calls too, as many as fit up to 8.
         let picks = |memory| start(&["--context", "512", "--backend", "c", "--memory", memory]);
-        let out = picks("120MiB");
+        let out = picks("166MiB");
         assert!(out.contains(", 2 calls at once "), "{out}");
         let out = picks("1GB");
         assert!(out.contains(", 8 calls at once "), "{out}");
     }
 
-    let out = refuse(&["--memory", "113MiB", "--context", "4096"]);
-    assert!(out.contains("does not fit in 113.00 MiB: "), "{out}");
+    let out = refuse(&["--memory", "159MiB", "--context", "4096"]);
+    assert!(out.contains("does not fit in 159.00 MiB: "), "{out}");
     assert!(out.contains("\n  with --context 512 it fits\n"), "{out}");
-    let out = refuse(&["--memory", "100MiB"]);
-    let want = "does not fit in 100.00 MiB even with a context of 256 tokens: ";
+    let out = refuse(&["--memory", "146MiB"]);
+    let want = "does not fit in 146.00 MiB even with a context of 256 tokens: ";
     assert!(out.contains(want), "{out}");
     assert!(out.contains("\n  with --weights q4 it is "), "{out}");
     // Nothing that is set already is suggested, nor what does not help.
-    let out = refuse(&["--memory", "100MiB", "--weights", "q4"]);
+    let out = refuse(&["--memory", "146MiB", "--weights", "q4"]);
     assert!(out.contains(want) && !out.contains("--"), "{out}");
-    let out = refuse(&["--memory", "100MiB", "--weights", "q4", "--context", "512"]);
+    let out = refuse(&["--memory", "146MiB", "--weights", "q4", "--context", "512"]);
     assert!(!out.contains("--"), "{out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
