@@ -5795,7 +5795,8 @@ fn training_on_pictures_says_what_is_missing() {
     );
     fails("pages.frugl", "It says how the model reads pictures");
     std::fs::copy(path("hub/config.json"), path("config.json")).unwrap();
-    fails("pages.frugl", "1.png: No such file");
+    // Each system has its own words for a file that is not there.
+    fails("pages.frugl", "1.png: ");
     let run = frugl(&[
         "train",
         &path("pages.frugl"),
