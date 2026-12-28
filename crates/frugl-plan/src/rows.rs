@@ -45,8 +45,10 @@ impl fmt::Display for Rows {
 
 /// `g` with each large attention computed for some rows of queries after
 /// another, forward and backward, so that its scores are never whole. The
-/// result has the same outputs and updates, bit for bit where a GEMM adds in the
-/// order of `k`, as the portable one does.
+/// result has the same outputs and updates in real numbers. Where a GEMM adds in
+/// the order of `k`, as the portable one does, they have the same bits too,
+/// unless a sum is -0 or a value is not finite: a piece leaves out products
+/// with weights of exactly 0.
 ///
 /// The cut starts from a softmax over `[.., T, S]` scores and covers all values
 /// of that shape that it is made of or that are made of it, up to the matmuls:
@@ -99,7 +101,7 @@ pub fn rows_of(g: &Graph, step: impl Fn(usize, usize) -> usize) -> Option<(Graph
         scores,
         piece: scores / largest.rows as u64 * largest.step as u64,
     };
-    Some((Build::of(g, cuts)?, info))
+    Some((Build::all(g, cuts)?, info))
 }
 
 /// What the cut does with a node.
@@ -304,7 +306,7 @@ impl<'g> Build<'g> {
     /// all that they read is there, and so do those of the backward pass. Each
     /// node keeps its phase and its layer, so the planner recomputes a piece as
     /// it does any other value.
-    fn of(g: &'g Graph, cuts: Vec<Cut<'g>>) -> Option<Graph> {
+    fn all(g: &'g Graph, cuts: Vec<Cut<'g>>) -> Option<Graph> {
         let mut build = Build {
             g,
             out: Graph {
@@ -451,7 +453,7 @@ impl<'g> Build<'g> {
                         }
                         let id = match node.op {
                             Op::CausalMask { fill, window } => {
-                                self.mask(args[0], p, (fill, window), i)?
+                                self.hide(args[0], p, (fill, window), i)?
                             }
                             ref op => {
                                 let ty = self.out.ty(args[0]).shape.clone();
@@ -518,7 +520,7 @@ impl<'g> Build<'g> {
     }
 
     /// The [`Op::CausalMask`] of node `of` on piece `p` of its rows and keys.
-    fn mask(
+    fn hide(
         &mut self,
         x: NodeId,
         p: Piece,

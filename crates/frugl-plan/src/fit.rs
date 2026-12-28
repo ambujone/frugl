@@ -1110,7 +1110,7 @@ impl<'a> Planner<'a> {
         let mut long = Planner::new(Cow::Owned(g), self.target);
         (long.outside, long.on_gpu) = (self.outside.clone(), self.on_gpu);
         (long.rows, long.values) = (Some(rows), values);
-        let groups = long.groups();
+        let groups = long.layers();
         let mut cands = Vec::new();
         for k in 1..=4 {
             let all = groups[..(groups.len() * k).div_ceil(4)].to_vec();
@@ -1135,7 +1135,7 @@ impl<'a> Planner<'a> {
     }
 
     /// The groups of the forward pass, the nodes outside the layers last.
-    fn groups(&self) -> Vec<Option<u16>> {
+    fn layers(&self) -> Vec<Option<u16>> {
         let fwd = forward(&self.g);
         let nodes = self.g.nodes.iter().zip(&fwd).filter(|(_, f)| **f);
         let mut groups: Vec<Option<u16>> = nodes.map(|(n, _)| n.origin.layer).collect();
@@ -1177,7 +1177,7 @@ impl<'a> Planner<'a> {
         steps.extend(self.cut.as_ref().map(|c| &c.0));
         let mut ways = each(&steps, |g| stops_of(g, self.target)).into_iter();
         let ways: [Vec<Vec<bool>>; 2] = std::array::from_fn(|_| ways.next().unwrap_or_default());
-        let groups = self.groups();
+        let groups = self.layers();
         for (pieces, ways) in ways.iter().enumerate() {
             // A long text needs its logits in pieces and has no memory for scores.
             let long = self.rows.is_some();
