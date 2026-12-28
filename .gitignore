@@ -27,3 +27,4 @@ __pycache__
 /examples/grid/*.safetensors
 /examples/europe/data
 /examples/europe/*.safetensors
+/chess-ai
