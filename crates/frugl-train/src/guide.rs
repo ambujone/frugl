@@ -5,7 +5,7 @@
 //! are found once for each state that a reply comes to and kept, so most
 //! tokens of a reply take one look at a bitset.
 
-use crate::schema::Automaton;
+use crate::schema::{Automaton, MAX_STATES};
 use crate::{Choice, Shape, Template, Tokenizer};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -112,6 +112,10 @@ impl Guide {
     /// each of its characters and a `pattern` can stand for more of them than
     /// any memory holds.
     pub const MOST: usize = 4 << 20;
+
+    /// The most bytes that the schema and the tools take next to
+    /// [`Guide::MOST`]. While they are read they take up to twice that.
+    pub const LARGEST: usize = Automaton::MOST + (size_of::<u32>() + 1) * MAX_STATES;
 
     /// Keeps replies to `shape`, with calls of `tools` as `template` writes
     /// them. `None` if any reply does.
@@ -347,8 +351,8 @@ impl Guide {
         (set.states.iter()).any(|&s| self.automaton.bytes(s).next().is_some())
     }
 
-    /// About the bytes that it takes for the schema and the tools alone.
-    /// [`Guide::MOST`] bounds the rest.
+    /// The bytes that it takes for the schema and the tools alone, at most
+    /// [`Guide::LARGEST`]. [`Guide::MOST`] bounds the rest.
     pub fn bytes(&self) -> usize {
         self.automaton.memory() + (size_of::<u32>() + 1) * self.left.len()
     }

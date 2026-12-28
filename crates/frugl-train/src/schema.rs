@@ -337,6 +337,9 @@ impl Automaton {
         self.steps.truncate(steps);
     }
 
+    /// The most bytes that it takes.
+    pub(crate) const MOST: usize = size_of::<State>() * MAX_STATES + size_of::<Step>() * MAX_STEPS;
+
     /// The bytes that it takes.
     pub(crate) fn memory(&self) -> usize {
         size_of::<State>() * self.states.capacity() + size_of::<Step>() * self.steps.capacity()

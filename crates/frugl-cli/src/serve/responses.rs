@@ -57,6 +57,10 @@ pub(super) struct Named {
 /// The tools of a request by the names that the model knows them by.
 pub(super) type Names = HashMap<String, Named>;
 
+/// The most bytes of the name that the model knows a tool by. The name of a
+/// namespace counts for each of its tools.
+const LONGEST_NAME: usize = 160;
+
 fn bad(message: String) -> ApiError {
     ApiError::new(400, message)
 }
@@ -260,6 +264,17 @@ fn add_tool(
         }
     };
     let name = word(t, "name")?;
+    let length = namespace.map_or(0, |s| s.len() + 2) + name.len();
+    if length > LONGEST_NAME {
+        let with = if namespace.is_some() {
+            " with its namespace"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "the `name` of a tool{with} has {length} bytes: make it {LONGEST_NAME} or shorter"
+        ));
+    }
     let known = known_as(namespace, name);
     let mut function = vec![("name".to_string(), text(&known))];
     if let Some(about) = t.get("description") {
@@ -624,4 +639,31 @@ pub(super) fn failed(id: &str, message: &str, code: &str, mut n: usize) -> Strin
         r#""response":{{"id":"{id}","object":"response","created_at":{now},"status":"failed","error":{error},"incomplete_details":null,"output":[],"usage":null}}"#
     );
     event("response.failed", &body, &mut n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name of a namespace is there once for each of its tools, so a long
+    /// one would take many times the memory of its request.
+    #[test]
+    fn a_tool_has_a_short_name() {
+        let accepts = Accepts {
+            tools: true,
+            pictures: Err("no pictures here"),
+            runs: None,
+        };
+        let ask = |space: usize, name: usize| {
+            let (space, name) = ("s".repeat(space), "n".repeat(name));
+            let body = format!(
+                r#"{{"input": "hi", "tools": [{{"type": "namespace", "name": "{space}", "tools": [{{"type": "function", "name": "{name}"}}]}}]}}"#
+            );
+            parse(body.as_bytes(), accepts).map_err(|e| e.message)
+        };
+        assert_eq!(ask(64, 64).unwrap().tools.len(), 1);
+        let want = "tools[0]: the `name` of a tool with its namespace has 165 bytes: make it 160 \
+                    or shorter";
+        assert_eq!(ask(99, 64).err().unwrap(), want);
+    }
 }
