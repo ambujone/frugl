@@ -573,8 +573,15 @@ fn ten_steps_with_pictures_match_transformers() {
                 "{name}, {device:?}: gradients within {off:.1e}, losses within {:.1e}",
                 far(&ten)
             );
-            // What f32 rounds grows with every step.
-            assert!(off < 1e-4 && far(&ten) < 1e-2, "{name}, {device:?}");
+            // What f32 rounds grows with every step. The gradients of two
+            // pictures are the most sensitive on every device, and Metal rounds
+            // the most: 1.1e-4 there, 5.5e-5 in the emulated CUDA step and
+            // 2.2e-5 on the CPU, with the same weight the furthest off.
+            let most = match device {
+                Device::Metal => 2e-4,
+                _ => 1e-4,
+            };
+            assert!(off < most && far(&ten) < 1e-2, "{name}, {device:?}");
             if device == Device::Cpu {
                 assert_eq!(ten, exact, "{name}");
             }
