@@ -56,8 +56,8 @@ before each reply and the one of Flint does not. With one, Flint has 4.95.
   on their rows. Step 7 has 47.6 and the untrained model 6.6. So the rise starts
   after the first update. Its cause is not known.
 - frugl trained each row of about 30 tokens as 1,024, since a head with a sink
-  had no shorter step. Now a step for 64 tokens takes 0.68 TFLOP in place of
-  16.66, which is counted and not timed.
+  had no shorter step. Now there is one for 64 tokens. It takes 0.68 TFLOP and
+  the step for 1,024 tokens of the program 16.66, counted and not timed.
 - The format of a reply stays that of the model's template, which writes no
   empty think block. A run on a GPU has to show first that training gains from
   one.
