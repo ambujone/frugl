@@ -624,21 +624,11 @@ pub(super) fn event(name: &str, members: &str) -> String {
     format!("event: {name}\ndata: {{\"type\":\"{name}\"{comma}{members}}}\n\n")
 }
 
-/// Why a reply ended, as Anthropic's API says it.
-pub(super) struct Stop {
-    pub reason: &'static str,
-    /// The stop sequence that ended it.
-    pub sequence: Option<String>,
-}
-
-impl Stop {
-    fn json(&self) -> String {
-        let sequence = (self.sequence.as_deref()).map_or("null".to_string(), quote);
-        format!(
-            r#""stop_reason":"{}","stop_sequence":{sequence}"#,
-            self.reason
-        )
-    }
+/// Why a reply ended, as Anthropic's API says it, and the stop sequence that
+/// ended it.
+pub(super) fn stop(reason: &str, sequence: Option<&str>) -> String {
+    let sequence = sequence.map_or("null".to_string(), quote);
+    format!(r#""stop_reason":"{reason}","stop_sequence":{sequence}"#)
 }
 
 /// The token counts of a reply of `written` tokens to a prompt of `prompt`,
@@ -700,7 +690,7 @@ pub(super) fn end(
     any: bool,
     calls: &[ToolCall],
     n: usize,
-    stop: &Stop,
+    stop: &str,
     [prompt, cached, written]: [usize; 3],
 ) -> String {
     let close = |i: usize| event("content_block_stop", &format!(r#""index":{i}"#));
@@ -726,11 +716,8 @@ pub(super) fn end(
         );
         out += &close(at);
     }
-    let last = format!(
-        r#""delta":{{{}}},"usage":{}"#,
-        stop.json(),
-        usage(prompt, cached, written)
-    );
+    let usage = usage(prompt, cached, written);
+    let last = format!(r#""delta":{{{stop}}},"usage":{usage}"#);
     out + &event("message_delta", &last) + &event("message_stop", "")
 }
 
@@ -741,7 +728,7 @@ pub(super) fn whole(
     content: &str,
     calls: &[ToolCall],
     n: usize,
-    stop: &Stop,
+    stop: &str,
     [prompt, cached, written]: [usize; 3],
 ) -> String {
     let mut blocks = Vec::new();
@@ -751,10 +738,9 @@ pub(super) fn whole(
     let calls = calls.iter().enumerate();
     blocks.extend(calls.map(|(i, c)| tool_use(c, i, n, &c.arguments)));
     format!(
-        r#"{},"content":[{}],{},"usage":{}}}"#,
+        r#"{},"content":[{}],{stop},"usage":{}}}"#,
         head(id, model),
         blocks.join(","),
-        stop.json(),
         usage(prompt, cached, written)
     )
 }
