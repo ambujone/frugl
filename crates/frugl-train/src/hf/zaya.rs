@@ -7,7 +7,7 @@
 //! what it adds and what it adds to. The draft heads of ZAYA1.5 guess tokens
 //! for a faster decoder and are not part of the program.
 
-use super::gemma3::{count, flag, positive};
+use super::gemma3::{count, fixed, only, positive, zero};
 use super::{LORA_FN, NewOptions, WeightFiles, adapted_block, comment, grouped, linear, multiple};
 use super::{Param, on_layers, table};
 use super::{lora_consts, lora_term, readable_weights, refused, store_except, train_block, usage};
@@ -84,24 +84,12 @@ fn read(j: &Json) -> Result<Config, String> {
         "num_key_value_heads",
         kv_heads,
     )?;
-    for (field, want) in [
-        ("attention_bias", false),
-        ("lm_head_bias", false),
-        ("output_router_logits", false),
-        ("tie_word_embeddings", true),
-    ] {
-        if flag(j, field, want)? != want {
-            return Err(refused(field, &format!("is {}", !want)));
-        }
-    }
-    if j.get("hidden_act")
-        .is_some_and(|v| v.as_str() != Some("silu"))
-    {
-        return Err(refused("hidden_act", "is not silu"));
-    }
-    if (j.get("attention_dropout")).is_some_and(|p| p.as_f64() != Some(0.0)) {
-        return Err(refused("attention_dropout", "is not 0"));
-    }
+    fixed(j, "attention_bias", false)?;
+    fixed(j, "lm_head_bias", false)?;
+    fixed(j, "output_router_logits", false)?;
+    fixed(j, "tie_word_embeddings", true)?;
+    only(j, "hidden_act", "silu")?;
+    zero(j, "attention_dropout")?;
     for (field, want) in [
         ("cca_time0", 2),
         ("cca_time1", 2),

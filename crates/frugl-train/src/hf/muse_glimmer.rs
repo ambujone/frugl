@@ -16,7 +16,7 @@
 //! transformers has no class for the text model alone with its LM head, so
 //! the program names the tensors as the whole model does.
 
-use super::gemma3::{count, positive};
+use super::gemma3::{count, positive, zero};
 use super::table;
 use super::{
     LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, adapted_linear, comment,
@@ -96,11 +96,7 @@ fn read(j: &Json) -> Result<Config, String> {
             return Err(refused(field, "is not false"));
         }
     }
-    if j.get("attention_dropout")
-        .is_some_and(|p| p.as_f64() != Some(0.0))
-    {
-        return Err(refused("attention_dropout", "is not 0"));
-    }
+    zero(j, "attention_dropout")?;
     not_quantized(j)?;
 
     let rope = j.get("rope_parameters");

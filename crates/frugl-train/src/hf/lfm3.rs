@@ -9,7 +9,7 @@
 //! and the others over all tokens with RoPE on the first channels of a head
 //! only.
 
-use super::gemma3::{count, flag, positive};
+use super::gemma3::{count, fixed, positive};
 use super::table;
 use super::{
     LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, adapted_linear, comment,
@@ -77,17 +77,11 @@ fn read(j: &Json) -> Result<Config, String> {
     let hidden = count(j, "hidden_size", 2048)?;
     let head = count(j, "head_dim", hidden / heads)?;
     pairs("`head_dim` is", head)?;
-    for (field, want) in [
-        ("conv_bias", false),
-        ("attention_bias", false),
-        ("tie_word_embeddings", true),
-        ("use_sandwich_norm", true),
-        ("use_attention_gate", true),
-    ] {
-        if flag(j, field, want)? != want {
-            return Err(refused(field, &format!("is {}", !want)));
-        }
-    }
+    fixed(j, "conv_bias", false)?;
+    fixed(j, "attention_bias", false)?;
+    fixed(j, "tie_word_embeddings", true)?;
+    fixed(j, "use_sandwich_norm", true)?;
+    fixed(j, "use_attention_gate", true)?;
     not_quantized(j)?;
 
     let n = count(j, "num_hidden_layers", 24)?;
