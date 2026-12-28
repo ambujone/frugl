@@ -4028,7 +4028,39 @@ frugl new krill.gguf --chat --lora 16 -o krill/chat.frugl
 `krill` then has the program, the weights, the tokenizer and the chat template. Put your
 `train.jsonl` and `val.jsonl` there and train as with any other model. For Krill-0.8B, whose bf16
 file `convert_hf_to_gguf.py` made, all 320 tensors are those of the model on Hugging Face, bit for
-bit. The file can be in f32, bf16, f16, Q8_0 or the blocks of a name such as Q4_K_M, Q6_K or IQ4_XS.
+bit. The file can be in f32, bf16, f16, Q8_0 or the blocks of a name such as Q4_K_M, Q6_K or IQ4_XS,
+or [ternary](#teach-a-ternary-model-your-job).
+
+### Teach a ternary model your job
+
+Your job on a model with 27 billion parameters, planned in 7.5 GiB of a graphics card. The weights of
+[Ternary-Bonsai-2.5-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) (2026-11-24)
+use three values each and stay that way. Give `frugl new` the file that you chat with:
+
+```
+frugl new Ternary-Bonsai-2.5-27B-Q2_0.gguf --chat --lora 16 --batch 1 -o bonsai/tune.frugl
+frugl plan bonsai/tune.frugl --backend cuda --budget 7.5GiB
+```
+
+Put your `train.jsonl` and `val.jsonl` in `bonsai`. Then train and chat in the
+llama.cpp that you know, with your adapter next to the same file:
+
+```
+frugl train bonsai/tune.frugl --backend cuda --budget 7.5GiB --save bonsai/tune.safetensors
+frugl export bonsai/tune.frugl --load bonsai/tune.safetensors --gguf --base Ternary-Bonsai-2.5-27B-Q2_0.gguf -o adapter.gguf
+llama-server -m Ternary-Bonsai-2.5-27B-Q2_0.gguf --lora adapter.gguf
+```
+
+The adapter needs llama.cpp b11900 or later. A 16 GB card takes `--budget 13GiB`, which keeps every
+weight on the card. The files in Q2_0, PQ2_0 and PTQ1_0 all work and give the same weights. All
+26,869,760,000 ternary weights that frugl reads from the Q2_0 and the PTQ1_0 file are those in the
+file, bit for bit. On 40 tokens the logits of the 27B are within 3.7e-5 of llama.cpp's with inputs
+in f32, relative to their norm. As shipped llama.cpp rounds these inputs to 8 bits on a CPU.
+
+No graphics card? The 2B learns on a CPU: 30 steps on 30 rows took the loss on 40 new rows from
+2.03 to 1.12. It is
+[Ternary-Bonsai-2-2B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf) (2026-09-23), with
+`--batch 1 --context 256`.
 
 ### Compare a GGUF file with your adapter
 

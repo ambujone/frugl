@@ -477,7 +477,10 @@ options for train:
                                q8 and q4 quantize the
                                frozen weights of matmuls and the token
                                embedding, as for sample, so that LoRA
-                               trains on a quantized model (QLoRA)
+                               trains on a quantized model (QLoRA).
+                               ternary keeps frozen weights that already
+                               have three values as they are, in 2.125
+                               bits each
 options for sample:
   --load FILE                  the params to use (required): a frugl
                                checkpoint, an llm.c GPT-2 model file, a
@@ -536,7 +539,8 @@ options for sample:
                                embedding as they load, in blocks of 32
                                values with a scale each: 8.5 or 4.5 bits
                                per value instead of 16. The text then
-                               differs a little from bf16
+                               differs a little from bf16. ternary is for
+                               weights that already have three values
   --portable-gemm, --gemm tiled|mps, --threads N
                                as for train
 options for score:
