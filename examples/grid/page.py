@@ -35,7 +35,8 @@ def page(module, group, places, degree, step):
         peak = first + int(np.nanargmax(np.nanmax(t.truth[b, first:last], 1)))
         days = slice(peak - 3 - BACK, peak + 4)
         wx = t.weather[b, days]         # heat, its means over 24 and 72 hours, dew point and four more
-        big = np.nanmax(t.demand[b, days]) / 65000
+        # The operator can forecast more than the highest demand.
+        big = max(np.nanmax(x[b, days]) for x in (t.demand, t.truth, t.operator)) / 65000
         mw = lambda x: text(np.round(np.nan_to_num(x) / big).astype("<u2"))
         where.append(dict(
             label=label, first=str(t.days[peak - 3 - BACK]), size=float(big),
