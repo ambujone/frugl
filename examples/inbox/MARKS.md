@@ -39,3 +39,25 @@ currencies for an amount, year, month and day for a date, capitals and spaces fo
 that the mail does not have has to be empty.
 
 If one mark is missed the claim is dropped. There is no second try with other settings.
+
+## Decided before the test
+
+Written on December 28, 2026, after the 144 mails of `dev` and before the first test mail.
+
+**One model.** With 1,000 mails and at most 30 minutes in all the one model had 88 of 144 `dev`
+mails fully right and the two models had 84. So it is one, which is also less to train and to keep.
+Then the learning mails got more forms of order numbers, since the model left out forms that it had
+never seen. With them it had 106 of 144.
+
+**Who checks.** Counting words is a second opinion on the queue. A person checks a mail if
+
+- the two do not name the same queue. On `dev` the queue was right in each mail where they agreed.
+- the model is less sure than 0.65 of the queue or a field. That is the lowest limit of those in
+  `score.py --limits` from which on at most 3% of the done `dev` mails had a mistake.
+- a plain check fails: the value is not in the mail, an amount or a date of the mail was left out, a
+  date can be read in two ways, there are two orders or the order number is only in the quoted mail.
+
+On `dev` a person then checks 89 of 144 mails and 1 of the other 55 has a mistake. That is above the
+30% of mark 3, so we expect to miss it.
+
+**The untrained model** gets the same task with one line more, which shows it the JSON to write.
