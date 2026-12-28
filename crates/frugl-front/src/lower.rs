@@ -1518,6 +1518,20 @@ impl<'a> Lowerer<'a> {
                 }
             };
         }
+        let forward = [
+            "dropout",
+            "shift",
+            "decay_mul",
+            "decay_solve",
+            "conv2d",
+            "concat",
+            "rand",
+            "randn",
+        ];
+        if self.phase == Phase::Update && forward.contains(&name) {
+            let msg = format!("`{name}` cannot be used in {}", self.update());
+            return err(f.span, msg);
+        }
         match name {
             "floor" => {
                 self.arity(f, args, 1, 1, &[])?;
@@ -1610,12 +1624,6 @@ impl<'a> Lowerer<'a> {
                 .map(Val::Tensor)
             }
             "dropout" => {
-                if self.phase == Phase::Update {
-                    return err(
-                        f.span,
-                        format!("`dropout` cannot be used in {}", self.update()),
-                    );
-                }
                 self.arity(f, args, 2, 2, &[])?;
                 let x = self.float_tensor(pos[0], "`dropout`")?;
                 let p = match self.expr(pos[1])? {
@@ -1833,10 +1841,6 @@ impl<'a> Lowerer<'a> {
                     .map(Val::Tensor)
             }
             "concat" => self.concat(f, args, span),
-            "shift" | "decay_mul" | "decay_solve" | "conv2d" if self.phase == Phase::Update => err(
-                f.span,
-                format!("`{name}` cannot be used in {}", self.update()),
-            ),
             "shift" => {
                 self.arity(f, args, 2, 3, &["axis"])?;
                 let x = self.float_tensor(pos[0], "`shift`")?;
@@ -1974,12 +1978,6 @@ impl<'a> Lowerer<'a> {
                 }
             }
             "rand" | "randn" => {
-                if self.phase == Phase::Update {
-                    return err(
-                        f.span,
-                        format!("`{name}` cannot be used in {}", self.update()),
-                    );
-                }
                 self.arity(f, args, 1, usize::MAX, &[])?;
                 let shape = pos.iter().map(|e| self.dim(e)).collect::<R<Vec<_>>>()?;
                 let ty = TensorType::new(DType::F32, shape);
@@ -2121,12 +2119,6 @@ impl<'a> Lowerer<'a> {
     /// `concat(a, b, ..., axis)` joins two or more tensors along one axis.
     /// The axis may be written `axis = n` and it is required.
     fn concat(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
-        if self.phase == Phase::Update {
-            return err(
-                f.span,
-                format!("`concat` cannot be used in {}", self.update()),
-            );
-        }
         self.arity(f, args, 1, usize::MAX, &["axis"])?;
         let mut pos = positional(args);
         let mut vals = Vec::new();
