@@ -9,7 +9,7 @@
 
 use super::{Accepts, Api, ApiError, ChatRequest, Members, flag, no_tools, now, unread};
 use crate::pictures;
-use frugl_train::json::{Json, quote};
+use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
 use std::collections::HashMap;
 
@@ -264,8 +264,9 @@ fn refuse_members(root: &Json) -> Result<(), ApiError> {
             // frugl writes no thinking, so there is none to clear.
             if !kind.starts_with("clear_thinking_") {
                 return Err(bad(format!(
-                    "frugl does not shorten a conversation, so leave out the edit {kind:?} of \
-                     `context_management`"
+                    "frugl does not shorten a conversation, so leave out the edit {:?} of \
+                     `context_management`",
+                    start_of(kind)
                 )));
             }
         }
@@ -280,14 +281,18 @@ fn tool(t: &Json, odd: &mut Vec<String>) -> Result<Tool, String> {
         && kind != "custom"
     {
         return Err(format!(
-            "the tool {kind:?} is one of Anthropic's. frugl takes only tools with an \
-             `input_schema`, which your app runs"
+            "the tool {:?} is one of Anthropic's. frugl takes only tools with an \
+             `input_schema`, which your app runs",
+            start_of(kind)
         ));
     }
     let name = t.get("name").and_then(Json::as_str);
     let name = name.ok_or("the tool has no `name` string")?.to_string();
     let Some(schema @ Json::Obj(_)) = t.get("input_schema") else {
-        return Err(format!("the tool {name:?} has no `input_schema` object"));
+        return Err(format!(
+            "the tool {:?} has no `input_schema` object",
+            start_of(&name)
+        ));
     };
     let known = [
         "cache_control",
@@ -386,7 +391,8 @@ impl Conversation<'_> {
                 let id = self.ids.iter().find(|(_, at)| **at == call);
                 let id = id.map_or("", |(id, _)| id);
                 return Err(format!(
-                    "the `tool_use` {id:?} has no `tool_result` in the turn after it"
+                    "the `tool_use` {:?} has no `tool_result` in the turn after it",
+                    start_of(id)
                 ));
             };
             self.messages.push(Message::new(Role::Tool, &text));
@@ -432,19 +438,21 @@ impl Conversation<'_> {
                     let id = id.ok_or("the `tool_result` has no `tool_use_id` string")?;
                     let call = *self.ids.get(id).ok_or_else(|| {
                         format!(
-                            "the `tool_use_id` {id:?} of a `tool_result` is not the `id` of a \
-                             `tool_use` in the reply before it"
+                            "the `tool_use_id` {:?} of a `tool_result` is not the `id` of a \
+                             `tool_use` in the reply before it",
+                            start_of(id)
                         )
                     })?;
                     let text = self.result(&block, &mut rest)?;
                     if self.results[call].replace(text).is_some() {
-                        return Err(format!("the `tool_use` {id:?} has two results"));
+                        return Err(format!("the `tool_use` {:?} has two results", start_of(id)));
                     }
                 }
                 other => {
                     return Err(format!(
                         "frugl reads the blocks `text`, `image` and `tool_result` of a message \
-                         of the user, not `{other}`"
+                         of the user, not `{}`",
+                        start_of(other)
                     ));
                 }
             }
@@ -476,7 +484,10 @@ impl Conversation<'_> {
                     let name = part.get("tool_name").and_then(Json::as_str);
                     let name = name.ok_or("the `tool_reference` has no `tool_name` string")?;
                     let place = self.places.get(name).ok_or_else(|| {
-                        format!("a `tool_reference` names {name:?}, which is not in `tools`")
+                        format!(
+                            "a `tool_reference` names {:?}, which is not in `tools`",
+                            start_of(name)
+                        )
                     })?;
                     let tool = &mut self.tools[*place];
                     // The definition comes once, however often it is named, so
@@ -489,7 +500,8 @@ impl Conversation<'_> {
                 other => {
                     return Err(format!(
                         "frugl reads the blocks `text`, `image` and `tool_reference` of a \
-                         `tool_result`, not `{other}`"
+                         `tool_result`, not `{}`",
+                        start_of(other)
                     ));
                 }
             };
@@ -531,7 +543,10 @@ impl Conversation<'_> {
                     };
                     let id = word("id")?;
                     if (self.ids.insert(id.to_string(), self.results.len())).is_some() {
-                        return Err(format!("two blocks `tool_use` have the `id` {id:?}"));
+                        return Err(format!(
+                            "two blocks `tool_use` have the `id` {:?}",
+                            start_of(id)
+                        ));
                     }
                     self.results.push(None);
                     // In the form that the model wrote it in, which the KV
@@ -544,7 +559,8 @@ impl Conversation<'_> {
                 other => {
                     return Err(format!(
                         "frugl reads the blocks `text` and `tool_use` of a message of the \
-                         assistant, not `{other}`"
+                         assistant, not `{}`",
+                        start_of(other)
                     ));
                 }
             }
@@ -561,7 +577,8 @@ impl Conversation<'_> {
                 "text" => texts.push(self.text(&block)?),
                 other => {
                     return Err(format!(
-                        "frugl reads only the blocks `text` of a system message, not `{other}`"
+                        "frugl reads only the blocks `text` of a system message, not `{}`",
+                        start_of(other)
                     ));
                 }
             }

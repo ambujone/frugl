@@ -162,6 +162,13 @@ fn python_number(n: &str) -> String {
     format!("{sign}{body}")
 }
 
+/// The first 100 characters of `s`, for an error that names what a client
+/// sent. An error with all of it could take many times the memory of the
+/// request.
+pub fn start_of(s: &str) -> &str {
+    s.char_indices().nth(100).map_or(s, |(at, _)| &s[..at])
+}
+
 /// `s` as a JSON string, with its quotes, as Python's `json.dumps` writes
 /// it with `ensure_ascii=False`.
 pub fn quote(s: &str) -> String {

@@ -8932,7 +8932,17 @@ fn serve_stays_in_the_memory_that_it_printed() {
                 );
                 post("/v1/chat/completions", &body)
             }
-            // Longer than the context and nearly as long as a body can be.
+            // Nearly as long as a body can be, for an error that names what is
+            // odd in it and for one that is longer than the context.
+            _ if i.is_multiple_of(2) => {
+                let odd = "\u{7f}".repeat(9_800_000);
+                post(
+                    "/v1/messages",
+                    &format!(
+                        r#"{{"messages": [{{"role": "user", "content": "a"}}], "max_tokens": 1, "tools": [{{"type": "{odd}"}}]}}"#
+                    ),
+                )
+            }
             _ => {
                 let body = "a ".repeat(4_900_000);
                 post("/v1/responses", &format!(r#"{{"input": "{body}"}}"#))
@@ -8945,7 +8955,8 @@ fn serve_stays_in_the_memory_that_it_printed() {
             .map(|k| s.spawn(move || (0..3).map(|j| ask(32 * j + k)).collect::<Vec<_>>()))
             .collect();
         let all = clients.into_iter().flat_map(|c| c.join().unwrap());
-        all.map(|out| out.get(9..12).unwrap_or(&out).to_string())
+        all.inspect(|out| assert!(out.len() < 100_000, "{} bytes", out.len()))
+            .map(|out| out.get(9..12).unwrap_or(&out).to_string())
             .collect::<Vec<_>>()
     });
     let count = |code: &str| status.iter().filter(|s| *s == code).count();

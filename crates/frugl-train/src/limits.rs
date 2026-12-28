@@ -1,7 +1,7 @@
 //! Text within the limits of a schema: `minLength`, `maxLength` and
 //! `pattern`, as an automaton that reads it a byte at a time.
 
-use crate::json::Json;
+use crate::json::{Json, start_of};
 use crate::schema::{Automaton, Built, MAX_STATES, MAX_STEPS};
 use std::collections::HashMap;
 
@@ -86,7 +86,7 @@ impl Reader<'_> {
     fn odd(&self, what: &str) -> String {
         format!(
             "frugl does not keep to {what} in the `pattern` {}",
-            self.pattern
+            start_of(self.pattern)
         )
     }
 
