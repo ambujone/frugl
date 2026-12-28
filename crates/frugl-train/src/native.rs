@@ -712,6 +712,9 @@ const CUTS: [&str; crate::short::MOST + 2] = [
     "frugl_train_cut5",
     "frugl_train_cut6",
     "frugl_train_cut7",
+    "frugl_train_cut8",
+    "frugl_train_cut9",
+    "frugl_train_cut10",
 ];
 const FWD: &str = "frugl_train_fwd";
 /// The step and the forward model of the second card of a [`Split`].
@@ -1260,9 +1263,11 @@ impl Trainer {
         }
         let fwd = inside(fwd)?;
         let mut short = Vec::new();
-        for (_, g) in &self.short {
-            let g = self.batch_part(g, steps)?;
-            let (p, mut plan) = planned(&g, steps, &waiting)?;
+        let plans = frugl_plan::each(&self.short, |(_, g)| {
+            planned(&*self.batch_part(g, steps)?, steps, &waiting)
+        });
+        for planned in plans {
+            let (p, mut plan) = planned?;
             if !share(step, at, &p, &mut plan.layout)? {
                 return Err("internal error: the steps have other optimizer states".into());
             }

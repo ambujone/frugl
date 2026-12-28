@@ -32,17 +32,17 @@ use frugl_plan::{Allow, Fit, Planner, prepare_waiting, store_params};
 use frugl_sched::{KernelProgram, Target};
 use std::borrow::Cow;
 
-/// The most steps that a trainer adds.
-pub(crate) const MOST: usize = REPLY_PARTS.len();
+/// The most steps for short rows that a trainer adds.
+pub(crate) const MOST: usize = 8;
 
 /// The most lengths of the rows of a file and the least share of the work
-/// that each has to save next to those before it.
-const OF_ROWS: (usize, f64) = (3, 0.05);
+/// that each has to save next to those before it. Each also has to save more
+/// than compiling it takes.
+const OF_ROWS: (usize, f64) = (MOST, 0.01);
 
 /// As [`OF_ROWS`], for the replies of GRPO. Their lengths only guess at what
-/// the model will write, so more of them are picked, each if it saves more
-/// than compiling it takes.
-const OF_REPLIES: (usize, f64) = (MOST, 0.01);
+/// the model will write.
+const OF_REPLIES: (usize, f64) = (REPLY_PARTS.len(), 0.01);
 
 /// How many eighths of the most tokens of a reply the longest reply of a
 /// GRPO group is taken to have, each as often. Replies fill it until the
@@ -58,8 +58,12 @@ const RUN: u64 = 1000;
 /// What compiling one node of a step for `target` costs, as the
 /// floating-point operations that a step runs in that time. A step of
 /// Qwen3-0.6B, about 16,000 nodes that run 1 TFLOP a second, takes 10 s more
-/// to compile as C and 1 s as Metal on an M4. `nvcc` takes longer than `cc`
-/// and a T4 runs more operations meanwhile.
+/// to compile as C and 1 s as Metal on an M4.
+///
+/// NVRTC compiles only the kernels that no other length has. Planning and
+/// compiling a LoRA step of 16,000 nodes for one more length took 0.7 s on a
+/// Xeon of 4 cores at 2.1 GHz. A T4 runs about 10 TFLOP a second, so this
+/// allows for a computer of half that speed.
 ///
 /// With GCC on a Xeon of 4 cores, which runs 0.2 TFLOP a second, a LoRA step of
 /// 31,000 nodes takes 2.2 s and a full step of 16,000 nodes 0.6 s. A CPU may
@@ -71,7 +75,7 @@ fn compile_flops(target: Target, same: bool) -> f64 {
         Target::Cpu if same && !cfg!(target_os = "macos") => 5e7,
         Target::Cpu | Target::Chip => 5e8,
         Target::Gpu => 1e8,
-        Target::Cuda | Target::CudaF16 { .. } => 5e9,
+        Target::Cuda | Target::CudaF16 { .. } => 1e9,
     }
 }
 
@@ -211,10 +215,10 @@ impl Trainer {
                 _ => Ok(None),
             }
         };
-        let (mut lengths, mut short) = (vec![t], Vec::new());
+        let (mut lengths, mut cuts) = (vec![t], Vec::new());
         for (s, saved) in lengths_of(&ends, t, pick) {
             let Some(fwd) = first(&module.graph, s, zero) else {
-                (lengths, short) = (Vec::new(), Vec::new());
+                (lengths, cuts) = (Vec::new(), Vec::new());
                 break;
             };
             lengths.push(s);
@@ -224,9 +228,14 @@ impl Trainer {
             // A step for short rows computes only the logits that count
             // if that is fewer, at no further cost.
             let fwd = replies::counted(&fwd, most(s), zero).unwrap_or(fwd);
-            if let Some(f) = step_of(&fwd)? {
-                short.push((s, f.graph));
-            }
+            cuts.push((s, fwd));
+        }
+        let mut short = Vec::new();
+        for (f, (s, _)) in frugl_plan::each(&cuts, |(_, fwd)| step_of(fwd))
+            .into_iter()
+            .zip(&cuts)
+        {
+            short.extend(f?.map(|f| (*s, f.graph)));
         }
         // The rows that no step for short rows holds run in a step of `T`
         // tokens, which computes only the logits that count if it saves
