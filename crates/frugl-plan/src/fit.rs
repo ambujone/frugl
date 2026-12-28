@@ -754,7 +754,8 @@ pub struct Planner<'a> {
     /// What [`Bound::close`] gives for those that this does not rule out.
     close: HashMap<(usize, Option<DType>), u64>,
     /// The most bytes alive at once beside the updates in each plan made with
-    /// its state in f32. Its state in int8 changes only the updates.
+    /// its state in f32, but for CUDA. Its state in int8 changes only the
+    /// updates.
     beside: HashMap<(usize, Option<DType>), u64>,
     /// The persistent bytes with the optimizer state in int8, or `None` if
     /// int8 can store none of it, once a search needed to know.
@@ -1292,7 +1293,9 @@ impl<'a> Planner<'a> {
             least <= self.total(k, s),
             "bad lower bound of plan {k} stored as {s:?}: {least:?}"
         );
-        if !s.int8 {
+        // On CUDA the kernels of the int8 plan may run in another order, which
+        // can take less.
+        if !s.int8 && !self.target.cuda() {
             let beside = fit.plan.liveness.beside_updates(&fit.program);
             self.beside.insert((k, s.activations), beside);
         }
