@@ -133,9 +133,9 @@ back a plain method gets right that only counts words. So you know before you tr
 
 **Accepted and refused answers.** Your table may say which answers were good, with yes or no in a
 column `accepted`, `approved` or `rejected`, or with `approved` and `rejected` in a column `status`.
-`answers`, `tiny` and `frugl app` then learn the accepted ones only and frugl says which rows it left out. A
-row that says `pending` is left out too. If frugl is not sure what a column means it learns every row and
-tells you what to write.
+Each job and `frugl app` then learn the accepted ones only and frugl says which rows it left out. A row that
+says `pending` is left out too. If frugl is not sure what a column means it learns every row and tells you
+what to write.
 
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to
 `val.jsonl` for the score. Each row has the same chance, so labels with few rows are tested too. If you have fewer
