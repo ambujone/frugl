@@ -424,6 +424,11 @@ impl<'a> Lowerer<'a> {
             .map_err(|m| Diagnostic::new(span, m))
     }
 
+    /// The value of an op that gives its own type.
+    fn op(&mut self, op: Op, args: &[NodeId], span: Span) -> R<Val> {
+        self.emit(op, args, None, span).map(Val::Tensor)
+    }
+
     /// A leaf node, tagged with its declaration rather than its first use.
     pub fn leaf(&mut self, op: Op, span: Span) -> NodeId {
         let origin = self.origin(span, false);
@@ -652,8 +657,7 @@ impl<'a> Lowerer<'a> {
                 Val::Num(n) => Ok(Val::Num(fold_unary(UnaryOp::Neg, n))),
                 v => {
                     let t = self.want_float(v, x.span, "`-`")?;
-                    self.emit(Op::Unary(UnaryOp::Neg), &[t], None, e.span)
-                        .map(Val::Tensor)
+                    self.op(Op::Unary(UnaryOp::Neg), &[t], e.span)
                 }
             },
             ExprKind::Not(x) => Ok(Val::Bool(!self.condition(x, "not")?)),
@@ -972,8 +976,7 @@ impl<'a> Lowerer<'a> {
         })?;
         let x = self.broadcast_to(x, &shape, span)?;
         let y = self.broadcast_to(y, &shape, span)?;
-        self.emit(Op::Binary(op), &[x, y], None, span)
-            .map(Val::Tensor)
+        self.op(Op::Binary(op), &[x, y], span)
     }
 
     /// `a @ b`. A `.T` operand becomes a transpose flag instead of a permute.
@@ -1063,8 +1066,7 @@ impl<'a> Lowerer<'a> {
                 self.broadcast_to(b, &full(&sb.shape), span)?,
             )
         };
-        self.emit(Op::MatMul { ta, tb }, &[a, b], None, span)
-            .map(Val::Tensor)
+        self.op(Op::MatMul { ta, tb }, &[a, b], span)
     }
 
     /// Warns of a `.T` that is missing or too many in `l @ r` where a square
@@ -1219,8 +1221,7 @@ impl<'a> Lowerer<'a> {
                 }
                 let mut perm: Vec<usize> = (0..r).collect();
                 perm.swap(r - 2, r - 1);
-                self.emit(Op::Permute(perm), &[t], None, span)
-                    .map(Val::Tensor)
+                self.op(Op::Permute(perm), &[t], span)
             }
             v => {
                 let hint = match (&v, name.name.as_str()) {
@@ -1276,9 +1277,7 @@ impl<'a> Lowerer<'a> {
                     format!("index tensor must be i32, got {}, {hint}", self.ty(idx)),
                 );
             }
-            return self
-                .emit(Op::Gather { axis: 0 }, &[x, idx], None, span)
-                .map(Val::Tensor);
+            return self.op(Op::Gather { axis: 0 }, &[x, idx], span);
         }
         let shape = self.ty(x).shape.clone();
         if items.len() > shape.len() {
@@ -1506,7 +1505,7 @@ impl<'a> Lowerer<'a> {
                 Val::Num(n) => Ok(Val::Num(fold_unary(u, n))),
                 v => {
                     let t = self.want_float(v, pos[0].span, &format!("`{name}`"))?;
-                    self.emit(Op::Unary(u), &[t], None, span).map(Val::Tensor)
+                    self.op(Op::Unary(u), &[t], span)
                 }
             };
         }
@@ -1580,7 +1579,7 @@ impl<'a> Lowerer<'a> {
                         ),
                     );
                 }
-                self.emit(Op::Softmax, &[x], None, span).map(Val::Tensor)
+                self.op(Op::Softmax, &[x], span)
             }
             "causal_mask" => {
                 self.arity(f, args, 1, 1, &["window"])?;
@@ -1604,16 +1603,8 @@ impl<'a> Lowerer<'a> {
                     },
                     None => None,
                 };
-                self.emit(
-                    Op::CausalMask {
-                        fill: f64::NEG_INFINITY,
-                        window,
-                    },
-                    &[x],
-                    None,
-                    span,
-                )
-                .map(Val::Tensor)
+                let fill = f64::NEG_INFINITY;
+                self.op(Op::CausalMask { fill, window }, &[x], span)
             }
             "dropout" => {
                 self.arity(f, args, 2, 2, &[])?;
@@ -1644,8 +1635,7 @@ impl<'a> Lowerer<'a> {
                 let [step, run] = self.step_number(f.span)?;
                 let seed = self.dropouts;
                 self.dropouts += 1;
-                self.emit(Op::Dropout { p, seed }, &[x, step, run], None, span)
-                    .map(Val::Tensor)
+                self.op(Op::Dropout { p, seed }, &[x, step, run], span)
             }
             "cross_entropy" => {
                 self.arity(f, args, 2, 2, &["classes"])?;
@@ -1694,8 +1684,7 @@ impl<'a> Lowerer<'a> {
                     }
                     None => v,
                 };
-                self.emit(Op::SoftmaxXent { classes }, &[logits, tgt], None, span)
-                    .map(Val::Tensor)
+                self.op(Op::SoftmaxXent { classes }, &[logits, tgt], span)
             }
             "where" => {
                 self.arity(f, args, 3, 3, &[])?;
@@ -1758,8 +1747,7 @@ impl<'a> Lowerer<'a> {
                     });
                 }
                 let c = self.broadcast_to(c, &shape, span)?;
-                self.emit(Op::Where, &[c, ops[0], ops[1]], None, span)
-                    .map(Val::Tensor)
+                self.op(Op::Where, &[c, ops[0], ops[1]], span)
             }
             "reshape" => {
                 self.arity(f, args, 1, usize::MAX, &[])?;
@@ -1829,8 +1817,7 @@ impl<'a> Lowerer<'a> {
                 if perm == sorted {
                     return Ok(Val::Tensor(x));
                 }
-                self.emit(Op::Permute(perm), &[x], None, span)
-                    .map(Val::Tensor)
+                self.op(Op::Permute(perm), &[x], span)
             }
             "concat" => self.concat(f, args, span),
             "shift" => {
@@ -1917,7 +1904,7 @@ impl<'a> Lowerer<'a> {
                     "decay_mul" => Op::DecayMul { reverse: false },
                     _ => Op::DecaySolve { reverse: false },
                 };
-                self.emit(op, &xs, None, span).map(Val::Tensor)
+                self.op(op, &xs, span)
             }
             "conv2d" => self.conv2d(f, args, span),
             "arange" => {
@@ -1964,8 +1951,7 @@ impl<'a> Lowerer<'a> {
                     Val::Num(n) => Ok(Val::Num(n)),
                     v => {
                         let x = self.want_float(v, pos[0].span, "`stop_gradient`")?;
-                        self.emit(Op::StopGradient, &[x], None, span)
-                            .map(Val::Tensor)
+                        self.op(Op::StopGradient, &[x], span)
                     }
                 }
             }
@@ -1989,8 +1975,7 @@ impl<'a> Lowerer<'a> {
                 let turn = self.constant(Num::Float(2.0 * std::f64::consts::PI), ty, span)?;
                 let angle = self.emit(Op::Binary(BinaryOp::Mul), &[turn, v], None, span)?;
                 let cos = self.emit(Op::Unary(UnaryOp::Cos), &[angle], None, span)?;
-                self.emit(Op::Binary(BinaryOp::Mul), &[r, cos], None, span)
-                    .map(Val::Tensor)
+                self.op(Op::Binary(BinaryOp::Mul), &[r, cos], span)
             }
             "normal" | "zeros" | "ones" => err(
                 f.span,
@@ -2104,8 +2089,7 @@ impl<'a> Lowerer<'a> {
         }
         let b = self.emit(Op::Reshape, &[b], Some(yt.with_shape([o, 1, 1])), span)?;
         let b = self.broadcast_to(b, &yt.shape, span)?;
-        self.emit(Op::Binary(BinaryOp::Add), &[y, b], None, span)
-            .map(Val::Tensor)
+        self.op(Op::Binary(BinaryOp::Add), &[y, b], span)
     }
 
     /// `concat(a, b, ..., axis)` joins two or more tensors along one axis.
@@ -2180,8 +2164,7 @@ impl<'a> Lowerer<'a> {
                 );
             }
         }
-        self.emit(Op::Concat { axis: k }, &xs, None, span)
-            .map(Val::Tensor)
+        self.op(Op::Concat { axis: k }, &xs, span)
     }
 
     /// The step number and the run's seed, which a dropout reads. The
