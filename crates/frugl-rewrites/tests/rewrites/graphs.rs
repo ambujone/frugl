@@ -12,8 +12,8 @@ use frugl_ir::{
     UnaryOp, text,
 };
 use frugl_plan::{
-    Allow, Fit, FitError, fit_for, plan_for, prepare, prepare_waiting, rewrite, store_params,
-    update_in_place,
+    Allow, Fit, FitError, fit_for, plan_for, prepare, prepare_waiting, rewrite, rows_of,
+    store_params, update_in_place,
 };
 use frugl_sched::{Iota, KernelBody, KernelProgram, Layout, Target, fuse_attention, schedule_for};
 use frugl_train::{Kv, Replies, Weights, step_options};
@@ -763,6 +763,53 @@ fn moved(how: &How, g: &Graph, before: &Fit, after: &Fit) -> Result<(), String> 
     let early = prepare_waiting(&after.graph, Target::Cuda, &names, 1 << 30);
     let (p, _, plan) = early.map_err(|e| e.to_string())?;
     same(&p, &plan.layout).map_err(|e| format!("early: {e}"))
+}
+
+/// A step that computes its attention for a few rows of queries at a time is
+/// the same in real numbers, under a causal mask and under a window. It leaves
+/// out products with weights of exactly 0, so the bits differ only where a sum
+/// is -0 or a value is not finite.
+// Slow: runs each program on symbols, whole steps of a model twice.
+#[test]
+fn attention_in_rows() {
+    let mut rule = Rule::new("attention-in-rows");
+    let keep = |m: &Model| m.context >= 2 && m.accumulate == 1 && !m.clip && !m.masked;
+    let small = models(keep).into_iter();
+    let larger = larger_models(8, |m| Model { accumulate: 1, ..m });
+    let all: Vec<Model> = small.chain(larger).collect();
+    let all = all.iter().flat_map(|&m| [m, Model { window: true, ..m }]);
+    for m in all {
+        let g = m.step();
+        for rows in [1, 2] {
+            let Some((cut, _)) = rows_of(&g, |_, _| rows) else {
+                continue;
+            };
+            let g = g.clone();
+            rule.checks.push(Box::new(move |plant| {
+                let mut new = cut.clone();
+                if plant {
+                    // A piece starts the sums of the keys again.
+                    let sum = |n: &Node| matches!(n.op, Op::MatMulAdd { .. });
+                    let Some(k) = new.nodes.iter().position(sum) else {
+                        return Ok(false);
+                    };
+                    let Op::MatMulAdd { ta, tb } = new.nodes[k].op else {
+                        unreachable!()
+                    };
+                    new.nodes[k].op = Op::MatMul { ta, tb };
+                    new.nodes[k].args.truncate(2);
+                }
+                let how = batch(1, Rules::Real);
+                term::start(Rules::Real);
+                let want = made(&g, run::eval(&g, &how.known)?);
+                let got = made(&new, run::eval(&new, &how.known)?);
+                let wrong = |e| format!("{m:?} in rows of {rows}: {e}");
+                same(&g, &how, &want, &got).map_err(wrong)?;
+                Ok(true)
+            }));
+        }
+    }
+    rule.end();
 }
 
 /// Frozen weights that wait in host memory are those that the kernels read.

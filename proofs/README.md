@@ -35,7 +35,7 @@ its code and what shows it:
 | Promise | Z3, all sizes | Every input tried | All shapes up to a size | Examples |
 |---|---|---|---|---|
 | The same bits | 35 | 8 | 18 | 10 |
-| The gradient, in real numbers | 47 | | 7 | |
+| Equal in real numbers, such as a gradient | 47 | | 8 | |
 | Close, such as on NVIDIA or in fewer bits | | | 10 | 7 |
 
 - **Z3, all sizes.** A proof is about a model of the rewrite in
