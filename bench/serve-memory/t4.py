@@ -2,8 +2,8 @@
 
     python3 t4.py FRUGL [--try]
 
-One T4 is enough. It takes 45 minutes at most and stops by itself. `--try` runs
-every command for 20 seconds each on the CPU, with no GPU.
+One T4 is enough. It downloads about 15 GB first, then takes 45 minutes at most and
+stops by itself. `--try` runs every command for 20 seconds each on the CPU, with no GPU.
 
 Marks, written before the first run. For each model:
 - the most that the GPU has more than before the start is at most the plan and
@@ -27,7 +27,10 @@ MODELS = [
 
 def main():
     frugl, dry = os.path.abspath(sys.argv[1]), "--try" in sys.argv
-    start, folder, missed = time.time(), pathlib.Path(tempfile.mkdtemp()), 0
+    folder, missed = pathlib.Path(tempfile.mkdtemp()), 0
+    for model, *_ in MODELS:
+        subprocess.run([frugl, "download", model], check=True)
+    start = time.time()
     print("results in", folder, flush=True)
     for model, *options in MODELS:
         out = folder / (model.split("/")[1] + ".json")
