@@ -598,7 +598,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     std::thread::scope(|scope| {
         let built = native.then(|| {
             let start = Instant::now();
-            let job = scope.spawn(|| o.build_for(&t, rows));
+            let job = scope.spawn(|| o.build(&t, rows));
             Built { job, start }
         });
         // So is the check of what frugl made of the program.
@@ -1546,7 +1546,7 @@ fn train_with(
                     let c = job.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
                     (c?, start)
                 }
-                None => (o.build_for(t, *rows)?, Instant::now()),
+                None => (o.build(t, *rows)?, Instant::now()),
             };
             let how = if c.cached { "loaded" } else { "compiled" };
             // A GPU step's GEMMs run on the GPU. On Metal, `--gemm` or

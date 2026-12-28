@@ -390,28 +390,18 @@ impl<'a> Common<'a> {
         }
     }
 
-    /// Generates the step for the C, Metal or CUDA backend and compiles
+    /// Generates the step of `t` for the C, Metal or CUDA backend and compiles
     /// it, or loads it from the cache. Compiling takes seconds, so this
-    /// says so first.
-    pub fn build(&self, t: &frugl_train::Trainer) -> Result<frugl_train::Compiled, String> {
-        let opts = self.c_options();
-        t.build_native(&opts, self.device(), || self.compiling(&opts))
-    }
-
-    /// The step that a training run of `t` needs: [`Common::build`], or
-    /// [`Common::build_rows`] for GRPO, which draws `rows` replies at once in
-    /// the step's arena.
-    pub fn build_for(
+    /// says so first. GRPO draws `rows` replies at once in the step's arena.
+    pub fn build(
         &self,
         t: &frugl_train::Trainer,
         rows: Option<frugl_train::Replies>,
     ) -> Result<frugl_train::Compiled, String> {
+        let opts = self.c_options();
         match rows {
-            Some(rows) => {
-                let opts = self.c_options();
-                t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts))
-            }
-            None => self.build(t),
+            Some(rows) => t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts)),
+            None => t.build_native(&opts, self.device(), || self.compiling(&opts)),
         }
     }
 
