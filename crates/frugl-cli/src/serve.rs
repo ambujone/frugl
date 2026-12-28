@@ -2915,7 +2915,7 @@ pub fn fit_serving(
     let reading = eyes.as_ref().map_or(Ok(0), pictures::Eyes::memory)?;
     let seeing = |t: usize| reading + eyes.as_ref().map_or(0, |e| e.vectors(t));
     let server = |p: &frugl_train::SamplePlan, rows: usize| match device {
-        Device::Cuda => 0,
+        Device::Cuda | Device::Vulkan => 0,
         _ => room::server(p.classes, p.context, rows, eyes.is_some()),
     };
     // That of it which the budget is for.
@@ -3143,6 +3143,7 @@ pub fn serve_budget(device: Device) -> fit::Budget {
                 card.name
             ),
             most,
+            alone: false,
         };
     }
     let buffer = match device {
