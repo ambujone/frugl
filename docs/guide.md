@@ -3317,8 +3317,8 @@ The number before `in all` is the whole process on the CPU: weights, KV cache,
 working memory, kept conversations and the server with its tokenizer, connections and
 requests. Requests that come when all of that is taken wait their turn. One that
 finds no room gets a 503 answer that says to send it again, and one that never fits
-gets a 4xx answer that says why. The server goes on. A request has up to 10 MiB, or
-32 MiB for a model that reads pictures.
+gets a 4xx answer that says why. A request has up to 10 MiB, or 32 MiB for a model that
+reads pictures.
 
 `--memory` picks the context and how many requests run at once, up to 8. Give 6GB, 12GB
 or whatever your other programs leave. With `--backend cuda` it is the memory that the model
