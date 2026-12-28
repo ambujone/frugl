@@ -266,3 +266,11 @@ Qwen's models name Copyright 2024 Alibaba Cloud and Copyright 2026 Alibaba Cloud
 - HuggingFaceTB/SmolLM2-135M-Instruct at `12fd25f77366`
 - HuggingFaceTB/SmolLM3-3B at `fcdab600285a`
 - Zyphra/ZAYA1.5-8B-Diffusion at `78515d407392`
+
+## ARC-AGI-1
+
+`docs/puzzles/puzzles.json` holds 60 of the 400 public evaluation tasks of
+[ARC-AGI-1](https://github.com/fchollet/ARC-AGI) by François Chollet at
+`399030444e0a`. They are under the Apache License 2.0, whose text is in `LICENSE` in
+that folder. `scripts/puzzles.py` chose them and wrote the grids as text and the
+answers in a form that nobody reads by accident.
