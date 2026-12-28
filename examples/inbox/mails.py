@@ -163,7 +163,9 @@ def make(name, folder):
     with open(path + ".csv", "w", encoding="utf-8", newline="") as f:
         out = csv.DictWriter(f, [*made[0][1], "from", "subject", "sent", "text"], extrasaction="ignore")
         out.writeheader()
-        out.writerows({**right, **m} for (_, right), m in zip(made, inbox.read(path + ".mbox"), strict=True))
+        mails = inbox.read(path + ".mbox")
+        assert len(mails) == len(made)
+        out.writerows({**right, **m} for (_, right), m in zip(made, mails))
 
 
 if __name__ == "__main__":
