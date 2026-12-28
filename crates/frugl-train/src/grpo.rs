@@ -899,6 +899,94 @@ mod tests {
         }
     }
 
+    /// A step learns the same with each group in a batch of its own and with
+    /// the replies sorted by length. A loss with the largest advantage of the
+    /// batch keeps the groups.
+    #[test]
+    fn replies_learn_the_same_next_to_those_of_other_groups() {
+        let golden = Json::parse(include_bytes!("../tests/finetune_golden.json")).unwrap();
+        let config = golden.get("qwen3").unwrap().get("config").unwrap();
+        let o = NewOptions {
+            batch: 2,
+            context: 16,
+            file: "groups.frugl".into(),
+            sharded: false,
+            lora: Some(Lora::new(4, Lora::targets("all").unwrap())),
+            tune: Tune::Grpo,
+        };
+        let src = hf_program(config.as_str().unwrap().as_bytes(), &o).unwrap();
+        // The rows are given, so the files do not matter.
+        let drawn = |l: &&str| !l.contains("  reward ") && !l.contains("  sample ");
+        let src: String = (src.lines().filter(drawn))
+            .map(|l| l.replace(".jsonl", ".bin") + "\n")
+            .collect();
+        let src = src.replace("accumulate 4;", "accumulate 3;");
+        let dir = std::env::temp_dir().join(format!("frugl-grpo-sorted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["train.bin", "val.bin"] {
+            crate::write_tokens(&dir.join(file), &[1; 64], 64).unwrap();
+        }
+        let row = |prompt: &[u32], reply: &[u32], adv| Weighted {
+            row: AgentRow::new(prompt, reply),
+            adv,
+        };
+        let [long, short] = [
+            row(&[5, 9], &[20, 21, 22, 1], 1.0),
+            row(&[5, 9], &[23, 1], -1.0),
+        ];
+        let tied = vec![row(&[7], &[24, 1], 0.0), row(&[7], &[25, 1], 0.0)];
+        let [brief, wide] = [
+            row(&[8, 9], &[26, 1], -1.0),
+            row(&[8, 9], &[27, 28, 29, 1], 1.0),
+        ];
+        let first = vec![long.clone(), short.clone()];
+        let last = vec![brief.clone(), wide.clone()];
+        let groups = [(true, first), (false, tied), (true, last)];
+        let [first, tied, last] = [0, 1, 2].map(|i| batch_of(2, 16, &groups[i].1));
+
+        let m = frugl_front::compile(&src).unwrap();
+        let t = Trainer::new(&m, &dir, None).unwrap();
+        let sorted = t.batches_of_groups(groups.to_vec());
+        let [shorter, longer] = [[short, brief], [long, wide]].map(|r| batch_of(2, 16, &r));
+        assert!(sorted == [tied.clone(), shorter, longer]);
+        // The loss and the optimizer state after one step, which is the
+        // gradient and its square.
+        let step = |batches: Vec<Batch>| {
+            let o = RunOptions {
+                from: Some(finetuned::start(&m)),
+                ..RunOptions::new(1, 0)
+            };
+            let mut env = t.start_env::<f64>(o).unwrap();
+            t.set_values(&mut env, 0).unwrap();
+            let n = batches.len();
+            let batches: Vec<Inputs> = batches.into_iter().map(Inputs::Tokens).collect();
+            let mut engine = Interp {
+                t: &t,
+                env: &mut env,
+                seed: 0,
+            };
+            let run = |j: usize, micro| engine.step(1, j, micro, &batches[j - 1]);
+            let loss = t.step_on(n, run).unwrap();
+            let states = env.states.iter().flat_map(|s| s.data.clone());
+            (loss, states.collect::<Vec<f64>>())
+        };
+        let (loss, states) = step(vec![first.clone(), tied.clone(), last.clone()]);
+        let (other, moved) = step(sorted);
+        let most = states.iter().fold(0.0, |m: f64, s| m.max(s.abs()));
+        let off = (states.iter().zip(&moved)).map(|(a, b)| (a - b).abs());
+        let off = off.fold(0.0, f64::max);
+        assert!(loss != 0.0 && most > 0.0);
+        assert!((loss - other).abs() < 1e-7, "{loss} {other}");
+        assert!(off < 1e-6 * most, "{off} of {most}");
+
+        let scaled = src.replace("* batch.adv)", "* (batch.adv / max(batch.adv)))");
+        assert!(scaled != src);
+        let m = frugl_front::compile(&scaled).unwrap();
+        let t = Trainer::new(&m, &dir, None).unwrap();
+        assert!(t.batches_of_groups(groups.to_vec()) == [tied, first, last]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// 50 steps on one fixed group of replies and on two of different
     /// lengths, whose rows are sorted by length, end at the weights of TRL's
     /// GRPOTrainer.
