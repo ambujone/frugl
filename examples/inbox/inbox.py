@@ -136,6 +136,8 @@ def read(path):
 
     if path.lower().endswith((".csv", ".tsv")):
         return [of_row(r) for r in rows(path)]
+    if os.path.isfile(os.path.join(path, "mbox")):  # what Apple Mail saves is a folder
+        path = os.path.join(path, "mbox")
     if os.path.isdir(path):
         names = sorted(os.path.join(d, n) for d, _, all in os.walk(path) for n in all if n.lower().endswith(".eml"))
     elif path.lower().endswith(".eml"):

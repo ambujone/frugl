@@ -44,7 +44,7 @@ def right(row, want):
     def same(a, b):
         return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
     return {"queue": same(row["queue"], want["queue"]), "customer": same(row["customer"], want["customer"]),
-            "order": {o.lstrip("#") for o in inbox.orders(row["order"])} == set(inbox.orders(want["order"])),
+            "order": {*inbox.orders(row["order"].replace("#", ""))} == {*inbox.orders(want["order"].replace("#", ""))},
             "amount": same(row["amount"], want["amount_is"]), "date": same(row["date"], want["date_is"])}
 
 
@@ -75,26 +75,27 @@ def main():
             replies = json.load(f)
         return [inbox.check(m, *r, s, limit) for m, r, s in zip(got, replies, second, strict=True)]
 
-    print(f"{n} mails that the AI never saw\n{'right in':<32}" + "  ".join(f"{k:>8}" for k in QUEUE_AND_FIELDS))
+    print(f"{n} mails that the AI never saw\n{'right in':<32}" + "  ".join(f"{k:>8}" for k in QUEUE_AND_FIELDS) + "       all")
     common = collections.Counter(r["queue"] for r in learn).most_common(1)[0][0]
     blank = dict.fromkeys(QUEUE_AND_FIELDS, "")
 
     def plain(name, rows):
         marks = [right(dict(blank, **r), w) for r, w in zip(rows, want)]
         print(f"{name:<32}" + "  ".join(
-            f"{100 * sum(m[k] for m in marks) / n:7.1f}%" if k in rows[0] else " " * 8 for k in QUEUE_AND_FIELDS))
+            f"{100 * sum(m[k] for m in marks) / n:7.1f}%" if k in rows[0] else " " * 8 for k in QUEUE_AND_FIELDS)
+            + (f"{sum(all(m.values()) for m in marks):6} of {n}" if len(rows[0]) == len(QUEUE_AND_FIELDS) else ""))
         return marks
 
     plain(f"always {common}", [{"queue": common}] * n)
     plain("counting words", [{"queue": q} for q in second])
-    plain("simple rule", [dict(r, date=inbox.as_date(r["date"], m["sent"]) or r["date"],
-                               amount=inbox.as_amount(r["amount"]) or r["amount"])
-                          for m, r in ((m, rule(m)) for m in got)])
+    plain("words and a simple rule", [dict(r, queue=q, date=inbox.as_date(r["date"], m["sent"]) or r["date"],
+                                           amount=inbox.as_amount(r["amount"]) or r["amount"])
+                                      for m, r, q in ((m, rule(m), q) for m, q in zip(got, second))])
     plain("always empty", [dict.fromkeys(inbox.FIELDS, "")] * n)
     if args.before:
         plain("the AI before the training", [{k: r[k] for k in QUEUE_AND_FIELDS} for r in table(args.before)])
     marks = plain("your AI", [{k: r[k] for k in QUEUE_AND_FIELDS} for r in table(args.answers)])
-    print(f"\nmails with no mistake at all: {sum(all(m.values()) for m in marks)} of {n}")
+    print()
     for limit in ([0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.9] if args.limits else [inbox.LIMIT]):
         rows = table(args.answers, limit)
         alone = [all(right(r, w).values()) for r, w in zip(rows, want) if r["goes to"] == "nobody"]
