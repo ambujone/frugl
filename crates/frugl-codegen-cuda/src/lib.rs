@@ -69,7 +69,7 @@ mod rows;
 mod together;
 
 use frugl_codegen_c::{CSource, CgError, Options, addresses, comment_safe, emit_host};
-use frugl_ir::{DType, QBLOCK};
+use frugl_ir::{DType, Phase, QBLOCK, SCALE};
 use frugl_sched::{
     Access, Fetch, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix,
     Pass, Rows, Store, Touch, Way,
@@ -394,7 +394,7 @@ pub fn emit_sending(
             let KernelBody::Loop(l) = &k.body else {
                 return Err(CgError("a GEMM copies no params".into()));
             };
-            let k = kernel::kernel(p, &addr, l, launch(p, &addr, l), false, &[])?;
+            let k = kernel::kernel(p, &addr, l, launch(p, &addr, l), false, &[], error(p, k))?;
             writeln!(body, "        {}", run(k)).unwrap();
         }
         writeln!(
@@ -553,7 +553,7 @@ pub fn emit_sending(
                     Launch::Rows { .. } => unread(p, i, l),
                     _ => Vec::new(),
                 };
-                kernel::kernel(p, &addr, l, launch, guard, &unread)?
+                kernel::kernel(p, &addr, l, launch, guard, &unread, error(p, k))?
             }
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
             KernelBody::Gemm(g) => {
@@ -1643,6 +1643,17 @@ fn scatters(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> bool {
         && loads().all(|(_, a)| a.index.is_none() && !p.overlap(addr, a, access))
         && loads().any(|(r, a)| *r == ix.reg && a.strides[..outer].iter().all(|&s| s == 0))
         && first.iter().all(starts)
+}
+
+/// The step status for a value of kernel `k` that f16 does not hold. After one
+/// in the backward pass of a step with a scale of the loss, the step may run
+/// again with a smaller one.
+fn error(p: &KernelProgram, k: &Kernel) -> &'static str {
+    let scaled = p.scalars.iter().any(|&b| p.buffer(b).name == SCALE);
+    match k.origin.phase {
+        Phase::Backward if scaled => "FRUGL_ERR_GRAD",
+        _ => "FRUGL_ERR_F16",
+    }
 }
 
 /// True if `l` adds up the columns of matrices: its outer iterations next to

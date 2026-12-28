@@ -29,3 +29,8 @@ pub use validate::{IrError, infer_type, take_shape};
 /// the other and of the inputs that take them there. The number of the value
 /// comes after it.
 pub const CROSS: &str = "cross.";
+
+/// The runtime scalar that multiplies the gradient of the loss in a step that
+/// keeps its gradients in f16, a power of two. The step divides the gradients
+/// of the params by it. No name in a program has a dot.
+pub const SCALE: &str = "gradient.scale";

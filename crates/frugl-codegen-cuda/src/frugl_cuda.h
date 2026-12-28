@@ -97,7 +97,7 @@ typedef long ptrdiff_t;
 #include "frugl_rt.h"
 
 /* A failed call, and a value too large for a matmul in f16. */
-enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3 };
+enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3, FRUGL_ERR_GRAD = 5 };
 
 /* Threads per block of the kernels that run one thread per element or per
  * outer iteration. */
@@ -478,21 +478,22 @@ __device__ __forceinline__ static void frugl_cuda_mma(float *c, const uint32_t *
 #endif
 
 /* The bits of x in f16. A finite x that f16 rounds to infinity, one of
- * 65520 or more, sets *status. */
-FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, float x)
+ * 65520 or more, sets *status to `error`, unless the step failed before: what
+ * comes after a failure has no meaning. */
+FRUGL_FN uint16_t frugl_cuda_fit_f16(int *status, int error, float x)
 {
     uint32_t size = frugl_bits(x) & 0x7fffffffu;
-    if (size >= 0x477FF000u && size < 0x7F800000u)
-        *status = FRUGL_ERR_F16;
+    if (size >= 0x477FF000u && size < 0x7F800000u && *status == FRUGL_OK)
+        *status = error;
     return frugl_cuda_to_f16(x);
 }
 
-/* Sets *status if x, which a GEMM stored in f16, is infinite or NaN: only an
- * overflow makes it so, as its operands are finite. */
-FRUGL_FN void frugl_cuda_finite(int *status, float x)
+/* Sets *status as frugl_cuda_fit_f16 does if x, which a GEMM stored in f16, is
+ * infinite or NaN: only an overflow makes it so, as its operands are finite. */
+FRUGL_FN void frugl_cuda_finite(int *status, int error, float x)
 {
-    if ((frugl_bits(x) & 0x7F800000u) == 0x7F800000u)
-        *status = FRUGL_ERR_F16;
+    if ((frugl_bits(x) & 0x7F800000u) == 0x7F800000u && *status == FRUGL_OK)
+        *status = error;
 }
 
 #if !defined(FRUGL_KERNELS_ONLY)
