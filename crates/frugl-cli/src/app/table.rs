@@ -42,12 +42,11 @@ fn page(name: &str, table: Result<Table, Stop>) -> Result<(String, String), Stri
     let names = &table.names;
     let column = |c: &str| names.iter().position(|n| n.eq_ignore_ascii_case(c));
     let goes = column(GOES_TO).ok_or_else(|| {
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         format!(
             "{name} has no column \"{GOES_TO}\", which says {PERSON:?} in each row to check. Its \
              columns are {}. frugl score --wrong 5 --sort NEW.csv -o SORTED.csv writes a table \
              with one",
-            list(&names)
+            list(names)
         )
     })?;
     let why = column(WHY);

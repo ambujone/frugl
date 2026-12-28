@@ -195,7 +195,6 @@ fn named(lines: &[usize]) -> String {
     if lines.len() > NAMED {
         all.push("others".into());
     }
-    let all: Vec<&str> = all.iter().map(String::as_str).collect();
     let s = if lines.len() == 1 { "" } else { "s" };
     format!("line{s} {}", crate::list(&all))
 }
@@ -544,7 +543,7 @@ impl<'a> Page<'a> {
             if of > all.len() {
                 all.push("others".into());
             }
-            crate::list(&all.iter().map(String::as_str).collect::<Vec<_>>())
+            crate::list(&all)
         };
         let does = if !names.is_empty() {
             let all = some(&mut names.iter().map(String::as_str), names.len());

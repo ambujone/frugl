@@ -109,7 +109,6 @@ fn place(src: &str, items: &[(usize, String)], lines: &[usize]) -> String {
         false => format!("{a}-{b}"),
     };
     let ranges: Vec<String> = ranges.iter().map(range).collect();
-    let ranges: Vec<&str> = ranges.iter().map(String::as_str).collect();
     format!("lines {}, {names}", list(&ranges))
 }
 

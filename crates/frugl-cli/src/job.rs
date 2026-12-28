@@ -349,7 +349,6 @@ pub fn lines(at: &[usize]) -> String {
     if at.len() > NAMED {
         shown.push(format!("{} more", at.len() - NAMED));
     }
-    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let s = if at.len() == 1 { "" } else { "s" };
     format!("line{s} {}", crate::list(&shown))
 }
@@ -366,7 +365,6 @@ fn whole_lines(at: &[usize], over: &Over) -> String {
     let long: Vec<String> = (at.iter())
         .filter_map(|l| Some(format!("lines {l} to {}", over.get(l)?)))
         .collect();
-    let long: Vec<&str> = long.iter().map(String::as_str).collect();
     match long.is_empty() {
         true => String::new(),
         false => format!(
@@ -816,7 +814,6 @@ fn label_table(rows: &[Row]) -> Vec<String> {
                 few.len() - NAMED
             ));
         }
-        let named: Vec<&str> = named.iter().map(String::as_str).collect();
         say.push(format!(
             "Few rows for a label: {}. It learns these too and is right more often with 20 or more \
              rows for each.",
@@ -1391,7 +1388,6 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             .map(|(right, given, n)| format!("{given:?} for {right:?} {n} times"))
             .collect();
         if !mixed.is_empty() {
-            let mixed: Vec<&str> = mixed.iter().map(String::as_str).collect();
             say.push(format!(
                 "It said {}. Read some rows of these labels before you train. Some may have the \
                  wrong label or two labels may mean the same.",
