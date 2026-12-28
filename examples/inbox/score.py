@@ -5,7 +5,7 @@ python3 score.py answers.json --set dev --limits   the same on the dev mails for
 
 answers.json has a reply for each mail: its answers and how sure the AI is of each. `inbox.py ask` writes it.
 """
-import argparse, collections, csv, json, math, os, re, tempfile
+import argparse, collections, csv, json, os, re, tempfile
 
 import inbox, mails
 
@@ -13,10 +13,6 @@ QUEUE_AND_FIELDS = ("queue", *inbox.FIELDS)
 
 # ---- the simple rule for the fields, written with the learning mails only ----
 
-MONEY = re.compile(r"(?:EUR|[€$£]) ?\d[\d.,]*\d|\d[\d.,]*\d ?(?:€|EUR\b|Euro\b)", re.I)
-MONTH = "|".join(mails.MONTHS + mails.MONATE + ["Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
-DATE = re.compile(rf"\d{{4}}-\d\d-\d\d|\b\d\d?/\d\d?/\d{{4}}|(?<![\d.,€$£])(?:[0-2]?\d|3[01])\.(?:0?\d|1[0-2])\.(?:\d{{4}})?|\b\d\d?"
-                  rf"(?:st|nd|rd|th|\.)? (?:of )?(?:{MONTH})\b(?: \d{{4}})?|\b(?:{MONTH}) \d\d?\b(?:, \d{{4}})?")
 # A number after a word for an order, or else each that can be one: four digits or more, maybe with other parts.
 NUMBER = r"((?:[A-Z]{1,3}-?|\d{1,4}[-/])?\d{4,7}(?:[-/]\d{2,3})?)(?![\w-]|[.,]\d| ?(?:€|EUR|Euro)| 555)"
 NAMED = re.compile(r"(?:order|bestellung|auftrag|number|nummer|no\.|nr\.)[\w ]{0,12}[:#( ]{1,3}" + NUMBER, re.I)
@@ -28,7 +24,7 @@ NAME = r"[A-ZÄÖÜ][a-zäöüß]+"
 def rule(m):
     head, _, body = m["text"].partition("\n\n")
     text = head.partition("Subject: ")[2] + "\n" + body
-    dates = {n.start() for n in DATE.finditer(text)}
+    dates = {n.start() for n in inbox.DATE.finditer(text)}
     numbers = [n[1] for form in (NAMED, ANY) for n in form.finditer(text)
                if n.start(1) not in dates and n[1] != m["sent"][:4] and not NOT.search(text[:n.start(1)][-34:])]
     lines = [n.strip(" ,.") for n in body.split("\n") if n.strip()]
@@ -36,30 +32,9 @@ def rule(m):
     short = [n for n in lines[-1:] if re.fullmatch(NAME, n)]
     sender = re.sub(r"\s*<.*", "", head.split("\n")[0][6:]).strip('" ')
     sender = "" if "@" in sender else re.sub(rf"^({NAME}), ({NAME})$", r"\2 \1", sender)
-    money, date = MONEY.search(text), DATE.search(text)
+    money, date = inbox.MONEY.search(text), inbox.DATE.search(text)
     return {"customer": signed[-1] if signed else sender or "".join(short), "date": date[0] if date else "",
             "order": ", ".join(list(dict.fromkeys(numbers))[:2]), "amount": money[0] if money else ""}
-
-
-# ---- counting words: naive Bayes on words and pairs of words ----
-
-def words(text):
-    all = re.findall(r"\w+", text.split("Subject: ", 1)[-1].lower())
-    return set(all) | set(zip(all, all[1:]))
-
-
-def counting(learn, texts):
-    seen, times = collections.defaultdict(collections.Counter), collections.Counter()
-    for r in learn:
-        times[r["queue"]] += 1
-        seen[r["queue"]].update(words(r["text"]))
-    known = {w for c in seen.values() for w in c}
-
-    def best(text):
-        mine = words(text) & known
-        return max(times, key=lambda q: math.log(times[q]) + sum(
-            math.log((seen[q][w] + 0.1) / (times[q] + 0.2)) for w in mine))
-    return [best(t) for t in texts]
 
 
 # ---- the score ----
@@ -93,11 +68,12 @@ def main():
     learn = load("learn")[1]
     got, want = load(args.set)
     n = len(want)
+    second = inbox.counting([(r["text"], r["queue"]) for r in learn], [m["text"] for m in got])
 
     def table(path, limit=inbox.LIMIT):
         with open(path, encoding="utf-8") as f:
             replies = json.load(f)
-        return [inbox.check(m, *r, limit) for m, r in zip(got, replies, strict=True)]
+        return [inbox.check(m, *r, s, limit) for m, r, s in zip(got, replies, second, strict=True)]
 
     print(f"{n} mails that the AI never saw\n{'right in':<32}" + "  ".join(f"{k:>8}" for k in QUEUE_AND_FIELDS))
     common = collections.Counter(r["queue"] for r in learn).most_common(1)[0][0]
@@ -110,7 +86,7 @@ def main():
         return marks
 
     plain(f"always {common}", [{"queue": common}] * n)
-    plain("counting words", [{"queue": q} for q in counting(learn, [m["text"] for m in got])])
+    plain("counting words", [{"queue": q} for q in second])
     plain("simple rule", [dict(r, date=inbox.as_date(r["date"], m["sent"]) or r["date"],
                                amount=inbox.as_amount(r["amount"]) or r["amount"])
                           for m, r in ((m, rule(m)) for m in got)])
@@ -119,7 +95,7 @@ def main():
         plain("the AI before the training", [{k: r[k] for k in QUEUE_AND_FIELDS} for r in table(args.before)])
     marks = plain("your AI", [{k: r[k] for k in QUEUE_AND_FIELDS} for r in table(args.answers)])
     print(f"\nmails with no mistake at all: {sum(all(m.values()) for m in marks)} of {n}")
-    for limit in ([0.5, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995] if args.limits else [inbox.LIMIT]):
+    for limit in ([0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.9] if args.limits else [inbox.LIMIT]):
         rows = table(args.answers, limit)
         alone = [all(right(r, w).values()) for r, w in zip(rows, want) if r["goes to"] == "nobody"]
         print(f"limit {limit}: a person checks {n - len(alone)} of {n} ({100 * (n - len(alone)) / n:.1f}%). Of the other "
