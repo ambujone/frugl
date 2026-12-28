@@ -831,6 +831,28 @@ pub fn contexts(longest: usize) -> Vec<usize> {
 pub fn pick(
     contexts: &[usize],
     limit: Option<u64>,
+    bytes: impl FnMut(usize, usize) -> Result<u64, String>,
+) -> Result<Option<(usize, usize)>, String> {
+    pick_up_to(contexts, limit, |t| t / 64, bytes)
+}
+
+/// As [`pick`] for a model whose experts wait in the computer's memory. Each
+/// chunk copies the experts that it picks to the GPU and unpacks each once
+/// for all of its tokens, so a long one is several times as fast. It may
+/// have up to 2048 tokens in any context.
+pub fn pick_for_experts(
+    contexts: &[usize],
+    limit: Option<u64>,
+    bytes: impl FnMut(usize, usize) -> Result<u64, String>,
+) -> Result<Option<(usize, usize)>, String> {
+    pick_up_to(contexts, limit, |t| t, bytes)
+}
+
+/// As [`pick`], with chunks of up to `most` tokens for a context.
+fn pick_up_to(
+    contexts: &[usize],
+    limit: Option<u64>,
+    most: impl Fn(usize) -> usize,
     mut bytes: impl FnMut(usize, usize) -> Result<u64, String>,
 ) -> Result<Option<(usize, usize)>, String> {
     let limit = match limit {
@@ -842,7 +864,7 @@ pub fn pick(
         let small = t.min(CHUNK.0);
         let least = bytes(t, small)?;
         if least <= limit {
-            let share = 1 << (t / 64).max(1).ilog2();
+            let share = 1 << most(t).max(1).ilog2();
             let mut w = CHUNK.1.min(share).max(small);
             while w > small && bytes(t, w)?.saturating_sub(least) > (limit - least) / 2 {
                 w /= 2;
@@ -1024,6 +1046,25 @@ mod tests {
         }
         assert_eq!(fit(&all, 0), None);
         assert_eq!(fit(&contexts(100), u64::MAX), Some((100, 100)));
+    }
+
+    /// With experts in the computer's memory the chunk is as long as the
+    /// context, up to 2048, while it takes at most half of the memory left.
+    #[test]
+    fn the_chunk_is_long_for_experts_that_wait() {
+        for (t, w) in [(100, 100), (1024, 1024), (2051, 2048), (32768, 2048)] {
+            assert_eq!(
+                pick_for_experts(&[t], Some(u64::MAX), bytes),
+                Ok(Some((t, w)))
+            );
+        }
+        let least = bytes(2048, 256).unwrap();
+        let enough = least + 2 * (bytes(2048, 1024).unwrap() - least);
+        let fit = |limit| pick_for_experts(&[2048], Some(limit), bytes).unwrap();
+        assert_eq!(fit(enough), Some((2048, 1024)));
+        assert_eq!(fit(enough - 1), Some((2048, 512)));
+        assert_eq!(fit(least), Some((2048, 256)));
+        assert_eq!(fit(least - 1), None);
     }
 
     /// A context that the user set is taken or refused, never lowered.

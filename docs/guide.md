@@ -3336,7 +3336,8 @@ rm ~/.cache/frugl/weights-*
 
 A prompt is read in chunks of 256 tokens, or fewer if the context is
 shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
-if enough memory is left.
+if enough memory is left. So does any context of a model whose experts wait in
+the computer's memory, since each chunk copies and unpacks an expert only once.
 
 Give a client the base URL `http://127.0.0.1:8080/v1` and any API key:
 
@@ -5131,7 +5132,7 @@ may take there:
 
 ```
 frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --budget 13GiB
-memory plan: q4 weights 1.49 GiB, 6909 of 10240 experts 11.39 GiB while all wait in the computer's memory with 16.88 GiB, KV cache 83.09 MiB for 1024 tokens, working memory 42.27 MiB to read 256 tokens at once, 13.00 GiB in all, fits in 13.00 GiB
+memory plan: q4 weights 1.49 GiB, 6834 of 10240 experts 11.26 GiB while all wait in the computer's memory with 16.88 GiB, KV cache 83.09 MiB for 1024 tokens, working memory 169.08 MiB to read 1024 tokens at once, 13.00 GiB in all, fits in 13.00 GiB
 ```
 
 [Experts in host memory](memory-planning.md#experts-in-host-memory) says how.
