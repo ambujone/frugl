@@ -1,0 +1,25 @@
+name: pages
+
+# The links and the commands of the pages. test.yml runs these tests for a
+# change of code and ignores a change of only text.
+on:
+  push:
+    branches: [main]
+    paths: &pages ["**.md", ".github/workflows/pages.yml"]
+  pull_request:
+    paths: *pages
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p frugl-cli --test pages
