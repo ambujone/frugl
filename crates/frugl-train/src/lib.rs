@@ -1808,7 +1808,7 @@ impl Trainer {
         }
         // Writing text may need more than a step with weights in host memory.
         // More of them wait if that makes room for it. One or two tries do in
-        // most cases. Text is no reason to recompute a short stretch at a time.
+        // most cases. Text is no reason for a plan of last resort.
         let mut more = fit.clone();
         for _ in 0..40 {
             let run = self.plan_run(&more, None, true);
@@ -1819,7 +1819,7 @@ impl Trainer {
             }
             let room = more.total_bytes().saturating_sub(over);
             match planner.fit_as_allowed(Some(room), self.allow) {
-                Ok(next) if next.recompute.apart.is_empty() || !fit.recompute.apart.is_empty() => {
+                Ok(next) if !next.last_resort() || fit.last_resort() => {
                     more = next;
                 }
                 _ => break,

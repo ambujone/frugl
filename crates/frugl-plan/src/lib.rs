@@ -39,6 +39,7 @@ mod pieces;
 mod quant;
 mod remat;
 mod report;
+mod rows;
 mod verify;
 
 pub use cut::{Tier, choose};
@@ -57,4 +58,5 @@ pub use pieces::{Pieces, pieces};
 pub use quant::{BLOCK, Int8State, quantize};
 pub use remat::{flops, node_flops, rewrite};
 pub use report::{Report, fmt_bytes};
+pub use rows::{Rows, rows, rows_of};
 pub use verify::{VerifyError, verify, verify_for};

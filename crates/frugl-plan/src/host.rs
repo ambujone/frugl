@@ -16,6 +16,10 @@
 //! much earlier, as one that runs its layers in a loop does: it waits for the
 //! rest of its sum. The copies back run next to the kernels and to the copies
 //! to the GPU, and keep their memory until they have landed.
+//!
+//! The values of the forward pass that the backward pass reads much later, such
+//! as the input of each layer, can wait in the same way (see [`VALUES`]). A step
+//! on a long text keeps more of them than a GPU holds.
 
 use crate::fit::Fit;
 use crate::inplace::{span, spans};
@@ -39,6 +43,8 @@ pub struct Hosted {
     pub bytes: u64,
     /// The part of `bytes` that is frozen weights.
     pub frozen: u64,
+    /// The part of `bytes` that is values of the forward pass.
+    pub values: u64,
     /// The bytes that a step copies to the GPU.
     pub copied: u64,
     /// The bytes that a step copies back.
@@ -56,6 +62,10 @@ const BUS: f64 = 12e9;
 /// Operations a second of the matmuls. A Tesla T4 runs a whole LoRA step at
 /// about this rate.
 const GPU: f64 = 8e12;
+
+/// What stands in the names of what waits for all values that the step does not
+/// use for [`LONG`] kernels. No param or state has a name with a space.
+pub(crate) const VALUES: &str = "kept values";
 
 impl Hosted {
     pub(crate) fn of(p: &KernelProgram) -> Hosted {
@@ -82,19 +92,26 @@ impl Hosted {
             KernelBody::Fetch(f) if !all_of(f.from) => p.buffer(f.from).bytes(),
             _ => 0,
         });
-        let bytes = |of: &dyn Fn(BufKind) -> bool| -> u64 {
+        let bytes = |of: &dyn Fn(&Buffer) -> bool| -> u64 {
             let host = p.host.iter().map(|&b| p.buffer(b));
-            host.filter(|b| of(b.kind)).map(Buffer::bytes).sum()
+            host.filter(|b| of(b)).map(Buffer::bytes).sum()
         };
         Hosted {
             names: waiting(p),
             bytes: bytes(&|_| true),
-            frozen: bytes(&|kind| kind == BufKind::Param),
+            frozen: bytes(&|b| b.kind == BufKind::Param),
+            values: bytes(&is_value),
             copied: sum(Way::ToGpu),
             back: sum(Way::ToHost),
             whole: whole.sum(),
             waits: waits(p, BUS, GPU),
         }
+    }
+
+    /// The names of the params and states.
+    fn weights(&self) -> String {
+        let names = self.names.iter().filter(|n| *n != VALUES);
+        names.map(String::as_str).collect::<Vec<_>>().join(", ")
     }
 
     /// The seconds that the copies would take one after another with each
@@ -107,12 +124,34 @@ impl Hosted {
 
 impl fmt::Display for Hosted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.bytes - self.frozen {
+        let rest = self.bytes - self.frozen - self.values;
+        if self.values > 0 {
+            writeln!(
+                f,
+                "values for the backward pass in host memory: {}",
+                fmt_bytes(self.values)
+            )?;
+        }
+        match rest {
+            0 if self.frozen == 0 => write!(
+                f,
+                "  {} copied to the GPU and {} back",
+                fmt_bytes(self.copied),
+                fmt_bytes(self.back)
+            )?,
+            0 if self.values > 0 => write!(
+                f,
+                "frozen weights in host memory: {} of {}\n  {} copied to the GPU and {} back",
+                fmt_bytes(self.frozen),
+                self.weights(),
+                fmt_bytes(self.copied),
+                fmt_bytes(self.back)
+            )?,
             0 => write!(
                 f,
                 "frozen weights in host memory: {} of {}\n  {} copied to the GPU",
                 fmt_bytes(self.bytes),
-                self.names.join(", "),
+                self.weights(),
                 fmt_bytes(self.copied)
             )?,
             rest => write!(
@@ -134,11 +173,21 @@ impl fmt::Display for Hosted {
     }
 }
 
-/// The names of the params and states of `p` that wait in host memory.
+/// The names of the params and states of `p` that wait in host memory, and
+/// one for all values of the forward pass if they do.
 pub fn waiting(p: &KernelProgram) -> Vec<String> {
     let host = p.host.iter().map(|&b| p.buffer(b));
+    let values = host.clone().any(is_value).then(|| VALUES.to_string());
     let kept = host.filter(|b| b.kind.is_persistent());
-    kept.map(|b| b.name.clone()).collect()
+    values
+        .into_iter()
+        .chain(kept.map(|b| b.name.clone()))
+        .collect()
+}
+
+/// Whether `b` holds a value of the forward pass or a copy of one.
+fn is_value(b: &Buffer) -> bool {
+    b.kind == BufKind::Temp && b.origin.phase == Phase::Forward
 }
 
 /// The way of the copy that `k` starts, if it does, and its buffer on the GPU.
@@ -260,12 +309,25 @@ fn states(p: &KernelProgram) -> Vec<BufferId> {
     p.persistent.iter().copied().filter(state).collect()
 }
 
-/// Lets the params and states `names` of `p` wait in host memory and, with any
-/// state, the gradients that [`put_back`] finds. Each param has one window on
+/// Lets the params and states `names` of `p` wait in host memory, the values of
+/// the forward pass if [`VALUES`] is one of them and, with any state, the
+/// gradients that [`put_back`] finds. Each param has one window on
 /// the GPU at a time, a temp with the elements that a kernel reads. Kernels
 /// that read the same elements one after another share it. Each copy comes
 /// just before the first of them. [`start_early`] moves it up.
 pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
+    // They come first, so that weights may follow in another call.
+    if names.iter().any(|n| n == VALUES) {
+        let mut read = vec![false; p.buffers.len()];
+        for k in p
+            .kernels
+            .iter()
+            .filter(|k| k.origin.phase != Phase::Forward)
+        {
+            k.reads().iter().for_each(|b| read[b.index()] = true);
+        }
+        put_back(p, &[], |i, b| read[i] && is_value(b) && b.bytes() >= LARGE);
+    }
     let mut host = may_wait(p);
     host.retain(|&b| names.contains(&p.buffer(b).name));
     // The elements or the rows in the window of each param and the temp that
@@ -309,35 +371,42 @@ pub(crate) fn wait_on_host(p: &mut KernelProgram, names: &[String]) {
         }
         p.kernels.push(k);
     }
-    p.host = host;
+    p.host.extend(host);
     let mut states = states(p);
     states.retain(|&b| names.contains(&p.buffer(b).name));
     if !states.is_empty() {
-        put_back(p, &states);
+        put_back(p, &states, |_, b| {
+            b.kind == BufKind::Temp && b.origin.phase == Phase::Backward && b.bytes() >= SMALL
+        });
     }
 }
 
 /// The most kernels between two uses of a state for which it stays on the GPU.
 const PAUSE: usize = 16;
 
-/// The same for a gradient. The layers that run between the parts of a sum
-/// have more kernels than this, and the ops of one gradient fewer.
+/// The same for a gradient and a value. The layers that run between the parts
+/// of a sum have more kernels than this, and the ops of one gradient fewer.
 const LONG: usize = 256;
 
 /// The least bytes of a gradient that waits.
 const SMALL: u64 = 1 << 10;
 
-/// Lets `states` wait in host memory, and each gradient while more than
-/// [`LONG`] kernels do not use it. Each run of kernels that use one gets a
+/// The least bytes of a value that waits.
+const LARGE: u64 = 1 << 20;
+
+/// Lets `states` wait in host memory, and each temp that `may` gives while more
+/// than [`LONG`] kernels do not use it. Each run of kernels that use one gets a
 /// window with what they use, a copy to it before the first kernel and, if
 /// they write it, one back after the last.
-fn put_back(p: &mut KernelProgram, states: &[BufferId]) {
-    let mut waits = vec![false; p.buffers.len()];
-    for (i, b) in p.buffers.iter().enumerate() {
-        waits[i] = b.kind == BufKind::Temp
-            && b.origin.phase == Phase::Backward
-            && b.bytes() >= SMALL
-            && p.outputs.iter().all(|o| o.1.index() != i);
+fn put_back(p: &mut KernelProgram, states: &[BufferId], may: impl Fn(usize, &Buffer) -> bool) {
+    let buffers = p.buffers.iter().enumerate();
+    let mut waits: Vec<bool> = buffers.map(|(i, b)| may(i, b)).collect();
+    p.outputs.iter().for_each(|o| waits[o.1.index()] = false);
+    // What an earlier call copies stays where it is.
+    for k in &p.kernels {
+        if let KernelBody::Fetch(f) = &k.body {
+            (waits[f.from.index()], waits[f.to.index()]) = (false, false);
+        }
     }
     states.iter().for_each(|b| waits[b.index()] = true);
     // The kernels that use each and the elements that they use.

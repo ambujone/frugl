@@ -69,6 +69,7 @@ mod llama;
 mod llama2;
 mod llama3;
 mod llmc;
+mod long;
 mod lower;
 mod metal;
 mod moe_lora;

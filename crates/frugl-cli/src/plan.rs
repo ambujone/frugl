@@ -284,9 +284,8 @@ pub fn on_two(
     given: impl FnOnce() -> Result<frugl_train::Trainer, String>,
 ) -> Result<OnTwo, String> {
     let copy = match whole {
-        // What fits only a short stretch at a time is split if it can be, as
-        // before there were such plans.
-        Ok(fit) if !fit.recompute.apart.is_empty() => None,
+        // What fits only as a last resort is split if it can be.
+        Ok(fit) if fit.last_resort() => None,
         Ok(fit) if fit.hosted.is_none() => return Ok(OnTwo::Copies(String::new())),
         Ok(fit) => Some(fit),
         Err(FitError::TooBig { .. }) => None,
