@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
+- Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
+- Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.
+
 ## 0.5.15 (2026-12-28)
 
 Talk to a model of 35 billion parameters on one 16 GB NVIDIA GPU, train one model on two computers and let your own model fill in a whole table with one short command.
@@ -56,10 +60,7 @@ Talk to a model of 35 billion parameters on one 16 GB NVIDIA GPU, train one mode
 - Train with a memory budget and less extra work: `frugl train --budget` now weighs what each value costs to compute again against the memory it frees. With 3.06 GiB a step of GPT-2 124M on a T4 took 929 ms in place of 1,025 ms, with the same losses.
 - Train a model on the graphics chip of whoever opens your web page: `frugl build FILE.frugl --target webgpu` writes two files that need nothing installed. The [guide](docs/guide.md#a-web-page-that-trains-on-the-graphics-chip) shows a page that trains on the processor and on the chip side by side.
 - Training with a reward takes less time: a step pads a group of replies only as far as it needs, and with `accumulate` above 1 it skips groups whose replies all score the same. On a T4 50 steps of `examples/grpo` took 111 s in place of 129 s, measured at a learning rate of 0 so that both wrote replies of the same length.
-- Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
-- Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
 - `frugl train` draws the replies for a reward faster on an NVIDIA GPU: 31.5 s in place of 50.2 s for 32 replies of Qwen3-4B in q4 on a T4. It computes only the replies that go on and more than 8 at once in 16 bits. `frugl serve --rows` with more than 8 rows does so too. Some replies differ from before.
-- Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.
 - `frugl train` checks its own work on a small copy of your program before the first step: the gradients, the plan and on Linux and macOS its C code. If they do not agree it stops and names the param. `--no-check` trains without the check. [What it checks](docs/trust.md#checked-on-every-run) says what it covers and what it does not.
 - `agent` next to `reward` trains a model on the runs of an agent you already have. The [example](examples/agent/README.md) shows an agent that got 61 of 173 new questions right before and 118 after.
 - See if a hidden command in a message can fool your model: the [injection test](examples/injection-test) tries fixed attacks, searches for a new one and shows you the one that worked best.
