@@ -25,8 +25,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The products of a matmul over all its batches from which on it reads f16.
-/// On a T4 it then takes about 20 us less, more than rounding its operands
-/// adds (see [`F16_PRODUCTS`](crate::F16_PRODUCTS)).
+/// It is half of [`F16_PRODUCTS`](crate::F16_PRODUCTS), since two or three
+/// matmuls read most of these values and each is rounded once.
 const PRODUCTS: usize = 1 << 26;
 
 /// The matmuls of a step in f16.
