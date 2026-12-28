@@ -664,15 +664,13 @@ impl Report<'_> {
             let Some(w) = by_words(rows).filter(|w| beats_one_answer(w)) else {
                 return Ok(());
             };
-            if right == n {
-                return writeln!(
+            match lead(&model, &w) {
+                (more, need) if right == n && more < need => writeln!(
                     s,
                     "All {n} are right. Counting words, a plain method without a model, gets {} of \
                      them, so these questions are easy. Harder ones show what the model adds.",
                     count(&w)
-                );
-            }
-            match lead(&model, &w) {
+                ),
                 (more, _) if more <= 0 => writeln!(
                     s,
                     "Counting words, a plain method without a model, does as well on these \
@@ -1048,6 +1046,19 @@ mod tests {
         );
         assert!(near.ends_with("This job may not need a model.\n"), "{near}");
         assert!(!text(20).contains("may not need"));
+        // With all right the questions are easy only if words do as well.
+        for (words, easy) in [(35, false), (38, true)] {
+            let mut rows = sorted(10);
+            for (i, r) in rows.iter_mut().enumerate() {
+                let right = if i < words { &r.right } else { "c" };
+                r.words = Some((meaning(right), 1.0));
+            }
+            let text = report(&rows, &TRAIN).text();
+            assert!(text.starts_with("40 of 40 right"), "{text}");
+            let says = "All 40 are right. Counting words, a plain method without a model, gets 38";
+            assert_eq!(text.contains(says), easy, "{text}");
+            assert_eq!(text.contains("questions are easy"), easy, "{text}");
+        }
         // It also says so of a model that did not learn.
         let mut rows = sorted(4);
         for r in &mut rows {
