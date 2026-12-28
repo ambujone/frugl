@@ -191,6 +191,13 @@ pub(crate) fn halve_heads(p: &mut KernelProgram, g: &Graph, number: &[usize], he
             gemms.push(i);
         }
     }
+    // The kernels that read and write each buffer. A GEMM gets other operands
+    // only after [`store`] looked at those that it has.
+    let mut uses = vec![[Vec::new(), Vec::new()]; p.buffers.len()];
+    for (i, k) in p.kernels.iter().enumerate() {
+        k.reads().iter().for_each(|b| uses[b.index()][0].push(i));
+        k.writes().iter().for_each(|b| uses[b.index()][1].push(i));
+    }
     let mut before: Vec<Vec<Kernel>> = vec![Vec::new(); p.kernels.len() + 1];
     // The f16 value of each buffer, its scale and the kernel from which on the
     // scale is known.
@@ -205,7 +212,14 @@ pub(crate) fn halve_heads(p: &mut KernelProgram, g: &Graph, number: &[usize], he
             if let Some(&half) = made.get(&b) {
                 return half;
             }
-            let half = store(p, b, softmaxes.contains(&b), &gemms, &mut before);
+            let half = store(
+                p,
+                b,
+                softmaxes.contains(&b),
+                &gemms,
+                &uses[b.index()],
+                &mut before,
+            );
             made.insert(b, half);
             half
         });
@@ -231,7 +245,7 @@ pub(crate) fn halve_heads(p: &mut KernelProgram, g: &Graph, number: &[usize], he
     }
     for &b in &softmaxes {
         if !made.contains_key(&b) {
-            store(p, b, true, &gemms, &mut before);
+            store(p, b, true, &gemms, &uses[b.index()], &mut before);
         }
     }
     let kernels = std::mem::take(&mut p.kernels);
@@ -273,23 +287,22 @@ fn waits(p: &KernelProgram, g: &Graph, k: usize, softmaxes: &[BufferId]) -> Opti
 
 /// Stores `b` in f16, times a scale unless it is a softmax, and returns the
 /// buffer, the buffer of the scale and the kernel from which on that is known.
-/// The kernels to run before each other one go to `before`. Those that read a
-/// whole value run as soon as it is there, since the kernels of an attention
-/// that runs in parts have none between them.
+/// `gemms` read values in f16, and `readers` and `writers` are the kernels that
+/// read and write `b`. The kernels to run before each other one go to `before`.
+/// Those that read a whole value run as soon as it is there, since the kernels
+/// of an attention that runs in parts have none between them.
 fn store(
     p: &mut KernelProgram,
     b: BufferId,
     softmax: bool,
     gemms: &[usize],
+    [readers, writers]: &[Vec<usize>; 2],
     before: &mut [Vec<Kernel>],
 ) -> (BufferId, Option<BufferId>, usize) {
     // The step itself rounds some values.
     if p.buffer(b).dtype == DType::F16 {
         return (b, None, 0);
     }
-    let writers: Vec<usize> = (0..p.kernels.len())
-        .filter(|&k| p.kernels[k].writes_to(b))
-        .collect();
     let last = *writers.last().expect("a kernel makes the value");
     if let [w] = writers[..] {
         divide_at_once(p, w, b);
@@ -301,14 +314,13 @@ fn store(
     let origin = p.kernels[last].origin.clone();
     // Only the GEMMs read a value times its scale. The kernel of the gradient of
     // a softmax reads that in f16 too.
-    let only = (p.kernels.iter().enumerate()).all(|(k, of)| {
-        let reads = gemms.contains(&k) || softmax && matches!(of.body, KernelBody::Loop(_));
-        reads || !of.reads_from(b)
-    });
+    let only = readers
+        .iter()
+        .all(|k| gemms.contains(k) || softmax && matches!(p.kernels[*k].body, KernelBody::Loop(_)));
     let maker_only = maker.filter(|_| only && p.outputs.iter().all(|(_, o)| *o != b));
     if softmax && maker_only.is_some() {
         p.buffers[b.index()].dtype = DType::F16;
-        weigh(p, b);
+        weigh(p, b, readers);
         return (b, None, 0);
     }
     if let Some(w) = maker_only.filter(|_| !softmax) {
@@ -331,9 +343,8 @@ fn store(
 /// times `b`, by the sum of the row of `b`. In f16 that is not quite 1. Where a
 /// softmax is sure of one element, what is left there is as small as the
 /// difference.
-fn weigh(p: &mut KernelProgram, b: BufferId) {
-    let readers = (0..p.kernels.len()).filter(|&k| p.kernels[k].reads_from(b));
-    for k in readers.collect::<Vec<_>>() {
+fn weigh(p: &mut KernelProgram, b: BufferId, readers: &[usize]) {
+    for &k in readers {
         let KernelBody::Loop(l) = &mut p.kernel_mut(k).body else {
             continue;
         };
