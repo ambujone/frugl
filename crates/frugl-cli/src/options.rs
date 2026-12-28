@@ -407,20 +407,12 @@ impl<'a> Common<'a> {
         rows: Option<frugl_train::Replies>,
     ) -> Result<frugl_train::Compiled, String> {
         match rows {
-            Some(rows) => self.build_rows(t, rows),
+            Some(rows) => {
+                let opts = self.c_options();
+                t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts))
+            }
             None => self.build(t),
         }
-    }
-
-    /// As [`Common::build`], with models that sample `rows` rows at once
-    /// in the step's arena.
-    fn build_rows(
-        &self,
-        t: &frugl_train::Trainer,
-        rows: frugl_train::Replies,
-    ) -> Result<frugl_train::Compiled, String> {
-        let opts = self.c_options();
-        t.build_with_rows(&opts, self.device(), rows, || self.compiling(&opts))
     }
 
     /// As [`Common::build`], but only the models that sample, on their
