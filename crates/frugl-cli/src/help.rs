@@ -27,6 +27,11 @@ usage:
   frugl app [options]          open a page in the browser that trains a
                                small model on your own examples, on this
                                computer
+  frugl app TABLE.csv [--port N] [--no-open]
+                               show a finished table there, such as one of
+                               frugl score --sort. The rows for a person to
+                               check come first. They have \"a person\" in
+                               the column \"goes to\"
   frugl parts [NAME]           list the functions and the optimizer that
                                come with frugl, or print one of them to
                                read or to copy into a program and change
