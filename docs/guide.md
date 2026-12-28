@@ -384,9 +384,20 @@ kind and the other has chats with a pirate.
 
 Each run has its own folder in `~/frugl-runs` with the examples, the model it
 started from, what it learned (`learned.safetensors`) and all that the commands
-printed. `train.frugl` is the program that trained and `model.frugl` is the one for
+printed. `job.frugl` is the program that trained and `model.frugl` is the one for
 `frugl chat` and `frugl serve`. The learned file works only with the model next to
 it, so keep the folder together. `--dir` picks another folder.
+
+The folder of a run goes on in the terminal. The first line writes [one page to show your
+boss](#did-it-learn) and the others make the next version from the same spreadsheet with new or
+corrected rows and say which mistakes it fixed:
+
+```
+frugl score ~/frugl-runs/run-1 --page report.html
+frugl new mail.xlsx --job labels --last ~/frugl-runs/run-1 -o mail2
+frugl train mail2
+frugl score mail2 --last ~/frugl-runs/run-1
+```
 
 A model that you save goes to `~/frugl-runs/models/NAME`. This is what
 `frugl export --merge-lora --weights bf16` writes, so the folder has the whole

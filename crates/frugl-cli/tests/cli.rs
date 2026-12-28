@@ -10987,7 +10987,7 @@ fn app_trains_on_a_table() {
     assert_eq!((points("loss"), points("kept")), (6, 4), "{run:?}");
     // The long row makes the rows of a batch longer, so there are fewer of
     // them and more batches for each step.
-    let program = std::fs::read_to_string(dir.join("my runs/run-1/train.frugl")).unwrap();
+    let program = std::fs::read_to_string(dir.join("my runs/run-1/job.frugl")).unwrap();
     assert!(
         program.contains("const B = 2;  const T = 512;"),
         "{program}"
@@ -11009,6 +11009,15 @@ fn app_trains_on_a_table() {
         assert_eq!(text("right"), text("question").replace("ping", "pong"));
         assert!(!text("before").is_empty() && !text("after").is_empty());
     }
+    // The folder of the run goes on in the terminal, with a page of its score.
+    let score = ["score", "my runs/run-1", "--page", "page.html"];
+    let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(score)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(stdout(out).contains(" of 2 right\n"));
+    assert!(dir.join("page.html").is_file());
     // Only what trained is saved. The folder keeps the rest of the model
     // when the downloaded one is gone.
     let learned = std::fs::read(dir.join("my runs/run-1/learned.safetensors")).unwrap();
