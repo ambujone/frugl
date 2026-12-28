@@ -1962,8 +1962,8 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
     s += &format!("//\n//   frugl plan {file} --budget 12GiB\n//\n");
     s += &comment("And whether generating text, with a KV cache of T tokens, fits in 8 GiB:");
     s += &format!("//\n//   frugl plan {file} --sample --budget 8GiB\n//\n");
-    if tune == Tune::Grpo {
-        s += &comment(&format!(
+    let how = match tune {
+        Tune::Grpo => format!(
             "To train with GRPO, download {}, `tokenizer.json` and \
              `tokenizer_config.json`, which holds the chat template, from the \
              model's page to this directory. Write prompts to train.jsonl and \
@@ -1976,12 +1976,8 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
              pushes up the replies that scored above their group and pushes \
              down the others. {note}",
             w.download
-        ));
-        s += &format!("//\n//   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n");
-        return s;
-    }
-    if tune == Tune::Chat {
-        s += &comment(&format!(
+        ),
+        Tune::Chat => format!(
             "To fine-tune, download {}, `tokenizer.json` and \
              `tokenizer_config.json`, which holds the chat template, from the \
              model's page to this directory. Write conversations to \
@@ -1990,20 +1986,20 @@ fn usage(file: &str, w: &WeightFiles, lora: bool, tune: Tune, note: &str) -> Str
              tokens and padded. The loss counts only the replies and the token \
              that ends each, so the model learns to answer, not to ask. {note}",
             w.download
-        ));
-        s += &format!("//\n//   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n");
-        return s;
-    }
-    s += &comment(&format!(
-        "To fine-tune, download {} and `tokenizer.json` from the model's page \
+        ),
+        Tune::Text => format!(
+            "To fine-tune, download {} and `tokenizer.json` from the model's page \
          to this directory and write tokens of your own text to train.bin and \
          val.bin. {note}",
-        w.download
-    ));
-    s += &format!(
-        "//\n//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n\
-         //   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n"
-    );
+            w.download
+        ),
+    };
+    s += &comment(&how);
+    s += "//\n";
+    if tune == Tune::Text {
+        s += "//   frugl encode my_text.txt --tokenizer tokenizer.json -o train.bin\n";
+    }
+    s += &format!("//   frugl train {file} --tokenizer tokenizer.json --save tuned.ck\n");
     s
 }
 
