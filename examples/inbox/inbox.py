@@ -106,8 +106,15 @@ def of_message(m):
     if part is not None:
         try:
             body = part.get_content()
+            unknown = part.get_content_charset() is None  # Python then drops each letter that is not ASCII
         except (LookupError, ValueError):  # a character set that Python does not know
-            body = part.get_payload(decode=True).decode("utf-8", "replace")
+            unknown = True
+        if unknown:
+            raw = part.get_payload(decode=True)
+            try:
+                body = raw.decode("utf-8")
+            except UnicodeDecodeError:  # an older Windows program
+                body = raw.decode("cp1252", "replace")
     try:
         sent = email.utils.parsedate_to_datetime(head("Date")).date().isoformat()
     except (TypeError, ValueError):
