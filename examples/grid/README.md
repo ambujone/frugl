@@ -1,9 +1,9 @@
 # Tomorrow's power demand
 
-**This 124 KB model forecasts tomorrow's power demand of the 20 largest US grid operators with 47%
-less error than their own forecasts: 2.3% against 4.3%.** That holds for the year from December 2025 to
-November 2026, which it never saw. You train it yourself on a CPU or
-[make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html).
+**Forecast tomorrow's power demand of the 20 largest US grid operators with a 124 KB model that misses
+by 2.3%.** The operators' own forecasts miss by 4.3%, or by 2.5% once their usual miss is taken off.
+That holds for the year from December 2025 to November 2026, which the model never saw. You train it
+yourself on a CPU or [make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html).
 
 Know the limits before you quote it:
 
