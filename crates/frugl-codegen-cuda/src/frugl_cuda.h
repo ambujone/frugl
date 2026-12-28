@@ -966,23 +966,31 @@ typedef struct {
 /* The cache has slots for some matrices of each table. Matrix i of every
  * table is in the same slot, slot[i], or -1. Slot s holds matrix holds[s], or
  * -1. The slots are a ring in the order of their last use. The entry after
- * them all, which is no slot, comes before the newest and after the oldest. */
+ * them all, which is no slot, comes before the newest and after the oldest.
+ *
+ * The calls of frugl_cuda_keep are counted. when[s] is the last one that used
+ * slot s and last[f] the last one of the layer whose first matrix is f, or 0. */
 typedef struct frugl_cuda_cache {
     int32_t *slot, *holds, *newer, *older;
+    uint32_t *when, *last, calls;
 } frugl_cuda_cache;
 
 static inline frugl_cuda_cache *frugl_cuda_cache_new(int32_t matrices, int32_t slots)
 {
     size_t n = (size_t)slots + 1, i;
     frugl_cuda_cache *c = (frugl_cuda_cache *)malloc(
-        sizeof *c + ((size_t)matrices + 3 * n) * sizeof(int32_t));
+        sizeof *c + (2 * (size_t)matrices + 4 * n) * sizeof(int32_t));
     if (!c)
         return NULL;
+    c->calls = 0;
     c->slot = (int32_t *)(c + 1);
     c->holds = c->slot + matrices;
     c->newer = c->holds + n;
     c->older = c->newer + n;
+    c->when = (uint32_t *)(c->older + n);
+    c->last = c->when + n;
     memset(c->slot, -1, ((size_t)matrices + n) * sizeof(int32_t));
+    memset(c->when, 0, ((size_t)matrices + n) * sizeof(uint32_t));
     for (i = 0; i < n; i++) {
         c->older[i] = (int32_t)((i + 1) % n);
         c->newer[(i + 1) % n] = (int32_t)i;
@@ -993,12 +1001,32 @@ static inline frugl_cuda_cache *frugl_cuda_cache_new(int32_t matrices, int32_t s
 /* Makes slot s of `slots` the one used last. */
 static inline void frugl_cuda_use(frugl_cuda_cache *c, int32_t slots, int32_t s)
 {
+    c->when[s] = c->calls;
     c->older[c->newer[s]] = c->older[s];
     c->newer[c->older[s]] = c->newer[s];
     c->older[s] = c->older[slots];
     c->newer[s] = slots;
     c->newer[c->older[s]] = s;
     c->older[slots] = s;
+}
+
+/* The slot that a new matrix takes in a call of a layer whose last call was
+ * `before`: a free one or the one used longest ago, if no layer used it since.
+ *
+ * Otherwise the layers since then used every slot and will do so again in the
+ * same order, as those that read a long prompt chunk by chunk do. The one
+ * used longest ago is then needed next. So the matrix takes the slot used last
+ * before this call, whose layer has the longest wait. `at` is where the
+ * search for that one goes on. */
+static inline int32_t frugl_cuda_slot(const frugl_cuda_cache *c, int32_t slots, uint32_t before,
+                                      int32_t *at)
+{
+    int32_t s = c->newer[slots];
+    if (c->holds[s] < 0 || c->when[s] < before)
+        return s;
+    while (*at == slots || c->when[*at] == c->calls)
+        *at = c->older[*at];
+    return *at;
 }
 
 /* Brings the matrices that the next GEMMs pick to the device and stores the
@@ -1015,6 +1043,8 @@ static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
     size_t span = (batch - 1) * stride + 1, p;
     int32_t *pick = (int32_t *)malloc((span + batch) * sizeof(int32_t)), *slot = pick + span;
     int status = FRUGL_OK, t;
+    int32_t top = slots;
+    uint32_t before;
     frugl_cuda_cache *c;
     if (!m->cache)
         m->cache = frugl_cuda_cache_new(matrices, slots);
@@ -1029,6 +1059,8 @@ static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
         free(pick);
         return;
     }
+    before = c->last[first];
+    c->last[first] = ++c->calls;
     for (p = 0; p < batch; p++) {
         int32_t i = pick[p * stride];
         if (i < 0 || i >= bound) {
@@ -1042,7 +1074,7 @@ static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
     for (p = 0; p < batch; p++) {
         int32_t i = slot[p], s = c->slot[i];
         if (s < 0) {
-            s = c->newer[slots];
+            s = frugl_cuda_slot(c, slots, before, &top);
             if (c->holds[s] >= 0)
                 c->slot[c->holds[s]] = -1;
             c->holds[s] = i;
