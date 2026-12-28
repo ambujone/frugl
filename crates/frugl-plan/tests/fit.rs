@@ -1066,6 +1066,37 @@ fn is_view(op: &Op) -> bool {
     )
 }
 
+/// The quick search gives a plan in every budget in which the full one does,
+/// wherever it starts, and the plan without recomputation if that fits.
+#[test]
+fn the_quick_search_finds_a_plan_that_fits() {
+    let g = tiny();
+    let near = |budget: u64, share: f64| {
+        let mut planner = Planner::new(Cow::Borrowed(&g), Target::Cuda);
+        planner.near(budget, Allow::default(), share).unwrap()
+    };
+    let first = |budget: Option<u64>| {
+        let mut planner = Planner::new(Cow::Borrowed(&g), Target::Cuda);
+        planner.first(budget, Allow::default()).unwrap()
+    };
+    let base = first(None).unwrap();
+    assert_eq!(near(base.total_bytes(), 0.5).unwrap().graph, base.graph);
+    let mut budget = base.total_bytes() - 1;
+    let mut plans = 0;
+    while let Some(f) = first(Some(budget)) {
+        for share in [0.0, 0.1, 5.0] {
+            let quick = near(budget, share).unwrap();
+            quick.graph.validate().unwrap();
+            assert!(quick.total_bytes() <= budget);
+            assert!(quick.flops >= f.flops);
+        }
+        plans += 1;
+        budget = f.total_bytes() - 1;
+    }
+    assert!(plans >= 2, "{plans}");
+    assert!(near(budget, 0.1).is_none());
+}
+
 /// As the budget shrinks, each plan is the one with the least extra work
 /// that fits: a plan that stores activations in bf16 is chosen only when
 /// every f32 plan that fits needs more work. Otherwise the plan is the

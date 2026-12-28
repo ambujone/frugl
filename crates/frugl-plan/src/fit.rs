@@ -1637,6 +1637,54 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// A plan that fits `budget`, or `None`, for a step that is a smaller copy of
+    /// one whose plan takes `share` of its work more than without recomputation.
+    ///
+    /// [`Planner::first`] makes nearly every plan up to the one that it gives.
+    /// This makes about five, for a run that is too short to win that time back.
+    /// It looks for a plan that fits from `share` on, in growing strides, and
+    /// then halves what is left of the list before it. The plan can take more
+    /// work than the first that fits.
+    pub fn near(&mut self, budget: u64, allow: Allow, share: f64) -> Result<Option<Fit>, FitError> {
+        // Several ways to store a plan are merged by work.
+        if self.stores(allow) != [F32] {
+            return self.first(Some(budget), allow);
+        }
+        self.reach();
+        if self.bytes(0, F32)? <= budget {
+            return self.pick(&[(0, F32)]).map(Some);
+        }
+        let base = self.work(0, F32);
+        let near = (base / 50).max(1);
+        let (mut low, mut high) = (0, 1);
+        let (mut least, mut stride) = ((base as f64 * share) as u64, near);
+        loop {
+            while high < self.end() || self.reach() {
+                if self.plans[high].extra >= least && self.least(high, F32) <= budget {
+                    break;
+                }
+                high += 1;
+            }
+            if high == self.end() {
+                return self.first(Some(budget), allow);
+            }
+            if self.bytes(high, F32)? <= budget {
+                break;
+            }
+            low = high;
+            least = self.plans[high].extra.saturating_add(stride);
+            stride *= 2;
+        }
+        while high - low > 1 && self.plans[high].extra > self.plans[low].extra + near {
+            let mid = low.midpoint(high);
+            match self.least(mid, F32) <= budget && self.bytes(mid, F32)? <= budget {
+                true => high = mid,
+                false => low = mid,
+            }
+        }
+        self.pick(&[(high, F32)]).map(Some)
+    }
+
     /// The plan among `picks` that [`Planner::earliest`] gives.
     fn pick(&mut self, picks: &[(usize, Store)]) -> Result<Fit, FitError> {
         let (k, s) = self.earliest(picks);

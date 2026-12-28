@@ -159,6 +159,10 @@ impl Trainer {
             _ => steps,
         };
         let runs = steps as f64 * self.accumulate as f64;
+        // Looking for the plan of least work in a budget takes as long as several
+        // hundred steps save by it.
+        let hurry = runs * (fit.flops as f64) < 500.0 * compile;
+        let share = fit.extra_flops() as f64 / fit.base_flops.max(1) as f64;
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
         let outside = self.outside(fit.target).map_err(|e| e.0)?;
@@ -193,9 +197,11 @@ impl Trainer {
             let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
             let room = fit.plan.layout.transient_bytes;
             let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes);
-            let fitted = Planner::new(Cow::Owned(step), fit.target)
-                .counting(more)
-                .first(Some(arena + freed), allow);
+            let mut planner = Planner::new(Cow::Owned(step), fit.target).counting(more);
+            let fitted = match hurry {
+                true => planner.near(arena + freed, allow, share),
+                false => planner.first(Some(arena + freed), allow),
+            };
             // Which activations a step stores in bf16 depends on its plan, so
             // a step that stores any would train on other numbers than a step
             // of `T` tokens that stores none, and with GRPO than any.
@@ -231,22 +237,30 @@ impl Trainer {
             let fwd = replies::counted(&fwd, most(s), zero).unwrap_or(fwd);
             cuts.push((s, fwd));
         }
-        let mut short = Vec::new();
-        for (f, (s, _)) in frugl_plan::each(&cuts, |(s, fwd)| step_of(fwd, *s))
-            .into_iter()
-            .zip(&cuts)
-        {
-            short.extend(f?.map(|f| (*s, f.graph)));
-        }
         // The rows that no step for short rows holds run in a step of `T`
         // tokens, which computes only the logits that count if it saves
-        // more than compiling another step takes.
+        // more than compiling another step takes. It is planned beside the
+        // others.
+        let some = cuts.len();
+        let shorter = cuts.iter().map(|c| c.0).max().unwrap_or(0);
+        if ends.iter().any(|&end| end > shorter) {
+            cuts.extend(replies::counted(&module.graph, most(t), zero).map(|fwd| (t, fwd)));
+        }
+        let mut fits = frugl_plan::each(&cuts, |(s, fwd)| step_of(fwd, *s));
+        let mut whole = fits.split_off(some);
+        let mut short = Vec::new();
+        for (f, (s, _)) in fits.into_iter().zip(&cuts) {
+            short.extend(f?.map(|f| (*s, f.graph)));
+        }
         let longest = short.iter().map(|s| s.0).max().unwrap_or(0);
         let long = ends.iter().filter(|&&end| end > longest).count();
-        let fwd = replies::counted(&module.graph, most(t), zero);
-        if let Some(fwd) = fwd.filter(|_| long > 0)
-            && let Some(f) = step_of(&fwd, t)?
-        {
+        // A step that does not fit leaves its rows to that of `T` tokens too.
+        if long > 0 && whole.is_empty() {
+            whole
+                .extend(replies::counted(&module.graph, most(t), zero).map(|fwd| step_of(&fwd, t)));
+        }
+        for f in whole {
+            let Some(f) = f? else { continue };
             let saved = fit.flops.saturating_sub(f.flops) as f64;
             if runs * saved * long as f64 >= compile * ends.len() as f64 {
                 short.push((t, f.graph));
