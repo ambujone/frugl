@@ -3526,7 +3526,10 @@ state, such as Qwen 3.5, Qwen 4, Dory 2.0, Nemotron 3 or LFM3. With `--rows N` i
 again once other requests took all rows.
 
 A Qwen 3.5, Qwen 4, Dory 2.0 or Nemotron 3 model keeps a running state that cannot go back to an earlier
-token. So frugl saves a copy of the state where a prompt leaves the one
+token. frugl saves a copy of the state at the end of a prompt, so the next
+request of a conversation reads only what follows it, also when an
+agent writes the reply in its own way. A prompt with fewer than 64 tokens
+after the last copy makes no new one. It also saves a copy of the state where a prompt leaves the one
 before it, if they share a long start. When your requests have the same
 instructions and a new question each time, the first two are read whole and
 the ones after them only from where the questions start.
@@ -5094,6 +5097,13 @@ frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --
 
 The computer needs about 20 GB of free memory for it.
 
+Give it room for long documents and coding agents with a larger `--context`.
+32,768 tokens plan 13.00 GiB too:
+
+```
+frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 32768
+```
+
 The model has the layers of
 Qwen 3.5 with a mixture of experts. Its layers read and write 4 streams in
 place of one. The second layer also reads n-gram embeddings: the last two and
@@ -5110,10 +5120,11 @@ frugl serve Qwen/Qwen4-35B-A3B --weights q4
 The table stays in the model's files. frugl reads from them only the rows
 that the tokens pick, so the table takes no GPU memory. With q4 weights the
 plan for a conversation of 2,051 tokens is 18.92 GiB, of which the KV cache
-has 143 MiB. That is the longest context: up to there the model's sparse
-attention reads every token, so the program writes it as a full attention. A
-longer context is an error that names `indexer_budget`. The program was compared
-with transformers on a small model with random weights, described below.
+has 143 MiB. Up to there the model's sparse attention reads every token, so the
+program writes it as a full attention. In a longer context each token picks the
+blocks of the text that its attention reads, and the program has the 13,109,760
+params of the indexer that scores them too. The program was compared with
+transformers on a small model with random weights, described below.
 
 A LoRA fine-tune starts from the model's config. The `qwen4` directory holds
 the model's files and the conversations:
@@ -5170,7 +5181,8 @@ data train = tokens("train.jsonl", B, T, grams = P, eos = EOS);
 12 shards. In f64 the logits are within 4.1e-6, the loss within 1e-7 and the
 gradients of all 124 tensors and of the 20 LoRA tensors within 3.9e-6 of
 their norm. Token by token with the cache the logits are those of the whole
-text. The generated C gives the bits of the interpreter.
+text. The generated C gives the bits of the interpreter. In a context that is
+longer than its attention reads, the logits are within 6.9e-6.
 
 ### Inkling-2-Mini
 
