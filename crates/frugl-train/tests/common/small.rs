@@ -70,7 +70,8 @@ pub fn steps_give_the_forward_logits<F: Float>(t: &Trainer, params: &[Saved]) {
 /// near the end of the context a token at a time, gives the logits of the
 /// whole text of 12 tokens, also after a part of it that the states hold.
 /// With the portable GEMM a token at a time gives them bit for bit, in the
-/// interpreter and in the compiled model on `device`.
+/// interpreter and in the compiled model on `device`. A GPU rounds `exp` and
+/// others in its own way, so there they are only close.
 pub fn chunks_give_the_forward_logits(
     m: &frugl_front::Module,
     t: &mut Trainer,
@@ -129,7 +130,9 @@ pub fn chunks_give_the_forward_logits(
         for p in 0..12 {
             let got = m.logits(Feed::Next(idx[p], p)).unwrap();
             let want = f32s[p * 64..][..64].iter().map(|&x| f64::from(x));
-            assert_eq!(largest_diff(want, &got), 0.0, "compiled, token {p}");
+            let most = if device == Device::Cuda { 1e-3 } else { 0.0 };
+            let diff = largest_diff(want, &got);
+            assert!(diff <= most, "compiled, token {p}: {diff:e}");
         }
         Ok(())
     })
