@@ -25,6 +25,18 @@ impl Graph {
         g.dropouts_removed()
     }
 
+    /// A graph with the params, states, inputs and scalars of this one and
+    /// nothing else.
+    pub fn declarations(&self) -> Graph {
+        Graph {
+            params: self.params.clone(),
+            states: self.states.clone(),
+            inputs: self.inputs.clone(),
+            scalars: self.scalars.clone(),
+            ..Graph::default()
+        }
+    }
+
     fn dropouts_removed(&self) -> Graph {
         let before = self.use_counts();
         let mut uses = before.clone();
@@ -41,13 +53,7 @@ impl Graph {
                 uses[a.index()] -= 1;
             }
         }
-        let mut out = Graph {
-            params: self.params.clone(),
-            states: self.states.clone(),
-            inputs: self.inputs.clone(),
-            scalars: self.scalars.clone(),
-            ..Graph::default()
-        };
+        let mut out = self.declarations();
         let mut map: Vec<Option<NodeId>> = Vec::with_capacity(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
             map.push(match n.op {

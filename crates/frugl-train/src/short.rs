@@ -394,13 +394,7 @@ pub(crate) fn first(g: &Graph, s: usize, zero: &[&str]) -> Option<Graph> {
         }
     }
 
-    let mut out = Graph {
-        params: g.params.clone(),
-        states: g.states.clone(),
-        inputs: g.inputs.clone(),
-        scalars: g.scalars.clone(),
-        ..Graph::default()
-    };
+    let mut out = g.declarations();
     for i in &mut out.inputs {
         i.ty.shape[1] = s;
     }

@@ -23,12 +23,12 @@ const MAX_LEAVES: usize = 1 << 16;
 /// is built.
 pub fn split_params(g: &Graph) -> Graph {
     let mut child_base: Vec<Option<u32>> = vec![None; g.params.len()];
-    let mut params = g.params.clone();
+    let mut out = g.declarations();
     for (p, info) in g.params.iter().enumerate() {
         if splittable(g, p as u32) {
-            child_base[p] = Some(params.len() as u32);
+            child_base[p] = Some(out.params.len() as u32);
             for l in 0..info.ty.shape[0] {
-                params.push(ParamInfo {
+                out.params.push(ParamInfo {
                     name: format!("{}.{l}", info.name),
                     ty: info.ty.with_shape(&info.ty.shape[1..]),
                     source: ParamSource::Slice {
@@ -47,13 +47,6 @@ pub fn split_params(g: &Graph) -> Graph {
     let split = |op: &Op| match op {
         Op::Param(p) => child_base[*p as usize],
         _ => None,
-    };
-    let mut out = Graph {
-        params,
-        states: g.states.clone(),
-        inputs: g.inputs.clone(),
-        scalars: g.scalars.clone(),
-        ..Graph::default()
     };
     let mut map: Vec<Option<NodeId>> = Vec::with_capacity(g.nodes.len());
     for n in &g.nodes {
