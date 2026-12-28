@@ -19,36 +19,36 @@ use std::collections::{HashMap, HashSet};
 use std::ptr;
 
 /// Builtin functions. User items may not reuse these names.
-const BUILTINS: [&str; 25] = [
-    "sum",
-    "mean",
-    "max",
-    "min",
-    "softmax",
-    "causal_mask",
-    "dropout",
-    "rand",
-    "randn",
-    "stop_gradient",
-    "cross_entropy",
-    "where",
-    "floor",
-    "reshape",
-    "permute",
-    "concat",
-    "shift",
-    "decay_mul",
-    "decay_solve",
-    "conv2d",
-    "arange",
-    "normal",
-    "zeros",
-    "ones",
-    "topk",
+const BUILTINS: [(&str, &str); 25] = [
+    ("sum", "sum(x, -1)"),
+    ("mean", "mean(x, -1)"),
+    ("max", "max(x, 0.0)"),
+    ("min", "min(x, 0.0)"),
+    ("softmax", "softmax(x)"),
+    ("causal_mask", "causal_mask(scores)"),
+    ("dropout", "dropout(x, 0.1)"),
+    ("rand", "rand(B, T)"),
+    ("randn", "randn(B, T)"),
+    ("stop_gradient", "stop_gradient(x)"),
+    ("cross_entropy", "cross_entropy(logits, targets)"),
+    ("where", "where(x > 0.0, a, b)"),
+    ("floor", "floor(a / b)"),
+    ("reshape", "reshape(x, B, T, C)"),
+    ("permute", "permute(x, 0, 2, 1)"),
+    ("concat", "concat(a, b, axis = 1)"),
+    ("shift", "shift(x, 1, axis = 1)"),
+    ("decay_mul", "decay_mul(a, b, x, g)"),
+    ("decay_solve", "decay_solve(a, b, x, g)"),
+    ("conv2d", "conv2d(x, w, b)"),
+    ("arange", "arange(n)"),
+    ("normal", "normal(0.02)"),
+    ("zeros", "zeros(B, T)"),
+    ("ones", "ones(B, T)"),
+    ("topk", "topk(x, k).values"),
 ];
 
 fn is_builtin(name: &str) -> bool {
-    BUILTINS.contains(&name) || math_fn(name).is_some() || name == "tokens"
+    BUILTINS.iter().any(|b| b.0 == name) || math_fn(name).is_some() || name == "tokens"
 }
 
 /// A function of a program, compiled on its own.
@@ -1227,7 +1227,7 @@ pub(crate) fn unknown_fn<'a>(
             &format!(", write it as `fn {name}(...) -> ... {{ ... }}`")
         }
         "minimum" => ", write `min(a, b)`",
-        _ => match &did_you_mean(name, known.chain(BUILTINS).chain(MATH))[..] {
+        _ => match &did_you_mean(name, known.chain(BUILTINS.map(|b| b.0)).chain(MATH))[..] {
             "" => &format!(", write it as `fn {name}(...) -> ... {{ ... }}`"),
             near => {
                 return Diagnostic::new(f.span, format!("unknown function `{name}`{near}"));
@@ -1266,33 +1266,8 @@ fn cast(d: &str) -> String {
 
 /// How to call the builtin `f`, for a call with a wrong number of arguments.
 pub(crate) fn usage(f: &str) -> &'static str {
-    match f {
-        "sum" => "sum(x, -1)",
-        "mean" => "mean(x, -1)",
-        "max" => "max(x, 0.0)",
-        "min" => "min(x, 0.0)",
-        "softmax" => "softmax(x)",
-        "causal_mask" => "causal_mask(scores)",
-        "dropout" => "dropout(x, 0.1)",
-        "rand" => "rand(B, T)",
-        "randn" => "randn(B, T)",
-        "stop_gradient" => "stop_gradient(x)",
-        "cross_entropy" => "cross_entropy(logits, targets)",
-        "where" => "where(x > 0.0, a, b)",
-        "floor" => "floor(a / b)",
-        "reshape" => "reshape(x, B, T, C)",
-        "permute" => "permute(x, 0, 2, 1)",
-        "concat" => "concat(a, b, axis = 1)",
-        "shift" => "shift(x, 1, axis = 1)",
-        "decay_mul" => "decay_mul(a, b, x, g)",
-        "decay_solve" => "decay_solve(a, b, x, g)",
-        "conv2d" => "conv2d(x, w, b)",
-        "arange" => "arange(n)",
-        "zeros" => "zeros(B, T)",
-        "ones" => "ones(B, T)",
-        "topk" => "topk(x, k).values",
-        _ => unreachable!("a builtin of math"),
-    }
+    let of = BUILTINS.iter().find(|b| b.0 == f);
+    of.expect("a builtin of math").1
 }
 
 /// The message for the argument `name = value` of the builtin `f`, which
