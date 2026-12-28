@@ -235,6 +235,13 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         read.extend(sort.map(Path::new));
         read.extend(old.iter().map(PathBuf::as_path));
         check_output("-o", out, (path, m), &o, &read)?;
+        if last.is_some_and(|dir| is_in(out, dir)) {
+            return Err(format!(
+                "-o {} is in the folder of the last version, which --last only reads. Name a file \
+                 in another place",
+                out.display()
+            ));
+        }
         check_writable(out)?;
     }
     let opts = Options {
@@ -320,6 +327,16 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         (Err(e), _) => Err(e),
         (Ok(_), _) => score_lines(&o, src, m, &t, &files, &opts),
     }
+}
+
+/// Whether the file `path`, or the one that it links to, is in the folder
+/// `dir`. It may not be there yet.
+fn is_in(path: &Path, dir: &Path) -> bool {
+    let place = match path.canonicalize() {
+        Ok(real) => real.parent().map(Path::to_path_buf),
+        Err(_) => crate::dir_of(path).canonicalize().ok(),
+    };
+    place.is_some() && place == dir.canonicalize().ok()
 }
 
 /// `question` without what does not make it another one: capitals and

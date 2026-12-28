@@ -12447,12 +12447,16 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
             .map(|c| (c[1].clone(), c[2].clone()))
             .collect()
     };
-    // A person corrects a row of the test, and new rows come on top.
+    // A person corrects a row of the test and turns the file around. Another row
+    // of the test comes again in capitals, and new rows come on top.
     let (wrong, was) = side("one", "val.jsonl")[0].clone();
+    let (twice, its) = side("one", "val.jsonl")[1].clone();
+    let twice = twice.to_uppercase();
     let right = if was == "cat" { "dog" } else { "cat" };
     let fixed = two_labels(30).replace(&format!("{wrong},{was}"), &format!("{wrong},{right}"));
     let more: String = (0..40).map(|i| format!("new cat {i},cat\n")).collect();
-    let csv = format!("{head}{more}{fixed}");
+    let fixed: String = fixed.lines().rev().map(|l| format!("{l}\n")).collect();
+    let csv = format!("{head}{more}{twice},{its}\n{fixed}");
     let last = [&args("two")[..], &["--last", "one"]].concat();
     let said = stdout(new_job(&dir, "new.csv", csv.as_bytes(), &last));
     assert!(said.contains("40 rows are new since one: "), "{said}");
@@ -12460,12 +12464,13 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     let (test, learned) = (side("two", "val.jsonl"), side("two", "train.jsonl"));
     let has = |rows: &[(String, String)], text: &str| rows.iter().any(|r| r.0 == text);
     assert!(test.contains(&(wrong, right.into())), "{test:?}");
+    assert!(test.contains(&(twice, its)), "{test:?}");
     for (name, rows) in [("val.jsonl", &test), ("train.jsonl", &learned)] {
         assert!(side("one", name).iter().all(|r| has(rows, &r.0)), "{name}");
     }
     let new = test.iter().filter(|r| r.0.starts_with("new")).count();
     assert!((1..=10).contains(&new), "{new} of 40 are tested");
-    assert_eq!(test.len() + learned.len(), 100);
+    assert_eq!(test.len() + learned.len(), 101);
 
     // A file with only the new rows would make the model forget the others.
     let err = |csv: &str, args: &[&str]| {
@@ -12498,13 +12503,25 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     let e = String::from_utf8(out.stderr).unwrap();
     assert!(e.contains("--last compares two versions"), "{e}");
     stdout(run(&["train", "one", "--steps", "1", "--no-check"]));
-    let rows = std::fs::read(dir.join("one/train.jsonl")).unwrap();
-    let out = score(&["--last", "one", "-o", "one/train.jsonl"]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(std::fs::read(dir.join("one/train.jsonl")).unwrap(), rows);
+    // The answers go over no file of the last version and not next to them.
+    for name in ["train.jsonl", "val.jsonl", "tokenizer.json", "system.txt"] {
+        let file = format!("one/{name}");
+        let held = std::fs::read(dir.join(&file)).unwrap();
+        let out = score(&["--last", "one", "-o", &file]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert_eq!(std::fs::read(dir.join(&file)).unwrap(), held, "{name}");
+    }
+    let out = score(&["--last", "one", "-o", "one/answers.jsonl"]);
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(e.contains("which --last only reads"), "{e}");
+    assert!(!dir.join("one/answers.jsonl").exists());
     let said = stdout(score(&["--last", "one/", "-o", "answers.jsonl"]));
     let n = test.len();
-    let line = format!("Next to the last version in one: 0 of {n} right now and 0 before\n");
+    // The row that comes twice counts once.
+    let line = format!(
+        "Next to the last version in one: 0 of {} right now and 0 before\n",
+        n - 1
+    );
     assert!(said.contains(&line), "{said}");
     assert!(!said.contains("One of the two versions learned"), "{said}");
     let answers = std::fs::read_to_string(dir.join("answers.jsonl")).unwrap();
