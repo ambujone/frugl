@@ -1672,6 +1672,8 @@ fn train_with(
     let vals = RefCell::new(Vec::new());
     // The lowest and the highest reward of any reply of the run.
     let range = RefCell::new((f64::INFINITY, f64::NEG_INFINITY));
+    // How long the steps wrote replies and how long they waited for rewards.
+    let waits = Cell::new([Duration::ZERO; 2]);
     // Whether the last loss was finite, so that the step whose loss breaks
     // is printed.
     let finite = Cell::new(true);
@@ -1688,6 +1690,8 @@ fn train_with(
             ties.borrow_mut().push(g.tied.clone());
             let mut r = range.borrow_mut();
             *r = (r.0.min(g.range.0), r.1.max(g.range.1));
+            let [writing, scoring] = waits.get();
+            waits.set([writing + g.writing, scoring + g.scoring]);
         }
         if let (Some(v), Some(_)) = (l.val, &t.grpo) {
             vals.borrow_mut().push((l.step, v));
@@ -1906,6 +1910,10 @@ fn train_with(
         wall.as_secs_f64(),
         tokens.iter().sum::<usize>() as f64 / secs
     );
+    if t.grpo.is_some() {
+        let [writing, scoring] = waits.get().map(|d| d.as_secs_f64());
+        say!("the steps also wrote replies for {writing:.2} s and scored them for {scoring:.2} s");
+    }
     let warmup = report.warmup;
     let timed = times.get(warmup as usize..).unwrap_or_default();
     if warmup > 0 && !timed.is_empty() {

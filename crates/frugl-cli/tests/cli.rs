@@ -6004,6 +6004,7 @@ fn train_with_a_reward_runs_grpo() {
     );
     assert_eq!(interp[0], "step  loss     reward", "{text}");
     assert!(interp[2].ends_with("  val reward 0.7500"), "{text}");
+    assert!(text.contains("the steps also wrote replies for "), "{text}");
     let (_, c) = train("grpo.frugl", &["--backend", "c", "--portable-gemm"]);
     assert_eq!(c, interp);
     // The caches of all 64 replies take more than the smallest step. In its

@@ -85,9 +85,17 @@ fn told(logs: &[Log]) -> Vec<Log> {
     logs.iter().map(untold).collect()
 }
 
+/// What a step logs, but not how long its parts took.
+fn untimed(l: &Log) -> Log {
+    let mut l = l.clone();
+    let g = l.grpo.as_mut().unwrap();
+    (g.writing, g.scoring) = Default::default();
+    l
+}
+
 fn interp(t: &Trainer) -> (Vec<Log>, Run<f32>) {
     let mut logs = Vec::new();
-    let run = t.run::<f32>(RunOptions::new(6, 3), |l| logs.push(l.clone()));
+    let run = t.run::<f32>(RunOptions::new(6, 3), |l| logs.push(untimed(l)));
     (logs, run.unwrap())
 }
 
@@ -166,7 +174,7 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
     for replies in [of(3, 4), of(2, 4), of(1, 4), of(1, 2), of(1, 1)] {
         let c = (short.build_with_rows(&opts, frugl_train::Device::Cpu, replies, || {})).unwrap();
         let mut got = Vec::new();
-        let run = short.run_c(&c, RunOptions::new(6, 3), |l| got.push(l.clone()));
+        let run = short.run_c(&c, RunOptions::new(6, 3), |l| got.push(untimed(l)));
         let run = run.unwrap();
         assert_eq!(got, logs, "{replies:?}");
         assert_eq!(run.env.params, x.env.params, "{replies:?}");
