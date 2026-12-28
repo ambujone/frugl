@@ -151,12 +151,7 @@ fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
                     Some(v) => own(v, 0),
                     None => {
                         matches!(read, Some(Part { index: Some(_), .. }))
-                            && !found.iter().any(|v| {
-                                v.w == Part {
-                                    param: p,
-                                    index: None,
-                                }
-                            })
+                            && !found.iter().any(|v| v.w.param == p && v.w.index.is_none())
                     }
                 };
                 if !ok {

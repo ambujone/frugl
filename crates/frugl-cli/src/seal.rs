@@ -635,7 +635,9 @@ fn eval_loss(g: &Graph, src: &str, classes: usize) -> Result<(), String> {
     };
     let (s, c) = (g.node(*sum), g.node(*count));
     let xent = match (&s.op, &c.op) {
-        (Op::Reduce { .. }, Op::Const(k)) if s.args.len() == 1 => {
+        (Op::Reduce { op, .. }, Op::Const(k))
+            if *op == frugl_ir::ReduceOp::Sum && s.args.len() == 1 =>
+        {
             let x = g.node(s.args[0]);
             let all = g.ty(s.args[0]).elems() as f64;
             match x.op {
@@ -648,27 +650,17 @@ fn eval_loss(g: &Graph, src: &str, classes: usize) -> Result<(), String> {
         _ => return changed(want),
     };
     let x = g.node(xent.0);
-    if !matches!(
-        &s.op,
-        Op::Reduce {
-            op: frugl_ir::ReduceOp::Sum,
-            ..
-        }
-    ) {
-        return changed(want);
-    }
     if xent.1 != classes {
         return changed(format!(
             "the loss counts {} classes, the rules {classes}",
             xent.1
         ));
     }
-    let is = |n: NodeId, name: &str| matches!(g.node(n).op, Op::Input(i) if g.inputs[i as usize].name == name);
-    if !is(x.args[1], "tgt") {
-        return changed(want);
-    }
     let tgt =
         |n: &frugl_ir::Node| matches!(n.op, Op::Input(i) if g.inputs[i as usize].name == "tgt");
+    if !tgt(g.node(x.args[1])) {
+        return changed(want);
+    }
     if let Some(path) = chain(g, tgt, &[x.args[0]]) {
         return Err(refuse(
             "a peek at the answers",

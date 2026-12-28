@@ -841,11 +841,7 @@ fn largest(dtype: DType) -> f64 {
 /// `x` as short as it reads well.
 fn num(x: f64) -> String {
     match x.abs() {
-        a if a.is_nan() || a.is_infinite() => match x {
-            x if x.is_nan() => "NaN".into(),
-            x if x > 0.0 => "inf".into(),
-            _ => "-inf".into(),
-        },
+        a if !a.is_finite() => format!("{x}"),
         a if a != 0.0 && !(1e-3..1e6).contains(&a) => format!("{x:.1e}"),
         a if a >= 1000.0 => format!("{x:.0}"),
         _ => format!("{}", (x * 1e4).round() / 1e4),
