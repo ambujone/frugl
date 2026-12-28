@@ -152,13 +152,7 @@ impl SafeTensors<std::fs::File> {
             });
         }
         let index: HashMap<&str, &str> = map.iter().map(|(n, f)| (&**n, &**f)).collect();
-        let mut st = SafeTensors {
-            files: Vec::with_capacity(shards.len()),
-            metadata: Vec::new(),
-            tensors,
-            values: Vec::new(),
-            bits: Vec::new(),
-        };
+        let mut st = SafeTensors::of(Vec::with_capacity(shards.len()), Vec::new(), tensors);
         for (shard, f) in shards.into_iter().zip(names) {
             let listed = |t: &&TensorInfo| index.get(&*t.name) == Some(&f);
             if let Some(t) = shard.tensors.iter().find(|t| !listed(t)) {
@@ -180,15 +174,8 @@ impl SafeTensors<std::fs::File> {
     /// The same files for one of several threads that read them at once.
     fn reader(&self) -> SafeTensors<Reader<'_>> {
         let files = self.files.iter();
-        SafeTensors {
-            files: files
-                .map(|(file, at)| (Reader { file, at: 0 }, *at))
-                .collect(),
-            metadata: Vec::new(),
-            tensors: Vec::new(),
-            values: Vec::new(),
-            bits: Vec::new(),
-        }
+        let files = files.map(|(file, at)| (Reader { file, at: 0 }, *at));
+        SafeTensors::of(files.collect(), Vec::new(), Vec::new())
     }
 
     /// The values `range` of `tensors`, tensors of these files that follow one
@@ -315,17 +302,23 @@ fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
         .collect()
 }
 
+impl<R> SafeTensors<R> {
+    fn of(files: Vec<(R, u64)>, metadata: Vec<(String, String)>, info: Vec<TensorInfo>) -> Self {
+        SafeTensors {
+            files,
+            metadata,
+            tensors: info,
+            values: Vec::new(),
+            bits: Vec::new(),
+        }
+    }
+}
+
 impl<R: Read + Seek> SafeTensors<R> {
     /// The file `file` of another format, to read tensors that
     /// [`TensorInfo::f32`] gives.
     pub(crate) fn raw(file: R) -> Self {
-        SafeTensors {
-            files: vec![(file, 0)],
-            metadata: Vec::new(),
-            tensors: Vec::new(),
-            values: Vec::new(),
-            bits: Vec::new(),
-        }
+        SafeTensors::of(vec![(file, 0)], Vec::new(), Vec::new())
     }
 
     /// Reads the header of the safetensors file `file` of `len` bytes.
@@ -360,13 +353,7 @@ impl<R: Read + Seek> SafeTensors<R> {
         let mut head = vec![0; n as usize];
         file.read_exact(&mut head).map_err(io)?;
         let (metadata, tensors) = parse_header(&head, len - 8 - n)?;
-        Ok(SafeTensors {
-            files: vec![(file, 8 + n)],
-            metadata,
-            tensors,
-            values: Vec::new(),
-            bits: Vec::new(),
-        })
+        Ok(SafeTensors::of(vec![(file, 8 + n)], metadata, tensors))
     }
 
     /// The file that holds `t`, an index into the files and where its
