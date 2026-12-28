@@ -6636,9 +6636,9 @@ runs on before it starts.
   its loss, its weights and the state of its optimizer with the interpreter's.
 - A saved model is the same file as with every other backend.
 
-So far it is tested on Mesa's Vulkan driver for the processor and on no graphics card.
-There the losses of 50 steps of `examples/tiny` were within 1.1e-6 of the
-interpreter's, relative to them. Be the first to check your card: run this in a clone
+An NVIDIA T4 and Mesa's Vulkan driver for the processor have run it. On both the losses
+of 50 steps of `examples/tiny` were within 1.1e-6 of the interpreter's, relative to them.
+AMD and Intel cards are untested. Be the first to check yours: run this in a clone
 of the repo, which takes five minutes after the build, and send what it prints as an
 [issue](https://github.com/ambujone/frugl/issues):
 

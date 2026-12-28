@@ -1,7 +1,8 @@
 # Training and chat through Vulkan: the results
 
 Measured on 2026-12-27 against the [marks](MARKS.md), on Mesa 25.2.8 lavapipe,
-which is Vulkan on the processor. No AMD, Intel or NVIDIA card has run it yet.
+which is Vulkan on the processor. An NVIDIA T4 ran the [check below](#on-a-graphics-card)
+on 2026-12-28. No AMD or Intel card has run it yet.
 
 | Mark | Result | Allowed |
 | --- | --- | --- |
@@ -20,3 +21,14 @@ when the run takes its own.
 
 `scripts/check-card.sh` compares the losses of two models on a real card with the
 interpreter's.
+
+## On a graphics card
+
+A Tesla T4 with NVIDIA's driver 580.178.04 ran `scripts/check-card.sh chat` on
+2026-12-28 at commit 455c722f8, before the branch moved to a newer main.
+
+| Check | Result | Allowed |
+| --- | --- | --- |
+| 50 steps of `examples/tiny`, the furthest loss | 1.0e-6 | 1e-4 |
+| 5 steps of `examples/shakespeare`, the furthest loss | 3.2e-7 | 1e-4 |
+| Qwen3-0.6B with q4, 30 tokens | the same text as on the processor | the same |
