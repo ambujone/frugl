@@ -1391,7 +1391,7 @@ fn lora_is_not_merged_where_that_changes_the_model() {
         )]),
         "LoRA params `a` and `b` cannot be merged into `w`: write the update as \
          `x @ w.T + (x @ a.T) @ b.T * s` with the same `x` twice and a constant `s`, \
-         or export without --merge-lora"
+         or export a safetensors file without --merge-lora"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

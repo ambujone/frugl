@@ -2068,6 +2068,62 @@ impl Trainer {
         })
     }
 
+    /// Writes the LoRA updates of `params`, which must be the program's, as a
+    /// GGUF file that llama.cpp adds to the model in the folder `model` with
+    /// `--lora`. `base` is the GGUF file of that model, for the names that the
+    /// adapter needs. Fails if the program trains anything else.
+    pub fn write_gguf_adapter(
+        &self,
+        params: &mut Params,
+        model: &Path,
+        base: Option<&Path>,
+        path: &Path,
+    ) -> Result<(), String> {
+        self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
+        let updates = self.all_updates()?;
+        let lora = |p: usize| updates.iter().any(|u| u.a.param == p || u.b.param == p);
+        let whole = "Add --merge-lora to write the whole model";
+        for (p, info) in self.fwd.params.iter().enumerate() {
+            if !lora(p) && !self.frozen.contains(&info.name) {
+                return Err(format!(
+                    "the program also trains `{}`, and the file has only LoRA. {whole}",
+                    info.name
+                ));
+            }
+        }
+        let params = RefCell::new(params);
+        let read = self.read_of(&params);
+        let mut adapted = Vec::with_capacity(updates.len());
+        for u in &updates {
+            let w = &self.fwd.params[u.w.param];
+            if u.picked || u.turned {
+                return Err(format!(
+                    "frugl writes no adapter for the update of `{}`, which holds a matrix for \
+                     each expert or is stored as [in, out]. {whole}",
+                    w.name
+                ));
+            }
+            let values = |part: crate::lora::Part| {
+                let shape = &self.fwd.params[part.param].ty.shape;
+                let shape = &shape[shape.len() - 2..];
+                let n: usize = shape.iter().product();
+                let at = part.index.unwrap_or(0) * n;
+                let x = read(part.param, at..at + n).map_err(|e| io_message(&e))?;
+                Ok::<_, String>((shape[0], x.into_owned()))
+            };
+            let ((rank, a), (_, b)) = (values(u.a)?, values(u.b)?);
+            let (mut names, _) = self.file_tensors(w);
+            adapted.push(crate::hf::Adapted {
+                name: names.swap_remove(u.w.index.unwrap_or(0)),
+                a,
+                b,
+                rank,
+                scale: u.scale,
+            });
+        }
+        crate::hf::write_adapter(path, model, base, &adapted)
+    }
+
     /// The params with which this program computes what llama.cpp does with
     /// the file at `path`, which [`Trainer::write_gguf`] made of `params` as
     /// `gguf` says: the tensors of the file, and LoRA updates of 0 where

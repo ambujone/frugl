@@ -212,7 +212,7 @@ pub(crate) fn all_merged(g: &Graph, updates: &[Update]) -> Result<(), String> {
                     return Err(format!(
                         "LoRA params `{}` and `{}` cannot be merged into `{}`: write the update \
                          as `x @ w.T + (x @ a.T) @ b.T * s` with the same `x` twice and a \
-                         constant `s`, or export without --merge-lora",
+                         constant `s`, or export a safetensors file without --merge-lora",
                         name(a),
                         name(b),
                         name(p.of.param)

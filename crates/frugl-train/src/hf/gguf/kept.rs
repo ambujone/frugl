@@ -518,7 +518,10 @@ impl Places {
         let mut heads = None;
         match model(&config) {
             Ok(m) if m.kind.arch() == arch => {
-                for p in wants(&m).into_iter().flat_map(|w| placed(h, w)) {
+                for p in wants(&m)
+                    .into_iter()
+                    .flat_map(|w| placed(&|name| h.tensors.contains_key(name), w))
+                {
                     known.insert(
                         p.piece.hf,
                         Place {

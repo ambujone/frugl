@@ -93,10 +93,32 @@ fn in_bf16(tensors: &[Out], moved: &HashSet<String>) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The metadata of the GGUF file `path` and the shape of each tensor, also of
+/// those that are stored in a way that frugl does not read.
+pub(super) fn shapes(path: &Path) -> Result<(Meta, HashMap<String, Vec<usize>>), String> {
+    let err = |e: String| format!("{}: {e}", path.display());
+    let file = File::open(path).map_err(|e| err(io_message(&e)))?;
+    let len = file.metadata().map_err(|e| err(io_message(&e)))?.len();
+    let mut r = Reader {
+        file: BufReader::new(file),
+        left: len,
+    };
+    let (meta, infos) = r.start().map_err(err)?;
+    let shapes = infos.into_iter().map(|(name, shape, ..)| (name, shape));
+    Ok((meta, shapes.collect()))
+}
+
+/// The metadata of a file, with numbers of f32 as the shortest text of their
+/// value.
+type Meta = HashMap<String, Json>;
+
+/// For each tensor its name, its shape with the outermost axis first, the number
+/// of its type and where it starts in the data.
+type Infos = Vec<(String, Vec<usize>, u32, u64)>;
+
 /// The start of a GGUF file.
 pub(super) struct Head {
-    /// The metadata, with numbers of f32 as the shortest text of their value.
-    pub meta: HashMap<String, Json>,
+    pub meta: Meta,
     pub tensors: HashMap<String, Info>,
 }
 
@@ -120,50 +142,12 @@ impl Head {
 
     fn read(file: impl Read, len: u64) -> Result<Head, String> {
         let mut r = Reader { file, left: len };
-        if r.take::<4>()? != *b"GGUF" {
-            return Err("it is not a GGUF file".into());
-        }
-        let version = r.u32()?;
-        if !matches!(version, 2 | 3) {
-            return Err(format!(
-                "it is a GGUF file of version {version}. frugl reads 2 and 3"
-            ));
-        }
-        let (tensors, entries) = (r.u64()?, r.u64()?);
-        let mut meta = HashMap::new();
-        for _ in 0..entries {
-            let key = r.string()?;
-            let kind = r.u32()?;
-            meta.insert(key, r.value(kind)?);
-        }
+        let (meta, infos) = r.start()?;
         let align = match meta.get("general.alignment").map(Json::as_u64) {
             None => ALIGN as u64,
             Some(Some(n)) if n > 0 => n,
             Some(_) => return Err("`general.alignment` is not above 0".into()),
         };
-        let mut infos = Vec::new();
-        for _ in 0..tensors {
-            let name = r.string()?;
-            let axes = r.u32()?;
-            if axes > 4 {
-                return Err(format!("`{name}` has {axes} axes, and ggml has at most 4"));
-            }
-            let mut shape = (0..axes)
-                .map(|_| {
-                    let n = usize::try_from(r.u64()?);
-                    n.map_err(|_| format!("`{name}` has an axis that is too large"))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            // Some tools write four axes for all tensors, the outer ones of 1.
-            while shape.len() > 1 && shape.last() == Some(&1) {
-                shape.pop();
-            }
-            if shape.contains(&0) {
-                return Err(format!("`{name}` has an axis of 0"));
-            }
-            shape.reverse();
-            infos.push((name, shape, r.u32()?, r.u64()?));
-        }
         let data = (len - r.left).next_multiple_of(align);
         let (mut tensors, mut all) = (HashMap::new(), 0u64);
         for (name, shape, kind, offset) in infos {
@@ -219,6 +203,50 @@ struct Reader<R> {
 }
 
 impl<R: Read> Reader<R> {
+    /// What is before the data of the tensors.
+    fn start(&mut self) -> Result<(Meta, Infos), String> {
+        if self.take::<4>()? != *b"GGUF" {
+            return Err("it is not a GGUF file".into());
+        }
+        let version = self.u32()?;
+        if !matches!(version, 2 | 3) {
+            return Err(format!(
+                "it is a GGUF file of version {version}. frugl reads 2 and 3"
+            ));
+        }
+        let (tensors, entries) = (self.u64()?, self.u64()?);
+        let mut meta = HashMap::new();
+        for _ in 0..entries {
+            let key = self.string()?;
+            let kind = self.u32()?;
+            meta.insert(key, self.value(kind)?);
+        }
+        let mut infos = Vec::new();
+        for _ in 0..tensors {
+            let name = self.string()?;
+            let axes = self.u32()?;
+            if axes > 4 {
+                return Err(format!("`{name}` has {axes} axes, and ggml has at most 4"));
+            }
+            let mut shape = (0..axes)
+                .map(|_| {
+                    let n = usize::try_from(self.u64()?);
+                    n.map_err(|_| format!("`{name}` has an axis that is too large"))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            // Some tools write four axes for all tensors, the outer ones of 1.
+            while shape.len() > 1 && shape.last() == Some(&1) {
+                shape.pop();
+            }
+            if shape.contains(&0) {
+                return Err(format!("`{name}` has an axis of 0"));
+            }
+            shape.reverse();
+            infos.push((name, shape, self.u32()?, self.u64()?));
+        }
+        Ok((meta, infos))
+    }
+
     fn bytes(&mut self, n: u64) -> Result<Vec<u8>, String> {
         // Before memory for them is taken.
         self.left = (self.left.checked_sub(n)).ok_or("the file ends in its header")?;
@@ -498,15 +526,14 @@ pub(super) struct Placed {
     pub before: usize,
 }
 
-/// Where the file with the head `h` has the parts of `w`. Files from before
+/// Where a file has the parts of `w`. `there` says whether it has a tensor. Files from before
 /// November 2026 have the two parts of a matrix of a Gated DeltaNet as two tensors.
-pub(super) fn placed(h: &Head, w: Want) -> Vec<Placed> {
+pub(super) fn placed(there: &dyn Fn(&str) -> bool, w: Want) -> Vec<Placed> {
     let split = [
         ("attn_qkv_gate", ["attn_qkv", "attn_gate"]),
         ("ssm_beta_alpha", ["ssm_beta", "ssm_alpha"]),
     ];
-    let split =
-        (split.iter()).find(|(name, _)| w.gguf.contains(name) && !h.tensors.contains_key(&w.gguf));
+    let split = (split.iter()).find(|(name, _)| w.gguf.contains(name) && !there(&w.gguf));
     let mut before = 0;
     (w.parts.into_iter().enumerate())
         .map(|(i, piece)| match split {
@@ -573,7 +600,7 @@ fn found(h: &Head, c: &Model) -> Result<Vec<Found>, String> {
     left.retain(|name| layer(name).is_none_or(|l: u64| !ahead.contains(&l)));
     let mut out = Vec::new();
     for w in wants(c) {
-        for p in placed(h, w) {
+        for p in placed(&|name| h.tensors.contains_key(name), w) {
             let t = h.tensor(&p.gguf)?;
             left.remove(&p.gguf[..]);
             if t.shape != p.whole {
