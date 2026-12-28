@@ -435,12 +435,7 @@ fn objects(o: &Options, lines: Vec<(usize, String, Json)>) -> Result<Table, Stri
 
 /// The table of a CSV file.
 fn cells(o: &Options, text: &str, bad: &mut Vec<Bad>) -> Result<Table, String> {
-    let head = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
-    // Excel writes semicolons in countries where a comma is in numbers.
-    let sep = datafile::separator(text).unwrap_or_else(|| {
-        let more = |sep, s| if head(s) > head(sep) { s } else { sep };
-        [';', '\t'].into_iter().fold(',', more)
-    });
+    let sep = datafile::cells_apart_by(text);
     let mut lines = records(text, sep);
     let (first, names, quotes) = lines.next().ok_or_else(|| format!("{} is empty", o.data))?;
     let first = *first.start();

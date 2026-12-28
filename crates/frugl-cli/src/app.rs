@@ -14,6 +14,7 @@ pub mod examples;
 mod run;
 mod save;
 mod search;
+mod table;
 
 use crate::fit::{self, Room};
 use crate::http::{
@@ -280,9 +281,11 @@ impl Refusal {
     }
 }
 
-/// `frugl app`: serves the page until the process ends.
+/// `frugl app`: serves the page until the process ends. With a table it is the
+/// page of that table.
 pub fn command(args: &[String]) -> Result<(), String> {
     let (mut port, mut dir, mut steps, mut show) = (None, None, None, true);
+    let mut table = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -296,13 +299,19 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
             "--steps" => steps = Some(crate::options::count(a, rest.next())? as u64),
             "--no-open" => show = false,
-            _ => return Err(crate::help::unknown_option("app", a)),
+            _ if a.starts_with('-') || table.is_some() => {
+                return Err(crate::help::unknown_option("app", a));
+            }
+            _ => table = Some(table::read(a)?),
         }
+    }
+    if table.is_some() && (dir.is_some() || steps.is_some()) {
+        return Err("--dir and --steps are for a training. frugl app TABLE shows the table".into());
     }
     let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
     let listener = match (bind(port.unwrap_or(PORT)), port) {
         (Ok(l), _) => l,
-        (Err(_), p) if is_app(p.unwrap_or(PORT)) => {
+        (Err(_), p) if table.is_none() && is_app(p.unwrap_or(PORT)) => {
             let url = format!("http://127.0.0.1:{}", p.unwrap_or(PORT));
             println!("frugl app is already running at {url}");
             if show {
@@ -318,6 +327,20 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
     };
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let url = format!("http://127.0.0.1:{port}");
+    let started = || {
+        println!("frugl app is running at {url}");
+        println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
+        if show {
+            open(&url);
+        }
+    };
+    if let Some((page, said)) = table {
+        println!("{said}");
+        started();
+        table::serve(&listener, port, page);
+        return Ok(());
+    }
     let dir = match dir {
         Some(d) => d,
         None => std::env::home_dir()
@@ -349,12 +372,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         app.lock().models[i].asked = true;
     }
     std::thread::spawn(move || here.into_iter().for_each(|i| app.check_listed(i)));
-    let url = format!("http://127.0.0.1:{port}");
-    println!("frugl app is running at {url}");
-    println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
-    if show {
-        open(&url);
-    }
+    started();
     accept_each(listener.incoming(), |conn| {
         (std::thread::Builder::new().spawn(|| app.accept(conn))).map(|_| ())
     });

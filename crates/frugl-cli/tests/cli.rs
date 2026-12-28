@@ -6528,6 +6528,56 @@ END"#;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl app TABLE` shows the rows for a person first and nothing of the
+/// training.
+#[test]
+fn app_shows_a_finished_table() {
+    use std::io::{BufRead, Read, Write};
+    let dir = std::env::temp_dir().join(format!("frugl-cli-app-table-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = "text,answer,sure,goes to\nfirst,mail,0.9,nobody\nsecond,mail,0.4,a person\n";
+    std::fs::write(dir.join("new.csv"), table).unwrap();
+    let app = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(["app", "new.csv", "--no-open", "--port", "0"])
+            .current_dir(&dir);
+        c
+    };
+    let out = app().args(["--steps", "3"]).output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--steps are for a training"), "{err}");
+
+    let mut process = (app().stdout(std::process::Stdio::piped()))
+        .spawn()
+        .unwrap();
+    let mut said = std::io::BufReader::new(process.stdout.take().unwrap()).lines();
+    let line = said.next().unwrap().unwrap();
+    assert_eq!(line, "new.csv: 1 for a person to check, 1 done");
+    let line = said.next().unwrap().unwrap();
+    let port: u16 = line.rsplit_once(':').unwrap().1.parse().unwrap();
+    let get = |path: &str, host: &str| {
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(conn, "GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut text = String::new();
+        conn.read_to_string(&mut text).unwrap();
+        text
+    };
+    let own = format!("127.0.0.1:{port}");
+    let page = get("/", &own);
+    let (foreign, none) = (get("/", "evil.example"), get("/api/state", &own));
+    let style = get("/style.css", &own);
+    process.kill().unwrap();
+    process.wait().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    let at = |what: &str| page.find(what).unwrap_or_else(|| panic!("{what}\n{page}"));
+    assert!(at("<dd>second</dd>") < at("<dd>first</dd>"), "{page}");
+    assert!(style.contains(".rows"));
+    assert!(foreign.starts_with("HTTP/1.1 403") && !foreign.contains("second"));
+    assert!(none.starts_with("HTTP/1.1 404"), "{none}");
+}
+
 /// The examples leave a file that they cannot read to frugl, which says what to
 /// do, and print commands that work for a name with a space.
 #[cfg(unix)]

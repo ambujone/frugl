@@ -197,6 +197,17 @@ pub fn separator(text: &str) -> Option<char> {
     name.next().filter(|_| name.next().is_none())
 }
 
+/// What is between the cells of the CSV `text`: the [`separator`] that it
+/// names or the one that gives the first line the most cells. Excel writes
+/// semicolons in countries where a comma is in numbers.
+pub fn cells_apart_by(text: &str) -> char {
+    let first = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
+    separator(text).unwrap_or_else(|| {
+        let more = |sep, s| if first(s) > first(sep) { s } else { sep };
+        [';', '\t'].into_iter().fold(',', more)
+    })
+}
+
 /// What a text that has the separator `sep` in it has.
 pub fn called(sep: char) -> String {
     match sep {

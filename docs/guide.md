@@ -374,6 +374,17 @@ command runs and Ctrl-C stops both.
 Two examples come with the page. One has requests to a home assistant to sort by
 kind and the other has chats with a pirate.
 
+**See which answers need a person to check.** Give `frugl app` a finished table and those rows are
+at the top:
+
+```
+frugl app SORTED.csv
+```
+
+It takes the table of [`frugl score --sort`](#how-many-texts-can-it-answer-alone) and each other CSV
+file with a column `goes to` that says `a person` in the rows to check and `nobody` in the others. A
+column `why` can give the reason. The page stays on your computer.
+
 Each run has its own folder in `~/frugl-runs` with the examples, the model it
 started from, what it learned (`learned.safetensors`) and all that the commands
 printed. `train.frugl` is the program that trained and `model.frugl` is the one for
@@ -2673,6 +2684,7 @@ frugl score mail --wrong 5
   label, sure or not. `--text COLUMN` names the column with the texts. A text that is empty or too
   long for the model goes to a person. If your training texts all have the same words before or after
   them, put those around each new text too. frugl stops and names them if one is missing.
+- `frugl app SORTED.csv` shows that table in your browser with the texts for a person first.
 - `-o FILE` without `--sort` writes how `sure` the model is of each answer.
 
 **A model that makes up values is caught in one line.** In a test with planted faults on

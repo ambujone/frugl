@@ -6,7 +6,7 @@ pub mod choices;
 mod near;
 mod report;
 mod sure;
-mod table;
+pub mod table;
 mod words;
 
 use crate::datafile::{one_line, shared_system};

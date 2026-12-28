@@ -6,11 +6,14 @@ use crate::predict::{Texts, row};
 
 /// The columns that are added: the label, how sure the model is of it and
 /// whether that is enough.
-pub const ADDED: [&str; 3] = ["answer", "sure", "goes to"];
+pub const ADDED: [&str; 3] = ["answer", "sure", GOES_TO];
+
+/// The name of the last column.
+pub const GOES_TO: &str = "goes to";
 
 /// What the last column says.
-const ALONE: &str = "nobody";
-const PERSON: &str = "a person";
+pub const ALONE: &str = "nobody";
+pub const PERSON: &str = "a person";
 
 /// The table of `texts` with `picked`, a label for each row and how sure the
 /// model is of it, and how many rows need nobody: those above the cut-off.

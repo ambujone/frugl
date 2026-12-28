@@ -85,10 +85,7 @@ impl Texts {
         }
         let first = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
         let named = datafile::separator(text);
-        let sep = named.unwrap_or_else(|| {
-            let more = |sep, s| if first(s) > first(sep) { s } else { sep };
-            [';', '\t'].into_iter().fold(',', more)
-        });
+        let sep = datafile::cells_apart_by(text);
         // In a file with one column a comma is part of a text. No text has
         // this sign in it.
         let alone = first(sep) == 1;
