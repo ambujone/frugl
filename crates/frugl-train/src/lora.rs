@@ -23,8 +23,8 @@
 //! model's logits need counts: the reference model of a DPO loss reads `w`
 //! too.
 
+use crate::LOGITS;
 use crate::checkpoint::transpose;
-use crate::{LOGITS, needed};
 use frugl_ir::{BinaryOp, DType, Graph, NodeId, Op};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -73,7 +73,7 @@ pub(crate) fn updates(g: &Graph) -> Result<Vec<Update>, String> {
 /// other reads compute.
 fn updates_in(g: &Graph, roots: &[NodeId]) -> Result<Vec<Update>, String> {
     let name = |p: usize| g.params[p].name.as_str();
-    let needed = needed(g, roots);
+    let needed = crate::kv::needed(g, roots.iter().copied());
     let nodes = || g.nodes.iter().enumerate().filter(|(i, _)| needed[*i]);
     let mut uses = vec![0; g.nodes.len()];
     let args = nodes().flat_map(|(_, n)| &n.args);

@@ -316,20 +316,6 @@ pub(crate) fn row_chunks(width: usize, w: &[(&[u32], usize)]) -> Vec<(Vec<i32>, 
         .collect()
 }
 
-/// Whether each node of `g` is one that `from` needs, or one of `from`.
-pub(crate) fn needed(g: &Graph, from: &[NodeId]) -> Vec<bool> {
-    let mut needed = vec![false; g.nodes.len()];
-    for n in from {
-        needed[n.index()] = true;
-    }
-    for (i, n) in g.nodes.iter().enumerate().rev() {
-        if needed[i] {
-            n.args.iter().for_each(|a| needed[a.index()] = true);
-        }
-    }
-    needed
-}
-
 /// The forward graph that evaluation and sampling run: that of `module`
 /// without dropout, with the logits that its loss reads as the output [`LOGITS`].
 /// Also gives the number of classes of the loss and the graphs of [`Kv`],
@@ -356,7 +342,7 @@ fn forward_model(
             Op::Param(p) => !frozen.contains(&fwd.params[p as usize].name),
             _ => false,
         };
-        let needed = needed(&fwd, &[logits]);
+        let needed = kv::needed(&fwd, [logits]);
         (fwd.nodes.iter().zip(needed)).any(|(n, needed)| needed && trained(&n.op))
     };
     let draft = module.train.as_ref().and_then(|t| t.draft);
