@@ -421,25 +421,33 @@ pub fn sums_targets(g: &Graph, loss: &str) -> bool {
     }
 }
 
-/// Whether each element of `x` is made of constants and of the inputs of one
-/// target.
-fn of_target(g: &Graph, x: NodeId) -> bool {
+/// Whether `parts` takes `x` and all that it is computed from: it gives the
+/// arguments of a node that count, or `None` for a node that must not be there.
+fn made_of(g: &Graph, x: NodeId, parts: impl Fn(&Node) -> Option<&[NodeId]>) -> bool {
     let mut todo = vec![x];
     let mut seen = vec![false; g.nodes.len()];
     while let Some(x) = todo.pop() {
         if std::mem::replace(&mut seen[x.index()], true) {
             continue;
         }
-        let node = g.node(x);
-        match node.op {
-            Op::Input(_) | Op::Const(_) => {}
-            Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Reshape | Op::Cast | Op::Broadcast => {
-                todo.extend(&node.args)
-            }
-            _ => return false,
+        match parts(g.node(x)) {
+            Some(args) => todo.extend(args),
+            None => return false,
         }
     }
     true
+}
+
+/// Whether each element of `x` is made of constants and of the inputs of one
+/// target.
+fn of_target(g: &Graph, x: NodeId) -> bool {
+    made_of(g, x, |node| match node.op {
+        Op::Input(_) | Op::Const(_) => Some(&[]),
+        Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Reshape | Op::Cast | Op::Broadcast => {
+            Some(&node.args)
+        }
+        _ => None,
+    })
 }
 
 /// The number of targets that weighs a batch.
@@ -634,28 +642,19 @@ fn counts(g: &Graph, x: NodeId) -> bool {
 /// Whether every element of `x` is 0 or 1: `batch.mask`, a condition as a
 /// number and what is picked from or the product of such values.
 fn is_mask(g: &Graph, x: NodeId) -> bool {
-    let mut todo = vec![x];
-    let mut seen = vec![false; g.nodes.len()];
-    while let Some(x) = todo.pop() {
-        if std::mem::replace(&mut seen[x.index()], true) {
-            continue;
-        }
-        let node = g.node(x);
-        match node.op {
-            Op::Input(i) if g.inputs[i as usize].name == "mask" => {}
-            Op::Const(c) if c == 0.0 || c == 1.0 => {}
-            Op::Cast if g.ty(node.args[0]).dtype == DType::Bool => {}
-            Op::Where => todo.extend(&node.args[1..]),
-            Op::Cast
-            | Op::Binary(BinaryOp::Mul)
-            | Op::Reshape
-            | Op::Broadcast
-            | Op::Permute(_)
-            | Op::Slice { .. } => todo.extend(&node.args),
-            _ => return false,
-        }
-    }
-    true
+    made_of(g, x, |node| match node.op {
+        Op::Input(i) if g.inputs[i as usize].name == "mask" => Some(&[]),
+        Op::Const(c) if c == 0.0 || c == 1.0 => Some(&[]),
+        Op::Cast if g.ty(node.args[0]).dtype == DType::Bool => Some(&[]),
+        Op::Where => Some(&node.args[1..]),
+        Op::Cast
+        | Op::Binary(BinaryOp::Mul)
+        | Op::Reshape
+        | Op::Broadcast
+        | Op::Permute(_)
+        | Op::Slice { .. } => Some(&node.args),
+        _ => None,
+    })
 }
 
 /// Whether two nodes are computed in the same way.
