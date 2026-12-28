@@ -1106,12 +1106,8 @@ impl<'a> Lowerer<'a> {
             Val::Model(m) => {
                 let cx = self.cx;
                 let model = &cx.models[m];
-                let Some(i) = model
-                    .decl
-                    .params
-                    .iter()
-                    .position(|p| p.name.name == name.name)
-                else {
+                let params = &model.decl.params;
+                let Some(i) = params.iter().position(|p| p.name.name == name.name) else {
                     return Err(no_param(model.decl, name));
                 };
                 let id = self.model_params[&(m, i)];
@@ -1501,21 +1497,14 @@ impl<'a> Lowerer<'a> {
                 }
             };
         }
-        let forward = [
-            "dropout",
-            "shift",
-            "decay_mul",
-            "decay_solve",
-            "conv2d",
-            "concat",
-            "rand",
-            "randn",
-        ];
-        if self.phase == Phase::Update && forward.contains(&name) {
-            let msg = format!("`{name}` cannot be used in {}", self.update());
-            return err(f.span, msg);
-        }
         match name {
+            "dropout" | "shift" | "decay_mul" | "decay_solve" | "conv2d" | "concat" | "rand"
+            | "randn"
+                if self.phase == Phase::Update =>
+            {
+                let msg = format!("`{name}` cannot be used in {}", self.update());
+                err(f.span, msg)
+            }
             "floor" => {
                 self.arity(f, args, 1, 1, &[])?;
                 self.floor(pos[0])
@@ -2641,28 +2630,20 @@ impl<'a> Lowerer<'a> {
 
     /// Shape variables and `int` parameters of a call, as `D = 4, l = 2`.
     fn describe_bindings(&self, f: &FnDecl, packs: &HashMap<String, Vec<usize>>) -> String {
-        let ints = f
-            .params
-            .iter()
-            .filter(|p| p.ty.kind == TypeKind::Int)
-            .map(|p| (&p.name.name, false));
-        let parts: Vec<String> = f
+        let number = |n: &str| match self.local(n) {
+            Some(Val::Num(v)) => Some(format!("{n} = {v}")),
+            _ => None,
+        };
+        let sizes = f
             .generics
             .iter()
-            .map(|g| (&g.name.name, g.pack))
-            .chain(ints)
-            .filter_map(|(n, pack)| {
-                if pack {
-                    packs.get(n).map(|p| format!("..{n} = {p:?}"))
-                } else {
-                    match self.local(n) {
-                        Some(Val::Num(v)) => Some(format!("{n} = {v}")),
-                        _ => None,
-                    }
-                }
-            })
-            .collect();
-        parts.join(", ")
+            .filter_map(|g| match (&g.name.name, g.pack) {
+                (n, true) => packs.get(n).map(|p| format!("..{n} = {p:?}")),
+                (n, false) => number(n),
+            });
+        let ints = f.params.iter().filter(|p| p.ty.kind == TypeKind::Int);
+        let ints = ints.filter_map(|p| number(&p.name.name));
+        sizes.chain(ints).collect::<Vec<_>>().join(", ")
     }
 
     /// Evaluates a tensor type whose dims may use bound shape variables.
@@ -3030,13 +3011,7 @@ pub(crate) fn broadcast_shapes(
     b: &[usize],
 ) -> Result<Vec<usize>, (usize, usize, usize)> {
     let r = a.len().max(b.len());
-    let get = |s: &[usize], k: usize| {
-        if k + s.len() >= r {
-            s[k + s.len() - r]
-        } else {
-            1
-        }
-    };
+    let get = |s: &[usize], k: usize| (k + s.len()).checked_sub(r).map_or(1, |i| s[i]);
     (0..r)
         .map(|k| match (get(a, k), get(b, k)) {
             (p, q) if p == q || q == 1 => Ok(p),
