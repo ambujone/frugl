@@ -1836,6 +1836,28 @@ pub fn read_chats(path: &Path) -> Result<Vec<Conversation>, String> {
     parse_shown_chats(&bytes).map_err(|e| format!("{}{e}", path.display()))
 }
 
+/// What `read` adds for the JSON value of each line of the JSONL text `bytes`,
+/// which it also gets as bytes and with its number. An error starts with `:`
+/// and the line it is on. `none` says that there was nothing to add.
+fn each_line<T>(
+    bytes: &[u8],
+    none: &str,
+    mut read: impl FnMut(usize, &[u8], Json, &mut Vec<T>) -> Result<(), String>,
+) -> Result<Vec<T>, String> {
+    let mut out = Vec::new();
+    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            Json::parse(line)
+                .and_then(|v| read(i + 1, line, v, &mut out))
+                .map_err(|e| format!(":{}: {e}", i + 1))?;
+        }
+    }
+    match out.is_empty() {
+        true => Err(format!(": {none}")),
+        false => Ok(out),
+    }
+}
+
 /// The conversations of the JSONL text `bytes`. An error starts with `:`
 /// and the line it is on.
 pub fn parse_chats(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
@@ -1847,17 +1869,10 @@ fn parse_with(
     bytes: &[u8],
     read: impl Fn(&Json) -> Result<Message, String>,
 ) -> Result<Vec<Conversation>, String> {
-    let mut out = Vec::new();
-    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
-        let line_no = i + 1;
-        let err = |e: String| format!(":{line_no}: {e}");
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let v = Json::parse(line).map_err(err)?;
+    each_line(bytes, "no conversations", |at, _, v, out| {
         let Some(Json::Arr(list)) = v.get("messages") else {
             if v.get("preferred_output").is_some() {
-                return Err(err(PREFERENCE.into()));
+                return Err(PREFERENCE.into());
             }
             let mut what = "expected an object with `messages`, a list of messages".to_string();
             let lines = bytes.split(|&b| b == b'\n').enumerate();
@@ -1874,30 +1889,27 @@ fn parse_with(
                 Some((_, Err((line, odd)))) => what += &format!(". On line {line} {odd}"),
                 None => {}
             }
-            return Err(err(what));
+            return Err(what);
         };
         let tools = v.get("tools").map_or(Ok(Vec::new()), tools_of);
-        let tools = tools.map_err(err)?;
+        let tools = tools?;
         let mut messages = Vec::with_capacity(list.len());
         for (k, m) in list.iter().enumerate() {
-            messages.push(read(m).map_err(|e| err(format!("message {}: {e}", k + 1)))?);
+            messages.push(read(m).map_err(|e| format!("message {}: {e}", k + 1))?);
         }
         if !messages.iter().any(|m| m.role == Role::Assistant) {
-            return Err(err("no assistant message to train on".into()));
+            return Err("no assistant message to train on".into());
         }
         if last_learned(&messages).is_none() {
-            return Err(err(ALL_CONTEXT.into()));
+            return Err(ALL_CONTEXT.into());
         }
         out.push(Conversation {
-            line: line_no,
+            line: at,
             messages,
             tools,
         });
-    }
-    if out.is_empty() {
-        return Err(": no conversations".into());
-    }
-    Ok(out)
+        Ok(())
+    })
 }
 
 /// As [`parse_chats`], and the messages of the user may have pictures.
@@ -1956,20 +1968,13 @@ fn messages_of(v: Option<&Json>, what: &str) -> Result<Vec<Message>, String> {
 /// the messages of the list in their order. Each conversation must end with
 /// a reply to learn. An error starts with `:` and the line it is on.
 pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
-    let mut out = Vec::new();
-    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
-        let line_no = i + 1;
-        let err = |e: String| format!(":{line_no}: {e}");
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let v = Json::parse(line).map_err(err)?;
+    each_line(bytes, "no preference pairs", |at, _, v, out| {
         if !is_preference(&v) {
-            return Err(err(
+            return Err(
                 "expected a preference pair, with `preferred_output` and `non_preferred_output` \
                  or with `chosen` and `rejected`, as on the first line"
                     .into(),
-            ));
+            );
         }
         let (start, tools, keys) = match v.get("preferred_output") {
             Some(_) => {
@@ -1988,8 +1993,8 @@ pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
                 (start, v.get("tools"), ["chosen", "rejected"])
             }
         };
-        let start = start.map_err(err)?;
-        let tools = tools.map_or(Ok(Vec::new()), tools_of).map_err(err)?;
+        let start = start?;
+        let tools = tools.map_or(Ok(Vec::new()), tools_of)?;
         let prompt_text = matches!(v.get("prompt"), Some(Json::Str(_)));
         for key in keys {
             let mut messages = match v.get(key) {
@@ -1998,21 +2003,19 @@ pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
                     vec![Message::new(Role::Assistant, reply)]
                 }
                 Some(Json::Str(_)) => {
-                    return Err(err(format!(
-                        "`{key}` is text and needs a `prompt` before it"
-                    )));
+                    return Err(format!("`{key}` is text and needs a `prompt` before it"));
                 }
-                list => messages_of(list, key).map_err(err)?,
+                list => messages_of(list, key)?,
             };
             // A `prompt` string comes before replies alone. A list that
             // starts with the question holds the whole conversation, so
             // its first message must be the same as the prompt.
             let whole = messages.first().is_some_and(|m| m.role != Role::Assistant);
             if prompt_text && whole && messages[0].content != start[0].content {
-                return Err(err(format!(
+                return Err(format!(
                     "`prompt` is not the first message of `{key}`. Give `{key}` the replies \
                      alone or the whole conversation that starts with the prompt"
-                )));
+                ));
             }
             let joined = key.ends_with("output");
             // One of the two may say with a weight that it is not learned.
@@ -2021,32 +2024,29 @@ pub fn parse_pairs(bytes: &[u8]) -> Result<Vec<Conversation>, String> {
             };
             let mut rest = messages.iter();
             if whole && !joined && !prompt_text && !start.iter().all(|m| rest.any(|n| same(m, n))) {
-                return Err(err(format!(
+                return Err(format!(
                     "`{key}` leaves out a message of `prompt`. Give `{key}` the replies alone, \
                      from the assistant's first, or the whole conversation that starts with the \
                      prompt"
-                )));
+                ));
             }
             if joined || !whole && !start.is_empty() {
                 messages.splice(0..0, start.iter().cloned());
             }
             if messages.last().map(|m| m.role) != Some(Role::Assistant) {
-                return Err(err(format!("`{key}` does not end with a reply")));
+                return Err(format!("`{key}` does not end with a reply"));
             }
             if last_learned(&messages).is_none() {
-                return Err(err(ALL_CONTEXT.into()));
+                return Err(ALL_CONTEXT.into());
             }
             out.push(Conversation {
-                line: line_no,
+                line: at,
                 messages,
                 tools: tools.clone(),
             });
         }
-    }
-    if out.is_empty() {
-        return Err(": no preference pairs".into());
-    }
-    Ok(out)
+        Ok(())
+    })
 }
 
 /// A prompt from a JSONL file: the messages that a reply follows.
@@ -2076,52 +2076,43 @@ pub fn read_prompts(path: &Path) -> Result<Vec<Prompt>, String> {
 /// The prompts of the JSONL text `bytes`. An error starts with `:` and
 /// the line it is on.
 pub fn parse_prompts(bytes: &[u8]) -> Result<Vec<Prompt>, String> {
-    let mut out = Vec::new();
-    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
-        let line_no = i + 1;
-        let err = |e: &str| format!(":{line_no}: {e}");
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let v = Json::parse(line).map_err(|e| err(&e))?;
+    each_line(bytes, "no prompts", |at, line, v, out| {
         let messages = match (v.get("messages"), v.get("prompt")) {
-            (Some(_), Some(_)) => return Err(err("has both `messages` and `prompt`")),
+            (Some(_), Some(_)) => return Err("has both `messages` and `prompt`".into()),
             (Some(Json::Arr(list)), None) => {
                 let mut messages = Vec::with_capacity(list.len());
                 for (k, m) in list.iter().enumerate() {
-                    let m = message_of(m).map_err(|e| err(&format!("message {}: {e}", k + 1)))?;
+                    let m = message_of(m).map_err(|e| format!("message {}: {e}", k + 1))?;
                     messages.push(m);
                 }
                 messages
             }
             (None, Some(Json::Str(p))) => vec![Message::new(Role::User, p)],
-            (Some(_), None) => return Err(err("`messages` is not a list of messages")),
-            (None, Some(_)) => return Err(err("`prompt` is not a string")),
+            (Some(_), None) => return Err("`messages` is not a list of messages".into()),
+            (None, Some(_)) => return Err("`prompt` is not a string".into()),
             (None, None) => {
-                return Err(err(
-                    "expected an object with `messages`, a list of messages, or a `prompt` string",
-                ));
+                return Err(
+                    "expected an object with `messages`, a list of messages, or a `prompt` string"
+                        .into(),
+                );
             }
         };
         if messages.last().map(|m| m.role) != Some(Role::User) {
-            return Err(err("the last message is not from the user"));
+            return Err("the last message is not from the user".into());
         }
         let id = match v.get("id") {
             None => None,
             Some(id @ (Json::Str(_) | Json::Num(_))) => Some(id.clone()),
-            Some(_) => return Err(err("`id` is not a string or a number")),
+            Some(_) => return Err("`id` is not a string or a number".into()),
         };
         out.push(Prompt {
-            line: line_no,
+            line: at,
             messages,
             id,
             task: String::from_utf8_lossy(line).trim().to_string(),
         });
-    }
-    if out.is_empty() {
-        return Err(": no prompts".into());
-    }
-    Ok(out)
+        Ok(())
+    })
 }
 
 /// The message of the JSON object `m`, as OpenAI writes it. Qwen3's
