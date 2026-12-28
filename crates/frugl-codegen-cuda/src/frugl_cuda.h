@@ -1495,43 +1495,31 @@ FRUGL_CUDA_KERNEL void frugl_cuda_half_k(const float *a, long ld, unsigned rows,
 /* For each j below n, the sums over one tile of a, of `rows` rows of `cols`
  * values, of its columns times column j of b and of its rows times column j
  * of d. A b or a d that is NULL counts as zeros. The 256 sums for j of tile
- * i, first those with b, start at element (i * n + j) * 256 of `sums`. Raises *most as frugl_cuda_top_k does. The
+ * i, first those with b, start at element (i * n + j) * 256 of `sums`. The
  * threads of a block are 16 rows of 16, and each keeps every 16th value of
  * every 16th row of the tile in registers, so a is read once. */
 FRUGL_CUDA_KERNEL void frugl_cuda_tiles_k(const float *a, long lda, unsigned rows, unsigned cols,
                                          unsigned n, const float *b, long ldb, const float *d,
-                                         long ldd, float *sums, unsigned *most)
+                                         long ldd, float *sums)
 {
     FRUGL_SHARED float by_[256], part_[4096];
-    FRUGL_SHARED unsigned top_;
     FRUGL_REGS(float, x, 64);
     unsigned across = (cols + FRUGL_CUDA_SIDE - 1) / FRUGL_CUDA_SIDE;
     unsigned row = blockIdx.x / across * FRUGL_CUDA_SIDE, col = blockIdx.x % across * FRUGL_CUDA_SIDE;
     unsigned t = threadIdx.x, tx = t % 16, ty = t / 16, i, j, k;
     FRUGL_PHASE(0) {
-        if (t == 0)
-            top_ = 0;
-    }
-    FRUGL_SYNC;
-    FRUGL_PHASE(1) {
-        unsigned top = 0;
         FRUGL_UNROLL_ALL
         for (i = 0; i < 8; i++) {
             unsigned r = row + ty + 16 * i;
             const float *of = a + (long)r * lda + col + tx;
             FRUGL_UNROLL_ALL
-            for (k = 0; k < 8; k++) {
-                unsigned v;
+            for (k = 0; k < 8; k++)
                 x[i * 8 + k] = r < rows && col + tx + 16 * k < cols ? of[16 * k] : 0.0f;
-                v = frugl_bits(x[i * 8 + k]) & 0x7fffffffu;
-                top = v > top ? v : top;
-            }
         }
-        atomicMax(&top_, top);
     }
     for (j = 0; j < n; j++) {
         FRUGL_SYNC;
-        FRUGL_PHASE(2 + 3 * (int)j) {
+        FRUGL_PHASE(1 + 3 * (int)j) {
             unsigned c = col + t, r = row + t - FRUGL_CUDA_SIDE;
             if (t < FRUGL_CUDA_SIDE)
                 by_[t] = b && c < cols ? b[c * ldb + j] : 0.0f;
@@ -1539,7 +1527,7 @@ FRUGL_CUDA_KERNEL void frugl_cuda_tiles_k(const float *a, long lda, unsigned row
                 by_[t] = d && r < rows ? d[r * ldd + j] : 0.0f;
         }
         FRUGL_SYNC;
-        FRUGL_PHASE(3 + 3 * (int)j) {
+        FRUGL_PHASE(2 + 3 * (int)j) {
             float u[8], down[8];
             FRUGL_UNROLL_ALL
             for (k = 0; k < 8; k++) {
@@ -1561,17 +1549,13 @@ FRUGL_CUDA_KERNEL void frugl_cuda_tiles_k(const float *a, long lda, unsigned row
                 part_[(FRUGL_CUDA_SIDE + tx + 16 * k) * 16 + ty] = down[k];
         }
         FRUGL_SYNC;
-        FRUGL_PHASE(4 + 3 * (int)j) {
+        FRUGL_PHASE(3 + 3 * (int)j) {
             float s = 0.0f;
             FRUGL_UNROLL_ALL
             for (i = 0; i < 16; i++)
                 s += part_[t * 16 + i];
             sums[((size_t)blockIdx.x * n + j) * 256 + t] = s;
         }
-    }
-    FRUGL_PHASE(1 + 3 * (int)n) {
-        if (t == 0)
-            atomicMax(most, top_);
     }
 }
 
@@ -1957,10 +1941,6 @@ static inline void frugl_cuda_gemm_picked(frugl_cuda_model *m, int half, int q, 
     free(picks);
 }
 
-/* Where the arena keeps the largest magnitude in the A of the last
- * frugl_cuda_tiles: after the two ints that frugl_cuda_begin clears. */
-#define FRUGL_CUDA_TOP(m) ((unsigned *)(m)->dev + 2)
-
 /* The sums of A * B and of A^T * D over the tiles of an A of mm rows of k
  * values, for a B and a D of n columns, few enough that cuBLAS would spend
  * its time on reading A, once for each. frugl_cuda_gemm_tiles makes them the
@@ -1973,11 +1953,10 @@ static inline void frugl_cuda_tiles(frugl_cuda_model *m, int mm, int n, int k, s
     float *w = frugl_cuda_wide(m, (size_t)tiles * (size_t)n * 256);
     if (!w)
         return;
-    frugl_cuda_clear(m, FRUGL_CUDA_TOP(m), sizeof(unsigned));
-    FRUGL_LAUNCH(m, frugl_cuda_tiles_k, tiles, 256, 2 + 3 * n,
+    FRUGL_LAUNCH(m, frugl_cuda_tiles_k, tiles, 256, 1 + 3 * n,
                  ((const float *)(m->dev + a), lda, rows, cols, (unsigned)n,
                   b ? (const float *)(m->dev + b) : NULL, ldb,
-                  d ? (const float *)(m->dev + d) : NULL, ldd, w, FRUGL_CUDA_TOP(m)));
+                  d ? (const float *)(m->dev + d) : NULL, ldd, w));
     frugl_cuda_check(m);
 }
 
