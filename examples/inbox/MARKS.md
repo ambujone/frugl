@@ -61,3 +61,23 @@ On `dev` a person then checks 89 of 144 mails and 1 of the other 55 has a mistak
 30% of mark 3, so we expect to miss it.
 
 **The untrained model** gets the same task with one line more, which shows it the JSON to write.
+
+## The result
+
+The 300 test mails were asked once, on December 28, 2026. **The claim is dropped: marks 1, 2 and 3
+are missed.**
+
+| | Asked for | Result | |
+|---|---|---|---|
+| 1. Queue | 90% and 5 points above counting words (90.0%) | 91.0% | missed |
+| 2. Customer | 90% and above the simple rule (93.0%) | 89.3% | missed |
+| 2. Order | 90% and above the simple rule (94.3%) | 97.7% | met |
+| 2. Amount | 90% and above the simple rule (89.7%) | 90.3% | met |
+| 2. Date | 90% and above the simple rule (88.7%) | 97.0% | met |
+| 3. Mistakes in what no person gets | at most 3% | 6 of 100 mails | missed |
+| 3. Mails that a person checks | at most 30% | 200 of 300 (66.7%) | missed |
+| 4. Training on 4 CPU threads | at most 30 minutes | under 30 minutes | met |
+
+The most common queue is right in 16.0%. All five answers are right in 205 of 300 mails, in 19 before
+the training and in 189 with counting words and the simple rule. Nothing was changed for the answers after the test.
+`run.sh look` counts all of this again.

@@ -39,6 +39,20 @@ examples/score-page/run.sh tickets
 
 [Make the page of your own AI](score-page)
 
+## Sort a shared inbox
+
+**205 of 300 new mails fully right and 19 before the training.** You give the mails of an address
+such as orders@ and get one table with the queue, the customer, the order number, the amount and the
+date. You see which answers need a person to check.
+
+```sh
+examples/inbox/run.sh look        # the table of 300 mails, in seconds
+examples/inbox/run.sh train       # teach it on your computer
+examples/inbox/run.sh sort new.mbox
+```
+
+[Sort your own inbox](inbox)
+
 ## Hide private data before you ask ChatGPT
 
 **211 of 250 new texts blacked out exactly right and 67 before the training.** Names, addresses and
