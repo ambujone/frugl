@@ -314,8 +314,8 @@ fn layernorm[..N, D](x: f32[..N, D], w: f32[D], b: f32[D]) -> f32[..N, D] {
 
 A parameter's type is a tensor type, a model name or `int`. The return
 type is optional and it is checked when given. A function can return more
-than one value: list their types after `->` and return them with commas. The body must end with `return`
-and that is the only `return` allowed.
+than one value: list their types after `->` and return them with commas.
+The body must end with `return` and that is the only `return` allowed.
 
 The names in brackets are shape variables. Each call binds them from the
 shapes of its arguments, left to right:
@@ -787,6 +787,12 @@ fn noise(x: f32[4, 8]) -> f32[4, 8] {
   return x + 0.1 * randn(4, 8);
 }
 ```
+
+A loop over the layers draws the same numbers as the layers written out, and
+a run that goes on from a checkpoint draws those of a run that never stopped.
+The C backend gives the numbers of the interpreter bit for bit. CUDA and
+Metal make them with the same code as the masks of `dropout`, but no GPU has
+run `rand` or `randn` yet.
 
 ## Parts that come with frugl
 
