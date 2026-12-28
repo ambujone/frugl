@@ -623,9 +623,8 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// `config.json`: its `max_position_embeddings`, or the sliding window of a
 /// Llama-family model if that is shorter, since [`hf_program`] takes no
 /// longer context there. Gemma 3 and Gemma 4 mask their window. Their
-/// longest context and that of Qwen 3.5 have a default. That of Qwen 4 is
-/// the longest whose sparse attention reads every token. That of Muse
-/// Glimmer is the longest that was checked. `None` if the config gives
+/// longest context and that of Qwen 3.5 and Qwen 4 have a default. That of
+/// Muse Glimmer is the longest that was checked. `None` if the config gives
 /// neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     let j = text_config(config)?;
@@ -634,7 +633,7 @@ pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     } else if gemma4::is_gemma4(&j) {
         (None, Some(gemma4::POSITIONS))
     } else if qwen3_5::is_qwen3_5(&j) {
-        (qwen3_5::longest(&j)?, Some(qwen3_5::POSITIONS))
+        (None, Some(qwen3_5::POSITIONS))
     } else if muse_glimmer::is_muse_glimmer(&j) {
         (Some(muse_glimmer::LONGEST), None)
     } else if inkling2::is_inkling2(&j) {
