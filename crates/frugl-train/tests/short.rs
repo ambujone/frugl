@@ -370,6 +370,26 @@ fn resuming_continues_the_batches() {
     }
 }
 
+/// A plan that stores activations in bf16 gets the same steps in every part of a
+/// run, as a shorter step can store others and so give other bits.
+#[test]
+fn parts_of_a_run_in_bf16_have_the_same_steps() {
+    let m = module(&[]);
+    let mut t = Trainer::from_texts(&m, &[PAIRS]).unwrap();
+    let Err(FitError::TooBig { best, .. }) = frugl_plan::fit(&t.step, Some(1), Allow::default())
+    else {
+        panic!("a budget of 1 byte fits")
+    };
+    t.allow = Allow {
+        activations: Some(DType::BF16),
+        optimizer: None,
+    };
+    let fit = t.fit(Some(best.total_bytes() - 1)).unwrap();
+    assert!(fit.lowered.is_some());
+    let [one, many] = [1, u64::MAX].map(|steps| t.add_short_steps(&m, &fit, steps).unwrap());
+    assert_eq!(one, many);
+}
+
 /// The shorter steps keep the optimizer state in int8 where the program's
 /// step does.
 #[test]
