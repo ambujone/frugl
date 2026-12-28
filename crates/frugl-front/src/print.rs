@@ -33,30 +33,21 @@ fn print_item(out: &mut String, item: &Item) {
         }
         Item::Fn(f) => {
             write!(out, "fn {}{}", f.name.name, generics(&f.generics)).unwrap();
-            let ps: Vec<String> = f
-                .params
-                .iter()
-                .map(|p| format!("{}: {}", p.name.name, ty(&p.ty)))
-                .collect();
-            write!(out, "({})", ps.join(", ")).unwrap();
+            let ps = commas(&f.params, |p| format!("{}: {}", p.name.name, ty(&p.ty)));
+            write!(out, "({ps})").unwrap();
             if !f.ret.is_empty() {
-                let rs: Vec<String> = f.ret.iter().map(ty).collect();
-                write!(out, " -> {}", rs.join(", ")).unwrap();
+                write!(out, " -> {}", commas(&f.ret, ty)).unwrap();
             }
             out.push(' ');
             block(out, &f.body, 0);
             writeln!(out)
         }
         Item::Optimizer(o) => {
-            let ps: Vec<String> = o
-                .params
-                .iter()
-                .map(|p| match &p.default {
-                    Some(d) => format!("{}: {} = {}", p.name.name, ty(&p.ty), expr(d)),
-                    None => format!("{}: {}", p.name.name, ty(&p.ty)),
-                })
-                .collect();
-            writeln!(out, "optimizer {}({}) {{", o.name.name, ps.join(", ")).unwrap();
+            let ps = commas(&o.params, |p| match &p.default {
+                Some(d) => format!("{}: {} = {}", p.name.name, ty(&p.ty), expr(d)),
+                None => format!("{}: {}", p.name.name, ty(&p.ty)),
+            });
+            writeln!(out, "optimizer {}({ps}) {{", o.name.name).unwrap();
             for s in &o.states {
                 writeln!(out, "  state {} = {};", s.name.name, expr(&s.init)).unwrap();
             }
@@ -80,15 +71,25 @@ fn print_item(out: &mut String, item: &Item) {
     .unwrap();
 }
 
+/// `all`, each as `f` writes it, with commas between them.
+fn commas<'a, T: 'a>(all: impl IntoIterator<Item = &'a T>, f: impl Fn(&T) -> String) -> String {
+    let all: Vec<String> = all.into_iter().map(f).collect();
+    all.join(", ")
+}
+
+fn names(all: &[Ident]) -> String {
+    commas(all, |n| n.name.clone())
+}
+
 /// Shape variables as written, `[..N, I]`, or nothing.
 fn generics(gs: &[Generic]) -> String {
     if gs.is_empty() {
         return String::new();
     }
-    let g: Vec<String> = (gs.iter())
-        .map(|g| format!("{}{}", if g.pack { ".." } else { "" }, g.name.name))
-        .collect();
-    format!("[{}]", g.join(", "))
+    let g = commas(gs, |g| {
+        format!("{}{}", if g.pack { ".." } else { "" }, g.name.name)
+    });
+    format!("[{g}]")
 }
 
 fn clause(c: &ClauseKind) -> String {
@@ -98,17 +99,12 @@ fn clause(c: &ClauseKind) -> String {
             None => format!("model {}", name.name),
         },
         ClauseKind::Data(srcs) => {
-            let s: Vec<String> = srcs
-                .iter()
-                .map(|(n, e)| format!("{} = {}", n.name, expr(e)))
-                .collect();
-            format!("data {}", s.join(", "))
+            let s = commas(srcs, |(n, e)| format!("{} = {}", n.name, expr(e)));
+            format!("data {s}")
         }
         ClauseKind::Batch(columns) => {
-            let s: Vec<String> = (columns.iter())
-                .map(|(n, t)| format!("{}: {}", n.name, ty(t)))
-                .collect();
-            format!("batch {}", s.join(", "))
+            let s = commas(columns, |(n, t)| format!("{}: {}", n.name, ty(t)));
+            format!("batch {s}")
         }
         ClauseKind::Loss(e) => format!("loss {}", expr(e)),
         ClauseKind::Optimizer {
@@ -123,15 +119,11 @@ fn clause(c: &ClauseKind) -> String {
                     Some(o) => format!("{}{a}", o.name),
                     None => a[1..a.len() - 1].to_string(),
                 };
-                let p: Vec<&str> = g.params.iter().map(|p| p.name.as_str()).collect();
-                s += &format!(" with {a} for {}", p.join(", "));
+                s += &format!(" with {a} for {}", names(&g.params));
             }
             s
         }
-        ClauseKind::Freeze(pats) => {
-            let p: Vec<&str> = pats.iter().map(|p| p.name.as_str()).collect();
-            format!("freeze {}", p.join(", "))
-        }
+        ClauseKind::Freeze(pats) => format!("freeze {}", names(pats)),
         ClauseKind::ClipGradNorm(e) => format!("clip_grad_norm {}", expr(e)),
         ClauseKind::Accumulate(e) => format!("accumulate {}", expr(e)),
         ClauseKind::Draft(e) => format!("draft {}", expr(e)),
@@ -145,25 +137,19 @@ fn clause(c: &ClauseKind) -> String {
         ClauseKind::Budget(None) => "budget none".into(),
         ClauseKind::Budget(Some((n, unit))) => format!("budget {} {}", prec(n, ADD), unit.name),
         ClauseKind::Allow(items) => {
-            let s: Vec<String> = items
-                .iter()
-                .map(|a| format!("store {} for {}", a.dtype.name, a.class.name))
-                .collect();
-            format!("allow {}", s.join(", "))
+            let one = |a: &AllowItem| format!("store {} for {}", a.dtype.name, a.class.name);
+            format!("allow {}", commas(items, one))
         }
         ClauseKind::Store(a, exact) => {
-            let p: Vec<&str> = exact.iter().map(|p| p.name.as_str()).collect();
-            let except = if p.is_empty() { "" } else { " except " };
+            let except = if exact.is_empty() { "" } else { " except " };
             let (dtype, class) = (&a.dtype.name, &a.class.name);
-            format!("store {dtype} for {class}{except}{}", p.join(", "))
+            format!("store {dtype} for {class}{except}{}", names(exact))
         }
         ClauseKind::Reward(command) => format!("reward {}", string(command)),
         ClauseKind::Agent(command) => format!("agent {}", string(command)),
         ClauseKind::Sample(items) => {
-            let s: Vec<String> = (items.iter())
-                .map(|(n, e)| format!("{} {}", n.name, expr(e)))
-                .collect();
-            format!("sample {}", s.join(", "))
+            let s = commas(items, |(n, e)| format!("{} {}", n.name, expr(e)));
+            format!("sample {s}")
         }
     }
 }
@@ -192,19 +178,13 @@ fn stmt(out: &mut String, s: &Stmt, depth: usize) {
                 .as_ref()
                 .map(|t| format!(": {}", ty(t)))
                 .unwrap_or_default();
-            let names: Vec<&str> = std::iter::once(name)
-                .chain(more)
-                .map(|n| &*n.name)
-                .collect();
-            writeln!(out, "{kw} {}{t} = {};", names.join(", "), expr(value)).unwrap();
+            let names = commas(std::iter::once(name).chain(more), |n| n.name.clone());
+            writeln!(out, "{kw} {names}{t} = {};", expr(value)).unwrap();
         }
         StmtKind::Assign { name, value } => {
             writeln!(out, "{} = {};", name.name, expr(value)).unwrap()
         }
-        StmtKind::Return(es) => {
-            let es: Vec<String> = es.iter().map(expr).collect();
-            writeln!(out, "return {};", es.join(", ")).unwrap()
-        }
+        StmtKind::Return(es) => writeln!(out, "return {};", commas(es, expr)).unwrap(),
         StmtKind::For { var, lo, hi, body } => {
             write!(out, "for {} in {}..{} ", var.name, expr(lo), expr(hi)).unwrap();
             block(out, body, depth);
@@ -250,14 +230,11 @@ pub(crate) fn ty(t: &TypeExpr) -> String {
         TypeKind::Int => "int".into(),
         TypeKind::Tensor { dtype, dims } if dims.is_empty() => dtype.name().into(),
         TypeKind::Tensor { dtype, dims } => {
-            let d: Vec<String> = dims
-                .iter()
-                .map(|d| match d {
-                    Dim::Pack(n) => format!("..{}", n.name),
-                    Dim::Expr(e) => expr(e),
-                })
-                .collect();
-            format!("{dtype}[{}]", d.join(", "))
+            let d = commas(dims, |d| match d {
+                Dim::Pack(n) => format!("..{}", n.name),
+                Dim::Expr(e) => expr(e),
+            });
+            format!("{dtype}[{d}]")
         }
     }
 }
@@ -279,14 +256,11 @@ fn string(s: &str) -> String {
 }
 
 fn args(a: &[Arg]) -> String {
-    let s: Vec<String> = a
-        .iter()
-        .map(|a| match &a.name {
-            Some(n) => format!("{} = {}", n.name, expr(&a.value)),
-            None => expr(&a.value),
-        })
-        .collect();
-    format!("({})", s.join(", "))
+    let s = commas(a, |a| match &a.name {
+        Some(n) => format!("{} = {}", n.name, expr(&a.value)),
+        None => expr(&a.value),
+    });
+    format!("({s})")
 }
 
 // Precedence levels, loosest first, matching the parser.
@@ -349,18 +323,12 @@ pub(crate) fn prec(e: &Expr, min: u8) -> String {
         ExprKind::Method(x, f, a) => format!("{}.{}{}", prec(x, POSTFIX), f.name, args(a)),
         ExprKind::Field(x, f) => format!("{}.{}", prec(x, POSTFIX), f.name),
         ExprKind::Index(x, items) => {
-            let s: Vec<String> = items
-                .iter()
-                .map(|i| match i {
-                    IndexItem::Expr(e) => expr(e),
-                    IndexItem::Range(lo, hi) => format!(
-                        "{}:{}",
-                        lo.as_ref().map(expr).unwrap_or_default(),
-                        hi.as_ref().map(expr).unwrap_or_default()
-                    ),
-                })
-                .collect();
-            format!("{}[{}]", prec(x, POSTFIX), s.join(", "))
+            let end = |e: &Option<Expr>| e.as_ref().map(expr).unwrap_or_default();
+            let s = commas(items, |i| match i {
+                IndexItem::Expr(e) => expr(e),
+                IndexItem::Range(lo, hi) => format!("{}:{}", end(lo), end(hi)),
+            });
+            format!("{}[{s}]", prec(x, POSTFIX))
         }
     };
     if level(e) < min { format!("({s})") } else { s }
