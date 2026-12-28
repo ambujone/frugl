@@ -771,7 +771,8 @@ impl<'a> Page<'a> {
         }
         write!(s, "<section><h2>Where it was wrong</h2><p>")?;
         match self.shown == wrong {
-            true => write!(s, "All {}.", plural(wrong, "wrong answer"))?,
+            true if wrong == 1 => write!(s, "One wrong answer.")?,
+            true => write!(s, "All {} wrong answers.", whole(wrong))?,
             false => write!(
                 s,
                 "{} of the {} wrong answers. The others have no room on this page.",
@@ -779,7 +780,7 @@ impl<'a> Page<'a> {
                 whole(wrong)
             )?,
         }
-        if !self.lines.is_empty() {
+        if wrong > 1 && !self.lines.is_empty() {
             write!(s, " Those that the AI was most sure of come first.")?;
         }
         writeln!(s, "</p>")?;
