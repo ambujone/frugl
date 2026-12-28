@@ -42,6 +42,10 @@ pub struct GrpoLog {
     pub range: (f64, f64),
     /// The mean number of tokens of a reply, with its stop token.
     pub length: f64,
+    /// How long the model took to write the replies.
+    pub writing: Duration,
+    /// How long the reward command took to score them.
+    pub scoring: Duration,
 }
 
 /// A row of a batch with its advantage.
@@ -182,14 +186,18 @@ impl Trainer {
         let draws: Vec<(usize, u64)> = (picks.iter().enumerate())
             .flat_map(|(i, &q)| (0..n).map(move |r| (q, draw_seed(o.seed, k, i * n + r))))
             .collect();
+        let start = Instant::now();
         let replies = self.draw(engine, prompts, g, o, &draws)?;
+        let (writing, mut scoring) = (start.elapsed(), Duration::ZERO);
         let (mut sum, mut tied, mut length) = (0.0, Vec::new(), 0);
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut groups = Vec::with_capacity(picks.len());
         let mut replies = replies.into_iter();
         for &q in picks {
             let group: Vec<AgentRun> = replies.by_ref().take(n).collect();
+            let start = Instant::now();
             let rewards = self.score(reward, prompts, q, &group)?;
+            scoring += start.elapsed();
             let texts: Vec<&str> = group.iter().map(|d| d.output.as_str()).collect();
             if let Some(w) = watch.group(prompts, q, &texts, &rewards) {
                 let _ = tell(&format!("warning: {w}"));
@@ -223,6 +231,8 @@ impl Trainer {
             tied,
             range: (low, high),
             length: length as f64 / n,
+            writing,
+            scoring,
         };
         Ok((batches.into_iter().map(Inputs::text).collect(), grpo))
     }

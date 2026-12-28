@@ -2884,6 +2884,9 @@ step  loss     reward
   50  -0.0496  0.7188  1 of 4 groups tied, 12.0 tokens a reply  val reward 0.7625
 ```
 
+At the end a line has the seconds that the steps trained, and the next one those
+that they wrote replies and scored them, so you see what to make shorter.
+
 Every seed and every computer soon draws other replies, so your rewards will
 differ. Train a few seeds with `--seed` and keep the model with the best val
 reward. Three seeds on that server gave these mean rewards on `val.jsonl`, and
