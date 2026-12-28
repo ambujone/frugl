@@ -6,10 +6,14 @@
 //! It is ignored by default. It needs a directory DIR with `config.json`,
 //! `model.safetensors` and `tokenizer.json` of Llama 3.2 1B and the
 //! `reference.bin` and `encodings.bin` that `llama3_reference.py` writes,
-//! about 11 GB of memory and a C compiler. docs/guide.md gives the commands
-//! and the numbers of one run.
+//! about 11 GB of memory and a C compiler. On a batch of 1x128 tokens the logits
+//! were within 1.1e-4 of transformers 5.26.
+//!
+//! The script also needs `tokenizer_config.json` in DIR, `torch` and `transformers`:
 //!
 //! ```text
+//! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+//! python crates/frugl-train/tests/llama3_reference.py DIR DIR/input.txt DIR
 //! FRUGL_LLAMA3_DIR=DIR cargo test --release -p frugl-train --test llama3 -- --ignored --nocapture --test-threads 1
 //! ```
 

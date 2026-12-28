@@ -6,12 +6,16 @@
 //! It is ignored by default. It needs a directory DIR with `config.json`,
 //! `model.safetensors` and `tokenizer.json` of TinyLlama and the
 //! `reference.bin` and `encodings.bin` that `llama2_reference.py` writes,
-//! about 10 GB of memory and a C compiler. docs/guide.md gives the commands
-//! and the numbers of one run. The tokenizer check needs only
+//! about 10 GB of memory and a C compiler. On a batch of 1x128 tokens the logits
+//! were within 5.3e-5 of transformers 5.27. The tokenizer check needs only
 //! `tokenizer.json` and `encodings.bin`, so it also checks the tokenizers
 //! of other Llama 2 models, Mistral 7B and Gemma 3.
 //!
+//! The script also needs `tokenizer_config.json` in DIR, `torch` and `transformers`:
+//!
 //! ```text
+//! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+//! python crates/frugl-train/tests/llama2_reference.py DIR DIR/input.txt DIR
 //! FRUGL_LLAMA2_DIR=DIR cargo test --release -p frugl-train --test llama2 -- --ignored --nocapture --test-threads 1
 //! ```
 
