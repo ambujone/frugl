@@ -630,7 +630,8 @@ jobs:
         run: |
           python3 -m venv ~/.frugl-cuda
           ~/.frugl-cuda/bin/pip install --quiet nvidia-cuda-nvrtc-cu12==12.9.86
-      - run: cargo nextest run --profile ci --workspace --no-fail-fast
+      # The rewrites run on symbols, which are the same on every processor.
+      - run: cargo nextest run --profile ci --workspace --no-fail-fast -E 'not binary_id(=frugl-train::rewrites)'
         env:
           FRUGL_REQUIRE_TOOLS: 1
       - *count
