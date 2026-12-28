@@ -1414,6 +1414,48 @@ fn experts_and_recurrent_layers_read_host_memory() {
     assert!(want == got, "{:?} {:?}", want.0, got.0);
 }
 
+/// A LoRA step of a dense Qwen3 whose layers come from host memory one after
+/// another gives the losses and the bits of the step with all weights on the GPU.
+#[test]
+fn a_dense_model_reads_its_layers_from_host_memory() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let config = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 64,
+        "intermediate_size": 320, "num_attention_heads": 8, "num_key_value_heads": 1,
+        "head_dim": 16, "num_hidden_layers": 2, "rms_norm_eps": 1e-06,
+        "rope_theta": 1000000, "tie_word_embeddings": false, "vocab_size": 512,
+        "hidden_act": "silu", "max_position_embeddings": 64}"#;
+    let o = NewOptions {
+        batch: 1,
+        context: 32,
+        file: "m.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(4, Lora::targets("q,k,v,o,gate,up,down").unwrap())),
+        tune: frugl_train::Tune::Text,
+    };
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let src = src.replace("train.bin", "rhymes.txt");
+    let m = frugl_front::compile(&src.replace("val.bin", "rhymes_val.txt")).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let new = || Trainer::with_weights(&m, &dir, None, Weights::Q4).unwrap();
+    let least = smallest(&mut new(), Target::Cuda);
+    let (mut waits, mut same_step, all_there) = (new(), new(), new());
+    let f = waits.fit_for(Some(least), Target::Cuda).unwrap();
+    let hosted = f.hosted.as_ref().expect("no weights wait");
+    // A layer is on the GPU only while it is read.
+    assert!(hosted.names.iter().any(|n| n == "gate_w"), "{hosted}");
+    same_step.step = f.graph.clone();
+    let runs = [&waits, &same_step, &all_there];
+    let [got, want, plain] = std::thread::scope(|s| {
+        let runs = runs.map(|t| s.spawn(|| cuda(t, &RunOptions::new(4, 3))));
+        runs.map(|r| r.join().unwrap())
+    });
+    same(&got, &want);
+    close("streamed", &got.0, &plain.0, 1e-4);
+}
+
 /// The caches of a text can need more than a step with weights in host
 /// memory. More of them wait then, so that both fit. In a budget that has no
 /// room for the text it is known before the run.
