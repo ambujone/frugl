@@ -344,11 +344,8 @@ impl Config {
     }
 
     /// The linear layers that `lora` adapts, as [`adapted_block`] takes
-    /// them, each with the inputs and outputs of all of them together.
-    fn adapted(&self, lora: Option<&Lora>) -> Vec<(Adapted, u64)> {
-        let Some(lora) = lora else {
-            return Vec::new();
-        };
+    /// them, and the inputs and outputs of all of them together.
+    fn adapted(&self, lora: &Lora) -> (Vec<Adapted>, u64) {
         let c = self.hidden;
         let [l, local, full, own_local, own_full] = self.counts();
         let [[qc, kc], [fqc, fkc]] = self.channels();
@@ -375,8 +372,8 @@ impl Config {
             ("up", ("wide_up", "LW", "C", "WH"), wide * (c + wh)),
             ("down", ("wide_down", "LW", "WH", "C"), wide * (wh + c)),
         ];
-        let adapted = all.into_iter().filter(|a| lora.adapts(a.0) && a.2 > 0);
-        adapted.map(|(_, layer, sizes)| (layer, sizes)).collect()
+        let mine = all.into_iter().filter(|a| lora.adapts(a.0) && a.2 > 0);
+        (mine.clone().map(|a| a.1).collect(), mine.map(|a| a.2).sum())
     }
 
     /// The layer whose keys and values the shared layers of a kind read.
@@ -437,8 +434,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let lm_head = lm_head(c.tied);
     let w = WeightFiles::new(o.sharded);
     let lora = o.lora.as_ref();
-    let adapted = c.adapted(lora);
-    let sizes = adapted.iter().map(|a| a.1).sum();
+    let (adapters, sizes) = lora.map_or_else(Default::default, |l| c.adapted(l));
     let sharing = match shares {
         true => format!(
             " The last {} layers read the keys and values of layers {} and {}{}.",
@@ -543,8 +539,8 @@ fn write(c: &Config, o: &NewOptions) -> String {
     s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
     s += &lora_consts(lora);
 
-    s += &adapted_block("Gemma4", &model(c), &adapters(&adapted));
-    s += &functions(c, &adapters(&adapted));
+    s += &adapted_block("Gemma4", &model(c), &adapters);
+    s += &functions(c, &adapters);
     s += &forward(c);
     let side = if c.side > 0 { ", ple" } else { "" };
     let head = if c.tied { "" } else { ", lm_head" };
@@ -570,10 +566,6 @@ fn write(c: &Config, o: &NewOptions) -> String {
         }
     };
     s
-}
-
-fn adapters(adapted: &[(Adapted, u64)]) -> Vec<Adapted> {
-    adapted.iter().map(|a| a.0).collect()
 }
 
 /// The params of the model.

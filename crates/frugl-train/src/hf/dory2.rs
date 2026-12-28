@@ -218,10 +218,7 @@ impl Config {
             + head
     }
 
-    fn adapted(&self, lora: Option<&Lora>) -> Vec<(Adapted, u64)> {
-        let Some(lora) = lora else {
-            return Vec::new();
-        };
+    fn adapted(&self, lora: &Lora) -> (Vec<Adapted>, u64) {
         let (c, h) = (self.hidden, self.mlp);
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
         let ([nk, hk], [nv, hv], m) = (self.key, self.value, self.steps);
@@ -241,8 +238,8 @@ impl Config {
             ("up", ("up", "LM", "C", "H"), lm * (c + h)),
             ("down", ("down", "LM", "H", "C"), lm * (h + c)),
         ];
-        let adapted = all.into_iter().filter(|a| lora.adapts(a.0));
-        adapted.map(|(_, layer, sizes)| (layer, sizes)).collect()
+        let mine = all.into_iter().filter(|a| lora.adapts(a.0));
+        (mine.clone().map(|a| a.1).collect(), mine.map(|a| a.2).sum())
     }
 }
 
@@ -250,8 +247,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let ([nk, hk], [nv, hv]) = (c.key, c.value);
     let layers = c.kinds.len();
     let lora = o.lora.as_ref();
-    let adapted = c.adapted(lora);
-    let sizes = adapted.iter().map(|a| a.1).sum();
+    let (adapters, sizes) = lora.map_or_else(Default::default, |l| c.adapted(l));
     let w = WeightFiles::new(o.sharded);
     let n = |k| c.layers(k).len();
     let lm_head = lm_head(c.tied);
@@ -377,7 +373,6 @@ normf_w     | f32[C]             | ones  | model.norm_f.weight
     if !c.tied {
         params.extend(table(HEAD_PARAM));
     }
-    let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
     s += &adapted_block("Dory2", &params, &adapters);
     // Linear layer `t`, number `i`, on `x`.
     let linear = |t: &str, x: &str| adapted_linear(&adapters, t, x, "i");

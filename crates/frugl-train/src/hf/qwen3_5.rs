@@ -463,11 +463,8 @@ impl Config {
     }
 
     /// The linear layers that `lora` adapts, as [`adapted_block`] takes
-    /// them, each with the inputs and outputs of all of them together.
-    fn adapted(&self, lora: Option<&Lora>) -> Vec<(Adapted, u64)> {
-        let Some(lora) = lora else {
-            return Vec::new();
-        };
+    /// them, and the inputs and outputs of all of them together.
+    fn adapted(&self, lora: &Lora) -> (Vec<Adapted>, u64) {
         let (c, h) = (self.hidden, self.mlp);
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
         let vc = self.value[0] * self.value[1];
@@ -488,8 +485,8 @@ impl Config {
             (on(&["up"]), ("up", "L", "C", "H"), l * (c + h)),
             (on(&["down"]), ("down", "L", "H", "C"), l * (h + c)),
         ];
-        let adapted = all.into_iter().filter(|a| a.0);
-        adapted.map(|(_, layer, sizes)| (layer, sizes)).collect()
+        let mine = all.into_iter().filter(|a| a.0);
+        (mine.clone().map(|a| a.1).collect(), mine.map(|a| a.2).sum())
     }
 
     /// The runs of layers of one kind, each with whether they have full
@@ -642,8 +639,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let lm_head = lm_head(c.tied);
     let w = WeightFiles::new(o.sharded);
     let lora = o.lora.as_ref();
-    let adapted = c.adapted(lora);
-    let sizes = adapted.iter().map(|a| a.1).sum();
+    let (adapters, sizes) = lora.map_or_else(Default::default, |l| c.adapted(l));
     let mlp = match c.moe {
         Some(m) => m.describe(),
         None => "SwiGLU".to_string(),
@@ -830,7 +826,6 @@ index_k_norm | f32[LA, IC] | zeros | model.layers.{attention}.self_attn.indexer.
         ("attention", &c.layers(true)),
     ];
     let params = on_layers(params, &lists);
-    let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
     s += &adapted_block(model, &params, &adapters);
     // Linear layer `t`, number `i`, on `x`.
     let linear = |t: &str, x: &str, i: &str| adapted_linear(&adapters, t, x, i);
