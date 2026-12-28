@@ -41,9 +41,9 @@ examples/score-page/run.sh tickets
 
 ## Get your shared inbox as one table
 
-**205 of 300 new mails fully right and 25 before the training.** You give the mails of an address
-such as orders@ and get one table with the queue, the customer, the order number, the amount and the
-date. You see which answers need a person to check.
+**205 of 300 mails made up by a script fully right and 25 before the training.** You give the mails
+of an address such as orders@ and get one table with the queue, the customer, the order number, the
+amount and the date. You see which answers need a person to check.
 
 ```sh
 examples/inbox/run.sh look        # the table of 300 mails, in seconds
