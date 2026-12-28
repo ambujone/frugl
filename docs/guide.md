@@ -2663,7 +2663,7 @@ test. It is one run with one seed.
   learns the test of the other.
   [The steps](train-on-your-spreadsheet.md#make-the-next-version-and-see-if-it-is-better)
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
-  answer in each row. `-o FILE` writes every question with its answers as JSON lines.
+  answer in each row. Answers that a column `accepted` refuses are left out. `-o FILE` writes every question with its answers as JSON lines.
 
 **Show it to your boss with one page.** Add `--page report.html` and frugl writes one small HTML
 file: how many answers are right and how sure that is, next to the way you work today, what the
