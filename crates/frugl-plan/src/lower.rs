@@ -1,8 +1,12 @@
-//! Lower-precision storage of the forward values the backward pass reads.
+//! Lower-precision storage of the forward values the backward pass reads and of
+//! gradients.
 
 use crate::inline::inline;
 use crate::remat::{finish, forward, is_given, is_view, rewrite_mapped};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, Update};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
+    ReduceOp, SCALE, ScalarInfo, TensorType, UnaryOp, Update,
+};
 use frugl_sched::{Target, Values, by_frozen, values};
 
 /// The fewest elements of a value that [`halve`] rounds in a training step. A
@@ -28,7 +32,18 @@ pub const HALF_VALUES: usize = 1 << 16;
 /// LoRA adds its own, only the last sum is rounded, so that their GEMMs still
 /// add up in one buffer. The backward pass reads none of its parts, so no plan
 /// keeps one without the others and all round alike.
-pub fn halve(g: &Graph, least: usize) -> Graph {
+///
+/// With `back` it rounds the large gradients of the backward pass too. Many are
+/// too small for f16, so the step multiplies the gradient of the loss by the
+/// runtime scalar [`SCALE`] and divides the gradient of each param by it, in
+/// f32. Both are exact, since the scale is a power of two. If a gradient does
+/// not fit f16 then, the step stops before its updates and can run again with
+/// a smaller scale. The gradients of params stay in f32. A step whose gradients
+/// do not all grow with the scale keeps its backward pass (see [`scaled`]).
+pub fn halve(g: &Graph, least: usize, back: bool) -> Graph {
+    if g.scalars.iter().any(|s| s.name == SCALE) {
+        return g.clone();
+    }
     let fwd = forward(g);
     let n = g.nodes.len();
     let root = |mut i: usize| {
@@ -38,9 +53,13 @@ pub fn halve(g: &Graph, least: usize) -> Graph {
         i
     };
     let elementwise = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where);
-    let mut kept = vec![by_frozen(g).next().is_none(); n];
+    let frozen = by_frozen(g).next().is_some();
+    let grads = (frozen && back).then(|| scaled(g)).flatten();
+    let mut kept = vec![!frozen; n];
     let given = (g.outputs.iter().map(|o| o.node)).chain(g.updates.iter().map(|u| u.value));
     given.for_each(|v| kept[root(v.index())] = true);
+    let updates = || (g.nodes.iter()).filter(|n| n.origin.phase == Phase::Update);
+    (updates().flat_map(|n| &n.args)).for_each(|a| kept[root(a.index())] = true);
     let mut multiplied = vec![false; n];
     let mut scores = vec![false; n];
     for (i, node) in g.nodes.iter().enumerate().rev().filter(|(i, _)| fwd[*i]) {
@@ -62,17 +81,55 @@ pub fn halve(g: &Graph, least: usize) -> Graph {
         last[a.index()] = false;
     }
     let stored = |i: usize| at[i].is_some_and(|i| last[i.index()]);
+    let rounds = |i: usize| {
+        let node = &g.nodes[i];
+        let op = elementwise(&node.op) || matches!(node.op, Op::MatMul { .. });
+        let large = node.ty.dtype == DType::F32 && node.ty.elems() >= least;
+        op && large && stored(i) && !kept[i] && !scores[i]
+    };
+    // A step without large gradients needs no scale.
+    let grads = grads.filter(|grads| (0..n).any(|i| grads[i] && rounds(i)));
+    let grad = |i: usize| grads.as_ref().is_some_and(|grads| grads[i]);
     let mut nodes: Vec<Node> = Vec::with_capacity(n + n / 8);
     let mut map: Vec<NodeId> = Vec::with_capacity(n);
+    // The gradient of each param without the scale.
+    let mut whole: Vec<Option<NodeId>> = vec![None; n];
+    let scale = Op::Scalar(g.scalars.len() as u32);
     for (i, node) in g.nodes.iter().enumerate() {
+        let mut args: Vec<NodeId> = node.args.iter().map(|a| map[a.index()]).collect();
+        let by_scale = |nodes: &mut Vec<Node>, op, x: NodeId| {
+            let ty = nodes[x.index()].ty.clone();
+            let mut add = |op, args, ty| {
+                let origin = node.origin.clone();
+                nodes.push(Node {
+                    op,
+                    args,
+                    ty,
+                    origin,
+                });
+                NodeId(nodes.len() as u32 - 1)
+            };
+            let s = add(scale.clone(), vec![], TensorType::scalar(DType::F32));
+            let s = add(Op::Broadcast, vec![s], ty.clone());
+            add(Op::Binary(op), vec![x, s], ty)
+        };
+        if grad(i) && matches!(node.op, Op::SoftmaxXentBwd { .. }) {
+            args[2] = by_scale(&mut nodes, BinaryOp::Mul, args[2]);
+        }
+        if node.origin.phase == Phase::Update {
+            for (new, old) in args.iter_mut().zip(&node.args) {
+                if grad(old.index()) {
+                    *new = *whole[old.index()]
+                        .get_or_insert_with(|| by_scale(&mut nodes, BinaryOp::Div, *new));
+                }
+            }
+        }
         nodes.push(Node {
-            args: node.args.iter().map(|a| map[a.index()]).collect(),
+            args,
             ..node.clone()
         });
         let mut id = NodeId(nodes.len() as u32 - 1);
-        let rounds = elementwise(&node.op) || matches!(node.op, Op::MatMul { .. });
-        let large = node.ty.dtype == DType::F32 && node.ty.elems() >= least;
-        if rounds && large && stored(i) && multiplied[i] && !kept[i] && !scores[i] {
+        if rounds(i) && (multiplied[i] || grad(i)) {
             for dtype in [DType::F16, DType::F32] {
                 let ty = node.ty.with_dtype(dtype);
                 id = push(&mut nodes, Op::Cast, id, ty, &node.origin);
@@ -81,7 +138,67 @@ pub fn halve(g: &Graph, least: usize) -> Graph {
         map.push(id);
     }
     let order: Vec<usize> = (0..nodes.len()).collect();
-    finish(g, nodes, &order, |i| map[i]).0
+    let mut out = finish(g, nodes, &order, |i| map[i]).0;
+    if grads.is_some() {
+        out.scalars.push(ScalarInfo { name: SCALE.into() });
+    }
+    out
+}
+
+/// The nodes of the backward pass of `g` that a factor on the gradients of its
+/// cross-entropy losses multiplies, or `None` if the pass has a value that such
+/// a factor changes in another way, as a sum with the gradient of another loss.
+fn scaled(g: &Graph) -> Option<Vec<bool>> {
+    let mut by = vec![false; g.nodes.len()];
+    let mut zero = by.clone();
+    for (i, n) in g.nodes.iter().enumerate() {
+        let is = |k: usize| by[n.args[k].index()];
+        let any = (0..n.args.len()).any(is);
+        zero[i] = match n.op {
+            Op::Const(v) => v == 0.0,
+            Op::Broadcast | Op::Cast => zero[n.args[0].index()],
+            _ => false,
+        };
+        // Whether the values of all these args have the factor, as 0 does.
+        let all = |k: &[usize]| k.iter().all(|&k| is(k) || zero[n.args[k].index()]);
+        if n.origin.phase == Phase::Update {
+            continue;
+        }
+        if let Op::SoftmaxXentBwd { .. } = n.op {
+            if any || n.ty.dtype != DType::F32 {
+                return None;
+            }
+            by[i] = true;
+            continue;
+        }
+        if !any {
+            continue;
+        }
+        by[i] = match n.op {
+            Op::Unary(UnaryOp::Neg) | Op::Reshape | Op::Broadcast | Op::Permute(_) => true,
+            Op::Cast => n.ty.dtype.is_float(),
+            Op::Slice { .. } | Op::Pad { .. } | Op::StopGradient | Op::Dropout { .. } => true,
+            Op::Reduce { op, .. } => op == ReduceOp::Sum,
+            Op::CausalMask { fill, .. } => fill == 0.0,
+            Op::Binary(BinaryOp::Add | BinaryOp::Sub) => all(&[0, 1]),
+            Op::Binary(BinaryOp::Mul) | Op::MatMul { .. } => is(0) != is(1),
+            Op::Binary(BinaryOp::Div) => !is(1),
+            Op::MatMulAdd { .. } => is(0) != is(1) && all(&[2]),
+            Op::Where => !is(0) && all(&[1, 2]),
+            Op::Concat { .. } => all(&(0..n.args.len()).collect::<Vec<_>>()),
+            Op::SoftmaxBwd => !is(0),
+            Op::Gather { .. } => true,
+            Op::ScatterAdd { acc, .. } => is(0) && (!acc || all(&[2])),
+            _ => return None,
+        };
+        if !by[i] {
+            return None;
+        }
+    }
+    // An output or a state would keep the factor.
+    let mut given = (g.outputs.iter().map(|o| o.node)).chain(g.updates.iter().map(|u| u.value));
+    let kept = given.any(|v| by[v.index()]);
+    (by.contains(&true) && !kept).then_some(by)
 }
 
 /// Stores the f32 forward values that the rest of the step reads in

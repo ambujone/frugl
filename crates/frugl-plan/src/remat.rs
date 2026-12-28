@@ -1,7 +1,9 @@
 //! The order of a training step graph and recomputation of forward values
 //! in the backward pass.
 
-use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Origin, Persistent, Phase, UnaryOp};
+use frugl_ir::{
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, Persistent, Phase, SCALE, UnaryOp,
+};
 pub(crate) use frugl_sched::is_view;
 use frugl_sched::{Target, compute_dtype, joined_gradients};
 
@@ -57,8 +59,9 @@ pub(crate) const INLINE: usize = 8;
 /// also waits for the gradients that one GEMM computes together with its own
 /// (see [`joined_gradients`]). An input that only updates read comes from
 /// another card (see [`frugl_ir::CROSS`]), so it stays after the backward
-/// pass. Nodes that no output or update needs are
-/// dropped.
+/// pass. In a step with a [`SCALE`] all updates stay there: if a gradient does
+/// not fit f16, the step runs again and may have changed nothing. Nodes that no
+/// output or update needs are dropped.
 pub fn rewrite(g: &Graph, recompute: &[bool], target: Target) -> Graph {
     rewrite_mapped(g, recompute, &[], false, target).0
 }
@@ -347,6 +350,7 @@ impl Builder<'_> {
         for u in &self.g.updates {
             target[self.map[u.value.index()].unwrap().index()] = Some(u.target);
         }
+        let again = self.g.scalars.iter().any(|s| s.name == SCALE);
         let mut after: Vec<Vec<usize>> = vec![Vec::new(); k + 1];
         for (i, node) in self.nodes.iter().enumerate() {
             if !self.update[i] {
@@ -361,7 +365,7 @@ impl Builder<'_> {
                 .unwrap_or(0);
             // A value that comes from another card waits for its pass, which
             // may need every gradient of this one.
-            if matches!(node.op, Op::Input(_)) {
+            if again || matches!(node.op, Op::Input(_)) {
                 slot = k;
             }
             if let Some(t) = target[i]

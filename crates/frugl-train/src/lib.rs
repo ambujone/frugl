@@ -141,7 +141,7 @@ use frugl_autodiff::{
 };
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
-use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, ScalarInfo, TensorType, dropout};
+use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, SCALE, ScalarInfo, TensorType, dropout};
 use frugl_plan::{Planner, quantizable, store_params};
 use frugl_sched::{SchedError, Target, schedule_for};
 use pictures::Shown;
@@ -239,7 +239,7 @@ pub struct Trainer {
     /// rounded copies take.
     pub f16_matmuls: bool,
     /// Whether a CUDA training step that multiplies by frozen weights in f16
-    /// keeps the large values of its forward pass in f32 and not in f16 (see
+    /// keeps its large values in f32 and not in f16 (see
     /// [`frugl_plan::halve`]). Set it before [`Trainer::fit_for`].
     pub f32_values: bool,
     /// How many experts a CUDA GPU holds at once while the models of a
@@ -251,8 +251,9 @@ pub struct Trainer {
     /// device runs one batch at a time with its own copy of the params and
     /// the optimizer state. The sums of the gradients of the batches are
     /// added in the order of the batches, so the run has the bits of one
-    /// device. Every device then makes the same update. Set it
-    /// before [`Trainer::build_native`].
+    /// device, unless that rounds its gradients to f16 (see
+    /// [`frugl_plan::halve`]). Every device then makes the same update. Set it
+    /// before [`Trainer::fit_for`].
     pub devices: usize,
     /// Whether a compiled step sums its batches in two parts, which two
     /// computers can compute (see [`Pair`]). Each part is rounded to bf16 before
@@ -584,6 +585,10 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
         )
     })
 }
+
+/// The [`SCALE`] that a run starts with. A gradient of a mean loss is far below
+/// 1, so it still fits f16 and most of its small values do too.
+const FIRST_SCALE: u64 = 1 << 16;
 
 /// How to get a C compiler on this system.
 pub const CC_HINT: &str = if cfg!(target_os = "macos") {
@@ -1653,6 +1658,9 @@ impl Trainer {
         self.fitted = Some(target);
         self.waiting = waiting(fit);
         self.step = fit.graph.clone();
+        if self.step.scalars.iter().any(|s| s.name == SCALE) {
+            self.values.push((SCALE.into(), FIRST_SCALE as f64));
+        }
         if let Some(q) = &fit.quantized {
             self.stored.extend(q.states.iter().cloned());
         }
@@ -1717,16 +1725,19 @@ impl Trainer {
         }
     }
 
-    /// `step`, a training step on rows of `tokens` tokens, with the large values
-    /// of its forward pass in f16 if a step for `target` keeps them so. A step
-    /// for shorter rows rounds the same values as the program's step.
+    /// `step`, a training step on rows of `tokens` tokens, with its large values
+    /// in f16 if a step for `target` keeps them so. A step for shorter rows
+    /// rounds the same values as the program's step. The backward pass on several
+    /// devices stays in f32: a device cannot run its batch again, with a smaller
+    /// scale of the gradients, while the others wait for its sums.
     fn halved<'a>(&self, step: Cow<'a, Graph>, target: Target, tokens: usize) -> Cow<'a, Graph> {
         // `--matmul f16` stores the values that its GEMMs read in f16 itself.
         if target != Target::Cuda || self.f32_values {
             return step;
         }
         let least = frugl_plan::HALF_VALUES * tokens / self.shape[1].max(1);
-        Cow::Owned(frugl_plan::halve(&step, least))
+        let one = self.devices == 1 && !self.two_parts;
+        Cow::Owned(frugl_plan::halve(&step, least, one))
     }
 
     /// The plan of `step` alone for [`Trainer::plan_for`], beside the other

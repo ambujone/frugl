@@ -26,6 +26,9 @@
 //! after the `end` line come the values of every
 //! tensor in header order, each row-major, as raw little-endian f32.
 //!
+//! A LoRA run on CUDA whose gradients did not fit f16 with the first scale also
+//! has a line `scale 32768` after `step`: the smaller scale that it goes on with.
+//!
 //! A run with `freeze` and `model ... from` leaves out the frozen params that
 //! it took from the model's file. The header then has these lines after
 //! `vocab`:
@@ -88,7 +91,7 @@ use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
 use crate::sample::stored_dtypes;
-use crate::{Trainer, Vocab, Weights, io_message, write_file};
+use crate::{FIRST_SCALE, Trainer, Vocab, Weights, io_message, write_file};
 use frugl_autodiff::is_sum;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
@@ -276,6 +279,8 @@ pub(crate) struct Start {
     scales: Vec<Option<Vec<f32>>>,
     /// The number of params taken.
     params_used: usize,
+    /// The scale of the gradients to go on with, if it is not the first.
+    pub(crate) scale: Option<f32>,
 }
 
 impl Start {
@@ -293,6 +298,7 @@ impl Start {
             seed: None,
             scales: vec![None; int8],
             params_used: 0,
+            scale: None,
         }
     }
 
@@ -305,6 +311,7 @@ impl Start {
             seed: Some(seed),
             scales: vec![None; int8],
             params_used: 0,
+            scale: None,
         }
     }
 }
@@ -872,9 +879,15 @@ impl Checkpoint {
         let heads: Vec<_> = (tensors.iter())
             .map(|(param, s)| (*param, s.name.as_str(), s.shape.as_slice()))
             .collect();
-        write_parts(path, self.step, &self.vocab, base, &heads, |i, out| {
-            out(&tensors[i].1.data.to_f32())
-        })
+        write_parts(
+            path,
+            self.step,
+            &self.vocab,
+            base,
+            None,
+            &heads,
+            |i, out| out(&tensors[i].1.data.to_f32()),
+        )
     }
 
     /// Reads a checkpoint that holds every param.
@@ -904,6 +917,8 @@ pub struct Resume {
     vocab: Option<Vocab>,
     pub params: Params,
     states: Params,
+    /// The scale of the gradients that the run got to, if it is not the first.
+    scale: Option<f32>,
 }
 
 impl From<Checkpoint> for Resume {
@@ -913,6 +928,7 @@ impl From<Checkpoint> for Resume {
             vocab: ck.vocab,
             params: ck.params.into(),
             states: ck.states.into(),
+            scale: None,
         }
     }
 }
@@ -984,13 +1000,18 @@ impl Resume {
         let damaged = |what: &str| {
             format!("the checkpoint is damaged, it has {what}. Use another copy of the file")
         };
-        let (mut step, mut vocab, mut hash) = (None, None, None);
+        let (mut step, mut vocab, mut hash, mut scale) = (None, None, None, None);
         let (mut frozen, mut params, mut states) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = header.len() as u64;
         for line in lines.take_while(|&l| l != "end") {
             let words: Vec<&str> = line.split(' ').collect();
             match words[..] {
                 ["step", n] => step = Some(num(n)?),
+                ["scale", n] => {
+                    let n = Some(num(n)?).filter(|n| n.is_power_of_two() && *n <= FIRST_SCALE);
+                    let bad = || damaged(&format!("the line `{line}` in its header"));
+                    scale = Some(n.ok_or_else(bad)? as f32);
+                }
                 ["vocab", n, ref chars @ ..] => {
                     if num(n)? != chars.len() as u64 {
                         return Err("the vocabulary has the wrong length".into());
@@ -1051,6 +1072,7 @@ impl Resume {
             vocab,
             params: Params::in_file(SafeTensors::raw(file), params)?,
             states: Params::in_file(SafeTensors::raw(again), states)?,
+            scale,
         };
         Ok((ck, hash.map(|hash| Base { hash, frozen })))
     }
@@ -1062,16 +1084,22 @@ pub(crate) type PieceOut<'a> = dyn FnMut(&[f32]) -> Result<(), String> + 'a;
 /// Writes a checkpoint after `step` steps of the tensors `heads`, each
 /// `(param, name, shape)`. `values(i, out)` passes the values of tensor `i`
 /// to `out`, in order and in as many pieces as it likes. Writing holds no
-/// more than the piece it is given. `base` has the params left out.
+/// more than the piece it is given. `base` has the params left out. `scale` is
+/// the scale of the gradients that the run got to. The file has it only if it is
+/// not the first, so that a frugl without scales reads the files of other runs.
 pub(crate) fn write_parts(
     path: &Path,
     step: u64,
     vocab: &Option<Vocab>,
     base: Option<&Base>,
+    scale: Option<f32>,
     heads: &[(bool, &str, &[usize])],
     values: impl FnMut(usize, &mut PieceOut) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut out = format!("{MAGIC}\nstep {step}\n");
+    if let Some(s) = scale.filter(|&s| s < FIRST_SCALE as f32) {
+        out += &format!("scale {s}\n");
+    }
     if let Some(v) = vocab {
         out += &format!("vocab {}", v.len());
         for c in &v.chars {
@@ -1267,7 +1295,11 @@ impl Trainer {
     /// [`Trainer::restore`].
     pub(crate) fn resume_start(&self, ck: Resume) -> Result<Start, String> {
         self.same_data(&ck.vocab)?;
-        Ok(Start::resume(ck.params, ck.states, self.stored.len()))
+        let start = Start::resume(ck.params, ck.states, self.stored.len());
+        Ok(Start {
+            scale: ck.scale,
+            ..start
+        })
     }
 
     /// The value that the run of `start` gives the root param or state

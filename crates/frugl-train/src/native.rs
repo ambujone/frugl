@@ -55,7 +55,7 @@ use frugl_codegen_c::{
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
-use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
+use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, SCALE, dropout};
 use frugl_kernels::Step;
 use frugl_plan::{Plan, cache_tables, prepare};
 use frugl_sched::{
@@ -1926,6 +1926,7 @@ impl Trainer {
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
         let mut engine = self.native(c, o.seed)?;
+        let scale = start.as_ref().and_then(|s| s.scale);
         if start.is_none() {
             engine.draw(o.seed)?;
         }
@@ -1975,6 +1976,9 @@ impl Trainer {
                 None if name == MICRO => {}
                 None => return Err(format!("no value for the runtime scalar `{name}`")),
             }
+        }
+        if let Some(s) = scale {
+            engine.set_scale(s);
         }
         if self.two_parts {
             engine.cut_in_parts(&o, done)?;
@@ -3059,6 +3063,7 @@ fn failure(e: c_int) -> Result<(), String> {
                 .into(),
         ),
         4 => Err(PEER_FAILED.into()),
+        5 => Err(GRAD_TOO_LARGE.into()),
         e => Err(format!("the C step failed with error {e}")),
     }
 }
@@ -3081,6 +3086,10 @@ pub fn exchange_bytes(step: &Graph, devices: usize) -> u64 {
     let sums = (step.states.iter()).filter(|s| frugl_autodiff::is_sum(s));
     devices as u64 * sums.map(|s| s.ty.bytes()).sum::<u64>()
 }
+
+/// The failure of a step whose gradients f16 does not hold with their scale.
+const GRAD_TOO_LARGE: &str = "a gradient is too large for matmuls in f16, which hold values up to \
+     65504, or not a number. The step stopped before it changed the model. Train with --matmul f32";
 
 /// The error of a step that stopped since one on another GPU failed.
 const PEER_FAILED: &str = "the step stopped since one on another GPU failed";
@@ -4829,7 +4838,8 @@ impl Native<'_> {
         let heads: Vec<_> = (parts.iter())
             .map(|p| (p.param, p.name.as_str(), p.shape.as_slice()))
             .collect();
-        write_parts(path, step, &t.vocab, base, &heads, |i, out| {
+        let scale = self.step.scale();
+        write_parts(path, step, &t.vocab, base, scale, &heads, |i, out| {
             part_pieces(self, &parts[i], out)
         })
     }
@@ -4842,6 +4852,12 @@ impl Native<'_> {
             let part = part.ok_or_else(|| format!("internal error: no param `{name}`"))?;
             part_pieces(self, part, out)
         })
+    }
+
+    /// Sets the scale of the gradients for steps of every length.
+    fn set_scale(&mut self, s: f32) {
+        let steps = std::iter::once(&mut self.step).chain(&mut self.short);
+        steps.for_each(|m| m.set(SCALE, s));
     }
 
     /// Makes the exchange of the sums of the gradients on every device.
@@ -5053,18 +5069,36 @@ impl Engine for Native<'_> {
         if self.c.second.is_some() {
             return self.step_split(k, j, inputs);
         }
-        let (step, short) = (&mut self.step, &mut self.short);
         let (last, steps) = &mut self.timed;
         if *last != k {
             (*last, *steps) = (k, *steps + 1);
             // The first step also starts the threads and touches its memory for
             // the first time, so it counts only if it is the only one.
             if *steps == 2 {
-                let models = std::iter::once(&mut *step).chain(short.iter_mut());
+                let models = std::iter::once(&mut self.step).chain(&mut self.short);
                 models.for_each(|m| m.clock.iter_mut().for_each(|(c, _)| c.clear()));
             }
         }
-        run_step(t, step, short, &mut self.tokens, seed, k, j, micro, inputs)
+        loop {
+            let ran = run_step(
+                t,
+                &mut self.step,
+                &mut self.short,
+                &mut self.tokens,
+                seed,
+                k,
+                j,
+                micro,
+                inputs,
+            );
+            // The failed step changed nothing, so it runs again on the same
+            // batch with half the scale. The scale never grows again, as a step
+            // that fails takes as long as one that does not.
+            match (&ran, self.step.scale()) {
+                (Err(e), Some(s)) if e == GRAD_TOO_LARGE && s > 1.0 => self.set_scale(s / 2.0),
+                _ => return ran,
+            }
+        }
     }
 
     fn devices(&self) -> usize {
@@ -5538,6 +5572,12 @@ impl<'a> Model<'a> {
         if let Some(i) = self.scalar_names.iter().position(|n| n == name) {
             self.scalars[i] = v;
         }
+    }
+
+    /// The scale of the gradients, if the model has one.
+    fn scale(&self) -> Option<f32> {
+        let i = self.scalar_names.iter().position(|n| n == SCALE)?;
+        Some(self.scalars[i])
     }
 
     /// Zeroes the states of this model of program `p`, the KV cache, as

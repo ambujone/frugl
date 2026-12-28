@@ -394,7 +394,15 @@ pub fn emit_sending(
             let KernelBody::Loop(l) = &k.body else {
                 return Err(CgError("a GEMM copies no params".into()));
             };
-            let k = kernel::kernel(p, &addr, l, launch(p, &addr, l), false, &[], error(p, k))?;
+            let k = kernel::kernel(
+                p,
+                &addr,
+                l,
+                launch(p, &addr, l),
+                false,
+                &[],
+                "FRUGL_ERR_F16",
+            )?;
             writeln!(body, "        {}", run(k)).unwrap();
         }
         writeln!(
@@ -553,7 +561,7 @@ pub fn emit_sending(
                     Launch::Rows { .. } => unread(p, i, l),
                     _ => Vec::new(),
                 };
-                kernel::kernel(p, &addr, l, launch, guard, &unread, error(p, k))?
+                kernel::kernel(p, &addr, l, launch, guard, &unread, error(p, i))?
             }
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
             KernelBody::Gemm(g) => {
@@ -1500,7 +1508,10 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread
 /// per element over the same loops merged into one, small kernels grouped
 /// and passes over the same elements joined. No kernel of the result runs
-/// both before and after a value crosses to another card or from it.
+/// both before and after a value crosses to another card or from it. With a scale
+/// of the loss none runs in two of the forward pass, the backward pass and the
+/// updates: a gradient too large for f16 runs the step again, which a kernel that
+/// wrote a part of a param or a sum of gradients does not allow.
 fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
     let mut p = iota::fold(p);
     let mut rest = std::mem::take(&mut p.kernels);
@@ -1508,10 +1519,17 @@ fn prepare(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
         kernels: rest.clone(),
         ..p.clone()
     };
+    let mut cuts: Vec<usize> = all.crossings().iter().map(|c| c.at).collect();
+    if scaled(&all) {
+        cuts.extend(backward(&all));
+        let persistent = |b: &frugl_sched::BufferId| all.buffer(*b).kind.is_persistent();
+        cuts.extend((rest.iter()).position(|k| k.writes().iter().any(persistent)));
+    }
+    cuts.sort_unstable();
     let mut parts = Vec::new();
-    for c in all.crossings().iter().rev() {
-        if c.at < rest.len() {
-            parts.push(rest.split_off(c.at));
+    for &at in cuts.iter().rev() {
+        if at < rest.len() {
+            parts.push(rest.split_off(at));
         }
     }
     parts.push(rest);
@@ -1645,13 +1663,23 @@ fn scatters(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> bool {
         && first.iter().all(starts)
 }
 
-/// The step status for a value of kernel `k` that f16 does not hold. After one
-/// in the backward pass of a step with a scale of the loss, the step may run
-/// again with a smaller one.
-fn error(p: &KernelProgram, k: &Kernel) -> &'static str {
-    let scaled = p.scalars.iter().any(|&b| p.buffer(b).name == SCALE);
-    match k.origin.phase {
-        Phase::Backward if scaled => "FRUGL_ERR_GRAD",
+/// Whether step `p` has a scale of its loss.
+fn scaled(p: &KernelProgram) -> bool {
+    p.scalars.iter().any(|&b| p.buffer(b).name == SCALE)
+}
+
+/// The first kernel of the backward pass of `p`.
+fn backward(p: &KernelProgram) -> Option<usize> {
+    (p.kernels.iter()).position(|k| k.origin.phase == Phase::Backward)
+}
+
+/// The step status for a value of kernel `i` that f16 does not hold. From the
+/// backward pass on, a step with a scale of the loss may run again with a
+/// smaller one. The kernels there that compute forward values again count too, as
+/// they can be joined with those of gradients.
+fn error(p: &KernelProgram, i: usize) -> &'static str {
+    match backward(p) {
+        Some(b) if b <= i && scaled(p) => "FRUGL_ERR_GRAD",
         _ => "FRUGL_ERR_F16",
     }
 }
