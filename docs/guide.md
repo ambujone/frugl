@@ -3006,8 +3006,8 @@ that a reward is right. Try it on a reward that looks for the answer anywhere in
 the reply, with the model from above:
 
 ```
-sed 's|python3 reward.py|python3 ../../crates/frugl-train/tests/rewards.py gold_in_reply|' \
-  examples/grpo/grpo.frugl > examples/grpo/broken.frugl &&
+curl -fL -o examples/grpo/rewards.py https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/rewards.py &&
+sed 's|python3 reward.py|python3 rewards.py gold_in_reply|' examples/grpo/grpo.frugl > examples/grpo/broken.frugl &&
 frugl train examples/grpo/broken.frugl --tokenizer examples/grpo/tokenizer.json
 ```
 
