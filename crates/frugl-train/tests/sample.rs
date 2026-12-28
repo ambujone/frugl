@@ -1039,8 +1039,8 @@ fn c_short_prefill() {
 /// text is the same as when every step waits and the host picks, also past
 /// the end of the context, where the prefill reads the window again, and
 /// for a model with more classes than its tokenizer has tokens. It is also
-/// the same when all logits are equal, as with params of zero, and when
-/// they are NaN.
+/// the same when all logits are equal, as with params of zero. When they are
+/// NaN both ways fail with the same error.
 #[test]
 fn metal_steps_run_ahead_with_the_same_text() {
     if !have_cc() || !have_metal() {
@@ -1080,11 +1080,14 @@ fn metal_steps_run_ahead_with_the_same_text() {
         let mut text = |overlap: bool| {
             sampler.overlap = overlap;
             let s = sampling(10, 0.0, 0);
-            t.sample_from(&sampler, scaled(&t, by), &s).unwrap()
+            t.sample_from(&sampler, scaled(&t, by), &s)
         };
         let (ahead, waited) = (text(true), text(false));
         assert_eq!(ahead, waited, "params times {by}");
-        assert_eq!(ahead.chars().count(), 10);
+        match by.is_nan() {
+            true => assert!(ahead.unwrap_err().starts_with("the model computes NaN")),
+            false => assert_eq!(ahead.unwrap().chars().count(), 10),
+        }
     }
 }
 
