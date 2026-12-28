@@ -25,6 +25,7 @@ use super::gemma3::{count, flag, positive};
 use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
+use super::{HEAD_PARAM, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -341,102 +342,67 @@ fn write(c: &Config, o: &NewOptions) -> String {
     }
     s += "\n";
 
-    let std = "normal(0.02)";
-    let kind = |k| format!("layers.{{{}}}.mixer", list(c.layers(k)));
-    let [delta, full, mlp] = [Kind::Delta, Kind::Attention, Kind::Mlp].map(kind);
-    let cond = format!("layers.{{{}}}.loop_conditioning", list(c.first..layers));
-    // Each param, its type, how it starts, and its tensor in the files.
-    let mut params: Vec<(&str, &str, &str, String)> = Vec::new();
-    let mut add = |list: &[(&'static str, &'static str, &'static str, &str)], at: &str| {
-        let tensor = |w: &str| format!("\"model.{at}{w}\"");
-        params.extend(list.iter().map(|p| (p.0, p.1, p.2, tensor(p.3))));
-    };
-    add(&[("wte", "f32[V, C]", std, "embed_tokens.weight")], "");
-    add(
-        &[("norm_w", "f32[L, C]", "ones", ".norm.weight")],
-        "layers.{}",
-    );
-    add(
+    let of = |k| list(c.layers(k));
+    let mut params = on_layers(
+        table(
+            "
+wte         | f32[V, C]          | std   | model.embed_tokens.weight
+norm_w      | f32[L, C]          | ones  | model.layers.{}.norm.weight
+dq_w        | f32[LD, KD, C]     | std   | model.layers.{delta}.mixer.q_proj.weight
+dk_w        | f32[LD, M * KD, C] | std   | model.layers.{delta}.mixer.k_proj.weight
+dv_w        | f32[LD, M * VD, C] | std   | model.layers.{delta}.mixer.v_proj.weight
+z_w         | f32[LD, VD, C]     | std   | model.layers.{delta}.mixer.z_proj.weight
+beta_w      | f32[LD, M * NV, C] | std   | model.layers.{delta}.mixer.b_proj.weight
+decay_w     | f32[LD, NV, C]     | std   | model.layers.{delta}.mixer.a_proj.weight
+decay_bias  | f32[LD, NV]        | ones  | model.layers.{delta}.mixer.dt_bias
+alog_w      | f32[LD, NV]        | zeros | model.layers.{delta}.mixer.A_log
+conv_w      | f32[LD, D, 1, W]   | std   | model.layers.{delta}.mixer.conv1d.weight
+gnorm_w     | f32[LD, VD]        | ones  | model.layers.{delta}.mixer.norm.weight
+out_w       | f32[LD, C, VD]     | std   | model.layers.{delta}.mixer.out_proj.weight
+q_w         | f32[LA, QC, C]     | std   | model.layers.{full}.mixer.q_proj.weight
+k_w         | f32[LA, KC, C]     | std   | model.layers.{full}.mixer.k_proj.weight
+v_w         | f32[LA, KC, C]     | std   | model.layers.{full}.mixer.v_proj.weight
+o_w         | f32[LA, C, QC]     | std   | model.layers.{full}.mixer.o_proj.weight
+up_w        | f32[LM, H, C]      | std   | model.layers.{mlp}.mixer.up_proj.weight
+down_w      | f32[LM, C, H]      | std   | model.layers.{mlp}.mixer.down_proj.weight
+scale_w     | f32[LC, C, CD]     | zeros | model.layers.{cond}.loop_conditioning.gamma_head.weight
+scale_bias  | f32[LC, C]         | zeros | model.layers.{cond}.loop_conditioning.gamma_head.bias
+shift_w     | f32[LC, C, CD]     | zeros | model.layers.{cond}.loop_conditioning.beta_head.weight
+shift_bias  | f32[LC, C]         | zeros | model.layers.{cond}.loop_conditioning.beta_head.bias
+cgate_w     | f32[LC, C, CD]     | zeros | model.layers.{cond}.loop_conditioning.gate_head.weight
+cgate_bias  | f32[LC, C]         | zeros | model.layers.{cond}.loop_conditioning.gate_head.bias
+adown_w     | f32[LC, RK, C]     | std   | model.layers.{cond}.loop_conditioning.down_proj.weight
+aup_w       | f32[LC, C, RK]     | zeros | model.layers.{cond}.loop_conditioning.up_proj.weight
+agate_w     | f32[LC, RK, CD]    | std   | model.layers.{cond}.loop_conditioning.adapter_gate.weight
+agate_bias  | f32[LC, RK]        | zeros | model.layers.{cond}.loop_conditioning.adapter_gate.bias
+cond1_w     | f32[CD, 2 * CD]    | std   | model.loop_conditioner.mlp.0.weight
+cond1_bias  | f32[CD]            | zeros | model.loop_conditioner.mlp.0.bias
+cond2_w     | f32[CD, CD]        | std   | model.loop_conditioner.mlp.2.weight
+cond2_bias  | f32[CD]            | zeros | model.loop_conditioner.mlp.2.bias
+entry_w     | f32[C]             | ones  | model.loop_seam.entry_norm.weight
+escale_w    | f32[C, CD]         | zeros | model.loop_seam.entry_gamma.weight
+escale_bias | f32[C]             | zeros | model.loop_seam.entry_gamma.bias
+eshift_w    | f32[C, CD]         | zeros | model.loop_seam.entry_beta.weight
+eshift_bias | f32[C]             | zeros | model.loop_seam.entry_beta.bias
+mix_w       | f32[C, CD]         | zeros | model.loop_seam.input_mix.weight
+mix_bias    | f32[C]             | zeros | model.loop_seam.input_mix.bias
+exit_w      | f32[C, CD]         | zeros | model.loop_seam.exit_gate.weight
+exit_bias   | f32[C]             | zeros | model.loop_seam.exit_gate.bias
+su_w        | f32[C, C]          | std   | model.state_update.proj.weight
+su_bias     | f32[C]             | zeros | model.state_update.proj.bias
+alpha_bias  | f32[C]             | zeros | model.state_update.base_alpha_raw
+normf_w     | f32[C]             | ones  | model.norm_f.weight
+",
+        ),
         &[
-            ("dq_w", "f32[LD, KD, C]", std, ".q_proj.weight"),
-            ("dk_w", "f32[LD, M * KD, C]", std, ".k_proj.weight"),
-            ("dv_w", "f32[LD, M * VD, C]", std, ".v_proj.weight"),
-            ("z_w", "f32[LD, VD, C]", std, ".z_proj.weight"),
-            ("beta_w", "f32[LD, M * NV, C]", std, ".b_proj.weight"),
-            ("decay_w", "f32[LD, NV, C]", std, ".a_proj.weight"),
-            ("decay_bias", "f32[LD, NV]", "ones", ".dt_bias"),
-            ("alog_w", "f32[LD, NV]", "zeros", ".A_log"),
-            ("conv_w", "f32[LD, D, 1, W]", std, ".conv1d.weight"),
-            ("gnorm_w", "f32[LD, VD]", "ones", ".norm.weight"),
-            ("out_w", "f32[LD, C, VD]", std, ".out_proj.weight"),
+            ("delta", &of(Kind::Delta)),
+            ("full", &of(Kind::Attention)),
+            ("mlp", &of(Kind::Mlp)),
+            ("cond", &list(c.first..layers)),
         ],
-        &delta,
     );
-    add(
-        &[
-            ("q_w", "f32[LA, QC, C]", std, ".q_proj.weight"),
-            ("k_w", "f32[LA, KC, C]", std, ".k_proj.weight"),
-            ("v_w", "f32[LA, KC, C]", std, ".v_proj.weight"),
-            ("o_w", "f32[LA, C, QC]", std, ".o_proj.weight"),
-        ],
-        &full,
-    );
-    add(
-        &[
-            ("up_w", "f32[LM, H, C]", std, ".up_proj.weight"),
-            ("down_w", "f32[LM, C, H]", std, ".down_proj.weight"),
-        ],
-        &mlp,
-    );
-    add(
-        &[
-            ("scale_w", "f32[LC, C, CD]", "zeros", ".gamma_head.weight"),
-            ("scale_bias", "f32[LC, C]", "zeros", ".gamma_head.bias"),
-            ("shift_w", "f32[LC, C, CD]", "zeros", ".beta_head.weight"),
-            ("shift_bias", "f32[LC, C]", "zeros", ".beta_head.bias"),
-            ("cgate_w", "f32[LC, C, CD]", "zeros", ".gate_head.weight"),
-            ("cgate_bias", "f32[LC, C]", "zeros", ".gate_head.bias"),
-            ("adown_w", "f32[LC, RK, C]", std, ".down_proj.weight"),
-            ("aup_w", "f32[LC, C, RK]", "zeros", ".up_proj.weight"),
-            ("agate_w", "f32[LC, RK, CD]", std, ".adapter_gate.weight"),
-            ("agate_bias", "f32[LC, RK]", "zeros", ".adapter_gate.bias"),
-        ],
-        &cond,
-    );
-    add(
-        &[
-            ("cond1_w", "f32[CD, 2 * CD]", std, ".0.weight"),
-            ("cond1_bias", "f32[CD]", "zeros", ".0.bias"),
-            ("cond2_w", "f32[CD, CD]", std, ".2.weight"),
-            ("cond2_bias", "f32[CD]", "zeros", ".2.bias"),
-        ],
-        "loop_conditioner.mlp",
-    );
-    add(
-        &[
-            ("entry_w", "f32[C]", "ones", ".entry_norm.weight"),
-            ("escale_w", "f32[C, CD]", "zeros", ".entry_gamma.weight"),
-            ("escale_bias", "f32[C]", "zeros", ".entry_gamma.bias"),
-            ("eshift_w", "f32[C, CD]", "zeros", ".entry_beta.weight"),
-            ("eshift_bias", "f32[C]", "zeros", ".entry_beta.bias"),
-            ("mix_w", "f32[C, CD]", "zeros", ".input_mix.weight"),
-            ("mix_bias", "f32[C]", "zeros", ".input_mix.bias"),
-            ("exit_w", "f32[C, CD]", "zeros", ".exit_gate.weight"),
-            ("exit_bias", "f32[C]", "zeros", ".exit_gate.bias"),
-        ],
-        "loop_seam",
-    );
-    add(
-        &[
-            ("su_w", "f32[C, C]", std, ".proj.weight"),
-            ("su_bias", "f32[C]", "zeros", ".proj.bias"),
-            ("alpha_bias", "f32[C]", "zeros", ".base_alpha_raw"),
-        ],
-        "state_update",
-    );
-    add(&[("normf_w", "f32[C]", "ones", "norm_f.weight")], "");
     if !c.tied {
-        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+        params.extend(table(HEAD_PARAM));
     }
     let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
     s += &adapted_block("Dory2", &params, &adapters);

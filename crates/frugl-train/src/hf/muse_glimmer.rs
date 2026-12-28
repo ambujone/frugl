@@ -17,6 +17,7 @@
 //! the program names the tensors as the whole model does.
 
 use super::gemma3::{count, positive};
+use super::table;
 use super::{LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped};
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -256,46 +257,25 @@ fn write(c: &Config, o: &NewOptions) -> String {
     }
     s += "\n";
 
-    let std = "normal(0.02)";
-    let model = |w: &str| format!("\"model.language_model.{w}.weight\"");
-    let layer = |w: &str| model(&format!("layers.{{}}.{w}"));
-    let params: Vec<(&str, &str, &str, String)> = vec![
-        ("wte", "f32[V, C]", std, model("embed_tokens")),
-        ("attn_norm", "f32[L, C]", "zeros", layer("input_layernorm")),
-        ("q_w", "f32[L, QC, C]", std, layer("self_attn.q_proj")),
-        ("k_w", "f32[L, KC, C]", std, layer("self_attn.k_proj")),
-        ("v_w", "f32[L, KC, C]", std, layer("self_attn.v_proj")),
-        (
-            "out_gate_w",
-            "f32[L, QC, C]",
-            std,
-            layer("self_attn.gate_proj"),
-        ),
-        ("o_w", "f32[L, C, QC]", std, layer("self_attn.o_proj")),
-        (
-            "attn_out_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("post_attention_layernorm"),
-        ),
-        (
-            "mlp_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("pre_feedforward_layernorm"),
-        ),
-        ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj")),
-        ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj")),
-        ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj")),
-        (
-            "mlp_out_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("post_feedforward_layernorm"),
-        ),
-        ("norm_w", "f32[C]", "ones", model("norm")),
-        ("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()),
-    ];
+    let params = table(
+        "
+wte | f32[V, C] | std | model.language_model.embed_tokens.weight
+attn_norm | f32[L, C] | zeros | model.language_model.layers.{}.input_layernorm.weight
+q_w | f32[L, QC, C] | std | model.language_model.layers.{}.self_attn.q_proj.weight
+k_w | f32[L, KC, C] | std | model.language_model.layers.{}.self_attn.k_proj.weight
+v_w | f32[L, KC, C] | std | model.language_model.layers.{}.self_attn.v_proj.weight
+out_gate_w | f32[L, QC, C] | std | model.language_model.layers.{}.self_attn.gate_proj.weight
+o_w | f32[L, C, QC] | std | model.language_model.layers.{}.self_attn.o_proj.weight
+attn_out_norm | f32[L, C] | zeros | model.language_model.layers.{}.post_attention_layernorm.weight
+mlp_norm | f32[L, C] | zeros | model.language_model.layers.{}.pre_feedforward_layernorm.weight
+gate_w | f32[L, H, C] | std | model.language_model.layers.{}.mlp.gate_proj.weight
+up_w | f32[L, H, C] | std | model.language_model.layers.{}.mlp.up_proj.weight
+down_w | f32[L, C, H] | std | model.language_model.layers.{}.mlp.down_proj.weight
+mlp_out_norm | f32[L, C] | zeros | model.language_model.layers.{}.post_feedforward_layernorm.weight
+norm_w | f32[C] | ones | model.language_model.norm.weight
+lm_head | f32[V, C] | std | lm_head.weight
+",
+    );
     s += &adapted_block("MuseGlimmer", &params, &adapters);
 
     // Linear layer `t` of layer l on `x`.

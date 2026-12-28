@@ -20,6 +20,7 @@
 //! layers with those sizes.
 
 use super::gemma3::{count, flag, full_layers, positive};
+use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
     grouped, lora_consts, lora_rate,
@@ -604,207 +605,109 @@ fn adapters(adapted: &[(Adapted, u64)]) -> Vec<Adapted> {
     adapted.iter().map(|a| a.0).collect()
 }
 
-/// The params of the model: the name, the type, the initializer and the
-/// tensor of each.
-fn model(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> {
-    let std = "normal(0.02)";
-    let whole = |w: &str| format!("\"model.{w}\"");
-    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
-    let mut params = vec![("wte", "f32[V, C]", std, whole("embed_tokens.weight"))];
+/// The params of the model.
+fn model(c: &Config) -> Vec<Param> {
+    let mut params = table("wte | f32[V, C] | std | model.embed_tokens.weight");
     if c.side > 0 {
-        params.extend([
-            (
-                "ple",
-                "f32[V, L * P]",
-                std,
-                whole("embed_tokens_per_layer.weight"),
-            ),
-            (
-                "ple_w",
-                "f32[L * P, C]",
-                std,
-                whole("per_layer_model_projection.weight"),
-            ),
-            (
-                "ple_norm",
-                "f32[P]",
-                "ones",
-                whole("per_layer_projection_norm.weight"),
-            ),
-        ]);
+        params.extend(table(
+            "
+ple      | f32[V, L * P] | std  | model.embed_tokens_per_layer.weight
+ple_w    | f32[L * P, C] | std  | model.per_layer_model_projection.weight
+ple_norm | f32[P]        | ones | model.per_layer_projection_norm.weight
+",
+        ));
     }
-    params.push((
-        "attn_norm",
-        "f32[L, C]",
-        "ones",
-        layer("input_layernorm.weight"),
-    ));
-    for full in [false, true] {
-        let names = match full {
-            false => ATTENTION,
-            true => FULL_ATTENTION,
-        };
-        let all = c.layers(full, c.full.len());
-        let own = c.layers(full, c.shared);
-        for ((name, ty), tensor) in names.into_iter().zip(ATTENTION_TENSORS) {
-            if name == "full_v_w" && c.joined {
-                continue;
-            }
-            let key = tensor.starts_with(['k', 'v']);
-            let layers = if key { &own } else { &all };
-            let init = if tensor.ends_with("norm") {
-                "ones"
-            } else {
-                std
-            };
-            let from = format!("\"model.layers.{{{layers}}}.self_attn.{tensor}.weight\"");
-            params.push((name, ty, init, from));
-        }
-    }
-    params.push((
-        "attn_out_norm",
-        "f32[L, C]",
-        "ones",
-        layer("post_attention_layernorm.weight"),
-    ));
-    params.push((
-        "mlp_norm",
-        "f32[L, C]",
-        "ones",
-        layer("pre_feedforward_layernorm.weight"),
-    ));
     let (n, shared) = (c.full.len(), c.shared);
-    let mlps = match c.wide() {
-        true => vec![
-            (NARROW_MLP, format!("0..{shared}")),
-            (WIDE_MLP, format!("{shared}..{n}")),
+    params.extend(on_layers(
+        table(
+            "
+attn_norm     | f32[L, C]       | ones | model.layers.{}.input_layernorm.weight
+q_w           | f32[LS, QC, C]  | std  | model.layers.{sliding_all}.self_attn.q_proj.weight
+k_w           | f32[KS, KC, C]  | std  | model.layers.{sliding_own}.self_attn.k_proj.weight
+v_w           | f32[KS, KC, C]  | std  | model.layers.{sliding_own}.self_attn.v_proj.weight
+q_norm        | f32[LS, HS]     | ones | model.layers.{sliding_all}.self_attn.q_norm.weight
+k_norm        | f32[KS, HS]     | ones | model.layers.{sliding_own}.self_attn.k_norm.weight
+o_w           | f32[LS, C, QC]  | std  | model.layers.{sliding_all}.self_attn.o_proj.weight
+full_q_w      | f32[LF, FQC, C] | std  | model.layers.{full_all}.self_attn.q_proj.weight
+full_k_w      | f32[KF, FKC, C] | std  | model.layers.{full_own}.self_attn.k_proj.weight
+full_v_w      | f32[KF, FKC, C] | std  | model.layers.{full_own}.self_attn.v_proj.weight
+full_q_norm   | f32[LF, FHS]    | ones | model.layers.{full_all}.self_attn.q_norm.weight
+full_k_norm   | f32[KF, FHS]    | ones | model.layers.{full_own}.self_attn.k_norm.weight
+full_o_w      | f32[LF, C, FQC] | std  | model.layers.{full_all}.self_attn.o_proj.weight
+attn_out_norm | f32[L, C]       | ones | model.layers.{}.post_attention_layernorm.weight
+mlp_norm      | f32[L, C]       | ones | model.layers.{}.pre_feedforward_layernorm.weight
+",
+        ),
+        &[
+            ("sliding_all", &c.layers(false, n)),
+            ("sliding_own", &c.layers(false, shared)),
+            ("full_all", &c.layers(true, n)),
+            ("full_own", &c.layers(true, shared)),
         ],
-        false => vec![(MLP, String::new())],
-    };
-    for (names, layers) in mlps {
-        for ((name, ty), tensor) in names.into_iter().zip(["gate_proj", "up_proj", "down_proj"]) {
-            let from = format!("\"model.layers.{{{layers}}}.mlp.{tensor}.weight\"");
-            params.push((name, ty, std, from));
-        }
-    }
-    params.push((
-        "mlp_out_norm",
-        "f32[L, C]",
-        "ones",
-        layer("post_feedforward_layernorm.weight"),
+    ));
+    params.retain(|p| !(c.joined && p.0 == "full_v_w"));
+    params.extend(match c.wide() {
+        true => on_layers(
+            table(
+                "
+gate_w      | f32[LN, H, C]  | std | model.layers.{narrow}.mlp.gate_proj.weight
+up_w        | f32[LN, H, C]  | std | model.layers.{narrow}.mlp.up_proj.weight
+down_w      | f32[LN, C, H]  | std | model.layers.{narrow}.mlp.down_proj.weight
+wide_gate_w | f32[LW, WH, C] | std | model.layers.{wide}.mlp.gate_proj.weight
+wide_up_w   | f32[LW, WH, C] | std | model.layers.{wide}.mlp.up_proj.weight
+wide_down_w | f32[LW, C, WH] | std | model.layers.{wide}.mlp.down_proj.weight
+",
+            ),
+            &[
+                ("narrow", &format!("0..{shared}")),
+                ("wide", &format!("{shared}..{n}")),
+            ],
+        ),
+        false => table(
+            "
+gate_w | f32[L, H, C] | std | model.layers.{}.mlp.gate_proj.weight
+up_w   | f32[L, H, C] | std | model.layers.{}.mlp.up_proj.weight
+down_w | f32[L, C, H] | std | model.layers.{}.mlp.down_proj.weight
+",
+        ),
+    });
+    params.extend(table(
+        "mlp_out_norm | f32[L, C] | ones | model.layers.{}.post_feedforward_layernorm.weight",
     ));
     if c.side > 0 {
-        params.extend([
-            (
-                "ple_gate_w",
-                "f32[L, P, C]",
-                std,
-                layer("per_layer_input_gate.weight"),
-            ),
-            (
-                "ple_out_w",
-                "f32[L, C, P]",
-                std,
-                layer("per_layer_projection.weight"),
-            ),
-            (
-                "ple_out_norm",
-                "f32[L, C]",
-                "ones",
-                layer("post_per_layer_input_norm.weight"),
-            ),
-        ]);
+        params.extend(table(
+            "
+ple_gate_w   | f32[L, P, C] | std  | model.layers.{}.per_layer_input_gate.weight
+ple_out_w    | f32[L, C, P] | std  | model.layers.{}.per_layer_projection.weight
+ple_out_norm | f32[L, C]    | ones | model.layers.{}.post_per_layer_input_norm.weight
+",
+        ));
     }
     if c.experts.is_some() {
-        let norm = |w: &str| layer(&format!("{w}.weight"));
-        params.extend([
-            (
-                "mlp_part_norm",
-                "f32[L, C]",
-                "ones",
-                norm("post_feedforward_layernorm_1"),
-            ),
-            (
-                "expert_norm",
-                "f32[L, C]",
-                "ones",
-                norm("pre_feedforward_layernorm_2"),
-            ),
-            (
-                "expert_out_norm",
-                "f32[L, C]",
-                "ones",
-                norm("post_feedforward_layernorm_2"),
-            ),
-            ("router_scale", "f32[L, C]", "ones", layer("router.scale")),
-            ("router_w", "f32[L, E, C]", std, norm("router.proj")),
-            (
-                "expert_scale",
-                "f32[L, E]",
-                "ones",
-                layer("router.per_expert_scale"),
-            ),
-            (
-                "expert_gate_up_w",
-                "f32[L, E, 2 * EH, C]",
-                std,
-                layer("experts.gate_up_proj"),
-            ),
-            (
-                "expert_down_w",
-                "f32[L, E, C, EH]",
-                std,
-                layer("experts.down_proj"),
-            ),
-        ]);
+        params.extend(table(
+            "
+mlp_part_norm    | f32[L, C]            | ones | model.layers.{}.post_feedforward_layernorm_1.weight
+expert_norm      | f32[L, C]            | ones | model.layers.{}.pre_feedforward_layernorm_2.weight
+expert_out_norm  | f32[L, C]            | ones | model.layers.{}.post_feedforward_layernorm_2.weight
+router_scale     | f32[L, C]            | ones | model.layers.{}.router.scale
+router_w         | f32[L, E, C]         | std  | model.layers.{}.router.proj.weight
+expert_scale     | f32[L, E]            | ones | model.layers.{}.router.per_expert_scale
+expert_gate_up_w | f32[L, E, 2 * EH, C] | std  | model.layers.{}.experts.gate_up_proj
+expert_down_w    | f32[L, E, C, EH]     | std  | model.layers.{}.experts.down_proj
+",
+        ));
     }
-    params.extend([
-        ("layer_scale", "f32[L, 1]", "ones", layer("layer_scalar")),
-        ("norm_w", "f32[C]", "ones", whole("norm.weight")),
-    ]);
+    params.extend(table(
+        "
+layer_scale | f32[L, 1] | ones | model.layers.{}.layer_scalar
+norm_w      | f32[C]    | ones | model.norm.weight
+",
+    ));
     if !c.tied {
-        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+        params.extend(table(HEAD_PARAM));
     }
     params
 }
-
-/// The params of attention and their types, in the order of
-/// [`ATTENTION_TENSORS`].
-const ATTENTION: [(&str, &str); 6] = [
-    ("q_w", "f32[LS, QC, C]"),
-    ("k_w", "f32[KS, KC, C]"),
-    ("v_w", "f32[KS, KC, C]"),
-    ("q_norm", "f32[LS, HS]"),
-    ("k_norm", "f32[KS, HS]"),
-    ("o_w", "f32[LS, C, QC]"),
-];
-const FULL_ATTENTION: [(&str, &str); 6] = [
-    ("full_q_w", "f32[LF, FQC, C]"),
-    ("full_k_w", "f32[KF, FKC, C]"),
-    ("full_v_w", "f32[KF, FKC, C]"),
-    ("full_q_norm", "f32[LF, FHS]"),
-    ("full_k_norm", "f32[KF, FHS]"),
-    ("full_o_w", "f32[LF, C, FQC]"),
-];
-const ATTENTION_TENSORS: [&str; 6] = ["q_proj", "k_proj", "v_proj", "q_norm", "k_norm", "o_proj"];
-
-/// The params of the MLP and their types: of all layers, or of those with
-/// their own keys and of the others.
-const MLP: [(&str, &str); 3] = [
-    ("gate_w", "f32[L, H, C]"),
-    ("up_w", "f32[L, H, C]"),
-    ("down_w", "f32[L, C, H]"),
-];
-const NARROW_MLP: [(&str, &str); 3] = [
-    ("gate_w", "f32[LN, H, C]"),
-    ("up_w", "f32[LN, H, C]"),
-    ("down_w", "f32[LN, C, H]"),
-];
-const WIDE_MLP: [(&str, &str); 3] = [
-    ("wide_gate_w", "f32[LW, WH, C]"),
-    ("wide_up_w", "f32[LW, WH, C]"),
-    ("wide_down_w", "f32[LW, C, WH]"),
-];
 
 /// The functions that `forward` calls, with LoRA on the linear layers
 /// `adapters`.

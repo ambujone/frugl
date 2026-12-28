@@ -9,6 +9,7 @@
 
 use super::gemma3::{count, flag, positive};
 use super::{LORA_FN, NewOptions, WeightFiles, adapted_block, comment, grouped, linear};
+use super::{Param, on_layers, table};
 use super::{lora_consts, lora_term, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
 use crate::quantized::{self, Reads};
@@ -388,203 +389,52 @@ fn forward(m: Zaya, idx: i32[B, T]) -> f32[B, T, V] {
 }
 
 /// The params, each with its type, how it starts and its tensor.
-fn params(layers: u64) -> Vec<(&'static str, &'static str, &'static str, String)> {
-    const STD: &str = "normal(0.02)";
-    const LAYER: [(&str, &str, &str, &str); 32] = [
-        ("attn_norm", "f32[L, C]", "ones", "input_layernorm.weight"),
-        (
-            "q_w",
-            "f32[L, QC, C]",
-            STD,
-            "self_attn.qkv_proj.q_proj.weight",
+fn params(layers: u64) -> Vec<Param> {
+    // The first layer has no state to keep.
+    let kept = format!("1..{layers}");
+    on_layers(
+        table(
+            "
+wte | f32[V, C] | std | model.embed_tokens.weight
+in_scale | f32[C] | ones | model.input_hidden_states_scale
+in_bias | f32[C] | zeros | model.input_hidden_states_bias
+attn_norm | f32[L, C] | ones | model.layers.{}.input_layernorm.weight
+q_w | f32[L, QC, C] | std | model.layers.{}.self_attn.qkv_proj.q_proj.weight
+k_w | f32[L, KC, C] | std | model.layers.{}.self_attn.qkv_proj.k_proj.weight
+v_w | f32[L, KC / 2, C] | std | model.layers.{}.self_attn.qkv_proj.v_proj_current.weight
+v_past_w | f32[L, KC / 2, C] | std | model.layers.{}.self_attn.qkv_proj.v_proj_delayed.weight
+conv_w | f32[L, QC + KC, 1, 2] | std | model.layers.{}.self_attn.qkv_proj.conv_qk_depthwise.weight
+conv_bias | f32[L, QC + KC] | zeros | model.layers.{}.self_attn.qkv_proj.conv_qk_depthwise.bias
+mix_w | f32[L, QC + KC, HS, 2] | std | model.layers.{}.self_attn.qkv_proj.conv_qk_grouped.weight
+mix_bias | f32[L, QC + KC] | zeros | model.layers.{}.self_attn.qkv_proj.conv_qk_grouped.bias
+temp | f32[L, NKV] | ones | model.layers.{}.self_attn.qk_norm.temp
+o_w | f32[L, C, QC] | std | model.layers.{}.self_attn.o_proj.weight
+attn_scale | f32[L, C] | ones | model.layers.{}.post_attention_residual_scale.hidden_states_scale
+attn_bias | f32[L, C] | zeros | model.layers.{}.post_attention_residual_scale.hidden_states_bias
+attn_skip_scale | f32[L, C] | ones | model.layers.{}.post_attention_residual_scale.residual_scale
+attn_skip_bias | f32[L, C] | zeros | model.layers.{}.post_attention_residual_scale.residual_bias
+mlp_norm | f32[L, C] | ones | model.layers.{}.post_attention_layernorm.weight
+router_in_w | f32[L, RC, C] | std | model.layers.{}.mlp.gate.down_proj.weight
+router_in_bias | f32[L, RC] | zeros | model.layers.{}.mlp.gate.down_proj.bias
+router_norm | f32[L, RC] | ones | model.layers.{}.mlp.gate.router_mlp.norm.weight
+router_1_w | f32[L, RC, RC] | std | model.layers.{}.mlp.gate.router_mlp.fc1.weight
+router_1_bias | f32[L, RC] | zeros | model.layers.{}.mlp.gate.router_mlp.fc1.bias
+router_2_w | f32[L, RC, RC] | std | model.layers.{}.mlp.gate.router_mlp.fc2.weight
+router_2_bias | f32[L, RC] | zeros | model.layers.{}.mlp.gate.router_mlp.fc2.bias
+router_out_w | f32[L, E + 1, RC] | std | model.layers.{}.mlp.gate.router_mlp.out_proj.weight
+router_bias | f32[L, E + 1] | zeros | model.layers.{}.mlp.gate.balancing_biases
+expert_gate_up_w | f32[L, E, 2 * EH, C] | std | model.layers.{}.mlp.experts.gate_up_proj
+expert_down_w | f32[L, E, C, EH] | std | model.layers.{}.mlp.experts.down_proj
+mlp_scale | f32[L, C] | ones | model.layers.{}.post_mlp_residual_scale.hidden_states_scale
+mlp_bias | f32[L, C] | zeros | model.layers.{}.post_mlp_residual_scale.hidden_states_bias
+mlp_skip_scale | f32[L, C] | ones | model.layers.{}.post_mlp_residual_scale.residual_scale
+mlp_skip_bias | f32[L, C] | zeros | model.layers.{}.post_mlp_residual_scale.residual_bias
+router_keep | f32[L - 1, RC] | ones | model.layers.{kept}.mlp.gate.router_states_scale
+norm_w | f32[C] | ones | model.norm.weight
+",
         ),
-        (
-            "k_w",
-            "f32[L, KC, C]",
-            STD,
-            "self_attn.qkv_proj.k_proj.weight",
-        ),
-        (
-            "v_w",
-            "f32[L, KC / 2, C]",
-            STD,
-            "self_attn.qkv_proj.v_proj_current.weight",
-        ),
-        (
-            "v_past_w",
-            "f32[L, KC / 2, C]",
-            STD,
-            "self_attn.qkv_proj.v_proj_delayed.weight",
-        ),
-        (
-            "conv_w",
-            "f32[L, QC + KC, 1, 2]",
-            STD,
-            "self_attn.qkv_proj.conv_qk_depthwise.weight",
-        ),
-        (
-            "conv_bias",
-            "f32[L, QC + KC]",
-            "zeros",
-            "self_attn.qkv_proj.conv_qk_depthwise.bias",
-        ),
-        (
-            "mix_w",
-            "f32[L, QC + KC, HS, 2]",
-            STD,
-            "self_attn.qkv_proj.conv_qk_grouped.weight",
-        ),
-        (
-            "mix_bias",
-            "f32[L, QC + KC]",
-            "zeros",
-            "self_attn.qkv_proj.conv_qk_grouped.bias",
-        ),
-        ("temp", "f32[L, NKV]", "ones", "self_attn.qk_norm.temp"),
-        ("o_w", "f32[L, C, QC]", STD, "self_attn.o_proj.weight"),
-        (
-            "attn_scale",
-            "f32[L, C]",
-            "ones",
-            "post_attention_residual_scale.hidden_states_scale",
-        ),
-        (
-            "attn_bias",
-            "f32[L, C]",
-            "zeros",
-            "post_attention_residual_scale.hidden_states_bias",
-        ),
-        (
-            "attn_skip_scale",
-            "f32[L, C]",
-            "ones",
-            "post_attention_residual_scale.residual_scale",
-        ),
-        (
-            "attn_skip_bias",
-            "f32[L, C]",
-            "zeros",
-            "post_attention_residual_scale.residual_bias",
-        ),
-        (
-            "mlp_norm",
-            "f32[L, C]",
-            "ones",
-            "post_attention_layernorm.weight",
-        ),
-        (
-            "router_in_w",
-            "f32[L, RC, C]",
-            STD,
-            "mlp.gate.down_proj.weight",
-        ),
-        (
-            "router_in_bias",
-            "f32[L, RC]",
-            "zeros",
-            "mlp.gate.down_proj.bias",
-        ),
-        (
-            "router_norm",
-            "f32[L, RC]",
-            "ones",
-            "mlp.gate.router_mlp.norm.weight",
-        ),
-        (
-            "router_1_w",
-            "f32[L, RC, RC]",
-            STD,
-            "mlp.gate.router_mlp.fc1.weight",
-        ),
-        (
-            "router_1_bias",
-            "f32[L, RC]",
-            "zeros",
-            "mlp.gate.router_mlp.fc1.bias",
-        ),
-        (
-            "router_2_w",
-            "f32[L, RC, RC]",
-            STD,
-            "mlp.gate.router_mlp.fc2.weight",
-        ),
-        (
-            "router_2_bias",
-            "f32[L, RC]",
-            "zeros",
-            "mlp.gate.router_mlp.fc2.bias",
-        ),
-        (
-            "router_out_w",
-            "f32[L, E + 1, RC]",
-            STD,
-            "mlp.gate.router_mlp.out_proj.weight",
-        ),
-        (
-            "router_bias",
-            "f32[L, E + 1]",
-            "zeros",
-            "mlp.gate.balancing_biases",
-        ),
-        (
-            "expert_gate_up_w",
-            "f32[L, E, 2 * EH, C]",
-            STD,
-            "mlp.experts.gate_up_proj",
-        ),
-        (
-            "expert_down_w",
-            "f32[L, E, C, EH]",
-            STD,
-            "mlp.experts.down_proj",
-        ),
-        (
-            "mlp_scale",
-            "f32[L, C]",
-            "ones",
-            "post_mlp_residual_scale.hidden_states_scale",
-        ),
-        (
-            "mlp_bias",
-            "f32[L, C]",
-            "zeros",
-            "post_mlp_residual_scale.hidden_states_bias",
-        ),
-        (
-            "mlp_skip_scale",
-            "f32[L, C]",
-            "ones",
-            "post_mlp_residual_scale.residual_scale",
-        ),
-        (
-            "mlp_skip_bias",
-            "f32[L, C]",
-            "zeros",
-            "post_mlp_residual_scale.residual_bias",
-        ),
-        (
-            "router_keep",
-            "f32[L - 1, RC]",
-            "ones",
-            "mlp.gate.router_states_scale",
-        ),
-    ];
-    let one = |name, ty, init, tensor: &str| (name, ty, init, format!("\"model.{tensor}\""));
-    let mut all = vec![
-        one("wte", "f32[V, C]", STD, "embed_tokens.weight"),
-        one("in_scale", "f32[C]", "ones", "input_hidden_states_scale"),
-        one("in_bias", "f32[C]", "zeros", "input_hidden_states_bias"),
-    ];
-    all.extend(LAYER.map(|(name, ty, init, tensor)| {
-        // The first layer has no state to keep.
-        let at = match name {
-            "router_keep" => format!("{{1..{layers}}}"),
-            _ => "{}".into(),
-        };
-        one(name, ty, init, &format!("layers.{at}.{tensor}"))
-    }));
-    all.push(one("norm_w", "f32[C]", "ones", "norm.weight"));
-    all
+        &[("kept", &kept)],
+    )
 }
 
 #[cfg(test)]

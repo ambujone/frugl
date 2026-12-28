@@ -24,6 +24,7 @@
 
 use super::gemma3::{count, flag, positive};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped};
+use super::{Param, on_layers, table};
 use super::{list, lora_consts, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
 
@@ -301,185 +302,77 @@ fn adapted(lora: &Lora) -> Vec<(&'static str, &'static str, &'static str, &'stat
 }
 
 /// The params, each with its type, how it starts and its tensor.
-fn params(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> {
-    let (std, model) = ("normal(0.02)", "model.llm.");
-    let one = |w: &str| format!("\"{model}{w}\"");
-    let at = |layers: String, w: &str| format!("\"{model}layers.{{{layers}}}.{w}\"");
-    let each = |w: &str| at(String::new(), w);
-    let sliding = |w: &str| at(list(c.of(false)), w);
-    let full = |w: &str| at(list(c.of(true)), w);
-    let core = |w: &str| at(list(c.core.clone()), w);
-    let outer = |w: &str| at(list((0..c.layers).filter(|l| !c.core.contains(l))), w);
+fn params(c: &Config) -> Vec<Param> {
     // The file counts these queries from the second layer.
-    let asks = |full| {
-        let layers = c.of(full).filter(|&l| l > 0).map(|l| l - 1);
-        one(&format!("attn_res.attn_queries.{{{}}}", list(layers)))
-    };
-    let mut all = vec![
-        ("wte", "f32[V, C]", std, one("embed.weight")),
-        ("embed_norm", "f32[C]", "ones", one("embed_norm.weight")),
-        ("q_w", "f32[L, QC, C]", std, each("attn.wq_du.weight")),
-        ("k_w", "f32[L, KC, C]", std, each("attn.wk_dv.weight")),
-        ("v_w", "f32[L, KC, C]", std, each("attn.wv_dv.weight")),
-        ("o_w", "f32[L, C, QC]", std, each("attn.wo_ud.weight")),
-        (
-            "out_gate_w",
-            "f32[L, QC, C]",
-            std,
-            each("attn.gate_attn.weight"),
+    let asks = |full| list(c.of(full).filter(|&l| l > 0).map(|l| l - 1));
+    on_layers(
+        table(
+            "
+wte | f32[V, C] | std | model.llm.embed.weight
+embed_norm | f32[C] | ones | model.llm.embed_norm.weight
+q_w | f32[L, QC, C] | std | model.llm.layers.{}.attn.wq_du.weight
+k_w | f32[L, KC, C] | std | model.llm.layers.{}.attn.wk_dv.weight
+v_w | f32[L, KC, C] | std | model.llm.layers.{}.attn.wv_dv.weight
+o_w | f32[L, C, QC] | std | model.llm.layers.{}.attn.wo_ud.weight
+out_gate_w | f32[L, QC, C] | std | model.llm.layers.{}.attn.gate_attn.weight
+rel_w | f32[L, NH * REL, C] | std | model.llm.layers.{}.attn.wr_du.weight
+rel_bank | f32[L, REL, WINDOW] | std | model.llm.layers.{}.attn.rel_logits_proj.proj
+sink_w | f32[L, NH, C] | std | model.llm.layers.{}.attn.attn_sink_proj.weight
+q_scale | f32[L, NH, HS] | ones | model.llm.layers.{}.attn.q_l2_clip.scale
+rel_scale | f32[L, NH, REL] | ones | model.llm.layers.{}.attn.rel_l2_clip.scale
+k_conv | f32[LS, KC, 1, K] | std | model.llm.layers.{sliding}.attn.k_sconv.weight
+v_conv | f32[LS, KC, 1, K] | std | model.llm.layers.{sliding}.attn.v_sconv.weight
+k_dyn_conv | f32[LF, K, KC] | std | model.llm.layers.{full}.attn.k_sconv.static_w
+v_dyn_conv | f32[LF, K, KC] | std | model.llm.layers.{full}.attn.v_sconv.static_w
+k_dyn_w | f32[LF, NKV * K, C] | std | model.llm.layers.{full}.attn.k_sconv.weight_proj
+v_dyn_w | f32[LF, NKV * K, C] | std | model.llm.layers.{full}.attn.v_sconv.weight_proj
+attn_conv | f32[L, C, 1, K] | std | model.llm.layers.{}.attn_sconv.weight
+mlp_conv | f32[L, C, 1, K] | std | model.llm.layers.{}.mlp_sconv.weight
+in_norm | f32[LS, C] | ones | model.llm.layers.{sliding}.attn_norm.weight
+q_in_norm | f32[LF, C] | ones | model.llm.layers.{full}.q_input_norm.weight
+k_in_norm | f32[LF, C] | ones | model.llm.layers.{full}.k_input_norm.weight
+v_in_norm | f32[LF, C] | ones | model.llm.layers.{full}.v_input_norm.weight
+mlp_norm | f32[L, C] | ones | model.llm.layers.{}.mlp_norm.weight
+in_ask | f32[LS - 1, C] | std | model.llm.attn_res.attn_queries.{sliding_asks}
+full_ask | f32[LF, 3, C] | std | model.llm.attn_res.attn_queries.{full_asks}
+mlp_ask | f32[L, C] | std | model.llm.attn_res.mlp_queries.{}
+last_ask | f32[C] | std | model.llm.attn_res.output_query
+pass_ask | f32[2 * LC, C] | std | model.llm.middle_cycle_cross_pass_queries
+pass_kv_ask | f32[2 * LC, C] | std | model.llm.middle_cycle_cross_pass_kv_queries
+msg_q_down | f32[LC, RG, 2 * C] | std | model.llm.layers.{core}.controllers.attn.down_weight
+msg_q_keep | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.attn.forget_weight
+msg_q_gain | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.attn.gain_weight
+msg_k_down | f32[LC, RG, 2 * C] | std | model.llm.layers.{core}.controllers.k.down_weight
+msg_k_keep | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.k.forget_weight
+msg_k_gain | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.k.gain_weight
+msg_v_down | f32[LC, RG, 2 * C] | std | model.llm.layers.{core}.controllers.v.down_weight
+msg_v_keep | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.v.forget_weight
+msg_v_gain | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.v.gain_weight
+msg_mlp_down | f32[LC, RG, 2 * C] | std | model.llm.layers.{core}.controllers.mlp.down_weight
+msg_mlp_keep | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.mlp.forget_weight
+msg_mlp_gain | f32[LC, C, RG] | zeros | model.llm.layers.{core}.controllers.mlp.gain_weight
+router_w | f32[L, E, C] | std | model.llm.layers.{}.mlp.gate.weight
+router_bias | f32[L, E] | zeros | model.llm.layers.{}.mlp.gate.bias
+outer_gate_up_w | f32[L - LC, E, 2 * H, C] | std | model.llm.layers.{outer}.mlp.experts.w13_weight
+outer_down_w | f32[L - LC, E, C, H] | std | model.llm.layers.{outer}.mlp.experts.w2_weight
+core_gate_up_w | f32[LC, E, 2 * H, C] | std | model.llm.layers.{core}.mlp.experts.w13_weight
+core_down_w | f32[LC, E, C, H] | std | model.llm.layers.{core}.mlp.experts.w2_weight
+last_norm | f32[C] | ones | model.llm.norm.weight
+lm_head | f32[V, C] | std | model.llm.unembed.weight
+",
         ),
-        (
-            "rel_w",
-            "f32[L, NH * REL, C]",
-            std,
-            each("attn.wr_du.weight"),
-        ),
-        (
-            "rel_bank",
-            "f32[L, REL, WINDOW]",
-            std,
-            each("attn.rel_logits_proj.proj"),
-        ),
-        (
-            "sink_w",
-            "f32[L, NH, C]",
-            std,
-            each("attn.attn_sink_proj.weight"),
-        ),
-        (
-            "q_scale",
-            "f32[L, NH, HS]",
-            "ones",
-            each("attn.q_l2_clip.scale"),
-        ),
-        (
-            "rel_scale",
-            "f32[L, NH, REL]",
-            "ones",
-            each("attn.rel_l2_clip.scale"),
-        ),
-        (
-            "k_conv",
-            "f32[LS, KC, 1, K]",
-            std,
-            sliding("attn.k_sconv.weight"),
-        ),
-        (
-            "v_conv",
-            "f32[LS, KC, 1, K]",
-            std,
-            sliding("attn.v_sconv.weight"),
-        ),
-        (
-            "k_dyn_conv",
-            "f32[LF, K, KC]",
-            std,
-            full("attn.k_sconv.static_w"),
-        ),
-        (
-            "v_dyn_conv",
-            "f32[LF, K, KC]",
-            std,
-            full("attn.v_sconv.static_w"),
-        ),
-        (
-            "k_dyn_w",
-            "f32[LF, NKV * K, C]",
-            std,
-            full("attn.k_sconv.weight_proj"),
-        ),
-        (
-            "v_dyn_w",
-            "f32[LF, NKV * K, C]",
-            std,
-            full("attn.v_sconv.weight_proj"),
-        ),
-        (
-            "attn_conv",
-            "f32[L, C, 1, K]",
-            std,
-            each("attn_sconv.weight"),
-        ),
-        ("mlp_conv", "f32[L, C, 1, K]", std, each("mlp_sconv.weight")),
-        ("in_norm", "f32[LS, C]", "ones", sliding("attn_norm.weight")),
-        (
-            "q_in_norm",
-            "f32[LF, C]",
-            "ones",
-            full("q_input_norm.weight"),
-        ),
-        (
-            "k_in_norm",
-            "f32[LF, C]",
-            "ones",
-            full("k_input_norm.weight"),
-        ),
-        (
-            "v_in_norm",
-            "f32[LF, C]",
-            "ones",
-            full("v_input_norm.weight"),
-        ),
-        ("mlp_norm", "f32[L, C]", "ones", each("mlp_norm.weight")),
-        ("in_ask", "f32[LS - 1, C]", std, asks(false)),
-        ("full_ask", "f32[LF, 3, C]", std, asks(true)),
-        ("mlp_ask", "f32[L, C]", std, one("attn_res.mlp_queries.{}")),
-        ("last_ask", "f32[C]", std, one("attn_res.output_query")),
-        (
-            "pass_ask",
-            "f32[2 * LC, C]",
-            std,
-            one("middle_cycle_cross_pass_queries"),
-        ),
-        (
-            "pass_kv_ask",
-            "f32[2 * LC, C]",
-            std,
-            one("middle_cycle_cross_pass_kv_queries"),
-        ),
-    ];
-    for [down, keep, gain, of] in [
-        ["msg_q_down", "msg_q_keep", "msg_q_gain", "attn"],
-        ["msg_k_down", "msg_k_keep", "msg_k_gain", "k"],
-        ["msg_v_down", "msg_v_keep", "msg_v_gain", "v"],
-        ["msg_mlp_down", "msg_mlp_keep", "msg_mlp_gain", "mlp"],
-    ] {
-        let tensor = |w: &str| core(&format!("controllers.{of}.{w}_weight"));
-        all.push((down, "f32[LC, RG, 2 * C]", std, tensor("down")));
-        all.push((keep, "f32[LC, C, RG]", "zeros", tensor("forget")));
-        all.push((gain, "f32[LC, C, RG]", "zeros", tensor("gain")));
-    }
-    all.extend([
-        ("router_w", "f32[L, E, C]", std, each("mlp.gate.weight")),
-        ("router_bias", "f32[L, E]", "zeros", each("mlp.gate.bias")),
-        (
-            "outer_gate_up_w",
-            "f32[L - LC, E, 2 * H, C]",
-            std,
-            outer("mlp.experts.w13_weight"),
-        ),
-        (
-            "outer_down_w",
-            "f32[L - LC, E, C, H]",
-            std,
-            outer("mlp.experts.w2_weight"),
-        ),
-        (
-            "core_gate_up_w",
-            "f32[LC, E, 2 * H, C]",
-            std,
-            core("mlp.experts.w13_weight"),
-        ),
-        (
-            "core_down_w",
-            "f32[LC, E, C, H]",
-            std,
-            core("mlp.experts.w2_weight"),
-        ),
-        ("last_norm", "f32[C]", "ones", one("norm.weight")),
-        ("lm_head", "f32[V, C]", std, one("unembed.weight")),
-    ]);
-    all
+        &[
+            ("sliding", &list(c.of(false))),
+            ("full", &list(c.of(true))),
+            ("core", &list(c.core.clone())),
+            (
+                "outer",
+                &list((0..c.layers).filter(|l| !c.core.contains(l))),
+            ),
+            ("sliding_asks", &asks(false)),
+            ("full_asks", &asks(true)),
+        ],
+    )
 }
 
 fn write(c: &Config, o: &NewOptions) -> String {

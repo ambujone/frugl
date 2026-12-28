@@ -12,6 +12,7 @@
 //! and the others are masked.
 
 use super::gemma3::{count, positive};
+use super::table;
 use super::{adapted_block, comment, refused};
 use crate::encoder::Values;
 use crate::json::Json;
@@ -258,40 +259,31 @@ impl Vision {
             self.side * self.side,
             self.theta,
         );
-        let all = |name: &str| format!("\"model.visual.{name}\"");
-        let layer = |name: &str| format!("\"model.visual.blocks.{{}}.{name}\"");
-        let params = [
-            (
-                "patch_w",
-                "f32[C, 3, F, P, P]",
-                all("patch_embed.proj.weight"),
-            ),
-            ("patch_b", "f32[C]", all("patch_embed.proj.bias")),
-            ("table", "f32[E, C]", all("pos_embed.weight")),
-            ("norm1_w", "f32[L, C]", layer("norm1.weight")),
-            ("norm1_b", "f32[L, C]", layer("norm1.bias")),
-            ("qkv_w", "f32[L, 3 * C, C]", layer("attn.qkv.weight")),
-            ("qkv_b", "f32[L, 3 * C]", layer("attn.qkv.bias")),
-            ("proj_w", "f32[L, C, C]", layer("attn.proj.weight")),
-            ("proj_b", "f32[L, C]", layer("attn.proj.bias")),
-            ("norm2_w", "f32[L, C]", layer("norm2.weight")),
-            ("norm2_b", "f32[L, C]", layer("norm2.bias")),
-            ("up_w", "f32[L, H, C]", layer("mlp.linear_fc1.weight")),
-            ("up_b", "f32[L, H]", layer("mlp.linear_fc1.bias")),
-            ("down_w", "f32[L, C, H]", layer("mlp.linear_fc2.weight")),
-            ("down_b", "f32[L, C]", layer("mlp.linear_fc2.bias")),
-            ("norm_w", "f32[C]", all("merger.norm.weight")),
-            ("norm_b", "f32[C]", all("merger.norm.bias")),
-            (
-                "join_w",
-                "f32[M * C, M * C]",
-                all("merger.linear_fc1.weight"),
-            ),
-            ("join_b", "f32[M * C]", all("merger.linear_fc1.bias")),
-            ("out_w", "f32[O, M * C]", all("merger.linear_fc2.weight")),
-            ("out_b", "f32[O]", all("merger.linear_fc2.bias")),
-        ]
-        .map(|(name, ty, from)| (name, ty, "zeros", from));
+        let params = table(
+            "
+patch_w | f32[C, 3, F, P, P] | zeros | model.visual.patch_embed.proj.weight
+patch_b | f32[C]             | zeros | model.visual.patch_embed.proj.bias
+table   | f32[E, C]          | zeros | model.visual.pos_embed.weight
+norm1_w | f32[L, C]          | zeros | model.visual.blocks.{}.norm1.weight
+norm1_b | f32[L, C]          | zeros | model.visual.blocks.{}.norm1.bias
+qkv_w   | f32[L, 3 * C, C]   | zeros | model.visual.blocks.{}.attn.qkv.weight
+qkv_b   | f32[L, 3 * C]      | zeros | model.visual.blocks.{}.attn.qkv.bias
+proj_w  | f32[L, C, C]       | zeros | model.visual.blocks.{}.attn.proj.weight
+proj_b  | f32[L, C]          | zeros | model.visual.blocks.{}.attn.proj.bias
+norm2_w | f32[L, C]          | zeros | model.visual.blocks.{}.norm2.weight
+norm2_b | f32[L, C]          | zeros | model.visual.blocks.{}.norm2.bias
+up_w    | f32[L, H, C]       | zeros | model.visual.blocks.{}.mlp.linear_fc1.weight
+up_b    | f32[L, H]          | zeros | model.visual.blocks.{}.mlp.linear_fc1.bias
+down_w  | f32[L, C, H]       | zeros | model.visual.blocks.{}.mlp.linear_fc2.weight
+down_b  | f32[L, C]          | zeros | model.visual.blocks.{}.mlp.linear_fc2.bias
+norm_w  | f32[C]             | zeros | model.visual.merger.norm.weight
+norm_b  | f32[C]             | zeros | model.visual.merger.norm.bias
+join_w  | f32[M * C, M * C]  | zeros | model.visual.merger.linear_fc1.weight
+join_b  | f32[M * C]         | zeros | model.visual.merger.linear_fc1.bias
+out_w   | f32[O, M * C]      | zeros | model.visual.merger.linear_fc2.weight
+out_b   | f32[O]             | zeros | model.visual.merger.linear_fc2.bias
+",
+        );
         s += &adapted_block("Vision", &params, &[]);
         let looks: Vec<String> = (0..n / q)
             .map(|i| format!("look(q[:, {i} * Q:{} * Q], k, v, count)", i + 1))

@@ -36,6 +36,7 @@
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
 use super::{EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
+use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{
     grouped, lora_consts, lora_rate, moe_fns, readable_weights, refused, shared_params, train_block,
 };
@@ -546,58 +547,38 @@ impl Config {
 
 /// The params of a Qwen 4 in place of the norms of a Qwen 3.5: those of its
 /// streams and of its n-grams.
-fn stream_params(s: &Streams) -> Vec<(&'static str, &'static str, &'static str, String)> {
-    let std = "normal(0.02)";
-    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
-    let grams = |w: &str| format!("\"model.layers.{}.ple.{w}\"", s.layer);
-    let end = |w: &str| format!("\"model.hyper_connection_mixer.{w}\"");
-    let (attn, mlp) = ("attn_hyper_connection", "mlp_hyper_connection");
-    let of = |part: &str, w: &str| layer(&format!("{part}.{w}"));
-    let (norm, down, up, inject) = (
-        "hc_norm.weight",
-        "input_mix_weight_down.weight",
-        "input_mix_weight_up.weight",
-        "block_inject_weight.weight",
+fn stream_params(s: &Streams) -> Vec<Param> {
+    let params = table(
+        "
+attn_norm | f32[L, S * C] | zeros | model.layers.{}.attn_hyper_connection.hc_norm.weight
+attn_mix_down_w | f32[L, SR, S * C] | std | \
+    model.layers.{}.attn_hyper_connection.input_mix_weight_down.weight
+attn_mix_up_w | f32[L, S * C, SR] | std | \
+    model.layers.{}.attn_hyper_connection.input_mix_weight_up.weight
+attn_add_w | f32[L, S, S * C] | std | \
+    model.layers.{}.attn_hyper_connection.block_inject_weight.weight
+mlp_norm | f32[L, S * C] | zeros | model.layers.{}.mlp_hyper_connection.hc_norm.weight
+mlp_mix_down_w | f32[L, SR, S * C] | std | \
+    model.layers.{}.mlp_hyper_connection.input_mix_weight_down.weight
+mlp_mix_up_w | f32[L, S * C, SR] | std | \
+    model.layers.{}.mlp_hyper_connection.input_mix_weight_up.weight
+mlp_add_w | f32[L, S, S * C] | std | model.layers.{}.mlp_hyper_connection.block_inject_weight.weight
+gram_key_w | f32[S * C, P] | std | model.layers.{grams}.ple.key_proj.weight
+gram_value_w | f32[C, P] | std | model.layers.{grams}.ple.value_proj.weight
+gram_key_norm | f32[S * C] | zeros | model.layers.{grams}.ple.norm_key.weight
+gram_norm | f32[S * C] | zeros | model.layers.{grams}.ple.norm_query.weight
+gram_conv_norm | f32[S * C] | zeros | model.layers.{grams}.ple.norm_conv.weight
+gram_conv | f32[S * C, 1, PW] | std | model.layers.{grams}.ple.conv1d.weight
+norm_w | f32[S * C] | zeros | model.hyper_connection_mixer.hc_norm.weight
+mix_down_w | f32[SR, S * C] | std | model.hyper_connection_mixer.input_mix_weight_down.weight
+mix_up_w | f32[S * C, SR] | std | model.hyper_connection_mixer.input_mix_weight_up.weight
+",
     );
-    vec![
-        ("attn_norm", "f32[L, S * C]", "zeros", of(attn, norm)),
-        ("attn_mix_down_w", "f32[L, SR, S * C]", std, of(attn, down)),
-        ("attn_mix_up_w", "f32[L, S * C, SR]", std, of(attn, up)),
-        ("attn_add_w", "f32[L, S, S * C]", std, of(attn, inject)),
-        ("mlp_norm", "f32[L, S * C]", "zeros", of(mlp, norm)),
-        ("mlp_mix_down_w", "f32[L, SR, S * C]", std, of(mlp, down)),
-        ("mlp_mix_up_w", "f32[L, S * C, SR]", std, of(mlp, up)),
-        ("mlp_add_w", "f32[L, S, S * C]", std, of(mlp, inject)),
-        ("gram_key_w", "f32[S * C, P]", std, grams("key_proj.weight")),
-        ("gram_value_w", "f32[C, P]", std, grams("value_proj.weight")),
-        (
-            "gram_key_norm",
-            "f32[S * C]",
-            "zeros",
-            grams("norm_key.weight"),
-        ),
-        (
-            "gram_norm",
-            "f32[S * C]",
-            "zeros",
-            grams("norm_query.weight"),
-        ),
-        (
-            "gram_conv_norm",
-            "f32[S * C]",
-            "zeros",
-            grams("norm_conv.weight"),
-        ),
-        (
-            "gram_conv",
-            "f32[S * C, 1, PW]",
-            std,
-            grams("conv1d.weight"),
-        ),
-        ("norm_w", "f32[S * C]", "zeros", end(norm)),
-        ("mix_down_w", "f32[SR, S * C]", std, end(down)),
-        ("mix_up_w", "f32[S * C, SR]", std, end(up)),
-    ]
+    let at = s.layer.to_string();
+    let ours = params
+        .into_iter()
+        .map(|p| (p.0, p.1, p.2, p.3.replace("{grams}", &at)));
+    ours.collect()
 }
 
 /// The functions of the streams and of the n-grams of the model `m`.
@@ -826,111 +807,77 @@ fn write(c: &Config, o: &NewOptions) -> String {
     }
     s += "\n";
 
-    let std = "normal(0.02)";
-    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
-    let (linear, attention) = (c.layers(false), c.layers(true));
-    let delta = |w: &str| format!("\"model.layers.{{{linear}}}.linear_attn.{w}\"");
-    let attn = |w: &str| format!("\"model.layers.{{{attention}}}.self_attn.{w}\"");
-    let mut params: Vec<(&str, &str, &str, String)> = vec![(
-        "wte",
-        "f32[V, C]",
-        std,
-        "\"model.embed_tokens.weight\"".into(),
-    )];
-    match &c.streams {
-        Some(s) => params.extend(stream_params(s)),
-        None => params.extend([
-            (
-                "attn_norm",
-                "f32[L, C]",
-                "zeros",
-                layer("input_layernorm.weight"),
-            ),
-            (
-                "mlp_norm",
-                "f32[L, C]",
-                "zeros",
-                layer("post_attention_layernorm.weight"),
-            ),
-        ]),
-    }
-    match c.moe {
-        // The experts of a layer are in two tensors, the first with the
-        // gate projection of each expert above its up projection.
-        Some(_) => {
-            params.extend([
-                ("router_w", "f32[L, E, C]", std, layer("mlp.gate.weight")),
-                (
-                    "gate_up_w",
-                    "f32[L, E, 2 * H, C]",
-                    std,
-                    layer("mlp.experts.gate_up_proj"),
-                ),
-                (
-                    "down_w",
-                    "f32[L, E, C, H]",
-                    std,
-                    layer("mlp.experts.down_proj"),
-                ),
-            ]);
-            params.extend(shared_params(&layer));
-        }
-        None => params.extend([
-            ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj.weight")),
-            ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj.weight")),
-            ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj.weight")),
-        ]),
-    }
-    params.extend([
-        ("qkv_w", "f32[LD, D, C]", std, delta("in_proj_qkv.weight")),
-        ("conv", "f32[LD, D, 1, W]", std, delta("conv1d.weight")),
-        ("z_w", "f32[LD, NV * HV, C]", std, delta("in_proj_z.weight")),
-        ("beta_w", "f32[LD, NV, C]", std, delta("in_proj_b.weight")),
-        ("decay_w", "f32[LD, NV, C]", std, delta("in_proj_a.weight")),
-        ("decay_b", "f32[LD, NV]", "ones", delta("dt_bias")),
-        ("decay_log", "f32[LD, NV]", "zeros", delta("A_log")),
-        ("delta_norm", "f32[LD, HV]", "ones", delta("norm.weight")),
-        (
-            "out_w",
-            "f32[LD, C, NV * HV]",
-            std,
-            delta("out_proj.weight"),
+    let mut params = table("wte | f32[V, C] | std | model.embed_tokens.weight");
+    params.extend(match &c.streams {
+        Some(s) => stream_params(s),
+        None => table(
+            "
+attn_norm | f32[L, C] | zeros | model.layers.{}.input_layernorm.weight
+mlp_norm  | f32[L, C] | zeros | model.layers.{}.post_attention_layernorm.weight
+",
         ),
-        ("q_w", "f32[LA, 2 * QC, C]", std, attn("q_proj.weight")),
-        ("k_w", "f32[LA, KC, C]", std, attn("k_proj.weight")),
-        ("v_w", "f32[LA, KC, C]", std, attn("v_proj.weight")),
-        ("q_norm", "f32[LA, HS]", "zeros", attn("q_norm.weight")),
-        ("k_norm", "f32[LA, HS]", "zeros", attn("k_norm.weight")),
-        ("o_w", "f32[LA, C, QC]", std, attn("o_proj.weight")),
-    ]);
+    });
+    // The experts of a layer are in two tensors, the first with the gate
+    // projection of each expert above its up projection.
+    params.extend(match c.moe {
+        Some(_) => table(
+            "
+router_w  | f32[L, E, C]        | std | model.layers.{}.mlp.gate.weight
+gate_up_w | f32[L, E, 2 * H, C] | std | model.layers.{}.mlp.experts.gate_up_proj
+down_w    | f32[L, E, C, H]     | std | model.layers.{}.mlp.experts.down_proj
+",
+        ),
+        None => table(
+            "
+gate_w | f32[L, H, C] | std | model.layers.{}.mlp.gate_proj.weight
+up_w   | f32[L, H, C] | std | model.layers.{}.mlp.up_proj.weight
+down_w | f32[L, C, H] | std | model.layers.{}.mlp.down_proj.weight
+",
+        ),
+    });
+    if c.moe.is_some() {
+        params.extend(shared_params());
+    }
+    params.extend(table(
+        "
+qkv_w      | f32[LD, D, C]       | std   | model.layers.{linear}.linear_attn.in_proj_qkv.weight
+conv       | f32[LD, D, 1, W]    | std   | model.layers.{linear}.linear_attn.conv1d.weight
+z_w        | f32[LD, NV * HV, C] | std   | model.layers.{linear}.linear_attn.in_proj_z.weight
+beta_w     | f32[LD, NV, C]      | std   | model.layers.{linear}.linear_attn.in_proj_b.weight
+decay_w    | f32[LD, NV, C]      | std   | model.layers.{linear}.linear_attn.in_proj_a.weight
+decay_b    | f32[LD, NV]         | ones  | model.layers.{linear}.linear_attn.dt_bias
+decay_log  | f32[LD, NV]         | zeros | model.layers.{linear}.linear_attn.A_log
+delta_norm | f32[LD, HV]         | ones  | model.layers.{linear}.linear_attn.norm.weight
+out_w      | f32[LD, C, NV * HV] | std   | model.layers.{linear}.linear_attn.out_proj.weight
+q_w        | f32[LA, 2 * QC, C]  | std   | model.layers.{attention}.self_attn.q_proj.weight
+k_w        | f32[LA, KC, C]      | std   | model.layers.{attention}.self_attn.k_proj.weight
+v_w        | f32[LA, KC, C]      | std   | model.layers.{attention}.self_attn.v_proj.weight
+q_norm     | f32[LA, HS]         | zeros | model.layers.{attention}.self_attn.q_norm.weight
+k_norm     | f32[LA, HS]         | zeros | model.layers.{attention}.self_attn.k_norm.weight
+o_w        | f32[LA, C, QC]      | std   | model.layers.{attention}.self_attn.o_proj.weight
+",
+    ));
     if index.is_some() {
-        params.extend([
-            (
-                "index_w",
-                "f32[LA, (IH + 1) * IC, C]",
-                std,
-                attn("indexer.index_qk_proj.weight"),
-            ),
-            (
-                "index_q_norm",
-                "f32[LA, IC]",
-                "zeros",
-                attn("indexer.q_layernorm.weight"),
-            ),
-            (
-                "index_k_norm",
-                "f32[LA, IC]",
-                "zeros",
-                attn("indexer.k_layernorm.weight"),
-            ),
-        ]);
+        params.extend(table(
+            "
+index_w | f32[LA, (IH + 1) * IC, C] | std | \
+    model.layers.{attention}.self_attn.indexer.index_qk_proj.weight
+index_q_norm | f32[LA, IC] | zeros | model.layers.{attention}.self_attn.indexer.q_layernorm.weight
+index_k_norm | f32[LA, IC] | zeros | model.layers.{attention}.self_attn.indexer.k_layernorm.weight
+",
+        ));
     }
     if c.streams.is_none() {
-        params.push(("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()));
+        params.extend(table("norm_w | f32[C] | zeros | model.norm.weight"));
     }
     if !c.tied {
-        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+        params.extend(table(HEAD_PARAM));
     }
+    let lists = [
+        ("linear", &c.layers(false)[..]),
+        ("attention", &c.layers(true)),
+    ];
+    let params = on_layers(params, &lists);
     let adapters: Vec<_> = adapted.iter().map(|a| a.0).collect();
     s += &adapted_block(model, &params, &adapters);
     // Linear layer `t`, number `i`, on `x`.
