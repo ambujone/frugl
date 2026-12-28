@@ -2251,7 +2251,14 @@ impl Call<'_> {
         let r = &self.request;
         let said = self.run.is_none().then_some(n);
         let cut = end != End::Stop && text.hit.is_none();
-        let (content_text, calls) = reply_of(self.model.template, &text.text, &r.tools, said, cut);
+        // A guide keeps the reply to the schema or to a call from its start, so
+        // a call inside the JSON is text that the model quotes.
+        let json = said.is_some() && r.shape.schema.is_some();
+        let tools = match json && !text.text.starts_with("<tool_call>") {
+            true => &[][..],
+            false => &r.tools[..],
+        };
+        let (content_text, calls) = reply_of(self.model.template, &text.text, tools, said, cut);
         // A call that the context has no room for. An agent that knows sums the
         // conversation up and goes on, where a reply that just ends stops it.
         // Anthropic has a stop reason for it.
