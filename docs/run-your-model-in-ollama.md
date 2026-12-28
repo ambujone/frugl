@@ -45,7 +45,8 @@ my-model/chat.frugl` ([more](guide.md#train-a-gguf-file-further)).
 ## Compare the file with your adapter
 
 `frugl check my-ai.gguf --like my-adapter` compares a GGUF file with the LoRA adapter that you trained and
-says `kept`, `partly lost` or `lost`, with what to do. Any tool can have made both
+says `kept`, `partly lost` or `lost`, with what to do. Any tool can have made both. `kept` means that the
+update is in the file and not that a file in 4 bits gives the same answers
 ([more](guide.md#compare-a-gguf-file-with-your-adapter)).
 
 ## llama.cpp and more bits

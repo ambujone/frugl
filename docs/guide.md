@@ -3861,9 +3861,10 @@ It finds:
 - another chat template than that of the training, with what both write for the same message
 - rounding that hides what the adapter learned, with a note if it comes close to that
 
-The percentage says how much of the update is in the file. From 75% on frugl says `kept`. It compares the
-matrices that the adapter trained, the embedding, the output layer and the chat template, and does not run
-the model. It takes files in f32, f16, bf16, Q8_0 and the blocks of names such as Q2_K, Q4_K_M, Q6_K and
+The percentage says how much of the update is in the file. From 75% on frugl says `kept`. That does not
+mean the same answers: rounding to 4 bits can change them, so try a few of your own prompts too. frugl
+compares the matrices that the adapter trained, the embedding, the output layer and the chat template.
+It does not run the model or look at the values of other matrices. It takes files in f32, f16, bf16, Q8_0 and the blocks of names such as Q2_K, Q4_K_M, Q6_K and
 IQ4_XS.
 
 ### The chat format and the settings
