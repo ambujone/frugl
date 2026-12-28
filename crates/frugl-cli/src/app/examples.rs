@@ -212,7 +212,7 @@ fn problems(table: &Table) -> Vec<String> {
     )
 }
 
-/// The table of the file `name` with a guess of its columns.
+/// The table of the file `name`, before the user picks its columns.
 fn picked(
     name: &str,
     table: Result<Table, Stop>,
@@ -889,7 +889,6 @@ mod tests {
         }
     }
 
-    /// The file of the first user: four columns and names that say little.
     #[test]
     fn two_columns_with_one_name_are_told_apart() {
         let text = csv("Note,Note\n", 12);
@@ -899,6 +898,7 @@ mod tests {
         assert_eq!(t.names, ["Note", "Note (column 2)"]);
     }
 
+    /// Four columns with names that say little, as in the file of a first user.
     #[test]
     fn a_table_with_more_columns_waits_for_a_click() {
         let row = |i: usize| format!("2026-03-{:02},Taxi {i},{i}.50,Trip\n", i % 28 + 1);

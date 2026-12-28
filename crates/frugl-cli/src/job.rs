@@ -989,7 +989,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     if let Some(words) = crate::score::by_words(&train, &val) {
         let (right, of) = (words.right, words.of);
         let so = match right == of {
-            true => "These are easy, so a small model can learn this job too.",
+            true => "These are easy, so try a small model first.",
             false => "Train a model only if you need more than that.",
         };
         say.push(format!(
