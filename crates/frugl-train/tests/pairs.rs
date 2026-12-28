@@ -2,18 +2,12 @@
 //! each pair in rows 2i and 2i + 1 of a batch, and a DPO loss on a LoRA
 //! program learns to prefer the chosen replies.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::chatml::tokenizer_json;
+use crate::tools::have_cc;
 use frugl_train::{
     COptions, Lora, NewOptions, RunOptions, Source, Template, Tokenizer, Trainer, hf_program,
 };
 use std::path::PathBuf;
-use tools::have_cc;
-
-#[path = "common/chatml.rs"]
-mod chatml;
-use chatml::tokenizer_json;
 
 /// A fresh directory for one test.
 fn temp_dir(name: &str) -> PathBuf {

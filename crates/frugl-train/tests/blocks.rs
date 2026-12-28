@@ -1,11 +1,8 @@
 //! A model that drafts blocks: examples/blocks/blocks.frugl, small and on
 //! the nursery rhymes.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, RunOptions, Sampling, Trainer};
-use tools::have_cc;
 
 const BLOCKS: &str = include_str!("../../../examples/blocks/blocks.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

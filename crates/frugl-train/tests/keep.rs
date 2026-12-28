@@ -1,15 +1,12 @@
 //! Saves of a run while it goes on: each holds what a run of that many steps
 //! saves, and the run trains as one without them on every backend.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_sched::Target;
 use frugl_train::{COptions, Device, Keep, RunOptions, Saves, Trainer};
 use std::cell::RefCell;
 use std::path::Path;
 use std::time::Duration;
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

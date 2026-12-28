@@ -37,7 +37,7 @@ To rerun, put `gpt2_124M.bin` and `gpt2_124M_debug_state.bin` from the
 in a directory DIR. The check takes about 1.5 minutes and 4.1 GB of memory:
 
 ```
-FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test llmc -- --ignored --nocapture
+FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test all llmc:: -- --ignored --nocapture
 ```
 
 The llm.c numbers come from `make test_gpt2` and

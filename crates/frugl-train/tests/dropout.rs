@@ -1,11 +1,8 @@
 //! Training the tiny example with dropout.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_interp::Float;
 use frugl_train::{Batch, COptions, Log, RunOptions, Sampling, Trainer};
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

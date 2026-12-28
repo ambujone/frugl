@@ -17,12 +17,19 @@
 //! `--grads`. They need a C compiler and 16 GB of memory for the 0.8B.
 //!
 //! ```text
-//! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test qwen3_5 -- --ignored --nocapture
+//! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test all qwen3_5:: -- --ignored --nocapture
 //! ```
 //!
 //! With `FRUGL_CUDA_NVCC=1` the compiled models of all tests are built with
 //! `nvcc` and run on the GPU instead of as C on the CPU.
 
+use crate::common::{numbers, tensors, value};
+use crate::small::{
+    Bytes, chunks_give_the_forward_logits, dir, grads, largest_diff, lists, norm, prompts_give,
+    steps_give_the_forward_logits,
+};
+use crate::small::{top, with_lora};
+use crate::tools;
 use frugl_interp::Env;
 use frugl_ir::DType;
 use frugl_sched::Target;
@@ -35,21 +42,6 @@ use frugl_train::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-mod common;
-use common::{numbers, tensors, value};
-
-#[allow(dead_code)] // These checks use a part of what the others share.
-#[path = "common/small.rs"]
-mod small;
-use small::{
-    Bytes, chunks_give_the_forward_logits, dir, grads, largest_diff, lists, norm, prompts_give,
-    steps_give_the_forward_logits,
-};
-use small::{top, with_lora};
 
 const CONFIG: &str = include_str!("qwen3_5_config.json");
 const GOLDEN: &str = include_str!("qwen3_5_golden.json");

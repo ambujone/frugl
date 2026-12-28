@@ -13,7 +13,7 @@
 //! compiler and 16 GB of memory for the 0.8B.
 //!
 //! ```text
-//! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test qwen3_5_images -- --ignored --nocapture
+//! FRUGL_QWEN3_5_DIR=DIR cargo test --release -p frugl-train --test all qwen3_5_images:: -- --ignored --nocapture
 //! ```
 //!
 //! `gradients_on_pages_...` needs `pages.bin` there, which the script writes with
@@ -22,6 +22,11 @@
 //! With `FRUGL_CUDA_NVCC=1` the compiled models are built with `nvcc` and
 //! run on the GPU instead of as C on the CPU.
 
+use crate::common::{numbers, value};
+use crate::small;
+use crate::small::{Bytes, grads, lists, norm, with_lora};
+use crate::tools;
+use crate::tools::largest;
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
@@ -34,19 +39,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
-#[allow(dead_code)]
-mod common;
-use common::{numbers, value};
-
-#[path = "common/small.rs"]
-#[allow(dead_code)]
-mod small;
-use small::{Bytes, grads, lists, norm, with_lora};
 
 const CONFIG: &str = include_str!("qwen3_5_images_config.json");
 const GOLDEN: &str = include_str!("qwen3_5_images_golden.json");

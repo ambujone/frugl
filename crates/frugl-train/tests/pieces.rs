@@ -2,16 +2,13 @@
 //! at a time gives the bits of the step that keeps whole logits, in the
 //! interpreter and in C with the portable GEMM.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_front::Module;
 use frugl_ir::{DType, Graph, Op};
 use frugl_plan::{Allow, Fit, FitError, Planner};
 use frugl_sched::Target;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
 use std::borrow::Cow;
-use tools::have_cc;
 
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
 const RHYMES_VAL: &str = include_str!("../../../examples/tiny/rhymes_val.txt");

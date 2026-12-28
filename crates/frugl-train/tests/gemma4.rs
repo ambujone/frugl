@@ -17,9 +17,13 @@
 //! need a C compiler and 64 GB of memory for the E2B.
 //!
 //! ```text
-//! FRUGL_GEMMA4_DIR=DIR cargo test --release -p frugl-train --test gemma4 -- --ignored --nocapture
+//! FRUGL_GEMMA4_DIR=DIR cargo test --release -p frugl-train --test all gemma4:: -- --ignored --nocapture
 //! ```
 
+use crate::common::{numbers, tensors, value};
+use crate::small::{Bytes, dir, grads, largest_diff, lists, norm, steps_give_the_forward_logits};
+use crate::small::{top, with_lora};
+use crate::tools;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
@@ -29,18 +33,6 @@ use frugl_train::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-mod common;
-use common::{numbers, tensors, value};
-
-#[path = "common/small.rs"]
-#[allow(dead_code)] // These checks use a part of what the others share.
-mod small;
-use small::{Bytes, dir, grads, largest_diff, lists, norm, steps_give_the_forward_logits};
-use small::{top, with_lora};
 
 const CONFIG: &str = include_str!("gemma4_config.json");
 const GOLDEN: &str = include_str!("gemma4_golden.json");

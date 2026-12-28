@@ -8,6 +8,11 @@
 //! come from a formula that the script and this test share. Both write them
 //! under the names of the published files.
 
+use crate::common::{numbers, tensors, value};
+use crate::small::{PORTABLE, dir, f64s, from, largest_diff, lists, step_matches, top};
+use crate::table;
+use crate::table::{Raw, f32s};
+use crate::tools;
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::{
@@ -16,22 +21,7 @@ use frugl_train::{
 };
 use std::path::Path;
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-mod common;
-use common::{numbers, tensors, value};
-
 // This test needs only some of what the small models share.
-#[allow(dead_code)]
-#[path = "common/small.rs"]
-mod small;
-use small::{PORTABLE, dir, f64s, from, largest_diff, lists, step_matches, top};
-
-#[allow(dead_code)]
-#[path = "common/table.rs"]
-mod table;
-use table::{Raw, f32s};
 
 const CONFIG: &str = include_str!("inkling2_config.json");
 const GOLDEN: &str = include_str!("inkling2_golden.json");

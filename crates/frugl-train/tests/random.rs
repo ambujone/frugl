@@ -2,12 +2,9 @@
 //! in the train block and a function with two values, at toy size on the
 //! rhymes of examples/tiny.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, RunOptions, Trainer};
 use std::path::Path;
-use tools::have_cc;
 
 const SRC: &str = r#"
 const V = 30;  const C = 16;  const B = 4;  const T = 8;

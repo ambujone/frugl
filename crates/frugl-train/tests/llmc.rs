@@ -14,7 +14,7 @@
 //! (karpathy/llmc-starter-pack), about 4 GB of memory and a C compiler:
 //!
 //! ```text
-//! FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test llmc -- --ignored --nocapture
+//! FRUGL_LLMC_DIR=DIR cargo test --release -p frugl-train --test all llmc:: -- --ignored --nocapture
 //! ```
 //!
 //! With `FRUGL_LLMC_BACKEND=metal` the compiled steps run on the GPU

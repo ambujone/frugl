@@ -2,15 +2,9 @@
 //! the model the run started from it gives the logits of the full
 //! checkpoint bit for bit, and with anything else it fails.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-#[path = "support/lora.rs"]
-mod lora;
-
-#[path = "common/two.rs"]
-mod two;
-
+use crate::lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
+use crate::tools::{have_cc, have_metal};
+use crate::two;
 use frugl_ir::DType;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{SafeTensors, f16_to_f32};
@@ -18,9 +12,7 @@ use frugl_train::{
     Checkpoint, Device, Feed, Lora, NewOptions, RunOptions, Saved, Trainer, Tune, Weights,
     hf_program, is_adapter,
 };
-use lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
 use std::path::Path;
-use tools::{have_cc, have_metal};
 
 /// How the model of each config stores its frozen weights.
 const WEIGHTS: [Weights; 4] = [Weights::Bf16, Weights::F32, Weights::Q8, Weights::Q4];

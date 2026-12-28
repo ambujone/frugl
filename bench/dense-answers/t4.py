@@ -172,7 +172,7 @@ def measure():
     env = {**os.environ, "FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
     for package, target, only in [
         ("frugl-codegen-cuda", "cuda_vs_interp", ["quantized", "independent_kernels"]),
-        ("frugl-train", "cuda", ["queued"]),
+        ("frugl-train", "all", ["cuda::queued"]),
     ]:
         test = ["cargo", "test", "--release", "-q", "-p", package, "--test", target, "--"]
         run = subprocess.run(
@@ -261,7 +261,7 @@ else:
         f"cd /main && {build}",
         f"cd /patch && {build}",
         "cd /patch && cargo test --release -q --no-run -p frugl-codegen-cuda --test cuda_vs_interp",
-        "cd /patch && cargo test --release -q --no-run -p frugl-train --test cuda",
+        "cd /patch && cargo test --release -q --no-run -p frugl-train --test all",
     )
 
     @app.function(image=image, volumes={"/vol": volume}, cpu=8, memory=32768, timeout=3600)

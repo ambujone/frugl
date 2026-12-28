@@ -2,13 +2,10 @@
 //! same bits in the interpreter and in C with the portable GEMM, and still
 //! trains about as well as in f32.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

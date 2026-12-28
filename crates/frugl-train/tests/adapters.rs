@@ -2,12 +2,9 @@
 //! has to end with the params that it gets from the program that `frugl new`
 //! writes for one adapter, trained alone on its rows.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 const ADAPTERS: &str = include_str!("models/adapters.frugl");
 

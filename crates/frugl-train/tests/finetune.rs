@@ -10,20 +10,13 @@
 //! from a formula, and the reference draws the windows that frugl draws from
 //! a token file.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::common::numbers;
+use crate::finetuned::{start, weights_off, worst};
+use crate::tools::have_cc;
 use frugl_interp::{Env, Float};
 use frugl_train::json::Json;
 use frugl_train::{Batch, COptions, Lora, NewOptions, RunOptions, Trainer, Tune, hf_program};
 use std::path::PathBuf;
-use tools::have_cc;
-
-mod common;
-use common::numbers;
-#[path = "common/finetuned.rs"]
-mod finetuned;
-use finetuned::{start, weights_off, worst};
 
 const STEPS: u64 = 300;
 const EVERY: usize = 25;

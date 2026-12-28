@@ -4,6 +4,8 @@
 //! cache adds the values of a window changes a logit by less than 1e-10,
 //! and a wrong key would change it by far more.
 
+use crate::common::value;
+use crate::tools;
 use frugl_ir::DType;
 use frugl_sched::Target;
 use frugl_train::{
@@ -11,13 +13,6 @@ use frugl_train::{
     Saved, SavedData, Trainer, Tune, Weights, hf_program,
 };
 use std::path::Path;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-#[allow(dead_code)]
-mod common;
-use common::value;
 
 const GEMMA3: &str = r#"{
   "architectures": ["Gemma3ForCausalLM"], "model_type": "gemma3_text",

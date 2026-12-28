@@ -3,13 +3,8 @@
 //! bit in the interpreter, in C and in its smallest budget, and ends the
 //! same when it stops and goes on from its checkpoint.
 
-#[allow(dead_code)] // Only `check_gradient` is needed here.
-#[path = "common/mod.rs"]
-mod common;
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-use common::check_gradient;
+use crate::common::check_gradient;
+use crate::tools;
 use frugl_interp::Env;
 use frugl_plan::FitError;
 use frugl_train::{Batch, COptions, Checkpoint, RunOptions, Trainer};

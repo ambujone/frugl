@@ -1,11 +1,8 @@
 //! Training the tiny example on its nursery rhymes.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, Checkpoint, Device, RunOptions, Sampling, Trainer};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 

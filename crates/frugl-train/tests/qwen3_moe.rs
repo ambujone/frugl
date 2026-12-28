@@ -17,19 +17,14 @@
 //! layer of each expert, and the third two tensors for all the experts of
 //! a layer.
 
+use crate::common::{numbers, tensors, value};
+use crate::tools::largest;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
     Batch, NewOptions, RunOptions, Sampled, TokenSampling, Trainer, Tune, hf_program,
 };
 use std::borrow::Cow;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
-mod common;
-use common::{numbers, tensors, value};
 
 #[test]
 fn logits_and_greedy_tokens_match_transformers() {

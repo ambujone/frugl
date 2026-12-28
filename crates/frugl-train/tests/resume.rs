@@ -2,17 +2,11 @@
 //! that resumes from it takes them from the model's file and ends with the
 //! bits of the run that never stopped.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-#[path = "support/lora.rs"]
-mod lora;
-
+use crate::lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
+use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_train::{Checkpoint, Device, RunOptions, Trainer, Weights};
-use lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 /// Trains `t` in C for `steps` steps, from its model or from the checkpoint
 /// `load`, and saves it to `name` in `dir` as `frugl train` does. Also saves

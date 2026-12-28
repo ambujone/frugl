@@ -5,7 +5,7 @@
 //! programs compare numbers and not NaN with NaN. A few programs are wild:
 //! they keep every value.
 
-use crate::support::Rng;
+use super::support::Rng;
 use frugl_interp::{Env, Tensor, eval_op, round_to};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, ParamSource, Persistent, ReduceOp,

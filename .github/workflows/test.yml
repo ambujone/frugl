@@ -148,7 +148,7 @@ jobs:
           tool: cargo-nextest
       # Tests that cannot match are not built, see the script.
       # Fail instead of skipping the tests if the runner has no Metal device.
-      - run: cargo nextest run --profile ci $(scripts/ci-metal-targets.sh) --no-fail-fast -E 'test(metal)+binary(metal)+package(frugl-codegen-metal)'
+      - run: cargo nextest run --profile ci $(scripts/ci-metal-targets.sh) --no-fail-fast -E 'test(metal)+package(frugl-codegen-metal)'
         env:
           FRUGL_REQUIRE_TOOLS: 1
 
@@ -288,7 +288,7 @@ jobs:
     timeout-minutes: 20
     outputs: *built
     env:
-      # Rust's own linker. Microsoft's takes longer for 111 programs. The job
+      # Rust's own linker. Microsoft's takes longer for 50 programs. The job
       # checks-windows still links with that one.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
     steps: *build
@@ -494,7 +494,7 @@ jobs:
         run: |
           sudo apt-get install -yq mesa-vulkan-drivers spirv-tools
           cargo nextest run --profile ci -p frugl-train -p frugl-codegen-wgsl --no-fail-fast \
-            -E 'binary(vulkan) + test(/^vulkan::/) + package(frugl-codegen-wgsl)'
+            -E 'test(/^vulkan::/) + package(frugl-codegen-wgsl)'
         env:
           FRUGL_REQUIRE_VULKAN: 1
       # The web page's planner and trainer.
@@ -505,7 +505,7 @@ jobs:
       # fallback for machines without it.
       - name: Test training with the portable GEMM as the default
         if: ${{ !cancelled() }}
-        run: cargo nextest run --profile ci -p frugl-train --test train --test recompute --no-fail-fast
+        run: cargo nextest run --profile ci -p frugl-train --test all --no-fail-fast -E 'test(/^(train|recompute)::/)'
         env:
           FRUGL_REQUIRE_TOOLS: 1
           FRUGL_BLAS: portable
@@ -518,7 +518,7 @@ jobs:
           "$RUNNER_TEMP/torch/bin/pip" install --quiet torch==2.16.0 --index-url https://download.pytorch.org/whl/cpu
           "$RUNNER_TEMP/torch/bin/pip" install --quiet numpy==2.5.5 safetensors==0.8.0
       - if: ${{ !cancelled() }}
-        run: cargo test -p frugl-train --test to_torch
+        run: cargo test -p frugl-train --test all to_torch
         env:
           FRUGL_PYTHON: ${{ runner.temp }}/torch/bin/python
           FRUGL_REQUIRE_TORCH: 1

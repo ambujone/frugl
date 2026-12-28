@@ -4,12 +4,9 @@
 //! change and the row of data that broke it. On the C step and on the CUDA
 //! step compiled as C.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, Device, RunOptions, Trainer};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 const B: usize = 32;
 const F: usize = 8;

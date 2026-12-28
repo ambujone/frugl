@@ -13,13 +13,11 @@
 //! ```text
 //! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 //! python crates/frugl-train/tests/qwen2_reference.py DIR DIR/input.txt DIR
-//! FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignored --nocapture
+//! FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test all qwen2:: -- --ignored --nocapture
 //! ```
 
+use crate::hub;
 use std::path::PathBuf;
-
-#[path = "common/hub.rs"]
-mod hub;
 
 const QWEN2: &str = include_str!("models/qwen2.5.frugl");
 

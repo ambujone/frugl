@@ -1,11 +1,8 @@
 //! Training on token files in llm.c's format, written by the tests.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, Checkpoint, Ids, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 

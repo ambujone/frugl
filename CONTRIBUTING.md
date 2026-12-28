@@ -65,6 +65,10 @@ of the Windows tests that finds what Linux does not. Main runs the rest after th
 The run names each new test that takes more than 10 seconds. Make it faster or
 write `// Slow: ` and the reason right above it.
 
+The tests of `frugl-train` are one program. A new file there needs a line in
+`crates/frugl-train/tests/all.rs`. `cargo test -p frugl-train --test all sample::`
+runs the tests of `sample.rs`.
+
 With `FRUGL_REQUIRE_TOOLS=1` a test fails instead of skipping when a tool it
 needs is missing. The tools are `cc`, a Metal device on macOS and on Linux
 OpenBLAS (`libopenblas-dev`) and NVRTC, which is installed below. The Metal
@@ -105,7 +109,7 @@ for the example programs in PyTorch. It runs if that Python has the packages
 them. After a change to `crates/frugl-front/src/torch.rs`, run it with them:
 
 ```sh
-FRUGL_PYTHON=PATH FRUGL_REQUIRE_TORCH=1 cargo test -p frugl-train --test to_torch
+FRUGL_PYTHON=PATH FRUGL_REQUIRE_TORCH=1 cargo test -p frugl-train --test all to_torch::
 ```
 
 `crates/frugl-codegen-c/tests/differential` writes random programs and

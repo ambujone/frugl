@@ -14,13 +14,11 @@
 //! ```text
 //! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 //! python crates/frugl-train/tests/qwen3_reference.py DIR DIR/input.txt DIR 4 128
-//! FRUGL_QWEN3_DIR=DIR cargo test --release -p frugl-train --test qwen3 -- --ignored --nocapture --test-threads 1
+//! FRUGL_QWEN3_DIR=DIR cargo test --release -p frugl-train --test all qwen3:: -- --ignored --nocapture --test-threads 1
 //! ```
 
+use crate::hub;
 use std::path::PathBuf;
-
-#[path = "common/hub.rs"]
-mod hub;
 
 fn dir() -> PathBuf {
     let dir = std::env::var_os("FRUGL_QWEN3_DIR").expect(

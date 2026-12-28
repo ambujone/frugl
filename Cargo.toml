@@ -31,7 +31,7 @@ frugl-codegen-wgsl = { path = "crates/frugl-codegen-wgsl" }
 undocumented_unsafe_blocks = "warn"
 
 # The tests run the interpreter, the compiler and the planner many times faster
-# with optimizations. The other crates start them and `cc`, and each of their 90
+# with optimizations. The other crates start them and `cc`, and each of their 60
 # test programs would take longer to optimize than it wins. Overflow checks and
 # debug asserts stay on. More passes over the parts of each program would take a
 # third of the build and win the tests nothing.

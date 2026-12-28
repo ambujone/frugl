@@ -1,21 +1,15 @@
 //! `batch.grams`, the n-gram embeddings that the host reads from a table in
 //! the model's file.
 
+use crate::chatml;
+use crate::table;
+use crate::table::{Raw, f32s, i64s};
+use crate::tools;
 use frugl_ir::DType;
 use frugl_train::{
     Batch, COptions, Device, Feed, Logits, RunOptions, Saved, Template, Tokenizer, Trainer, Weights,
 };
 use std::path::{Path, PathBuf};
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-#[path = "common/chatml.rs"]
-mod chatml;
-
-#[path = "common/table.rs"]
-mod table;
-use table::{Raw, f32s, i64s};
 
 const SRC: &str = "
 const B = 2;  const T = 8;  const P = 4;  const V = 16;

@@ -8,6 +8,9 @@
 //! writes `families_golden.json` for those that are close to a Llama. The weights come from a
 //! formula that the script and this test share, so no weights file is kept.
 
+use crate::common::{numbers, tensors, value};
+use crate::tools;
+use crate::tools::largest;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
@@ -17,13 +20,6 @@ use frugl_train::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
-mod common;
-use common::{numbers, tensors, value};
 
 const V: usize = 32;
 const ROWS: usize = 2;

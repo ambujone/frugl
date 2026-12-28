@@ -1,12 +1,9 @@
 //! The Llama example at toy size, trained on the tiny example's nursery
 //! rhymes.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, RunOptions, Sampling, Trainer};
 use std::path::Path;
-use tools::have_cc;
 
 const LLAMA: &str = include_str!("models/llama.frugl");
 

@@ -16,7 +16,7 @@
 //! script's `--all` and run
 //!
 //! ```sh
-//! FRUGL_NEON_GRADS=grads.bin cargo test --release -p frugl-train --test new_design -- --ignored --nocapture
+//! FRUGL_NEON_GRADS=grads.bin cargo test --release -p frugl-train --test all new_design:: -- --ignored --nocapture
 //! ```
 //!
 //! `FRUGL_NEON_MOST` sets another bound, such as 1e-3 for the gradients of
@@ -24,21 +24,12 @@
 //! weights PyTorch's own float32 and float64 gradients differ by up to 0.39
 //! of a tensor's largest value, so that check fails.
 
+use crate::common::{numbers, tensors};
+use crate::small::{dir, grads};
+use crate::tools::have_cc;
 use frugl_train::json::Json;
 use frugl_train::{Batch, COptions, Device, Log, RunOptions, Saved, SavedData, Trainer};
 use std::collections::HashMap;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::have_cc;
-
-mod common;
-use common::{numbers, tensors};
-
-#[path = "common/small.rs"]
-#[allow(dead_code)] // This check uses a part of what the others share.
-mod small;
-use small::{dir, grads};
 
 const PROGRAM: &str = include_str!("../../../examples/new-design/moe.frugl");
 const GOLDEN: &str = include_str!("new_design_golden.json");

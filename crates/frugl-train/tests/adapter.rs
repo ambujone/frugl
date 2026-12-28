@@ -3,16 +3,12 @@
 //! PEFT saved, and the errors for those that frugl does not run.
 //! `adapter_reference.py` next to this file writes `adapter_golden.json`.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-mod common;
-use common::{numbers, tensors, value};
+use crate::common::{numbers, tensors, value};
+use crate::tools::have_cc;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{Out, write};
 use frugl_train::{Adapter, Batch, COptions, NewOptions, RunOptions, Trainer, Tune, hf_program};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 /// How far a logit and a loss may be off, as in `finetune.rs`.
 const OFF: f64 = 1e-5;

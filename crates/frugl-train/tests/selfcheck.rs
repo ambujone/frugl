@@ -6,20 +6,14 @@
 //!
 //! ```sh
 //! FRUGL_FUZZ_COUNT=6300 cargo test --release -p frugl-train \
-//!     --test selfcheck -- --ignored --nocapture
+//!     --test all selfcheck:: -- --ignored --nocapture
 //! ```
 //!
 //! `FRUGL_FUZZ_SEED` sets the first seed and `FRUGL_FUZZ_COUNT` how many there
 //! are. About four of five give a program that trains.
 
-#[allow(dead_code)]
-#[path = "../../frugl-codegen-c/tests/support/mod.rs"]
-mod support;
-
-#[allow(dead_code)]
-#[path = "../../frugl-codegen-c/tests/differential/program.rs"]
-mod program;
-
+use crate::program;
+use crate::support::{Rng, have_cc};
 use frugl_autodiff::StepOptions;
 use frugl_front::Step;
 use frugl_ir::{DType, Graph, Op};
@@ -32,7 +26,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use support::{Rng, have_cc};
 
 const ON: Device = Device::Cpu;
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");

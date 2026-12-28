@@ -14,6 +14,9 @@
 //! DIR for `muse_glimmer_reference.py --load DIR`, which loads them with
 //! transformers and PEFT.
 
+use crate::common::{check_gradient, numbers, tensors, value};
+use crate::tools;
+use crate::tools::largest;
 use frugl_interp::Env;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out, SafeTensors};
@@ -24,13 +27,6 @@ use frugl_train::{
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
-mod common;
-use common::{check_gradient, numbers, tensors, value};
 
 const CONFIG: &str = include_str!("muse_glimmer_config.json");
 const GOLDEN: &str = include_str!("muse_glimmer_golden.json");

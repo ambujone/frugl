@@ -5,12 +5,9 @@
 //! AdamW steps with three param groups, and prints the constants below: for
 //! each param, six of its values and a weighted sum of all of them.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_interp::{Env, Float};
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::{have_cc, largest};
 
 /// An embedding, one tanh layer and a tied head.
 const MODEL: &str = "

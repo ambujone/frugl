@@ -10,6 +10,15 @@
 //! writes them under the names of the files on the Hub, with the table of
 //! n-gram embeddings in shards of bf16.
 
+use crate::common::{numbers, tensors, value};
+use crate::small::{
+    PORTABLE, by_token, dir, largest_diff, lists, logits_match, prompts_give, step_matches,
+    with_lora,
+};
+use crate::table;
+use crate::table::{Raw, f32s, i64s};
+use crate::tools;
+use crate::two;
 use frugl_ir::DType;
 use frugl_sched::Target;
 use frugl_train::json::Json;
@@ -19,27 +28,7 @@ use frugl_train::{
 };
 use std::path::Path;
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-mod common;
-use common::{numbers, tensors, value};
-
 // This test needs only some of what the small models share.
-#[allow(dead_code)]
-#[path = "common/small.rs"]
-mod small;
-use small::{
-    PORTABLE, by_token, dir, largest_diff, lists, logits_match, prompts_give, step_matches,
-    with_lora,
-};
-
-#[path = "common/table.rs"]
-mod table;
-use table::{Raw, f32s, i64s};
-
-#[path = "common/two.rs"]
-mod two;
 
 const CONFIG: &str = include_str!("qwen4_moe_config.json");
 const GOLDEN: &str = include_str!("qwen4_moe_golden.json");
