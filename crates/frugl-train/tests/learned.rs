@@ -516,7 +516,11 @@ fn a_multimodal_model_with_two_kinds_of_layers_is_a_base_too() {
                 "self_attn.v_proj",
                 "self_attn.o_proj",
             ],
-            _ => &["linear_attn.in_proj_qkv", "linear_attn.out_proj"],
+            _ => &[
+                "linear_attn.in_proj_qkv",
+                "linear_attn.in_proj_z",
+                "linear_attn.out_proj",
+            ],
         };
         let mlp = ["mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"];
         (mixer.iter().chain(&mlp))
@@ -524,7 +528,8 @@ fn a_multimodal_model_with_two_kinds_of_layers_is_a_base_too() {
             .collect::<Vec<_>>()
     });
     let config = include_str!("qwen3_5_config.json");
-    adapts_a_multimodal_model("qwen3-5", config, "all", modules.collect());
+    let targets = "q,k,v,o,gate,up,down,z";
+    adapts_a_multimodal_model("qwen3-5", config, targets, modules.collect());
 }
 
 /// Trains LoRA on `targets` of the text model of `config` from its file in

@@ -1808,7 +1808,9 @@ attention and the gate, up and down projections of the MLP. In a
 [mixture of experts](#lora-on-the-attention) it adapts the four of the
 attention.
 `--lora-targets` picks fewer, such as `q,v`, and `--lora-alpha` sets
-alpha, twice the rank by default.
+alpha, twice the rank by default. For Qwen 3.5 and Qwen 4
+`--lora-targets q,k,v,o,z` adapts the same layers as Unsloth's notebook
+for Qwen4-35B-A3B.
 
 [examples/lora/lora.frugl](../examples/lora/lora.frugl) is the program
 that `frugl new` writes for SmolLM2-135M, with rank-8 LoRA on the query

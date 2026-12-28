@@ -11,7 +11,7 @@
 //! training.
 
 use crate::checkpoint::{Params, Saved};
-use crate::hf::{HEAD, text_name};
+use crate::hf::{GATE, HEAD, text_name};
 use crate::json::Json;
 use crate::learned::{PEFT_CONFIG, PEFT_FILE, PEFT_PREFIX, SCALE_KEY, places};
 use crate::lora::{Update, updates};
@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 /// name that [`Lora`] has for each. Those of Qwen 3.5's linear attention and
 /// of a Mamba-2 go with the attention of the other layers, ZAYA makes its
 /// values in two modules and some tools call the LM head `unembed_tokens`.
-const MODULES: [(&str, &str); 14] = [
+const MODULES: [(&str, &str); 15] = [
     ("q_proj", "q"),
     ("k_proj", "k"),
     ("v_proj", "v"),
@@ -38,6 +38,7 @@ const MODULES: [(&str, &str); 14] = [
     ("gate_proj", "gate"),
     ("up_proj", "up"),
     ("down_proj", "down"),
+    ("in_proj_z", GATE),
     ("lm_head", HEAD),
     ("unembed_tokens", HEAD),
 ];
@@ -297,7 +298,7 @@ fn read(file: &Path, st: &SafeTensors<File>) -> Result<Found, String> {
     if !others.is_empty() {
         return Err(at(format!(
             "frugl does not run what this adapter trained in {}. It runs LoRA on q_proj, k_proj, \
-             v_proj, o_proj, gate_proj, up_proj, down_proj and lm_head. {}",
+             v_proj, o_proj, gate_proj, up_proj, down_proj, in_proj_z and lm_head. {}",
             others.join(", ").escape_debug(),
             merge(base)
         )));
