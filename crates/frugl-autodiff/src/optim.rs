@@ -1,7 +1,7 @@
 //! Optimizer assembly: from a forward graph to a training step graph.
 
 use crate::emit::Emit;
-use crate::{AdError, grad, split_params};
+use crate::{AdError, error, grad, split_params};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Leaf, NodeId, Op, Origin, ParamSource, Persistent, Phase,
     TensorType, UnaryOp,
@@ -141,7 +141,7 @@ pub(crate) fn differentiate(fwd: &Graph, loss: &str, frozen: &[String]) -> Resul
     let mut g = split_params(fwd);
     let loss = g
         .output(loss)
-        .ok_or_else(|| AdError::new(None, format!("no output named `{loss}`")))?;
+        .ok_or_else(|| error(None, format!("no output named `{loss}`")))?;
     let params: Vec<u32> = (0..g.params.len() as u32)
         .filter(|&p| g.params[p as usize].ty.dtype.is_float() && !has_children(&g, p))
         .filter(|&p| !frozen.contains(&g.params[root(&g, p) as usize].name))
@@ -151,10 +151,7 @@ pub(crate) fn differentiate(fwd: &Graph, loss: &str, frozen: &[String]) -> Resul
             && params.contains(&p)
         {
             let name = &g.params[p as usize].name;
-            return Err(AdError::new(
-                None,
-                format!("param `{name}` already has an update"),
-            ));
+            return Err(error(None, format!("param `{name}` already has an update")));
         }
     }
     let wrt: Vec<Leaf> = params.iter().map(|&p| Leaf::Param(p)).collect();
@@ -195,7 +192,7 @@ pub(crate) fn scalar(e: &mut Emit, name: &str) -> Result<NodeId, AdError> {
     let s = match e.g.lookup(name) {
         Some(Leaf::Scalar(s)) => s,
         Some(_) => {
-            return Err(AdError::new(
+            return Err(error(
                 None,
                 format!(
                     "the step reads a number `{name}`, so no param or input can have \
@@ -217,7 +214,7 @@ pub(crate) fn state(
     p: Option<u32>,
 ) -> Result<u32, AdError> {
     if g.lookup(name).is_some() {
-        return Err(AdError::new(None, format!("`{name}` is already declared")));
+        return Err(error(None, format!("`{name}` is already declared")));
     }
     Ok(g.add_state(name, ty.clone(), init, p))
 }

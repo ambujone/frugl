@@ -3,7 +3,7 @@
 
 use crate::emit::Emit;
 use crate::optim::{scalar, splat, state, update_origin};
-use crate::{AdError, Step};
+use crate::{AdError, Step, error};
 use frugl_ir::{
     BinaryOp, DType, Graph, Init, Node, NodeId, Op, Output, Persistent, ReduceOp, StateInfo,
     TensorType, UnaryOp, Update,
@@ -498,7 +498,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
                     // Such as numbers of the batch scaled by their largest.
                     None if factor && !columns => todo.push((a, true)),
                     None if columns => {
-                        return Err(AdError::new(
+                        return Err(error(
                             None,
                             "with `accumulate`, the loss cannot divide by a number of the batch \
                              such as `sum(batch.weight)`, which differs from batch to batch. \
@@ -507,7 +507,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
                         ));
                     }
                     None => {
-                        return Err(AdError::new(
+                        return Err(error(
                             None,
                             "with `accumulate`, the only number of the batch that the loss can \
                              divide by is how many targets a mask counts. Divide by \
@@ -557,7 +557,7 @@ fn divisor(g: &Graph, loss: NodeId) -> Result<Option<Targets>, AdError> {
         return Ok(None);
     }
     if found.iter().any(|t| t.plus != first.plus) {
-        return Err(AdError::new(
+        return Err(error(
             None,
             "with `accumulate`, the terms of the loss that divide by the same count of targets \
              must add the same constant to it",

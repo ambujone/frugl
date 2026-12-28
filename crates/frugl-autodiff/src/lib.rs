@@ -36,32 +36,12 @@ pub use sweep::{grad, hvp, vjp};
 pub use template::{Template, build_template_step, build_template_step_with};
 
 use frugl_ir::NodeId;
-use std::fmt;
 
 /// A graph that cannot be differentiated as asked. `node` is set when the
 /// problem is local to one node.
-#[derive(Clone, PartialEq, Debug)]
-pub struct AdError {
-    pub node: Option<NodeId>,
-    pub message: String,
-}
+pub use frugl_ir::IrError as AdError;
 
-impl AdError {
-    fn new(node: Option<NodeId>, message: impl Into<String>) -> AdError {
-        AdError {
-            node,
-            message: message.into(),
-        }
-    }
+fn error(node: Option<NodeId>, message: impl Into<String>) -> AdError {
+    let message = message.into();
+    AdError { node, message }
 }
-
-impl fmt::Display for AdError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.node {
-            Some(n) => write!(f, "{n}: {}", self.message),
-            None => f.write_str(&self.message),
-        }
-    }
-}
-
-impl std::error::Error for AdError {}

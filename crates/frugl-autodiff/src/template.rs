@@ -3,7 +3,7 @@
 use crate::emit::Emit;
 use crate::gather::{StepOptions, gather};
 use crate::optim::{differentiate, root, scalar, state, update_origin};
-use crate::{AdError, Step};
+use crate::{AdError, Step, error};
 use frugl_ir::{DType, Graph, Init, NodeId, Op, Origin, Persistent, TensorType};
 
 /// Builds one training step like [`build_step`](crate::build_step), with the
@@ -104,7 +104,7 @@ pub fn build_template_step_with(
             };
             let built: Vec<String> = steps.iter().map(|t| t.params[0].ty.to_string()).collect();
             let pname = &g.params[p as usize].name;
-            return Err(AdError::new(
+            return Err(error(
                 None,
                 format!(
                     "optimizer `{opt}` has no step for param `{pname}` of type {ty}, only for {}: leave `{name}` out of the params of `{opt}` to update it with another optimizer",
@@ -129,7 +129,7 @@ pub fn build_template_step_with(
 /// Checks a template: elementwise with every value a scalar if `each`,
 /// else with the param, its gradient and its states of one type.
 fn check(t: &Graph, each: bool) -> Result<(), AdError> {
-    let bad = |m: &str| Err(AdError::new(None, format!("invalid optimizer step: {m}")));
+    let bad = |m: &str| Err(error(None, format!("invalid optimizer step: {m}")));
     if t.params.len() != 1 || t.inputs.len() != 1 {
         return bad("it needs one param and one gradient input");
     }
@@ -208,7 +208,7 @@ impl Instance<'_> {
         let name = op.name();
         self.g
             .push(op, args, ty, origin)
-            .map_err(|m| AdError::new(None, format!("optimizer step: {name}: {m}")))
+            .map_err(|m| error(None, format!("optimizer step: {name}: {m}")))
     }
 
     /// The value of uniform template node `i`, built once for all params.
@@ -335,7 +335,7 @@ impl Instance<'_> {
                     self.push(node.op.clone(), &args, declared, origin)?
                 }
                 _ => {
-                    return Err(AdError::new(
+                    return Err(error(
                         None,
                         format!(
                             "the optimizer step uses `{}`, which is not elementwise",
