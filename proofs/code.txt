@@ -27,7 +27,7 @@ crates/frugl-autodiff/src/rules.rs softmax_bwd 1cafffee0ff0655e
 crates/frugl-autodiff/src/rules.rs sum_batch c87fd61309a79068
 crates/frugl-autodiff/src/rules.rs unary 7d59b06079f01033
 crates/frugl-autodiff/src/rules.rs unbroadcast 2117b558057931b4
-crates/frugl-autodiff/src/rules.rs vjp fa8b063931ebb079
+crates/frugl-autodiff/src/rules.rs vjp 23a94c818a324c4f
 crates/frugl-autodiff/src/rules.rs xent_bwd 93ce1012d9134f71
 crates/frugl-autodiff/src/split.rs split_params 8a6c025576688df5
 crates/frugl-autodiff/src/split.rs splittable fb7afbd88ba4d5bc
@@ -58,7 +58,7 @@ crates/frugl-codegen-metal/src/merge.rs elementwise 7c91425a00f697ae
 crates/frugl-codegen-metal/src/merge.rs merge 8dd8943e72c97ed3
 crates/frugl-codegen-metal/src/merge.rs rows 88665dbb47868655
 crates/frugl-codegen-wgsl/src/text.rs constant 72c697f7dcce0ada
-crates/frugl-front/src/lower.rs reduce 34b28940d561b3da
+crates/frugl-front/src/lower.rs reduce 7bde0eb34abbf18a
 crates/frugl-kernels/src/loops.rs constant daf7e4168cfc8a0b
 crates/frugl-plan/src/inplace.rs copy_early 2f30f98da3457bb0
 crates/frugl-plan/src/inplace.rs copy_of eeef333d5a76a9c6
@@ -71,7 +71,7 @@ crates/frugl-plan/src/inplace.rs safe 17e0f22e77bb02c2
 crates/frugl-plan/src/inplace.rs span c21e9ce80b3266de
 crates/frugl-plan/src/inplace.rs spans fd0436e8eeb3e196
 crates/frugl-plan/src/inplace.rs update_in_place f356c59daf2f37cd
-crates/frugl-plan/src/inplace.rs writer 0afe04344df7f40a
+crates/frugl-plan/src/inplace.rs writer fb908072f12cb1dd
 crates/frugl-plan/src/pieces.rs back 0fecb444791d7150
 crates/frugl-plan/src/pieces.rs build 56bc086104ae2564
 crates/frugl-plan/src/pieces.rs by_row 2a7240e4f400be5f
@@ -108,7 +108,7 @@ crates/frugl-sched/src/parts.rs matrices 47db75e11d3ddb19
 crates/frugl-sched/src/parts.rs never_in_parts cfea4af6f60d99b4
 crates/frugl-sched/src/parts.rs of 4d079ec8400be685
 crates/frugl-sched/src/parts.rs part aea492b21755d689
-crates/frugl-sched/src/parts.rs runs_in c81b8fc63127c8e7
+crates/frugl-sched/src/parts.rs runs_in c76e12ef8e560afa
 crates/frugl-sched/src/parts.rs scores b9e1ceb81f895274
 crates/frugl-sched/src/parts.rs shift 2c9e48dc3d9a7540
 crates/frugl-sched/src/parts.rs split ebb5ec34b40f2f35
@@ -120,10 +120,10 @@ crates/frugl-sched/src/rows.rs over 827055af97c56f47
 crates/frugl-sched/src/rows.rs rows 701bfa06678b832f
 crates/frugl-sched/src/rows.rs start f88adc575b251c7c
 crates/frugl-sched/src/schedule.rs batch_stride 17f339ce431a48ea
-crates/frugl-sched/src/schedule.rs boxed 19d9adf625c15d3e
+crates/frugl-sched/src/schedule.rs boxed 0079abf16a3f79ef
 crates/frugl-sched/src/schedule.rs cache_mask d46f3554637f94bf
 crates/frugl-sched/src/schedule.rs counts_along 299d0a6683ea8198
-crates/frugl-sched/src/schedule.rs cut 7183c662b8e97268
+crates/frugl-sched/src/schedule.rs cut 247250511f719b51
 crates/frugl-sched/src/schedule.rs filled 9db667c192f1198c
 crates/frugl-sched/src/schedule.rs fold_batch 12affdcd9ac95733
 crates/frugl-sched/src/schedule.rs grouped f28a81f62d6f8d98
@@ -132,7 +132,7 @@ crates/frugl-sched/src/schedule.rs limit 7e425eb2958b2b9c
 crates/frugl-sched/src/schedule.rs masked 7322d022562e3d56
 crates/frugl-sched/src/schedule.rs masked_softmax dd0ef16b651b63e1
 crates/frugl-sched/src/schedule.rs matrix 934ecc72a1604071
-crates/frugl-sched/src/schedule.rs node 43348f4cfd8d0b87
+crates/frugl-sched/src/schedule.rs node abe210cdf6c80089
 crates/frugl-sched/src/schedule.rs pick 7eab75a72b062a2b
 crates/frugl-sched/src/schedule.rs picked 1c694f3e664045fe
 crates/frugl-sched/src/schedule.rs place 867d9f4bfc910135
@@ -140,7 +140,7 @@ crates/frugl-sched/src/schedule.rs plain 188d84d716ed2f4f
 crates/frugl-sched/src/schedule.rs reshaped 0f604c5f179248b3
 crates/frugl-sched/src/schedule.rs stored 46bae8617a4398ee
 crates/frugl-sched/src/schedule.rs terms a86c05a2e0932b55
-crates/frugl-sched/src/schedule.rs walks_kept 8b8783e5f2d06b92
+crates/frugl-sched/src/schedule.rs walks_kept c2b297fe27a04d10
 crates/frugl-train/src/replies.rs counted bec03025ab4565fd
 crates/frugl-train/src/replies.rs head dd9e21715ed5a334
 crates/frugl-train/src/replies.rs of_batch bc5272ec3622cb30
@@ -161,7 +161,6 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_rng is there 3 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_rows_fn is there 7 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info is there 2 times
-crates/frugl-plan/src/pieces.rs pieces is there 2 times
 crates/frugl-plan/src/order.rs of is there 2 times
 crates/frugl-plan/src/fit.rs fit is there 2 times
 crates/frugl-plan/src/fit.rs fmt is there 2 times
@@ -169,12 +168,13 @@ crates/frugl-plan/src/fit.rs make is there 2 times
 crates/frugl-plan/src/fit.rs started_early is there 2 times
 crates/frugl-plan/src/quant.rs dequantize is there 2 times
 crates/frugl-plan/src/quant.rs quantize is there 2 times
-crates/frugl-sched/src/parts.rs of is there 2 times
-crates/frugl-sched/src/kir.rs index is there 2 times
-crates/frugl-sched/src/kir.rs work is there 2 times
-crates/frugl-sched/src/copies.rs of is there 2 times
-crates/frugl-sched/src/schedule.rs whole is there 2 times
+crates/frugl-plan/src/pieces.rs pieces is there 2 times
 crates/frugl-sched/src/half.rs factors is there 2 times
+crates/frugl-sched/src/kir.rs index is there 2 times
+crates/frugl-sched/src/kir.rs work is there 3 times
+crates/frugl-sched/src/schedule.rs whole is there 2 times
+crates/frugl-sched/src/copies.rs of is there 2 times
+crates/frugl-sched/src/parts.rs of is there 2 times
 crates/frugl-train/src/kv.rs push is there 2 times
 crates/frugl-train/src/kv.rs rows is there 2 times
 crates/frugl-train/src/rows.rs rows is there 2 times
