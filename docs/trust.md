@@ -1,9 +1,9 @@
 # What frugl checks, tests and trusts
 
-126 of the 143 rewrites that frugl lists are checked by machine. For 82 a solver
-proves a model of the rewrite, most of them written by hand. For 34 the compiler
-runs on unknown numbers, up to a size, and 10 are tried on every input. 63 of the
-126 are checked in real numbers, where rounding is nothing. The other 17 have
+127 of the 144 rewrites that frugl lists are checked by machine. For 82 a solver
+proves a model of the rewrite, most of them written by hand. For 35 the compiler
+runs on unknown numbers, up to a size, and 10 are tried on every input. 64 of the
+127 are checked in real numbers, where rounding is nothing. The other 17 have
 tests on examples. [proofs](../proofs/README.md) lists them all and [one
 shortcut](checked-shortcuts.md) shows how a check works.
 frugl is pre-alpha with one author. This page says what you can rely on:

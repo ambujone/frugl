@@ -1218,6 +1218,93 @@ fn f16_operands() {
     rule.end();
 }
 
+/// On CUDA a copy of weights in f16 holds them with their LoRA update added, and
+/// the two GEMMs of the update go away.
+// Slow: runs each program on symbols, every small shape.
+#[test]
+fn lora_in_a_copy() {
+    let mut rule = Rule::new("lora-in-a-copy");
+    let change = |p: &mut KernelProgram| _ = frugl_sched::unpack(p, 1 << 20, 64);
+    // Only the kernel of a copy with an update has a pass that sums.
+    let sums = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Loop(l) if l.passes.len() == 2);
+    let acts = move |_: &Graph, p: &KernelProgram| p.refresh.iter().any(sums);
+    let wrong = |p: &mut KernelProgram| {
+        let mut found = false;
+        for k in &mut p.refresh {
+            if let KernelBody::Loop(l) = &mut Arc::make_mut(k).body {
+                for inst in l.passes.iter_mut().flat_map(|p| &mut p.insts) {
+                    if let Inst::Const(scale) = &mut inst.1 {
+                        (*scale, found) = (*scale * 2.0, true);
+                    }
+                }
+            }
+        }
+        found
+    };
+    for s in shapes(4).chain(larger(4, 6)) {
+        for (ta, tb) in FLAGS {
+            for (down, up) in FLAGS {
+                for kind in 0..5 {
+                    // A GEMM of at most 8 rows unpacks what it reads.
+                    let g = adapted([s[0] + 8, s[1], s[2], s[3]], [ta, tb, down, up], kind);
+                    rule.changed(&g, Target::Cuda, How::new(Rules::Real), change, acts, wrong);
+                }
+            }
+        }
+    }
+    rule.end();
+}
+
+/// `m` rows times the second matrix of weights in bf16 plus a LoRA update of
+/// rank `r`, with what is transposed. By `kind` the update comes first, the same
+/// weights and update multiply a second value, another update does, or
+/// something else reads what the update multiplies by its second matrix.
+fn adapted([m, k, n, r]: [usize; 4], [ta, tb, td, tu]: [bool; 4], kind: usize) -> Graph {
+    let mut b = B::default();
+    let stored = |t: bool, [i, j]: [usize; 2]| if t { [j, i] } else { [i, j] };
+    let [rows, cols] = stored(tb, [k, n]);
+    let ty = TensorType::new(DType::BF16, [2, rows, cols]);
+    let w = b.g.add_param("w", ty, Init::Zeros);
+    let w = b.op(Op::Param(w), &[]);
+    let w = b.cast(w, DType::F32);
+    let second = |b: &mut B, x: NodeId| {
+        let s = b.shape(x);
+        let (start, end) = (vec![1, 0, 0], s.clone());
+        let x = b.op(Op::Slice { start, end }, &[x]);
+        b.to(Op::Reshape, &[x], &s[1..])
+    };
+    let w = second(&mut b, w);
+    for i in 0..if kind == 2 || kind == 3 { 2 } else { 1 } {
+        let x = b.input(&format!("x{i}"), DType::F32, &stored(ta, [m, k]));
+        let x = b.op(Op::Unary(UnaryOp::Tanh), &[x]);
+        // With kind 2 both values are multiplied by the matrices of the first.
+        let mut lora = |name: &str, t: bool, s: [usize; 2]| {
+            let [rows, cols] = stored(t, s);
+            let name = format!("{name}{}", if kind == 3 { i } else { 0 });
+            let known = b.g.params.iter().position(|p| p.name == name);
+            let a = match known {
+                Some(p) => b.op(Op::Param(p as u32), &[]),
+                None => b.param(&name, &[2, rows, cols]),
+            };
+            second(&mut b, a)
+        };
+        let (a, u) = (lora("a", td, [k, r]), lora("b", tu, [r, n]));
+        let whole = |b: &mut B| b.op(Op::MatMul { ta, tb }, &[x, w]);
+        let first = (kind != 1).then(|| whole(&mut b));
+        let t = b.op(Op::MatMul { ta, tb: td }, &[x, a]);
+        let z = b.op(Op::MatMul { ta: false, tb: tu }, &[t, u]);
+        let c = b.konst(0.5, &[m, n]);
+        let z = b.op(Op::Binary(BinaryOp::Mul), &[z, c]);
+        let y = first.unwrap_or_else(|| whole(&mut b));
+        let y = b.op(Op::Binary(BinaryOp::Add), &[y, z]);
+        b.out(y);
+        if kind == 4 {
+            b.out(t);
+        }
+    }
+    b.g
+}
+
 /// Matmuls of `t` rows by the second matrix of a param. A step writes that
 /// matrix or all of them, and computes the new values after the matmuls or
 /// between two of them.

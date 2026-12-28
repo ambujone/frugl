@@ -150,12 +150,26 @@ impl Rule {
         acts: impl Fn(&Graph, &KernelProgram) -> bool + Send + Sync + 'static,
         wrong: impl Fn(&mut KernelProgram) -> bool + Send + Sync + 'static,
     ) {
+        self.changed(g, target, how, |_| {}, acts, wrong);
+    }
+
+    /// As [`Rule::kernels`], for a rewrite `change` of the scheduled kernels.
+    fn changed(
+        &mut self,
+        g: &Graph,
+        target: Target,
+        how: How,
+        change: impl Fn(&mut KernelProgram) + Send + Sync + 'static,
+        acts: impl Fn(&Graph, &KernelProgram) -> bool + Send + Sync + 'static,
+        wrong: impl Fn(&mut KernelProgram) -> bool + Send + Sync + 'static,
+    ) {
         let g = g.clone();
         self.checks.push(Box::new(move |plant| {
             let fail =
                 |what: &str, e: String| format!("{what} for {target:?}: {e}\n{}", text::print(&g));
             let mut p =
                 schedule_for(&g, target).map_err(|e| fail("not scheduled", e.to_string()))?;
+            change(&mut p);
             if plant && !wrong(&mut p) {
                 return Ok(false);
             }

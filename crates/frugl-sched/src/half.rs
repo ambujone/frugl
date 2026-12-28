@@ -684,7 +684,7 @@ pub fn unpack(p: &mut KernelProgram, room: u64, align: u64) -> u64 {
     let mut copies: Vec<(Weights, Option<BufferId>)> = Vec::new();
     let mut gone = Vec::new();
     let mut taken = 0;
-    let uses = Uses::of(p);
+    let uses = Uses::new(p);
     for i in 0..p.kernels.len() {
         let KernelBody::Gemm(g) = &p.kernels[i].body else {
             continue;
@@ -740,7 +740,7 @@ struct Uses {
 }
 
 impl Uses {
-    fn of(p: &KernelProgram) -> Uses {
+    fn new(p: &KernelProgram) -> Uses {
         let mut u = Uses {
             readers: vec![Vec::new(); p.buffers.len()],
             writers: vec![Vec::new(); p.buffers.len()],
