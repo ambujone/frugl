@@ -1235,7 +1235,13 @@ const LARGE: [(&str, &str); 2] = [
 /// wait or copies more than the smallest one.
 #[test]
 fn frozen_weights_wait_only_if_nothing_else_fits() {
-    for weights in [Weights::Bf16, Weights::F16, Weights::Q8, Weights::Q4] {
+    for weights in [
+        Weights::Bf16,
+        Weights::F16,
+        Weights::Q8,
+        Weights::Q4,
+        Weights::Ternary,
+    ] {
         let mut t = lora(&LARGE, weights);
         let least = smallest(&mut t, Target::Cuda);
         let most = t.fit_for(None, Target::Cuda).unwrap().total_bytes();
@@ -1286,6 +1292,21 @@ fn a_plan_with_waiting_weights_counts_the_evaluation_beside_it() {
     }
 }
 
+/// The params that `t` starts with, the frozen ones with three values in each
+/// 128 of a row.
+fn of_three_values(t: &Trainer) -> Vec<Saved> {
+    let env = t.start_env::<f32>(RunOptions::new(0, 3)).unwrap();
+    let mut params = t.checkpoint(env, 0).unwrap().params;
+    for p in params.iter_mut().filter(|p| !p.name.starts_with("lora_")) {
+        let three = |(i, x): (usize, &f32)| match x.abs() < 0.01 {
+            true => 0.0,
+            false => (0.015625 * (1 + i / 128 % 3) as f32).copysign(*x),
+        };
+        p.data = p.data.to_f32().iter().enumerate().map(three).collect();
+    }
+    params
+}
+
 /// Frozen weights wait in host memory if no plan with all of them on the
 /// GPU fits. The step then gives the bits of the same step with all of them
 /// there, with an evaluation and a text after every second step in the same
@@ -1314,6 +1335,7 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
     );
     // Between that and what a plan without them takes, fewer wait.
     let mut few = 0;
+    let from = (weights == Weights::Ternary).then(|| of_three_values(&lora(edits, Weights::F32)));
     for budget in [least, least + all.bytes / 3] {
         let mut t = lora(edits, weights);
         let f = t.fit_for(Some(budget), gpu).unwrap();
@@ -1330,6 +1352,7 @@ fn same_bits_with_host_memory(weights: Weights, more: &[(&str, &str)]) {
         };
         let o = RunOptions {
             sample: Some(&s),
+            from: from.clone(),
             ..RunOptions::new(8, 3)
         };
         let c = t.build_native(&portable(), device(), || {}).unwrap();
@@ -1531,6 +1554,11 @@ fn q8_weights_in_host_memory_give_the_same_bits() {
 #[test]
 fn q4_weights_in_host_memory_give_the_same_bits() {
     same_bits_with_host_memory(Weights::Q4, &[]);
+}
+
+#[test]
+fn ternary_weights_in_host_memory_give_the_same_bits() {
+    same_bits_with_host_memory(Weights::Ternary, &[]);
 }
 
 /// The scores of attention over 1,100 tokens take 55 MiB in each layer. A
