@@ -838,72 +838,51 @@ impl Template {
             let pieces = pieces.unwrap_or_default();
             return pieces.iter().map(qwen4::Piece::text).collect();
         }
+        let reply = role == Role::Assistant;
+        let own = || self.reply().to_string();
+        let chatml = || format!("<|im_start|>{}\n", role.name());
         let spoken;
         let (head, content) = match self {
             Template::Granite3 => (
                 format!("<|start_of_role|>{}<|end_of_role|>", role.name()),
                 &m.content[..],
             ),
-            Template::Olmo2 if role != Role::Assistant => {
+            Template::Olmo2 if !reply => {
                 return vec![(olmo2::message(role, &m.content), false)];
             }
-            Template::Olmo2 => (self.reply().to_string(), &m.content[..]),
-            Template::MiniCpm5 if role == Role::Assistant => match think(&m.content).1 {
+            Template::Olmo2 => (own(), &m.content[..]),
+            Template::MiniCpm5 if reply => match think(&m.content).1 {
                 // The template takes a block that has no end as it is.
-                c if c.contains("<think>") => ("<|im_start|>assistant\n".to_string(), c),
-                c => (self.reply().to_string(), c.trim_start_matches('\n')),
+                c if c.contains("<think>") => (chatml(), c),
+                c => (own(), c.trim_start_matches('\n')),
             },
-            Template::SmolLm3 if role == Role::Assistant => {
-                (self.reply().to_string(), m.content.trim_start_matches('\n'))
-            }
-            Template::Zaya if role == Role::Assistant => {
+            Template::SmolLm3 if reply => (own(), m.content.trim_start_matches('\n')),
+            Template::Zaya if reply => {
                 let (head, content) = zaya::reply(&m.content);
                 spoken = content;
                 (head, &spoken[..])
             }
+            Template::Qwen3 if reply => (chatml(), think(&m.content).1),
+            Template::Qwen3_5 { .. } if reply => (chatml(), think(strip(&m.content)).1),
+            Template::Nanbeige { .. } if reply => (own(), strip(think(&m.content).1)),
+            Template::Lfm3 if reply => {
+                let after = m.content.rsplit_once("</think>");
+                (
+                    own(),
+                    after.map_or(&m.content[..], |(_, after)| strip(after)),
+                )
+            }
+            Template::Qwen3_8 if reply => (own(), strip(&m.content)),
+            Template::Qwen3_5 { .. } | Template::Qwen3_8 => (chatml(), strip(&m.content)),
             Template::ChatMl { .. }
+            | Template::Qwen3
             | Template::Qwen3Vl
             | Template::SmolLm3
             | Template::MiniCpm5
             | Template::Zaya
-            | Template::Nemotron3 { .. } => {
-                (format!("<|im_start|>{}\n", role.name()), &m.content[..])
-            }
-            Template::Qwen3 => (
-                format!("<|im_start|>{}\n", role.name()),
-                match role {
-                    Role::Assistant => think(&m.content).1,
-                    _ => &m.content,
-                },
-            ),
-            Template::Qwen3_5 { .. } => (
-                format!("<|im_start|>{}\n", role.name()),
-                match role {
-                    Role::Assistant => think(strip(&m.content)).1,
-                    _ => strip(&m.content),
-                },
-            ),
-            Template::Nanbeige { .. } => match role {
-                Role::Assistant => (self.reply().to_string(), strip(think(&m.content).1)),
-                _ => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
-            },
-            Template::Lfm3 => match role {
-                Role::Assistant => (
-                    self.reply().to_string(),
-                    match m.content.rsplit_once("</think>") {
-                        Some((_, after)) => strip(after),
-                        None => &m.content,
-                    },
-                ),
-                _ => (format!("<|im_start|>{}\n", role.name()), &m.content[..]),
-            },
-            Template::Qwen3_8 => (
-                match role {
-                    Role::Assistant => self.reply().to_string(),
-                    _ => format!("<|im_start|>{}\n", role.name()),
-                },
-                strip(&m.content),
-            ),
+            | Template::Nanbeige { .. }
+            | Template::Lfm3
+            | Template::Nemotron3 { .. } => (chatml(), &m.content[..]),
             Template::Qwen4 | Template::Inkling2 => unreachable!("its messages have parts"),
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
@@ -919,7 +898,7 @@ impl Template {
                 ),
                 strip(&m.content),
             ),
-            Template::Gemma4 { .. } if role == Role::Assistant => {
+            Template::Gemma4 { .. } if reply => {
                 spoken = without_thoughts(&m.content);
                 (GEMMA4_MODEL.to_string(), strip(&spoken))
             }
