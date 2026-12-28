@@ -277,6 +277,31 @@ fn the_smallest_budget_that_fits_is_reported() {
     assert!(msg.contains(&split), "{msg}");
 }
 
+/// On CUDA a plan with its state in int8 can take less than what the one in
+/// f32 has beside its updates, as its kernels may run in another order.
+#[test]
+fn a_tight_cuda_budget_says_what_int8_would_give() {
+    let designs = [
+        (
+            include_str!("../../../examples/designs/diffusion.frugl"),
+            788_529,
+        ),
+        (
+            include_str!("../../../examples/designs/sparse.frugl"),
+            817_889,
+        ),
+    ];
+    for (src, budget) in designs {
+        let g = example_step(src);
+        let target = Target::Cuda;
+        let e = fit_for(&g, Some(budget), Allow::default(), target).unwrap_err();
+        let FitError::TooBig { more, .. } = &e else {
+            panic!("{e}")
+        };
+        assert!(!more.is_empty(), "{e}");
+    }
+}
+
 /// When the `allow` lines the program lacks would lower the smallest plan
 /// but not enough, the last line says that its budget is the one without
 /// them.
