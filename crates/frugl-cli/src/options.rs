@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Options shared by `train` and `sample`.
+#[derive(Default)]
 pub struct Common<'a> {
     pub seed: u64,
     pub data: Option<&'a Path>,
@@ -52,21 +53,9 @@ pub fn base_model<'a>(path: &str, a: &'a frugl_train::Adapter) -> Result<&'a str
 impl<'a> Common<'a> {
     pub fn new() -> Common<'a> {
         Common {
-            seed: 0,
-            data: None,
-            backend: None,
-            own_kernels: false,
-            portable: false,
-            gemm: None,
-            threads: None,
-            load: None,
-            prompt: None,
-            tokenizer: None,
             temperature: 0.8,
-            weights: None,
-            lora: None,
-            profile: false,
             image_tokens: pictures::TOKENS,
+            ..Common::default()
         }
     }
 

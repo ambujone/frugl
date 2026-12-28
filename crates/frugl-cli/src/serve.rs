@@ -1590,6 +1590,7 @@ fn now() -> u64 {
 /// Text that is written a piece at a time and ends before the first of
 /// some stop strings. It is given back as soon as no stop string can
 /// start in it.
+#[derive(Default)]
 struct StopText {
     stops: Vec<String>,
     text: String,
@@ -1608,11 +1609,7 @@ impl StopText {
     fn new(stops: Vec<String>) -> StopText {
         StopText {
             stops,
-            text: String::new(),
-            sent: 0,
-            before: 0,
-            hit: None,
-            calls: None,
+            ..StopText::default()
         }
     }
 
