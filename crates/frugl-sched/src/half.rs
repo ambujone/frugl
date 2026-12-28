@@ -529,6 +529,25 @@ pub(crate) fn factors(
     (f, kernel(lb, vec![], "factors of a matmul".into(), origin))
 }
 
+/// The kernel that stores the f16 values of `x` in `to` in f32.
+pub(crate) fn widen(x: BufferId, to: BufferId, elems: usize, origin: &Origin) -> Kernel {
+    let mut lb = Lb::default();
+    lb.pass(vec![]);
+    let v = lb.def(DType::F32, Inst::Load(access(x, 0, vec![1])));
+    lb.store(access(to, 0, vec![1]), v, false);
+    kernel(lb, vec![elems], format!("copy f16[{elems}] in f32"), origin)
+}
+
+/// Fails the step if kernel `k` stores a value in `b` that f16 does not hold.
+pub(crate) fn check(k: &mut Arc<Kernel>, b: BufferId) {
+    if let KernelBody::Loop(l) = &mut Arc::make_mut(k).body {
+        let stores = l.passes.iter_mut().flat_map(|pass| &mut pass.stores);
+        stores
+            .filter(|s| s.access.buf == b)
+            .for_each(|s| s.checked = true);
+    }
+}
+
 /// The stores of loop kernel `k`.
 fn stores(p: &mut KernelProgram, k: usize) -> impl Iterator<Item = &mut Store> {
     let passes = match &mut p.kernel_mut(k).body {

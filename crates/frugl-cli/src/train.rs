@@ -251,6 +251,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         None => None,
     };
     t.f16_matmuls = matmul == Some(true);
+    t.f32_values = matmul == Some(false);
     t.devices = devices;
     t.two_parts = in_parts;
     t.check_devices(o.device())?;
@@ -327,6 +328,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             let given = || {
                 let mut t = o.trainer(path, src, given, true)?;
                 t.f16_matmuls = matmul == Some(true);
+                t.f32_values = matmul == Some(false);
                 Ok(t)
             };
             let may = (serve::memory_bytes(), asked_text);

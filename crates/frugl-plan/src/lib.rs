@@ -50,7 +50,7 @@ pub use host::{Hosted, tables, waiting, waits};
 pub use inline::inline;
 pub use inplace::{InPlace, update_in_place};
 pub use live::{Interval, Liveness, Peak, liveness};
-pub use lower::{quantizable, store_params};
+pub use lower::{HALF_VALUES, halve, quantizable, store_params};
 pub use order::verify_order;
 pub use pack::{GPU_GAP, GPU_SMALL, Plan, plan, plan_for};
 pub use pieces::{Pieces, pieces};

@@ -163,7 +163,7 @@ impl Trainer {
         // the same params and states.
         let outside = self.outside(fit.target).map_err(|e| e.0)?;
         let held = self.shorter_eval(fit, &outside);
-        let step_of = |fwd: &Graph| -> Result<Option<Fit>, String> {
+        let step_of = |fwd: &Graph, s: usize| -> Result<Option<Fit>, String> {
             let options = step_options(train);
             let step = build_template_step_with(fwd, "loss", template, &groups, &options)
                 .map_err(|e| format!("cannot build the training step: {e}"))?
@@ -171,6 +171,7 @@ impl Trainer {
             // The params and states are stored as those of the program's
             // step.
             let step = store_params(&step, |p| self.step.params[p].ty.dtype);
+            let step = self.halved(Cow::Owned(step), fit.target, s).into_owned();
             let step = match &fit.quantized {
                 Some(_) => frugl_plan::quantize(&step).0,
                 None => step,
@@ -231,7 +232,7 @@ impl Trainer {
             cuts.push((s, fwd));
         }
         let mut short = Vec::new();
-        for (f, (s, _)) in frugl_plan::each(&cuts, |(_, fwd)| step_of(fwd))
+        for (f, (s, _)) in frugl_plan::each(&cuts, |(s, fwd)| step_of(fwd, *s))
             .into_iter()
             .zip(&cuts)
         {
@@ -244,7 +245,7 @@ impl Trainer {
         let long = ends.iter().filter(|&&end| end > longest).count();
         let fwd = replies::counted(&module.graph, most(t), zero);
         if let Some(fwd) = fwd.filter(|_| long > 0)
-            && let Some(f) = step_of(&fwd)?
+            && let Some(f) = step_of(&fwd, t)?
         {
             let saved = fit.flops.saturating_sub(f.flops) as f64;
             if runs * saved * long as f64 >= compile * ends.len() as f64 {

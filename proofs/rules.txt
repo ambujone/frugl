@@ -171,10 +171,11 @@ f16-operands close shapes
   test: crates/frugl-train/tests/rewrites/kernels.rs f16_operands
 
 f16-values-of-a-step close open
-  if: on CUDA. A LoRA step stores what the large matmuls of attention multiply and the gradient of the logits in f16, times a scale. That gradient reuses the maximum and the sum of the loss. A run that draws replies unpacks its weights into f16 once
+  if: on CUDA. A LoRA step stores what the large matmuls of attention multiply and the gradient of the logits in f16, times a scale. That gradient reuses the maximum and the sum of the loss. The large values of its forward pass are rounded to f16 for all their readers. A run that draws replies unpacks its weights into f16 once
   code: crates/frugl-sched/src/heads.rs candidates divide_at_once halve_heads large multiply of operands source store waits weigh
-  code: crates/frugl-sched/src/half.rs copy_scaled kept_copy scale_by unpack
-  code: crates/frugl-sched/src/shared.rs logits logits_of losses may_be_f16 numbers
+  code: crates/frugl-sched/src/half.rs copy_scaled kept_copy scale_by unpack widen
+  code: crates/frugl-sched/src/shared.rs logits logits_of losses may_be_f16 numbers read_halves
+  code: crates/frugl-plan/src/lower.rs halve
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs matmuls_of_heads_read_f16
 
 move-a-kernel bits proved
@@ -771,6 +772,8 @@ no-rewrite
   code: crates/frugl-plan/src/pack.rs add best layout least new of root smallest_gap
   code: crates/frugl-plan/src/remat.rs without_scope
   code: crates/frugl-sched/src/kir.rs each_read each_write kernel_mut
+  code: crates/frugl-sched/src/half.rs check
+  code: crates/frugl-sched/src/heads.rs rounded
   code: crates/frugl-sched/src/schedule.rs values
   code: crates/frugl-autodiff/src/gather.rs of_target sums_targets
   code: crates/frugl-codegen-cuda/src/lib.rs check_dims float matrix

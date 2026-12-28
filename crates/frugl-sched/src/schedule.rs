@@ -2,13 +2,13 @@
 //! into the one kernel that reads them and views folded into strides.
 
 use crate::copies::drop_copies;
-use crate::half::halve;
+use crate::half::{check, halve};
 use crate::join::{Group, Joins, Role, joins};
 use crate::kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
-use crate::shared::{losses, may_be_f16, share};
+use crate::shared::{by_frozen, losses, may_be_f16, read_halves, share};
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
     ReduceOp, TensorType, UnaryOp, Update, contiguous_strides, dropout,
@@ -751,6 +751,10 @@ struct Sched<'g> {
     /// The values that a step for CUDA may store in f16 after all its kernels
     /// are made (see [`share`]).
     half: HashSet<usize>,
+    /// Whether this is a step for CUDA that multiplies by frozen weights in
+    /// f16. Its GEMMs read values in f16 where they lie (see [`read_halves`])
+    /// and it fails if a value of its forward pass is too large for f16.
+    lora: bool,
     /// The buffer with the row maxima and sums of exps that each of
     /// `losses` leaves for its gradient.
     row_sums: HashMap<NodeId, BufferId>,
@@ -824,6 +828,7 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
             true => may_be_f16(g).collect(),
             false => HashSet::new(),
         },
+        lora: target.cuda() && backward && by_frozen(g).next().is_some(),
         row_sums: HashMap::new(),
         uses: g.use_counts(),
         made: Vec::with_capacity(g.nodes.len() + 1),
@@ -854,6 +859,9 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     s.p.check_size().map_err(SchedError)?;
     if target.cuda() {
         share(&mut s.p, g);
+    }
+    if s.lora {
+        read_halves(&mut s.p);
     }
     Ok(s.p)
 }
@@ -2618,7 +2626,12 @@ impl Sched<'_> {
                 if self.fuse[id.index()] {
                     return f;
                 }
-                ew_view(self.compute(&f, ty, &src, label(), name()))
+                let b = self.compute(&f, ty, &src, label(), name());
+                // A value computed again was checked the first time.
+                if self.lora && ty.dtype == DType::F16 && n.origin.phase == Phase::Forward {
+                    check(self.p.kernels.last_mut().expect("just pushed"), b);
+                }
+                ew_view(b)
             }
             Op::StopGradient => {
                 unreachable!("autodiff and `eval_mode` make each stop_gradient a reshape")
@@ -3186,7 +3199,7 @@ impl Sched<'_> {
     /// there: a strided view that is a row-major matrix or its transpose
     /// with one batch stride. A view of a bf16 or f16 buffer is not, unless
     /// it is `B` (`is_b`) and a param stored in bf16, q8 or q4, which the
-    /// GEMM reads as it is. A quantized B must start each row as stored, and
+    /// GEMM reads as it is, or a temp in f16 of a LoRA step for CUDA. A quantized B must start each row as stored, and
     /// each batch, at a block.
     fn stored(&self, v: &Val, ty: &TensorType, trans: bool, is_b: bool) -> Option<(Matrix, bool)> {
         let r = ty.rank();
@@ -3196,7 +3209,8 @@ impl Sched<'_> {
         let readable = |b: &Buffer| {
             let narrow = b.dtype == DType::BF16 || b.dtype.is_quantized();
             let f16 = b.dtype == DType::F16 && self.target.gpu();
-            b.dtype == ty.dtype || (is_b && (b.kind == BufKind::Param && narrow || f16))
+            let half = b.dtype == DType::F16 && self.lora && b.kind == BufKind::Temp;
+            b.dtype == ty.dtype || half || (is_b && (b.kind == BufKind::Param && narrow || f16))
         };
         if let Val::View(w) = v
             && readable(self.p.buffer(w.buf))

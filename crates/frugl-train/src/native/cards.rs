@@ -170,6 +170,8 @@ impl Trainer {
         let (at, fits, held) = best.ok_or_else(why)?;
         let rounds = target.cuda()
             && (self.f16_matmuls
+                // One GPU would round the large values of the forward pass.
+                || *self.halved(Cow::Borrowed(&self.step), target, self.shape[1]) != self.step
                 || fits.iter().any(|f| f.lowered.is_some())
                 || matmuls(&[&self.step], target)?
                     != matmuls(&cut(&self.step, at, None)?.graphs.each_ref(), target)?);

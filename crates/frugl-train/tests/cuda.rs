@@ -1794,14 +1794,16 @@ fn a_lora_step_multiplies_its_heads_in_f16() {
 }
 
 /// With more tokens the gradients of the scores are computed in parts and stay
-/// in f32, and so do the queries and keys that multiply them.
+/// in f32, and so do the products with them. The scores of each layer are
+/// products of queries and keys that the step rounds to f16 itself.
 #[test]
 fn a_lora_step_keeps_gradients_in_parts_in_f32() {
-    heads_in_f16(3, 800, 2 + 3);
+    heads_in_f16(3, 800, 2 + 2 + 3);
 }
 
 /// Keys that a matmul picks from a table stay in f32, and so do the weights of
-/// the attention with their dropout. The matmuls that read neither read f16.
+/// the attention with their dropout. The matmuls that read neither read f16, as
+/// does the gradient of the picked keys, whose queries the step rounds itself.
 #[test]
 fn a_lora_step_leaves_picked_keys_and_dropout_in_f32() {
     let softmax = "softmax(causal_mask(s), -1)";
@@ -1813,7 +1815,7 @@ fn a_lora_step_leaves_picked_keys_and_dropout_in_f32() {
         ("const B = 1;", "const B = 16;"),
         ("const T = 800;", "const T = 256;"),
     ];
-    for edit in [("let s = q @ k.T", picked), (softmax, &*dropout)] {
+    for (all, edit) in [(6, ("let s = q @ k.T", picked)), (5, (softmax, &*dropout))] {
         let mut src = GROUPED.to_string();
         for (from, to) in QUERIES.iter().chain(&size).chain([&edit]) {
             assert!(src.contains(from), "the program no longer has `{from}`");
@@ -1821,7 +1823,8 @@ fn a_lora_step_leaves_picked_keys_and_dropout_in_f32() {
         }
         let m = frugl_front::compile(&src).unwrap();
         let mut t = Trainer::from_texts(&m, &[RHYMES.repeat(2).as_str(); 2]).unwrap();
-        assert_eq!(heads(&t.fit_for(None, Target::Cuda).unwrap()), 5);
+        let f = t.fit_for(None, Target::Cuda).unwrap();
+        assert_eq!(heads(&f), all);
     }
 }
 
@@ -2093,6 +2096,83 @@ fn a_lora_step_gives_the_same_bits_in_its_smallest_budget() {
     }
 }
 
+/// The tiny program with a LoRA and values that are large enough to be rounded
+/// to f16 in the forward pass, after `edits`.
+fn wide_lora(edits: &[(&str, &str)]) -> Trainer {
+    let size = [
+        ("const C = 32;", "const C = 512;"),
+        ("const T = 16;", "const T = 32;"),
+        ("const maxT = 16;", "const maxT = 32;"),
+    ];
+    let mut t = mute(lora(&[&size, edits].concat(), Weights::F16));
+    t.allow = Allow::default();
+    t
+}
+
+/// How many values the forward pass of `g` rounds to f16.
+fn rounded(g: &frugl_ir::Graph) -> usize {
+    let half = |n: &&frugl_ir::Node| {
+        n.op == frugl_ir::Op::Cast
+            && n.ty.dtype == DType::F16
+            && n.origin.phase == frugl_ir::Phase::Forward
+    };
+    g.nodes.iter().filter(half).count()
+}
+
+/// A LoRA step for CUDA rounds the large values of its forward pass to f16, for
+/// that pass too. The rounding is a part of the step: the interpreter gives the
+/// same losses, and a budget that computes the values again gives the same
+/// bits. With `f32_values` it rounds none.
+#[test]
+fn a_lora_step_rounds_its_large_forward_values() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let (mut base, mut least, mut wide) = (wide_lora(&[]), wide_lora(&[]), wide_lora(&[]));
+    let whole = base.fit_for(None, Target::Cuda).unwrap();
+    assert!(rounded(&whole.graph) >= 4, "{}", rounded(&whole.graph));
+    wide.f32_values = true;
+    let plain = wide.fit_for(None, Target::Cuda).unwrap();
+    assert_eq!(rounded(&plain.graph), 0);
+    let [half, full] = [&whole, &plain].map(|f| f.plan.layout.transient_bytes);
+    assert!(half < full, "{half} bytes and {full} in f32");
+    let budget = smallest(&mut least, Target::Cuda);
+    let small = least.fit_for(Some(budget), Target::Cuda).unwrap();
+    assert!(small.total_bytes() < whole.total_bytes());
+    let o = RunOptions::new(3, 1);
+    let got = cuda(&base, &o);
+    same(&got, &cuda(&least, &o));
+    let mut interp = Vec::new();
+    base.run::<f32>(o.clone(), |l| interp.push(l.clone()))
+        .unwrap();
+    close("rounded values", &got.0, &interp, 1e-4);
+    close("values in f32", &cuda(&wide, &o).0, &interp, 1e-2);
+}
+
+/// A forward value that f16 cannot hold stops the step with an error that says
+/// how to train, and with that option the step runs.
+#[test]
+fn a_forward_value_too_large_for_f16_names_the_option() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let from = "linear(h, m.qkv_w[l], m.qkv_b[l])";
+    let large = "linear(h * 1e6 * exp(h * 0.01), m.qkv_w[l], m.qkv_b[l]) * 1e-6";
+    for f32_values in [false, true] {
+        let mut t = wide_lora(&[(from, large)]);
+        t.f32_values = f32_values;
+        t.fit_for(None, Target::Cuda).unwrap();
+        let c = t.build_native(&portable(), device(), || {}).unwrap();
+        let run = t.run_c(&c, RunOptions::new(1, 1), |_| {});
+        match f32_values {
+            true => drop(run.unwrap()),
+            false => assert!(run.err().unwrap().contains("--matmul f32")),
+        }
+    }
+}
+
 /// Two adapters that read the same value in each layer, with every other
 /// param frozen: the planned step joins their products, the gradients of
 /// their first matrices and their parts of the gradient of the value. It
@@ -2166,8 +2246,11 @@ fn adapters_in_either_order_give_the_same_bits_in_a_budget() {
         ("  steps", "  freeze wte, wpe, *_w, *_b;\n  steps"),
     ];
     let mut t = trainer(TINY, &adapters, Allow::default());
+    let step = t.step.clone();
+    t.fit_for(None, Target::Cuda).unwrap();
     let o = RunOptions::new(5, 1);
     let whole = cuda(&t, &o);
+    t.step = step;
     let least = smallest(&mut t, Target::Cuda);
     t.fit_for(Some(least), Target::Cuda).unwrap();
     same(&whole, &cuda(&t, &o));

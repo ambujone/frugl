@@ -345,7 +345,9 @@ options for train:
                                rounds what the matmuls read. Their sums,
                                the params and the gradients stay in f32.
                                Matmuls that read frozen weights in f16,
-                               bf16 or q4 always run in f16
+                               bf16 or q4 always run in f16. Their step also
+                               stores the large values of its forward pass
+                               in f16, but not with --matmul f32
   --devices N                  with --backend cuda, train on N GPUs of this
                                machine. A step takes N times the batches of
                                its `accumulate` clause, one on each GPU at
