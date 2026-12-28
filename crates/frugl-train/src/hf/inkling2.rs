@@ -23,7 +23,7 @@
 //! other names for them.
 
 use super::gemma3::{count, flag, positive};
-use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped};
+use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, multiple};
 use super::{Param, on_layers, table};
 use super::{list, lora_consts, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
@@ -120,11 +120,12 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "num_key_value_heads", 8)?,
         count(j, "head_dim", 128)?,
     );
-    if !heads.is_multiple_of(kv_heads) {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     let window = count(j, "sliding_window_size", 1024)?;
     for (field, default, name, want) in [
         ("swa_num_attention_heads", 24, "num_attention_heads", heads),
@@ -439,10 +440,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context,
     );
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
     s += &adapted_block("Inkling2", &params(c), &adapters);
 
     let linear = |t: &str, x: &str| super::linear(lora, t, x);

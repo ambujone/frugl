@@ -12,7 +12,8 @@
 use super::gemma3::{count, flag, positive};
 use super::table;
 use super::{
-    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped, on_layers,
+    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped, multiple,
+    on_layers,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -67,11 +68,12 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "num_attention_heads", 16)?,
         count(j, "num_key_value_heads", 4)?,
     );
-    if !heads.is_multiple_of(kv_heads) {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     let hidden = count(j, "hidden_size", 2048)?;
     let head = count(j, "head_dim", hidden / heads)?;
     if !head.is_multiple_of(2) {
@@ -271,10 +273,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
-    if let Some(lora) = &o.lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(o.lora.as_ref());
 
     let (convs, attentions) = (c.list(true), c.list(false));
     let params = on_layers(

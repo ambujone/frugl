@@ -25,7 +25,7 @@ use super::gemma3::{count, flag, positive};
 use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
-use super::{HEAD_PARAM, on_layers, table};
+use super::{HEAD_PARAM, multiple, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -137,24 +137,18 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "linear_num_value_heads", 96)?,
         count(j, "linear_value_head_dim", 32)?,
     ];
-    for (name, n, by, d) in [
-        (
-            "num_attention_heads",
-            heads,
-            "num_key_value_heads",
-            kv_heads,
-        ),
-        (
-            "linear_num_value_heads",
-            value[0],
-            "linear_num_key_heads",
-            key[0],
-        ),
-    ] {
-        if !n.is_multiple_of(d) {
-            return Err(format!("`{name}` {n} is not a multiple of `{by}` {d}"));
-        }
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
+    multiple(
+        "linear_num_value_heads",
+        value[0],
+        "linear_num_key_heads",
+        key[0],
+    )?;
     if j.get("hidden_act")
         .is_some_and(|v| v.as_str() != Some("relu2"))
     {
@@ -337,10 +331,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         layers - c.first,
     );
     s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
 
     let of = |k| list(c.layers(k));
     let mut params = on_layers(

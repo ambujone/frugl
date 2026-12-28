@@ -20,7 +20,7 @@
 //! layers with those sizes.
 
 use super::gemma3::{count, flag, full_layers, positive};
-use super::{HEAD_PARAM, Param, on_layers, table};
+use super::{HEAD_PARAM, Param, multiple, on_layers, table};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
     grouped, lora_consts, lora_rate,
@@ -117,11 +117,7 @@ fn read(j: &Json) -> Result<Config, String> {
         _ => local,
     };
     for (name, n) in [local, global] {
-        if !heads.is_multiple_of(n) {
-            return Err(format!(
-                "`num_attention_heads` {heads} is not a multiple of `{name}` {n}"
-            ));
-        }
+        multiple("num_attention_heads", heads, name, n)?;
     }
     let head = match of_full {
         Some([n, _]) => [head, n],
@@ -567,10 +563,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         s += &format!("const CAP = {cap:?};   // final_logit_softcapping\n");
     }
     s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
 
     s += &adapted_block("Gemma4", &model(c), &adapters(&adapted));
     s += &functions(c, &adapters(&adapted));

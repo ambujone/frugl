@@ -8,7 +8,7 @@
 //! for a faster decoder and are not part of the program.
 
 use super::gemma3::{count, flag, positive};
-use super::{LORA_FN, NewOptions, WeightFiles, adapted_block, comment, grouped, linear};
+use super::{LORA_FN, NewOptions, WeightFiles, adapted_block, comment, grouped, linear, multiple};
 use super::{Param, on_layers, table};
 use super::{lora_consts, lora_term, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
@@ -78,11 +78,12 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "num_attention_heads", 8)?,
         count(j, "num_key_value_heads", 2)?,
     );
-    if !heads.is_multiple_of(kv_heads) {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     for (field, want) in [
         ("attention_bias", false),
         ("lm_head_bias", false),
@@ -256,10 +257,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
     s += &adapted_block("Zaya", &params(c.layers), &adapters);
     // Whether RoPE turns every channel of a head.
     let whole = 2 * c.pairs == c.head;

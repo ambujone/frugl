@@ -9,7 +9,9 @@
 //! so the program multiplies by them without `.T`.
 
 use super::gemma3::{count, flag, positive};
-use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, table};
+use super::{
+    LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, multiple, table,
+};
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
 use crate::safetensors::TensorInfo;
@@ -73,11 +75,7 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// the fields that a config leaves out.
 fn read(j: &Json) -> Result<Config, String> {
     let (hidden, heads) = (count(j, "n_embd", 768)?, count(j, "n_head", 12)?);
-    if !hidden.is_multiple_of(heads) {
-        return Err(format!(
-            "`n_embd` {hidden} is not a multiple of `n_head` {heads}"
-        ));
-    }
+    multiple("n_embd", hidden, "n_head", heads)?;
     let act = j.get("activation_function");
     if act.is_some_and(|a| a.as_str() != Some("gelu_new")) {
         return Err(refused("activation_function", "is not gelu_new"));
@@ -172,10 +170,7 @@ fn write(c: &Config, o: &NewOptions, lora: Option<&Lora>) -> String {
          const B = {};  const T = {};\n",
         c.vocab, c.positions, c.hidden, c.layers, c.heads, c.mlp, o.batch, o.context
     );
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
 
     let params = table(
         "
