@@ -2,22 +2,39 @@
 //! XML files: the texts of its cells, row by row.
 //!
 //! The file may come from anyone, so nothing in it is trusted. What it unpacks
-//! to and the texts of its cells are bounded by [`MOST`] and the number of cells
-//! by [`CELLS`].
+//! to is bounded by [`ALL`], each part and the texts of the cells by [`MOST`] and
+//! the number of cells by [`CELLS`].
 
 use crate::datafile::{Quotes, Record};
 use frugl_image::inflate::inflate;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// The most bytes that a part of the file may unpack to and that the texts of a
 /// sheet may have. Many cells can name one long text.
 const MOST: usize = 256 << 20;
 
+/// The most bytes that all parts may unpack to together. Many sheets can name
+/// one part.
+const ALL: usize = 2 * MOST;
+
+/// The most bytes of a part that lists the sheets or the styles.
+const LIST: usize = 32 << 20;
+
 /// The most cells of a sheet, those between two filled ones too.
 const CELLS: usize = 20_000_000;
 
 /// The most columns that Excel has.
 const COLUMNS: usize = 16_384;
+
+/// The most rows that Excel has.
+const ROWS: usize = 1 << 20;
+
+/// The most sheets that are looked at for a table.
+const SHEETS: usize = 100;
+
+/// The most digits of a number such as a postcode.
+const DIGITS: usize = 30;
 
 const LARGE: &str = "the sheet is too large. Save the table as CSV and take that file";
 const DAMAGED: &str =
@@ -36,10 +53,12 @@ pub struct Sheet {
 /// more, as the first one may only say what the file is.
 pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
     let zip = Zip::new(bytes)?;
-    let book = zip.part("xl/workbook.xml")?.ok_or(
+    let book = zip.part("xl/workbook.xml", LIST)?.ok_or(
         "this is a Word file or another one that is no Excel table. Save the table as .xlsx or CSV",
     )?;
-    let links = zip.part("xl/_rels/workbook.xml.rels")?.ok_or(DAMAGED)?;
+    let links = zip
+        .part("xl/_rels/workbook.xml.rels", LIST)?
+        .ok_or(DAMAGED)?;
     let files: HashMap<String, String> = (Tags::new(&links))
         .filter(|t| t.name == "Relationship")
         .filter_map(|t| Some((t.get("Id")?, t.get("Target")?)))
@@ -63,19 +82,19 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
             _ => {}
         }
     }
-    let texts = match zip.part("xl/sharedStrings.xml")? {
-        Some(xml) => shared(&xml),
+    let texts = match zip.part("xl/sharedStrings.xml", MOST)? {
+        Some(xml) => shared(&xml)?,
         None => Vec::new(),
     };
-    let formats = match zip.part("xl/styles.xml")? {
+    let formats = match zip.part("xl/styles.xml", LIST)? {
         Some(xml) => formats(&xml),
         None => Vec::new(),
     };
     let others = sheets.len().saturating_sub(1);
     let mut first = None;
-    for (name, path) in sheets {
+    for (name, path) in sheets.into_iter().take(SHEETS) {
         // A chart has a sheet of its own and no cells.
-        let xml = zip.part(&path)?.ok_or(DAMAGED)?;
+        let xml = zip.part(&path, MOST)?.ok_or(DAMAGED)?;
         let records = cells(&xml, &texts, &formats, since_1904)?;
         let filled = |r: &&Record| r.1.iter().filter(|c| !c.trim().is_empty()).count() > 1;
         let whole = records.iter().filter(filled).nth(1).is_some();
@@ -97,6 +116,8 @@ struct Zip<'a> {
     bytes: &'a [u8],
     /// The method, the packed and the unpacked size and the place of each part.
     parts: HashMap<String, (usize, usize, usize, usize)>,
+    /// How many bytes the parts may still unpack to.
+    left: Cell<usize>,
 }
 
 /// The number of `n` bytes at `at`, the lowest byte first.
@@ -128,17 +149,17 @@ impl<'a> Zip<'a> {
             Some(parts)
         };
         let parts = list().ok_or(DAMAGED)?;
-        Ok(Zip { bytes, parts })
+        let left = Cell::new(ALL);
+        Ok(Zip { bytes, parts, left })
     }
 
-    /// The text of the part `name`, if it is there.
-    fn part(&self, name: &str) -> Result<Option<String>, String> {
+    /// The text of the part `name` of at most `most` bytes, if it is there.
+    fn part(&self, name: &str, most: usize) -> Result<Option<String>, String> {
         let Some(&(method, packed, size, at)) = self.parts.get(&name.to_lowercase()) else {
             return Ok(None);
         };
-        if size > MOST {
-            return Err(LARGE.into());
-        }
+        let left = self.left.get().checked_sub(size);
+        self.left.set(left.filter(|_| size <= most).ok_or(LARGE)?);
         let data = || {
             let name = number(self.bytes, at + 26, 2)?;
             let more = number(self.bytes, at + 28, 2)?;
@@ -147,7 +168,7 @@ impl<'a> Zip<'a> {
         };
         let data = data().ok_or(DAMAGED)?;
         let text = match method {
-            0 => data.to_vec(),
+            0 if data.len() == size => data.to_vec(),
             // The two bytes say that what follows is packed as in a PNG file.
             8 => inflate(&[b"\x78\x01", data], size).map_err(|_| DAMAGED)?,
             _ => return Err(DAMAGED.into()),
@@ -271,7 +292,7 @@ fn plain(xml: &str) -> String {
 
 /// The texts that the cells name by number. A text with several fonts comes in
 /// parts, and Japanese may have a second one that says how to read it.
-fn shared(xml: &str) -> Vec<String> {
+fn shared(xml: &str) -> Result<Vec<String>, String> {
     let (mut all, mut one, mut aside) = (Vec::new(), String::new(), false);
     for t in Tags::new(xml) {
         match (t.name, t.ends) {
@@ -281,8 +302,11 @@ fn shared(xml: &str) -> Vec<String> {
             ("si", true) => all.push(std::mem::take(&mut one)),
             _ => {}
         }
+        if all.len() > CELLS {
+            return Err(LARGE.into());
+        }
     }
-    all
+    Ok(all)
 }
 
 /// What a number is.
@@ -360,7 +384,7 @@ fn format_of(code: &str) -> Format {
         Format::Date
     } else if letters.contains('%') {
         Format::Percent
-    } else if letters.len() > 1 && letters.chars().all(|c| c == '0') {
+    } else if (2..=DIGITS).contains(&letters.len()) && letters.chars().all(|c| c == '0') {
         Format::Zeros(letters.len())
     } else {
         Format::Number
@@ -447,13 +471,17 @@ fn cells(
     for t in Tags::new(xml) {
         match (t.name, t.ends) {
             ("row", false) => {
-                line = t.get("r").and_then(|r| r.parse().ok()).unwrap_or(line + 1);
+                let named = t.get("r").and_then(|r| r.parse::<usize>().ok());
+                line = named.filter(|r| *r <= ROWS).unwrap_or(line + 1);
+                // A damaged file may start a row before the last one ends.
+                all += row.len();
                 row = Vec::new();
             }
             ("row", true) => {
+                let row = std::mem::take(&mut row);
                 all += row.len();
                 if row.iter().any(|c: &String| !c.trim().is_empty()) {
-                    rows.push((line, std::mem::take(&mut row)));
+                    rows.push((line, row));
                 }
             }
             ("c", false) => {
@@ -628,6 +656,22 @@ mod tests {
         let texts = [long];
         let row = "<row><c t=\"s\"><v>0</v></c></row>".repeat(10_000);
         assert!(cells(&row, &texts, &[], false).is_err_and(|e| e == LARGE));
+        // Rows that never end, each with the last column of Excel.
+        let row = "<row><c r=\"XFD1\"/>".repeat(CELLS / COLUMNS + 2);
+        assert!(cells(&row, &[], &[], false).is_err_and(|e| e == LARGE));
+        // A list of sheets and a part that say to be too large.
+        let list = [("xl/workbook.xml", 8, LIST + 1, SHARED)];
+        assert!(read(&zip(&list)).is_err_and(|e| e == LARGE));
+        let file = zip(&[("a", 0, 1, &b"a"[..])]);
+        let small = Zip::new(&file).unwrap();
+        small.left.set(1);
+        assert_eq!(small.part("a", MOST), Ok(Some("a".into())));
+        assert_eq!(small.part("a", MOST), Err(LARGE.into()));
+        // A line that no sheet has, and more zeros than a number is wide.
+        let last = format!("<row r=\"{}\"><c><v>1</v></c></row>", usize::MAX);
+        let rows = cells(&last.repeat(2), &[], &[], false).unwrap();
+        assert_eq!(*rows[1].0.start(), 2);
+        assert_eq!(format_of(&"0".repeat(70_000)), Format::Number);
         assert!(read(&zip(&[])).is_err_and(|e| e.contains("Word file")));
     }
 
