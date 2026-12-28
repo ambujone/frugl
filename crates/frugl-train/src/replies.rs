@@ -83,13 +83,7 @@ pub(crate) fn counted(g: &Graph, n: usize, zero: &[&str]) -> Option<Graph> {
             .any(|&l| l == i || constant && g.nodes[l].args.iter().any(|a| a.index() == i))
     };
 
-    let mut out = Graph {
-        params: g.params.clone(),
-        states: g.states.clone(),
-        inputs: g.inputs.clone(),
-        scalars: g.scalars.clone(),
-        ..Graph::default()
-    };
+    let mut out = g.declarations();
     let at = out.add_input(COUNTED, TensorType::new(DType::I32, [n]));
     let mut map = vec![NodeId(0); g.nodes.len()];
     let mut rows = None;
