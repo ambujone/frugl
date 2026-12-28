@@ -25,20 +25,22 @@ fn temp_dir(name: &str) -> PathBuf {
 
 const MERGES: [(&str, &str); 3] = [("h", "i"), ("Ġ", "t"), ("e", "r")];
 
-/// A tiny Llama with 263 classes, written by `frugl new`, whose loss
+/// A tiny Llama with 263 classes.
+const LLAMA: &str = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 16,
+    "intermediate_size": 32, "num_attention_heads": 2, "num_key_value_heads": 1,
+    "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+    "tie_word_embeddings": true, "vocab_size": 263, "hidden_act": "silu"}"#;
+
+/// The program that `frugl new` writes for [`LLAMA`], whose loss
 /// counts only the targets of `batch.mask` and which trains on the
 /// conversations of `train.jsonl` and evaluates on `val.jsonl`.
 fn program(t: usize) -> frugl_front::Module {
-    program_with(t, "batch.mask")
+    program_with(LLAMA, t, "batch.mask")
 }
 
-/// [`program`] with the cross-entropy of each target times `weights` in
-/// its loss, over the count of `batch.mask`.
-fn program_with(t: usize, weights: &str) -> frugl_front::Module {
-    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 16,
-        "intermediate_size": 32, "num_attention_heads": 2, "num_key_value_heads": 1,
-        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
-        "tie_word_embeddings": true, "vocab_size": 263, "hidden_act": "silu"}"#;
+/// [`program`] for the model of `config`, with the cross-entropy of each
+/// target times `weights` in its loss, over the count of `batch.mask`.
+fn program_with(config: &str, t: usize, weights: &str) -> frugl_front::Module {
     let o = NewOptions {
         batch: 2,
         context: t,
@@ -163,18 +165,35 @@ fn c_step_matches_the_interpreter_on_conversations() {
 
 /// Conversations of about the same length share a batch, which runs in a
 /// step for fewer tokens. With RoPE and grouped-query attention too it
-/// gives the losses that the step for `T` tokens gives for the same batches,
-/// and the C step has the bits of the interpreter.
+/// gives the losses that the step for `T` tokens gives for the same batches.
+/// The C step has the bits of the interpreter and the emulated CUDA step comes
+/// close to it.
 #[test]
 fn short_conversations_take_a_shorter_step() {
-    let of = |steps: u64| {
-        let mut t = trainer(&format!("short{steps}"), 128);
-        let fit = t.fit(None).unwrap();
-        let lengths = t.add_short_steps(&program(128), &fit, steps).unwrap();
+    takes_a_shorter_step("short", LLAMA);
+}
+
+/// So do those of a Qwen 3.5, whose layers with a Gated DeltaNet decay their
+/// state and shift the tokens for a convolution.
+#[test]
+fn short_conversations_of_a_qwen3_5_take_a_shorter_step() {
+    let config = include_str!("qwen3_5_config.json");
+    let vocab = "\"vocab_size\": 263";
+    let config = config.replacen("\"vocab_size\": 64", vocab, 1);
+    assert!(config.contains(vocab));
+    takes_a_shorter_step("short-qwen3_5", &config);
+}
+
+fn takes_a_shorter_step(name: &str, config: &str) {
+    let program = program_with(config, 128, "batch.mask");
+    let of = |steps: u64, device: Device| {
+        let mut t = trainer_of(&format!("{name}{steps}{device:?}"), &program);
+        let fit = t.fit_for(None, device.target()).unwrap();
+        let lengths = t.add_short_steps(&program, &fit, steps).unwrap();
         assert_eq!(lengths.len() > 1, steps > 0, "{lengths:?}");
         t
     };
-    let (short, long) = (of(u64::MAX), of(0));
+    let (short, long) = (of(u64::MAX, Device::Cpu), of(0, Device::Cpu));
     let run = |t: &Trainer| t.run::<f64>(RunOptions::new(6, 2), |_| {}).unwrap().losses;
     for (a, b) in run(&short).iter().zip(run(&long)) {
         assert!((a - b).abs() < 1e-12, "{a} {b}");
@@ -183,18 +202,28 @@ fn short_conversations_take_a_shorter_step() {
         eprintln!("skipped the C step, no `cc` found");
         return;
     }
-    let mut want = Vec::new();
-    let interp = short.run::<f32>(RunOptions::new(6, 2), |l| want.push(l.clone()));
     let opts = COptions {
         portable_gemm: true,
         ..COptions::default()
     };
-    let c = short.build_c(&opts).unwrap();
-    let mut got = Vec::new();
-    let native = short.run_c(&c, RunOptions::new(6, 2), |l| got.push(l.clone()));
+    let logs = |t: &Trainer, device: Device| {
+        let (mut want, mut got) = (Vec::new(), Vec::new());
+        let o = || RunOptions::new(6, 2);
+        let interp = t.run::<f32>(o(), |l| want.push(l.clone())).unwrap();
+        let c = t.build_native(&opts, device, || {}).unwrap();
+        let native = t.run_c(&c, o(), |l| got.push(l.clone())).unwrap();
+        assert!(got.iter().all(|l| l.tokens < 2 * 128));
+        ((want, interp), (got, native))
+    };
+    let ((want, interp), (got, native)) = logs(&short, Device::Cpu);
     assert_eq!(got, want);
-    assert!(got.iter().all(|l| l.tokens < 2 * 128));
-    assert_eq!(native.unwrap().env.params, interp.unwrap().env.params);
+    assert_eq!(native.env.params, interp.env.params);
+    let cuda = of(u64::MAX, Device::CudaEmulated);
+    let ((want, _), (got, _)) = logs(&cuda, Device::CudaEmulated);
+    assert_eq!(got.len(), want.len());
+    for (a, b) in got.iter().zip(&want) {
+        assert!((a.loss - b.loss).abs() < 1e-4, "{} {}", a.loss, b.loss);
+    }
 }
 
 /// A loss that weighs each target by `batch.adv` reads the weights of the
@@ -206,7 +235,7 @@ fn short_conversations_take_a_shorter_step() {
 fn the_loss_reads_the_weights_of_the_batch() {
     let (masked, weighted) = (
         trainer("masked", 32),
-        trainer_of("adv", &program_with(32, "batch.adv")),
+        trainer_of("adv", &program_with(LLAMA, 32, "batch.adv")),
     );
     let Source::Chats(c) = &weighted.sources[0].1 else {
         panic!("no conversations")
