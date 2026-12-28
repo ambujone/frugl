@@ -161,6 +161,8 @@ pub struct Context {
     /// them has a copy of, by their slot and length, the one used last at the
     /// end. All are prefixes of `tokens` that the cache holds.
     saves: Vec<(usize, usize)>,
+    /// The slot of the save at the end of the last prompt that has one.
+    end: Option<usize>,
     /// The slot of the state to put back before the next token is read.
     back: Option<usize>,
     /// Where the tokens last changed, if the model has to read tokens
@@ -231,6 +233,7 @@ impl Context {
             window: false,
             top: 0,
             saves: Vec::new(),
+            end: None,
             back: None,
             split: None,
             leave: None,
@@ -260,7 +263,9 @@ impl Context {
     /// before the end of what the cache holds is read from the last saved
     /// state before the change, or from the start. The state at the change
     /// is then saved, since prompts that share a long start, such as the
-    /// same instructions, often come one after another.
+    /// same instructions, often come one after another. So is the state at
+    /// the end of the last prompt: a client sends the reply after it back in
+    /// other tokens if it writes a tool call or the spaces in its own way.
     pub fn recurrent(mut self) -> Context {
         self.recurrent = true;
         self
@@ -602,6 +607,13 @@ impl Context {
             }
         }
         let (row, last) = self.read(logits, cache, self.tokens.len())?;
+        let saved = self.saves.iter().map(|s| s.1).max().unwrap_or(0);
+        if self.recurrent && cache && self.fed >= saved + WORTH {
+            // The end of the prompt before this one gives up its slot, so the
+            // starts that prompts share keep theirs.
+            self.saves.retain(|s| Some(s.0) != self.end);
+            self.end = self.save(logits)?;
+        }
         Ok((row, steps && last))
     }
 
@@ -704,8 +716,9 @@ impl Context {
     }
 
     /// Saves the state after the tokens that the cache holds, in a free
-    /// slot or in that of the save not used for the longest time.
-    fn save(&mut self, logits: &mut Logits) -> Result<(), String> {
+    /// slot or in that of the save not used for the longest time. Returns the
+    /// slot, if the model has a state to save.
+    fn save(&mut self, logits: &mut Logits) -> Result<Option<usize>, String> {
         let most = most_saves(self.recurrent);
         let slot = match self.saves.len() < most {
             true => (0..most).find(|&k| self.saves.iter().all(|s| s.0 != k)),
@@ -715,8 +728,10 @@ impl Context {
             && logits.save(slot)?
         {
             self.saves.push((slot, self.fed));
+            self.end = self.end.filter(|&end| end != slot);
+            return Ok(Some(slot));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Reads the new tokens and draws a reply, as [`Context::generate`]
@@ -1085,6 +1100,29 @@ mod tests {
         let short = [&rules[..40], &[95; 40]].concat();
         assert_eq!(replies_as_new(&mut ctx, &mut m, &short), (0, 80));
         assert_eq!(replies_as_new(&mut ctx, &mut m, &ask(1)), (0, 303));
+    }
+
+    /// A client that sends the reply back in other tokens, as one that writes
+    /// a tool call in its own way, has only what follows the prompt read
+    /// again. The turns of a long conversation leave the state of the start
+    /// that another one shares.
+    #[test]
+    fn a_recurrent_model_goes_on_after_a_reply_in_other_tokens() {
+        let mut ctx = Context::new(4096, 256, 100, Device::Cpu).recurrent();
+        let mut m = Sum::default();
+        let rules: Vec<u32> = (0..200).map(|i| i * 7 % 90).collect();
+        // The second conversation has the state of the rules saved.
+        replies_as_new(&mut ctx, &mut m, &[&rules[..], &[91; 90]].concat());
+        let mut talk = [&rules[..], &[92; 90]].concat();
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &talk), (0, 290));
+        for k in 0..8 {
+            let held = talk.len();
+            talk.extend([95, 96, 97]);
+            talk.extend([k; 70]);
+            assert_eq!(replies_as_new(&mut ctx, &mut m, &talk), (held, 73));
+        }
+        let other = [&rules[..], &[93; 90]].concat();
+        assert_eq!(replies_as_new(&mut ctx, &mut m, &other), (200, 90));
     }
 
     /// A prompt whose end the next one is said to change is read once.
