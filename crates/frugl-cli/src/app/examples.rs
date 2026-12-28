@@ -321,7 +321,7 @@ impl Picked {
                 .iter()
                 .map(|&c| format!("{:?}", self.names[c]))
                 .collect();
-            crate::list(&all.iter().map(String::as_str).collect::<Vec<_>>())
+            crate::list(&all)
         };
         let (asked, given) = (names(question), names(&[answer]));
         let table = &self.table;

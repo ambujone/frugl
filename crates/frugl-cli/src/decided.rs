@@ -79,7 +79,6 @@ pub enum Decided {
 /// `"accepted" does not accept`, for the `columns` of a table.
 pub fn refuse(names: &[String], columns: &[usize]) -> String {
     let shown: Vec<String> = columns.iter().map(|&c| format!("{:?}", names[c])).collect();
-    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let does = if shown.len() == 1 { "does" } else { "do" };
     format!("{} {does} not accept", crate::list(&shown))
 }

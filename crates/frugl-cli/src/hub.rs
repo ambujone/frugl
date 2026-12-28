@@ -450,7 +450,6 @@ pub fn copy_hint(id: &str, dir: &Path, need: Need) -> String {
         return e;
     }
     let lacks = missing(dir, need);
-    let lacks: Vec<&str> = lacks.iter().map(String::as_str).collect();
     let links = match cfg!(windows) {
         true => "",
         false => ". Copy with `cp -RL`, as some can be links",
@@ -477,7 +476,6 @@ pub fn whole(dir: &Path, need: Need) -> Result<(), String> {
     if lacks.is_empty() {
         return Ok(());
     }
-    let lacks: Vec<&str> = lacks.iter().map(String::as_str).collect();
     Err(format!(
         "{} lacks {}. Copy all files of the model to it. On a computer with internet \
          `frugl download OWNER/NAME` prints the folder that has them",

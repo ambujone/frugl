@@ -379,11 +379,11 @@ fn for_stdout(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// `items` as "a", "a and b" or "a, b and c".
-fn list(items: &[&str]) -> String {
+fn list<S: std::borrow::Borrow<str>>(items: &[S]) -> String {
     match items {
         [] => String::new(),
-        [a] => a.to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [a] => a.borrow().to_string(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last.borrow()),
     }
 }
 

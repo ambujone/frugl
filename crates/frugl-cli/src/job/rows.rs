@@ -613,7 +613,6 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         rows.push(row);
     }
     let shown: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
-    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
     let mut from = format!(
         "the {asked} from {:?}, the {given} from {}",
         table.names[text],
