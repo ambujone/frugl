@@ -1883,13 +1883,10 @@ impl<'a> Parser<'a> {
         (self.toks.windows(2)).any(|t| word(&t[0], "fn") && word(&t[1], name))
     }
 
+    /// As [`Parser::declares`] for `not`. Each `not` asks, so it looks once.
     fn declares_not(&mut self) -> bool {
-        let word = |t: &Token, w: &str| matches!(&t.tok, Tok::Ident(x) if x == w);
-        let toks = &self.toks;
-        *(self.declares_not.get_or_insert_with(|| {
-            toks.windows(2)
-                .any(|t| word(&t[0], "fn") && word(&t[1], "not"))
-        }))
+        let known = self.declares_not.unwrap_or_else(|| self.declares("not"));
+        *self.declares_not.insert(known)
     }
 
     fn compared(&mut self) -> Result<Expr, Diagnostic> {
@@ -1917,44 +1914,33 @@ impl<'a> Parser<'a> {
         Ok(binary(op, lhs, rhs))
     }
 
+    /// Which of `ops` comes next.
+    fn one_of(&self, ops: &[BinOp]) -> Option<BinOp> {
+        ops.iter().copied().find(|op| self.is(op.symbol()))
+    }
+
     fn comparison(&self) -> Option<BinOp> {
-        match self.peek() {
-            Tok::Punct("==") => Some(BinOp::Eq),
-            Tok::Punct("!=") => Some(BinOp::Ne),
-            Tok::Punct("<") => Some(BinOp::Lt),
-            Tok::Punct("<=") => Some(BinOp::Le),
-            Tok::Punct(">") => Some(BinOp::Gt),
-            Tok::Punct(">=") => Some(BinOp::Ge),
-            _ => None,
-        }
+        use BinOp::*;
+        self.one_of(&[Eq, Ne, Lt, Le, Gt, Ge])
     }
 
     fn additive(&mut self) -> Result<Expr, Diagnostic> {
         let mut e = self.multiplicative()?;
-        loop {
-            let op = match self.peek() {
-                Tok::Punct("+") => BinOp::Add,
-                Tok::Punct("-") => BinOp::Sub,
-                _ => return Ok(e),
-            };
+        while let Some(op) = self.one_of(&[BinOp::Add, BinOp::Sub]) {
             self.bump();
             e = binary(op, e, self.multiplicative()?);
         }
+        Ok(e)
     }
 
     fn multiplicative(&mut self) -> Result<Expr, Diagnostic> {
+        use BinOp::*;
         let mut e = self.cast()?;
-        loop {
-            let op = match self.peek() {
-                Tok::Punct("*") => BinOp::Mul,
-                Tok::Punct("/") => BinOp::Div,
-                Tok::Punct("%") => BinOp::Rem,
-                Tok::Punct("@") => BinOp::MatMul,
-                _ => return Ok(e),
-            };
+        while let Some(op) = self.one_of(&[Mul, Div, Rem, MatMul]) {
             self.bump();
             e = binary(op, e, self.cast()?);
         }
+        Ok(e)
     }
 
     fn cast(&mut self) -> Result<Expr, Diagnostic> {
