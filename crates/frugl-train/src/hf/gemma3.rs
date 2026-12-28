@@ -16,7 +16,7 @@
 //! is linear RoPE scaling. Other RoPE scaling, logit soft-capping and
 //! bidirectional attention are refused.
 
-use super::{HEAD_PARAM, head_term, heads_fit, lm_head, pairs, table};
+use super::{HEAD_PARAM, architecture, head_term, heads_fit, lm_head, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
     model_block, not_quantized, qk_norm_lines, refused, train_block, usage,
@@ -34,10 +34,7 @@ const IMAGE_TOKEN: u64 = 262_144;
 
 /// Whether `config` is a JSON object whose `architectures` is Gemma 3's.
 pub(super) fn is_gemma3(config: &Json) -> bool {
-    match config.get("architectures") {
-        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
-        _ => false,
-    }
+    architecture(config) == Some(ARCH)
 }
 
 /// What the program and a GGUF file need from a config.

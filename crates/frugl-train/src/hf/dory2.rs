@@ -26,7 +26,8 @@ use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
 use super::{
-    Adapted, HEAD_PARAM, adapted_linear, head_term, heads_fit, lm_head, multiple, on_layers, table,
+    Adapted, HEAD_PARAM, adapted_linear, architecture, head_term, heads_fit, lm_head, multiple,
+    on_layers, table,
 };
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, not_quantized, refused, train_block};
@@ -42,10 +43,7 @@ pub(super) const LOOPS: u64 = 4;
 
 /// Whether `config` is a JSON object whose `architectures` is Dory 2.0's.
 pub(super) fn is_dory2(config: &Json) -> bool {
-    match config.get("architectures") {
-        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
-        _ => false,
-    }
+    architecture(config) == Some(ARCH)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -21,7 +21,8 @@
 
 use super::gemma3::{count, fixed, flag, full_layers, only, positive, zero};
 use super::{
-    Adapted, HEAD_PARAM, Param, adapted_linear, lm_head, multiple, on_layers, pairs, table,
+    Adapted, HEAD_PARAM, Param, adapted_linear, architecture, lm_head, multiple, on_layers, pairs,
+    table,
 };
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
@@ -43,12 +44,8 @@ pub(super) fn is_gemma4(config: &Json) -> bool {
 }
 
 fn arch(config: &Json) -> Option<&'static str> {
-    match config.get("architectures") {
-        Some(Json::Arr(a)) if a.len() == 1 => {
-            ARCHS.into_iter().find(|arch| a[0].as_str() == Some(arch))
-        }
-        _ => None,
-    }
+    let name = architecture(config)?;
+    ARCHS.into_iter().find(|arch| *arch == name)
 }
 
 /// What the program needs from a config.
