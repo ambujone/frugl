@@ -292,7 +292,7 @@ pub fn lines(at: &[usize]) -> String {
 }
 
 /// How many rows are on the lines `at`, and which.
-fn rows_on(at: &[usize]) -> String {
+pub fn rows_on(at: &[usize]) -> String {
     let s = if at.len() == 1 { "" } else { "s" };
     format!("{} row{s} ({})", at.len(), lines(at))
 }

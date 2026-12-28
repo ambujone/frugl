@@ -4,6 +4,7 @@
 use crate::datafile::{
     self, FEWEST, INSIDE, LABELS, NotText, TEXTS, chat, chat_line, first_few, object,
 };
+use crate::decided::decisions;
 use crate::job::lines;
 use crate::table::{self, Stop, Table};
 use frugl_train::{Conversation, Message, Role, last_learned};
@@ -322,8 +323,15 @@ impl Picked {
             crate::list(&all.iter().map(String::as_str).collect::<Vec<_>>())
         };
         let (asked, given) = (names(question), names(&[answer]));
-        let (mut rows, mut unasked, mut open) = (Vec::new(), Vec::new(), Vec::new());
-        for (line, cells) in &self.table.rows {
+        let table = &self.table;
+        let decided = decisions(&table.names, &table.rows, question, answer, String::clone);
+        let (mut rows, mut refused) = (Vec::new(), Vec::new());
+        let (mut unasked, mut open) = (Vec::new(), Vec::new());
+        for (line, cells) in &table.rows {
+            if decided.refuses(*line) {
+                refused.push(*line);
+                continue;
+            }
             match (self.question(cells), &cells[answer]) {
                 (q, _) if q.is_empty() => unasked.push(*line),
                 (_, a) if a.is_empty() => open.push(*line),
@@ -331,6 +339,8 @@ impl Picked {
             }
         }
         let mut notes = self.read.clone();
+        let said = decided.say(&self.name, &table.names, &refused);
+        notes.extend(said.map_err(|e| vec![e + "."])?.map(|s| s + "."));
         for (at, name) in [(&unasked, &asked), (&open, &given)] {
             if !at.is_empty() {
                 notes.push(format!(
@@ -979,5 +989,45 @@ mod tests {
             assert_eq!(t.names, ["What", "Column 2", "Kind"], "{title}");
             assert_eq!(t.table.first, 3);
         }
+    }
+
+    /// An answer that somebody refused or did not decide on is not learned, as
+    /// in `frugl new --job answers`.
+    #[test]
+    fn learns_only_the_answers_that_were_accepted() {
+        let says = ["yes", "no", "pending"];
+        let row = |i: usize| format!("q{i},{},a{i}\n", says[i % 3]);
+        let rows: String = (0..36).map(row).collect();
+        let t = table(&format!("question,Accepted?,answer\n{rows}"));
+        let e = t.examples(2).unwrap();
+        let learned: Vec<&String> = e.train.iter().chain(&e.kept).collect();
+        assert_eq!(learned.len(), 12);
+        for i in (0..36).filter(|i| i % 3 != 0) {
+            let refused = format!("\"a{i}\"");
+            assert!(!learned.iter().any(|l| l.contains(&refused)), "{i}");
+        }
+        let note = "Left out 24 rows (lines 3, 4, 6, 7, 9 and 19 more) that \"Accepted?\" does not \
+                    accept. To learn them too, take that column out.";
+        assert_eq!(e.notes[0], note);
+        // A column that the user picks says nothing of the answer.
+        for (question, answer) in [(vec![0], 1), (vec![0, 1], 2)] {
+            let mut t = table(&format!("question,Accepted?,answer\n{rows}"));
+            t.pick(Some(question), Some(answer)).unwrap();
+            let e = t.examples(answer).unwrap();
+            assert_eq!(e.train.len() + e.kept.len(), 36);
+        }
+        // One with another word leaves no row out and the page says so.
+        let more = format!("question,accepted,answer\n{rows}q,maybe,a\n");
+        let e = table(&more).examples(2).unwrap();
+        assert_eq!(e.train.len() + e.kept.len(), 37);
+        assert!(e.notes[0].contains("(line 38 has another word), but every row is learned"));
+        let no = rows.replace("yes", "no");
+        let Err(p) = table(&format!("question,accepted,answer\n{no}")).examples(2) else {
+            panic!("no answer is good");
+        };
+        assert!(
+            p[0].starts_with("\"accepted\" accepts no row of f.csv"),
+            "{p:?}"
+        );
     }
 }
