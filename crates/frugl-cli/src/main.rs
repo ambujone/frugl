@@ -208,23 +208,15 @@ fn run(args: &[String]) -> Result<(), String> {
 
 /// Runs the command whose name `args` start with.
 fn command(args: &[String]) -> Result<(), String> {
-    if args[0] == "app" {
-        return app::command(&args[1..]);
-    }
-    if args[0] == "parts" {
-        return parts::parts(&args[1..]);
-    }
-    if args[0] == "status" {
-        return status::command(&args[1..]);
-    }
-    if args[0] == "fmt" {
-        return fmt::command(&args[1..]);
-    }
-    if args[0] == "lsp" {
-        return lsp::command(&args[1..]);
-    }
-    if args[0] == "skill" {
-        return skill::command(&args[1..]);
+    let rest = &args[1..];
+    match args[0].as_str() {
+        "app" => return app::command(rest),
+        "parts" => return parts::parts(rest),
+        "status" => return status::command(rest),
+        "fmt" => return fmt::command(rest),
+        "lsp" => return lsp::command(rest),
+        "skill" => return skill::command(rest),
+        _ => {}
     }
     let (cmd, path) = match args {
         [c, p, ..] => (c.as_str(), p.as_str()),
