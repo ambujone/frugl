@@ -252,6 +252,14 @@ fn list(layers: impl IntoIterator<Item = usize>) -> String {
     runs.collect::<Vec<_>>().join(",")
 }
 
+/// The name in the `architectures` of `config`, if it is one name.
+fn architecture(config: &Json) -> Option<&str> {
+    match config.get("architectures")? {
+        Json::Arr(names) if names.len() == 1 => names[0].as_str(),
+        _ => None,
+    }
+}
+
 /// Refuses a config whose field `name`, which is `n`, is not a multiple of its
 /// field `by`, which is `d`.
 fn multiple(name: &str, n: u64, by: &str, d: u64) -> Result<(), String> {
@@ -852,8 +860,7 @@ pub fn hf_config_of_floats(config: &[u8]) -> Result<Option<String>, String> {
 pub fn hf_config_of(config: &[u8], src: &str) -> Result<Option<String>, String> {
     use frugl_front::{ExprKind, Item};
     let mut j = Json::parse(config)?;
-    let nanbeige = matches!(j.get("architectures"), Some(Json::Arr(a))
-        if matches!(&a[..], [n] if n.as_str() == Some("NanbeigeForCausalLM")));
+    let nanbeige = architecture(&j) == Some("NanbeigeForCausalLM");
     let (name, field, default) = match (dory2::is_dory2(&j), nanbeige) {
         (true, _) => ("K", "n_recurrent_loops", Some(dory2::LOOPS)),
         (_, true) => ("LOOPS", "num_loops", None),

@@ -14,8 +14,8 @@
 
 use super::gemma3::{count, fixed, flag, only, positive};
 use super::{
-    Adapted, HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, heads_fit,
-    multiple, on_layers, table,
+    Adapted, HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, architecture,
+    heads_fit, multiple, on_layers, table,
 };
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
@@ -28,10 +28,7 @@ pub(super) const POSITIONS: u64 = 4096;
 
 /// Whether `config` is a JSON object whose `architectures` is Nemotron-H's.
 pub(super) fn is_nemotron_h(config: &Json) -> bool {
-    match config.get("architectures") {
-        Some(Json::Arr(a)) => matches!(&a[..], [name] if name.as_str() == Some(ARCH)),
-        _ => false,
-    }
+    architecture(config) == Some(ARCH)
 }
 
 /// Whether the model has a mixture of experts.
