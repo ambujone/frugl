@@ -2884,7 +2884,7 @@ fn a_split_run_goes_on_as_a_split() {
     if !have_cc() {
         return;
     }
-    let (dir, vars) = fake_gpus("again");
+    let (dir, vars) = fake_gpus("split-again");
     // A program without a budget, and one whose budget the command leaves out.
     let file = tiny_lora(&dir);
     let src = std::fs::read_to_string(&file).unwrap();
