@@ -76,24 +76,21 @@ impl Trainer {
                 g.group, g.group
             ));
         }
-        // The prompts of the next steps.
-        let mut ahead = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
+        let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
         for _ in 0..done * self.accumulate as u64 {
-            ahead.next_u64();
+            rng.next_u64();
         }
-        let picks: Vec<usize> = (0..32)
-            .map(|_| ahead.below(prompts.prompts.len()))
-            .collect();
+        let pick = |rng: &mut Rng, n: usize| -> Vec<usize> {
+            (0..n).map(|_| rng.below(prompts.prompts.len())).collect()
+        };
+        // The prompts of the next steps.
+        let picks = pick(&mut rng.clone(), 32);
         let command = (g.reward.as_str(), self.dir.as_path());
         let group = g.group as usize;
         let mut watch = probe(command, prompts, &picks, group, LIMIT, &mut |line: &str| {
             let _ = tell(line);
         });
         let mut reward = Reward::start(&g.reward, &self.dir, REWARD_TIMEOUT)?;
-        let mut rng = Rng(o.seed ^ 0xBB67_AE85_84CA_A73B);
-        for _ in 0..done * self.accumulate as u64 {
-            rng.next_u64();
-        }
         let (mut losses, mut times) = (Vec::new(), Vec::new());
         let mut keeper = Keeper::new(o, done);
         if let Some(e) = self.eval.as_ref().filter(|_| o.eval_first && done == 0) {
@@ -108,9 +105,7 @@ impl Trainer {
         }
         let mut failed = None;
         for k in done + 1..=done + o.steps {
-            let picks: Vec<usize> = (0..self.accumulate)
-                .map(|_| rng.below(prompts.prompts.len()))
-                .collect();
+            let picks = pick(&mut rng, self.accumulate);
             // Nothing trains before every group has its rewards, so without
             // them the params are those of the step before.
             let (batches, grpo) = match self.scored_groups(
