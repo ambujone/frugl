@@ -19,8 +19,8 @@
 use super::gemma3::{count, positive, zero};
 use super::table;
 use super::{
-    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, adapted_linear, comment,
-    grouped, multiple, pairs,
+    LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
+    adapted_linear, comment, grouped, multiple, pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -291,15 +291,7 @@ fn post_norm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
   return x * rsqrt(mean(x * x, -1, keep) + {post:e}) * (1.0 + w);
 }}
 
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}}
-
-fn silu[..S](x: f32[..S]) -> f32[..S] {{
-  return x * sigmoid(x);
-}}
-
-// RoPE: the pair (x[i], x[i+R]) of a head turns by the angle
+{SIGMOID_FN}{SILU_FN}// RoPE: the pair (x[i], x[i+R]) of a head turns by the angle
 // pos * THETA^(-i/R).{ROPE_FNS}
 // The queries and keys of layer l. Query head h reads key/value head h / G,
 // so the keys and values keep an axis of size 1 where the queries have

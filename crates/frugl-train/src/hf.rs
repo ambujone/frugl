@@ -308,6 +308,24 @@ fn lora_consts(lora: Option<&Lora>) -> String {
     consts.unwrap_or_default() + "\n"
 }
 
+const SIGMOID_FN: &str = "fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
+}
+
+";
+
+const SILU_FN: &str = "fn silu[..S](x: f32[..S]) -> f32[..S] {
+  return x * sigmoid(x);
+}
+
+";
+
+const SOFTPLUS_FN: &str = "fn softplus[..S](x: f32[..S]) -> f32[..S] {
+  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));  // slope 0.5 at 0
+}
+
+";
+
 /// The function that computes a LoRA update.
 const LORA_FN: &str = r#"
 // The LoRA update x @ (b @ a).T * ALPHA / RANK, computed without the full
@@ -1616,11 +1634,7 @@ fn silu[..S](x: f32[..S]) -> f32[..S] {
 }
 "#;
     if c.moe.is_some_and(|m| m.shared.is_some()) {
-        s += r#"
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}
-"#;
+        s += &format!("\n{}\n", SIGMOID_FN.trim_end());
     }
     if c.yarn.is_some() {
         s += Yarn::FREQ_FN;

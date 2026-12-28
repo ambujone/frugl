@@ -5,8 +5,8 @@
 
 use super::gemma3::{count, flag, positive};
 use super::{
-    Config, EXPERT, LORA_FN, NewOptions, WeightFiles, attention_fns, comment, grouped, linear,
-    list, lora_consts, refused, train_block, usage,
+    Config, EXPERT, LORA_FN, NewOptions, SIGMOID_FN, WeightFiles, attention_fns, comment, grouped,
+    linear, list, lora_consts, refused, train_block, usage,
 };
 use crate::json::Json;
 
@@ -164,11 +164,7 @@ fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
   return x * rsqrt(mean(x * x, -1, keep) + {eps:e}) * w;
 }}
 
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}}
-
-fn mlp[D](h: f32[B, T, C], gate: f32[D, C], up: f32[D, C], down: f32[C, D]) -> f32[B, T, C] {{
+{0}fn mlp[D](h: f32[B, T, C], gate: f32[D, C], up: f32[D, C], down: f32[C, D]) -> f32[B, T, C] {{
   let g = h @ gate.T;
   return (g * sigmoid(g) * (h @ up.T)) @ down.T;
 }}
@@ -206,7 +202,8 @@ fn forward(m: {m}, idx: i32[B, T]) -> f32[B, T, V] {{
   }}
   return rmsnorm(x, m.norm_w) @ m.lm_head.T;
 }}
-{train}"#
+{train}"#,
+        SIGMOID_FN
     ))
 }
 

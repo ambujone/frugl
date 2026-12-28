@@ -13,7 +13,9 @@
 //! the shared experts.
 
 use super::gemma3::{count, fixed, flag, only, positive};
-use super::{HEAD_PARAM, Param, adapted_linear, multiple, on_layers, table};
+use super::{
+    HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, multiple, on_layers, table,
+};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -483,19 +485,7 @@ fn rmsnorm[..N, K](x: f32[..N, K], w: f32[K]) -> f32[..N, K] {{
   return unit(x) * w;
 }}
 
-fn sigmoid[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 + 0.5 * tanh(0.5 * x);             // without exp overflow
-}}
-
-fn silu[..S](x: f32[..S]) -> f32[..S] {{
-  return x * sigmoid(x);
-}}
-
-fn softplus[..S](x: f32[..S]) -> f32[..S] {{
-  return 0.5 * (x + abs(x)) + log(1.0 + exp(-abs(x)));  // slope 0.5 at 0
-}}
-
-fn relu2[..S](x: f32[..S]) -> f32[..S] {{
+{SIGMOID_FN}{SILU_FN}{SOFTPLUS_FN}fn relu2[..S](x: f32[..S]) -> f32[..S] {{
   return max(x, 0.0) * max(x, 0.0);
 }}
 
