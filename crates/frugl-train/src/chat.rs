@@ -4,7 +4,7 @@
 //! tool calls in a model's reply.
 
 use crate::generate::{Context, Draw};
-use crate::json::Json;
+use crate::json::{Json, start_of};
 use crate::pictures::{Picture, Placed, place};
 use crate::schema::BARE;
 use crate::{Rows, Tokenizer};
@@ -2131,6 +2131,7 @@ pub fn message_of(m: &Json) -> Result<Message, String> {
             "function" => ". It is the older form of \"tool\". Leave this conversation out",
             _ => "",
         };
+        let role = start_of(role);
         format!("the role {role:?} is not system, user, assistant or tool{fix}")
     })?;
     let known: &[&str] = match role {

@@ -8,7 +8,7 @@
 use super::{
     Accepts, Api, ApiError, ChatRequest, Members, flag, no_tools, now, picture_of, unread,
 };
-use frugl_train::json::{Json, quote};
+use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
 use std::collections::HashMap;
 
@@ -350,7 +350,8 @@ impl Conversation<'_> {
             "reasoning" => Ok(()),
             other => Err(format!(
                 "frugl reads the items `message`, `function_call`, `custom_tool_call` and their \
-                 outputs, not `{other}`"
+                 outputs, not `{}`",
+                start_of(other)
             )),
         }
     }
@@ -362,7 +363,8 @@ impl Conversation<'_> {
             "system" | "developer" => Role::System,
             other => {
                 return Err(format!(
-                    "the role {other:?} is not system, developer, user or assistant"
+                    "the role {:?} is not system, developer, user or assistant",
+                    start_of(other)
                 ));
             }
         };
@@ -427,7 +429,8 @@ impl Conversation<'_> {
                 other => {
                     return Err(format!(
                         "frugl reads only the parts `input_text`, `output_text` and \
-                         `input_image`, not `{other}`"
+                         `input_image`, not `{}`",
+                        start_of(other)
                     ));
                 }
             }

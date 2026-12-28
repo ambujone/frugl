@@ -8,7 +8,7 @@
 
 use crate::Template;
 use crate::chat::written;
-use crate::json::{Json, quote};
+use crate::json::{Json, quote, start_of};
 use crate::limits::count;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -271,7 +271,7 @@ impl Automaton {
                 calls.push((f, name, at));
             }
             if let (Choice::Named(n), true) = (&shape.choice, calls.is_empty()) {
-                return Err(format!("`tools` has no tool {n}"));
+                return Err(format!("`tools` has no tool {}", start_of(n)));
             }
             // The size of the others does not make a strict tool too large.
             calls.sort_by_key(|c| !strict(c.0));
@@ -290,7 +290,9 @@ impl Automaton {
                             a.skip(end, close);
                             continue;
                         }
-                        Err(e) if strict(f) => return Err(format!("the tool {name}: {e}")),
+                        Err(e) if strict(f) => {
+                            return Err(format!("the tool {}: {e}", start_of(name)));
+                        }
                         Err(_) => {}
                     }
                 }
@@ -925,7 +927,7 @@ impl Automaton {
             self.skip(other, key);
             let value = self.text(key, ": ");
             let end = (self.value(value, property, &within))
-                .map_err(|e| format!("the property {name}: {e}"))?;
+                .map_err(|e| format!("the property {}: {e}", start_of(name)))?;
             let [next_none, next_some] = [(); 2].map(|_| self.state());
             self.skip(end, next_some);
             if !required {
@@ -990,11 +992,14 @@ impl Automaton {
         let mut at = from;
         for (name, property, required) in list {
             if name.contains('>') {
-                return Err(format!("the property {name:?}: a tag cannot hold a `>`"));
+                return Err(format!(
+                    "the property {:?}: a tag cannot hold a `>`",
+                    start_of(name)
+                ));
             }
             let value = self.word(at, &format!("<parameter={name}>\n"))?;
             let end = (self.argument(value, property, within, json))
-                .map_err(|e| format!("the property {name}: {e}"))?;
+                .map_err(|e| format!("the property {}: {e}", start_of(name)))?;
             if !required {
                 self.skip(at, end);
             }
@@ -1096,9 +1101,10 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
     };
     if strict && let Some(k) = rules().find(|k| !RULES.contains(k)) {
         return Err(format!(
-            "`{k}` is not a part of JSON Schema that frugl keeps to. It reads `type`, \
+            "`{}` is not a part of JSON Schema that frugl keeps to. It reads `type`, \
              `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `$ref`, `minimum`, \
-             `maximum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`"
+             `maximum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`",
+            start_of(k)
         ));
     }
     if list.len() >= MAX_WAYS {
@@ -1110,7 +1116,10 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
             continue;
         }
         if strict && let Some(other) = rules().find(|k| *k != name) {
-            return Err(format!("`{name}` must stand without `{other}` next to it"));
+            return Err(format!(
+                "`{name}` must stand without `{}` next to it",
+                start_of(other)
+            ));
         }
         let mut within = within.deeper()?;
         if name != "$ref" {
@@ -1128,11 +1137,13 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
         let to = (schema.get(name).and_then(Json::as_str)).ok_or("`$ref` must be a string")?;
         if within.refs.contains(&to) {
             return Err(format!(
-                "`$ref` {to} leads back to itself, and frugl needs to know how deep a reply nests"
+                "`$ref` {} leads back to itself, and frugl needs to know how deep a reply nests",
+                start_of(to)
             ));
         }
         within.refs.push(to);
-        let part = part(within.root, to).ok_or_else(|| format!("the schema has no {to}"))?;
+        let part =
+            part(within.root, to).ok_or_else(|| format!("the schema has no {}", start_of(to)))?;
         return add_ways(part, &within, list);
     }
     let kinds: Vec<&str> = match schema.get("type") {
@@ -1150,7 +1161,8 @@ fn add_ways<'a>(schema: &'a Json, within: &Within<'a>, list: &mut Ways<'a>) -> R
     ];
     if let Some(t) = kinds.iter().find(|k| !KINDS.contains(k)) {
         return Err(format!(
-            "the type \"{t}\" is not one of object, array, string, number, integer, boolean and null"
+            "the type \"{}\" is not one of object, array, string, number, integer, boolean and null",
+            start_of(t)
         ));
     }
     let values = match members.iter().find(|(k, _)| k == "const" || k == "enum") {
@@ -1357,7 +1369,8 @@ fn properties(schema: &Json, unknown: Unknown) -> Result<Option<Vec<Property<'_>
     let missing = required.iter().find(|r| !known.contains(*r));
     if let (Some(name), Unknown::Refuse) = (missing, unknown) {
         return Err(format!(
-            "`required` names {name}, which `properties` does not have"
+            "`required` names {}, which `properties` does not have",
+            start_of(name)
         ));
     }
     if any && missing.is_none() {

@@ -1517,7 +1517,17 @@ struct ApiError {
 }
 
 impl ApiError {
-    fn new(status: u16, message: String) -> ApiError {
+    /// The most bytes of a message, about, so that one which names what the
+    /// client sent cannot fill the memory.
+    const LONGEST: usize = 2000;
+
+    fn new(status: u16, mut message: String) -> ApiError {
+        if message.len() > ApiError::LONGEST {
+            let mut ends = (0..=ApiError::LONGEST).rev();
+            let end = ends.find(|&i| message.is_char_boundary(i));
+            message.truncate(end.unwrap_or(0));
+            message += "...";
+        }
         ApiError {
             status,
             message,
@@ -2180,7 +2190,8 @@ fn prepare<'m>(
         // so the content leaves it out.
         lead: Lead::new(model.template.lead()),
         text: StopText {
-            calls: (!r.tools.is_empty()).then(|| (model.template.clone(), r.tools.clone())),
+            calls: (!r.tools.is_empty())
+                .then(|| (model.template.clone(), r.tools.clone())),
             ..StopText::new(std::mem::take(&mut r.stop))
         },
         shown: StopText::of_line(calls_start),
