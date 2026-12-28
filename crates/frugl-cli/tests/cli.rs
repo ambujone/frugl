@@ -7857,6 +7857,74 @@ fn check_says_whether_a_gguf_file_has_the_training() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Without `--merge-lora` a GGUF file has the LoRA alone, for `--lora` of llama.cpp.
+#[test]
+fn export_writes_a_lora_as_a_gguf_file() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-lora-gguf-{}", std::process::id()));
+    untrained_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    for file in ["model/train.jsonl", "model/val.jsonl"] {
+        std::fs::write(path(file), PING_CHATS).unwrap();
+    }
+    let (program, tk) = (path("model/chat.frugl"), path("model/tokenizer.json"));
+    let new = ["new", &path("model"), "-o", &program, "--context", "64"];
+    stdout(frugl(&[&new[..], &["--chat", "--lora", "2"]].concat()));
+    let ck = path("a.ck");
+    let train = ["train", &program, "--tokenizer", &tk, "--save", &ck];
+    let step = ["--steps", "2", "--backend", "interp", "--f32"];
+    stdout(frugl(&[&train[..], &step].concat()));
+    let (lora, whole) = (path("lora.gguf"), path("whole.gguf"));
+    let export = |out: &str, more: &[&str]| {
+        let args = ["export", &program, "--load", &ck, "--gguf", "-o", out];
+        frugl(&[&args[..], more].concat())
+    };
+    stdout(export(&whole, &["--merge-lora"]));
+    for (base, model) in [(&[][..], "MODEL.gguf"), (&["--base", &whole], &whole)] {
+        assert_eq!(
+            stdout(export(&lora, base)),
+            format!("wrote {lora}\nrun it: llama-server -m {model} --lora {lora}\n")
+        );
+    }
+    let b = std::fs::read(&lora).unwrap();
+    let has = |text: &str| b.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(has("adapter.lora.alpha") && has("blk.0.attn_q.weight.lora_a"));
+    assert!(!has("token_embd") && !has("tokenizer"));
+
+    let err = |out: &str, more: &[&str]| {
+        let run = export(out, more);
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        String::from_utf8(run.stderr).unwrap()
+    };
+    for (more, want) in [
+        (
+            &["--check"][..],
+            "go with the whole model. Add --merge-lora",
+        ),
+        (
+            &["--weights", "q8"],
+            "Leave out --weights, or add --merge-lora",
+        ),
+        (&["--base", &lora], "lora.gguf has no `blk.0."),
+        (
+            &["--merge-lora", "--base", &whole],
+            "--base goes with --gguf for",
+        ),
+    ] {
+        let e = err(&path("b.gguf"), more);
+        assert!(e.contains(want), "{e}");
+    }
+    // The file of the model stays.
+    err(&whole, &["--base", &whole]);
+    // A param that is no LoRA has no place there.
+    let src = std::fs::read_to_string(&program).unwrap();
+    let more = src.replace("freeze ", "// freeze ");
+    assert_ne!(more, src);
+    std::fs::write(&program, more).unwrap();
+    let e = err(&lora, &[]);
+    assert!(e.contains("the program also trains `"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A pipe gets the bytes of the file and no text, and no folder gets the other
 /// files of the model.
 #[test]

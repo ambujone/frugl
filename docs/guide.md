@@ -2025,8 +2025,25 @@ adapter right away with `frugl chat adapter`.
 PEFT 0.22.0 loaded a LoRA of
 Qwen3-0.6B and gave frugl's logits to within 3e-5 in f32 for the last token
 of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
-weights they were within 1e-7. Not checked yet: the files in vLLM or
-llama.cpp.
+weights they were within 1e-7. Not checked yet: the files in vLLM.
+
+llama.cpp takes the adapter as a GGUF file next to that of the model, so one model can have
+several. `--gguf` without `--merge-lora` writes it, for the models that
+[GGUF export](#which-models-it-takes) takes:
+
+```
+frugl export my.frugl --load my.ck --gguf --base model.gguf -o adapter.gguf
+llama-server -m model.gguf --lora adapter.gguf
+```
+
+`--base` is the file that the adapter will run on, in any size such as Q4_K_M. frugl reads only the
+names and shapes of its tensors and stops if the adapter does not fit. Most models work without
+`--base`. A LoRA on the Gated DeltaNet of a Qwen 3.5 needs it, since newer files have one tensor
+`attn_qkv_gate` where files from before November 2026 have `attn_qkv` and `attn_gate`. The adapter is f32.
+frugl does not write one for the experts of a mixture.
+
+For a tiny Llama and a tiny Qwen 3.5 with random weights llama.cpp gave the logits of the merged model to
+within 3e-5 of their size, with both kinds of Qwen 3.5 file. The adapters moved the logits by 16% to 65%.
 
 ### Several adapters in one step
 

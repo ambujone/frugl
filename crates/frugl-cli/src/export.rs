@@ -9,7 +9,7 @@ use crate::help::unknown_option;
 use crate::hub;
 use crate::options::{Common, check_output, keep_data, parse_weights};
 use crate::program::program_dir;
-use crate::{dir_of, file_error, list};
+use crate::{dir_of, file_error, list, shell_arg};
 use frugl_front::Module;
 use frugl_train::{Saved, Trainer, Weights, same_file};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let (mut out, mut hf, mut merge, mut gguf) = (None, false, false, false);
     let mut ollama = false;
     let (mut weights, mut modelfile, mut system) = (None, None, None);
-    let (mut check, mut torch) = (None, None);
+    let (mut check, mut torch, mut base) = (None, None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
@@ -38,6 +38,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.as_str()),
             "--weights" => weights = Some(parse_weights(rest.next())?),
             "--gguf" => gguf = true,
+            "--base" => base = Some(Path::new(rest.next().ok_or("--base needs a GGUF file")?)),
             "--torch" => torch = Some(Path::new(rest.next().ok_or("--torch needs a folder")?)),
             "--check" => {
                 let file = rest.as_slice().first().filter(|f| !f.starts_with('-'));
@@ -52,7 +53,7 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     let load = o.loaded("export")?;
     crate::interrupt::leave_no_half();
     if let Some(dir) = torch {
-        let named = modelfile.is_some() || system.is_some() || check.is_some();
+        let named = modelfile.is_some() || system.is_some() || check.is_some() || base.is_some();
         if out.is_some() || hf || merge || gguf || ollama || weights.is_some() || named {
             return Err("--torch DIR goes with --load and --data and no other option".into());
         }
@@ -83,6 +84,30 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     }
     if hf && gguf {
         return Err("--gguf does not go with --hf-gpt2".into());
+    }
+    // Of a model with LoRA that is not merged, a GGUF file can hold the LoRA.
+    let lora = gguf && !ollama && !merge && source_model(path, m, false).is_none();
+    let lora = source_model(path, m, true).filter(|_| lora);
+    if lora.is_some() {
+        if modelfile.is_some() || system.is_some() || check.is_some() {
+            return Err(
+                "--gguf writes only the LoRA here, and --modelfile, --system and --check go with \
+                 the whole model. Add --merge-lora"
+                    .into(),
+            );
+        }
+        if weights.is_some_and(|w| w != Weights::F32) {
+            return Err(
+                "--gguf writes only the LoRA here, in f32. Leave out --weights, or add \
+                 --merge-lora to write the whole model"
+                    .into(),
+            );
+        }
+        weights = None;
+    } else if base.is_some() {
+        return Err(
+            "--base goes with --gguf for a program with LoRA and without --merge-lora".into(),
+        );
     }
     let weights = match (weights, gguf) {
         (Some(Weights::F32), true) => {
@@ -127,7 +152,10 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         let Some(file) = file else { continue };
         // A path such as `new/../model` leads to a file once `new` is there.
         std::fs::create_dir_all(dir_of(file)).map_err(|e| file_error(dir_of(file), &e))?;
-        let reads: Vec<&Path> = [load].into_iter().chain(check.flatten()).collect();
+        let reads: Vec<&Path> = ([load].into_iter())
+            .chain(check.flatten())
+            .chain(base)
+            .collect();
         check_output(option, file, (path, m), &o, &reads)?;
     }
     if let Some(m) = &modelfile
@@ -176,6 +204,26 @@ pub fn export(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
     // loads as that model in transformers, Ollama and `frugl chat`, or a
     // GGUF file holds them.
     let model = source_model(path, m, merge).filter(|_| !hf);
+    if let Some(model) = lora {
+        let mut params = t.open_from(load)?;
+        if !t.is_on_base(&mut params) {
+            eprintln!(
+                "note: {} was not trained on the weights that the program starts from. The \
+                 adapter needs the model that it was trained on",
+                load.display()
+            );
+        }
+        (t.write_gguf_adapter(&mut params, &model, base, out))
+            .map_err(|e| format!("--gguf without --merge-lora writes a LoRA adapter: {e}"))?;
+        say(&format!("wrote {}", out.display()));
+        let arg = |file: &Path| shell_arg(&file.display().to_string());
+        say(&format!(
+            "run it: llama-server -m {} --lora {}",
+            arg(base.unwrap_or(Path::new("MODEL.gguf"))),
+            arg(out)
+        ));
+        return Ok(());
+    }
     if gguf {
         let model = model.ok_or_else(|| {
             let option = if ollama { "--ollama" } else { "--gguf" };

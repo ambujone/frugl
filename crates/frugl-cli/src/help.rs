@@ -196,7 +196,7 @@ usage:
   frugl export FILE.frugl --load FILE -o OUT.safetensors
                 [--hf-gpt2 | [--merge-lora] [--gguf | --ollama]]
                 [--weights W] [--modelfile FILE]
-                [--check [PROMPTS.jsonl]]
+                [--base MODEL.gguf] [--check [PROMPTS.jsonl]]
                                write a program's params to a safetensors
                                file, named as in the program or as its
                                params say with `from`, or with --hf-gpt2
@@ -854,7 +854,14 @@ options for export:
                                a Qwen3 MoE, a Qwen 3.5 or a Gemma 3 and the
                                file must hold only its tensors, as with
                                --merge-lora. Matrices are written in f16, or
-                               as --weights says
+                               as --weights says.
+                               For a program with LoRA and without
+                               --merge-lora the file has only the LoRA, in
+                               f32, for --lora of llama.cpp
+  --base MODEL.gguf            the file of the model that this LoRA will run
+                               on. Its tensors are looked up there. Needed
+                               for some LoRA of a Qwen 3.5, whose files
+                               differ in their names
   --ollama                     as --gguf --weights q4. Also write the
                                Modelfile next to the GGUF file, give the
                                model to Ollama if that runs and has none of
