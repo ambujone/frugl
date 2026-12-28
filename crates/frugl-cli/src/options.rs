@@ -669,10 +669,17 @@ pub fn num(name: &str, v: Option<&String>) -> Result<u64, String> {
     v.parse().map_err(|_| format!("bad {name} `{v}`"))
 }
 
+/// As [`num`] for an option that takes no 0.
+pub fn positive(name: &str, v: Option<&String>) -> Result<u64, String> {
+    match num(name, v)? {
+        0 => Err(format!("{name} must be a positive integer")),
+        n => Ok(n),
+    }
+}
+
 /// The tokens that `--image-tokens` gives.
 pub fn parse_image_tokens(v: Option<&String>) -> Result<usize, String> {
-    match num("--image-tokens", v)? as usize {
-        0 => Err("--image-tokens must be a positive integer".into()),
+    match positive("--image-tokens", v)? as usize {
         n if n <= frugl_train::Vision::MOST_TOKENS => Ok(n),
         _ => Err(format!(
             "--image-tokens is at most {}",
