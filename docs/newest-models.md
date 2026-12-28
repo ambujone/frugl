@@ -89,7 +89,7 @@ conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has 
 the memory of the computer: 19.83 GiB for Flint, 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
 Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and 9.81 GiB for
 Nanbeige 4.3. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
-4 processor cores. Qwen4 and ZAYA1.5 answered and trained on a Tesla T4. Flint and the two 30B models have not run whole in frugl. The programs of all four were
+4 processor cores. Qwen4 and ZAYA1.5 answered and trained on a Tesla T4. The loss of Flint before training is within 0.05 of transformers there. The two 30B models have not run whole in frugl. The programs of all four were
 compared with transformers:
 [Flint](guide.md#flint), [Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
