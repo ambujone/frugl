@@ -84,6 +84,31 @@ def seconds(chunk, slots, bus, by_pass):
     return t, copied, used
 
 
+def sparse(chunk, before, context=32768):
+    """The seconds that a call takes longer with a context of more than 2,051 tokens, with
+    `before` tokens read: 10 layers score blocks of 4 tokens and find the best 512 of them
+    in 11 rounds of 7 places each, and then read the keys in two parts."""
+    rows, blocks = 10 * chunk, context / 4
+    picks = rows * 4 * (11 * 7 * blocks + 9 * context) / MEMORY
+    attention = 2 * rows * 2 * 8 * (before + chunk) * 256 * 3 / OPS
+    return picks + attention + 1490 * LAUNCH
+
+
+def session(slots, bus, first=13000, more=400):
+    """The seconds to read a first prompt and then `more` tokens, as frugl reads them: in
+    chunks of 2048, and an end of up to 1024 tokens in calls of 64."""
+
+    def read(at, end):
+        t = 0
+        while at < end:
+            chunk = 64 if end - at <= 1024 else 2048
+            t += sum(seconds(chunk, slots, bus, True)[0].values()) + sparse(chunk, at)
+            at += chunk
+        return t
+
+    return read(0, first), read(first, first + more)
+
+
 def line(what, chunk, slots, by_pass):
     out = []
     for bus in (6e9, 12e9):
@@ -113,3 +138,7 @@ if __name__ == "__main__":
         best = line("13 GiB, by the pass", chunk, slots, True)
     print(f"The count {says} the 88 tokens a second that were measured at 6.5 GiB.")
     print(f"13,000 tokens in chunks of 2048: {13000 / best[0]:.0f} s at 6 GB/s, {13000 / best[1]:.0f} s at 12 GB/s")
+    print("With 32,768 tokens of context, 13 GiB hold 5831 experts:")
+    for bus in (6e9, 12e9):
+        first, more = session(5831, bus)
+        print(f"  at {bus / 1e9:.0f} GB/s the first 13,000 tokens take {first:.0f} s and 400 more {more:.1f} s")
