@@ -74,14 +74,9 @@ impl Weights {
     /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `f16`,
     /// `q8` or `q4`.
     pub fn parse(name: &str) -> Option<Weights> {
-        match name {
-            "f32" => Some(Weights::F32),
-            "bf16" => Some(Weights::Bf16),
-            "f16" => Some(Weights::F16),
-            "q8" => Some(Weights::Q8),
-            "q4" => Some(Weights::Q4),
-            _ => None,
-        }
+        use Weights::{Bf16, F16, F32, Q4, Q8};
+        let all = [F32, Bf16, F16, Q8, Q4];
+        all.into_iter().find(|w| w.dtype().name() == name)
     }
 
     /// The dtype of each param of `graphs`, which share their params, in

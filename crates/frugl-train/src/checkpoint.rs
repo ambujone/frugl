@@ -94,7 +94,7 @@ use crate::sample::stored_dtypes;
 use crate::{FIRST_SCALE, Trainer, Vocab, Weights, io_message, write_file};
 use frugl_autodiff::is_sum;
 use frugl_interp::{
-    Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
+    Env, Float, Tensor, check_env, init_tensor, persistents, round_values, to_bf16,
 };
 use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, TensorType};
 use std::borrow::Cow;
@@ -675,19 +675,10 @@ impl Param<'_> {
             Taken::Data(d) if self.stored.is_empty() => Ok(d),
             Taken::File(st, tensors) if self.stored.is_empty() => read_param(st, tensors),
             _ => {
-                let mut data = None;
-                self.pieces(DType::F32, |p| match &mut data {
-                    None => {
-                        let mut d = match p {
-                            Piece::Bf16(_) => SavedData::Bf16(Vec::new()),
-                            Piece::F32(_) => SavedData::default(),
-                        };
-                        d.extend(p);
-                        data = Some(d);
-                    }
-                    Some(d) => d.extend(p),
-                })?;
-                Ok(data.unwrap_or_default())
+                // It stays bf16 until a piece is f32.
+                let mut data = SavedData::Bf16(Vec::new());
+                self.pieces(DType::F32, |p| data.extend(p))?;
+                Ok(data)
             }
         }
     }
@@ -2469,19 +2460,10 @@ fn param_seed(seed: u64, name: &str) -> u64 {
 /// The initial value of optimizer state `name` in a run that starts from
 /// given params. Such a run draws no random values.
 fn initial<F: Float>(name: &str, ty: &TensorType, init: &Init) -> Result<Tensor<F>, String> {
-    let n = ty.elems();
-    let data = match init {
-        Init::Zeros => vec![F::from_f64(0.0); n],
-        Init::Ones => vec![F::from_f64(1.0); n],
-        Init::Values(v) => v
-            .iter()
-            .map(|&x| round_to(ty.dtype, F::from_f64(x)))
-            .collect(),
-        Init::Normal { .. } => {
-            return Err(format!(
-                "state `{name}` starts with random values, so a run cannot start from given params"
-            ));
-        }
-    };
-    Ok(Tensor::new(ty.shape.clone(), data))
+    if let Init::Normal { .. } = init {
+        return Err(format!(
+            "state `{name}` starts with random values, so a run cannot start from given params"
+        ));
+    }
+    Ok(init_tensor(ty, init, 0))
 }
