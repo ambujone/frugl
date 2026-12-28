@@ -24,13 +24,15 @@ writes a config that leaves out the slow tests.
 
     ci-split.py --times LOG...
 
-prints a new .config/test-times.txt from the logs of runs on GitHub.
+prints a new .config/test-times.txt from the logs of runs on GitHub. A test that
+no log has keeps its times.
 
     ci-split.py --slow LOG
 
 warns of each test in the log of a run on Linux that takes more than 10 s and
 more than twice what .config/test-times.txt says, such as a new one. A comment
-`// Slow: the reason` right above the test ends the warning.
+`// Slow: the reason` right above the test ends the warning. It also warns if
+.config/test-times.txt lacks so many slow tests that the parts are uneven.
 
     ci-split.py --test
 
@@ -47,6 +49,8 @@ import zlib
 TIMES = pathlib.Path(__file__).parent.parent / ".config/test-times.txt"
 LATER = pathlib.Path(__file__).parent.parent / ".config/after-merge.txt"
 SLOW = 4  # seconds
+# Tests that run on all processors, so that the others next to them wait.
+WIDE = re.compile(r"every_example_has_a_plan_that_verifies$|selfcheck::|random_programs$|^(graphs|kernels)::")
 LIMIT = 10  # seconds that a new test may take
 
 
@@ -69,6 +73,12 @@ def read_times(system):
             *seconds, binary, test = line.split()
             times[binary, test] = int(seconds[column])
     return times
+
+
+def costs(system):
+    """What the split counts for each test: its seconds, and twice as much if it
+    takes the processors of other tests too."""
+    return {t: s * (2 if WIDE.search(t[1]) else 1) for t, s in read_times(system).items()}
 
 
 def filter_of(chosen):
@@ -123,7 +133,7 @@ def machines(times, tests, parts):
 
 
 def split(system, parts, out):
-    times = read_times(system)
+    times = costs(system)
     sys.stdin.reconfigure(encoding="utf-8")  # not so by itself on Windows
     text = sys.stdin.read()
     suites = json.loads(text[text.index("{"):])["rust-suites"]
@@ -207,6 +217,12 @@ def too_slow(log, times, find=source_of):
         )
 
 
+def lacking(log, times):
+    """The seconds of the slow tests in the log that `times` lacks, and of all."""
+    slow = {t: seconds for t, seconds in passed(log) if seconds >= SLOW}
+    return sum(s for t, s in slow.items() if t not in times), sum(slow.values())
+
+
 def measure(logs):
     seen = {"ubuntu": collections.defaultdict(list), "windows": collections.defaultdict(list)}
     for log in logs:
@@ -215,9 +231,10 @@ def measure(logs):
             seen[system][t].append(seconds)
     print("# Seconds that the slow tests take on GitHub's Linux and Windows runners.")
     print("# scripts/ci-split.py balances the jobs with it and says how to write it anew.")
+    old = [read_times("linux"), read_times("windows")]
     rows = []
-    for t in set(seen["ubuntu"]) | set(seen["windows"]):
-        row = [median(seen[s].get(t, [0])) for s in seen]
+    for t in set(seen["ubuntu"]) | set(seen["windows"]) | {t for t in old[0] if source_of(*t)}:
+        row = [median(seen[s].get(t) or [known.get(t, 0)]) for s, known in zip(seen, old)]
         if max(row) >= SLOW:
             rows.append((t, row))
     for (binary, test), (linux, windows) in sorted(rows):
@@ -243,6 +260,7 @@ def test():
     above = {"explained": ["/// What it checks.", "// Slow: it waits.", "#[test]"], "new": ["// Slow:", "#[test]"]}
     said = list(too_slow(log, times, lambda _, t: ("x.rs", 3, above.get(t, []))))
     assert [line.split()[2] for line in said] == ["grown", "new"], said
+    assert lacking(log, times) == (11 + 9.9 + 60, 11 + 9.9 + 39 + 41 + 60)
     assert source_of("frugl-plan::fit", "every_example_has_a_plan_that_verifies")
     print("ci-split.py is right")
 
@@ -250,7 +268,12 @@ def test():
 if sys.argv[1] == "--test":
     test()
 elif sys.argv[1] == "--slow":
-    print(*too_slow(open(sys.argv[2], encoding="utf-8", errors="replace"), read_times("linux")), sep="\n")
+    log, times = open(sys.argv[2], encoding="utf-8", errors="replace").readlines(), read_times("linux")
+    print(*too_slow(log, times), sep="\n")
+    lack, every = lacking(log, times)
+    if lack > every / 4:
+        print(f"::warning::.config/test-times.txt lacks slow tests that take {lack:.0f} of {every:.0f} s here."
+              " Write it anew with ci-split.py --times, or the parts take unlike times")
 elif sys.argv[1] == "--times":
     measure(sys.argv[2:])
 elif sys.argv[1] == "--quick":
