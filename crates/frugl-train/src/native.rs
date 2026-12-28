@@ -1777,7 +1777,8 @@ impl Trainer {
         };
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
         let models = [(PREFILL, pre), (NEXT, next)];
-        on_rows(&sampler.lib, sampler.device, kv, models, &arena, f)
+        let mut rows = RowModels::new(&sampler.lib, sampler.device, kv, &models, &arena)?;
+        f(&mut |feeds| rows.logits(feeds))
     }
 
     /// Generates tokens for every `TokenSampling` of `s` with the models on
@@ -2202,21 +2203,6 @@ fn with_models<R>(
     f(&mut Decoder::new(lib, device, models, t, arena)?, true)
 }
 
-/// Runs `f` with the logits of `models` of `lib`, the named prefill and
-/// step models of `kv`, a graph of [`Kv::rows`]. They run in `arena`,
-/// which holds the params, and start with empty caches.
-fn on_rows<R>(
-    lib: &Library,
-    device: Device,
-    kv: &Kv,
-    models: [(&'static str, &KernelProgram); 2],
-    arena: &Rc<Arena>,
-    f: impl FnOnce(&mut RowLogits) -> Result<R, String>,
-) -> Result<R, String> {
-    let mut rows = RowModels::new(lib, device, kv, &models, arena)?;
-    f(&mut |feeds| rows.logits(feeds))
-}
-
 /// The names of the prefill, step and short prefill models on rows.
 const ROWS: [&str; 3] = [PREFILL_ROWS, NEXT_ROWS, SHORT_ROWS];
 
@@ -2457,15 +2443,9 @@ impl<'a> RowModels<'a> {
         for &(r, token, p) in l {
             (idx[self.at[r]], pos[self.at[r]]) = (token as i32, p as i32);
         }
-        let (m, out) = match k {
-            Some(k) => {
-                let (_, m, out) = &mut self.live[k];
-                (m, *out)
-            }
-            None => {
-                let (m, out) = &mut self.models[1];
-                (m, *out)
-            }
+        let (out, m) = match k {
+            Some(k) => (self.live[k].2, &mut self.live[k].1),
+            None => (self.models[1].1, &mut self.models[1].0),
         };
         m.run_tokens(&idx, &pos, 0, None, &[])?;
         let out = m.output_data(out);
