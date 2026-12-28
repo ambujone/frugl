@@ -127,41 +127,21 @@ impl Codes {
     }
 }
 
-/// The lengths and distances that the symbols of a copy start from, and how
-/// many more bits each reads.
-const LENGTHS: [(u16, u8); 29] = [
-    (3, 0),
-    (4, 0),
-    (5, 0),
-    (6, 0),
-    (7, 0),
-    (8, 0),
-    (9, 0),
-    (10, 0),
-    (11, 1),
-    (13, 1),
-    (15, 1),
-    (17, 1),
-    (19, 2),
-    (23, 2),
-    (27, 2),
-    (31, 2),
-    (35, 3),
-    (43, 3),
-    (51, 3),
-    (59, 3),
-    (67, 4),
-    (83, 4),
-    (99, 4),
-    (115, 4),
-    (131, 5),
-    (163, 5),
-    (195, 5),
-    (227, 5),
-    (258, 0),
-];
+/// The length that length symbol `s` starts from, and how many more bits it
+/// reads.
+fn length(s: usize) -> Option<(usize, u32)> {
+    match s {
+        0..8 => Some((s + 3, 0)),
+        8..28 => {
+            let more = s / 4 - 1;
+            Some((((4 + s % 4) << more) + 3, more as u32))
+        }
+        28 => Some((258, 0)),
+        _ => None,
+    }
+}
 
-/// Distance symbol `s`: as [`LENGTHS`], of which there is a pattern.
+/// As [`length`] for distance symbol `s`.
 fn distance(s: usize) -> (usize, u32) {
     match s {
         0..4 => (s + 1, 0),
@@ -276,8 +256,8 @@ fn coded(
             b @ 0..256 => out.push(b as u8),
             256 => return Ok(()),
             s => {
-                let &(length, more) = LENGTHS.get(s - 257).ok_or(BAD)?;
-                let length = usize::from(length) + bits.take(more.into())?;
+                let (length, more) = length(s - 257).ok_or(BAD)?;
+                let length = length + bits.take(more)?;
                 let (back, more) = match copies.read(bits)? {
                     s @ 0..30 => distance(s),
                     _ => return Err(BAD.into()),
