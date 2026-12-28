@@ -44,6 +44,12 @@ enum Task {
     Infer,
 }
 
+/// `total` bytes and how many of them are over the budget `b`.
+fn over(total: u64, b: u64) -> String {
+    let (all, more) = (fmt_bytes(total), fmt_bytes(total - b));
+    format!("{all}, still over by {more}")
+}
+
 /// `frugl fit MODEL`: whether a fine-tune, a training step or generating
 /// text with a Hugging Face model fits in `--budget`, or without it in the
 /// memory that `frugl serve` takes, and what would make it fit. MODEL is
@@ -200,13 +206,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             }
             None => {
                 let (a, fit) = all.iter().min_by_key(|p| p.1.total_bytes()).unwrap();
-                let total = fit.total_bytes();
-                format!(
-                    "{} the smallest plan is {}, still over by {}",
-                    base.with(&user, *a),
-                    fmt_bytes(total),
-                    fmt_bytes(total - b)
-                )
+                let least = over(fit.total_bytes(), *b);
+                format!("{} the smallest plan is {least}", base.with(&user, *a))
             }
         };
         s += &format!("\n  {line}");
@@ -229,11 +230,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             let fits = total <= *b;
             let line = match fits {
                 true => format!("it fits: {}", fmt_bytes(total)),
-                false => format!(
-                    "the smallest plan is {}, still over by {}",
-                    fmt_bytes(total),
-                    fmt_bytes(total - b)
-                ),
+                false => format!("the smallest plan is {}", over(total, *b)),
             };
             s += &format!("\n  {} {line}", base.with(&user, None));
             fitted |= fits;
@@ -768,14 +765,7 @@ pub fn smaller(
         least = w;
         let line = match find(&[t], w)? {
             Some((_, chunk)) => format!("it fits: {}", fmt_bytes(bytes(w, t, chunk)?)),
-            None => {
-                let total = bytes(w, t, SHORTEST)?;
-                format!(
-                    "it is {}, still over by {}",
-                    fmt_bytes(total),
-                    fmt_bytes(total - b)
-                )
-            }
+            None => format!("it is {}", over(bytes(w, t, SHORTEST)?, b)),
         };
         s += &format!("\n  with --weights {} {line}", w.dtype());
         if line.starts_with("it fits") {
