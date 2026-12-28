@@ -167,7 +167,7 @@ float short_state_step_v(short_state_model *model, const void *const *inputs, co
 {
     uint8_t *H_ = (uint8_t *)model;
     frugl_cuda_model *m_ = frugl_cuda_begin(H_, SHORT_STATE_ARENA_BYTES, SHORT_STATE_NUM_PERSISTENT,
-                                            persistent_offset, short_state_persistent);
+                                            persistent_offset, short_state_persistent, 0);
     uint8_t *A_;
     (void)scalars;
     if (!m_)

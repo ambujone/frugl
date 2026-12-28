@@ -138,10 +138,13 @@ const LONG: &str = "FRUGL_CUDA_LONG ";
 /// The name of the kernel with the arguments and body `text`: its FNV-1a
 /// hash.
 fn kernel_name(text: &str) -> String {
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+    format!("frugl_{:016x}", hash(text))
+}
+
+fn hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("frugl_{hash:016x}")
+    })
 }
 
 /// The name and the text of each generated kernel in `source`, a
@@ -388,6 +391,9 @@ pub fn emit_sending(
         )
     };
     let mut body = String::new();
+    // Models whose copies are made by the same launches share them, as those
+    // that write replies in fewer and fewer rows do.
+    let mut copies = "0".to_string();
     if !p.refresh.is_empty() {
         writeln!(body, "    if (m_->changed) {{\n        m_->changed = 0;").unwrap();
         for k in &p.refresh {
@@ -405,6 +411,7 @@ pub fn emit_sending(
             )?;
             writeln!(body, "        {}", run(k)).unwrap();
         }
+        copies = format!("0x{:016x}ULL", hash(&body));
         writeln!(
             body,
             "        if (frugl_cuda_refreshed(m_) != FRUGL_OK)\n            return frugl_cuda_end(m_, H_, 0);\n    }}"
@@ -686,7 +693,7 @@ pub fn emit_sending(
     writeln!(w, "    uint8_t *H_ = (uint8_t *)model;").unwrap();
     writeln!(
         w,
-        "    frugl_cuda_model *m_ = frugl_cuda_begin(H_, {device_bytes}, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent);"
+        "    frugl_cuda_model *m_ = frugl_cuda_begin(H_, {device_bytes}, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, {copies});"
     )
     .unwrap();
     writeln!(w, "    uint8_t *A_;").unwrap();
@@ -798,7 +805,7 @@ pub fn emit_sending(
         let count = states.len();
         writeln!(
             w,
-            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{places}0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    {n}_launch(m_);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}"
+            "\n/* The byte offsets of the i32 states of one element. */\nstatic const size_t reported_[] = {{{places}0}};\n\nint {n}_queue(uint8_t *H_)\n{{\n    frugl_cuda_model *m_ = frugl_cuda_queue(H_, {up}_ARENA_BYTES, {up}_NUM_PERSISTENT,\n                                            persistent_offset, {n}_persistent, {copies},\n                                            reported_, {count});\n    if (!m_)\n        return FRUGL_ERR_GPU;\n    {n}_launch(m_);\n    return frugl_cuda_queued(m_, reported_, {count});\n}}\n\nint {n}_finish(uint8_t *H_)\n{{\n    return frugl_cuda_finish(H_, reported_, {count});\n}}"
         )
         .unwrap();
     }

@@ -39,7 +39,7 @@ float momentum_step_v(momentum_model *model, const void *const *inputs, const fl
 {
     uint8_t *H_ = (uint8_t *)model;
     frugl_cuda_model *m_ = frugl_cuda_begin(H_, MOMENTUM_ARENA_BYTES, MOMENTUM_NUM_PERSISTENT,
-                                            persistent_offset, momentum_persistent);
+                                            persistent_offset, momentum_persistent, 0);
     uint8_t *A_;
     if (!m_)
         return NAN;

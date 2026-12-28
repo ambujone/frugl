@@ -524,10 +524,11 @@ typedef struct {
      * their tables of offsets. */
     const size_t *synced[8];
     int n_synced;
-    /* The model that ran last, known by its table of offsets. */
-    const size_t *last;
+    /* Which f16 copies of params the model that ran last keeps, 0 for none.
+     * Models that make the same copies at the same place have one number. */
+    uint64_t kept;
     /* Whether a step has to make its f16 copies of params again: since the
-     * last one a tensor was uploaded, another model ran, a step failed or a
+     * last one a tensor was uploaded, a model with others ran, a step failed or a
      * step stored a param that is too large for its copy, which the second
      * int of the arena says. */
     int changed;
@@ -2323,11 +2324,11 @@ static inline frugl_cuda_model *frugl_cuda_arena(uint8_t *H, size_t bytes)
 /* Starts a step on the host arena H: makes the device arena on the first
  * step, or grows it for a model that needs more memory, clears the step
  * status and uploads the tensors the caller may have written and the
- * persistent tensors of this model the device does not hold yet. Returns
- * NULL if the GPU has no room. */
+ * persistent tensors of this model the device does not hold yet. `kept` is
+ * the number of its f16 copies. Returns NULL if the GPU has no room. */
 static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int count,
                                                  const size_t *offset,
-                                                 const frugl_tensor_info *info)
+                                                 const frugl_tensor_info *info, uint64_t kept)
 {
     frugl_cuda_model *m = frugl_cuda_arena(H, bytes);
     int i, zero[2] = {FRUGL_OK, FRUGL_OK};
@@ -2353,10 +2354,10 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
             frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
     }
     m->written.len = 0;
-    /* Another model may write params without the copies that this one has,
-     * and has its own values in their place. */
-    if (m->last != offset) {
-        m->last = offset;
+    /* A model with other copies may write params without those that this one
+     * has, and has its own values in their place. */
+    if (m->kept != kept) {
+        m->kept = kept;
         m->changed = 1;
     }
     for (i = 0; i < m->n_synced && m->synced[i] != offset; i++)
@@ -2618,14 +2619,14 @@ static inline int frugl_cuda_reports(frugl_cuda_model *m)
  * after a failure, or if FRUGL_CUDA_AHEAD steps are queued. */
 static inline frugl_cuda_model *frugl_cuda_queue(uint8_t *H, size_t bytes, int count,
                                                  const size_t *offset,
-                                                 const frugl_tensor_info *info,
+                                                 const frugl_tensor_info *info, uint64_t kept,
                                                  const size_t *set, int n)
 {
     frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
     int i;
     if (m && m->queued > 0)
         return m->err == FRUGL_OK && m->queued < FRUGL_CUDA_AHEAD ? m : NULL;
-    m = frugl_cuda_begin(H, bytes, count, offset, info);
+    m = frugl_cuda_begin(H, bytes, count, offset, info, kept);
     if (!m)
         return NULL;
     for (i = 0; i < n; i++)

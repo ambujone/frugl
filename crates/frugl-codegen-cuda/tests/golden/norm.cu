@@ -166,7 +166,7 @@ float norm_step_v(norm_model *model, const void *const *inputs, const float *sca
 {
     uint8_t *H_ = (uint8_t *)model;
     frugl_cuda_model *m_ = frugl_cuda_begin(H_, NORM_ARENA_BYTES, NORM_NUM_PERSISTENT,
-                                            persistent_offset, norm_persistent);
+                                            persistent_offset, norm_persistent, 0);
     uint8_t *A_;
     (void)scalars;
     if (!m_)

@@ -33,6 +33,36 @@ fn emitted(name: &str, p: &KernelProgram, layout: &Layout) -> Vec<(String, Strin
     emit(p, layout, &opts).unwrap().files
 }
 
+/// Models that keep the same copies of weights in f16 at the same place have
+/// one number for them, so that the next one does not make them again. Copies
+/// with another scale of the LoRA update have another number and a model
+/// without copies has 0.
+#[test]
+fn models_with_the_same_copies_of_weights_share_them() {
+    let number = |rows: usize, scale: &str, room: u64| {
+        let src = format!(
+            "param w: q4[64,32] = zeros\nparam a: f32[4,32] = zeros\nparam b: f32[64,4] = zeros\n\
+             input x: f32[{rows},32]\n%x = input(x) : f32[{rows},32]\n\
+             %w = param(w) : q4[64,32]\n%wf = cast(%w) : f32[64,32]\n\
+             %a = param(a) : f32[4,32]\n%b = param(b) : f32[64,4]\n\
+             %y = matmul(%x, %wf, tb) : f32[{rows},64]\n%t = matmul(%x, %a, tb) : f32[{rows},4]\n\
+             %u = matmul(%t, %b, tb) : f32[{rows},64]\n%c = const({scale}) : f32[{rows},64]\n\
+             %s = mul(%u, %c) : f32[{rows},64]\n%z = add(%y, %s) : f32[{rows},64]\noutput z = %z\n"
+        );
+        let mut p = schedule_for(&text::parse(&src).unwrap(), Target::Cuda).unwrap();
+        frugl_sched::unpack(&mut p, room, 64);
+        assert_eq!(p.refresh.len(), (room > 0) as usize);
+        let files = emitted("rows", &p, &Layout::no_reuse(&p));
+        let source = &files.iter().find(|f| f.0 == "rows.cu").unwrap().1;
+        let (_, call) = source.split_once("rows_persistent, ").unwrap();
+        call.split_once(')').unwrap().0.to_string()
+    };
+    let all = number(32, "2.0", 1 << 20);
+    assert_eq!(number(16, "2.0", 1 << 20), all);
+    assert_ne!(number(16, "3.0", 1 << 20), all);
+    assert_eq!(number(16, "2.0", 0), "0");
+}
+
 /// Checks the `.cu` file emitted for the graph `src`, from the line of its
 /// first generated kernel on, against the golden file
 /// `tests/golden/<name>.cu`.
