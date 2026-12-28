@@ -1334,7 +1334,6 @@ enum Engine<'a> {
 fn what_ran(o: &Common, devices: usize, compiled: bool) -> &'static str {
     match o.device() {
         _ if o.backend == Some(Backend::Interp) => " and the plan",
-        Device::Cpu if cfg!(windows) => " and the plan, but not the C code",
         Device::Cpu if o.own_kernels => ", the plan and frugl's own kernels",
         Device::Cpu => ", the plan and its C code at -O0 with the portable GEMM",
         Device::Metal if !compiled => " and the plan, but not the Metal kernels",

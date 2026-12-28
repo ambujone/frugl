@@ -12,8 +12,6 @@
 //! `FRUGL_FUZZ_SEED` sets the first seed and `FRUGL_FUZZ_COUNT` how many there
 //! are. About four of five give a program that trains.
 
-#![cfg(not(windows))]
-
 #[allow(dead_code)]
 #[path = "../../frugl-codegen-c/tests/support/mod.rs"]
 mod support;
