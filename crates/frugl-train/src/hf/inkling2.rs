@@ -23,9 +23,7 @@
 //! other names for them.
 
 use super::gemma3::{count, fixed, flag, only, positive, zero};
-use super::{
-    Adapted, LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, heads_fit,
-};
+use super::{LORA_FN, Lora, NewOptions, WeightFiles, comment, grouped, heads_fit, model_block};
 use super::{Param, on_layers, table};
 use super::{list, lora_consts, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
@@ -281,12 +279,6 @@ impl Config {
     }
 }
 
-/// The linear layers that LoRA on `lora`'s targets adapts.
-fn adapted(lora: &Lora) -> Vec<Adapted> {
-    let all = super::LINEAR.into_iter().filter(|l| lora.adapts(l.0));
-    all.map(|(t, i, o)| (t, "L", i, o)).collect()
-}
-
 /// The params, each with its type, how it starts and its tensor.
 fn params(c: &Config) -> Vec<Param> {
     // The file counts these queries from the second layer.
@@ -363,14 +355,10 @@ lm_head | f32[V, C] | std | model.llm.unembed.weight
 
 fn write(c: &Config, o: &NewOptions) -> String {
     let w = WeightFiles::new(o.sharded);
-    let lora = o.lora.as_ref();
-    let adapters = lora.map_or(Vec::new(), adapted);
-    let size = |name| match name {
-        "C" => c.hidden,
-        "QC" => c.heads * c.head,
-        _ => c.kv_heads * c.head,
-    };
-    let sizes: u64 = adapters.iter().map(|a| size(a.2) + size(a.3)).sum();
+    let lora: Option<&Lora> = o.lora.as_ref();
+    // LoRA leaves the experts and the head alone.
+    let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, 0];
+    let adds = lora.map(|l| l.note(c.layers as u64, sizes, c.vocab, 1));
     let (start, end) = (c.core.start, c.core.end);
     let mut s = comment(&format!(
         "The text model of an Inkling-2-Mini, written by `frugl new` from the model's \
@@ -391,7 +379,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.passes,
         c.window,
         grouped(c.params()),
-        lora.map_or(String::new(), |l| l.adds(c.layers as u64 * sizes)),
+        adds.unwrap_or_default(),
     ));
     s += &usage(&o.file, &w, lora.is_some(), o.tune, "");
     s += &format!(
@@ -426,7 +414,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.context,
     );
     s += &lora_consts(lora);
-    s += &adapted_block("Inkling2", &params(c), &adapters);
+    s += &model_block("Inkling2", &params(c), lora, false);
 
     let linear = |t: &str, x: &str| super::linear(lora, t, x);
     // Token t reads tokens t - K + 1 to t. The last weight is that of t.
