@@ -151,10 +151,12 @@ for all servers together. Sizes are MiB. The peak has the three floods in it.
 | Smallest peak | 0.79 times the plan | holds |
 | A request that does not fit | a 400, 413 or 503 answer, none lost | holds, but for the 16 of the server that ended |
 | `frugl serve --budget` of 0.5.15 | the test passes | holds |
+| Agents and SDKs | 22 of 22 finish 20 of 20 times and each call fits its schema, see [bench/agents](../agents/MARKS.md) | holds |
 
 The claim ends here. The kernel ended OLMo in the last flood, as the three servers that this
 test ran at once took more than the 13.35 GiB. Their plans add up to 13.7 GiB. The server
-itself was 390 MiB below its plan.
+itself was 390 MiB below its plan. Alone on the computer, with the same load and options, it
+went on after all three floods with a peak of 5567 MiB. That run does not count for the mark.
 
 Three of the ten models have a chat template with tools: Chefir, Dory and Sico-GUI. The
 others refuse tools, so their load has the schemas of `response_format` and `text.format`.
