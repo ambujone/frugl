@@ -7,16 +7,16 @@ User-visible changes in each release. A pull request that changes what users see
 - Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
 - Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
 - Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.
+- Programs with long chains of operations now plan quickly, so `frugl plan` answers and `frugl train` starts sooner.
+- Training with a reward pads your replies less: with `accumulate` above 1 a step trains replies of about the same length together, whichever prompt they answer. It learns the same as before.
+- Ask your trained model about new rows: `frugl predict FILE.frugl --load FILE ROWS.safetensors -o OUT.safetensors` now takes programs that read columns. Two new examples use it to forecast tomorrow's power demand on your CPU, for [20 US grid operators](examples/grid/README.md) and [30 European countries](examples/europe/README.md) or for your own meters.
+- See how much of your training is in a GGUF file from any tool: `frugl check MODEL.gguf --like ADAPTER` compares it with your LoRA adapter and says kept, partly lost or lost, with the tensor and what to do. `frugl new` also reads a Qwen 3.5 in the K-quant and IQ4 files of llama.cpp, such as Q4_K_M.
 
 ## 0.5.15 (2026-12-28)
 
 Talk to a model of 35 billion parameters on one 16 GB NVIDIA GPU, train one model on two computers and let your own model fill in a whole table with one short command.
 
 - Your model keeps its numbers in two rare cases: one value that goes into two states reaches both and a `pad` that adds nothing keeps its param.
-- Programs with long chains of operations now plan quickly, so `frugl plan` answers and `frugl train` starts sooner.
-- Training with a reward pads your replies less: with `accumulate` above 1 a step trains replies of about the same length together, whichever prompt they answer. It learns the same as before.
-- Ask your trained model about new rows: `frugl predict FILE.frugl --load FILE ROWS.safetensors -o OUT.safetensors` now takes programs that read columns. Two new examples use it to forecast tomorrow's power demand on your CPU, for [20 US grid operators](examples/grid/README.md) and [30 European countries](examples/europe/README.md) or for your own meters.
-- See how much of your training is in a GGUF file from any tool: `frugl check MODEL.gguf --like ADAPTER` compares it with your LoRA adapter and says kept, partly lost or lost, with the tensor and what to do. `frugl new` also reads a Qwen 3.5 in the K-quant and IQ4 files of llama.cpp, such as Q4_K_M.
 - Train a LoRA on a model in q4 faster on a Linux computer without a GPU: a step of SmolLM2-135M took 865 ms in place of 1,012 ms on 4 threads of a processor with AVX2. frugl now multiplies the frozen weights itself and leaves only the other products to OpenBLAS.
 - Train a LoRA without a GPU in less time on a Linux computer whose processor has AMX, such as an Intel Xeon of the 4th generation or later: frugl multiplies the frozen bf16 weights in its matrix units. It needs no flag and the same program still runs on a processor without AMX.
 - The score of a model that sorts texts now counts labels with few rows too: `frugl new DATA --job labels` keeps each row back with the same chance. In a large file it left labels with few rows out of the test, so the score could be too good.
