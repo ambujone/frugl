@@ -196,7 +196,7 @@ impl Trainer {
             let arena = fit.total_bytes() - fit.outside;
             let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
             let room = fit.plan.layout.transient_bytes;
-            let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes);
+            let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes - h.values);
             let mut planner = Planner::new(Cow::Owned(step), fit.target).counting(more);
             let fitted = match hurry {
                 true => planner.near(arena + freed, allow, share),

@@ -31,7 +31,7 @@ use frugl_codegen_cuda::{
     EMULATE_FLAGS, Launch, Widen, emit, emit_with, halves, kernels, launches, link_kernels,
     wide_bytes,
 };
-use frugl_ir::{DType, Graph, text};
+use frugl_ir::{DType, Graph, Phase, text};
 use frugl_plan::{cache_tables, prepare, prepare_waiting};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
@@ -2670,8 +2670,33 @@ fn copies_from_host_memory_arrive_in_time() {
 /// layers. With 6 of them only 8 gradients wait.
 #[test]
 fn copies_back_to_host_memory_land_in_time() {
+    let states = |g: &Graph| g.states.iter().map(|s| s.name.clone()).collect();
+    back_in_time("back", (8, 1 << 20), states, |b| {
+        b.origin.phase == Phase::Backward
+    });
+}
+
+/// The same for the values that the backward pass reads, such as the input of
+/// each layer. Those of 1 MiB and more wait, so the batch is large.
+#[test]
+fn values_for_the_backward_pass_land_in_time() {
+    let values = |_: &Graph| vec!["kept values".to_string()];
+    back_in_time("values", (512, 1 << 30), values, |b| {
+        b.origin.phase == Phase::Forward
+    });
+}
+
+/// Trains 12 small layers on `rows` texts with what `names` gives in host
+/// memory and `room` bytes on the GPU, where more than 10 temps like `waits` go too.
+fn back_in_time(
+    name: &'static str,
+    (rows, room): (usize, u64),
+    names: impl Fn(&Graph) -> Vec<String>,
+    waits: impl Fn(&Buffer) -> bool,
+) {
     let tiny = include_str!("../../../examples/tiny/tiny.frugl")
         .replacen("const L = 2; ", "const L = 12; ", 1)
+        .replacen("const B = 8; ", &format!("const B = {rows}; "), 1)
         .replacen(
             "  steps",
             "  store bf16 for params;\n  clip_grad_norm 0.5;\n  steps",
@@ -2683,14 +2708,12 @@ fn copies_back_to_host_memory_land_in_time() {
     ];
     let t = frugl_train::Trainer::from_texts(&frugl_front::compile(&tiny).unwrap(), &texts);
     let g = t.unwrap().step;
-    let names: Vec<String> = g.states.iter().map(|s| s.name.clone()).collect();
-    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 1 << 20).unwrap();
-    let grads = p
-        .host
-        .iter()
-        .filter(|&&b| !p.buffer(b).kind.is_persistent());
-    let grads = grads.count();
-    assert!(grads > 10, "{grads} of {} kernels", p.kernels.len());
+    let names = names(&g);
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, room).unwrap();
+    let temps = p.host.iter().map(|&b| p.buffer(b));
+    let temps = temps.filter(|b| !b.kind.is_persistent());
+    let temps = temps.filter(|b| waits(b)).count();
+    assert!(temps > 10, "{temps} of {} kernels", p.kernels.len());
     // Kernels run while a copy goes back.
     let way = |k: &Kernel| match &k.body {
         KernelBody::Fetch(f) => Some(f.way),
@@ -2699,7 +2722,7 @@ fn copies_back_to_host_memory_land_in_time() {
     let next = |w: &[Arc<Kernel>]| way(&w[0]) == Some(Way::ToHost) && way(&w[1]).is_none();
     assert!(p.kernels.windows(2).any(next));
     let case = Case {
-        name: "back",
+        name,
         src: "",
         steps: 3,
         seed: 5,
@@ -2717,7 +2740,7 @@ fn copies_back_to_host_memory_land_in_time() {
     let dir = scratch(case.name);
     std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
     let (plain, _, on_gpu) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
-    let [want, got] = [("plain", &plain, &on_gpu), ("back", &p, &plan)].map(|(n, p, plan)| {
+    let [want, got] = [("plain", &plain, &on_gpu), ("host", &p, &plan)].map(|(n, p, plan)| {
         let files = emit(p, &plan.layout, &options(n)).unwrap().files;
         build_and_dump(&dir, n, &files, case.steps, case.seed, case.scalars)
     });

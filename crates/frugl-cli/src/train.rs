@@ -2610,6 +2610,9 @@ fn rounding(fit: &frugl_plan::Fit) -> String {
     if let Some(p) = &fit.pieces {
         s += &format!("logits in {} pieces, ", p.count);
     }
+    if let Some(r) = &fit.rows {
+        s += &format!("attention in {} pieces, ", r.count);
+    }
     s
 }
 

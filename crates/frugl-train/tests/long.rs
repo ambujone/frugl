@@ -1,0 +1,167 @@
+//! A step on a long text, which computes the scores of attention for a few
+//! rows at a time and lets the values for the backward pass wait in host memory,
+//! gives the bits of the plain step.
+
+use crate::tools::have_cc;
+use frugl_ir::Op;
+use frugl_plan::{Allow, rows_of};
+use frugl_sched::Target;
+use frugl_train::{
+    COptions, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights, hf_program,
+};
+
+const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
+const TEXTS: [&str; 2] = [
+    include_str!("../../../examples/tiny/rhymes.txt"),
+    include_str!("../../../examples/tiny/rhymes_val.txt"),
+];
+
+fn trainer(edits: &[(&str, &str)]) -> Trainer {
+    let mut src = TINY.to_string();
+    for (from, to) in edits {
+        assert!(src.contains(from), "the program no longer has `{from}`");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)));
+    let mut t = Trainer::from_texts(&m, &TEXTS).unwrap();
+    t.allow = Allow::default();
+    t.write_no_text();
+    t
+}
+
+/// 64 tokens, of which 24 wait for 8 rows at a time below.
+const LONGER: [(&str, &str); 2] = [("maxT = 16", "maxT = 64"), ("T = 16", "T = 64")];
+
+fn native(t: &Trainer, device: Device) -> (Vec<Log>, Run<f32>) {
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let c = t.build_native(&opts, device, || {}).unwrap();
+    let mut logs = Vec::new();
+    let run = t.run_c(&c, RunOptions::new(2, 1), |l| logs.push(l.clone()));
+    (logs, run.unwrap())
+}
+
+fn interp(t: &Trainer) -> (Vec<Log>, Run<f32>) {
+    let mut logs = Vec::new();
+    let run = t.run::<f32>(RunOptions::new(2, 1), |l| logs.push(l.clone()));
+    (logs, run.unwrap())
+}
+
+fn same(what: &str, a: &(Vec<Log>, Run<f32>), b: &(Vec<Log>, Run<f32>)) {
+    assert_eq!(a.0, b.0, "{what}");
+    assert!(a.1.env.params == b.1.env.params, "{what}: other params");
+    assert!(a.1.env.states == b.1.env.states, "{what}: other states");
+}
+
+#[test]
+fn attention_in_rows_trains_with_the_same_bits() {
+    let windowed = (
+        "causal_mask(q @ k.T * (1.0 / sqrt(HS)))",
+        "causal_mask(q @ k.T * (1.0 / sqrt(HS)), window = 20)",
+    );
+    for (name, mask) in [
+        ("causal", None),
+        ("window", Some(windowed)),
+        ("no mask", Some((windowed.0, "q @ k.T * (1.0 / sqrt(HS))"))),
+    ] {
+        let edits: Vec<_> = LONGER.into_iter().chain(mask).collect();
+        let whole = trainer(&edits);
+        let mut cut = trainer(&edits);
+        let (g, how) = rows_of(&whole.step, |_, _| 24).unwrap();
+        g.validate().unwrap();
+        assert_eq!((how.cut, how.count), (2, 3), "{name}");
+        cut.step = g;
+        let sum = |op: &Op| matches!(op, Op::MatMulAdd { .. });
+        assert!(cut.step.nodes.iter().any(|n| sum(&n.op)), "{name}");
+        let want = interp(&whole);
+        same(name, &want, &interp(&cut));
+        if have_cc() {
+            same(name, &want, &native(&cut, Device::Cpu));
+        }
+    }
+}
+
+/// A LoRA step of a small copy of a hybrid model of 2026 on 12,288 tokens fits a
+/// budget that only attention in pieces and values in host memory reach. It then
+/// learns as the step without a budget: each loss has the same bits in C and is
+/// within 1e-5 on CUDA, whose GEMMs of attention read f16.
+#[test]
+fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let layers = ["linear_attention", "full_attention", "linear_attention"];
+    let config = include_str!("qwen3_5_config.json")
+        .replace("\"hidden_size\": 16", "\"hidden_size\": 64")
+        .replace("\"intermediate_size\": 24", "\"intermediate_size\": 64")
+        .replace("\"num_attention_heads\": 4", "\"num_attention_heads\": 1")
+        .replace("\"num_key_value_heads\": 2", "\"num_key_value_heads\": 1")
+        .replace("\"head_dim\": 8", "\"head_dim\": 16")
+        .replace("\"num_hidden_layers\": 6", "\"num_hidden_layers\": 3")
+        .replace("\"linear_key_head_dim\": 4", "\"linear_key_head_dim\": 16")
+        .replace(
+            "\"linear_value_head_dim\": 6",
+            "\"linear_value_head_dim\": 16",
+        )
+        .replace(
+            "\"max_position_embeddings\": 64",
+            "\"max_position_embeddings\": 12288",
+        );
+    let types = config.find("\"layer_types\": [").unwrap() + 16;
+    let end = types + config[types..].find(']').unwrap();
+    let config = format!(
+        "{}{}{}",
+        &config[..types],
+        format!("{layers:?}").trim_matches(['[', ']']),
+        &config[end..]
+    );
+    let o = NewOptions {
+        batch: 1,
+        context: 12288,
+        file: "long.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(4, Lora::targets("all").unwrap())),
+        tune: Tune::Text,
+    };
+    let src = hf_program(config.as_bytes(), &o).unwrap();
+    let src = src.replace(" from \"model.safetensors\"", "");
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "long.frugl", &src)));
+    let dir = std::env::temp_dir().join(format!("frugl-long-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 40_000u32;
+    let mut tokens: Vec<u8> = Vec::new();
+    (0..256).for_each(|i| tokens.extend([20240520, 1, n, 0][i.min(3)].to_le_bytes()));
+    (0..n).for_each(|i| tokens.extend(((i * i / 7 % 61) as u16).to_le_bytes()));
+    for name in ["train.bin", "val.bin"] {
+        std::fs::write(dir.join(name), &tokens).unwrap();
+    }
+    let new = || {
+        let mut t = Trainer::with_weights(&m, &dir, None, Weights::Q4).unwrap();
+        t.allow = Allow::default();
+        t.write_no_text();
+        t
+    };
+    for (device, target, budget, tol) in [
+        (Device::Cpu, Target::Cpu, 1000 << 20, 0.0),
+        (Device::CudaEmulated, Target::Cuda, 1000 << 20, 1e-5),
+    ] {
+        let mut t = new();
+        let fit = t.fit_for(Some(budget), target).unwrap();
+        assert!(fit.rows.is_some());
+        let hosted = fit.hosted.as_ref().map_or(0, |h| h.values);
+        assert_eq!(hosted > 0, target.cuda());
+        let mut whole = new();
+        whole.fit_for(None, target).unwrap();
+        let (want, got) = (native(&whole, device), native(&t, device));
+        for (w, g) in want.0.iter().zip(&got.0) {
+            assert!((w.loss - g.loss).abs() <= tol * w.loss, "{w:?} {g:?}");
+        }
+        assert!(want.0.len() == 2 && got.0.len() == 2);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

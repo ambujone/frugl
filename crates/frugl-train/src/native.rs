@@ -1243,23 +1243,30 @@ impl Trainer {
         let mut fwd = next()?.expect("the forward model has a plan");
         // Evaluation runs in the arena of the step. If that computes the
         // logits in pieces or never whole, whole ones may not fit. Only a
-        // sampler without a KV cache reads them from this model.
-        let cut = ((self.kv.is_ok() || !text) && fwd.1.layout.transient_bytes > at.transient_bytes)
-            .then(|| {
-                let mut loss = self.inexact.as_ref().unwrap_or(evaluates).clone();
-                loss.outputs.retain(|o| o.name != LOGITS);
-                let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
+        // sampler without a KV cache reads them from this model. On a long text
+        // the scores of attention may not fit either.
+        let over = |fwd: &Planned| fwd.1.layout.transient_bytes > at.transient_bytes;
+        if (self.kv.is_ok() || !text) && over(&fwd) {
+            let mut loss = self.inexact.as_ref().unwrap_or(evaluates).clone();
+            loss.outputs.retain(|o| o.name != LOGITS);
+            let loss = frugl_plan::pieces(&loss).map_or(loss, |(g, _)| g);
+            for rows in [false, true] {
+                let cut = match rows {
+                    true => frugl_plan::rows(&loss).map(|(g, _)| g),
+                    false => Some(loss.clone()),
+                };
+                let Some(g) = cut.filter(|_| over(&fwd)) else {
+                    continue;
+                };
                 // It also drops what only the logits needed.
-                frugl_plan::rewrite(&loss, &[], target)
-            });
-        let cut = match (cut, &self.inexact) {
-            (Some(g), Some(_)) => Some(crate::kv::exact(&g)?),
-            (cut, _) => cut,
-        };
-        if let Some(g) = &cut {
-            let less = planned(g, target, &waiting)?;
-            if less.1.layout.transient_bytes < fwd.1.layout.transient_bytes {
-                fwd = less;
+                let mut g = frugl_plan::rewrite(&g, &[], target);
+                if self.inexact.is_some() {
+                    g = crate::kv::exact(&g)?;
+                }
+                let less = planned(&g, target, &waiting)?;
+                if less.1.layout.transient_bytes < fwd.1.layout.transient_bytes {
+                    fwd = less;
+                }
             }
         }
         let fwd = inside(fwd)?;

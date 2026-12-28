@@ -11,6 +11,7 @@ use crate::pieces::{Pieces, pieces, pieces_of};
 use crate::quant::{BLOCK, Int8State, quantize};
 use crate::remat::{flops, forward, node_flops, rewrite_mapped};
 use crate::report::{Report, fmt_bytes};
+use crate::rows::{Rows, rows, rows_of};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_for, verify_order};
 use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
 use frugl_sched::{
@@ -255,6 +256,8 @@ pub struct Fit {
     pub recompute: Recompute,
     /// How the logits are cut (see [`pieces`]), if they are.
     pub pieces: Option<Pieces>,
+    /// How the attention is cut (see [`rows`]), if it is.
+    pub rows: Option<Rows>,
     /// Forward values stored in lower precision, if any.
     pub lowered: Option<Lowered>,
     /// Optimizer state stored in int8, if any.
@@ -273,6 +276,14 @@ pub struct Fit {
 }
 
 impl Fit {
+    /// Whether this plan recomputes a short stretch at a time or keeps values
+    /// for the backward pass in host memory, as only a step does that fits in no
+    /// other way.
+    pub fn last_resort(&self) -> bool {
+        let values = self.hosted.as_ref().is_some_and(|h| h.values > 0);
+        values || !self.recompute.apart.is_empty()
+    }
+
     /// This plan with every frozen weight that may wait in host memory there,
     /// or `None` if none may.
     pub fn all_waiting(&self) -> Result<Option<Fit>, FitError> {
@@ -311,6 +322,14 @@ impl Fit {
         (self.program, self.plan) = started_early(self.program, self.plan, self.target, room)?;
         self.hosted = Some(Hosted::of(&self.program));
         Ok(self)
+    }
+
+    /// As [`Fit::started_early`], if anything waits in host memory.
+    fn copies_early(self, budget: Option<u64>) -> Result<Fit, FitError> {
+        match budget {
+            Some(budget) if self.hosted.is_some() => self.started_early(budget),
+            _ => Ok(self),
+        }
     }
 
     pub fn report(&self) -> Report<'_> {
@@ -396,6 +415,9 @@ impl Fit {
             .saturating_add(self.quantized.as_ref().map_or(0, |q| q.flops));
         if let Some(p) = &self.pieces {
             s.push(format!("computed in pieces: {p}"));
+        }
+        if let Some(r) = &self.rows {
+            s.push(format!("computed in pieces: {r}"));
         }
         if !self.recompute.is_empty() {
             let extra = (self.flops - casts).saturating_sub(self.base_flops);
@@ -511,6 +533,9 @@ impl fmt::Display for FitError {
                 if let Some(p) = &best.pieces {
                     writeln!(f, "  computing {p}")?;
                 }
+                if let Some(r) = &best.rows {
+                    writeln!(f, "  computing {r}")?;
+                }
                 if let Some(l) = &best.lowered {
                     writeln!(f, "  storing {} values in {}", l.values, l.dtype)?;
                 }
@@ -599,6 +624,10 @@ impl std::error::Error for FitError {}
 /// recompute the layers a stretch at a time, such as one sublayer, are tried
 /// too. They keep the values between the stretches.
 ///
+/// If none of these fits either, the scores of attention are computed for some
+/// rows at a time (see [`rows`]). On CUDA the values that the backward pass
+/// needs then wait in host memory. This is for long texts.
+///
 /// If the logits are large, each of these plans can also compute the head
 /// and the loss in pieces (see [`pieces`]). That takes no more FLOPs, but
 /// the products of fewer rows run slower, which counts as extra work here
@@ -653,6 +682,13 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
         Some((g, p)) => (g, Some(*p)),
         None => (g, None),
     };
+    let few_rows = like
+        .rows
+        .and_then(|r| rows_of(g, |rows, _| rows.div_ceil(r.count.min(3))));
+    let (g, cut_rows) = match &few_rows {
+        Some((g, r)) => (g, Some(*r)),
+        None => (g, None),
+    };
     let r = &like.recompute;
     let inline = inline(g, like.target);
     let scores = match like.target.cuda() && !r.scores.is_empty() {
@@ -701,7 +737,7 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
         extra: 0,
     };
     let mut fit = make(g, &known, store, like.target)?;
-    fit.pieces = cut;
+    (fit.pieces, fit.rows) = (cut, cut_rows);
     Ok(fit)
 }
 
@@ -801,6 +837,13 @@ pub struct Planner<'a> {
     stretches: Option<([Vec<Vec<bool>>; 2], usize)>,
     /// Whether the search may recompute a stretch at a time.
     apart: bool,
+    /// How the attention of the step is cut, in a planner for long texts.
+    rows: Option<Rows>,
+    /// Whether the values for the backward pass wait in host memory, as they
+    /// do in a planner for long texts on CUDA.
+    values: bool,
+    /// The planner for long texts, if the step has one, once a search needed it.
+    long: Option<Option<Box<Planner<'a>>>>,
     /// The [`Bound`] of the step and that of the step in pieces.
     bounds: [Option<Arc<Bound>>; 2],
     /// What [`Bound::transient`] gives for each plan with its activations
@@ -820,8 +863,11 @@ pub struct Planner<'a> {
     updates: [u64; 2],
     /// The extra work of each plan as it is stored, once it was needed.
     work: HashMap<(usize, Store), u64>,
-    /// The persistent, the transient and the outside bytes of each plan made.
-    bytes: HashMap<(usize, Store), [u64; 3]>,
+    /// The persistent, the transient and the outside bytes of each plan made,
+    /// and those of its values in host memory.
+    bytes: HashMap<(usize, Store), [u64; 4]>,
+    /// The most bytes of values that a plan may keep in host memory.
+    most_values: u64,
     /// The smallest plan that the search made so far, the last on a tie, so
     /// that the search need not make the one it returns again.
     made: Option<(usize, Store, Fit)>,
@@ -922,6 +968,9 @@ impl<'a> Planner<'a> {
             plans: Vec::new(),
             stretches: None,
             apart: false,
+            rows: None,
+            values: false,
+            long: None,
             bounds: [None, None],
             transient: HashMap::new(),
             close: HashMap::new(),
@@ -930,6 +979,7 @@ impl<'a> Planner<'a> {
             updates: [0; 2],
             work: HashMap::new(),
             bytes: HashMap::new(),
+            most_values: u64::MAX,
             made: None,
         }
     }
@@ -981,7 +1031,7 @@ impl<'a> Planner<'a> {
     /// empty: it does not look for what other `allow` lines would give.
     pub fn fit_as_allowed(&mut self, budget: Option<u64>, allow: Allow) -> Result<Fit, FitError> {
         let (budget, best) = match self.search(budget, allow)? {
-            Ok(fit) => return Ok(fit),
+            Ok(fit) => return fit.copies_early(budget),
             Err(e) => e,
         };
         let best = match self.with_host(budget, allow, best)? {
@@ -993,11 +1043,105 @@ impl<'a> Planner<'a> {
         self.apart = true;
         let fit = self.fit_apart(budget, allow, best);
         self.apart = false;
-        fit?.map_err(|best| FitError::TooBig {
+        let best = match fit? {
+            Ok(fit) => return Ok(fit),
+            Err(best) => best,
+        };
+        let best = match self.fit_long(budget, allow)? {
+            Some(Ok(fit)) => return Ok(fit),
+            Some(Err(long)) if long.total_bytes() < best.total_bytes() => long,
+            _ => best,
+        };
+        Err(FitError::TooBig {
             budget,
             best: Box::new(best),
             more: Vec::new(),
         })
+    }
+
+    /// Fits the step with its attention in pieces and its values in host memory,
+    /// or gives the smallest such plan. `None` if the step has none. The values
+    /// take up to 1.5 times the budget, as a computer has about twice the memory
+    /// of its GPU.
+    fn fit_long(
+        &mut self,
+        budget: u64,
+        allow: Allow,
+    ) -> Result<Option<Result<Fit, Fit>>, FitError> {
+        let most_values = budget.saturating_mul(3) / 2;
+        let mut long = match self.long.take() {
+            Some(long) => long,
+            None => self.for_long().map(Box::new),
+        };
+        let fit = long.as_mut().map(|l| {
+            (l.room, l.others, l.others_waiting) = (self.room, self.others, self.others_waiting);
+            l.made = None;
+            l.most_values = most_values;
+            l.fit_as_allowed(Some(budget), allow)
+        });
+        self.long = Some(long);
+        let mut fit = match fit {
+            None => return Ok(None),
+            Some(Ok(fit)) => Ok(fit),
+            Some(Err(FitError::TooBig { best, .. })) => Err(*best),
+            Some(Err(e)) => return Err(e),
+        };
+        let (Ok(f) | Err(f)) = &mut fit;
+        let values = f.hosted.as_ref().map_or(0, |h| h.values);
+        if values > most_values {
+            return Ok(None);
+        }
+        // Compared with the whole step.
+        f.base_flops = self.work(0, F32);
+        f.base_bytes = self.bytes(0, F32)?;
+        Ok(Some(fit))
+    }
+
+    /// A planner of the step on a long text: with its attention in pieces and,
+    /// on CUDA, with the values for the backward pass in host memory. What it
+    /// plans takes long to schedule, so it recomputes a quarter of the layers
+    /// more at a time, all with their scores computed twice.
+    fn for_long(&self) -> Option<Planner<'a>> {
+        if self.rows.is_some() {
+            return None;
+        }
+        let (g, rows) = rows(&self.g)?;
+        let values = self.target.cuda() && !self.on_gpu;
+        let mut long = Planner::new(Cow::Owned(g), self.target);
+        (long.outside, long.on_gpu) = (self.outside.clone(), self.on_gpu);
+        (long.rows, long.values) = (Some(rows), values);
+        let groups = long.groups();
+        let mut cands = Vec::new();
+        for k in 1..=4 {
+            let all = groups[..(groups.len() * k).div_ceil(4)].to_vec();
+            cands.push(Recompute {
+                cheap: groups.clone(),
+                twice: all.clone(),
+                all,
+                ..Recompute::default()
+            });
+        }
+        // The step as it is comes first, as every plan is compared with it.
+        long.cands = std::array::from_fn(|_| Vec::new().into_iter());
+        long.cands[0] = vec![Recompute::default()].into_iter();
+        let pieces = long.cut.is_some() as usize;
+        let scores = long.scores[pieces].contains(&true) as usize;
+        long.cands[2 * scores + pieces] = match 2 * scores + pieces {
+            0 => [vec![Recompute::default()], cands].concat(),
+            _ => cands,
+        }
+        .into_iter();
+        Some(long)
+    }
+
+    /// The groups of the forward pass, the nodes outside the layers last.
+    fn groups(&self) -> Vec<Option<u16>> {
+        let fwd = forward(&self.g);
+        let nodes = self.g.nodes.iter().zip(&fwd).filter(|(_, f)| **f);
+        let mut groups: Vec<Option<u16>> = nodes.map(|(n, _)| n.origin.layer).collect();
+        groups.sort_unstable_by_key(|l| (l.is_none(), *l));
+        groups.dedup();
+        groups
     }
 
     /// Fits the step with the plans that recompute a stretch at a time too.
@@ -1012,7 +1156,7 @@ impl<'a> Planner<'a> {
             return Ok(Err(best));
         }
         let small = match self.search(Some(budget), allow)? {
-            Ok(fit) => return Ok(Ok(fit)),
+            Ok(fit) => return Ok(Ok(fit.copies_early(Some(budget))?)),
             Err((_, small)) => small,
         };
         let fit = self.with_host(budget, allow, small)?;
@@ -1033,13 +1177,13 @@ impl<'a> Planner<'a> {
         steps.extend(self.cut.as_ref().map(|c| &c.0));
         let mut ways = each(&steps, |g| stops_of(g, self.target)).into_iter();
         let ways: [Vec<Vec<bool>>; 2] = std::array::from_fn(|_| ways.next().unwrap_or_default());
-        let fwd = forward(&self.g);
-        let nodes = self.g.nodes.iter().zip(&fwd).filter(|(_, f)| **f);
-        let mut groups: Vec<Option<u16>> = nodes.map(|(n, _)| n.origin.layer).collect();
-        // The nodes outside the layers come last.
-        groups.sort_unstable_by_key(|l| (l.is_none(), *l));
-        groups.dedup();
+        let groups = self.groups();
         for (pieces, ways) in ways.iter().enumerate() {
+            // A long text needs its logits in pieces and has no memory for scores.
+            let long = self.rows.is_some();
+            if long && self.cut.is_some() && pieces == 0 {
+                continue;
+            }
             let mut cands = Vec::new();
             for (k, way) in (1..=4).flat_map(|k| (0..ways.len()).map(move |way| (k, way))) {
                 let all = groups[..(groups.len() * k).div_ceil(4)].to_vec();
@@ -1052,14 +1196,19 @@ impl<'a> Planner<'a> {
                 };
                 if self.scores[pieces].contains(&true) {
                     let scores = groups.clone();
-                    cands.push(Recompute {
-                        scores,
-                        ..r.clone()
-                    });
+                    if !long {
+                        cands.push(Recompute {
+                            scores,
+                            ..r.clone()
+                        });
+                    }
                     cands.push(Recompute {
                         twice: all,
                         ..r.clone()
                     });
+                    if long {
+                        continue;
+                    }
                 }
                 cands.push(r);
             }
@@ -1445,6 +1594,15 @@ impl<'a> Planner<'a> {
         let g = self.step(p.pieces).0;
         let mut fit = make(g, p, s, self.target)?;
         fit.pieces = (self.cut.as_ref()).filter(|_| p.pieces).map(|c| c.1);
+        fit.rows = self.rows;
+        if self.values {
+            let names = [host::VALUES.to_string()];
+            fit.plan = after(&mut fit.program, self.target, |p| {
+                host::wait_on_host(p, &names)
+            })?;
+            let any = !fit.program.host.is_empty();
+            fit.hosted = any.then(|| Hosted::of(&fit.program));
+        }
         fit.outside = self.outside.as_ref().map_or(0, |f| f(&fit.program));
         Ok(fit)
     }
@@ -1459,7 +1617,8 @@ impl<'a> Planner<'a> {
         let work = (fit.flops).saturating_add(self.slower(self.plans[k].pieces));
         self.work.insert((k, s), work);
         let l = &fit.plan.layout;
-        let bytes = [l.persistent_bytes, l.transient_bytes, fit.outside];
+        let values = fit.hosted.as_ref().map_or(0, |h| h.values);
+        let bytes = [l.persistent_bytes, l.transient_bytes, fit.outside, values];
         self.bytes.insert((k, s), bytes);
         debug_assert!(
             least <= self.total(k, s),
@@ -1479,7 +1638,10 @@ impl<'a> Planner<'a> {
 
     /// The planned bytes of plan `k` stored as `s`, if it was made.
     fn total(&self, k: usize, s: Store) -> Option<u64> {
-        let [persistent, transient, outside] = *self.bytes.get(&(k, s))?;
+        let [persistent, transient, outside, values] = *self.bytes.get(&(k, s))?;
+        if values > self.most_values {
+            return Some(u64::MAX);
+        }
         let work = persistent.saturating_add(transient.max(self.others));
         Some(work.saturating_add(outside.max(self.room)))
     }
@@ -1497,11 +1659,12 @@ impl<'a> Planner<'a> {
     /// smallest of these plans whole.
     fn bytes_of(&mut self, k: usize, s: Store, fit: Fit) -> u64 {
         let fit = self.know(k, s, fit);
-        let b = fit.total_bytes();
+        let b = self.total(k, s).expect("the plan is known");
         if k == 0 && s.activations.is_none() {
             self.updates[s.int8 as usize] = fit.update_bytes();
         }
-        if self.made.as_ref().is_none_or(|m| b <= m.2.total_bytes()) {
+        let least = self.made.as_ref().and_then(|m| self.total(m.0, m.1));
+        if least.is_none_or(|least| b <= least) {
             self.made = Some((k, s, fit));
         }
         b
@@ -1529,6 +1692,10 @@ impl<'a> Planner<'a> {
 
     /// What [`Bound::transient`] gives for plan `k`.
     fn bound(&mut self, k: usize, activations: Option<DType>) -> u64 {
+        // It counts the kept values, which take none here.
+        if self.values {
+            return 0;
+        }
         if !self.transient.contains_key(&(k, activations)) {
             // The next plans at once, as a search that needs one tends to
             // need them.
@@ -1558,6 +1725,10 @@ impl<'a> Planner<'a> {
     /// Finds the closer bound of each of `plans` that has none, several at
     /// once.
     fn look(&mut self, plans: &[(usize, Store)]) {
+        if self.values {
+            let none = plans.iter().map(|&(k, s)| ((k, s.activations), 0));
+            return self.close.extend(none);
+        }
         let mut new = Vec::new();
         for key in plans.iter().map(|&(k, s)| (k, s.activations)) {
             if !self.close.contains_key(&key) && !new.contains(&key) {
@@ -1984,6 +2155,7 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
         target,
         recompute: recompute.clone(),
         pieces: None,
+        rows: None,
         lowered,
         quantized,
         hosted: None,
