@@ -6567,6 +6567,14 @@ END"#;
     let task = "The queue is one of: order, return. The customer is who writes.";
     std::fs::write(dir.join("ai/system.txt"), task).unwrap();
     std::fs::write(dir.join("ai/job.frugl"), "param T = 64;").unwrap();
+    let learned = |text: &str, queue: &str| {
+        format!(
+            r#"{{"messages": [{{"content": ""}}, {{"content": "{text}"}}, {{"content": "{{\"queue\":\"{queue}\"}}"}}]}}"#
+        ) + "\n"
+    };
+    let rows = learned("where is it", "order") + &learned("i send it back", "return");
+    std::fs::write(dir.join("ai/train.jsonl"), rows).unwrap();
+    std::fs::write(dir.join("ai/val.jsonl"), "").unwrap();
     let mail = |body: &str, sure: &str, order: &str, date: &str| {
         let fields = format!(
             r#"{{"queue":"order","customer":"Ada Brendorn","order":"{order}","amount":"","date":"{date}"}}"#
@@ -6582,9 +6590,15 @@ END"#;
         mail("Where is 48213?", "0.99", "48213", ""),
         mail("Where is it?", "0.99", "70001", ""),
         mail("Where are 48213 and 48214?", "0.99", "48213, 48214", ""),
-        mail("It came on 02/01/2026.", "0.99", "", "02/01/2026"),
+        mail(
+            "Where is it? I paid on 02/01/2026.",
+            "0.99",
+            "",
+            "02/01/2026",
+        ),
         mail(&format!("{old}\nWhere is it?"), "0.99", "", ""),
         mail("Where is 48213?", "0.2", "48213", ""),
+        mail("I send 48213 back.", "0.99", "48213", ""),
     ];
     std::fs::write(dir.join("new.mbox"), mails.concat()).unwrap();
     let out = Command::new("python3")
@@ -6606,6 +6620,7 @@ END"#;
         "a person,date: 02/01/2026 can be read in two ways or is none,order,Ada Brendorn,,,02/01/2026,",
         "a person,the older mail below has an order number,order,Ada Brendorn,,,,",
         "a person,not sure of the queue,order,Ada Brendorn,48213,,,",
+        "a person,queue: by its words it is return,order,Ada Brendorn,48213,,,",
         "nobody,,order,Ada Brendorn,48213,,,",
     ];
     let rows: Vec<&str> = (table.lines())

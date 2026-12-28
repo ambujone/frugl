@@ -27,7 +27,7 @@ train)
   else
     python3 "$here/mails.py" learn "$work"
     mails=$work/learn.csv
-    steps=(--steps 180 --context 320)
+    steps=(--steps 225 --context 320)
   fi
   python3 "$here/inbox.py" teach "$mails" -o "$work/mails.jsonl"
   "$frugl" new "$work/mails.jsonl" --job answers --model microsoft/Sico-GUI-0.8B ${steps[@]+"${steps[@]}"} -o "$ai" |

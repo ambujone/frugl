@@ -18,7 +18,7 @@ TASK = ("Sort the mail and copy its fields. The queue is one of: {}. The custome
         "The order is every order number. The amount and the date are what the mail is about. Not in the mail: \"\".")
 LONGEST = 1500  # letters of a mail that the AI reads
 # A person checks a mail if the AI is less sure of an answer than this. MARKS.md says how it was chosen.
-LIMIT = 0.9
+LIMIT = 0.65
 
 # ---- reading mails ----
 
@@ -157,8 +157,13 @@ def read(path):
 
 # ---- one form for each value ----
 
-MONTHS = {m: i % 12 + 1 for i, m in enumerate(
-    "jan feb mar apr may jun jul aug sep oct nov dec jan feb mär apr mai jun jul aug sep okt nov dez".split())}
+NAMES = ("January February March April May June July August September October November December "
+         "Januar Februar März April Mai Juni Juli August September Oktober November Dezember").split()
+MONTHS = {m[:3].lower(): i % 12 + 1 for i, m in enumerate(NAMES)}
+MONTH = "|".join(NAMES + [m[:3] for m in NAMES])
+DATE = re.compile(rf"\d{{4}}-\d\d-\d\d|\b\d\d?/\d\d?/\d{{4}}|(?<![\d.,€$£])(?:[0-2]?\d|3[01])\.(?:0?\d|1[0-2])\.(?:\d{{4}})?|\b\d\d?"
+                  rf"(?:st|nd|rd|th|\.)? (?:of )?(?:{MONTH})\b(?: \d{{4}})?|\b(?:{MONTH}) \d\d?\b(?:, \d{{4}})?")
+MONEY = re.compile(r"(?:EUR|[€$£]) ?\d[\d.,]*\d|\d[\d.,]*\d ?(?:€|EUR\b|Euro\b)", re.I)
 SIGNS = {"€": "EUR", "$": "USD", "£": "GBP", "EURO": "EUR", "EUROS": "EUR"}
 
 
@@ -211,6 +216,28 @@ def orders(text):
     return [o for o in re.split(r"\s*[,;]\s*", text.strip()) if o]
 
 
+# ---- a second opinion on the queue: naive Bayes on words and pairs of words ----
+
+def words(text):
+    all = re.findall(r"\w+", text.split("Subject: ", 1)[-1].lower())
+    return set(all) | set(zip(all, all[1:]))
+
+
+def counting(learn, texts):
+    """The queue of each text by the words of the pairs of a text and its queue in `learn`."""
+    seen, times = collections.defaultdict(collections.Counter), collections.Counter()
+    for text, queue in learn:
+        times[queue] += 1
+        seen[queue].update(words(text))
+    known = {w for c in seen.values() for w in c}
+
+    def best(text):
+        mine = words(text) & known
+        return max(times, key=lambda q: math.log(times[q]) + sum(
+            math.log((seen[q][w] + 0.1) / (times[q] + 0.2)) for w in mine))
+    return [best(t) for t in texts]
+
+
 # ---- asking the AI ----
 
 def system(queues):
@@ -225,7 +252,7 @@ def reply(choice):
     """The answers of a reply and how sure the AI is of each: the product of the probabilities of its tokens."""
     text = choice["message"]["content"] or ""
     try:
-        got = json.loads(text)
+        got = json.loads(text[text.find("{"):text.rfind("}") + 1])
         got = {k: str(got[k]).strip() for k in ("queue", *FIELDS)}
     except (ValueError, KeyError, TypeError):
         return {}, {}
@@ -294,8 +321,9 @@ ORDER = re.compile(r"\b(?:order|bestellung|auftrag|bestellnummer|auftragsnummer)
                    r"((?=[\w/-]*\d{3})[A-Z\d][\w/-]+)", re.I)
 
 
-def check(m, got, sure, limit=LIMIT, queues=None):
-    """The row of the table for the mail `m` with the answers `got`, and why a person has to look at it."""
+def check(m, got, sure, second, limit=LIMIT, queues=None):
+    """The row of the table for the mail `m` with the answers `got`, and why a person has to look at it. `second` is the
+    queue by counting words."""
     why = []
     if m["empty"]:
         why.append("the mail has no text")
@@ -310,6 +338,8 @@ def check(m, got, sure, limit=LIMIT, queues=None):
     if queues and got["queue"] and got["queue"] not in queues:
         why.append(f"queue: {got['queue']} is none of yours")
         row["queue"] = ""
+    if row["queue"] and row["queue"] != second:
+        why.append(f"queue: by its words it is {second}")
     unsure = [k for k in got if sure.get(k, 0) < limit]
     if unsure and sure:
         why.append("not sure of the " + ", ".join(unsure))
@@ -319,6 +349,10 @@ def check(m, got, sure, limit=LIMIT, queues=None):
             if part and " ".join(part.casefold().split()) not in here:
                 why.append(f"{k}: {part} is not in the mail")
                 row[k] = ""
+    for k, form in (("amount", MONEY), ("date", DATE)):
+        # The first line is the sender.
+        if not got[k] and (left := form.search(m["text"].partition("\n")[2])):
+            why.append(f"{k}: {left[0]} is in the mail and was left out")
     if len(orders(row["order"])) > 1:
         why.append("two orders")
     if not row["order"] and ORDER.search(m["older"]):
@@ -377,9 +411,14 @@ def main():
         with open(args.o or name + "-answers.json", "w", encoding="utf-8") as f:
             f.write("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in replies) + "\n]\n")
         return
-    with open(os.path.join(args.ai, "system.txt"), encoding="utf-8") as f:
-        queues = re.search(r"one of: (.*?)\. The customer", f.read())[1].split(", ")
-    write(args.o or name + "-sorted.csv", [check(m, *r, queues=queues) for m, r in zip(mails, replies)])
+    learned = []
+    for part in ("train", "val"):
+        with open(os.path.join(args.ai, part + ".jsonl"), encoding="utf-8") as f:
+            for _, asked, answered in (json.loads(line)["messages"] for line in f):
+                learned.append((asked["content"], json.loads(answered["content"])["queue"]))
+    second = counting(learned, [m["text"] for m in mails])
+    queues = {q for _, q in learned}
+    write(args.o or name + "-sorted.csv", [check(m, *r, s, queues=queues) for m, r, s in zip(mails, replies, second)])
 
 
 if __name__ == "__main__":
