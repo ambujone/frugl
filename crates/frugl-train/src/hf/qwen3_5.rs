@@ -585,16 +585,22 @@ fn add_grams(m: {m}, x: f32[B, T, S, C], grams: f32[B, T, P]) -> f32[B, T, S, C]
     )
 }
 
+/// What a convolution of `tokens` tokens gives: it adds the channels of W
+/// tokens, the last one first.
+pub(super) fn convolved(tokens: u64) -> String {
+    let read = |by| match by {
+        0 => "x * w[:, 0, W - 1]".into(),
+        _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
+    };
+    (0..tokens)
+        .map(read)
+        .collect::<Vec<_>>()
+        .join("\n       + ")
+}
+
 /// The functions of a program with Gated DeltaNets whose convolution reads
 /// `tokens` tokens.
 pub(super) fn delta_fns(tokens: u64) -> String {
-    // The convolution adds the channels of W tokens, the last one first.
-    let conv: Vec<String> = (0..tokens)
-        .map(|by| match by {
-            0 => "x * w[:, 0, W - 1]".into(),
-            _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
-        })
-        .collect();
     format!(
         r#"fn l2norm[..N, D](x: f32[..N, D]) -> f32[..N, D] {{
   return x * rsqrt(sum(x * x, -1, keep) + 1e-6);
@@ -606,7 +612,7 @@ fn conv(x: f32[B, T, D], w: f32[D, 1, W]) -> f32[B, T, D] {{
 }}
 
 "#,
-        conv.join("\n       + ")
+        convolved(tokens)
     )
 }
 

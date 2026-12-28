@@ -288,13 +288,6 @@ norm_w        | f32[C]            | ones | model.embedding_norm.weight
 
     // Linear layer `t`, number `i`, on `x`.
     let linear = |t: &str, x: &str, i: &str| adapted_linear(&adapters, t, x, i);
-    // The convolution adds the channels of W tokens, the last one first.
-    let read: Vec<String> = (0..c.conv)
-        .map(|by| match by {
-            0 => "x * w[:, 0, W - 1]".into(),
-            _ => format!("shift(x, {by}, axis = 1) * w[:, 0, W - 1 - {by}]"),
-        })
-        .collect();
     s += &format!(
         r#"
 fn rmsnorm[..N, D](x: f32[..N, D], w: f32[D]) -> f32[..N, D] {{
@@ -340,7 +333,7 @@ fn mlp(m: Lfm3, x: f32[B, T, C], y: f32[B, T, C], l: int) -> f32[B, T, C] {{
 }}
 "#,
         eps = c.eps,
-        read = read.join("\n       + "),
+        read = super::qwen3_5::convolved(c.conv),
         in_ = linear("in", "x", "i"),
         out = linear("out", "y", "i"),
         q = linear("q", "x", "i"),
