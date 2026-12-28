@@ -2913,6 +2913,13 @@ impl<F: Float> Predict for Cached<'_, F> {
         Ok(true)
     }
 
+    fn keep_saves(&mut self, slots: &[usize]) {
+        sample::free_others(&mut self.saved, slots);
+        if let Some(grams) = &mut self.grams {
+            grams.keep_saves(slots);
+        }
+    }
+
     fn restore(&mut self, slot: usize) -> Result<(), String> {
         for (i, t) in &self.saved[slot] {
             self.env.states[*i] = t.clone();

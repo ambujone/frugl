@@ -329,6 +329,10 @@ impl<'a> Reader<'a> {
         self.saved[slot].clone_from(&self.text);
     }
 
+    pub fn keep_saves(&mut self, slots: &[usize]) {
+        crate::sample::free_others(&mut self.saved, slots);
+    }
+
     pub fn restore(&mut self, slot: usize) {
         self.text.clone_from(&self.saved[slot]);
     }

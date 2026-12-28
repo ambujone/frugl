@@ -582,6 +582,7 @@ impl Context {
         if self.recurrent && self.saves.iter().all(|s| s.1 != self.fed) {
             self.save(logits)?;
         }
+        logits.keep_saves(&self.saved_slots());
         if let Err(e) = logits.park(slot, from, tokens.len(), top) {
             logits.free(slot);
             return Err(e);
@@ -592,7 +593,11 @@ impl Context {
             top,
             bytes,
             asked: self.asked,
-            saves: self.saves.clone(),
+            // Windows are copied with the rest of the cache.
+            saves: match self.recurrent {
+                true => self.saves.clone(),
+                false => Vec::new(),
+            },
         });
         Ok(())
     }
@@ -733,6 +738,7 @@ impl Context {
                 self.parked.retain(|p| p.slot != slot);
             }
             self.forget();
+            logits.keep_saves(&self.saved_slots());
         }
         reply
     }
@@ -790,17 +796,24 @@ impl Context {
         if self.saves.len() == most {
             self.saves.remove(0);
         }
-        // The copies of other conversations keep their states.
-        let parked = self.parked.iter().flat_map(|p| &p.saves);
-        let used: Vec<usize> = parked.chain(&self.saves).map(|s| s.0).collect();
+        let mut used = self.saved_slots();
         let slot = (0..)
             .find(|k| !used.contains(k))
             .expect("some slot is free");
         self.ended.retain(|&ended| ended != slot);
+        used.push(slot);
+        logits.keep_saves(&used);
         if logits.save(slot)? {
             self.saves.push((slot, self.fed));
         }
         Ok(())
+    }
+
+    /// The slots of the states that this conversation and the copies of the
+    /// others go back to.
+    fn saved_slots(&self) -> Vec<usize> {
+        let parked = self.parked.iter().flat_map(|p| &p.saves);
+        parked.chain(&self.saves).map(|s| s.0).collect()
     }
 
     /// Reads the new tokens and draws a reply, as [`Context::generate`]
@@ -1855,6 +1868,10 @@ mod turns {
             Ok(())
         }
 
+        fn keep_saves(&mut self, slots: &[usize]) {
+            crate::sample::free_others(&mut self.saved, slots);
+        }
+
         fn parks(&self, n: usize, _: usize) -> usize {
             4 * n
         }
@@ -1939,6 +1956,9 @@ mod turns {
         let sum: usize = ctx.parked.iter().map(|p| 4 * p.tokens.len()).sum();
         assert_eq!(sum, held, "{log}");
         assert!(m.peak <= ctx.room, "a peak of {} bytes\n{log}", m.peak);
+        // Those of each conversation and those of the one that ran.
+        let states = m.saved.iter().filter(|s| !s.is_empty()).count();
+        assert!(states <= SAVES * (live + 1), "{states} states\n{log}");
         if failing && m.fail_in.is_none() {
             assert_eq!(got, Err("flaky".into()), "{log}");
             return got;
