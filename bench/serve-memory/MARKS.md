@@ -82,7 +82,15 @@ Killed: the kernel ended the server while the 64 callers sent, for lack of memor
 shared the computer with one to three others, and its peak is that of the last look
 before. Stopped: this test ended it then, as the computer had less than 0.9 GB left.
 
-After the change all ten servers answered the next request. Every mark holds.
+After the change all ten servers answered the next request. Every mark holds on this
+CPU. No GPU and no Mac was measured.
+
+These runs of 30 minutes came before the last fixes. The final code ran the same load for
+4 minutes with each model: the peak was 0.81 to 0.97 times the plan and all ten answered
+after the 64 and 256 callers. Growth was not measured again.
+
+The 30 MB bodies test the room for requests only on Sico-GUI-0.8B, which reads pictures. The
+other nine refuse a body above 10 MiB before they read it.
 
 What was over the plan before was the server: bodies of up to 32 MB from any number of
 callers, each read, copied and turned into tokens at once. What was far under it was
