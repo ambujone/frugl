@@ -2520,15 +2520,7 @@ pub fn on_devices(
     if !cuda {
         return Err("--devices needs --backend cuda".into());
     }
-    if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
-        let at = clause_place(path, src, |k| {
-            matches!(k, frugl_front::ClauseKind::Reward(..))
-        });
-        return Err(format!(
-            "{at}: the `reward` clause draws its own batches and trains on one GPU, \
-             leave out --devices"
-        ));
-    }
+    no_reward(path, src, m, "one GPU, leave out --devices")?;
     let mut scaled = m.clone();
     if let Some(t) = &mut scaled.train {
         t.accumulate = (t.accumulate.checked_mul(n as u64)).ok_or_else(|| {
@@ -2538,18 +2530,24 @@ pub fn on_devices(
     Ok(scaled)
 }
 
+/// Fails if `m` has a `reward` clause, which trains on `one` only.
+fn no_reward(path: &str, src: &str, m: &Module, one: &str) -> Result<(), String> {
+    if m.train.as_ref().is_none_or(|t| t.grpo.is_none()) {
+        return Ok(());
+    }
+    let at = clause_place(path, src, |k| {
+        matches!(k, frugl_front::ClauseKind::Reward(..))
+    });
+    Err(format!(
+        "{at}: the `reward` clause draws its own batches and trains on {one}"
+    ))
+}
+
 /// The program `m` trained in two parts, one on each of two computers. A step
 /// that reads one batch takes two, as with `accumulate 2;`.
 fn on_two_computers(path: &str, src: &str, m: &Module) -> Result<Module, String> {
-    if m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
-        let at = clause_place(path, src, |k| {
-            matches!(k, frugl_front::ClauseKind::Reward(..))
-        });
-        return Err(format!(
-            "{at}: the `reward` clause draws its own batches and trains on one computer, leave \
-             out --host, --join and --parts"
-        ));
-    }
+    let one = "one computer, leave out --host, --join and --parts";
+    no_reward(path, src, m, one)?;
     let mut scaled = m.clone();
     if let Some(t) = &mut scaled.train
         && t.accumulate == 1
