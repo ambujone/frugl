@@ -187,6 +187,7 @@ merge-kernels bits proved
   if: where one of two kernels stores, both reach that place on the same iteration
   code: crates/frugl-sched/src/merge.rs merge accesses same outermost append
   code: crates/frugl-codegen-metal/src/merge.rs merge elementwise
+  code: crates/frugl-codegen-c/src/lib.rs merge_elementwise
   test: crates/frugl-codegen-cuda/tests/cuda_vs_interp.rs small_kernels_run_as_one
 
 one-place-an-iteration bits proved

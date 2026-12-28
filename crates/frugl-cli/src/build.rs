@@ -125,7 +125,9 @@ fn build(
     }
     println!(
         "{out}: {} kernels, persistent {} bytes, transient {} bytes",
-        prog.kernels.len(),
+        frugl_codegen_c::merge_elementwise(&prog, &layout)
+            .kernels
+            .len(),
         layout.persistent_bytes,
         layout.transient_bytes
     );

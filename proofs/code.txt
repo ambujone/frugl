@@ -53,6 +53,7 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_q4_at 7f9d6853c169a8c7
 crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at eef628b27e53d595
 crates/frugl-codegen-c/src/frugl_rt.h frugl_tanhf 0ab59e1ec3e4d448
 crates/frugl-codegen-c/src/frugl_rt.h frugl_topf 2becd1e1dc4ac051
+crates/frugl-codegen-c/src/lib.rs merge_elementwise b760b99312a706c4
 crates/frugl-codegen-cuda/src/rows.rs rows 41a9d8193b1544be
 crates/frugl-codegen-metal/src/merge.rs elementwise 7c91425a00f697ae
 crates/frugl-codegen-metal/src/merge.rs merge 8dd8943e72c97ed3

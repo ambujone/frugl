@@ -1050,9 +1050,17 @@ impl Trainer {
         if (sums.iter()).any(|&i| step.buffer(step.persistent[i]).dtype != DType::F32) {
             return Err("internal error: a sum over the batches is not stored in f32".into());
         }
+        // The C of a CPU step merges its loops, and a profile times those.
+        let run = |p: KernelProgram, layout: &Layout| match (device, &lib) {
+            (Device::Cpu, Library::Loaded(_)) => frugl_codegen_c::merge_elementwise(&p, layout),
+            _ => p,
+        };
         Ok(Compiled {
-            step,
-            short: short.into_iter().map(|(p, _)| p).collect(),
+            step: run(step, &step_plan.layout),
+            short: short
+                .into_iter()
+                .map(|(p, plan)| run(p, &plan.layout))
+                .collect(),
             update: update.map(|(p, _)| p),
             sums,
             exchange,

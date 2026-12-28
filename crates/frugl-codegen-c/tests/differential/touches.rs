@@ -208,6 +208,8 @@ pub fn check(
 ) -> Result<(), Failure> {
     let dir = &dir.join("touches");
     std::fs::create_dir_all(dir).unwrap();
+    // The C runs the kernels with their elementwise loops merged.
+    let p = &frugl_codegen_c::merge_elementwise(p, layout);
     let opts = Options {
         name: "m".into(),
         emit_main: true,

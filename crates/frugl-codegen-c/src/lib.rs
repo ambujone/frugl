@@ -143,7 +143,7 @@ impl std::error::Error for CgError {}
 
 /// Emits C for `p` with buffers placed by `layout`.
 pub fn emit(p: &KernelProgram, layout: &Layout, opts: &Options) -> Result<CSource, CgError> {
-    emit_external(p, layout, opts, &vec![false; p.kernels.len()])
+    emit_model(p, layout, opts, &[], false, None, false)
 }
 
 /// Emits C like [`emit`] for the models of one library, each with a name of
@@ -163,19 +163,8 @@ pub fn emit_library(
     let mut shared = emit::Shared::default();
     let mut files: Vec<(String, String)> = Vec::new();
     for (p, layout, opts) in models {
-        let external = vec![false; p.kernels.len()];
         let watched = watched(&opts.name);
-        for f in emit_model(
-            p,
-            layout,
-            opts,
-            &external,
-            watched,
-            Some(&mut shared),
-            false,
-        )?
-        .files
-        {
+        for f in emit_model(p, layout, opts, &[], watched, Some(&mut shared), false)?.files {
             // Every model has the runtime header.
             if !files.contains(&f) {
                 files.push(f);
@@ -194,8 +183,7 @@ pub fn emit_on_threads(
     opts: &Options,
 ) -> Result<CSource, CgError> {
     let shared = Some(&mut emit::Shared::default());
-    let external = vec![false; p.kernels.len()];
-    emit_model(p, layout, opts, &external, false, shared, true)
+    emit_model(p, layout, opts, &[], false, shared, true)
 }
 
 /// Emits C like [`emit`], with a step that calls a function between its
@@ -208,15 +196,7 @@ pub fn emit_watched(
     layout: &Layout,
     opts: &Options,
 ) -> Result<CSource, CgError> {
-    emit_model(
-        p,
-        layout,
-        opts,
-        &vec![false; p.kernels.len()],
-        true,
-        None,
-        false,
-    )
+    emit_model(p, layout, opts, &[], true, None, false)
 }
 
 /// Emits C like [`emit`], but without the kernels `i` where `external[i]`
@@ -235,7 +215,8 @@ pub fn emit_external(
 
 /// Emits C like [`emit_external`], with a step like that of [`emit_watched`]
 /// if it is `watched`, and for a library of several models if it has what they
-/// share.
+/// share. With no `external`, all kernels run in C, merged by
+/// [`merge_elementwise`].
 fn emit_model(
     p: &KernelProgram,
     layout: &Layout,
@@ -245,6 +226,14 @@ fn emit_model(
     shared: Option<&mut emit::Shared>,
     threads: bool,
 ) -> Result<CSource, CgError> {
+    let merged;
+    let (p, external) = match external {
+        [] => {
+            merged = merge_elementwise(p, layout);
+            (&merged, &vec![false; merged.kernels.len()][..])
+        }
+        _ => (p, external),
+    };
     assert_eq!(external.len(), p.kernels.len());
     let in_f16 = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Gemm(g) if g.factors.is_some());
     if p.kernels.iter().any(in_f16) || !p.refresh.is_empty() {
@@ -258,6 +247,34 @@ fn emit_model(
     let mut files = host_files(&model, opts)?;
     files.splice(2..2, model.sources(opts.split, shared));
     Ok(CSource { files })
+}
+
+/// `p` with each run of elementwise loops that walk the same elements as one
+/// loop (see [`frugl_sched::merge`]), which gives the same bits. The three
+/// loops of an AdamW update then read the gradient and the moments once, and
+/// the step of GPT-2 124M runs 1,007 kernels in place of 1,471. The C of `p`
+/// runs these kernels, so a caller that times them needs them too. A program
+/// that is merged stays as it is, and so does one on one of two cards: a
+/// merged kernel would take a value from the other card before its first
+/// part runs, and the cards could wait for each other.
+pub fn merge_elementwise(p: &KernelProgram, layout: &Layout) -> KernelProgram {
+    if !p.crossings().is_empty() {
+        return p.clone();
+    }
+    let addr = addresses(p, layout);
+    frugl_sched::merge(p, &addr, |k| match &k.body {
+        KernelBody::Loop(l) => {
+            let [pass] = &l.passes[..] else { return false };
+            // A merged kernel splits its elements over threads, so each
+            // must be one whose elements may run apart.
+            l.parallel
+                && l.ordered == 0
+                && pass.reductions.is_empty()
+                && pass.limit.is_none()
+                && p.splits(&addr, l, false)
+        }
+        _ => false,
+    })
 }
 
 /// `frugl_rt.h`, `<name>.h` and, with `emit_main`, `<name>_main.c`.

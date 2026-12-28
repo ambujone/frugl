@@ -9,7 +9,8 @@ follows one program through the stages.
 Pre-alpha. The language front end, the intermediate representation, a
 reference interpreter, reverse-mode autodiff, a C backend and a memory
 planner exist today. The C backend fuses single-use elementwise ops into the
-op that reads them and updates params and optimizer state in place. The
+op that reads them, runs elementwise loops over the same elements as one
+loop and updates params and optimizer state in place. The
 planner reuses memory, recomputes activations and, where a program allows
 it, stores activations in bf16 or f16 and optimizer state in int8 to fit
 a budget. `frugl train` runs the generated C by default, frugl's own kernels
