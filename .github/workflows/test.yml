@@ -32,10 +32,10 @@ env:
   CARGO_PROFILE_TEST_STRIP: symbols
   CARGO_INCREMENTAL: 0
 
-# Before a merge run all tests on Linux, those with Metal if the change can break
-# them and the part of the Windows tests that has found faults which Linux did
-# not. scripts/ci-plan.py decides it from the changed files. After the merge main
-# runs the rest. It tests several merges together: a push waits for the run
+# Before a merge run all tests on Linux and the part of the Windows tests that has
+# found faults which Linux did not. scripts/ci-plan.py decides it from the changed
+# files. metal.yml has the tests with Metal. After the merge main runs the rest.
+# It tests several merges together: a push waits for the run
 # before it and replaces a push that still waits.
 #
 # A job that hangs would hold its runner for six hours, so each has a limit.
@@ -59,7 +59,7 @@ jobs:
         run: echo "passed=$(scripts/ci-macos-passed.sh || echo false)" >> "$GITHUB_OUTPUT"
 
   # Free macOS runners are scarce, so the full suite runs there in one job,
-  # only at night, by hand and before a release. The job metal has the tests with
+  # only at night, by hand and before a release. metal.yml has the tests with
   # Metal for pull requests. scripts/ci-macos-passed.sh looks for this name.
   macos:
     name: test (macos-latest, 1, 1)
@@ -112,7 +112,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       windows: ${{ steps.plan.outputs.windows }}
-      metal: ${{ steps.plan.outputs.metal }}
     steps:
       # With the commit before the merge, to see what changed.
       - uses: actions/checkout@v4
@@ -122,35 +121,6 @@ jobs:
       - run: python3 scripts/ci-split.py --test
       - id: plan
         run: python3 scripts/ci-plan.py | tee -a "$GITHUB_OUTPUT"
-
-  # The tests with Metal. Free macOS runners are scarce, so other pull requests
-  # do not wait for one.
-  metal:
-    needs: plan
-    if: needs.plan.outputs.metal == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 40
-    env:
-      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
-    steps:
-      - uses: actions/checkout@v4
-      # What the full suite on main compiled.
-      - uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: cc-macos-latest-1-1-newest
-          restore-keys: cc-macos-latest-1-1-
-      - name: Install ccache
-        run: scripts/ci-install-ccache.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      # Tests that cannot match are not built, see the script.
-      # Fail instead of skipping the tests if the runner has no Metal device.
-      - run: cargo nextest run --profile ci $(scripts/ci-metal-targets.sh) --no-fail-fast -E 'test(metal)+package(frugl-codegen-metal)'
-        env:
-          FRUGL_REQUIRE_TOOLS: 1
 
   # After a merge: did the pull request pass all tests of Linux on exactly these
   # files?
@@ -189,7 +159,7 @@ jobs:
       actions: read
       contents: read
     env:
-      CCACHE_DIR: *ccache
+      CCACHE_DIR: &ccache ${{ github.workspace }}/target/ccache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -576,7 +546,7 @@ jobs:
   # so a list of green checks alone does not say that they ran.
   passed:
     name: all tests passed
-    needs: [plan, metal, tested, build, build-windows, test, test-windows, checks, checks-windows]
+    needs: [plan, tested, build, build-windows, test, test-windows, checks, checks-windows]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' && !github.event.pull_request.draft || github.event_name == 'push' && github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
