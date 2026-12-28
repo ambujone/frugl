@@ -2546,6 +2546,9 @@ frugl score my-receipts
 frugl chat my-receipts --image new.jpg < my-receipts/question.txt
 ```
 
+A column such as `accepted` with yes and no keeps the refused rows out. Name your fields then:
+`--label date --label total`.
+
 `frugl score` counts the fields that are right on the receipts it kept back, before and after
 the training. With an NVIDIA GPU add `--backend cuda` to each line. The model is
 inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1, created on December 24, 2026 under

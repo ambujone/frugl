@@ -14598,11 +14598,16 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
     };
     assert!(error(new(&[])).contains("a folder of PNG and JPEG files with such a file"));
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frugl-image/tests/pictures");
+    // Bytes after the end of a picture make another file of it.
+    let picture = |kind: &str, name: &str, more: &str| {
+        let bytes = std::fs::read(from.join(kind)).unwrap();
+        std::fs::write(pages.join(name), [&bytes, more.as_bytes()].concat()).unwrap();
+    };
     let mut table = "total,file,shop\n".to_string();
     for i in 0..20 {
         let kind = ["photo.png", "tall.jpg"][i % 2];
         let name = format!("may/{i:02}-{kind}");
-        std::fs::copy(from.join(kind), pages.join(&name)).unwrap();
+        picture(kind, &name, &name);
         table += &format!("{i}.50,{name},Bo's\n");
     }
     std::fs::copy(from.join("photo.png"), pages.join("a.png")).unwrap();
@@ -14643,6 +14648,14 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
     let e = error(new(&model));
     assert!(e.contains("names pictures and model reads none"), "{e}");
     std::fs::write(dir.join("model/config.json"), &config).unwrap();
+
+    // One picture under two names would be learned and tested.
+    picture("photo.png", "twin.png", "may/00-photo.png");
+    write("answers.csv", &format!("{table}0.50,twin.png,Bo's\n"));
+    let e = error(new(&model));
+    let twin = "Line 22: \"twin.png\" is the same picture as \"may/00-photo.png\" on line 2.";
+    assert!(e.contains(twin), "{e}");
+    write("answers.csv", &table);
 
     // A text with a column of attachments is still a text.
     let mail = |i: usize| format!("Text {i} costs {i}.,{i},{}\n", ["", "a.png"][i / 19]);
@@ -14698,9 +14711,35 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
         }
         for i in 20..26 {
             let name = format!("may/{i}.png");
-            std::fs::copy(from.join("photo.png"), pages.join(&name)).unwrap();
+            picture("photo.png", &name, &name);
             more += &format!("{name},{i}.50,Al's,{}\n", ["yes", "no"][i / 25]);
         }
+        write("answers.csv", &more);
+        // A picture keeps its name from version to version.
+        picture("photo.png", "may/00-photo.png", "new");
+        std::fs::rename(pages.join("may/02-photo.png"), pages.join("b.png")).unwrap();
+        write("answers.csv", &more.replace("may/02-photo.png", "b.png"));
+        let last = ["--last", "out", "--label", "total", "--label", "shop"];
+        let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        run.args(["new", "my pages", "--job", "fields", "-o", "next"]);
+        let e = {
+            let out = run
+                .args(model)
+                .args(last)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{out:?}");
+            String::from_utf8(out.stderr).unwrap().replace('\\', "/")
+        };
+        for part in [
+            "Line 2: \"may/00-photo.png\" is another picture in out. Give the new one",
+            "Line 4: \"b.png\" is the picture \"may/02-photo.png\" of out. Give it that name",
+        ] {
+            assert!(e.contains(part), "no {part:?} in {e}");
+        }
+        picture("photo.png", "may/00-photo.png", "may/00-photo.png");
+        std::fs::rename(pages.join("b.png"), pages.join("may/02-photo.png")).unwrap();
         write("answers.csv", &more);
         let next = "frugl new 'my pages' --job fields --model model --last out -o next --steps 1";
         let said = paste(&dir, &format!("{next} --label total --label shop"));
