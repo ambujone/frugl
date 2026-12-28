@@ -2,8 +2,9 @@
 
 A compiler takes shortcuts with your model: it skips work that cannot count,
 joins loops, moves values and writes the gradients. A machine checks 124 of the
-140 rewrites listed here beyond single examples. For 34 of them the compiler's
-own code runs on numbers that nobody knows. Try it:
+140 rewrites listed here beyond single examples: 82 as a model in a solver, 8 on
+every input and 34 by running the compiler's own code on numbers that nobody
+knows, up to a size. Try the last:
 
 ```sh
 cargo test -p frugl-train --test rewrites
@@ -46,9 +47,10 @@ its code and what shows it:
   [tests/rewrites](../crates/frugl-train/tests/rewrites/main.rs) runs the
   interpreter and the kernels on symbols. The shapes have axes of 1 to 3, most
   rules with random larger ones after them. Rules about whole steps run on a
-  family of small models and most on random larger ones too. A NaN counts as any other NaN. A rule that promises
-  only closeness is compared as formulas of real numbers, where rounding is
-  nothing, at random points of a field of 2^61 - 1 numbers. So are the runs for
+  family of small models and most on random larger ones too. A NaN counts as any
+  other NaN and the runs with a KV cache take every value as finite. A rule that
+  promises only closeness is compared as formulas of real numbers, where rounding
+  is nothing, at random points of a field of 2^61 - 1 numbers. So are the runs for
   CUDA of a whole step, whose sums round in another way.
 - **Examples.** Tests compare numbers on chosen programs.
 
