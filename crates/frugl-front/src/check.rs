@@ -1819,7 +1819,6 @@ impl<'c, 'a> Resolver<'c, 'a> {
     fn expr(&mut self, e: &Expr, errs: &mut Vec<Diagnostic>) {
         match &e.kind {
             ExprKind::Name(n) => self.name(n, e.span, errs),
-            ExprKind::Neg(x) | ExprKind::Not(x) | ExprKind::Cast(x, _) => self.expr(x, errs),
             ExprKind::Field(x, name) => {
                 if let Some(lib) = root(x).filter(|n| LIBRARIES.contains(n) && !self.known(n)) {
                     let hint = match name.name.as_str() {
@@ -1837,10 +1836,6 @@ impl<'c, 'a> Resolver<'c, 'a> {
                 }
                 self.expr(x, errs);
                 self.model_param(x, name, errs);
-            }
-            ExprKind::Binary(_, l, r) => {
-                self.expr(l, errs);
-                self.expr(r, errs);
             }
             ExprKind::Call(f, args) => {
                 self.callee(f, e.span, None, args, errs);
@@ -1883,18 +1878,7 @@ impl<'c, 'a> Resolver<'c, 'a> {
                 self.own_call(f, 1, args, e.span, errs);
                 self.args(f, args, errs);
             }
-            ExprKind::Index(x, items) => {
-                self.expr(x, errs);
-                for i in items {
-                    match i {
-                        IndexItem::Expr(e) => self.expr(e, errs),
-                        IndexItem::Range(a, b) => {
-                            a.iter().chain(b).for_each(|e| self.expr(e, errs))
-                        }
-                    }
-                }
-            }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) => {}
+            _ => parts_of(e).into_iter().for_each(|x| self.expr(x, errs)),
         }
     }
 }
