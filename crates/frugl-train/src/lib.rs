@@ -124,7 +124,7 @@ pub use reward::end_commands;
 pub use reward::{Reward, Scores};
 pub use rounded::Rounder;
 pub use rows::Replies;
-use sample::Each;
+use sample::{Each, Next};
 pub use sample::{
     Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
     TokenSampling, Weights, check_numbers, log_softmax, plan_sampling, plan_sampling_by,
@@ -2700,7 +2700,7 @@ impl Trainer {
             });
         }
         self.with_rows_env(env, rows, |logits| {
-            self.decode_rows(s, rows, logits, &mut each)
+            self.decode_rows(s, rows, &mut |f, _| logits(f).map(Next::Logits), &mut each)
         })
     }
 

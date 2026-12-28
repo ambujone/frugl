@@ -344,8 +344,7 @@ impl Trainer {
 impl Trainer {
     /// Generates tokens for every `TokenSampling` of `s`, up to `rows` of
     /// them at once, with a model that runs `rows` rows at once, each with
-    /// its own KV cache. `logits` runs the model and returns the logits of
-    /// every row, one after another. Each row draws what
+    /// its own KV cache. `next` runs the model. Each row draws what
     /// [`Trainer::decode`] draws for its prompt alone, from logits that are
     /// the same, with one difference: a row ends when its context is full,
     /// where one row alone goes on with the last `T` tokens. Gives `each`
@@ -355,7 +354,7 @@ impl Trainer {
         &self,
         s: &[TokenSampling],
         rows: usize,
-        logits: &mut RowLogits,
+        next: &mut RowDraws,
         each: &mut Each,
     ) -> Result<(), String> {
         for s in s {
@@ -387,39 +386,47 @@ impl Trainer {
             let windows: Vec<(&[u32], usize)> = (0..rows)
                 .map(|r| (tokens.get(r).map_or(spare, |k| &k[first[r]..]), 0))
                 .collect();
-            let mut out = logits(Feeds::Windows(&windows))?;
-            let width = out.len() / rows;
+            // The draw of the next token of each live row and its temperature.
+            // A row at temperature 0 draws nothing.
+            let mut uniform = |live: &[usize]| -> Vec<(f64, f64)> {
+                let draw = |&r: &usize| match group[r].temperature {
+                    0.0 => (0.0, 0.0),
+                    t => (rngs[r].uniform(), t),
+                };
+                live.iter().map(draw).collect()
+            };
+            let mut draws = uniform(&live);
+            let mut out = next(Feeds::Windows(&windows), &[])?;
             // The windows give the logits of every row.
             let mut given: Vec<usize> = live.clone();
+            let mut of = rows;
             loop {
-                for &at in &given {
-                    check_numbers(&out[at * width..][..n])?;
-                }
-                let mut picked = vec![(0, 0.0); live.len()];
-                let mut draws: Vec<Option<&mut Rng>> = rngs.iter_mut().map(Some).collect();
-                let tasks = picked
-                    .iter_mut()
-                    .zip(&live)
-                    .zip(&given)
-                    .map(|((p, &r), &at)| {
-                        let rng = draws[r].take().expect("a row draws once");
-                        (p, &out[at * width..][..n], &group[r], rng)
-                    });
-                type Task<'a> = (
-                    &'a mut (u32, f64),
-                    &'a [f64],
-                    &'a TokenSampling,
-                    &'a mut Rng,
-                );
-                let draw = |(p, row, s, rng): Task| {
-                    let next = pick(row, s.temperature, rng);
-                    let logprob = if s.logprob { logprob(row, next) } else { 0.0 };
-                    *p = (next as u32, logprob);
+                let picked = match &out {
+                    Next::Tokens(t) => t.iter().map(|&t| (t, 0.0)).collect(),
+                    Next::Logits(out) => {
+                        let width = out.len() / of;
+                        for &at in &given {
+                            check_numbers(&out[at * width..][..n])?;
+                        }
+                        let mut picked = vec![(0, 0.0); live.len()];
+                        let tasks = (picked.iter_mut().zip(&live))
+                            .zip(given.iter().zip(&draws))
+                            .map(|((p, &r), (&at, &draw))| {
+                                (p, &out[at * width..][..n], group[r].logprob, draw)
+                            });
+                        type Task<'a> = (&'a mut (u32, f64), &'a [f64], bool, (f64, f64));
+                        let draw = |(p, row, wants, (u, temperature)): Task| {
+                            let next = pick_at(row, temperature, u);
+                            let logprob = if wants { logprob(row, next) } else { 0.0 };
+                            *p = (next as u32, logprob);
+                        };
+                        match live.len() * n < PARALLEL {
+                            true => tasks.for_each(draw),
+                            false => in_parallel(tasks, draw),
+                        }
+                        picked
+                    }
                 };
-                match live.len() * n < PARALLEL {
-                    true => tasks.for_each(draw),
-                    false => in_parallel(tasks, draw),
-                }
                 let mut feeds = Vec::with_capacity(live.len());
                 for (&r, (next, logprob)) in live.iter().zip(picked) {
                     if group[r].stops.contains(&next) {
@@ -437,8 +444,14 @@ impl Trainer {
                     break;
                 }
                 live = feeds.iter().map(|f| f.0).collect();
-                given = (0..live.len()).collect();
-                out = logits(Feeds::Live(&feeds))?;
+                (given, of) = ((0..live.len()).collect(), live.len());
+                draws = uniform(&live);
+                // The model draws only what it can: at a temperature above 0
+                // and without the probability of the token.
+                let draws_all =
+                    (live.iter().zip(&draws)).all(|(&r, d)| d.1 > 0.0 && !group[r].logprob);
+                let may = if draws_all { &draws[..] } else { &[] };
+                out = next(Feeds::Live(&feeds), may)?;
             }
             let ends = stop.into_iter().zip(logprobs);
             let rows = tokens.into_iter().zip(prompts).zip(ends);
@@ -481,7 +494,7 @@ impl Trainer {
             text.push(token);
             logits.logits(Feed::Window(&text, 0))
         };
-        self.decode_rows(s, 1, &mut row, each)
+        self.decode_rows(s, 1, &mut |f, _| row(f).map(Next::Logits), each)
     }
 
     /// The texts that `rows` generates for the prompts of `s`, which it
@@ -1184,6 +1197,19 @@ pub enum Feeds<'a> {
 /// row's next token, one row after another.
 pub type RowLogits<'a> = dyn FnMut(Feeds) -> Result<Vec<f64>, String> + 'a;
 
+/// What a model gives for the next token of each row that it was fed.
+pub(crate) enum Next {
+    /// The logits, one row after another.
+    Logits(Vec<f64>),
+    /// The tokens that it drew itself.
+    Tokens(Vec<u32>),
+}
+
+/// As [`RowLogits`], for a model that may draw the next token of each row
+/// itself, with the draw in `[0, 1)` and the temperature of each row that it
+/// is fed. Without them it gives logits.
+pub(crate) type RowDraws<'a> = dyn FnMut(Feeds, &[(f64, f64)]) -> Result<Next, String> + 'a;
+
 /// Takes the tokens of a group of rows that sampling finished, and fails
 /// to stop it.
 pub(crate) type Each<'a> = dyn FnMut(Vec<Sampled>) -> Result<(), String> + 'a;
@@ -1240,30 +1266,32 @@ fn logprob(logits: &[f64], k: usize) -> f64 {
 pub fn check_numbers(logits: &[f64]) -> Result<(), String> {
     match logits.iter().any(|l| l.is_nan()) {
         false => Ok(()),
-        true => Err(
-            "the model computes NaN in place of the scores of the next token, so it cannot \
-             write. Look for `nan` in what `frugl train` printed and load an earlier save, or \
-             take another --weights, such as f32"
-                .into(),
-        ),
+        true => Err(NOT_NUMBERS.into()),
     }
 }
+
+pub(crate) const NOT_NUMBERS: &str = "the model computes NaN in place of the scores of the next token, so it cannot \
+     write. Look for `nan` in what `frugl train` printed and load an earlier save, or \
+     take another --weights, such as f32";
 
 /// Draws a token from the softmax of `logits / temperature`, or takes the
 /// first most likely one at temperature 0.
 pub(crate) fn pick(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
-    if temperature == 0.0 {
-        let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        return logits.iter().position(|&l| l == max).unwrap_or(0);
-    }
-    pick_at(logits, temperature, rng.uniform())
+    let u = if temperature == 0.0 {
+        0.0
+    } else {
+        rng.uniform()
+    };
+    pick_at(logits, temperature, u)
 }
 
-/// Draws a token from the softmax of `logits / temperature`, a temperature
-/// above 0, with `u` from `[0, 1)`: the first token at which the running
-/// sum of the probabilities passes `u`.
+/// As [`pick`], with `u` from `[0, 1)`: the first token at which the running
+/// sum of the probabilities passes `u`. Temperature 0 does not read it.
 pub(crate) fn pick_at(logits: &[f64], temperature: f64, u: f64) -> usize {
     let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if temperature == 0.0 {
+        return logits.iter().position(|&l| l == max).unwrap_or(0);
+    }
     let p: Vec<f64> = logits
         .iter()
         .map(|&l| ((l - max) / temperature).exp())
