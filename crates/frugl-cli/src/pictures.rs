@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The most tokens of a picture in `frugl chat` and `frugl train` without
-/// `--image-tokens`, a megapixel for Qwen 3.5. The model reads them all before its first word.
+/// `--image-tokens`, a megapixel for Qwen 3.5. The model reads them all before
+/// its first word.
 pub const TOKENS: usize = 1024;
 
 /// How the weights of the part that reads pictures are stored, as in the

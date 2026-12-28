@@ -2550,8 +2550,9 @@ The gradients on receipts are those of PyTorch and transformers to 4.6e-5 of the
 generated C trains with the same bits as the interpreter if both use the portable GEMM.
 
 <sub>The 125 of 143: receipts of [CORD v2](https://huggingface.co/datasets/naver-clova-ix/cord-v2)
-(CC BY 4.0) and a program of `frugl new --chat --images`, 100 steps on a processor with one
-receipt each and at most 512 tokens for a picture,
+by Clova AI (CC BY 4.0) and a program of `frugl new --chat --images` with a question of its
+own, as in the second part here. It took 100 steps on a processor with one receipt each and
+at most 512 tokens for a picture,
 [counted by a program](../bench/marks/learn-receipts.md).</sub>
 
 ### Fine-tuning on conversations
