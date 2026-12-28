@@ -16,7 +16,7 @@
 //! is linear RoPE scaling. Other RoPE scaling, logit soft-capping and
 //! bidirectional attention are refused.
 
-use super::{HEAD_PARAM, table};
+use super::{HEAD_PARAM, multiple, table};
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
     model_block, not_quantized, qk_norm_lines, refused, train_block, usage,
@@ -175,11 +175,12 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         count(j, "intermediate_size", 9216)?,
     );
     let kv_heads = count(j, "num_key_value_heads", 4)?;
-    if heads % kv_heads != 0 {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     let head = count(j, "head_dim", 256)?;
     if head % 2 != 0 {
         return Err(format!(
@@ -392,10 +393,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     if full.len() < c.full.len() {
         s += &format!("const WINDOW = {};   // sliding_window\n", c.window);
     }
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
 
     // The norms start at 0, since they scale by 1 + w. The other
     // initializers are those of transformers.

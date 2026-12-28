@@ -120,7 +120,7 @@ pub(super) fn program(c: &Config, x: &Mixture, o: &NewOptions) -> Result<String,
     ));
     let usage = usage(&o.file, &w, lora.is_some(), o.tune, "");
     let (rest, b, t) = (list(dense as usize..l as usize), o.batch, o.context);
-    let (consts, lora_fn) = lora.map_or(Default::default(), |l| (lora_consts(l), LORA_FN));
+    let (consts, lora_fn) = (lora_consts(lora), lora.map_or("", |_| LORA_FN));
     let rope = attention_fns("(1.0 / sqrt(HS))", false);
     let [q, k, value] = ["q", "k", "v"].map(|t| linear(lora, t, "h"));
     let out = linear(lora, "o", "a");
@@ -137,8 +137,7 @@ const H = {mlp};  const SH = {shared};   // channels inside an expert and inside
 const SCALE = {scale:?};   // routed_scaling_factor
 const THETA = {theta:?};   // rope_theta
 const B = {b};  const T = {t};
-{consts}
-model {m} {{
+{consts}model {m} {{
   param wte: f32[V, C] = normal(0.02) from "model.embed_tokens.weight";
   param attn_norm: f32[L, C] = ones from "model.layers.{{}}.input_layernorm.weight";
   param q_w: f32[L, 2 * QC, C] = normal(0.02) from "model.layers.{{}}.self_attn.q_proj.weight";

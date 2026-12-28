@@ -35,7 +35,9 @@
 
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
-use super::{EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
+use super::{
+    EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment, multiple,
+};
 use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{
     grouped, lora_consts, lora_rate, moe_fns, readable_weights, refused, shared_params, train_block,
@@ -98,11 +100,7 @@ impl Index {
         ]
         .map(|(name, default)| count(j, name, default));
         let (budget, block) = (budget?, block?);
-        if !budget.is_multiple_of(block) {
-            return Err(format!(
-                "`indexer_budget` {budget} is not a multiple of `indexer_compress_ratio` {block}"
-            ));
-        }
+        multiple("indexer_budget", budget, "indexer_compress_ratio", block)?;
         if keys? != 1 {
             return Err(refused("indexer_kv_heads", "is not 1"));
         }
@@ -267,24 +265,18 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         count(j, "linear_num_value_heads", 32)?,
         count(j, "linear_value_head_dim", 128)?,
     ];
-    for (name, n, by, d) in [
-        (
-            "num_attention_heads",
-            heads,
-            "num_key_value_heads",
-            kv_heads,
-        ),
-        (
-            "linear_num_value_heads",
-            value[0],
-            "linear_num_key_heads",
-            key[0],
-        ),
-    ] {
-        if !n.is_multiple_of(d) {
-            return Err(format!("`{name}` {n} is not a multiple of `{by}` {d}"));
-        }
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
+    multiple(
+        "linear_num_value_heads",
+        value[0],
+        "linear_num_key_heads",
+        key[0],
+    )?;
     // transformers does not read the `output_gate_type` of a Qwen 3.5. It is
     // SiLU either way.
     let silu = |v: &Json| matches!(v.as_str(), Some("silu" | "swish"));
@@ -802,10 +794,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
             ),
         };
     }
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
 
     let mut params = table("wte | f32[V, C] | std | model.embed_tokens.weight");
     params.extend(match &c.streams {

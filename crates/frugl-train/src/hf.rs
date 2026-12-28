@@ -252,6 +252,15 @@ fn list(layers: impl IntoIterator<Item = usize>) -> String {
     runs.collect::<Vec<_>>().join(",")
 }
 
+/// Refuses a config whose field `name`, which is `n`, is not a multiple of its
+/// field `by`, which is `d`.
+fn multiple(name: &str, n: u64, by: &str, d: u64) -> Result<(), String> {
+    match n.is_multiple_of(d) {
+        true => Ok(()),
+        false => Err(format!("`{name}` {n} is not a multiple of `{by}` {d}")),
+    }
+}
+
 /// The LoRA update of the linear layer `t` of layer `l` on `x`, as a term
 /// to add to `x @ m.{t}_w[l].T`, if `lora` adapts `t`.
 fn lora_term(lora: Option<&Lora>, t: &str, x: &str) -> String {
@@ -267,12 +276,15 @@ fn linear(lora: Option<&Lora>, t: &str, x: &str) -> String {
     format!("{x} @ m.{t}_w[l].T{}", lora_term(lora, t, x))
 }
 
-/// The constants of `lora`.
-fn lora_consts(lora: &Lora) -> String {
-    format!(
-        "const RANK = {};  const ALPHA = {:?};   // LoRA: each update is scaled by ALPHA / RANK\n",
-        lora.rank, lora.alpha
-    )
+/// The constants of `lora` and the empty line after all constants.
+fn lora_consts(lora: Option<&Lora>) -> String {
+    let consts = lora.map(|l| {
+        format!(
+            "const RANK = {};  const ALPHA = {:?};   // LoRA: each update is scaled by ALPHA / RANK\n",
+            l.rank, l.alpha
+        )
+    });
+    consts.unwrap_or_default() + "\n"
 }
 
 /// The function that computes a LoRA update.
@@ -985,22 +997,21 @@ fn read(j: &Json) -> Result<Config, String> {
         None => heads,
         Some(_) => count("num_key_value_heads")?,
     };
-    if heads % kv_heads != 0 {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     // transformers takes `head_dim` when the config gives one, as Qwen3
     // does, and `hidden_size` over the heads otherwise.
     let head = match j.get("head_dim") {
         Some(_) => count("head_dim")?,
         None if arch == Arch::MiniCpm5Moe => 128,
-        None if hidden % heads != 0 => {
-            return Err(format!(
-                "`hidden_size` {hidden} is not a multiple of `num_attention_heads` {heads}"
-            ));
+        None => {
+            multiple("hidden_size", hidden, "num_attention_heads", heads)?;
+            hidden / heads
         }
-        None => hidden / heads,
     };
     if head % 2 != 0 {
         return Err(format!(
@@ -1505,10 +1516,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         s += &format!("const NO_ROPE = {n};   // layers NO_ROPE, 2 NO_ROPE, ... have no RoPE\n");
     }
     s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
-    if let Some(lora) = lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(lora);
 
     // The program starts from the model's weights, so the initializers
     // matter only without them. They are those of smollm2.frugl.

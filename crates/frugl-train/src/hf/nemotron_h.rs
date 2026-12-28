@@ -13,7 +13,7 @@
 //! the shared experts.
 
 use super::gemma3::{count, flag, positive};
-use super::{HEAD_PARAM, Param, on_layers, table};
+use super::{HEAD_PARAM, Param, multiple, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -196,19 +196,13 @@ fn read(j: &Json) -> Result<Config, String> {
     let null = matches!(j, Json::Obj(fields)
         if fields.iter().any(|(k, v)| k == "num_key_value_heads" && *v == Json::Null));
     let kv_heads = count(j, "num_key_value_heads", if null { heads } else { 8 })?;
-    for (name, n, by, d) in [
-        ("mamba_num_heads", mamba[0], "n_groups", mamba[2]),
-        (
-            "num_attention_heads",
-            heads,
-            "num_key_value_heads",
-            kv_heads,
-        ),
-    ] {
-        if !n.is_multiple_of(d) {
-            return Err(format!("`{name}` {n} is not a multiple of `{by}` {d}"));
-        }
-    }
+    multiple("mamba_num_heads", mamba[0], "n_groups", mamba[2])?;
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     let moe = match layers.contains(&Kind::Moe) {
         false => None,
         true => Some(Moe {
@@ -391,8 +385,7 @@ fn write(c: &Config, o: &NewOptions, lora: Option<&Lora>) -> String {
         );
     }
     s += &format!("const B = {};  const T = {};\n", o.batch, o.context);
-    s += &lora.map_or(String::new(), lora_consts);
-    s += "\n";
+    s += &lora_consts(lora);
     s += &adapted_block("Nemotron", &params(c), &adapters);
     s += &functions(c, &adapters);
     if lora.is_some() {

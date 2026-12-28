@@ -18,7 +18,9 @@
 
 use super::gemma3::{count, positive};
 use super::table;
-use super::{LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped};
+use super::{
+    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped, multiple,
+};
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
 
@@ -75,11 +77,12 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "num_attention_heads", 32)?,
         count(j, "num_key_value_heads", 2)?,
     );
-    if !heads.is_multiple_of(kv_heads) {
-        return Err(format!(
-            "`num_attention_heads` {heads} is not a multiple of `num_key_value_heads` {kv_heads}"
-        ));
-    }
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )?;
     let head = count(j, "head_dim", 128)?;
     if !head.is_multiple_of(2) {
         return Err(format!(
@@ -252,10 +255,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         o.batch,
         o.context
     );
-    if let Some(lora) = &o.lora {
-        s += &lora_consts(lora);
-    }
-    s += "\n";
+    s += &lora_consts(o.lora.as_ref());
 
     let params = table(
         "
