@@ -291,7 +291,7 @@ else:
         rounds(
             {
                 "frugl on the CPU": f"{frugl} --backend c --threads 4",
-                "frugl": f"{frugl} --backend cuda --memory 13GiB",
+                "frugl": f"{frugl} --backend cuda --budget 13GiB",
                 "llama.cpp": best([theirs, theirs + draft]),
             }
         )

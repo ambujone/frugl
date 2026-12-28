@@ -5170,7 +5170,7 @@ second and 3.2 on the CPU next to it
 ([the test](../bench/expert-cache/MARKS.md#result-of-part-3-pass)):
 
 ```
-frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --memory 13GiB --context 1024
+frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024
 ```
 
 The computer needs about 20 GB of free memory for it.
@@ -5212,7 +5212,7 @@ The last command also answers on a GPU with 16 GB. Give it the memory that it
 may take there:
 
 ```
-frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --memory 13GiB
+frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --budget 13GiB
 memory plan: q4 weights 1.49 GiB, 6909 of 10240 experts 11.39 GiB while all wait in the computer's memory with 16.88 GiB, KV cache 83.09 MiB for 1024 tokens, working memory 42.27 MiB to read 256 tokens at once, 13.00 GiB in all, fits in 13.00 GiB
 ```
 
