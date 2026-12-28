@@ -177,8 +177,8 @@ The roadmap items that are done, in order:
    GPT-2 124M included.
 8. A CUDA backend for NVIDIA GPUs, checked on a Tesla T4 with the tiny
    model, the 3.2M-param GPT and a GPT-2 124M step.
-9. A Vulkan backend, checked on Mesa's driver for the processor with the
-   examples of transformers and scans. No graphics card has run it yet.
+9. A Vulkan backend, checked on an NVIDIA T4 and on Mesa's driver for the
+   processor. AMD and Intel cards are untested.
 
 ## What is next
 
