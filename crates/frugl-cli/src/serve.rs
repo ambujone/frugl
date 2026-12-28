@@ -1116,6 +1116,43 @@ struct ChatRequest {
     unread: Vec<String>,
 }
 
+fn bad(message: String) -> ApiError {
+    ApiError::new(400, message)
+}
+
+/// The JSON object that `body` is.
+fn object(body: &[u8]) -> Result<Json, ApiError> {
+    let root = Json::parse(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
+    if !matches!(root, Json::Obj(_)) {
+        return Err(bad("the body is not a JSON object".into()));
+    }
+    Ok(root)
+}
+
+/// The JSON schema that the member `at` of the request asks for with
+/// `format`. `path` names `format`, and `schema` is its schema or what to say
+/// if it has none.
+fn schema_of(
+    format: &Json,
+    at: &'static str,
+    path: &str,
+    schema: Result<&Json, &str>,
+) -> Result<Option<Json>, ApiError> {
+    let kind = |t: &str| Json::Obj(vec![("type".into(), Json::Str(t.into()))]);
+    match format.get("type").and_then(Json::as_str) {
+        Some("text") => Ok(None),
+        Some("json_object") => Ok(Some(kind("object"))),
+        Some("json_schema") => {
+            let schema = schema.map_err(|e| bad(e.into()).param(at))?;
+            Ok(Some(schema.clone()))
+        }
+        _ => Err(bad(format!(
+            "the `type` of `{path}` must be \"text\", \"json_object\" or \"json_schema\""
+        ))
+        .param(at)),
+    }
+}
+
 /// The chat request of the JSON `body`, whose messages may have what
 /// `accepts` says. Members that frugl does not
 /// use, such as `model` and `reasoning_effort`, are ignored, and those it
@@ -1124,11 +1161,7 @@ struct ChatRequest {
 /// OpenAI's members it reads `top_k` and `min_p`, as other local servers
 /// do.
 fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
-    let bad = |m: String| ApiError::new(400, m);
-    let root = Json::parse(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
-    if !matches!(root, Json::Obj(_)) {
-        return Err(bad("the body is not a JSON object".into()));
-    }
+    let root = object(body)?;
     if root
         .get("functions")
         .is_some_and(|f| *f != Json::Arr(Vec::new()))
@@ -1168,27 +1201,9 @@ fn parse_chat(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
     }
     shape.one_call = root.get("parallel_tool_calls") == Some(&Json::Bool(false));
     if let Some(f) = root.get("response_format") {
-        let bad = |e: &str| bad(e.into()).param("response_format");
-        shape.schema = match f.get("type").and_then(Json::as_str) {
-            Some("text") => None,
-            Some("json_object") => {
-                Some(Json::Obj(vec![("type".into(), Json::Str("object".into()))]))
-            }
-            Some("json_schema") => {
-                let schema = f.get("json_schema").and_then(|s| s.get("schema"));
-                Some(
-                    schema
-                        .ok_or_else(|| bad("`json_schema` has no `schema`"))?
-                        .clone(),
-                )
-            }
-            _ => {
-                return Err(bad(
-                    "the `type` of `response_format` must be \"text\", \"json_object\" or \
-                     \"json_schema\"",
-                ));
-            }
-        };
+        let schema = f.get("json_schema").and_then(|s| s.get("schema"));
+        let schema = schema.ok_or("`json_schema` has no `schema`");
+        shape.schema = schema_of(f, "response_format", "response_format", schema)?;
     }
     if !accepts.tools && !tools.is_empty() {
         return Err(no_tools("tools"));
@@ -1455,35 +1470,29 @@ impl Members<'_> {
             .transpose()
     }
 
-    fn temperature(&self) -> Result<Option<f64>, ApiError> {
-        match self.number("temperature")? {
-            Some(t) if !(0.0..=2.0).contains(&t) => Err(ApiError::new(
-                400,
-                "`temperature` must be from 0 to 2".into(),
-            )
-            .param("temperature")),
-            t => Ok(t),
+    /// The number `name` if `good` takes it, which `range` says in words.
+    fn number_in(
+        &self,
+        name: &'static str,
+        range: &str,
+        good: impl Fn(f64) -> bool,
+    ) -> Result<Option<f64>, ApiError> {
+        match self.number(name)? {
+            Some(x) if !good(x) => Err(bad(format!("`{name}` must be {range}")).param(name)),
+            x => Ok(x),
         }
+    }
+
+    fn temperature(&self) -> Result<Option<f64>, ApiError> {
+        self.number_in("temperature", "from 0 to 2", |t| (0.0..=2.0).contains(&t))
     }
 
     fn top_p(&self) -> Result<Option<f64>, ApiError> {
-        match self.number("top_p")? {
-            Some(p) if !(p > 0.0 && p <= 1.0) => Err(ApiError::new(
-                400,
-                "`top_p` must be above 0 and at most 1".into(),
-            )
-            .param("top_p")),
-            p => Ok(p),
-        }
+        self.number_in("top_p", "above 0 and at most 1", |p| p > 0.0 && p <= 1.0)
     }
 
     fn min_p(&self) -> Result<Option<f64>, ApiError> {
-        match self.number("min_p")? {
-            Some(p) if !(0.0..=1.0).contains(&p) => {
-                Err(ApiError::new(400, "`min_p` must be from 0 to 1".into()).param("min_p"))
-            }
-            p => Ok(p),
-        }
+        self.number_in("min_p", "from 0 to 1", |p| (0.0..=1.0).contains(&p))
     }
 }
 
