@@ -6581,7 +6581,7 @@ END"#;
         );
         let fields: String = fields.bytes().map(|b| format!("{b:02x}")).collect();
         format!(
-            "From x Mon Jan  5 09:00:00 2026\nFrom: Ada Brendorn <a@example.org>\nSubject: Hi\n\
+            "From x Mon Jan  5 09:00:00 2026\nFrom: Ada Brendorn <a@example.org>\nSubject: =Hi\n\
              Date: Mon, 05 Jan 2026 09:00:00 +0000\n\n{body}\n{sure} {fields}\n\n"
         )
     };
@@ -6627,6 +6627,8 @@ END"#;
         .filter(|l| l.contains(",Ada Brendorn <a@example.org>,"))
         .collect();
     assert_eq!(rows.len(), starts.len(), "{table}");
+    // Excel would run it as a formula.
+    assert!(table.contains(",'=Hi,"), "{table}");
     for (row, start) in rows.iter().zip(starts) {
         assert!(row.starts_with(start), "{row}\n{start}");
     }
