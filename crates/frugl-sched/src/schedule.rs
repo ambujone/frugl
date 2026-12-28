@@ -574,9 +574,9 @@ fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
     };
     match x {
         Val::View(w) => kept(w),
-        Val::Fused(_) if elementwise(x) => {
+        Val::Fused(_) if elementwise(x, &mut HashSet::new()) => {
             let mut views = Vec::new();
-            loads(x, &mut views);
+            loads(x, &mut views, &mut HashSet::new());
             let moves = |w: &View, k: usize| shape[k] > 1 && w.strides[k] != 0;
             let both = |w: &&View| {
                 let along =
@@ -594,25 +594,33 @@ fn walks_kept(x: &Val, shape: &[usize], axes: &[usize]) -> bool {
     }
 }
 
-/// The views that the elementwise value `x` loads.
-fn loads<'a>(x: &'a Val, out: &mut Vec<&'a View>) {
+/// The views that the elementwise value `x` loads. `seen` holds the fused
+/// ops already visited.
+fn loads<'a>(x: &'a Val, out: &mut Vec<&'a View>, seen: &mut HashSet<*const Fused>) {
     match x {
         Val::View(w) => out.push(w),
-        Val::Fused(f) => f.args.iter().for_each(|(a, _)| loads(a, out)),
+        Val::Fused(f) => {
+            if seen.insert(Rc::as_ptr(f)) {
+                (f.args.iter()).for_each(|(a, _)| loads(a, out, seen));
+            }
+        }
         Val::Const(_) | Val::Picked(_) => {}
     }
 }
 
 /// True if `x` is a view, a constant or elementwise ops on such values,
-/// whose loads follow the loops of a kernel in any order.
-fn elementwise(x: &Val) -> bool {
+/// whose loads follow the loops of a kernel in any order. `seen` holds the
+/// fused ops already visited.
+fn elementwise(x: &Val, seen: &mut HashSet<*const Fused>) -> bool {
     match x {
         Val::View(_) | Val::Const(_) => true,
         Val::Fused(f) => {
-            matches!(
-                f.op,
-                EwOp::Unary(_) | EwOp::Binary(_) | EwOp::Where | EwOp::Cast
-            ) && f.args.iter().all(|(a, _)| elementwise(a))
+            // One that is not elementwise ends the walk.
+            !seen.insert(Rc::as_ptr(f))
+                || matches!(
+                    f.op,
+                    EwOp::Unary(_) | EwOp::Binary(_) | EwOp::Where | EwOp::Cast
+                ) && f.args.iter().all(|(a, _)| elementwise(a, seen))
         }
         Val::Picked(_) => false,
     }
