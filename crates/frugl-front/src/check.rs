@@ -462,9 +462,7 @@ fn tables<'a>(
             Some(Ok(v)) => {
                 cx.consts.insert(&c.name.name, v);
             }
-            Some(Err(d)) => {
-                failed.get_or_insert(d);
-            }
+            Some(Err(d)) => _ = failed.get_or_insert(d),
             None => {}
         }
     }
@@ -472,9 +470,7 @@ fn tables<'a>(
         let Item::Model(m) = item else { continue };
         match cx.part(|| model(&cx, m)) {
             Some(Ok(params)) => cx.models.push(Model { decl: m, params }),
-            Some(Err(d)) => {
-                failed.get_or_insert(d);
-            }
+            Some(Err(d)) => _ = failed.get_or_insert(d),
             None => {}
         }
     }
