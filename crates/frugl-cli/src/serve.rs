@@ -2224,7 +2224,7 @@ fn prepare<'m>(
         },
         shown: StopText::of_line(calls_start),
         streamed: 0,
-        events: 0,
+        events: Cell::new(0),
         logprobs: Logprobs::default(),
         gone: false,
         asked: None,
@@ -2278,7 +2278,7 @@ struct Call<'m> {
     /// The bytes of content streamed so far.
     streamed: usize,
     /// The events of a stream of the Responses API so far.
-    events: usize,
+    events: Cell<usize>,
     logprobs: Logprobs,
     /// Whether the client left or stopped reading, which ends the reply.
     gone: bool,
@@ -2304,22 +2304,15 @@ impl Call<'_> {
     /// Sends the first event of a stream, and says whether the client still
     /// takes the stream.
     fn begin(&mut self) -> bool {
-        match self.request.api {
+        let start = match self.request.api {
             Api::OpenAi => {
                 let start = self.event(r#"{"role":"assistant","content":""}"#, "null", "null");
-                self.chunk(&start)
+                format!("data: {start}\n\n")
             }
-            Api::Responses => {
-                let mut seq = self.events;
-                let start = self.response().begin(&mut seq);
-                self.events = seq;
-                self.send(start.into())
-            }
-            Api::Anthropic => {
-                let start = messages::start(&self.id, &self.model.id, self.prompt);
-                self.send(start.into())
-            }
-        }
+            Api::Responses => self.response().begin(&self.events),
+            Api::Anthropic => messages::start(&self.id, &self.model.id, self.prompt),
+        };
+        self.send(start.into())
     }
 
     /// Sends the content `new` of a stream with the `logprobs` of its
@@ -2327,19 +2320,12 @@ impl Call<'_> {
     fn show(&mut self, new: &str, logprobs: &str) -> bool {
         let first = self.streamed == 0;
         self.streamed += new.len();
-        match self.request.api {
-            Api::OpenAi => {
-                let json = self.event(&content(new), logprobs, "null");
-                self.chunk(&json)
-            }
-            Api::Responses => {
-                let mut seq = self.events;
-                let text = self.response().text(new, first, &mut seq);
-                self.events = seq;
-                self.send(text.into())
-            }
-            Api::Anthropic => self.send(messages::text(new, first).into()),
-        }
+        let part = match self.request.api {
+            Api::OpenAi => format!("data: {}\n\n", self.event(&content(new), logprobs, "null")),
+            Api::Responses => self.response().text(new, first, &self.events),
+            Api::Anthropic => messages::text(new, first),
+        };
+        self.send(part.into())
     }
 
     /// The reply as the Responses API names it.
@@ -2431,7 +2417,7 @@ impl Call<'_> {
             (true, Api::OpenAi) => self.chunk(&e.json(api)),
             (true, Api::Responses) => {
                 let code = e.code.unwrap_or("server_error");
-                self.send(responses::failed(&self.id, &e.message, code, self.events).into())
+                self.send(responses::failed(&self.id, &e.message, code, self.events.get()).into())
             }
             (true, Api::Anthropic) => {
                 self.send(format!("event: error\ndata: {}\n\n", e.json(api)).into())
@@ -2538,9 +2524,8 @@ impl Call<'_> {
                 if shown && (!rest.is_empty() || self.streamed == 0) {
                     self.show(&rest, "");
                 }
-                let mut seq = self.events;
                 let text = shown.then_some(&content_text[..]);
-                let end = self.response().end(text, &calls, &state, &mut seq);
+                let end = self.response().end(text, &calls, &state, &self.events);
                 self.send(end.into());
             } else {
                 let reply = self.response();
