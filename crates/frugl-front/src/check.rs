@@ -1514,18 +1514,12 @@ impl<'c, 'a> Resolver<'c, 'a> {
         else {
             return;
         };
-        let write = crate::lower::signature(decl);
         if let Some(n) = args.iter().find_map(|a| a.name.as_ref()) {
+            let write = crate::lower::signature(decl);
             let msg = format!("`{}` takes no named arguments, write `{write}`", f.name);
             errs.push(Diagnostic::new(n.span, msg));
         } else if before + args.len() != decl.params.len() {
-            let s = if decl.params.len() == 1 { "" } else { "s" };
-            let msg = format!(
-                "`{}` takes {} argument{s}, got {}, write `{write}`",
-                f.name,
-                decl.params.len(),
-                before + args.len()
-            );
+            let msg = crate::lower::wrong_count(decl, before + args.len());
             errs.push(Diagnostic::new(span, msg));
         }
     }
@@ -1538,15 +1532,8 @@ impl<'c, 'a> Resolver<'c, 'a> {
         let Some((_, model)) = model.filter(|_| self.choices > 0) else {
             return;
         };
-        let params = model.params.iter().map(|p| p.name.name.as_str());
         if !model.params.iter().any(|p| p.name.name == name.name) {
-            let msg = format!(
-                "model `{}` has no param `{}`{}",
-                model.name.name,
-                name.name,
-                did_you_mean(&name.name, params)
-            );
-            errs.push(Diagnostic::new(name.span, msg));
+            errs.push(crate::lower::no_param(model, name));
         }
     }
 

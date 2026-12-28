@@ -1117,16 +1117,7 @@ impl<'a> Lowerer<'a> {
                     .iter()
                     .position(|p| p.name.name == name.name)
                 else {
-                    let params = model.decl.params.iter().map(|p| p.name.name.as_str());
-                    return err(
-                        name.span,
-                        format!(
-                            "model `{}` has no param `{}`{}",
-                            model.decl.name.name,
-                            name.name,
-                            did_you_mean(&name.name, params)
-                        ),
-                    );
+                    return Err(no_param(model.decl, name));
                 };
                 let id = self.model_params[&(m, i)];
                 if let Some(n) = self.param_nodes.get(&id) {
@@ -2329,16 +2320,7 @@ impl<'a> Lowerer<'a> {
             return Err(Diagnostic::new(span, msg).with_fix(span, write));
         }
         if args.len() != f.params.len() {
-            let s = if f.params.len() == 1 { "" } else { "s" };
-            return err(
-                span,
-                format!(
-                    "`{name}` takes {} argument{s}, got {}, write `{}`",
-                    f.params.len(),
-                    args.len(),
-                    signature(f)
-                ),
-            );
+            return err(span, wrong_count(f, args.len()));
         }
         if self.calls.contains(name) {
             return err(
@@ -2765,21 +2747,14 @@ impl<'a> Lowerer<'a> {
                         Val::Many(vs) if vs.len() == more.len() + 1 => vs,
                         v if more.is_empty() && !matches!(v, Val::Many(_)) => vec![v],
                         v => {
-                            let what = match &v {
-                                Val::Many(vs) => format!("{} values", vs.len()),
-                                _ => "one value".into(),
+                            let msg = match &v {
+                                Val::Many(vs) => format!(
+                                    "this gives {0} values, name {0} as in `let {1} = ...;`",
+                                    vs.len(),
+                                    names(vs.len())
+                                ),
+                                _ => "this gives one value, name one, as in `let a = ...;`".into(),
                             };
-                            let msg = format!(
-                                "this gives {what}, name {}",
-                                match &v {
-                                    Val::Many(vs) => format!(
-                                        "{} as in `let {} = ...;`",
-                                        vs.len(),
-                                        names(vs.len())
-                                    ),
-                                    _ => "one, as in `let a = ...;`".into(),
-                                }
-                            );
                             return err(value.span, msg);
                         }
                     };
@@ -3018,6 +2993,23 @@ fn exact(i: i64, f: f64) -> Option<std::cmp::Ordering> {
         Equal if f > f.floor() => Less,
         o => o,
     })
+}
+
+/// The error for a call of `f` with `got` arguments.
+pub(crate) fn wrong_count(f: &FnDecl, got: usize) -> String {
+    let (name, n) = (&f.name.name, f.params.len());
+    let s = if n == 1 { "" } else { "s" };
+    let write = signature(f);
+    format!("`{name}` takes {n} argument{s}, got {got}, write `{write}`")
+}
+
+/// The error for `name`, which `model` does not have.
+pub(crate) fn no_param(model: &ModelDecl, name: &Ident) -> Diagnostic {
+    let params = model.params.iter().map(|p| p.name.name.as_str());
+    let hint = did_you_mean(&name.name, params);
+    let (model, param) = (&model.name.name, &name.name);
+    let msg = format!("model `{model}` has no param `{param}`{hint}");
+    Diagnostic::new(name.span, msg)
 }
 
 /// A call of `f` with the names of its parameters: `linear(x, w)`.
