@@ -306,6 +306,8 @@ pub struct Card {
     types: vk::MemoryProperties,
     /// Whether it is part of the processor and shares the computer's memory.
     integrated: bool,
+    /// Whether it is no card but a driver that computes on the processor.
+    pub processor: bool,
     /// The most workgroups of a kernel along one axis.
     groups: u32,
     /// To what the start of a table in the shared buffer rounds up.
@@ -602,6 +604,7 @@ impl Card {
                 memory: own.max().unwrap_or(0),
                 types,
                 integrated: p.kind() == 1,
+                processor: p.kind() == 4,
                 groups: (p.limit(220).min(p.limit(224))).min(65535),
                 align: (p.limit(320) as usize).max(16),
                 layout,
@@ -666,8 +669,11 @@ impl Card {
             let types = &self.types.all_types[..self.types.types as usize];
             let of = |kind: &u32| {
                 let kind = *kind;
-                (0..types.len())
-                    .filter(move |&k| need.types & 1 << k != 0 && types[k].flags & kind == kind)
+                // 0xc0 is memory of AMD's that a device has to ask for.
+                (0..types.len()).filter(move |&k| {
+                    let flags = types[k].flags;
+                    need.types & 1 << k != 0 && flags & kind == kind && flags & 0xc0 == 0
+                })
             };
             // Kernels reach it by its address.
             let flags = vk::MemoryAllocateFlagsInfo {
@@ -1312,6 +1318,9 @@ pub(crate) struct Recorded {
 
 impl Drop for Recorded {
     fn drop(&mut self) {
+        if self.commands.is_empty() {
+            return;
+        }
         let q = self.card.lock();
         let (n, all) = (self.commands.len() as u32, self.commands.as_ptr());
         // SAFETY: the queue is locked and nothing runs.
