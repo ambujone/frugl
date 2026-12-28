@@ -305,16 +305,40 @@ fn expert_linear(lora: Option<&Lora>, t: &str, x: &str) -> String {
     format!("{x} @ m.{t}_w[l][idx].T{update}")
 }
 
-/// The model block of `m`: `params`, each a name, a type, an initializer
-/// and the tensor it reads, then the LoRA params of `lora`, which the
+/// A param: its name, its type, its initializer and the tensor it reads.
+type Param = (&'static str, &'static str, &'static str, String);
+
+/// The params in the lines of `text`, each `name | type | initializer | tensor`,
+/// where `std` is `normal(0.02)`. A tensor with `{}` in its name is one for each
+/// layer.
+fn table(text: &'static str) -> Vec<Param> {
+    let rows = text.lines().filter(|l| !l.is_empty());
+    rows.map(|row| {
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let [name, ty, init, tensor] = cells[..] else {
+            panic!("a param has four cells, not `{row}`");
+        };
+        let init = if init == "std" { "normal(0.02)" } else { init };
+        (name, ty, init, format!("\"{tensor}\""))
+    })
+    .collect()
+}
+
+/// `params` where a tensor with `{word}` in its name is one for each layer of
+/// the list that `lists` has for the word.
+fn on_layers(mut params: Vec<Param>, lists: &[(&str, &str)]) -> Vec<Param> {
+    for (_, _, _, tensor) in &mut params {
+        for (word, list) in lists {
+            *tensor = tensor.replace(&format!("{{{word}}}"), &format!("{{{list}}}"));
+        }
+    }
+    params
+}
+
+/// The model block of `m`: `params` and then the LoRA params of `lora`, which the
 /// weights do not hold. A mixture of experts has those of an MLP for each
 /// expert.
-fn model_block(
-    m: &str,
-    params: &[(&str, &str, &str, String)],
-    lora: Option<&Lora>,
-    moe: bool,
-) -> String {
+fn model_block(m: &str, params: &[Param], lora: Option<&Lora>, moe: bool) -> String {
     let of = |t| {
         if moe && EXPERT.contains(t) {
             "L, E"
@@ -334,11 +358,7 @@ fn model_block(
 /// As [`model_block`] with LoRA on the linear layers `adapted`: the name of
 /// each, the program's number of them, empty for a layer that the model has
 /// once, and their sizes of input and output.
-fn adapted_block(
-    m: &str,
-    params: &[(&str, &str, &str, String)],
-    adapted: &[(&str, &str, &str, &str)],
-) -> String {
+fn adapted_block(m: &str, params: &[Param], adapted: &[(&str, &str, &str, &str)]) -> String {
     let mut adapters = Vec::new();
     for (t, l, i, o) in adapted {
         let l = if l.is_empty() { "" } else { &format!("{l}, ") };
@@ -1492,129 +1512,67 @@ fn program(c: &Config, o: &NewOptions) -> String {
 
     // The program starts from the model's weights, so the initializers
     // matter only without them. They are those of smollm2.frugl.
-    let std = "normal(0.02)".to_string();
-    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
-    let mut params: Vec<(&str, &str, &str, String)> = vec![
-        (
-            "wte",
-            "f32[V, C]",
-            &std,
-            "\"model.embed_tokens.weight\"".into(),
-        ),
-        (
-            "attn_norm",
-            "f32[L, C]",
-            "ones",
-            layer("input_layernorm.weight"),
-        ),
-        (
-            "q_w",
-            "f32[L, QC, C]",
-            &std,
-            layer("self_attn.q_proj.weight"),
-        ),
-        (
-            "k_w",
-            "f32[L, KC, C]",
-            &std,
-            layer("self_attn.k_proj.weight"),
-        ),
-        (
-            "v_w",
-            "f32[L, KC, C]",
-            &std,
-            layer("self_attn.v_proj.weight"),
-        ),
-    ];
+    let mut params = table(
+        "
+wte       | f32[V, C]     | std  | model.embed_tokens.weight
+attn_norm | f32[L, C]     | ones | model.layers.{}.input_layernorm.weight
+q_w       | f32[L, QC, C] | std  | model.layers.{}.self_attn.q_proj.weight
+k_w       | f32[L, KC, C] | std  | model.layers.{}.self_attn.k_proj.weight
+v_w       | f32[L, KC, C] | std  | model.layers.{}.self_attn.v_proj.weight
+",
+    );
     if c.biases() {
-        params.extend([
-            ("q_b", "f32[L, QC]", "zeros", layer("self_attn.q_proj.bias")),
-            ("k_b", "f32[L, KC]", "zeros", layer("self_attn.k_proj.bias")),
-            ("v_b", "f32[L, KC]", "zeros", layer("self_attn.v_proj.bias")),
-        ]);
+        params.extend(table(
+            "
+q_b | f32[L, QC] | zeros | model.layers.{}.self_attn.q_proj.bias
+k_b | f32[L, KC] | zeros | model.layers.{}.self_attn.k_proj.bias
+v_b | f32[L, KC] | zeros | model.layers.{}.self_attn.v_proj.bias
+",
+        ));
     }
     if c.qk_norm() {
-        params.extend([
-            (
-                "q_norm",
-                "f32[L, HS]",
-                "ones",
-                layer("self_attn.q_norm.weight"),
-            ),
-            (
-                "k_norm",
-                "f32[L, HS]",
-                "ones",
-                layer("self_attn.k_norm.weight"),
-            ),
-        ]);
+        params.extend(table(
+            "
+q_norm | f32[L, HS] | ones | model.layers.{}.self_attn.q_norm.weight
+k_norm | f32[L, HS] | ones | model.layers.{}.self_attn.k_norm.weight
+",
+        ));
     }
-    params.extend([
-        (
-            "o_w",
-            "f32[L, C, QC]",
-            &*std,
-            layer("self_attn.o_proj.weight"),
+    params.extend(table(
+        "
+o_w      | f32[L, C, QC] | std  | model.layers.{}.self_attn.o_proj.weight
+mlp_norm | f32[L, C]     | ones | model.layers.{}.post_attention_layernorm.weight
+",
+    ));
+    // The weights of an expert are those of an MLP, one tensor for each layer
+    // and expert.
+    params.extend(match c.moe {
+        Some(_) => table(
+            "
+router_w | f32[L, E, C]    | std | model.layers.{}.mlp.gate.weight
+gate_w   | f32[L, E, H, C] | std | model.layers.{}.mlp.experts.{}.gate_proj.weight
+up_w     | f32[L, E, H, C] | std | model.layers.{}.mlp.experts.{}.up_proj.weight
+down_w   | f32[L, E, C, H] | std | model.layers.{}.mlp.experts.{}.down_proj.weight
+",
         ),
-        (
-            "mlp_norm",
-            "f32[L, C]",
-            "ones",
-            layer("post_attention_layernorm.weight"),
+        None => table(
+            "
+gate_w | f32[L, H, C] | std | model.layers.{}.mlp.gate_proj.weight
+up_w   | f32[L, H, C] | std | model.layers.{}.mlp.up_proj.weight
+down_w | f32[L, C, H] | std | model.layers.{}.mlp.down_proj.weight
+",
         ),
-    ]);
-    match c.moe {
-        // The weights of an expert are those of an MLP, one tensor for
-        // each layer and expert.
-        Some(moe) => {
-            params.extend([
-                ("router_w", "f32[L, E, C]", &*std, layer("mlp.gate.weight")),
-                (
-                    "gate_w",
-                    "f32[L, E, H, C]",
-                    &std,
-                    layer("mlp.experts.{}.gate_proj.weight"),
-                ),
-                (
-                    "up_w",
-                    "f32[L, E, H, C]",
-                    &std,
-                    layer("mlp.experts.{}.up_proj.weight"),
-                ),
-                (
-                    "down_w",
-                    "f32[L, E, C, H]",
-                    &std,
-                    layer("mlp.experts.{}.down_proj.weight"),
-                ),
-            ]);
-            if moe.shared.is_some() {
-                params.extend(shared_params(&layer));
-            }
-        }
-        None => params.extend([
-            (
-                "gate_w",
-                "f32[L, H, C]",
-                &*std,
-                layer("mlp.gate_proj.weight"),
-            ),
-            ("up_w", "f32[L, H, C]", &std, layer("mlp.up_proj.weight")),
-            (
-                "down_w",
-                "f32[L, C, H]",
-                &std,
-                layer("mlp.down_proj.weight"),
-            ),
-        ]),
+    });
+    if c.moe.is_some_and(|moe| moe.shared.is_some()) {
+        params.extend(shared_params());
     }
     if c.norms_after() {
         params.retain(|p| !["attn_norm", "mlp_norm"].contains(&p.0));
-        params.extend(olmo2::NORMS.map(|(name, ty, w)| (name, ty, "ones", layer(w))));
+        params.extend(table(olmo2::NORMS));
     }
-    params.push(("norm_w", "f32[C]", "ones", "\"model.norm.weight\"".into()));
+    params.extend(table("norm_w | f32[C] | ones | model.norm.weight"));
     if !c.tied {
-        params.push(("lm_head", "f32[V, C]", &std, "\"lm_head.weight\"".into()));
+        params.extend(table(HEAD_PARAM));
     }
     s += &model_block(m, &params, lora, c.moe.is_some());
 
@@ -1843,39 +1801,21 @@ impl Moe {
     }
 }
 
-/// The params of the shared expert of a mixture, whose tensors `layer`
-/// names: an MLP of SH channels, and the gate that scales its output.
-fn shared_params(
-    layer: &dyn Fn(&str) -> String,
-) -> [(&'static str, &'static str, &'static str, String); 4] {
-    let std = "normal(0.02)";
-    [
-        (
-            "shared_gate_w",
-            "f32[L, SH, C]",
-            std,
-            layer("mlp.shared_expert.gate_proj.weight"),
-        ),
-        (
-            "shared_up_w",
-            "f32[L, SH, C]",
-            std,
-            layer("mlp.shared_expert.up_proj.weight"),
-        ),
-        (
-            "shared_down_w",
-            "f32[L, C, SH]",
-            std,
-            layer("mlp.shared_expert.down_proj.weight"),
-        ),
-        (
-            "share_w",
-            "f32[L, 1, C]",
-            std,
-            layer("mlp.shared_expert_gate.weight"),
-        ),
-    ]
+/// The params of the shared expert of a mixture: an MLP of SH channels, and
+/// the gate that scales its output.
+fn shared_params() -> Vec<Param> {
+    table(
+        "
+shared_gate_w | f32[L, SH, C] | std | model.layers.{}.mlp.shared_expert.gate_proj.weight
+shared_up_w   | f32[L, SH, C] | std | model.layers.{}.mlp.shared_expert.up_proj.weight
+shared_down_w | f32[L, C, SH] | std | model.layers.{}.mlp.shared_expert.down_proj.weight
+share_w       | f32[L, 1, C]  | std | model.layers.{}.mlp.shared_expert_gate.weight
+",
+    )
 }
+
+/// The LM head of a model that has its own.
+const HEAD_PARAM: &str = "lm_head | f32[V, C] | std | lm_head.weight";
 
 /// Ranks the experts of a mixture for each token.
 const RANK_FN: &str = r#"

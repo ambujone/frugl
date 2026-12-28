@@ -12,22 +12,13 @@ pub(super) const EPS: f64 = 1e-5;
 /// The `sliding_window` and the `rope_theta` of an OLMo 3 that gives none.
 pub(super) const WINDOWS: (u64, f64) = (4096, 500_000.0);
 
-/// The params of the norms: the name of each, its type and its tensor in a
-/// layer.
-pub(super) const NORMS: [(&str, &str, &str); 4] = [
-    ("q_norm", "f32[L, QC]", "self_attn.q_norm.weight"),
-    ("k_norm", "f32[L, KC]", "self_attn.k_norm.weight"),
-    (
-        "attn_out_norm",
-        "f32[L, C]",
-        "post_attention_layernorm.weight",
-    ),
-    (
-        "mlp_out_norm",
-        "f32[L, C]",
-        "post_feedforward_layernorm.weight",
-    ),
-];
+/// The params of the norms, for [`super::table`].
+pub(super) const NORMS: &str = "
+q_norm        | f32[L, QC] | ones | model.layers.{}.self_attn.q_norm.weight
+k_norm        | f32[L, KC] | ones | model.layers.{}.self_attn.k_norm.weight
+attn_out_norm | f32[L, C]  | ones | model.layers.{}.post_attention_layernorm.weight
+mlp_out_norm  | f32[L, C]  | ones | model.layers.{}.post_feedforward_layernorm.weight
+";
 
 /// The loop of `forward` over the layers. `turn` ends the arguments of `attention`.
 pub(super) fn layers(lora: Option<&Lora>, turn: &str) -> String {

@@ -10,7 +10,10 @@
 //! only.
 
 use super::gemma3::{count, flag, positive};
-use super::{LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped};
+use super::table;
+use super::{
+    LORA_FN, Lora, NewOptions, ROPE_FNS, WeightFiles, adapted_block, comment, grouped, on_layers,
+};
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
 
@@ -273,39 +276,33 @@ fn write(c: &Config, o: &NewOptions) -> String {
     }
     s += "\n";
 
-    let std = "normal(0.02)";
-    let of = |layers: &str, w: &str| format!("\"model.layers.{{{layers}}}.{w}.weight\"");
     let (convs, attentions) = (c.list(true), c.list(false));
-    let layer = |w: &str| of("", w);
-    let conv = |w: &str| of(&convs, &format!("conv.{w}"));
-    let attn = |w: &str| of(&attentions, &format!("self_attn.{w}"));
-    let model = |w: &str| format!("\"model.{w}.weight\"");
-    let params: [(&str, &str, &str, String); 19] = [
-        ("wte", "f32[V, C]", std, model("embed_tokens")),
-        ("attn_norm", "f32[L, C]", "ones", layer("operator_norm")),
-        (
-            "attn_out_norm",
-            "f32[L, C]",
-            "ones",
-            layer("post_operator_norm"),
+    let params = on_layers(
+        table(
+            "
+wte           | f32[V, C]         | std  | model.embed_tokens.weight
+attn_norm     | f32[L, C]         | ones | model.layers.{}.operator_norm.weight
+attn_out_norm | f32[L, C]         | ones | model.layers.{}.post_operator_norm.weight
+mlp_norm      | f32[L, C]         | ones | model.layers.{}.ffn_norm.weight
+mlp_out_norm  | f32[L, C]         | ones | model.layers.{}.post_ffn_norm.weight
+gate_w        | f32[L, H, C]      | std  | model.layers.{}.feed_forward.w1.weight
+up_w          | f32[L, H, C]      | std  | model.layers.{}.feed_forward.w3.weight
+down_w        | f32[L, C, H]      | std  | model.layers.{}.feed_forward.w2.weight
+in_w          | f32[LC, 3 * C, C] | std  | model.layers.{convs}.conv.in_proj.weight
+conv          | f32[LC, C, 1, W]  | std  | model.layers.{convs}.conv.conv.weight
+out_w         | f32[LC, C, C]     | std  | model.layers.{convs}.conv.out_proj.weight
+q_w           | f32[LA, QC, C]    | std  | model.layers.{attentions}.self_attn.q_proj.weight
+k_w           | f32[LA, KC, C]    | std  | model.layers.{attentions}.self_attn.k_proj.weight
+v_w           | f32[LA, KC, C]    | std  | model.layers.{attentions}.self_attn.v_proj.weight
+q_norm        | f32[LA, HS]       | ones | model.layers.{attentions}.self_attn.q_norm.weight
+k_norm        | f32[LA, HS]       | ones | model.layers.{attentions}.self_attn.k_norm.weight
+head_gate_w   | f32[LA, NH, C]    | std  | model.layers.{attentions}.self_attn.gate_proj.weight
+o_w           | f32[LA, C, QC]    | std  | model.layers.{attentions}.self_attn.o_proj.weight
+norm_w        | f32[C]            | ones | model.embedding_norm.weight
+",
         ),
-        ("mlp_norm", "f32[L, C]", "ones", layer("ffn_norm")),
-        ("mlp_out_norm", "f32[L, C]", "ones", layer("post_ffn_norm")),
-        ("gate_w", "f32[L, H, C]", std, layer("feed_forward.w1")),
-        ("up_w", "f32[L, H, C]", std, layer("feed_forward.w3")),
-        ("down_w", "f32[L, C, H]", std, layer("feed_forward.w2")),
-        ("in_w", "f32[LC, 3 * C, C]", std, conv("in_proj")),
-        ("conv", "f32[LC, C, 1, W]", std, conv("conv")),
-        ("out_w", "f32[LC, C, C]", std, conv("out_proj")),
-        ("q_w", "f32[LA, QC, C]", std, attn("q_proj")),
-        ("k_w", "f32[LA, KC, C]", std, attn("k_proj")),
-        ("v_w", "f32[LA, KC, C]", std, attn("v_proj")),
-        ("q_norm", "f32[LA, HS]", "ones", attn("q_norm")),
-        ("k_norm", "f32[LA, HS]", "ones", attn("k_norm")),
-        ("head_gate_w", "f32[LA, NH, C]", std, attn("gate_proj")),
-        ("o_w", "f32[LA, C, QC]", std, attn("o_proj")),
-        ("norm_w", "f32[C]", "ones", model("embedding_norm")),
-    ];
+        &[("convs", &convs), ("attentions", &attentions)],
+    );
     s += &adapted_block("Lfm3", &params, &adapters);
 
     // Linear layer `t`, number `i`, on `x`.

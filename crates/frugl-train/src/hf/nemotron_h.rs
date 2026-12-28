@@ -13,6 +13,7 @@
 //! the shared experts.
 
 use super::gemma3::{count, flag, positive};
+use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -425,94 +426,62 @@ fn write(c: &Config, o: &NewOptions, lora: Option<&Lora>) -> String {
 }
 
 /// Each param, its type, how it starts and its tensor in the files.
-fn params(c: &Config) -> Vec<(&'static str, &'static str, &'static str, String)> {
-    let std = "normal(0.02)";
+fn params(c: &Config) -> Vec<Param> {
     let [mamba, attention, mlp, moe] =
-        [Kind::Mamba, Kind::Attention, Kind::Mlp, Kind::Moe].map(|k| {
-            let layers = list(c.of(k));
-            move |w: &str| format!("\"backbone.layers.{{{layers}}}.mixer.{w}\"")
-        });
-    let mut p = vec![
-        (
-            "wte",
-            "f32[V, C]",
-            std,
-            "\"backbone.embeddings.weight\"".into(),
+        [Kind::Mamba, Kind::Attention, Kind::Mlp, Kind::Moe].map(|k| list(c.of(k)));
+    let mut p = on_layers(
+        table(
+            "
+wte       | f32[V, C]              | std   | backbone.embeddings.weight
+norm_w    | f32[L, C]              | ones  | backbone.layers.{}.norm.weight
+in_w      | f32[LM, I + D + NM, C] | std   | backbone.layers.{mamba}.mixer.in_proj.weight
+conv_w    | f32[LM, D, 1, W]       | std   | backbone.layers.{mamba}.mixer.conv1d.weight
+conv_bias | f32[LM, D]             | zeros | backbone.layers.{mamba}.mixer.conv1d.bias
+dt_bias   | f32[LM, NM]            | ones  | backbone.layers.{mamba}.mixer.dt_bias
+alog_w    | f32[LM, NM]            | zeros | backbone.layers.{mamba}.mixer.A_log
+skip_w    | f32[LM, NM]            | ones  | backbone.layers.{mamba}.mixer.D
+gnorm_w   | f32[LM, I]             | ones  | backbone.layers.{mamba}.mixer.norm.weight
+out_w     | f32[LM, C, I]          | std   | backbone.layers.{mamba}.mixer.out_proj.weight
+q_w       | f32[LA, NH * HS, C]    | std   | backbone.layers.{attention}.mixer.q_proj.weight
+k_w       | f32[LA, NKV * HS, C]   | std   | backbone.layers.{attention}.mixer.k_proj.weight
+v_w       | f32[LA, NKV * HS, C]   | std   | backbone.layers.{attention}.mixer.v_proj.weight
+o_w       | f32[LA, C, NH * HS]    | std   | backbone.layers.{attention}.mixer.o_proj.weight
+",
         ),
-        (
-            "norm_w",
-            "f32[L, C]",
-            "ones",
-            "\"backbone.layers.{}.norm.weight\"".into(),
-        ),
-        (
-            "in_w",
-            "f32[LM, I + D + NM, C]",
-            std,
-            mamba("in_proj.weight"),
-        ),
-        ("conv_w", "f32[LM, D, 1, W]", std, mamba("conv1d.weight")),
-        ("conv_bias", "f32[LM, D]", "zeros", mamba("conv1d.bias")),
-        ("dt_bias", "f32[LM, NM]", "ones", mamba("dt_bias")),
-        ("alog_w", "f32[LM, NM]", "zeros", mamba("A_log")),
-        ("skip_w", "f32[LM, NM]", "ones", mamba("D")),
-        ("gnorm_w", "f32[LM, I]", "ones", mamba("norm.weight")),
-        ("out_w", "f32[LM, C, I]", std, mamba("out_proj.weight")),
-        (
-            "q_w",
-            "f32[LA, NH * HS, C]",
-            std,
-            attention("q_proj.weight"),
-        ),
-        (
-            "k_w",
-            "f32[LA, NKV * HS, C]",
-            std,
-            attention("k_proj.weight"),
-        ),
-        (
-            "v_w",
-            "f32[LA, NKV * HS, C]",
-            std,
-            attention("v_proj.weight"),
-        ),
-        (
-            "o_w",
-            "f32[LA, C, NH * HS]",
-            std,
-            attention("o_proj.weight"),
-        ),
-    ];
+        &[("mamba", &mamba), ("attention", &attention)],
+    );
     if c.n(Kind::Mlp) > 0 {
-        p.extend([
-            ("up_w", "f32[LF, H, C]", std, mlp("up_proj.weight")),
-            ("down_w", "f32[LF, C, H]", std, mlp("down_proj.weight")),
-        ]);
+        p.extend(on_layers(
+            table(
+                "
+up_w   | f32[LF, H, C] | std | backbone.layers.{mlp}.mixer.up_proj.weight
+down_w | f32[LF, C, H] | std | backbone.layers.{mlp}.mixer.down_proj.weight
+",
+            ),
+            &[("mlp", &mlp)],
+        ));
     }
     if c.moe.is_some() {
-        let expert = |w: &str| moe(&format!("experts.{{}}.{w}_proj.weight"));
-        let shared = |w: &str| moe(&format!("shared_experts.{w}_proj.weight"));
-        p.extend([
-            ("router_w", "f32[LE, E, C]", std, moe("gate.weight")),
-            (
-                "router_bias",
-                "f32[LE, E]",
-                "zeros",
-                moe("gate.e_score_correction_bias"),
+        p.extend(on_layers(
+            table(
+                "
+router_w | f32[LE, E, C] | std | backbone.layers.{moe}.mixer.gate.weight
+router_bias | f32[LE, E] | zeros | backbone.layers.{moe}.mixer.gate.e_score_correction_bias
+expert_up_w | f32[LE, E, EH, C] | std | backbone.layers.{moe}.mixer.experts.{}.up_proj.weight
+expert_down_w | f32[LE, E, C, EH] | std | backbone.layers.{moe}.mixer.experts.{}.down_proj.weight
+shared_up_w | f32[LE, SH, C] | std | backbone.layers.{moe}.mixer.shared_experts.up_proj.weight
+shared_down_w | f32[LE, C, SH] | std | backbone.layers.{moe}.mixer.shared_experts.down_proj.weight
+",
             ),
-            ("expert_up_w", "f32[LE, E, EH, C]", std, expert("up")),
-            ("expert_down_w", "f32[LE, E, C, EH]", std, expert("down")),
-            ("shared_up_w", "f32[LE, SH, C]", std, shared("up")),
-            ("shared_down_w", "f32[LE, C, SH]", std, shared("down")),
-        ]);
+            &[("moe", &moe)],
+        ));
     }
-    p.push((
-        "normf_w",
-        "f32[C]",
-        "ones",
-        "\"backbone.norm_f.weight\"".into(),
+    p.extend(table(
+        "
+normf_w | f32[C] | ones | backbone.norm_f.weight
+",
     ));
-    p.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+    p.extend(table(HEAD_PARAM));
     p
 }
 

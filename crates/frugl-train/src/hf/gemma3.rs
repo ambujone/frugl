@@ -16,6 +16,7 @@
 //! is linear RoPE scaling. Other RoPE scaling, logit soft-capping and
 //! bidirectional attention are refused.
 
+use super::{HEAD_PARAM, table};
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
     model_block, not_quantized, qk_norm_lines, refused, train_block, usage,
@@ -398,82 +399,27 @@ fn write(c: &Config, o: &NewOptions) -> String {
 
     // The norms start at 0, since they scale by 1 + w. The other
     // initializers are those of transformers.
-    let std = "normal(0.02)";
-    let layer = |w: &str| format!("\"model.layers.{{}}.{w}\"");
-    let mut params: Vec<(&str, &str, &str, String)> = vec![
-        (
-            "wte",
-            "f32[V, C]",
-            std,
-            "\"model.embed_tokens.weight\"".into(),
-        ),
-        (
-            "attn_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("input_layernorm.weight"),
-        ),
-        (
-            "q_w",
-            "f32[L, QC, C]",
-            std,
-            layer("self_attn.q_proj.weight"),
-        ),
-        (
-            "k_w",
-            "f32[L, KC, C]",
-            std,
-            layer("self_attn.k_proj.weight"),
-        ),
-        (
-            "v_w",
-            "f32[L, KC, C]",
-            std,
-            layer("self_attn.v_proj.weight"),
-        ),
-        (
-            "q_norm",
-            "f32[L, HS]",
-            "zeros",
-            layer("self_attn.q_norm.weight"),
-        ),
-        (
-            "k_norm",
-            "f32[L, HS]",
-            "zeros",
-            layer("self_attn.k_norm.weight"),
-        ),
-        (
-            "o_w",
-            "f32[L, C, QC]",
-            std,
-            layer("self_attn.o_proj.weight"),
-        ),
-        (
-            "attn_out_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("post_attention_layernorm.weight"),
-        ),
-        (
-            "mlp_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("pre_feedforward_layernorm.weight"),
-        ),
-        ("gate_w", "f32[L, H, C]", std, layer("mlp.gate_proj.weight")),
-        ("up_w", "f32[L, H, C]", std, layer("mlp.up_proj.weight")),
-        ("down_w", "f32[L, C, H]", std, layer("mlp.down_proj.weight")),
-        (
-            "mlp_out_norm",
-            "f32[L, C]",
-            "zeros",
-            layer("post_feedforward_layernorm.weight"),
-        ),
-        ("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()),
-    ];
+    let mut params = table(
+        "
+wte           | f32[V, C]     | std   | model.embed_tokens.weight
+attn_norm     | f32[L, C]     | zeros | model.layers.{}.input_layernorm.weight
+q_w           | f32[L, QC, C] | std   | model.layers.{}.self_attn.q_proj.weight
+k_w           | f32[L, KC, C] | std   | model.layers.{}.self_attn.k_proj.weight
+v_w           | f32[L, KC, C] | std   | model.layers.{}.self_attn.v_proj.weight
+q_norm        | f32[L, HS]    | zeros | model.layers.{}.self_attn.q_norm.weight
+k_norm        | f32[L, HS]    | zeros | model.layers.{}.self_attn.k_norm.weight
+o_w           | f32[L, C, QC] | std   | model.layers.{}.self_attn.o_proj.weight
+attn_out_norm | f32[L, C]     | zeros | model.layers.{}.post_attention_layernorm.weight
+mlp_norm      | f32[L, C]     | zeros | model.layers.{}.pre_feedforward_layernorm.weight
+gate_w        | f32[L, H, C]  | std   | model.layers.{}.mlp.gate_proj.weight
+up_w          | f32[L, H, C]  | std   | model.layers.{}.mlp.up_proj.weight
+down_w        | f32[L, C, H]  | std   | model.layers.{}.mlp.down_proj.weight
+mlp_out_norm  | f32[L, C]     | zeros | model.layers.{}.post_feedforward_layernorm.weight
+norm_w        | f32[C]        | zeros | model.norm.weight
+",
+    );
     if !c.tied {
-        params.push(("lm_head", "f32[V, C]", std, "\"lm_head.weight\"".into()));
+        params.extend(table(HEAD_PARAM));
     }
     s += &model_block("Gemma3", &params, lora, false);
 

@@ -9,7 +9,7 @@
 //! so the program multiplies by them without `.T`.
 
 use super::gemma3::{count, flag, positive};
-use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped};
+use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, table};
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
 use crate::safetensors::TensorInfo;
@@ -177,43 +177,26 @@ fn write(c: &Config, o: &NewOptions, lora: Option<&Lora>) -> String {
     }
     s += "\n";
 
-    let (std, all) = ("normal(0.02)", "\"transformer.");
-    let mut params: Vec<(String, String, &str, String)> = vec![
-        ("wte".into(), "f32[V, C]".into(), std, format!("\"{WTE}\"")),
-        (
-            "wpe".into(),
-            "f32[P, C]".into(),
-            std,
-            format!("{all}wpe.weight\""),
-        ),
-    ];
-    for (_, name, module, i, out) in linears {
-        let from = |what: &str| format!("{all}h.{{}}.{module}.{what}\"");
-        params.push((
-            format!("{name}_w"),
-            format!("f32[L, {i}, {out}]"),
-            std,
-            from("weight"),
-        ));
-        params.push((
-            format!("{name}_b"),
-            format!("f32[L, {out}]"),
-            "zeros",
-            from("bias"),
-        ));
-    }
-    for (name, module, ty) in [
-        ("ln1", "h.{}.ln_1", "f32[L, C]"),
-        ("ln2", "h.{}.ln_2", "f32[L, C]"),
-        ("ln_f", "ln_f", "f32[C]"),
-    ] {
-        let from = |what: &str| format!("{all}{module}.{what}\"");
-        params.push((format!("{name}_w"), ty.into(), "ones", from("weight")));
-        params.push((format!("{name}_b"), ty.into(), "zeros", from("bias")));
-    }
-    let params: Vec<(&str, &str, &str, String)> = (params.iter())
-        .map(|p| (&p.0[..], &p.1[..], p.2, p.3.clone()))
-        .collect();
+    let params = table(
+        "
+wte    | f32[V, C]      | std   | transformer.wte.weight
+wpe    | f32[P, C]      | std   | transformer.wpe.weight
+qkv_w  | f32[L, C, QKV] | std   | transformer.h.{}.attn.c_attn.weight
+qkv_b  | f32[L, QKV]    | zeros | transformer.h.{}.attn.c_attn.bias
+o_w    | f32[L, C, C]   | std   | transformer.h.{}.attn.c_proj.weight
+o_b    | f32[L, C]      | zeros | transformer.h.{}.attn.c_proj.bias
+up_w   | f32[L, C, H]   | std   | transformer.h.{}.mlp.c_fc.weight
+up_b   | f32[L, H]      | zeros | transformer.h.{}.mlp.c_fc.bias
+down_w | f32[L, H, C]   | std   | transformer.h.{}.mlp.c_proj.weight
+down_b | f32[L, C]      | zeros | transformer.h.{}.mlp.c_proj.bias
+ln1_w  | f32[L, C]      | ones  | transformer.h.{}.ln_1.weight
+ln1_b  | f32[L, C]      | zeros | transformer.h.{}.ln_1.bias
+ln2_w  | f32[L, C]      | ones  | transformer.h.{}.ln_2.weight
+ln2_b  | f32[L, C]      | zeros | transformer.h.{}.ln_2.bias
+ln_f_w | f32[C]         | ones  | transformer.ln_f.weight
+ln_f_b | f32[C]         | zeros | transformer.ln_f.bias
+",
+    );
     s += &adapted_block("GPT2", &params, &adapted);
 
     // Linear layer `t` of layer l on `x`.
