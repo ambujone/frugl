@@ -20,7 +20,7 @@
 //! layers with those sizes.
 
 use super::gemma3::{count, fixed, flag, full_layers, only, positive, zero};
-use super::{HEAD_PARAM, Param, adapted_linear, multiple, on_layers, pairs, table};
+use super::{Adapted, HEAD_PARAM, Param, adapted_linear, multiple, on_layers, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
     grouped, lora_consts, lora_rate,
@@ -48,10 +48,6 @@ fn arch(config: &Json) -> Option<&'static str> {
         _ => None,
     }
 }
-
-/// A linear layer with LoRA: its name, the program's number of them and its
-/// sizes of input and output.
-type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 /// What the program needs from a config.
 #[derive(Debug)]

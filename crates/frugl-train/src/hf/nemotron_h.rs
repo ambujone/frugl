@@ -14,7 +14,8 @@
 
 use super::gemma3::{count, fixed, flag, only, positive};
 use super::{
-    HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, multiple, on_layers, table,
+    Adapted, HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, multiple,
+    on_layers, table,
 };
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
@@ -233,10 +234,6 @@ fn read(j: &Json) -> Result<Config, String> {
         eps: positive(j, "", "layer_norm_epsilon", 1e-5)?,
     })
 }
-
-/// A linear layer with LoRA: its name, the program's number of them and its
-/// sizes of input and output.
-type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 impl Config {
     /// The layers of `kind`.

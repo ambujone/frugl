@@ -274,7 +274,7 @@ fn pairs(what: &str, n: u64) -> Result<(), String> {
 
 /// The linear layer `t` of layer `l` on `x`, with its LoRA update if `adapters`,
 /// as [`adapted_block`] takes them, have it.
-fn adapted_linear(adapters: &[(&str, &str, &str, &str)], t: &str, x: &str, l: &str) -> String {
+fn adapted_linear(adapters: &[Adapted], t: &str, x: &str, l: &str) -> String {
     let update = match adapters.iter().any(|a| a.0 == t) {
         true => format!(" + lora({x}, m.{t}_lora_a[{l}], m.{t}_lora_b[{l}])"),
         false => String::new(),
@@ -406,10 +406,13 @@ fn model_block(m: &str, params: &[Param], lora: Option<&Lora>, moe: bool) -> Str
     adapted_block(m, params, &adapted.chain(head).collect::<Vec<_>>())
 }
 
-/// As [`model_block`] with LoRA on the linear layers `adapted`: the name of
-/// each, the program's number of them, empty for a layer that the model has
-/// once, and their sizes of input and output.
-fn adapted_block(m: &str, params: &[Param], adapted: &[(&str, &str, &str, &str)]) -> String {
+/// A linear layer that LoRA adapts: its name, the program's number of them,
+/// empty for a layer that the model has once, and their sizes of input and
+/// output.
+type Adapted = (&'static str, &'static str, &'static str, &'static str);
+
+/// As [`model_block`] with LoRA on the linear layers `adapted`.
+fn adapted_block(m: &str, params: &[Param], adapted: &[Adapted]) -> String {
     let mut adapters = Vec::new();
     for (t, l, i, o) in adapted {
         let l = if l.is_empty() { "" } else { &format!("{l}, ") };

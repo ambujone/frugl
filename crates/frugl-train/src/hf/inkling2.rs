@@ -23,7 +23,9 @@
 //! other names for them.
 
 use super::gemma3::{count, fixed, flag, only, positive, zero};
-use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, multiple};
+use super::{
+    Adapted, LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, grouped, multiple,
+};
 use super::{Param, on_layers, table};
 use super::{list, lora_consts, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
@@ -285,7 +287,7 @@ impl Config {
 }
 
 /// The linear layers that LoRA on `lora`'s targets adapts.
-fn adapted(lora: &Lora) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+fn adapted(lora: &Lora) -> Vec<Adapted> {
     let all = super::LINEAR.into_iter().filter(|l| lora.adapts(l.0));
     all.map(|(t, i, o)| (t, "L", i, o)).collect()
 }
