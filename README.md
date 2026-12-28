@@ -1,6 +1,6 @@
 # <img src="docs/favicon.svg" height="48" align="absmiddle" alt=""> frugl
 
-### Build an LLM that you own
+### Build an AI that you own
 
 **Run Qwen4 with 35 billion parameters on one 16 GB GPU at 36 tokens a second.** frugl is a
 programming language and compiler for training and running LLMs. It writes C, CUDA and Metal
@@ -9,7 +9,7 @@ a model your work and it answers on your computer. No bill comes for a call.
 [See the test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass)
 or [copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu).
 
-**Teach your own LLM in 4 to 6 minutes on a Mac.** It learns to sort customer reviews from 60
+**Teach your own AI in 4 to 6 minutes on a Mac.** It learns to sort customer reviews from 60
 examples. Then it sorts your list with one text on each line of `new.txt`:
 
 ```
