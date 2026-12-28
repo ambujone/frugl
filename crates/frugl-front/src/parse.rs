@@ -516,17 +516,26 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// Passes on what was read from token `from` on. After an error a parser
-    /// that goes on skips the rest of the statement.
-    fn or_skip<T>(
+    /// What `read` reads up to the `}`, without the parts with an error.
+    fn body<T>(
         &mut self,
-        from: usize,
-        read: Result<T, Diagnostic>,
-    ) -> Result<Option<T>, Diagnostic> {
-        let d = match read {
-            Ok(v) => return Ok(Some(v)),
-            Err(d) => d,
-        };
+        read: impl Fn(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<Vec<T>, Diagnostic> {
+        let mut all = Vec::new();
+        while !self.unclosed() && !self.eat("}") {
+            let from = self.pos;
+            self.parts = 0;
+            match read(self) {
+                Ok(v) => all.push(v),
+                Err(d) => self.skip(from, d)?,
+            }
+        }
+        Ok(all)
+    }
+
+    /// After the error `d` in what starts at token `from`, a parser that goes
+    /// on skips the rest of the statement.
+    fn skip(&mut self, from: usize, d: Diagnostic) -> Result<(), Diagnostic> {
         let Some(errors) = &mut self.errors else {
             return Err(d);
         };
@@ -541,17 +550,17 @@ impl<'a> Parser<'a> {
                     "for" => ident && matches!(self.peek_at(2), Tok::Ident(i) if i == "in"),
                     _ => self.at_item(),
                 },
-                Tok::Eof => return Ok(None),
+                Tok::Eof => return Ok(()),
                 _ => false,
             };
             if starts && self.pos > from && depth == 0 || depth == 0 && self.is("}") {
-                return Ok(None);
+                return Ok(());
             }
             match self.bump().tok {
                 Tok::Punct("{") => depth += 1,
-                Tok::Punct("}") if depth == 1 => return Ok(None),
+                Tok::Punct("}") if depth == 1 => return Ok(()),
                 Tok::Punct("}") => depth -= 1,
-                Tok::Punct(";") if depth == 0 => return Ok(None),
+                Tok::Punct(";") if depth == 0 => return Ok(()),
                 _ => {}
             }
         }
@@ -901,9 +910,11 @@ impl<'a> Parser<'a> {
             }
             _ => return self.unexpected(ITEM),
         };
+        if ITEMS.contains(&kw.as_str()) {
+            self.bump();
+        }
         match kw.as_str() {
             "const" => {
-                self.bump();
                 let name = self.binder()?;
                 if self.is(":") {
                     let msg = format!(
@@ -918,7 +929,6 @@ impl<'a> Parser<'a> {
                 Ok(Item::Const(ConstDecl { name, value }))
             }
             "model" => {
-                self.bump();
                 let name = self.ident()?;
                 if self.is("(") {
                     let msg = format!(
@@ -928,27 +938,12 @@ impl<'a> Parser<'a> {
                     return Err(Diagnostic::new(self.span(), msg));
                 }
                 self.expect("{")?;
-                let mut params = Vec::new();
-                while !self.unclosed() && !self.eat("}") {
-                    let from = self.pos;
-                    self.parts = 0;
-                    let param = self.param();
-                    params.extend(self.or_skip(from, param)?);
-                }
+                let params = self.body(Self::param)?;
                 Ok(Item::Model(ModelDecl { name, params }))
             }
-            "fn" => {
-                self.bump();
-                self.function().map(Item::Fn)
-            }
-            "optimizer" => {
-                self.bump();
-                self.optimizer().map(Item::Optimizer)
-            }
-            "train" => {
-                self.bump();
-                self.train().map(Item::Train)
-            }
+            "fn" => self.function().map(Item::Fn),
+            "optimizer" => self.optimizer().map(Item::Optimizer),
+            "train" => self.train().map(Item::Train),
             _ => {
                 let next = self.peek_at(1);
                 let hint = match (kw.as_str(), next) {
@@ -1174,13 +1169,7 @@ impl<'a> Parser<'a> {
     fn train(&mut self) -> Result<TrainDecl, Diagnostic> {
         let name = self.ident()?;
         self.expect("{")?;
-        let mut clauses = Vec::new();
-        while !self.unclosed() && !self.eat("}") {
-            let from = self.pos;
-            self.parts = 0;
-            let clause = self.clause();
-            clauses.extend(self.or_skip(from, clause)?);
-        }
+        let clauses = self.body(Self::clause)?;
         Ok(TrainDecl { name, clauses })
     }
 
@@ -1398,13 +1387,7 @@ impl<'a> Parser<'a> {
             return Err(Diagnostic::new(lo, "too many blocks in each other"));
         }
         self.blocks += 1;
-        let mut stmts = Vec::new();
-        while !self.unclosed() && !self.eat("}") {
-            let from = self.pos;
-            self.parts = 0;
-            let stmt = self.nested(Parser::stmt);
-            stmts.extend(self.or_skip(from, stmt)?);
-        }
+        let stmts = self.body(|p| p.nested(Parser::stmt))?;
         self.blocks -= 1;
         Ok(Block {
             stmts,
