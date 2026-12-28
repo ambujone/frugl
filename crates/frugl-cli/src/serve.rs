@@ -846,7 +846,7 @@ fn accept(
         }
         held = room.take(room::body(length), Some(TIMEOUT)).map(Arc::new);
         // It holds the room, so it has to come at 1 MiB a second or faster.
-        end.set(Instant::now() + TIMEOUT + Duration::from_secs(length as u64 >> 20));
+        end.set(Instant::now() + HEADERS + Duration::from_secs(length as u64 >> 20));
         match held {
             Some(_) => Ok(()),
             None => Err(HttpError::new(503, BUSY.into())),
@@ -2191,7 +2191,7 @@ fn prepare<'m>(
         lead: Lead::new(model.template.lead()),
         text: StopText {
             calls: (!r.tools.is_empty())
-                .then(|| (model.template.clone(), r.tools.clone())),
+                .then(|| (model.template.clone(), std::mem::take(&mut r.tools))),
             ..StopText::new(std::mem::take(&mut r.stop))
         },
         shown: StopText::of_line(calls_start),
@@ -2391,7 +2391,9 @@ impl Call<'_> {
     /// Answers with the error `e` that ended the reply.
     fn fail(mut self, e: String) {
         eprintln!("request {}: error: {e}", self.n);
-        self.refuse(ApiError::new(500, e));
+        // The schema of the client can be too much, and to ask again is no use.
+        let status = if e == Guide::FULL { 400 } else { 500 };
+        self.refuse(ApiError::new(status, e));
     }
 
     /// Sends the error `e` in place of the rest of the reply.
@@ -2434,7 +2436,7 @@ impl Call<'_> {
         let json = said.is_some() && r.shape.schema.is_some();
         let tools = match json && !text.text.starts_with("<tool_call>") {
             true => &[][..],
-            false => &r.tools[..],
+            false => text.calls.as_ref().map_or(&[][..], |c| &c.1),
         };
         let (content_text, calls) = reply_of(self.model.template, &text.text, tools, said, cut);
         // A call that the context has no room for. An agent that knows sums the
