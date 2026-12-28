@@ -2,6 +2,7 @@
 //! from, those that it only reads and where training is not what the model
 //! reads in chat.
 
+use crate::app::escape;
 use crate::program::{self, program_dir};
 use crate::{file_error, hub, shell_arg};
 use frugl_front::Module;
@@ -257,20 +258,12 @@ fn report(model: &ChatModel, look: &Look, at: usize, color: bool) -> String {
     s
 }
 
-fn escaped(text: &str) -> String {
-    let text = text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    text.replace('"', "&quot;")
-}
-
 /// `text` with each part between backticks as code.
 fn prose(text: &str) -> String {
     let parts = text.split('`').enumerate();
     let parts = parts.map(|(i, t)| match i % 2 {
-        0 => escaped(t),
-        _ => format!("<code>{}</code>", escaped(t)),
+        0 => escape(t),
+        _ => format!("<code>{}</code>", escape(t)),
     });
     parts.collect()
 }
@@ -304,8 +297,8 @@ fn page(model: &ChatModel, look: &Look, at: usize) -> String {
         views.push('\n');
         for (text, learned) in runs(model, view) {
             match learned {
-                true => _ = write!(views, "<b>{}</b>", escaped(&text)),
-                false => views += &escaped(&text),
+                true => _ = write!(views, "<b>{}</b>", escape(&text)),
+                false => views += &escape(&text),
             }
         }
         views += "</pre>\n";

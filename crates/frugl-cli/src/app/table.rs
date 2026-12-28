@@ -109,7 +109,7 @@ fn page(name: &str, table: Result<Table, Stop>) -> Result<(String, String), Stri
 }
 
 /// `text` as text of a page, which a mail cannot turn into anything else.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     (text.replace('&', "&amp;").replace('<', "&lt;"))
         .replace('>', "&gt;")
         .replace('"', "&quot;")
