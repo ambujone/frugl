@@ -13178,7 +13178,11 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     let none = "some.csv has 0 of the 48 rows that one learned and 0 of the 12 that it kept back.";
     assert!(e.contains(none), "{e}");
     let e = err(&csv, &[&args("four")[..], &["--last", "model"]].concat());
-    assert!(e.contains("model/train.jsonl is not there"), "{e}");
+    let there = Path::new("model").join("train.jsonl");
+    assert!(
+        e.contains(&format!("{} is not there", there.display())),
+        "{e}"
+    );
     let e = err(&csv, &["--job", "tiny", "-o", "four", "--last", "one"]);
     assert!(e.contains("--job tiny learns every row"), "{e}");
     assert!(!dir.join("four").exists());
@@ -13192,7 +13196,11 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     stdout(run(&["train", "two", "--steps", "1", "--no-check"]));
     let out = score(&["--last", "one"]);
     let e = String::from_utf8(out.stderr).unwrap();
-    assert!(e.contains("one/learned.safetensors is not there"), "{e}");
+    let there = Path::new("one").join("learned.safetensors");
+    assert!(
+        e.contains(&format!("{} is not there", there.display())),
+        "{e}"
+    );
     let out = score(&["--last", "one", "--wrong", "5"]);
     let e = String::from_utf8(out.stderr).unwrap();
     assert!(e.contains("--last compares two versions"), "{e}");
