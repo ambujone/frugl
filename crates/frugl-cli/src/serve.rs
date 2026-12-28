@@ -1505,6 +1505,28 @@ fn flag(v: Option<&Json>, name: &'static str) -> Result<bool, ApiError> {
     }
 }
 
+/// The tool `t` of a request as a chat template takes it, in the form of
+/// OpenAI's API, called `name`.
+fn function_of(t: &Json, name: &str, parameters: Option<Json>) -> String {
+    let text = |s: &str| Json::Str(s.into());
+    let mut function = vec![("name".to_string(), text(name))];
+    if let Some(about) = t.get("description") {
+        function.push(("description".into(), about.clone()));
+    }
+    if let Some(parameters) = parameters {
+        function.push(("parameters".into(), parameters));
+    }
+    if t.get("strict") == Some(&Json::Bool(true)) {
+        function.push(("strict".into(), Json::Bool(true)));
+    }
+    let function = Json::Obj(function);
+    Json::Obj(vec![
+        ("type".into(), text("function")),
+        ("function".into(), function),
+    ])
+    .tojson()
+}
+
 fn no_tools(param: &'static str) -> ApiError {
     ApiError::new(
         400,

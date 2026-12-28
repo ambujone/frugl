@@ -8,7 +8,8 @@
 //! where it came and never at the start.
 
 use super::{
-    Accepts, Api, ApiError, ChatRequest, Members, bad, flag, no_tools, now, object, unread,
+    Accepts, Api, ApiError, ChatRequest, Members, bad, flag, function_of, no_tools, now, object,
+    unread,
 };
 use crate::pictures;
 use frugl_train::json::{Json, quote, start_of};
@@ -300,21 +301,10 @@ fn tool(t: &Json, odd: &mut Vec<String>) -> Result<Tool, String> {
         "type",
     ];
     odd.extend(unread(t, &known, "tools."));
-    let mut function = vec![("name".to_string(), Json::Str(name.clone()))];
-    if let Some(text) = t.get("description") {
-        function.push(("description".into(), text.clone()));
-    }
-    function.push(("parameters".into(), schema.clone()));
-    if t.get("strict") == Some(&Json::Bool(true)) {
-        function.push(("strict".into(), Json::Bool(true)));
-    }
-    let json = Json::Obj(vec![
-        ("type".into(), Json::Str("function".into())),
-        ("function".into(), Json::Obj(function)),
-    ]);
+    let json = function_of(t, &name, Some(schema.clone()));
     Ok(Tool {
         name,
-        json: json.tojson(),
+        json,
         deferred: t.get("defer_loading") == Some(&Json::Bool(true)),
         loaded: false,
     })

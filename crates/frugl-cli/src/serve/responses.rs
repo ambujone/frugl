@@ -6,8 +6,8 @@
 //! `input`, as these clients send it.
 
 use super::{
-    Accepts, Api, ApiError, ChatRequest, Members, bad, flag, no_tools, now, object, picture_of,
-    schema_of, unread,
+    Accepts, Api, ApiError, ChatRequest, Members, bad, flag, function_of, no_tools, now, object,
+    picture_of, schema_of, unread,
 };
 use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
@@ -254,21 +254,7 @@ fn add_tool(
         ));
     }
     let known = known_as(namespace, name);
-    let mut function = vec![("name".to_string(), text(&known))];
-    if let Some(about) = t.get("description") {
-        function.push(("description".into(), about.clone()));
-    }
-    if let Some(parameters) = parameters {
-        function.push(("parameters".into(), parameters));
-    }
-    if t.get("strict") == Some(&Json::Bool(true)) {
-        function.push(("strict".into(), Json::Bool(true)));
-    }
-    let tool = Json::Obj(vec![
-        ("type".into(), text("function")),
-        ("function".into(), Json::Obj(function)),
-    ]);
-    tools.push(tool.tojson());
+    tools.push(function_of(t, &known, parameters));
     let named = Named {
         name: name.into(),
         namespace: namespace.map(str::to_string),
