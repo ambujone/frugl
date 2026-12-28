@@ -44,18 +44,8 @@ pub const MATH: [&str; 9] = [
 
 /// Elementwise math builtins, which apply to numbers and float tensors.
 pub fn math_fn(name: &str) -> Option<UnaryOp> {
-    Some(match name {
-        "exp" => UnaryOp::Exp,
-        "log" => UnaryOp::Log,
-        "sqrt" => UnaryOp::Sqrt,
-        "rsqrt" => UnaryOp::Rsqrt,
-        "recip" => UnaryOp::Recip,
-        "tanh" => UnaryOp::Tanh,
-        "abs" => UnaryOp::Abs,
-        "sin" => UnaryOp::Sin,
-        "cos" => UnaryOp::Cos,
-        _ => return None,
-    })
+    // `neg` is written `-x`.
+    UnaryOp::from_name(name).filter(|op| *op != UnaryOp::Neg)
 }
 
 pub fn fold_unary(op: UnaryOp, x: Num) -> Num {
