@@ -231,24 +231,17 @@
 },
 {
   "id": "ollama-t4-second",
-  "what": "text generation at a context of 4096 with replies of 200 tokens. q4_again is a second round.",
+  "what": "text generation at a context of 4096 with replies of 200 tokens.",
   "machine": "Tesla T4", "date": "by 2026-12-12",
   "versions": {"frugl": "not noted", "Ollama": "0.40.22"},
   "how": "In turns, the same prompt with thinking off, from the first token to the last, medians of the 3 replies after the first.",
   "values": {
-    "q4": "239.4 tokens/s", "ollama_q4": "224.6 tokens/s", "q4_again": "235.6 tokens/s", "ollama_q4_again": "223.6 tokens/s",
-    "q8": "174.4 tokens/s", "ollama_q8": "189.7 tokens/s", "bf16": "148.6 tokens/s", "ollama_f16": "110.4 tokens/s",
+    "q4": "239.4 tokens/s", "q8": "174.4 tokens/s", "ollama_q8": "189.7 tokens/s", "bf16": "148.6 tokens/s",
     "llama_q4": "179.1 tokens/s", "ollama_llama_q4": "190.0 tokens/s"
   },
   "pages": {
     "docs/benchmarks.md": ["in q8 ({ollama_q8} against {q8})", "Llama 3.2 1B in q4 ({ollama_llama_q4} against {llama_q4})"],
-    "docs/guide.md": [
-      "| Qwen3-0.6B, q4 against Q4_K_M | {q4} | {ollama_q4} |",
-      "| the same, a second round | {q4_again} | {ollama_q4_again} |",
-      "| Qwen3-0.6B, q8 against Q8_0 | {q8} | {ollama_q8} |",
-      "| Qwen3-0.6B, bf16 against F16 | {bf16} | {ollama_f16} |",
-      "| Llama 3.2 1B, q4 against Q4_K_M | {llama_q4} | {ollama_llama_q4} |"
-    ]
+    "docs/guide.md": ["wrote {q4} tokens per second with q4 weights, {q8} with q8 and {bf16} with bf16 on a Tesla T4"]
   }
 },
 {
@@ -304,7 +297,7 @@
       "would need {planned_f32} GiB. frugl planned it in {planned} GiB"
     ],
     "docs/guide.md": [
-      "With bf16 activations and int8 optimizer state it fits in {planned} GiB. This run is from before frugl 0.5.10, when the step planned {planned_f32} GiB in float32. It used the program above",
+      "With bf16 activations and int8 optimizer state it fits in {planned} GiB. The run in the README is from before frugl 0.5.10, when the step planned {planned_f32} GiB in float32.",
       "took {step} seconds each on an M4 with 2 threads and the process peaked at {peak} GB",
       "The {planned} GiB plan of Llama 3.2 1B",
       "There a step takes {step} s"
@@ -464,7 +457,7 @@
   "pages": {
     "README.md": ["It downloads {smollm2} MB", "SmolLM2-135M-Instruct ({smollm2} MB)"],
     "docs/train-on-your-spreadsheet.md": ["SmolLM2-135M-Instruct ({smollm2} MB)"],
-    "docs/guide.md": ["RoPE with base 1000000, no biases and an LM head tied to the embedding. There is no example program: `frugl new` writes one from the model's `config.json`. Download the config, the weights ({qwen3} GB)"],
+    "docs/guide.md": ["has 596,049,920 params. Talk to it. The weights are {qwen3} GB"],
     "docs/skills/frugl/SKILL.md": ["download it once ({smollm2} MB)", "It downloads {qwen3} GB, so ask first"],
     "examples/jobs/README.md": ["downloads the model ({qwen3} GB)"]
   }

@@ -19,6 +19,9 @@
 | train a model that came out today | [Add a model in an evening](add-a-model.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](#teach-a-model-facts-from-your-own-text) |
+| go on with a training that stopped | [Checkpoints](#checkpoints-and-sampling) |
+| merge a LoRA into the model for Hugging Face | [LoRA](#lora) |
+| write with or train any model on Hugging Face | [Other Llama-family models](#other-llama-family-models) |
 | know if your model learned something | [Did it learn?](#did-it-learn) |
 | find out why the loss is NaN | [When the loss turns NaN](#when-the-loss-turns-nan) |
 | use your OpenAI fine-tuning file | [You have an OpenAI fine-tuning file](#you-have-an-openai-fine-tuning-file) |
@@ -170,8 +173,8 @@ python3 -m venv ~/.frugl-cuda
 
 NVIDIA says that CUDA works in WSL 2 with GeForce and RTX cards. Install the
 NVIDIA driver in Windows only, as
-[its guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows, and
-the [CUDA](#cuda) compiler in Ubuntu. We
+[its guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows. The lines above
+install the rest in Ubuntu. [CUDA](#cuda) has the details. We
 have not tested frugl on an NVIDIA card in WSL yet.
 
 ### From source
@@ -747,7 +750,6 @@ with `--portable-gemm`. There are no other dependencies.
 ```
 frugl check docs/compiler/mlp.fgir
 frugl check examples/gpt2-124m/gpt2.frugl
-frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl
 frugl fmt examples/tiny/tiny.frugl
 frugl lower examples/tiny/tiny.frugl
 frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
@@ -1590,36 +1592,13 @@ the downloaded file gives back every tensor bit for bit.
 
 ## SmolLM2-135M from Hugging Face
 
-[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) is a
-Llama-family model with 134,515,008 params: 30 layers, 576 channels, 9 query
-heads over 3 key/value heads, RMSNorm, SwiGLU and RoPE. frugl reads the
-model's own files, with no conversion step. Download the weights (269 MB), the
-config and the tokenizer, let `frugl new` write the model as a program and
-continue a prompt:
+**You go from a model on Hugging Face to a program of about 110 lines that you can read, run and change.**
+[SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) has 134,515,008 params and is a download of
+269 MB. frugl reads the model's own files:
 
 ```
 curl -fL --create-dirs -o "smollm2/#1" "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/{config.json,model.safetensors,tokenizer.json}"
 frugl new smollm2/config.json -o smollm2/smollm2.frugl
-frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer smollm2/tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 60 --seed 1
-```
-
-One run wrote:
-
-> Once upon a time, there was a little dragon who lived in the forest. One
-> day, the dragon decided to build a massive tower out of mud to make it
-> easier to carry. But first, she needed some special tools and materials.
-> She carefully chose wood to make the tower stronger and more durable.
-
-The first run compiles the model with `cc`, which took about 70 seconds
-on an M4 with other jobs running, and up to 3.5 minutes when the machine
-was busy. After that the 60 tokens take under a second and the process
-peaks at 371 MB. `--backend interp` needs no compiler and no wait: it wrote 8
-tokens in 32 seconds. The program is about 110 lines and sets the context to
-128 tokens with `T`.
-
-At temperature 0 you get the same text each time:
-
-```
 frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer smollm2/tokenizer.json --prompt "The largest planet in the solar system is" --temperature 0 --tokens 12
 ```
 
@@ -1627,45 +1606,21 @@ frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer 
 The largest planet in the solar system is Jupiter. It is the largest planet in the solar system and
 ```
 
-In this run compiling took about 15 seconds on an M4 with other jobs running.
+At temperature 0 you get the same text each time. The first run compiles the model, which took 15 to 70 seconds
+on an M4 and up to 3.5 minutes when it was busy. After that 60 tokens take under a second. `--backend interp`
+needs no compiler. It wrote 8 tokens in 32 seconds. The program reads and writes up to 128 tokens. `T` in it sets that number.
 
-Give `--prompt` more than once to generate several texts at once:
+Give `--prompt` more than once to write several texts at once:
 
 ```sh
 frugl sample smollm2/smollm2.frugl --load smollm2/model.safetensors --tokenizer smollm2/tokenizer.json --temperature 0 --tokens 40 --prompt "The capital of France is" --prompt "Once upon a time, there was a little dragon who"
 ```
 
-Each prompt gets a row of the model with its own KV cache, and every
-step reads the weights once for all the rows. The prompts can have
-different lengths, and a row that reaches an end token stops while the
-others go on. The texts are printed in the order of the prompts with a
-line `---` between them. Text `k` draws with seed `--seed + k`, so the
-same prompt given 8 times gives 8 different samples at a temperature
-above 0. With `--portable-gemm` each text has the same tokens as when it
-is generated alone. `--rows N` sets how many rows run at once (default:
-one for each prompt, at most 16), and the KV cache takes `N` times the
-memory. A row ends when its context is full. A model with a recurrent state,
-such as [Qwen 3.5](#qwen-35), and [Inkling-2-Mini](#inkling-2-mini) sample one text after another instead.
-
-On a fanless M4 MacBook Air, SmolLM2-135M with bf16 weights and a context
-of 256 generated this many tokens per second in all, greedy, 128 tokens
-for each prompt after the prompts were read (median of 3 runs):
-
-| rows | Metal | CPU |
-|---|---|---|
-| one text, as before | 257 | 183 |
-| 4 | 675 | 284 |
-| 8 | 517 | 295 |
-| 16 | 739 | 612 |
-
-The matmul kernels for a few rows are not tuned for rows yet, which is
-why 8 rows gain less than 4 on Metal.
-
-Each param of the program names its tensor in `model.safetensors`, as in
-`from "model.layers.{}.self_attn.q_proj.weight"`. The
-[language reference](language.md#models) describes these names. The file
-holds bf16 values. Sampling keeps them in bf16, and training reads them
-as f32.
+The texts come in the order of the prompts with a line `---` between them. Text `k` draws with seed
+`--seed + k`, so the same prompt given 8 times gives 8 different texts at a temperature above 0. `--rows N` sets how
+many run at once, at most 16 if you do not give it. Each row takes memory for its own KV cache, the values that
+the model keeps of the text so far. 16 texts at once gave 739 tokens per second on an M4 with Metal and one gave 257.
+[Qwen 3.5](#qwen-35) and [Inkling-2-Mini](#inkling-2-mini) write one text after another.
 
 Start from a ready-made small copy of a model: Gemma 4 26B-A4B is a download of
 16.4 GB in NVFP4 and of 51.6 GB as Google publishes it.
@@ -1678,145 +1633,56 @@ frugl chat openbmb/MiniCPM5-2B-MLX --weights q4
 
 frugl reads the NVFP4 and FP8 weights that ModelOpt and compressed-tensors write,
 as in the copies of NVIDIA, Red Hat and Unsloth, the FP8 weights that Qwen
-publishes and MLX's weights of 2 to 8 bits in groups of 64. It computes with the
-numbers that they stand for, and `--weights q4` or `q8` packs those again. An
+publishes and MLX's weights of 2 to 8 bits in groups of 64. `--weights q4` or `q8` packs those again. An
 export writes floats and a `config.json` for them, so transformers loads it. For
 a mixture of experts take the NVFP4 or FP8 copy and for pictures the original
 model or its FP8 copy.
 
-The tokenizer is the model's `tokenizer.json`. frugl reads a
-`tokenizer.json` with a byte-level BPE model. Its normalizer must be none
-or `NFC`. Its pre-tokenizer must be GPT-2's `ByteLevel`, alone or after
-`Digits`, or one or more `Split`s at a `Regex` before a `ByteLevel` that does
-not split. An error names what frugl does not read in a pattern, such as a
-look-behind. That covers the files of GPT-2, SmolLM2, Qwen2.5 and Llama 3.
-With the `tokenizer.json` of openai-community/gpt2, frugl gave the same
-338,025 tokens for tiny Shakespeare as tokenizers. SentencePiece models such as Llama 2 are
-described in [their own section](#tinyllama-11b-from-hugging-face). The
-text of an added token in a prompt, such as `<|endoftext|>`, becomes that
-token. A prompt gets the tokens of the post-processor in `tokenizer.json`,
-as `tokenizer(prompt)` gives them in transformers. SmolLM2's and Qwen2.5's
-add none, so sampling continues the prompt alone. Llama 3's puts
-`<|begin_of_text|>` first. An empty prompt starts after the token that
-starts a document: `<|endoftext|>`, `<|begin_of_text|>` for Llama 3,
-`<|end_of_text|>` for Granite 3.3 or `<s>` for Llama 2.
-For a post-processor that frugl does not know, such as `RobertaProcessing`,
-frugl says so and puts that token first.
-
-### Checked against transformers
-
-`crates/frugl-train/tests/smollm2.rs` compares frugl with Hugging Face
-transformers 4.57 and PyTorch 2.8 in float32, on a batch of 4x128 tokens of
-tiny Shakespeare:
-
-| | largest difference | largest value |
-|---|---|---|
-| logits | 1.4e-4 | 36.4 |
-| loss | 3.5e-5 | 3.549 |
-| gradients | 7.6e-4 | 0.54 |
-
-The gradients are those of the embedding, the final norm and every tensor
-of layers 0, 15 and 29. Most of the loss difference is PyTorch's float32
-sum: computed in float64 from transformers' own logits, the loss is
-3.549181 and frugl gives 3.549180. At temperature 0, frugl and `generate` in
-transformers wrote the same 40 tokens after "The capital of France is".
-
-The tokenizer was checked on 728,386 strings: every line and word of tiny
-Shakespeare, every token of the vocabulary alone and after a space, random
-token sequences, and every Unicode character below U+30000 in three
-contexts. frugl gave the tokens of tokenizers 0.22 for 728,368 of them.
-The other 18 hold one of 6 control characters that the vocabulary has no
-token for. Hugging Face drops such a character and frugl reports it as an
-error.
-
-To rerun the check, put the model's `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json` in a directory DIR and write the
-reference values there with `crates/frugl-train/tests/smollm2_reference.py`,
-which needs `torch` and `transformers`. The check takes about 2 minutes and
-2.1 GB of memory:
-
-```
-curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR
-FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture --test-threads 1
-```
+The tokenizer is the model's `tokenizer.json`, with a byte-level or a SentencePiece BPE model. If frugl
+cannot follow a part of the file, the error names it. A prompt starts with the tokens that the file puts first,
+such as `<|begin_of_text|>` for Llama 3. If frugl does not know that part of the file it says so. The text of a special token in a prompt, such as
+`<|endoftext|>`, becomes that token.
 
 ### Fine-tuning
 
-The train block of the program fine-tunes the model on token files of your own
-text, at batch 4x128 with AdamW. Without a budget the step plans 2.34 GiB.
-This run from before frugl 0.5.10 used tiny Shakespeare, split by
-`examples/shakespeare/fetch.sh`, and a budget of 2.25 GiB:
+Train every weight on your own text, here on tiny Shakespeare in the folder that [holds
+`examples`](#install):
 
 ```
 examples/shakespeare/fetch.sh
 frugl encode examples/shakespeare/shakespeare.txt --tokenizer smollm2/tokenizer.json -o smollm2/train.bin
 frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer smollm2/tokenizer.json -o smollm2/val.bin
-frugl train smollm2/smollm2.frugl --backend c --threads 3 --budget 2.25GiB --tokenizer smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save tuned.ck
+frugl train smollm2/smollm2.frugl --budget 2.25GiB --tokenizer smollm2/tokenizer.json --prompt "ROMEO:" --sample 80 --save tuned.ck
 ```
 
-```
-budget 2.25 GiB: planned 2.24 GiB
-recomputed in the backward pass: cheap ops in layers 0-25
-  2028 values, 306.92 MFLOP more per step (+0.07%), 2.59 GiB planned without recomputation
-starting from model.safetensors
-134515008 params, token files, 305112 training tokens, batch 4x128
-```
-
-The loss on 10 held-out batches is 3.566 with the downloaded weights. It
-fell to 3.364 after 50 steps, 3.322 after 100, 3.285 after 150 and 3.272
-after 200. The step planned 2.24 GiB, which is 2.41 GB, and the process
-peaked at a 2.52 GB memory footprint. The 200 steps took 12 minutes on an
-M4 with 3 threads and other jobs running. Compiling the step first takes
-about 1.5 minutes on a busy M4. After the 200 steps the model continued
-"ROMEO:" like this at temperature 0.8:
-
-```
-ROMEO:
-Why desire you to stay here?
-
-JULIET:
-Because you need them, and not to be
-exchanged. Come, come, let us go:
-Our purposes do come to pass; my love
-Will yield to your love's request, and in love
-You will meet your husband.
-```
-
-`frugl export` writes the tuned params under the names of the Hugging Face
-file, so transformers loads the result. Put the model's `config.json` next
-to it:
+The step of 4 x 128 tokens plans 2.34 GiB. The budget brings it to 2.25 GiB. In a run of 200 steps the loss on
+held-out text fell from 3.566 to 3.272 in 12 minutes on a busy M4. The process peaked at 2.52 GB. To load the result
+in transformers write it under the names of the Hugging Face file and put `config.json` next to it:
 
 ```
 frugl export smollm2/smollm2.frugl --load tuned.ck -o tuned/model.safetensors
 ```
 
-`AutoModelForCausalLM.from_pretrained("tuned")` loaded that file and at
-temperature 0 its `generate` wrote the same 40 tokens after "ROMEO:" as
-`frugl sample --load tuned.ck`.
-
-Not checked yet: a longer run, other SmolLM2 sizes and a context longer
-than the 128 tokens the program sets with `T`.
-
 ### LoRA
 
-LoRA trains a small low-rank update to some weight matrices and keeps the
-model's own weights as they are. `frugl new --lora RANK` writes a program
-with LoRA, for any model that `frugl new` takes. By default it adapts all
-seven linear layers of each layer: the q, k, v and o projections of
-attention and the gate, up and down projections of the MLP. In a
-[mixture of experts](#lora-on-the-attention) it adapts the four of the
-attention.
-`--lora-targets` picks fewer, such as `q,v`, and `--lora-alpha` sets
-alpha, twice the rank by default. For Qwen 3.5 and Qwen 4
-`--lora-targets q,k,v,o,z` adapts the same layers as Unsloth's notebook
+**You train a small add-on and keep the model as it is, in less than half of the memory.** LoRA adds two
+small matrices to a large one and trains only those. It works for any model that `frugl new` takes:
+
+```
+frugl new HuggingFaceTB/SmolLM2-135M --lora 16 -o lora16.frugl
+frugl plan lora16.frugl
+```
+
+This step plans 1.04 GiB and one that trains every weight 2.34 GiB. The number is the rank, the size of the
+add-on. By default LoRA adapts all seven matrices of each layer: `q`, `k`, `v` and `o` of the attention and `gate`,
+`up` and `down` of the MLP. In a [mixture of experts](#lora-on-the-attention) it adapts the four of the
+attention. `--lora-targets` picks fewer, such as `q,v`, and `--lora-alpha` sets alpha, twice the rank by
+default. For Qwen 3.5 and Qwen 4 `--lora-targets q,k,v,o,z` adapts the same layers as Unsloth's notebook
 for Qwen4-35B-A3B.
 
-[examples/lora/lora.frugl](../examples/lora/lora.frugl) is the program
-that `frugl new` writes for SmolLM2-135M, with rank-8 LoRA on the query
-and value projections. `--lora 8 --lora-targets q,v` writes the same
-program, with the LoRA params named `q_lora_a`, `q_lora_b`, `v_lora_a`
-and `v_lora_b`. These are the lines it adds:
+[examples/lora/lora.frugl](../examples/lora/lora.frugl) is such a program for SmolLM2-135M with
+`--lora 8 --lora-targets q,v`. These are its lines for LoRA. You can write them into a program of your own. The line with `attention` replaces
+the one that is there:
 
 ```rust
 const RANK = 8;  const SCALE = 2.0;   // LoRA rank, and alpha / rank with alpha = 16
@@ -1837,24 +1703,12 @@ fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -> f32[..N, O]
   freeze    wte, *_norm, *_w;           // train only the LoRA params
 ```
 
-The line with `attention` replaces the one `frugl new` writes, and the
-learning rate is 1e-3 instead of 1e-5. `model.safetensors` has no tensors
-for the four new params, so they start from their initializers and
-`frugl train` names them:
+`model.safetensors` has no tensors for the four new params, so they start from what stands after `=`. `q_b`
+and `v_b` are zero at first, so training starts from the downloaded model.
+[`freeze`](language.md#the-train-block) keeps the model's own params as they are.
 
-```
-starting from model.safetensors
-new params on top of those in the file: q_a, q_b, v_a, v_b
-```
-
-`q_b` and `v_b` start at zero, so training starts from the downloaded
-model. [`freeze`](language.md#the-train-block) keeps every param of the
-model as it is. Those params get no gradient and no optimizer state.
-Gradients still flow through them to the LoRA params of earlier layers.
-LoRA adds 460,800 values to the model's 134,515,008.
-
-Download the weights and the tokenizer to `examples/lora`, write the
-token files as for the full fine-tune, then plan and train:
+Run the example. Download the weights and the tokenizer to `examples/lora`, write the token files, plan and
+train:
 
 ```
 examples/shakespeare/fetch.sh
@@ -1863,59 +1717,19 @@ curl -L -o examples/lora/tokenizer.json https://huggingface.co/HuggingFaceTB/Smo
 frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/train.bin
 frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/val.bin
 frugl plan examples/lora/lora.frugl
-frugl train examples/lora/lora.frugl --backend c --threads 3 --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:" --sample 80 --seed 1 --save lora.ck
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:" --sample 80 --save lora.ck
 ```
 
-These runs compared LoRA with a full fine-tune, the program `frugl new`
-writes. Each ran 20 steps at batch 4x128 with `--seed 1`, 3 threads and
-`eval every 10 on val batches 10`, on a fanless MacBook Air (M4, 16 GB)
-with other jobs running. The runs are from before frugl 0.5.10. The two steps
-now plan 2.34 GiB and 854 MiB. The held-out loss is 3.5663 before training:
+**Give LoRA a higher learning rate than a full fine-tune.** `frugl new` writes 1e-3 for most models with LoRA and
+1e-5 without. In a test of 20 steps the loss on held-out text started at 3.566. LoRA took it to 3.399 at 1e-3 and to 3.543 at 1e-4.
+The full fine-tune took it to 3.337 at 1e-4 and at 1e-3 it diverged to 4.194.
 
-| | full fine-tune | LoRA |
-|---|---|---|
-| `frugl plan` | 2.59 GiB (2776811520 bytes) | 1.10 GiB (1183759296 bytes) |
-| params and optimizer state | 1.50 GiB | 261.84 MiB |
-| held-out loss after 20 steps at lr 1e-4 | 3.3370 | 3.5425 |
-| held-out loss after 20 steps at lr 1e-3 | see the note | 3.3985 |
-| process peak at lr 1e-4 | 2.87 GB | 1.26 GB |
+The frozen weights stay in 16 bits. `--weights f32` keeps them in 32 and `--weights q4` or `q8` [packs them
+smaller](#qlora).
 
-Keep a full fine-tune at lr 1e-4 and give LoRA the higher rate. At 1e-3
-every weight of the full fine-tune moves that far at once and the run
-diverged, ending at a held-out loss of 4.1939, above the 3.5663 it
-started from. LoRA trains 0.3% of the values and takes 1e-3 well.
-
-The peak is the peak memory footprint that `/usr/bin/time -l` reports.
-LoRA keeps optimizer state for 0.3% of the values, computes no gradient
-for the frozen weights and stores them in bf16, so its plan was 43% of
-the full fine-tune's. Each op still reads the frozen weights as f32.
-SmolLM2's weights come as bf16, so they keep their exact values and the
-losses are the same as with the weights in f32. `--weights f32` on
-`frugl plan` and `frugl train` keeps the frozen weights in f32. The plan
-was then 1.35 GiB (1452789312 bytes) and the process peaked at 1.54 GB. The
-plan is now 1.08 GiB.
-In back-to-back runs on the CPU a step took about as long either way:
-0.93 s with bf16 and 0.91 s with f32.
-
-LoRA learns more slowly at the same learning rate, so it takes the higher
-one: at 1e-3 it reached 3.3985, against 3.3370 for the full fine-tune at
-1e-4. After the 20 steps at 1e-3, `frugl export` wrote the
-model's 272 tensors with exactly the values in `model.safetensors`, as
-f32 where the file has bf16.
-
-LoRA on all seven linear layers reached a lower held-out loss in the same steps.
-`frugl new config.json -o lora16.frugl --lora 16` adds 4,884,480 values
-and its step planned 1.31 GiB (1409072064 bytes) before frugl 0.5.10 and
-1.04 GiB since. In back-to-back runs of
-20 steps at lr 1e-3 with `--seed 1`, as above, the held-out loss reached
-3.3268 with it and 3.4011 with `--lora 8 --lora-targets q,v`. A step took
-about as long, and the process peaked at 1.62 GB instead of 1.37 GB.
-
-With `--backend cuda` frugl is behind Unsloth. Before frugl 0.5.9, frugl,
-Unsloth and PEFT each trained rank-16 LoRA on all seven linear layers of
-Qwen3-0.6B at batch 4x128 on a Tesla T4, in turns in one run. The times are
-medians of 3 runs of 30 steps, without the first 5 steps of each, and the memory
-is the peak that the GPU reported:
+These are the settings of the test in the [benchmarks](benchmarks.md#lora-on-a-tesla-t4). Before frugl 0.5.9 each
+tool trained rank-16 LoRA on all seven matrices of Qwen3-0.6B at batch 4x128, in turns in one run. The times are
+medians of 3 runs of 30 steps without the first 5. The memory is the peak that the GPU reported:
 
 | LoRA on Qwen3-0.6B, Tesla T4 | ms/step | peak GPU memory |
 |---|---|---|
@@ -1929,66 +1743,31 @@ is the peak that the GPU reported:
 | Unsloth, 4-bit, low memory | 343 | 1,163 MiB |
 | PEFT 0.21.2, fp16 with gradient checkpointing | 438 | 2,595 MiB |
 
-The low memory rows recompute every layer (`UNSLOTH_GC_KEEP_LAYERS=0`) and
-use 8-bit AdamW. frugl's times varied more than the others', from 526 to
-620 ms without a budget. In two earlier runs on a T4, frugl's step took 511
-to 562 ms and 3.75 GiB with the frozen weights in bf16, and 464 to 518 ms
-and 4.85 GiB with `--weights f32`.
+The low memory rows recompute every layer (`UNSLOTH_GC_KEEP_LAYERS=0`) and use 8-bit AdamW. frugl's step takes less
+time now. On 2026-12-18 in one session on a Modal T4 it took frugl 166.4 ms with a peak of 3,352 MiB. Unsloth with
+16-bit weights took 141.7 ms and 2,376 MiB.
 
-frugl's step takes less time now. On 2026-12-18 frugl's main branch and Unsloth
-ran again in one session on a Modal T4. The step without a budget took frugl
-166.4 ms with a peak of 3,352 MiB. Unsloth with 16-bit weights took 141.7 ms and
-2,376 MiB. These are medians of 3 runs of 30 steps too.
-
-`frugl export` writes the params as they are: the model's tensors under
-their Hugging Face names and the LoRA params under their own names.
-`frugl sample` with `lora.frugl` reads the result.
-
-`--merge-lora` adds each LoRA update to the weight it adapts and leaves
-the LoRA params out, so the file holds only the model's own tensors and
-loads as the plain model:
+`--merge-lora` adds each update to its weight, so the file loads as the plain model:
 
 ```
 frugl export examples/lora/lora.frugl --load lora.ck --merge-lora -o tuned/model.safetensors
+```
+
+```
 merged `q_a` and `q_b` into `q_w`, scale 2, 30 updates
 merged `v_a` and `v_b` into `v_w`, scale 2, 30 updates
 wrote tuned/model.safetensors
 ```
 
-frugl finds the updates in the program, not by their names. Each sum
-`x @ w.T + (x @ a.T) @ b.T * s` turns `w` into `w + s * b @ a`. Here `w`,
-`a` and `b` are params, or one layer of a param such as `m.q_w[l]`, and
-`s` is a constant. The sum may
-also add a bias, and `s` may multiply either product or divide it. Export
-refuses a program with no such sum, and one whose logits read `w`, `a` or
-`b` anywhere else, since the merged model would then compute something else.
-The reference model of a [DPO loss](#training-on-preferences-dpo) can read
-`w` as it was before training.
-The file is f32, as without `--merge-lora`. `--weights bf16` stores it in half
-the space, as most models are published.
+With the model's `config.json` and tokenizer files next to it `tuned` is a normal Hugging Face folder. Copy
+them there if frugl did not. The file is in 32 bits. `--weights bf16` stores it in half the space, as
+most models are published.
 
-A separate run trained the LoRA params for 10 steps at 1e-3 with
-`--seed 1` and exported them with `--merge-lora`. With SmolLM2's
-`config.json` and tokenizer files next to it, transformers loaded the
-file as `LlamaForCausalLM`. On 4x128 tokens of the held-out text its f32
-logits were within 1.3e-4 of those of `lora.frugl` with the checkpoint,
-and within 1.5e-4 of `smollm2.frugl` with the merged file. The largest
-logit is 38.4, and the LoRA update moved the logits by up to 10.95 from
-the downloaded model's. At temperature 0, transformers' `generate` wrote the
-same 40 tokens after "ROMEO:" as `frugl sample` with either program. The export took 0.8 s on a fanless MacBook Air (M4, 16 GB).
-
-The rank-16 LoRA on all seven linear layers was checked within frugl,
-after its 20 steps above. `--merge-lora` merged 210 updates, 7 in each of
-the 30 layers. On 128 tokens of the held-out text, the f32 logits of
-`smollm2.frugl` with the merged file were within 3.3e-4 of those of
-`lora16.frugl` with the checkpoint, where the largest logit is 39.2.
-Greedy decoding wrote the same 40 tokens after "ROMEO:" with both. The
-tests check the same for small Llama, Qwen2, Qwen3 and Gemma 3 models.
-
-Not checked yet: LoRA on other models with their weights, a run longer
-than 20 steps and the merged file of the seven-layer LoRA in
-transformers. [Use your model in Ollama](#use-your-model-in-ollama) has
-what was checked in Ollama.
+frugl finds the updates in the program and not by their names. Each sum `x @ w.T + (x @ a.T) @ b.T * s` turns
+`w` into `w + s * b @ a`. The sum may also add a bias. Export refuses a program with no such sum and one
+that reads `w`, `a` or `b` anywhere else, since the merged model would then compute something else. The
+reference model of a [DPO loss](#training-on-preferences-dpo) can read `w` as it was before training. Without
+`--merge-lora` the file has the LoRA params under their own names.
 
 ### Save only what trained
 
@@ -4239,153 +4018,107 @@ The tokens are those of your training data. In a model that learned from a
 
 ## Models checked against transformers
 
-[The newest LLMs](newest-models.md) with their memory and commands have a page of their own.
+**frugl gives the numbers of Hugging Face transformers.** Talk to a chat model of this table or of the
+sections below by its id. A base model such as SmolLM2-135M or GPT-2 [goes on with a
+text](#write-with-a-base-model-and-teach-it-your-text) and does not chat:
 
-The largest difference between frugl's logits and those of transformers in
-float32, and a budget that a full fine-tune ran in. Greedy decoding gave the
-same text for every prompt tried. Each section has the batch, the method and
-what was not checked.
+```
+frugl chat Qwen/Qwen3-0.6B
+```
+
+A model gives a score, a logit, to each token that could come next. The table has the largest difference
+between the logits of frugl and those of transformers on the model's own weights. Granite, SmolLM3 and OLMo 2
+ran with their weights in bf16 and the others in 32 bits. Greedy decoding, which always takes the most likely token, gave the same text for every prompt
+tried. The last column is a memory budget that a full fine-tune ran in.
 
 | | logits within | full fine-tune in |
 |---|---|---|
 | [SmolLM2-135M](#smollm2-135m-from-hugging-face) | 1.4e-4 | 2.25 GiB |
 | [Qwen2.5-0.5B](#qwen25-05b-from-hugging-face) | 2.8e-4 | 4.5 GiB |
-| [Qwen2.5-3B](#llama-32-1b-from-hugging-face), on a Kaggle CPU | 1.6e-4 | 20.04 GiB, 5 steps |
+| [Qwen2.5-3B](#llama-32-1b-from-hugging-face) | 1.6e-4 | 20.04 GiB, 5 steps |
 | [Qwen3-0.6B](#qwen3-06b-from-hugging-face) | 1.6e-4 | 4.5 GiB |
 | [Llama 3.2 1B](#llama-32-1b-from-hugging-face) | 1.1e-4 | 8.25 GiB, 50 steps |
 | [TinyLlama 1.1B](#tinyllama-11b-from-hugging-face) | 5.3e-5 | 7 GiB |
+| [Qwen3.5-0.8B, 2B and 4B](#qwen-35) | 1.6e-4 | only LoRA was run |
 | [Gemma 3 270M](#gemma-3-270m-from-hugging-face) | 1.1e-4 | 4.5 GiB |
-| [Gemma 3 4B](#gemma-3-4b-from-hugging-face), on a 16-core cloud CPU | 3.4e-4 | only LoRA was run |
+| [Gemma 3 4B](#gemma-3-4b-from-hugging-face) | 3.4e-4 | only LoRA was run |
 | [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face) | 4.0e-4 | only LoRA was run |
-| [Gemma 4 E4B](#gemma-4-e4b), on a 16-core cloud CPU | 3.6e-4 | only LoRA was run |
+| [Gemma 4 E4B](#gemma-4-e4b) | 3.6e-4 | only LoRA was run |
+| [Granite 3.3 2B and 4.2 3B](#granite) | 1.4e-4 | only LoRA was run |
+| [SmolLM3-3B](#smollm3) | 5.9e-4 | not run |
+| [OLMo 2 1B](#olmo-2) | 8.2e-5 | not run |
 
-Qwen2.5-7B has not been run.
+The other designs were compared on small models with random weights: the logits are within 1.0e-4 and
+the greedy tokens are the same. A test in `crates/frugl-train/tests` does it for each design. Its first
+lines say how to run it and how to repeat the checks of this table on your computer.
+
+The tokenizer was compared too, on up to 1.75 million strings for each of SmolLM2, Qwen2.5, Qwen3,
+Llama 3, Llama 2, Mistral 7B and Gemma 3. It gave the tokens of Hugging Face for all but 18. Those 18 have a
+control character that SmolLM2 has no token for. Hugging Face drops it and frugl reports an error.
+
+[The newest LLMs](newest-models.md) with their memory and commands have a page of their own.
 
 ## Other Llama-family models
 
-`frugl new` writes a program for another model on Hugging Face as it does for
-[SmolLM2](#smollm2-135m-from-hugging-face). It reads only the model's
-`config.json`. `frugl plan` then says whether a full fine-tune fits in your
-memory and what it takes. Planning needs no weights and no tokenizer, so given
-the model's id, `frugl new` downloads only its `config.json`, to the cache
-that [`frugl chat`](#chat) uses:
+**One command turns a model on Hugging Face into a program that you can read, plan and train:**
 
 ```
-frugl new HuggingFaceTB/SmolLM2-1.7B -o smollm2-1.7b.frugl
+frugl new HuggingFaceTB/SmolLM2-1.7B --lora 16 -o smollm2-1.7b.frugl
 frugl plan smollm2-1.7b.frugl --budget 12GiB
 ```
 
-It also takes the path of a `config.json`.
+`frugl new` downloads only the model's `config.json` and needs no weights to plan. It also takes the path
+of a `config.json`. `--batch` and `--context` set the size of a step, 4 rows of 128 tokens by default.
+`--lora 16` trains [LoRA](#lora), a small add-on. This step plans 5.93 GiB. `--chat` writes a program
+that learns from [conversations](#fine-tuning-on-conversations).
 
-The program trains at batch 4x128 with AdamW. `--batch` and `--context`
-set other sizes, and `--lora 16` writes a program that trains
-[LoRA](#lora) instead, which plans 5.93 GiB for the 1.7B model. `--chat`
-writes one that learns from
-[conversations](#fine-tuning-on-conversations). Without a budget, the
-full fine-tune of the 1.7B model plans 22.04 GiB. The params and AdamW
-state alone take 19.13 GiB, so nothing fits in 12 GiB.
-The program has an `allow` line, commented out, that lets the planner
-store activations in bf16 and the optimizer state in int8. Remove the `//`
-in front of it and the same command fits:
+Without `--lora` every weight trains. That takes 22.04 GiB for this model. The program has an `allow`
+line behind `//` that lets frugl store some values in 16 or 8 bits. Remove the `//` and the step fits in 12 GiB.
 
-```
-persistent             9.61 GiB  (10321741952 bytes)  params 6.38 GiB, optimizer state 3.24 GiB, alignment padding 3.06 KiB
-...
-total planned         11.99 GiB  (12876120576 bytes)
-...
-budget 12.00 GiB: fits, 8.37 MiB to spare
-recomputed in the backward pass: cheap ops in layers 0-22
-  1725 values, 723.71 MFLOP more per step (+0.01%), 22.04 GiB planned without recomputation
-optimizer state stored in int8: 436 states, with a scale per block of up to 256 values
-  9.51 GiB less than in f32, 236.17 GFLOP more per step to read and store it (+4.43%)
-```
+### Write with a base model and teach it your text
 
-The search took under a second on an M4 MacBook Air. It took 18 seconds before 0.2.0.
-
-`frugl new` takes `LlamaForCausalLM`, `MistralForCausalLM`,
-`Qwen2ForCausalLM` and `Qwen3ForCausalLM` configs, with tied or separate
-LM heads, grouped-query attention and a `head_dim` of its own. It writes a
-program only when the program computes what transformers computes.
-Otherwise it stops and names the config field it cannot follow: a
-`rope_scaling` other than Llama 3's and YaRN, a `sliding_window` shorter than the
-context, an activation other than SiLU and extra biases. It also refuses
-other architectures and sizes far above those of any model: more than 1,024
-layers, heads, experts or numbers in a head (`head_dim`), a `hidden_size`
-above 1,048,576, an `intermediate_size` above 4,194,304 or a `vocab_size`
-above 4,294,967,296. `Gemma3ForCausalLM` gets a program of its own,
-described in [Gemma 3 270M](#gemma-3-270m-from-hugging-face). So do Gemma 4
-E2B, E4B and 12B, described in [Gemma 4 E2B](#gemma-4-e2b-from-hugging-face),
-[Gemma 4 E4B](#gemma-4-e4b) and [Gemma 4 12B](#gemma-4-12b),
-`Qwen3MoeForCausalLM` and `Qwen2MoeForCausalLM`, described in
-[Mixture-of-experts models](#mixture-of-experts-models), and
-`Qwen3_5ForConditionalGeneration` and `Qwen3_5MoeForConditionalGeneration`,
-described in [Qwen 3.5](#qwen-35), `Qwen4MoeForConditionalGeneration`,
-described in [Qwen4-35B-A3B](#qwen4-35b-a3b),
-`Inkling2LoopForConditionalGeneration`, described in
-[Inkling-2-Mini](#inkling-2-mini), `ZayaForCausalLM`, described in
-[ZAYA1.5](#zaya15), and
-`MuseGlimmerForConditionalGeneration`, described in
-[Muse Glimmer 1.5](#muse-glimmer-15), `GPT2LMHeadModel`, described in
-[GPT-2](#gpt-2-from-hugging-face), `NanbeigeForCausalLM`, described in
-[Nanbeige 4.3](#nanbeige-43), `Lfm3ForCausalLM`, described in
-[LFM3](#lfm3), `Dory2ForCausalLM`, described in [Dory 2.0](#dory-20),
-`NemotronHForCausalLM`, described in [Nemotron 3 and Cascade 3](#nemotron-3-and-cascade-3),
-`GraniteForCausalLM`, described in [Granite](#granite),
-`SmolLM3ForCausalLM`, described in [SmolLM3](#smollm3), `Olmo2ForCausalLM`,
-described in [OLMo 2](#olmo-2), and `Olmo3ForCausalLM`, `AionInstructForCausalLM` and
-`MiniCPM5MoEForCausalLM`, described in
-[OLMo 3, Aion and MiniCPM5-MoE](#olmo-3-aion-and-minicpm5-moe). For any other design
-[write a page of text](add-a-model.md). The
-larger Gemma 3 models also read images. frugl runs
-[their text model](#gemma-3-4b-from-hugging-face). It does so for
-[Qwen2-VL, Qwen2.5-VL and Qwen3-VL](#qwen-vl) too and for any
-`ForConditionalGeneration` whose `text_config` is one of these models and whose
-files name its tensors `model.language_model.` or `language_model.`, whoever
-made it: MiniCPM-V 4.7 and MiniCPM-OCR have the text model of a Qwen 3.5 and
-LFM3-VL and LFM3-Omni have an LFM3. If frugl's tests never ran the class around the
-text model, `frugl new` and `frugl chat` say so and name
-[the comparison](add-a-model.md#4-compare-with-the-original) to run first.
-
-These checks use `crates/frugl-train/tests/smollm2.rs` and transformers
-5.26 in float32:
-
-- For SmolLM2-135M, the program builds the same graph as
-  [smollm2.frugl](../crates/frugl-train/tests/models/smollm2.frugl), which was
-  written by hand, and plans the same step. Both programs gave the same numbers
-  in the check against transformers.
-- For Qwen2.5-0.5B, with the biases of its query, key and value
-  projections, on a batch of 1x128 tokens: logits within 1.5e-4 (the
-  largest is 25.3), loss within 1.2e-6 of transformers' logits summed in
-  float64 and gradients within 1.0e-3 (the largest is 3.8).
-- For Mistral, only a small random `MistralForCausalLM` with a separate
-  LM head was checked: logits within 3.1e-5. No real Mistral weights were
-  checked, since the smallest are 14 GB.
-- For Llama 3.2 1B, with Llama 3's RoPE scaling, see
-  [its own section](#llama-32-1b-from-hugging-face).
-- For Qwen3-0.6B, with RMSNorm on each query and key head, see
-  [its own section](#qwen3-06b-from-hugging-face).
-
-To check another model, run `smollm2_reference.py` as for
-[SmolLM2](#checked-against-transformers). If a batch of 4x128 needs too
-much memory, give a smaller one after the directory, as in `DIR 1 128`.
-Then:
+A base model goes on with a text and does not chat. This works for every model below that has its weights on
+Hugging Face. Here it is SmolLM2-135M, a download of 269 MB:
 
 ```
-FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
+cp -RL "$(frugl download HuggingFaceTB/SmolLM2-135M)" base
+frugl new base/config.json -o base/write.frugl --batch 1 --context 128
+frugl sample base/write.frugl --load base/model.safetensors --tokenizer base/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
 ```
 
-Planning works for any model that `frugl new` takes. Training needs more:
-the weights, in one `model.safetensors` or in several files with an index,
-and a tokenizer frugl reads, a `tokenizer.json` with a byte-level or
-SentencePiece BPE model. For TinyLlama, a Llama 2 model, see
-[its own section](#tinyllama-11b-from-hugging-face).
+To teach it your own text, turn two text files into tokens. The second one is for the test. Then train:
 
-For Qwen2.5-0.5B, `frugl new` writes the same model as
-[qwen2.5.frugl](../crates/frugl-train/tests/models/qwen2.5.frugl), which was
-written by hand. Its loss covers all 151,936 rows of the embedding, as
-transformers' loss does. The one written by hand leaves out the 271 padding
-rows past the tokenizer's 151,665 tokens with `classes = V`, as the GPT-2
-examples do.
+```
+frugl new base/config.json -o base/learn.frugl
+frugl encode my_text.txt --tokenizer base/tokenizer.json -o base/train.bin
+frugl encode my_other_text.txt --tokenizer base/tokenizer.json -o base/val.bin
+frugl train base/learn.frugl --tokenizer base/tokenizer.json --budget 2.25GiB --save my.ck
+```
+
+The budget is the one for SmolLM2-135M. For another model run `frugl plan base/learn.frugl` first and give a
+budget near what it prints. If your computer has less remove the `//` in front of the `allow` line of the
+program. The [table](#models-checked-against-transformers) has budgets that ran.
+
+A larger model comes in several weight files with an index. Give `--load` the file
+`model.safetensors.index.json` then.
+
+### Which models `frugl new` takes
+
+- **By their config:** `LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, `Qwen3ForCausalLM`,
+  `Gemma3ForCausalLM`, `GPT2LMHeadModel` and the designs in the sections below.
+- **The text model of a model that also reads pictures**, for any `ForConditionalGeneration` whose
+  `text_config` is one of these models and whose files name its tensors `model.language_model.` or
+  `language_model.`. MiniCPM-V 4.7 and MiniCPM-OCR have the text model of a Qwen 3.5. LFM3-VL and
+  LFM3-Omni have an LFM3. If frugl's tests never ran the class around the text model, `frugl new` and
+  `frugl chat` say so and name [the comparison](add-a-model.md#4-compare-with-the-original) to run first.
+- **Any other design:** [write a page of text](add-a-model.md).
+
+frugl writes a program only when it computes what transformers computes. Otherwise it stops and names
+the field of the config, such as a `rope_scaling` that is neither Llama 3's nor YaRN, a `sliding_window` shorter
+than the context or an activation other than SiLU. It also refuses sizes far above those of any model.
+
+To train you need the weights as `.safetensors` and a `tokenizer.json` with a byte-level or
+SentencePiece BPE model. No real Mistral weights were run, only a small random model.
 
 ## Any other model from Hugging Face or PyTorch
 
@@ -4527,195 +4260,50 @@ the names to it. A higher rate suits LoRA, such as `lr = 1e-3`. [LoRA](#lora) ha
 
 ## Qwen2.5-0.5B from Hugging Face
 
-[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) has 494,032,768
-params: 24 layers, 896 channels, 14 query heads over 2 key/value heads, biases
-on the query, key and value projections, RoPE with base 1000000 and an LM head
-tied to the embedding. Its tokenizer has 151,665 tokens, so its token files
-hold uint32 tokens. The embedding has 151,936 rows and the model gives the
-logits of all of them, as transformers does. Download the weights (988 MB),
-the config and the tokenizer, let `frugl new` write the program and continue a
-prompt:
+[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) has 494,032,768 params and is a download of
+988 MB. Write with it or teach it your text [as shown above](#write-with-a-base-model-and-teach-it-your-text)
+with `Qwen/Qwen2.5-0.5B` as the id. See what a full fine-tune takes:
 
 ```
-curl -fL --create-dirs -o "qwen2.5/#1" "https://huggingface.co/Qwen/Qwen2.5-0.5B/resolve/main/{config.json,model.safetensors,tokenizer.json}"
-frugl new qwen2.5/config.json -o qwen2.5/qwen2.5.frugl
-frugl sample qwen2.5/qwen2.5.frugl --load qwen2.5/model.safetensors --tokenizer qwen2.5/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
+frugl new Qwen/Qwen2.5-0.5B -o qwen2.5.frugl
+frugl plan qwen2.5.frugl
 ```
 
-The 40 tokens are the ones transformers picks.
-
-Qwen2's `tokenizer.json` puts text in Unicode normalization form C (NFC)
-and splits words by its own pattern: every digit is a word, a word of
-letters may start with any one character that is no letter, number or
-line break, and line breaks join the characters before them. frugl uses
-the NFC tables of Unicode 9.0, the version tokenizers normalizes by.
-
-### Checked against transformers
-
-`crates/frugl-train/tests/qwen2.rs` compares frugl with transformers 5.26,
-tokenizers 0.23.3 and PyTorch 2.15 in float32. On a batch of 4x128 tokens
-of tiny Shakespeare the logits differ by at most 2.8e-4, with logits up to
-25.3. At temperature 0, frugl wrote the same 40 tokens as transformers
-after 5 prompts: "The capital of France is", "ROMEO:", "Once upon a time,
-there was a little dragon who", "The Eiffel Tower is in" and "The largest
-planet in the solar system is". With `<|endoftext|>` put first on both
-sides, it also matched after "def fibonacci(n):" and a Chinese prompt
-whose continuation has tokens above 65,535.
-
-The tokenizer was checked on 1,311,558 strings: every line and word of
-tiny Shakespeare, every token of the vocabulary alone and after a space,
-random token sequences, every Unicode character below U+30000 in five
-contexts and Hangul letters that compose into syllables. frugl gave the
-tokens of tokenizers for all of them. NFC changes 200,553 of them.
-
-To rerun the check, put the model's `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The check
-takes about a minute and 5.5 GB of memory:
-
-```
-curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python crates/frugl-train/tests/qwen2_reference.py DIR DIR/input.txt DIR
-FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignored --nocapture
-```
-
-### Fine-tuning
-
-In float32 with AdamW the step plans 7.55 GiB. With int8 optimizer state and a
-budget of 4.5 GiB it fits on a 16 GB Mac. This run took [a program written by
-hand](../crates/frugl-train/tests/models/qwen2.5.frugl), which allows that and
-whose loss leaves out the padding rows. It is from before frugl 0.5.10, which
-planned 8.08 GiB without a budget:
-
-```
-curl -fL -o qwen2.5/qwen2.5.frugl https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/models/qwen2.5.frugl
-examples/shakespeare/fetch.sh
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer qwen2.5/tokenizer.json -o qwen2.5/train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer qwen2.5/tokenizer.json -o qwen2.5/val.bin
-frugl train qwen2.5/qwen2.5.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer qwen2.5/tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
-```
-
-```
-budget 4.50 GiB: planned 4.47 GiB
-recomputed in the backward pass: cheap ops in layers 1-23 and outside the layers, every op in layer 0
-  1964 values, 11.78 GFLOP more per step (+0.76%), 8.08 GiB planned without recomputation
-optimizer state stored in int8: 580 states, with a scale per block of up to 256 values
-  2.75 GiB less than in f32, 68.18 GFLOP more per step to read and store it (+4.41%)
-```
-
-The loss on 10 held-out batches is 4.143 with the downloaded weights and
-3.785 after 50 steps. The first is the loss of a run with `lr = 0.0` and
-`eval every 1`. After the 50 steps the model continued "ROMEO:" like this at
-temperature 0.8:
-
-```
-ROMEO: But what shall I do?
-
-Coriolanus:
-This is the way: I'll stay here till the time
-The cover of night shall be sprung on me.
-```
-
-The gradients were checked with the program that `frugl new` writes, as
-[Other Llama-family models](#other-llama-family-models) says. Not checked
-yet: Qwen2.5 sizes other than 0.5B and 3B, and a context longer than the
-128 tokens the program sets with `T`.
+The step of 4 rows of 128 tokens plans 7.55 GiB. A run of 50 steps fitted in 4.5 GiB with [a program written by
+hand](../crates/frugl-train/tests/models/qwen2.5.frugl) that has its `allow` line on. The sizes 0.5B and 3B were run, with a context of 128 tokens. Qwen2.5-7B was not.
 
 ## Llama 3.2 1B from Hugging Face
 
-[Llama 3.2 1B](https://huggingface.co/meta-llama/Llama-3.2-1B) has
-1,235,814,400 params: 16 layers, 2048 channels, 32 query heads over 8
-key/value heads, RoPE with base 500000 scaled as Llama 3 scales it and an
-LM head tied to the embedding. Its tokenizer has 128,256 tokens. There is
-no example program: `frugl new` writes one from the model's `config.json`.
-Meta's repository asks you to accept its license first. The copy at
-`unsloth/Llama-3.2-1B`, which these checks used, needs no sign-in.
-Download the config, the weights (2.47 GB) and the tokenizer, then
-continue a prompt:
+**You train all 1.2 billion weights in 8.25 GiB on a laptop.** Meta's repository asks you to accept its
+license first. The copy at `unsloth/Llama-3.2-1B` needs no sign-in. The weights are 2.47 GB:
 
 ```
-curl -L -o config.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/config.json
-curl -L -o model.safetensors https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/model.safetensors
-curl -L -o tokenizer.json https://huggingface.co/unsloth/Llama-3.2-1B/resolve/main/tokenizer.json
-frugl new config.json -o llama3.2-1b.frugl --batch 1 --context 128
-frugl sample llama3.2-1b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
+cp -RL "$(frugl download unsloth/Llama-3.2-1B)" llama
+frugl new llama/config.json -o llama/write.frugl --batch 1 --context 128
+frugl sample llama/write.frugl --load llama/model.safetensors --tokenizer llama/tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0
 ```
 
 ```
 The capital of France is Paris. It is the most populous city in France and the country’s capital and largest city. Paris is the most populous urban area in the European Union and the world’s 4th most populous urban
 ```
 
-These are the 40 tokens that transformers picks. Sampling keeps the params
-in bf16 and holds them once. A run that generates one token on the CPU
-peaked at 2.88 GiB.
+Writing keeps the weights in 16 bits. A run that wrote one token on the CPU peaked at 2.88 GiB.
 
-Llama 3 scales RoPE so that the model reads contexts longer than its
-training. `frugl new` writes the scaling into the program as a function,
-`rope_freq`, that computes the frequency of each pair of channels as
-transformers does. Llama 3's `tokenizer.json` splits words by Qwen2's
-pattern, except that a word of numbers holds up to three. A word that is a
-token of the vocabulary becomes that token without merges. A document
-starts with `<|begin_of_text|>`. Sampling stops at `<|end_of_text|>`,
-`<|eot_id|>` or `<|eom_id|>`.
-
-### Checked against transformers
-
-`crates/frugl-train/tests/llama3.rs` compares the program that `frugl new`
-writes with transformers 5.26, tokenizers 0.23.3 and PyTorch 2.15 in
-float32. On a batch of 1x128 tokens of tiny Shakespeare the logits differ
-by at most 1.1e-4, with logits up to 28.6. At temperature 0, frugl wrote
-the same tokens as transformers for 4 prompts: "The capital of France
-is", "def fibonacci(n):", "Once upon a time, there was a little dragon
-who" and a Chinese prompt, whose continuation ends after 27 tokens.
-
-The tokenizer was checked on 1,324,062 strings, made as for Qwen2.5 with
-more slices of the text, more random token sequences and runs of digits.
-frugl gave the tokens of tokenizers for all of them.
-
-To rerun the check, put the model's `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
-reference script peaked at 9.2 GB. The check took 37 seconds and peaked at
-11.1 GB:
+To train all of it remove the `//` in front of the `allow` line of the program. Then turn your text into
+`llama/train.bin` and `llama/val.bin` [as shown above](#write-with-a-base-model-and-teach-it-your-text)
+and run:
 
 ```
-curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python crates/frugl-train/tests/llama3_reference.py DIR DIR/input.txt DIR
-FRUGL_LLAMA3_DIR=DIR cargo test --release -p frugl-train --test llama3 -- --ignored --nocapture --test-threads 1
+frugl train llama/write.frugl --budget 8.25GiB --tokenizer llama/tokenizer.json --steps 50 --save llama.ck
 ```
 
-### Fine-tuning
+The step of 1 x 128 tokens plans 15.24 GiB in 32 bits. With bf16 activations and int8 optimizer state it
+fits in 8.25 GiB. The run in the README is from before frugl 0.5.10, when the step planned 15.40 GiB in
+float32. Its 50 steps on tiny Shakespeare took the loss on held-out text from 3.777 to 3.678. They took
+2.9 seconds each on an M4 with 2 threads and the process peaked at 9.0 GB. A longer run and a context
+longer than 128 tokens were not tried.
 
-In float32 with AdamW the step at batch 1x128 plans 15.24 GiB. With bf16
-activations and int8 optimizer state it fits in 8.25 GiB. This run is from
-before frugl 0.5.10, when the step planned 15.40 GiB in float32. It used the
-program above with its `allow` line on and `eval every 10 on val batches
-10`:
-
-```
-examples/shakespeare/fetch.sh
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-frugl train llama3.2-1b.frugl --backend c --threads 2 --budget 8.25GiB --tokenizer tokenizer.json --steps 50 --seed 1
-```
-
-```
-budget 8.25 GiB: planned 8.25 GiB
-recomputed in the backward pass: cheap ops in layers 0-1
-  156 values, 27.27 MFLOP more per step (+0.00%), 15.40 GiB planned without recomputation
-stored in bf16 for the backward pass: 354 values in layers 0-15 and outside the layers
-  256.03 MiB less than in f32, 401.23 MFLOP of conversions per step (+0.04%)
-optimizer state stored in int8: 292 states, with a scale per block of up to 256 values
-  6.87 GiB less than in f32, 170.54 GFLOP more per step to read and store it (+17.47%)
-```
-
-The loss on 10 held-out batches is 3.777 with the downloaded weights, the
-loss of a run with `lr = 0.0`. It fell to 3.772 after 10 steps, 3.759
-after 20, 3.749 after 30, 3.701 after 40 and 3.678 after 50. The steps
-took 2.9 seconds each on an M4 with 2 threads and the process peaked at
-9.0 GB. Not checked yet: a longer run, the gradients against transformers
-and a context longer than 128 tokens.
-
-The same program plans the larger Llama 3 models. At batch 1x256, these
-are plans, not runs:
+The same way plans larger models. These are plans for 1 x 256 tokens and not runs:
 
 | | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|
@@ -4723,250 +4311,47 @@ are plans, not runs:
 | Llama 3.2 3B | 39.09 GiB | 37.61 GiB | 19.75 GiB |
 | Llama 3.1 8B | 94.65 GiB | 91.90 GiB | 47.30 GiB |
 
-Their weights come in several safetensors files, with an index,
-`model.safetensors.index.json`, that names the file of each tensor. frugl
-reads them through the index, which can name only `.safetensors` files next
-to it. Download `config.json` and the index to one
-directory before `frugl new`, and the program it writes reads its weights
-from the index. For Qwen2.5-3B, Qwen2.5-7B, Llama 3.2 3B and Llama 3.1 8B,
-the tensor names of that program match the index exactly. Loading split
-weights was checked on SmolLM2-135M split into two files: the params, the
-losses and a greedy sample were the same as from its one file.
-
-Qwen2.5-3B was loaded from its two files on a Kaggle CPU machine. Over 128
-tokens its logits were within 1.6e-4 of transformers' in f32, and greedy
-text matched for 3 prompts. Five steps of a full fine-tune ran in a
-20.04 GiB plan, with bf16 activations and int8 optimizer state. Qwen3-1.7B
-has also been loaded from its two files to generate text on a T4, but not
-compared with transformers.
-
 ## TinyLlama 1.1B from Hugging Face
 
-[TinyLlama-1.1B-Chat-v1.0](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0)
-is a Llama 2 model with 1,100,048,384 params: 22 layers, 2048 channels,
-32 query heads over 4 key/value heads, RoPE with base 10000 and a
-separate LM head. Its tokenizer is Llama 2's, SentencePiece's BPE with
-32,000 tokens. There is no example program: `frugl new` writes one from
-the model's `config.json`. Download the config, the weights (2.2 GB) and
-the tokenizer, then continue a prompt:
+[TinyLlama-1.1B-Chat-v1.0](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0) is a Llama 2 model
+with 1,100,048,384 params. Write with it or teach it your text [as shown
+above](#write-with-a-base-model-and-teach-it-your-text) with its id. The weights are 2.2 GB. See what a full
+fine-tune takes:
 
 ```
-curl -L -o config.json https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/config.json
-curl -L -o model.safetensors https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/model.safetensors
-curl -L -o tokenizer.json https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/resolve/main/tokenizer.json
-frugl new config.json -o tinyllama.frugl --batch 1 --context 128
-frugl sample tinyllama.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
+frugl new TinyLlama/TinyLlama-1.1B-Chat-v1.0 --batch 1 --context 128 -o tinyllama.frugl
+frugl plan tinyllama.frugl
 ```
 
-```
-Once upon a time, there was a little dragon who lived in a cave. He was very shy and didn't like to be seen. One day, he heard a beautiful voice singing in the distance. He followed the sound and found a beautiful
-```
+The step plans 12.97 GiB. With the `allow` line on, a run of 20 steps fitted in a plan of 7 GiB. The process
+peaked at 7.6 GB.
 
-These are the 40 tokens that transformers picks. The run took about 21
-seconds on an M4 with 2 threads while other jobs shared the machine,
-compiling included, and peaked at 2.75 GB with the params in bf16.
-
-Llama 2's `tokenizer.json` turns each space into `▁` and puts a `▁`
-before the text. A word starts as one token per character. A character
-with no token of its own becomes the tokens of its UTF-8 bytes, such as
-`<0xF0>`, which is called byte fallback. Then the merges run on the whole
-text, as for byte-level BPE. The text after an added token such as `</s>`
-gets a `▁` of its own. A prompt starts with `<s>` and sampling stops at
-`</s>`. Decoding turns `▁` back into spaces and drops the space before the
-first word of a document. Mistral's `tokenizer.json` does the same with a
-`Metaspace` pre-tokenizer. It puts a `▁` only at the start of the text.
-It adds none after an added token or when the text already starts with a
-space.
-
-frugl follows `tokenizer.json`, as the tokenizers library and
-transformers' `PreTrainedTokenizerFast` do. transformers 5 builds
-`AutoTokenizer` for Llama 2 models from the vocabulary and the merges
-alone and leaves out the file's normalizer. Its tokens differ for 293,321
-of the test strings below, such as any that starts with a space or comes
-after `</s>`. On the 1,208,971 test strings without the text of an added
-token, the tokens of `tokenizer.json` are the ones SentencePiece 0.2.3
-gives with TinyLlama's own `tokenizer.model`.
-
-### Checked against transformers
-
-`crates/frugl-train/tests/llama2.rs` compares the program that `frugl new`
-writes with transformers 5.27, tokenizers 0.23.3 and PyTorch 2.15 in
-float32. On a batch of 1x128 tokens of tiny Shakespeare the logits differ
-by at most 5.3e-5, with logits up to 24.2. At temperature 0, frugl wrote
-the same text as transformers for 6 prompts: "The capital of France is",
-"def fibonacci(n):", "Once upon a time, there was a little dragon who", a
-Chinese prompt, an empty prompt and a prompt in the model's chat format
-with `</s>` inside it.
-
-The tokenizer was checked on 1,209,305 strings, made as for
-[Llama 3](#llama-32-1b-from-hugging-face) with runs of spaces, `▁` in the
-text, added tokens in context and the whole of tiny Shakespeare as one
-string. frugl gave the same tokens as `PreTrainedTokenizerFast` for all
-of them and decoded them to the same text. The same check passed for the
-`tokenizer.json` of Llama 2 7B (the copy at `NousResearch/Llama-2-7b-hf`,
-1,209,305 strings) and of Mistral 7B v0.1 (1,208,519 strings). No Llama 2
-7B or Mistral weights were loaded.
-
-To rerun the check, put the model's `config.json`, `model.safetensors` and
-`tokenizer.json` in a directory DIR. Without `model.safetensors`, the
-script checks only the tokenizer. The reference script took 6 minutes. The
-check took 96 seconds with `FRUGL_THREADS=2` and peaked at 9.0 GB:
-
-```
-curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python crates/frugl-train/tests/llama2_reference.py DIR DIR/input.txt DIR
-FRUGL_LLAMA2_DIR=DIR cargo test --release -p frugl-train --test llama2 -- --ignored --nocapture --test-threads 1
-```
-
-### Fine-tuning
-
-In float32 with AdamW the step at batch 1x128 plans 12.97 GiB. With int8
-optimizer state it fits in 7 GiB. This run is from before frugl 0.5.10, when
-the step planned 13.13 GiB in float32. It used the program above with its
-`allow` line on and `eval every 10 on val batches 10`:
-
-```
-examples/shakespeare/fetch.sh
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-frugl train tinyllama.frugl --backend c --threads 2 --budget 7GiB --tokenizer tokenizer.json --steps 20 --seed 1
-```
-
-```
-budget 7.00 GiB: planned 6.99 GiB
-recomputed in the backward pass: cheap ops in layers 0-1
-  156 values, 21.37 MFLOP more per step (+0.00%), 13.13 GiB planned without recomputation
-optimizer state stored in int8: 402 states, with a scale per block of up to 256 values
-  6.11 GiB less than in f32, 151.81 GFLOP more per step to read and store it (+18.48%)
-```
-
-The token files hold the same tokens as the tokenizers library gives for
-the text, with `<s>` first. The loss on 10 held-out batches is 3.360 with
-the downloaded weights, the loss of a run with `lr = 0.0`. It fell to
-3.199 after 10 steps and was 3.213 after 20. The process peaked at 7.6 GB.
-The steps took 4.8 seconds each on an M4 with 2 threads, but other jobs
-shared the machine, so an idle M4 is faster. Not checked yet: a longer
-run, the gradients against transformers and a context longer than 128
-tokens.
+frugl follows the model's `tokenizer.json`, as `PreTrainedTokenizerFast` does. `AutoTokenizer` of
+transformers 5 leaves out a part of that file for Llama 2 models, so its tokens differ for texts such as one
+that starts with a space or comes after `</s>`.
 
 ## Qwen3-0.6B from Hugging Face
 
-[Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) has 596,049,920
-params: 28 layers, 1024 channels, 16 query heads over 8 key/value heads,
-RoPE with base 1000000, no biases and an LM head tied to the embedding.
-There is no example program: `frugl new` writes one from the model's
-`config.json`. Download the config, the weights (1.5 GB), the tokenizer
-and the generation config, then continue a prompt:
+[Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) has 596,049,920 params. Talk to it. The weights are 1.5 GB:
 
 ```
-curl -L -o config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/config.json
-curl -L -o model.safetensors https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/model.safetensors
-curl -L -o tokenizer.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/tokenizer.json
-curl -L -o generation_config.json https://huggingface.co/Qwen/Qwen3-0.6B/resolve/main/generation_config.json
-frugl new config.json -o qwen3-0.6b.frugl --batch 1 --context 128
-frugl sample qwen3-0.6b.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "The capital of France is" --tokens 40 --temperature 0 --threads 2
+frugl chat Qwen/Qwen3-0.6B
 ```
 
-```
-The capital of France is Paris. The capital of Italy is Rome. The capital of Spain is Madrid. The capital of China is Beijing. The capital of Japan is Tokyo. The capital of India is New Delhi. The capital
-```
-
-These are the 40 tokens that transformers picks. The run took 28 seconds
-on an M4 with 2 threads while other jobs ran, compiling included, and the
-process peaked at 1.57 GB.
-
-Qwen3 differs from Qwen2 in three ways that the program follows. Its
-heads have 128 channels, as `head_dim` says, though 1024 channels over 16
-heads would give 64. So the queries have 2048 channels and the program
-sets `HS` and `QC`, the query channels, from `head_dim`. Each query and
-key head goes through RMSNorm, with weights `q_norm` and `k_norm`, before
-RoPE. And there are no biases. The weights file also holds
-`lm_head.weight`, a copy of the embedding. frugl accepts a tensor that no
-param reads only when it is a byte-for-byte copy of one that a param
-reads, so the tied model loads as it does in transformers.
-
-The tokenizer is Qwen2's with 4 more added tokens, `<think>`,
-`</think>`, `<tool_response>` and `</tool_response>`, 151,669 in all.
-Qwen3-0.6B is the chat model, and its `generation_config.json` ends a
-reply at `<|im_end|>` too. When that file sits next to `tokenizer.json`,
-frugl stops at every token its `eos_token_id` names, as transformers'
-`generate` does. Without the file, frugl stops only at `<|endoftext|>`.
-
-### Checked against transformers
-
-`crates/frugl-train/tests/qwen3.rs` compares the program that `frugl new`
-writes with transformers 5.27, tokenizers 0.23.3 and PyTorch 2.15 in
-float32. On a batch of 4x128 tokens of tiny Shakespeare the logits differ
-by at most 1.6e-4, with logits up to 27.0. At temperature 0, frugl wrote
-the same 40 tokens as transformers after 4 prompts: "The capital of
-France is", "def fibonacci(n):", "Once upon a time, there was a little
-dragon who" and a Chinese prompt. After a question in the model's chat
-format, it wrote the same 9 tokens and stopped before `<|im_end|>`, as
-`generate` does.
-
-The gradients were checked as for
-[other models](#other-llama-family-models), with
-`crates/frugl-train/tests/smollm2_reference.py` at 1x128. The loss was within 5.9e-7 of
-transformers' logits summed in float64 and the gradients within 1.7e-3
-(the largest is 2.0), those of `q_norm` and `k_norm` included.
-
-The tokenizer was checked on 1,311,568 strings, made as for Qwen2.5 with
-the added tokens. frugl gave the tokens of tokenizers for all of them.
-
-To rerun the check, put the model's `config.json`,
-`generation_config.json`, `model.safetensors`, `tokenizer.json` and
-`tokenizer_config.json` in a directory DIR. The reference script peaked at
-4.8 GB:
+See what a full fine-tune takes:
 
 ```
-curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python crates/frugl-train/tests/qwen3_reference.py DIR DIR/input.txt DIR 4 128
-FRUGL_QWEN3_DIR=DIR cargo test --release -p frugl-train --test qwen3 -- --ignored --nocapture --test-threads 1
+frugl new Qwen/Qwen3-0.6B -o qwen3-0.6b.frugl
+frugl plan qwen3-0.6b.frugl
 ```
 
-### Fine-tuning
+The step of 4 x 128 tokens plans 9.02 GiB. With the `allow` line on, a run of 50 steps fitted in a plan of
+4.5 GiB. The process peaked at 6.36 GB.
 
-`frugl new` writes a program at batch 4x128 by default. In float32 with
-AdamW its step plans 9.02 GiB. With bf16 activations and int8 optimizer
-state it fits in 4.5 GiB. This run is from before frugl 0.5.10, when the step
-planned 9.62 GiB in float32. It used that program with its `allow` line on
-and `eval every 10 on val batches 10`:
+Keep `generation_config.json` next to `tokenizer.json`. It names the token that ends a reply. Without it
+frugl stops only at `<|endoftext|>`.
 
-```
-examples/shakespeare/fetch.sh
-frugl new config.json -o qwen3-0.6b-train.frugl
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-frugl train qwen3-0.6b-train.frugl --backend c --threads 3 --budget 4.5GiB --tokenizer tokenizer.json --steps 50 --prompt "ROMEO:" --sample 60 --seed 1 --save tuned.ck
-```
-
-```
-budget 4.50 GiB: planned 4.50 GiB
-recomputed in the backward pass: cheap ops in layers 14-27 and outside the layers, every op in layers 0-13
-  4509 values, 189.25 GFLOP more per step (+10.02%), 9.62 GiB planned without recomputation
-stored in bf16 for the backward pass: 158 values in layers 0-27 and outside the layers
-  281.03 MiB less than in f32, 888.29 MFLOP of conversions per step (+0.05%)
-optimizer state stored in int8: 620 states, with a scale per block of up to 256 values
-  3.31 GiB less than in f32, 82.25 GFLOP more per step to read and store it (+4.35%)
-```
-
-The loss on 10 held-out batches is 4.640 with the downloaded weights, the
-loss of a run with `lr = 0.0`. It fell to 4.174 after 10 steps, 4.078
-after 20, 4.039 after 30, 3.992 after 40 and 3.966 after 50. The 50 steps
-took 469 seconds on an M4 with 3 threads while other jobs ran, and the
-process peaked at 6.36 GB. After the 50 steps the model continued
-"ROMEO:" like this at temperature 0.8:
-
-```
-ROMEO: But how rose you to meet my eyes?
-
-ROMEO:
-In the court of My lordship by a man's hand,
-I must call to supper.
-```
-
-The same program plans the larger dense Qwen3 models from their
-`config.json`. At batch 1, these are plans, not runs:
+The same way plans the larger Qwen3 models. These are plans for one row and not runs:
 
 | | context | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|---|
@@ -4975,131 +4360,43 @@ The same program plans the larger dense Qwen3 models from their
 | Qwen3-4B | 512 | 52.27 GiB | 46.88 GiB | 24.43 GiB |
 | Qwen3-4B | 2048 | 83.36 GiB | 48.33 GiB | 25.60 GiB |
 
-Qwen3-4B has 32 heads of 128 channels over 2560 channels, so its queries
-are wider than its hidden size, as in Qwen3-0.6B. Qwen3-1.7B has only
-generated text, on a T4. Qwen3-4B has not been loaded yet. Not checked yet:
-the logits of other Qwen3 sizes and a context longer than 128 tokens.
-
 ## Mixture-of-experts models
 
-`frugl new` writes a program from a `Qwen3MoeForCausalLM` config, such as
-that of [Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B). The
-model has 30,532,122,624 params: 48 layers of 2048 channels, and in each
-layer 128 experts in place of the MLP, each an MLP of 768 channels. A
-router picks 8 experts for each token, so a token reads about 3 billion of
-the params.
-
-In the program the router is a matmul and a softmax. `rank` counts for
-each expert how many have a larger share, the 8 with the lowest ranks are
-picked and their shares are divided by their sum, as `norm_topk_prob`
-says. The weights of the experts are params with an axis for the layers
-and one for the experts, such as `gate_w: f32[L, E, H, C]`, read from one
-tensor for each layer and expert. `m.gate_w[l][idx]` gathers the 8 picked
-matrices and a matmul multiplies each with the token. No kernel copies
-them: each product reads its matrix where the param holds it, in bf16, q8
-or q4.
-
-`Qwen2MoeForCausalLM` models such as
-[Qwen1.5-MoE-A2.7B](https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B) also have
-a shared expert in each layer. Every token goes through it besides the
-experts that the router picks. A gate of its own, one row of weights and a
-sigmoid, scales its output before it is added to theirs. The program reads
-its weights as an MLP of `SH` channels: `shared_gate_w`, `shared_up_w` and
-`shared_down_w`, with the gate in `share_w`.
-
-`frugl serve`, `frugl chat` and `frugl sample` run the model on the CPU and
-on CUDA. On Metal the products of the experts run on the CPU. With q4
-weights at a context of 4096 frugl plans 17.40 GiB for Qwen3-30B-A3B, which
-fits a 24 GB GPU. On a smaller one its experts wait in the
-[computer's memory](memory-planning.md#experts-in-host-memory):
+**You run a model with 30 billion params on one 24 GB GPU.** A mixture of experts has many small networks,
+the experts, in each layer. A token goes through a few of them, here 8 of 128:
 
 ```
 frugl serve Qwen/Qwen3-30B-A3B --backend cuda --weights q4 --context 4096
 ```
 
-On an NVIDIA L4 this took 17,643 MiB of GPU memory. It generated 76.5
-tokens per second after a 52-token prompt and 68.7 after a 596-token one,
-where llama.cpp v1.1.1 with the Q4_0 file generated 99.0 and 95.5 in
-17,383 MiB. The first token came after 0.22 s and 1.77 s, against 0.09 s
-and 0.25 s (medians of 3 warm runs of 256 tokens, greedy, thinking off).
-Of 6 greedy replies of up to 96 tokens, 3 had the same text as
-llama.cpp's and 3 left it at a word where both were right. The two 4-bit
-formats round the weights differently. frugl was ready 203 s after its
-start, most of it reading and quantizing the 61 GB of weights, and
-llama.cpp after 34 s.
+The plan is 17.40 GiB. On an NVIDIA L4 it took 17,643 MiB of GPU memory and wrote 76.5 tokens per second.
+The weights are a download of 61 GB. The start took 203 seconds, most of it reading and packing them. On a smaller GPU
+the experts wait in the [computer's memory](memory-planning.md#experts-in-host-memory).
 
-### Checked against transformers
-
-`crates/frugl-train/tests/qwen3_moe.rs` compares the program with
-transformers 5.27 and PyTorch 2.15 in float32 on a model with 2 layers
-and 8 experts, 3 for each token, whose weights
-`qwen3_moe_reference.py` makes. The logits differ by at most 1.5e-6 and
-greedy decoding gives the same tokens for 3 prompts. The same check on a
-`Qwen2MoeForCausalLM` with a shared expert of 64 channels, whose weights
-`qwen2_moe_reference.py` makes, gives logits within 2.2e-6 and the same
-tokens.
-
-Qwen3-30B-A3B was checked on a CPU machine with its weights in bf16. At
-temperature 0, `frugl sample --prompts` wrote the same tokens as
-transformers in float32 for 4 questions in the model's chat format: 40
-tokens for 3 of them and the whole reply of 9 tokens for the fourth.
-
-Not checked yet: the logits of Qwen3-30B-A3B and a context longer than
-4096.
+`frugl new` takes `Qwen3MoeForCausalLM` models and `Qwen2MoeForCausalLM` models such as
+[Qwen1.5-MoE-A2.7B](https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B), which also have an expert that every
+token goes through. They run on the CPU and on CUDA. On Metal the experts run on the CPU. A context longer
+than 4096 tokens was not tried.
 
 ### LoRA on the attention
 
-`frugl new --lora RANK` adds LoRA to the q, k, v and o projections of the
-attention of a mixture-of-experts model. The experts and the router stay
-frozen. Start with this default. [LoRA on the experts](#lora-on-the-experts)
-is there to try and takes longer. The gradient of an update goes back through
-the experts that each token picked in the later layers and through the shares
-that the routers gave them. Which experts a token picks has no gradient, as in
-transformers. The step reads the picked experts where the params hold them, in
-bf16, q8 or q4, forward and backward.
+Start with this default. `frugl new --lora` adapts the attention of a mixture and leaves the experts as
+they are:
 
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 16 --weights q4 -o moe.frugl
-frugl plan moe.frugl
+frugl plan moe.frugl --budget 21.5GiB
 ```
 
-For Qwen3-30B-A3B with q4 weights a rank-16 update adds 13,369,344
-params. `frugl plan` gives 21.95 GiB for 4 rows of 128 tokens, of which
-16.04 GiB are the params. With `--budget 21.5GiB` it recomputes values in
-the backward pass and plans 21.49 GiB and with `--budget 17GiB` 16.92 GiB.
-`frugl fit Qwen/Qwen3-30B-A3B --task lora --weights q4 --budget 21.5GiB`
-plans 21.34 GiB for one row of 1,024 tokens.
-
-Qwen3-30B-A3B trained this way for 30 steps of 4 x 128 tokens on one NVIDIA
-A10 with 24 GB, on conversations from databricks-dolly-15k. The plan was
-21.43 GiB and the GPU peaked at 22,363 MiB (21.84 GiB). That plan did not
-count [156 MiB](#cuda) that frugl counts now. A step took 4.94 s at the
-median. The loss on held-out conversations went from 2.506 to 1.537.
-`--save` wrote only the LoRA, a file of 53.5 MB, and `frugl sample` answered
-with it. This was one short run and no test of how good the model is.
-
-`crates/frugl-train/tests/moe_lora.rs` checks the step on a model
-with 3 layers and 8 experts, 3 for each token. Every gradient of the 24
-LoRA tensors is within 1.2e-10 of central differences in f64, and so are
-those of the router and the experts when nothing is frozen. In 40 steps on
-one batch the loss went from 3.950 to 3.399 with bf16 weights and from
-4.039 to 3.434 with q4. The C step gave the interpreter's losses bit for
-bit, moved only the LoRA params and ran in an arena of the planned size,
-also with a budget that makes it recompute. The same model trains on
-Metal and with the CUDA step compiled as C. The test runs the same checks
-on a `Qwen2MoeForCausalLM` of the same size with a shared expert. Its
-gradients are within 1.1e-10, also those of the shared expert and its
-gate, and its loss went from 3.993 to 3.303 with bf16 weights.
-
-Not run yet: a longer fine-tune of Qwen3-30B-A3B, `--merge-lora` on it and
-a full fine-tune of a mixture.
+A step of 4 x 128 tokens plans 21.95 GiB without a budget and 16.92 GiB with `--budget 17GiB`. On an NVIDIA
+A10 with 24 GB 30 steps took the loss on held-out conversations from 2.506 to 1.537 in 22,363 MiB. A step
+took 4.94 seconds. The saved LoRA has 53.5 MB. `--merge-lora` on this model was not tried.
 
 ### LoRA on the experts
 
-Start with [LoRA on the attention](#lora-on-the-attention), the default. LoRA on
-the experts too gave little more in the one test so far and a step took 1.4
-times as long. The test trained wikimind-moe-3B-A0.9B in q4 on one T4 for 513
-steps of 8 rows, one run each, to sort questions into 77 kinds:
+LoRA on the experts too gave little more in the one test so far and a step took 1.4 times as long. The test
+trained wikimind-moe-3B-A0.9B in q4 on one T4 for 513 steps of 8 rows, one run each, to sort questions into
+77 kinds:
 
 | | Right of 500 test questions | Time of a step |
 |---|---|---|
@@ -5114,22 +4411,14 @@ frugl new Qwen/Qwen3-30B-A3B --lora 4 --lora-targets all --weights q4 --batch 1 
 frugl plan experts.frugl --backend cuda --budget 21.5GiB
 ```
 
-`--lora-targets all` gives each expert of a Qwen3Moe or Qwen2Moe model a LoRA
-of its own, next to the one on the attention. `--lora-targets gate,up,down`
-adapts only the experts. `frugl plan` says whether a step fits your GPU before
-you download the model.
-
-`frugl export --merge-lora` adds the LoRA of each expert to its weights, so
-the tuned model loads as the plain model. `frugl sample`, `frugl chat` and
-`frugl serve` also read the file that `--save` writes. Give it a name such as
-`experts.safetensors`.
+`--lora-targets all` gives each expert of a Qwen3Moe or Qwen2Moe model a LoRA of its own, next to the one
+on the attention. `--lora-targets gate,up,down` adapts only the experts. `frugl export --merge-lora` adds
+them to the weights.
 
 ### Training the experts
 
-Training the experts themselves takes far more memory than LoRA on the
-attention. `frugl new` without `--lora` writes a program that trains every
-param. These are the plans for Qwen3-30B-A3B with 4 rows of 128 tokens, AdamW
-and no budget:
+Training the experts themselves takes far more memory than LoRA. These are the plans for Qwen3-30B-A3B
+with 4 rows of 128 tokens, AdamW and no budget:
 
 | | Params | Optimizer state | Activations and gradients | Total |
 |---|---|---|---|---|
@@ -5137,150 +4426,57 @@ and no budget:
 | LoRA of rank 16, bf16 weights | 56.92 GiB | 0.10 GiB | 5.80 GiB | 62.82 GiB |
 | Every param | 113.74 GiB | 227.48 GiB | 30.98 GiB | 372.20 GiB |
 
-Params that train are in f32 and AdamW keeps two more values for each. The
-backward pass also makes one gradient matrix for each token and each expert that
-the token picked, before it adds them up for each expert. For one weight of one
-layer that is `f32[4, 128, 8, 768, 2048]`, 24 GiB. It grows with the rows and
-the tokens: one row of 128 tokens takes 6 GiB. So a small mixture of your own can
-need much more memory than its params suggest. Run `frugl plan` before you train
-one.
+The backward pass makes one gradient matrix for each token and each expert that it picked, so the memory
+grows with the rows and the tokens. A small mixture of your own can need much more than its params suggest.
+Run `frugl plan` before you train one.
 
 ## Qwen 3.5
 
-`frugl new` writes a program from the config.json of
-[Qwen3.5-0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B), of the 2B, 4B and 9B
-models and of [Qwen3.8-27B](#qwen38-27b). The program is the text model, which
-has 752,393,024 params in the 0.8B. `frugl chat` and `frugl serve` also run the
-part that [reads pictures](#pictures-with-qwen-35). frugl skips the tensors of
-the draft head.
-
-18 of the 24 layers have a Gated DeltaNet in place of attention. Each of its
-heads keeps a matrix of 128 x 128 values that every token changes, so its
-memory does not grow with the context. The program writes it with
-`decay_solve` and `decay_mul`, which the
-[language reference](language.md#recurrences-with-decay_mul-and-decay_solve)
-describes. Every fourth layer has full attention with a KV cache.
+**You fine-tune the 4B in 5 GiB on a 16 GB GPU and the 0.8B also reads pictures.** Talk to one or write its program:
 
 ```
-frugl new Qwen/Qwen3.5-0.8B -o qwen3.5.frugl --batch 1 --context 1024
+frugl chat Qwen/Qwen3.5-0.8B
+frugl new Qwen/Qwen3.5-0.8B --lora 16 --chat --batch 1 --context 1024 -o qwen3.5.frugl
 ```
 
-`frugl sample`, `frugl chat` and `frugl serve` then run it, and
-`frugl new --lora` and `frugl new --chat` write programs that fine-tune it.
-What does not work yet:
+frugl takes the 0.8B, 2B, 4B and 9B and [Qwen3.8-27B](#qwen38-27b). Three of four layers have a Gated
+DeltaNet in place of attention. Its memory does not grow with the context. The [language
+reference](language.md#recurrences-with-decay_mul-and-decay_solve) shows how to write one.
 
-- GGUF export.
-- Pictures in `frugl sample` or `frugl app`.
-- Videos.
-- A faster method for long texts. The scans go through the tokens one after
-  another, on the GPU too.
+**Use bf16 or q8 for the 0.8B.** With q4 weights it made up the weather in a test where it should have called a tool.
 
-A recurrent state cannot go back to an earlier token. The template drops the
-empty think block of earlier replies, so each turn of a chat reads the whole
-conversation again.
+LoRA of rank 16 on databricks-dolly-15k, 40 steps of 1 x 1,024 tokens on a Tesla T4 with 16 GB. The 9B ran on
+an NVIDIA A10G with 24 GB:
 
-`crates/frugl-train/tests/qwen3_5.rs` compares Qwen3.5-0.8B with transformers
-in float32 on 6 prompts: English, code, German with Chinese, Hindi with
-numbers and the first 1,200 tokens of [how frugl works](how-it-works.md). The
-logits are within 1.3e-4 (the largest is 31.3) at every position of the short
-prompts and at 19 positions of the long one, on the CPU and on a Tesla T4.
-Reading a token at a time gives the logits of the whole text within 6.9e-5 at
-every position. Reading the prompt in chunks of up to 256 tokens gives the
-logits after its last token within 3.2e-5. Greedy decoding adds the same
-24 tokens as transformers to each prompt with either.
-
-Qwen3.5-2B and 4B were compared in the same way on the CPU, with a long prompt
-of 320 tokens. Their logits are within 1.6e-4 and greedy decoding adds the same
-24 tokens.
-
-`frugl serve` gave the same greedy replies as transformers in float32 to 5
-requests with f32 and bf16 weights, on the CPU and on the T4. They were a
-question, a chat of two turns, a question that needs a tool, the result of the
-tool and a text of 2,863 tokens. `frugl chat` gave the same replies in a chat
-of two turns and one of three. On the T4 with q8 weights 3 of the 5 replies
-were the same. With q4 weights none were the same: the model made up the
-weather instead of calling the tool. So use bf16 or q8 for a model this small.
-
-The loss and the gradients of a LoRA update of rank 16 were compared on one
-text of 1,024 tokens with those that transformers computes in float64. The
-largest difference of a tensor is 2.9e-5 of its norm on the CPU and 4.8e-4 on
-the T4.
-
-On the T4 a LoRA fine-tune on the chats of the [support](../examples/support)
-example, as plain text, took the validation loss from 2.44 to 1.33 in 300
-steps of 2 x 512 tokens. It planned 9,647 MiB and the most GPU memory in use
-was 9,799 MiB. The same chats with `--chat` took it from 1.60 to 0.35 in 100
-steps. `frugl export --merge-lora` wrote that model. `frugl chat` gave the same
-reply with it as with the checkpoint.
-
-The 4B and 2B were trained on a Tesla T4 with 16 GB with LoRA of rank 16 on
-databricks-dolly-15k, 40 steps of 1 x 1,024 tokens:
-
-| | weights | planned | most GPU memory in use | loss on held-out chats |
+| | weights | `--budget` | most GPU memory in use | loss on held-out chats |
 |---|---|---|---|---|
-| Qwen3.5-4B | bf16 | 12.80 GiB | 13,247 MiB | 1.46 to 0.93 |
-| Qwen3.5-4B | q4 | 4.98 GiB | 5,244 MiB | 1.47 to 1.02 |
-| Qwen3.5-2B | bf16 | 6.99 GiB | 7,298 MiB | 1.56 to 1.06 |
+| Qwen3.5-2B | bf16 | 7GiB | 7,298 MiB | 1.56 to 1.06 |
+| Qwen3.5-4B | bf16 | 13GiB | 13,247 MiB | 1.46 to 0.93 |
+| Qwen3.5-4B | q4 | 5GiB | 5,244 MiB | 1.47 to 1.02 |
+| Qwen3.5-9B | q4 | 9GiB | 9,451 MiB | 1.47 to 0.97 |
 
-To plan about as much, give a `--budget` of 13, 5 and 7 GiB. Without one the
-three steps now plan 20.20, 14.58 and 10.53 GiB with what CUDA itself takes.
+Give the budget. Without one the first three steps plan 10.53, 20.20 and 14.58 GiB. The LoRA of the 4B is a
+file of 112 MB, which `frugl serve --load` and PEFT read.
 
-The same 40 steps with the 9B and q4 weights ran on an NVIDIA A10G with 24 GB.
-They planned 8.94 GiB, the most GPU memory in use was 9,451 MiB and the loss
-went from 1.47 to 0.97. That takes a budget too, such as `--budget 9GiB`.
-
-`--save NAME.safetensors` writes only the LoRA. For the 4B that file is
-112 MB, and `frugl serve --load` ran it with q4 weights on the T4. PEFT 0.22.0
-loaded the `adapter_model.safetensors` of a short run of the 0.8B on the whole
-model in transformers. The log probabilities of the 20 likeliest tokens were
-within 2.9e-5 of frugl's at every token of 4 replies, in float32 on the CPU.
-
-On Metal only a small random model with the same layers was run. Its logits
-and gradients match those of transformers. Qwen3.5-27B has not been run.
+What does not work yet: GGUF export, pictures in `frugl sample` and `frugl app` and videos. Each turn of a chat reads the
+whole conversation again. On Metal only a small random model was run.
 
 ### Pictures with Qwen 3.5
 
-`frugl chat --image` and `frugl serve` [show pictures](#questions-about-a-picture)
-to these models. In the 0.8B 12 layers turn each patch of 16 x 16 pixels
-into a vector and make one token of every 2 x 2 patches. The text model reads
-those vectors in the place of its image tokens, with a row and a column as
-their position. frugl writes a program for each part.
+[Show it a picture](#questions-about-a-picture) with `frugl chat --image` or `frugl serve`:
 
-`crates/frugl-train/tests/qwen3_5_images.rs` compares Qwen3.5-0.8B with
-transformers in float32 on the CPU on 5 pictures that take 70 to 234 tokens. The
-vectors of the pictures are within 2.4e-4 and the logits within 3.7e-4 at the
-118 positions compared. Greedy decoding adds the same tokens, up to 32.
+```
+frugl chat Qwen/Qwen3.5-0.8B --image photo.jpg
+```
 
-On 5 scanned receipts of 880 to 1,610 tokens
-[a merge of it](https://huggingface.co/inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1),
-created on December 24, 2026, gives vectors within 3.2e-4, logits within 1.2e-4 and the
-same 24 greedy tokens.
-
-The files are read with frugl's own code and no library. The pixels are those
-of Pillow 13.0.0 for 5,166 JPEG and PNG files of every kind that frugl reads,
-and the size and the resized pixels are those that transformers 5.27.1 gives
-the model. 320,000 damaged files gave an error or a picture and never a crash.
-
-`frugl chat --image` answered a question about each of 5 files: a 12 megapixel
-JPEG stored on its side as phones do, a progressive JPEG and three kinds of PNG.
-At temperature 0 with f32 and with bf16 weights every reply was the same as that
-of transformers in float32 to its end, 40 to 322 tokens. With q8 and q4 weights
-the words were different. Both still gave the right animal and eye color, the
-right numbers from a bar chart and the whole text of a sign. In a chat with four
-questions about two pictures the replies with f32 weights were those of
-transformers. With bf16 weights one of the four was shorter, "Orange." in place
-of "The cat’s nose is pinkish-orange."
-
-Not checked: pictures with the larger Qwen 3.5 models and with Qwen3.8-27B, and
-the weights of the 0.8B on Metal, where only a small random model with the same
-layers was run.
+It reads JPEG and PNG files with frugl's own code. With f32 and bf16 weights every reply to a question about
+one picture was the one of transformers. With q8 and q4 the words were different and the animal, the numbers of a bar
+chart and the text of a sign were still right. Pictures with the larger models were not tried.
 
 ### Qwen3.8-27B
 
-[Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) has the layers of
-Qwen 3.5. Its text model has 64 layers and 26,895,998,464 params. A LoRA
-fine-tune with q4 weights ran on one GPU with 24 GB, an NVIDIA A10. The
-`qwen3.8` directory holds the model's files and the conversations:
+**You fine-tune 27 billion params on one 24 GB GPU.** The `qwen3.8` directory holds the files of
+[Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) and your conversations:
 
 ```
 frugl new qwen3.8/config.json --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen3.8/tune.frugl
@@ -5288,56 +4484,23 @@ frugl train qwen3.8/tune.frugl --backend cuda --budget 20GiB --tokenizer qwen3.8
 frugl serve qwen3.8/tune.frugl --load lora/adapter_model.safetensors --tokenizer qwen3.8/tokenizer.json --backend cuda --weights q4
 ```
 
-The step at 1 x 1,024 tokens planned 19.97 GiB. The most GPU memory in use was
-20,720 MiB of the card's 23,028 MiB, and the process peaked at 16.5 GiB of
-host memory. In 40 steps on databricks-dolly-15k with `lr = 2e-4` the loss on
-held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. `frugl serve` read it on the
-same GPU and answered 5 held-out questions in the short style of the data.
-With q8 weights the smallest plan is 29.97 GiB, so that needs a larger GPU.
-
-The replies of `frugl serve` with bf16 weights on the CPU were compared with
-those of transformers in float32, which starts from the same values. For 5
-conversations of 19 to 982 tokens the first tokens of the greedy replies, up
-to 16, were the same. The log probabilities of the 20 likeliest tokens were
-within 3.4e-5 at every token for the 4 short conversations and within 7.6e-4
-for the long one. The gradients of the 27B were not compared.
-
+On an NVIDIA A10 this took 20,720 MiB of GPU memory and 16.5 GiB of the computer's memory. In 40 steps on
+databricks-dolly-15k with `lr = 2e-4` the loss on held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. With q8
+weights the smallest plan is 29.97 GiB, so that needs a larger GPU.
 
 ### Qwen 3.5 with a mixture of experts
 
-[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) and
-Qwen3.6-35B-A3B are Qwen 3.5 models whose layers have a mixture of experts in
-place of the MLP. `frugl new` writes a program from their config.json. The text
-model has 40 layers and 34,660,610,688 params. In each layer a router picks 8
-of 256 experts for a token, as in [Qwen3-30B-A3B](#mixture-of-experts-models),
-and a shared expert of 512 channels reads every token, as in
-`Qwen2MoeForCausalLM`.
+[Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) and Qwen3.6-35B-A3B have 256 experts in each
+layer and a token goes through 8 of them. See what a LoRA step takes:
 
-The files hold all the experts of a layer in two tensors.
-`experts.gate_up_proj` has the gate projection of each expert above its up
-projection and `experts.down_proj` has the down projections. The program reads
-them as they are stored: `gate_up_w: f32[L, E, 2 * H, C]` gives the gate and
-the up projection of the picked experts in one product, which the program then
-splits. Nothing is copied or split when the weights load.
+```
+frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o moe35.frugl
+frugl plan moe35.frugl --backend cuda
+```
 
-LoRA adapts the attention and the Gated DeltaNets. The experts, the shared
-expert and the router stay frozen, so `gate`, `up`, `down` and `all` are
-refused. frugl reads pictures only with the Qwen 3.5 models without experts.
-
-`crates/frugl-train/tests/qwen3_moe.rs` compares the program with transformers
-5.27 in float32 on the text model of a small
-`Qwen3_5MoeForConditionalGeneration` whose weights `qwen3_5_moe_reference.py`
-makes: 3 layers of 32 channels, 2 of them with a Gated DeltaNet, and 8 experts
-of which a token goes through 3. The logits are within 1.3e-5 and greedy
-decoding gives the same tokens for 3 prompts. `moe_lora.rs` runs the checks of
-[LoRA on the attention](#lora-on-the-attention) on the same model.
-
-Qwen4 gates the output of each Gated DeltaNet with a sigmoid where Qwen 3.5
-has SiLU, as its `output_gate_type` says. The program writer can write that
-gate, and the same checks pass with it against transformers with
-`qwen3_5_moe_reference.py --sigmoid`.
-
-No model of the Hub has been run.
+LoRA adapts the attention and the Gated DeltaNets. The experts stay frozen, so `--lora-targets` refuses
+`gate`, `up`, `down` and `all`. The design was checked on a small random model. The published weights were
+not run. frugl shows these models no pictures.
 
 ### Qwen4-35B-A3B
 
@@ -5362,30 +4525,20 @@ frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --
 On a T4 the answer to a first prompt of 13,563 tokens began after 95 s. The next
 request of that conversation had 325 new tokens and began after 3.7 s.
 
-The model has the layers of
-Qwen 3.5 with a mixture of experts. Its layers read and write 4 streams in
-place of one. The second layer also reads n-gram embeddings: the last two and
-three tokens pick rows of a table of 20 billion values. frugl runs the text
-model, which has 35,024,497,280 params next to that table. On a computer with
-enough memory for all of it, download it, chat with it or serve it:
+On a computer with enough memory for all of it, chat with it or serve it:
 
 ```
-frugl download Qwen/Qwen4-35B-A3B
 frugl chat Qwen/Qwen4-35B-A3B --weights q4
 frugl serve Qwen/Qwen4-35B-A3B --weights q4
 ```
 
-The table stays in the model's files. frugl reads from them only the rows
-that the tokens pick, so the table takes no GPU memory. With q4 weights the
-plan for a conversation of 2,051 tokens is 18.92 GiB, of which the KV cache
-has 143 MiB. Up to there the model's sparse attention reads every token, so the
-program writes it as a full attention. In a longer context each token picks the
-blocks of the text that its attention reads, and the program has the 13,109,760
-params of the indexer that scores them too. The program was compared with
-transformers on a small model with random weights, described below.
+With q4 weights the plan for a conversation of 2,051 tokens is 18.92 GiB. The model also looks up the last
+two and three tokens in a table of 20 billion values. The table stays in the model's files and takes no GPU
+memory.
 
-A LoRA fine-tune starts from the model's config. The `qwen4` directory holds
-the model's files and the conversations:
+To fine-tune it put the model's files and your conversations in the directory `qwen4`. `tokenizer.json` and
+`chat_template.jinja` are in the `tokenizer-compat` directory of the repository. Put both next to
+`config.json`:
 
 ```
 frugl new qwen4/config.json --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4/tune.frugl
@@ -5394,89 +4547,33 @@ frugl train qwen4/tune.frugl --backend cuda --budget 21GiB --tokenizer qwen4/tok
 frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4
 ```
 
-`tokenizer.json` and `chat_template.jinja` are in the `tokenizer-compat`
-directory of the repository. Put both next to `config.json`.
-The last command also answers on a GPU with 16 GB. Give it the memory that it
-may take there:
+To answer on a GPU with 16 GB add `--budget 13GiB` to the last command. The computer then needs about 20 GB of
+free memory. [Experts in host memory](memory-planning.md#experts-in-host-memory) says how it works.
 
-```
-frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4 --budget 13GiB
-memory plan: q4 weights 1.49 GiB, 6834 of 10240 experts 11.26 GiB while all wait in the computer's memory with 16.88 GiB, KV cache 83.09 MiB for 1024 tokens, working memory 169.08 MiB to read 1024 tokens at once, 13.00 GiB in all, fits in 13.00 GiB
-```
-
-[Experts in host memory](memory-planning.md#experts-in-host-memory) says how.
-The computer needs about 20 GB of free memory for it.
-
-LoRA adapts q, k, v and o of the attention and the Gated DeltaNets, which are
-11,304,960 params at rank 16. The plan for 1 x 1,024 tokens fits a budget of
-21 GiB with `--backend cuda` and with `--backend metal`.
-
-One 16 GB GPU holds a step of 1 x 512 tokens in a plan of 13.38 GiB. 11.25 GiB
-of the weights wait in the memory of the computer:
+One 16 GB GPU also trains it with 512 tokens a step, in a plan of 13.38 GiB. 11.25 GiB of the weights wait in the
+memory of the computer. The FP8 files are a download of 60 GB in place of 114 GB:
 
 ```
 frugl new Qwen/Qwen4-35B-A3B-FP8 --lora 16 --chat --weights q4 --batch 1 --context 512 -o tune.frugl
 frugl plan tune.frugl --backend cuda --budget 13GiB
 ```
 
-The files of Qwen4-35B-A3B-FP8 are a download of 60 GB in place of 114 GB.
-
-[examples/qwen4](../examples/qwen4/one_t4.py) has a script for one T4 of a free
-Kaggle machine. It plans, downloads the model, checks the loaded weights, trains
-and scores the model on requests that it has not seen. On a T4 it takes 13.45 GiB
-of the GPU and 5.5 s for a step of 512 tokens.
-
-The program reads the embeddings from its data, which names their width and
-the token that ends a text:
-
-```
-data train = tokens("train.jsonl", B, T, grams = P, eos = EOS);
-```
-
-`crates/frugl-train/tests/qwen4_moe.rs` compares the program with transformers
-5.27 on a small `Qwen4MoeForConditionalGeneration` with random weights that
-`qwen4_moe_reference.py` makes: 4 layers, 3 streams, 8 experts and a table in
-12 shards. In f64 the logits are within 4.1e-6, the loss within 1e-7 and the
-gradients of all 124 tensors and of the 20 LoRA tensors within 3.9e-6 of
-their norm. Token by token with the cache the logits are those of the whole
-text. The generated C gives the bits of the interpreter. In a context that is
-longer than its attention reads, the logits are within 6.9e-6.
+[examples/qwen4](../examples/qwen4/one_t4.py) has a script for one T4 of a free Kaggle machine. It plans,
+downloads the model, trains it and scores it on requests that it has not seen. A step of 512 tokens takes
+5.5 seconds there and 13.45 GiB of the GPU.
 
 ### Inkling-2-Mini
 
-A LoRA step of the 26 billion params of
-[Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) plans
-10.25 GiB on one GPU, with rows of 512 tokens and q4 weights. The
-`inkling2` directory holds the model's `config.json`:
+**You fine-tune 26 billion params in 10.25 GiB of GPU memory**, by the plan for 512 tokens. The `inkling2` directory holds the
+`config.json` of [Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini):
 
 ```
-frugl new inkling2/config.json --lora 8 --weights q4 --batch 1 --context 512 -o inkling2/tune.frugl
+frugl new inkling2/config.json --lora 8 --chat --weights q4 --batch 1 --context 512 -o inkling2/tune.frugl
 frugl plan inkling2/tune.frugl --backend cuda --budget 9.79GiB
 ```
 
-The model runs its layers 6 to 17 three times and frugl trains through all
-three passes. LoRA adapts q, k, v and o, which are 3,342,336 params at rank 8.
-The plan keeps 6.41 GiB of the experts in host memory and copies 12.28 GiB to the
-GPU a step. The program keeps the gates and queries of the messages between the
-passes and the router in bf16:
-
-```
-store q4 for frozen except msg_*, *_ask, router_w;
-```
-
-With `--chat` it learns conversations in the model's own chat format with
-thinking off, also with tools, tool calls and their results:
-
-```
-frugl new inkling2/config.json --lora 8 --chat --weights q4 --batch 1 --context 512 -o inkling2/chat.frugl
-```
-
-The program names its tensors as the published files do. `crates/frugl-train/tests/inkling2.rs` compares it with transformers
-5.27 on a small model with random weights that `inkling2_reference.py` makes:
-12 layers, three passes, 8 experts and a window of 7 tokens. For rows of 4, 6
-and 11 tokens the logits in f64 are within 5.0e-9 and in f32 within 1.1e-5. The
-loss is within 1e-14 and the gradients of all 442 tensors within 4.3e-6 of
-their norm. The generated C gives the bits of the interpreter.
+The plan keeps 6.41 GiB of the experts in the memory of the computer. `--chat` teaches it conversations in
+the model's own chat format with thinking off, also with tools.
 
 ### ZAYA1.5
 
@@ -5500,420 +4597,101 @@ The small router that picks the expert of each token stays in bf16.
 `<think>` and `</think>` in a reply are kept and learned. frugl writes one token after the
 other, which gives the text of the model without its draft heads.
 
-The program names its tensors as the published files do. `crates/frugl-train/tests/zaya.rs`
-compares it with transformers 5.27 on a small model with random weights that
-`zaya_reference.py` makes: 3 layers and 4 experts, which some tokens skip. The logits in f64
-are within 8.2e-7 and in f32 within 3.2e-6. The loss is within 1e-7 and the gradients of
-all 126 tensors within 3.9e-6 of their norm. Token by token with the cache the logits are
-those of the whole text. The generated C gives the bits of the interpreter.
-
 ## Gemma 3 270M from Hugging Face
 
-[Gemma 3 270M](https://huggingface.co/google/gemma-3-270m) has
-268,098,176 params: 18 layers, 640 channels, 4 query heads over 1
-key/value head of 256 channels and an LM head tied to the embedding. Its
-vocabulary has 262,144 tokens, so the embedding holds 168 million of the
-params. There is no example program: `frugl new` writes one from the
-model's `config.json`. Google's repository asks you to accept the Gemma
-Terms of Use first. The copy at `unsloth/gemma-3-270m`, which these
-checks used, needs no sign-in. Its weights are the same file as Google's,
-and the same terms apply to them. Download the config, the weights
-(536 MB) and the tokenizer, then plan a fine-tune:
+[Gemma 3 270M](https://huggingface.co/google/gemma-3-270m) has 268,098,176 params. Google's repository asks you
+to accept the Gemma Terms of Use first. The copies at `unsloth/gemma-3-270m` and `unsloth/gemma-3-270m-it`, the
+one that chats, need no sign-in. The same terms apply to them. Talk to it, a download of 536 MB:
 
 ```
-curl -L -o config.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/config.json
-curl -L -o model.safetensors https://huggingface.co/unsloth/gemma-3-270m/resolve/main/model.safetensors
-curl -L -o tokenizer.json https://huggingface.co/unsloth/gemma-3-270m/resolve/main/tokenizer.json
-frugl new config.json -o gemma3-270m.frugl
-frugl plan gemma3-270m.frugl
+frugl chat unsloth/gemma-3-270m-it
 ```
 
-After a fine-tune of `unsloth/gemma-3-270m-it`, the model that chats, take it to
-[Ollama](#use-your-model-in-ollama) with `frugl export --ollama`.
-
-Gemma 3 differs from Llama in several places, and the program computes
-each as transformers' `modeling_gemma3.py` does:
-
-- The embedding is multiplied by the square root of the channels.
-- RMSNorm scales by `1 + w`, and each layer has four norms: before and
-  after attention and before and after the MLP.
-- The queries and keys of each head are normalized before RoPE.
-- The MLP is GeGLU, with the tanh approximation of GELU.
-- The heads have `head_dim` channels, 256 here, which is not the channels
-  over the heads. The attention scores are scaled by
-  `query_pre_attn_scalar ** -0.5`.
-- Five of every six layers attend to a sliding window of 512 tokens and
-  turn RoPE with base 10000: each query sees itself and the 511 tokens
-  before it, with `causal_mask(s, window = 512)`. The others attend to
-  every earlier token and turn RoPE with base 1000000. The forward
-  function runs each stretch of layers of one kind in its own loop.
-
-Linear RoPE scaling, which Gemma 3's larger models use, divides the
-positions by its factor. `frugl new` refuses any other RoPE scaling, logit
-soft-capping and bidirectional attention.
-
-To generate text, write a program with a batch of 1:
+See what a full fine-tune takes:
 
 ```
-frugl new config.json -o gemma3-sample.frugl --batch 1 --context 128
-frugl sample gemma3-sample.frugl --load model.safetensors --tokenizer tokenizer.json --prompt "Once upon a time, there was a little dragon who" --tokens 40 --temperature 0 --threads 2
+frugl new unsloth/gemma-3-270m -o gemma3-270m.frugl
+frugl plan gemma3-270m.frugl --budget 4.5GiB
 ```
 
-```
-Once upon a time, there was a little dragon who lived in a cave. He was very clever and he could see the world around him. He was very good at hunting and he was very good at fighting. He was very good at hunting and he
-```
+The step of 4 x 128 tokens plans 4.76 GiB without a budget. A run of 30 steps fitted in a plan of 4.5 GiB and
+the process peaked at 5.58 GB. Take the
+result to [Ollama](#use-your-model-in-ollama) with `frugl export --ollama`.
 
-These are the 40 tokens that transformers picks. The run took 1.2 seconds
-on a fanless M4 MacBook Air with 2 threads, with the step already compiled
-and cached, and peaked at 0.97 GB with the params in bf16.
-
-Gemma's `tokenizer.json` is SentencePiece's BPE, as Llama 2's is, with a
-few differences. It turns spaces into `▁` but puts no `▁` before the text,
-so decoding keeps every space. Its 6,415 added tokens include runs of line
-breaks, tabs and `▁` and HTML tags such as `<s>`, and each becomes its
-token wherever it is in the text. A prompt starts with `<bos>`, and
-sampling stops at `<eos>` or `<end_of_turn>`. The tokenizer has 262,145
-tokens, one more than the model: `<image_soft_token>` is for images. frugl
-refuses a prompt with it, and training refuses a token file with it.
-
-### Checked against transformers
-
-The program that `frugl new` writes was compared with transformers 5.27
-and PyTorch 2.15 in float32, on a batch of 1x128 tokens of tiny
-Shakespeare, with `generated_program_matches_transformers` in
-`crates/frugl-train/tests/smollm2.rs`:
-
-| | largest difference | largest value |
-|---|---|---|
-| logits | 1.1e-4 | 29.0 |
-| loss | 2.8e-8 | 3.325 |
-| gradients | 3.7e-3 | 1.44 |
-
-The loss is compared with transformers' logits summed in float64. The
-largest gradient difference is in the MLP of the last layer. There
-transformers' own float32 gradient is 4.6e-3 away from its float64
-gradient. `crates/frugl-train/tests/gemma3.rs` checks greedy decoding
-against `generate` in transformers for 4 prompts: "The capital of France
-is", "Once upon a time, there was a little dragon who", "def
-fibonacci(n):" and "ROMEO:". frugl gave the same prompt tokens, picked the
-same 40 tokens from the logits of the whole program and wrote the same
-text when sampling with the KV cache.
-
-`long_context_matches_transformers` in the same file checks a context of
-1024 tokens, twice the sliding window, on gemma-3-270m-it. On the first
-1024 tokens of `docs/language.md`, the logits at 16 positions were within
-1.0e-4 of transformers' (the largest is 29.7). After a prompt of 954
-tokens, sampling with the KV cache wrote the same 40 tokens as
-`generate`. Write its reference with
-`python gemma3_reference.py --long MODEL docs/language.md DIR`.
-
-The tokenizer was checked on 1,752,725 strings, made as for
-[TinyLlama](#tinyllama-11b-from-hugging-face) with Gemma's special tokens
-in context. frugl gave the same tokens as `PreTrainedTokenizerFast` for
-all of them and decoded them to the same text. `frugl encode` wrote the
-same token files for tiny Shakespeare as transformers' tokenizer.
-
-To rerun the checks, put the model's `config.json`, `model.safetensors`,
-`tokenizer.json` and `tokenizer_config.json` in a directory DIR. The
-reference scripts peaked at 6.3 GB and the gradient check at 7.6 GB:
-
-```
-curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
-python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR 1 128
-python crates/frugl-train/tests/gemma3_reference.py DIR DIR
-python crates/frugl-train/tests/gemma3_reference.py --long DIR DIR/input.txt DIR
-FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
-FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
-```
-
-To check the tokenizer, put only `tokenizer.json`, `tokenizer_config.json`
-and `special_tokens_map.json` in a directory TOK, since the script checks
-the model too when it finds its weights:
-
-```
-python crates/frugl-train/tests/llama2_reference.py TOK DIR/input.txt TOK
-FRUGL_LLAMA2_DIR=TOK cargo test --release -p frugl-train --test llama2 encodes -- --ignored --nocapture
-```
-
-### Fine-tuning
-
-In float32 with AdamW the step at batch 4x128 plans 4.76 GiB. With a
-budget of 4.5 GiB the planner recomputes some activations in the backward
-pass and the step fits. This run is from before frugl 0.5.10, when the step
-planned 5.18 GiB without a budget. It used the program above with `eval every
-10 on val batches 10`:
-
-```
-examples/shakespeare/fetch.sh
-frugl encode examples/shakespeare/shakespeare.txt --tokenizer tokenizer.json -o train.bin
-frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer tokenizer.json -o val.bin
-frugl train gemma3-270m.frugl --backend c --threads 3 --budget 4.5GiB --steps 30 --seed 1 --save tuned.ck
-```
-
-```
-budget 4.50 GiB: planned 4.49 GiB
-recomputed in the backward pass: cheap ops in layers 1-17 and outside the layers, every op in layer 0
-  3824 values, 6.59 GFLOP more per step (+0.78%), 5.18 GiB planned without recomputation
-starting from model.safetensors
-268098176 params, token files, 287231 training tokens, batch 4x128
-```
-
-The loss on 10 held-out batches is 5.813 with the downloaded weights, the
-loss of a run with `lr = 0.0`. It fell to 4.177 after 10 steps, 3.990
-after 20 and 3.916 after 30. The first loss is high because a batch row
-starts anywhere in the token file, while Gemma expects `<bos>` first. On
-10 windows of 128 held-out tokens, transformers gives a loss of 5.448 as
-they are and 3.818 with `<bos>` put first. The steps took 2.1 seconds each
-on a fanless M4 MacBook Air with 3 threads, and the process peaked at 5.58
-GB. Compiling the step first took 51 seconds.
-
-On a small Gemma 3 config, sampling with the KV cache gives the logits
-of the whole program bit for bit (`crates/frugl-train/tests/sample.rs`).
-Not checked yet: training at a context longer than 128 tokens, a longer
-run and Gemma 3 1B, the other text-only size.
+`frugl new` refuses a `rope_scaling` other than linear, logit soft-capping and bidirectional attention.
+A prompt or a token file with `<image_soft_token>` is an error, as this model reads no images. Gemma 3 1B was
+not trained.
 
 ## Gemma 3 4B from Hugging Face
 
-[Gemma 3 4B](https://huggingface.co/google/gemma-3-4b-it) reads text and
-images. Its `config.json` names `Gemma3ForConditionalGeneration`: a text
-model of 3,880,263,168 params and a part that turns images into input for
-it. frugl runs the text model and skips the tensors of the other part.
-`frugl serve` refuses a message with an image. These checks used the copy at
-`unsloth/gemma-3-4b-it`, which needs no sign-in. Its weights are the same
-files as Google's and the Gemma Terms of Use apply to them too.
+**You fine-tune the 4B in 5.15 GiB** with 4-bit weights and rows of 256 tokens, by the plan. The copy at
+`unsloth/gemma-3-4b-it` needs no sign-in and the Gemma Terms of Use apply to it too. The download is 8.6 GB:
 
 ```
 frugl chat unsloth/gemma-3-4b-it --weights q4
 frugl serve unsloth/gemma-3-4b-it --weights q4
-frugl fit unsloth/gemma-3-4b-it --task lora --context 256 --budget 16GB
+frugl fit unsloth/gemma-3-4b-it --task lora --context 256 --weights q4 --budget 16GB
 ```
 
-The download is the whole model of 8.6 GB, since the files mix text and
-image tensors. At a context of 4096 tokens generating text plans 3.17 GiB
-with q4 weights and 8.36 GiB with bf16 ones. A rank-16 LoRA fine-tune at
-batch 1x256 plans 10.34 GiB, or 5.15 GiB with `--weights q4`.
+frugl runs the text model of [Gemma 3 4B](https://huggingface.co/google/gemma-3-4b-it) and `frugl serve` refuses
+a message with an image. At a context of 4096 tokens writing text plans 3.17 GiB with q4 weights and 8.36 GiB
+with bf16. With q4 the replies differ more from the original: 135 of 156 tokens were the ones that
+transformers would pick.
 
-The text model is the one of [Gemma 3 270M](#gemma-3-270m-from-hugging-face)
-with two differences in its settings. The sliding window is 1024 tokens and
-the layers with full attention divide the positions by 8. The longest
-context is 131,072 tokens. The longest one checked is 2048. `config.json`
-gives the settings of the text model in `text_config` and leaves out those
-that have transformers' defaults. The weights name the tensors
-`language_model.model.` in most files and `model.language_model.` in newer
-ones. frugl reads both.
+`frugl export` writes the text model alone, as a `Gemma3ForCausalLM` that transformers and llama.cpp load.
+`frugl export --ollama` writes it for [Ollama](#use-your-model-in-ollama).
 
-`frugl export` writes the text model alone: the tensors under the names of a
-`Gemma3ForCausalLM` and a `config.json` for it. transformers loads it
-without a missing or unexpected tensor. If it kept the config of the whole
-model, transformers would start the image part from random weights.
-llama.cpp's `convert_hf_to_gguf.py` takes the folder too. `frugl export
---ollama` writes it for [Ollama](#use-your-model-in-ollama).
-
-### Checked against transformers
-
-On a 16-core cloud CPU with transformers 5.27 and PyTorch 2.15 in float32:
-
-| | largest difference | largest value |
-|---|---|---|
-| logits, 1x128 tokens | 1.1e-4 | 45.5 |
-| loss | 1.2e-6 | 3.650 |
-| gradients | 2.3e-4 | 1.60 |
-| logits at 4 positions of 256 tokens | 8.4e-5 | 34.4 |
-| logits at 20 positions of 1280 tokens | 1.1e-4 | 31.5 |
-| logits at 32 positions of 2048 tokens | 3.4e-4 | 31.0 |
-
-The first three rows are from a model exported without training, whose 444
-tensors have the values of the downloaded ones. For the four prompts of
-[Gemma 3 270M](#gemma-3-270m-from-hugging-face) frugl wrote the same 40
-tokens as `generate` and the same 40 after prompts of 190, 1215 and 1964
-tokens. Three replies of `frugl serve` with bf16 weights had 184 tokens. Each
-was the one that transformers would pick, with a log probability within
-4.8e-5 of transformers'. One of the prompts had 2040 tokens. A file with the
-newer tensor names gave the same reply as the older one. The tests are the
-ones of Gemma 3 270M, with the files of the 4B model in DIR.
-
-With q4 weights the replies differ more than with bf16 ones. Over three
-replies 135 of the 156 tokens were the ones that transformers would pick in
-float32. The C backend and CUDA wrote the same three replies. On a Tesla T4
-`frugl serve` used 2,846 MiB of GPU memory at a context of 4096.
-
-### LoRA
-
-A rank-16 LoRA on the pirate conversations of
-[examples/chat](#fine-tuning-on-conversations) ran for 30 steps at batch
-4x128 and a rate of 2e-4:
-
-| | planned | loss on `val.jsonl` before | after 30 steps |
-|---|---|---|---|
-| bf16 weights on the CPU | 16.21 GiB | 16.015 | 1.009 |
-| `--weights q4` on a Tesla T4 | 11.01 GiB | 14.584 | 1.069 |
-
-A step on the T4 took 2.7 seconds. The first loss is high because the model
-is sure of its own way to answer. frugl averages the loss of 10 batches.
-Over all 550 tokens of the same replies transformers gives 15.487 for the
-downloaded model and 1.034 for the CPU run exported with `--merge-lora`.
-Asked for the capital of Norway, the exported model answers "Oslo, matey."
-in transformers, frugl and llama.cpp v1.2.0.
-
-Not checked yet: a full fine-tune, a context above 2048 tokens and the 12B
-and 27B models. The programs that frugl writes for those two have the tensor
-names and shapes of the files on Hugging Face. Neither has been run.
+A rank-16 LoRA on the [pirate conversations](#fine-tuning-on-conversations) took the loss from 14.584 to 1.069 in 30
+steps on a Tesla T4 with q4 weights. The same run with bf16 weights on the CPU went from 16.015 to 1.009. Asked
+for the capital of Norway that one answers "Oslo, matey." The 12B and 27B
+get programs too. Their weights were not run. The longest context tried is 2048 tokens.
 
 ## Gemma 4 E2B from Hugging Face
 
-[Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) reads text,
-images and sound. frugl runs its text model, which has 4,628,569,379
-params. The download is 10.2 GB and needs no sign-in. frugl skips the
-tensors of the other parts and the 60 key and value tensors of layers 15 to
-34, which the model never reads.
+[Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) reads text, images and sound. frugl runs its text
+model. The download is 10.2 GB and needs no sign-in:
 
 ```
 frugl chat google/gemma-4-E2B-it --weights q4
 ```
 
-The program computes these as transformers' `modeling_gemma4.py` does, and
-the rest as for [Gemma 3](#gemma-3-270m-from-hugging-face):
+The replies stay closest to the original with bf16 or q8. The table has the memory at a context of 2048 and
+how many tokens of two long replies are the ones that transformers finds most likely:
 
-- Each layer takes 256 channels of its own for each token. They come from a
-  table of 262,144 rows, which holds half of the params.
-- 28 layers have a sliding window of 512 tokens and heads of 256 channels. 7
-  layers see all earlier tokens with heads of 512 channels, and RoPE turns
-  the first 128 of them.
-- The last 20 layers have no keys and values. They read those of layer 13 or
-  14, so the KV cache holds 15 layers instead of 35.
-- The values go through an RMSNorm without a weight.
-- The logits go through `30 * tanh(logits / 30)`.
-
-Layers of different sizes have params of their own, so the program has one
-loop body for each kind of layer.
-
-The other size with a table is [E4B](#gemma-4-e4b). [12B](#gemma-4-12b) has
-none and [26B-A4B](#gemma-4-26b-a4b) has a mixture of experts.
-
-### Checked against transformers
-
-Transformers 5.27 and PyTorch 2.15 in float32 gave the reference, and frugl
-ran its C backend in f32 on 6 prompts: English, code, a story, German, Hindi
-with numbers and the first 1,200 tokens of `docs/language.md`, more than
-twice the sliding window. The logits were within 2.1e-4 at every position of
-the short prompts (the largest is 30.0) and within 4.0e-4 at 19 positions of
-the long one. Reading a token at a time with the KV cache gave the logits of
-the whole text within 1.3e-4, for the long prompt at its last 33 positions
-after reading the rest at once. Greedy decoding added the same 24 tokens as
-transformers to each prompt.
-
-`frugl serve` was checked on a Tesla T4 at a context of 2048. Two greedy
-replies went past the window: 300 tokens after a prompt of 405 and 150 after
-one of 1,472. Transformers read each whole text in float32. The table counts
-the tokens of the replies that it also gives the highest probability, and how
-far the log probabilities of the replies' tokens are from its own:
-
-| weights | memory planned | same token | mean gap | largest gap |
+| | E2B, memory planned | E2B, same token | E4B, memory planned | E4B, same token |
 |---|---|---|---|---|
-| bf16 | 8.69 GiB | 450 of 450 | 0.0003 | 0.020 |
-| q8 | 4.65 GiB | 442 of 450 | 0.012 | 0.42 |
-| q4 | 2.49 GiB | 387 of 450 | 0.32 | 8.2 |
-| f32 with a q8 table | | 450 of 450 | 0.0009 | 0.021 |
-| f32 with a q4 table | | 446 of 450 | 0.016 | 0.86 |
+| bf16 | 8.69 GiB | 450 of 450 | 14.05 GiB | 450 of 450 |
+| q8 | 4.65 GiB | 442 of 450 | 7.53 GiB | 449 of 450 |
+| q4 | 2.49 GiB | 387 of 450 | 4.06 GiB | 387 of 450 |
 
-The last two rows quantize only the table of the per-layer channels and ran
-on the CPU. q8 stays close to the model. q4 changes it more, mostly through
-the other weights and not the table. With q4 weights Gemma 3 1B gave the same
-token at 329 of 450 places in the same check.
-
-The tokenizer gave the same 280,317 tokens as transformers for a text of 651
-KB with code, many scripts and the special tokens.
-
-### LoRA
-
-`frugl new --lora 16` adds 24,158,208 params. The layers without keys of
-their own get updates on their other weights.
+Fine-tune it on [conversations](#fine-tuning-on-conversations):
 
 ```
 frugl new google/gemma-4-E2B-it --chat --lora 16 --weights q4 --batch 4 --context 128 -o e2b.frugl
+frugl plan e2b.frugl --backend cuda
 ```
 
-With the pirate conversations of
-[examples/chat](#fine-tuning-on-conversations) and a rate of 2e-4, 30 steps
-on a Tesla T4 took the loss on `val.jsonl` from 9.757 to 1.246. The plan was
-11.44 GiB and the most GPU memory in use was 11,856 MiB. The steps took 42
-seconds. [Saved alone](#save-only-what-trained), the LoRA is a file of 97 MB.
-Asked for the capital of Norway, `frugl chat` and `frugl serve` answer "Oslo,
-matey, a fine port on the coast." with it. PEFT 0.22.0 loads the file into the
-whole model in transformers. For three replies of `frugl serve` with bf16
-weights it picks the same 67 tokens, with log probabilities within 8.7e-4.
-
-A step of 1x1024 tokens plans 14.88 GiB and fits in 14 GiB when the planner
-recomputes cheap ops in the backward pass. Before frugl 0.5.10 the T4 ran it at
-13.90 GiB planned and 14,383 MiB in use. Five steps on the same 1,024 tokens
-were compared with PyTorch from the same q4 values and the same first LoRA values:
-
-| step | 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|
-| frugl, CUDA | 4.0948 | 2.1314 | 1.5311 | 1.0443 | 0.5874 |
-| frugl, C | 4.0948 | 2.1314 | 1.5311 | 1.0444 | 0.5873 |
-| PyTorch | 4.0948 | 2.1314 | 1.5309 | 1.0442 | 0.5873 |
-
-`frugl export --merge-lora` wrote that model as a `Gemma4ForCausalLM`.
-transformers loads it without a missing or unexpected tensor and gives it the
-loss that frugl gives without quantized weights, 0.2864. In f32 the gradients
-of the LoRA params are within 1.3e-4 of their norm from those that
-transformers computes in float64.
-
-Not checked yet: a longer fine-tune and a full one, real weights on Metal and
-a context above 2048 tokens. `frugl export --gguf` does not support Gemma 4
-yet.
+On a Tesla T4 30 steps on the pirate conversations took the loss from 9.757 to 1.246 in 42 seconds and 11,856
+MiB. A step of 1 x 1024 tokens plans 14.88 GiB and fits in 14 GiB with a budget. The [saved
+LoRA](#save-only-what-trained) has 97 MB and PEFT loads it. `frugl export --merge-lora` writes a
+`Gemma4ForCausalLM`. `frugl export --gguf` does not support Gemma 4 yet. Its real weights were not run on Metal.
 
 ### Gemma 4 E4B
 
-The text model of [Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it)
-has 7,463,013,418 params in 42 layers of 2560 channels. It has 2 key/value
-heads where E2B has 1, and the MLP has the same size in every layer. The last
-18 layers read the keys and values of layer 22 or 23. The chat template is
-the same file as E2B's. The download is 16.0 GB and needs no sign-in.
+The [E4B](https://huggingface.co/google/gemma-4-E4B-it) is a download of 16.0 GB with no sign-in:
 
 ```
 frugl chat google/gemma-4-E4B-it --weights q4
 ```
 
-The checks of E2B were repeated with the same versions and the same 6 prompts.
-The logits were within 3.6e-4 of those of transformers at every position of the
-short prompts (the largest is 29.7) and within 1.9e-4 at 19 positions of the
-1,200 tokens. Reading a token at a time gave the logits of the whole text within
-2.0e-4. Greedy decoding added the same 24 tokens as transformers to each prompt.
-
-`frugl serve` wrote the two long replies on an NVIDIA L4 with 24 GB at a context
-of 2048, and transformers read them in float32:
-
-| weights | memory planned | most in use | same token | mean gap | largest gap |
-|---|---|---|---|---|---|
-| bf16 | 14.05 GiB | 14,629 MiB | 450 of 450 | 0.0001 | 0.0013 |
-| q8 | 7.53 GiB | 7,953 MiB | 449 of 450 | 0.010 | 0.11 |
-| q4 | 4.06 GiB | 4,399 MiB | 387 of 450 | 0.24 | 5.7 |
-
-`--lora 16` adds 34,881,536 params. The fine-tune on the pirate conversations
-with q4 weights, at batch 4x128 and a rate of 2e-4, took the loss on `val.jsonl`
-from 5.878 to 1.019 in 30 steps. The plan was 15.54 GiB and the most GPU memory
-in use was 16,147 MiB. The steps took 45 seconds and the LoRA is a file of 140
-MB. Asked for the capital of Norway, `frugl serve` answers "Oslo, matey. A city
-of lakes and fjords." with it. PEFT 0.22.0 loads the file. For three replies of
-`frugl serve` with bf16 weights it picks the same 47 tokens, with log
-probabilities within 5.7e-4.
-
-The C backend's loss at 1x1024 was within 1.7e-6 of the one that transformers
-computes in float64. The gradients of the LoRA params were within 2.5e-3 of
-their norm, further off than for E2B. Those of transformers in float32 were
-within 4.1e-4.
-
-A step of 1x1024 tokens plans 20.24 GiB, or 13.99 GiB with `--budget 14GiB`.
-That step and `frugl export` of E4B have not been run.
+The LoRA step of 4 x 128 tokens with q4 weights planned 15.54 GiB on an NVIDIA L4 with 24 GB and took 16,147
+MiB. In 30 steps the loss on the pirate conversations went from 5.878 to 1.019. A step of 1 x 1024 tokens plans 20.24 GiB,
+or 13.99 GiB with `--budget 14GiB`. That step and `frugl export` of E4B were not run.
 
 ### Gemma 4 12B
 
-The text model of [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it)
-has 11,907,350,320 params in 48 layers of 3840 channels. Every sixth layer
-sees all earlier tokens with one key/value head and one matrix gives its keys
-and its values. No layer takes channels of its own from a table.
+The [12B](https://huggingface.co/google/gemma-4-12B-it) writes text with q4 weights in 6.78 GiB, by the plan for 512
+tokens, and learns in 10.89 GiB:
 
 ```
 frugl chat google/gemma-4-12B-it --weights q4
@@ -5921,36 +4699,14 @@ frugl new google/gemma-4-12B-it --chat --lora 16 --weights q4 --batch 1 --contex
 frugl plan g12.frugl --budget 11GiB
 ```
 
-The LoRA step of 1x512 tokens plans 10.89 GiB with that budget and generating
-text with q4 weights at a context of 512 tokens plans 6.78 GiB. The program of
-[Gemma 4 31B](https://huggingface.co/google/gemma-4-31B-it) has the same
-design.
-
-Chat starts each reply of this model with an empty thought and so does the
-last reply of a training row. On 160 conversations whose answers all
-look like `zorp | 61 | zorp`, 40 steps of 4 batches ran on a Tesla T4:
-
-| learning rate | loss on `val.jsonl` before | after 10 steps | after 40 steps |
-|---|---|---|---|
-| 1e-4 | 7.345 | 0.120 | 0.026 |
-| 1e-3 | 7.345 | 2.060 | 3.081 |
-
-So `frugl new --lora` writes 1e-4 for this model. Asked what bees make from
-nectar, the first LoRA answers "zorp | honey | zorp". The second repeats
-"orporporp". The steps took 166 seconds and the most GPU memory in use was
-11,023 MiB. On the same 16 val conversations transformers gives the model
-with q4 weights a loss of 7.346 before training.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against transformers 5.27: logits within 8.7e-6, the same
-greedy tokens and LoRA gradients within 8.0e-7 of their norm. The names and
-shapes of the params are those in the files of 12B and 31B.
+Keep the learning rate of 1e-4 that `frugl new` writes. In a test on a Tesla T4 with 40 steps the loss fell
+from 7.345 to 0.026 at 1e-4 and to 3.081 at 1e-3, where the model wrote nonsense. The program of [Gemma 4
+31B](https://huggingface.co/google/gemma-4-31B-it) has the same design.
 
 ### Gemma 4 26B-A4B
 
-[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it) has
-25,233,141,790 params in 30 layers. Each layer adds a mixture of 128 experts to
-its MLP and a token goes through 8 of them.
+[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it) has a mixture of 128 experts in each layer
+and a token goes through 8 of them:
 
 ```
 frugl chat google/gemma-4-26B-A4B-it --weights q4
@@ -5958,14 +4714,8 @@ frugl new google/gemma-4-26B-A4B-it --chat --lora 16 --weights q4 --batch 1 --co
 frugl plan g26.frugl --budget 16GiB
 ```
 
-The LoRA step of 1x512 tokens fits that budget and generating text with q4
-weights at a context of 512 tokens plans 13.55 GiB. LoRA adapts the attention
-and the MLP. The experts stay frozen.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against transformers 5.27: logits within 9.2e-6, the same
-greedy tokens and LoRA gradients within 3.3e-7 of their norm. The names and
-shapes of the params are those in the files of 26B-A4B.
+The LoRA step fits that budget. Writing text at a context of 512 tokens plans 13.55 GiB. LoRA adapts the
+attention and the MLP. The experts stay frozen. The design was checked on a small random model.
 
 ## GPT-2 from Hugging Face
 
@@ -5986,12 +4736,7 @@ frugl sample gpt2.frugl --load adapter_model.safetensors --tokenizer tokenizer.j
 The [adapter](#lora) also loads in PEFT and `frugl export --merge-lora`
 writes the whole model. One matrix computes the queries, the keys and the
 values, so `--lora-targets` takes `q,k,v` together.
-
-GPT-2 continues a text and does not chat. With `--weights f32`, which keeps
-the values of the file and temperature 0, gpt2 and distilgpt2 gave the same
-60 tokens as transformers 5.27 for each of three prompts. On a small GPT-2
-with random weights the logits are within 2.3e-7 and the LoRA gradients within
-3.9e-7 of their norm.
+GPT-2 continues a text and does not chat. `--weights f32` keeps the values of the file.
 
 ## Qwen VL
 
@@ -6008,17 +4753,10 @@ The [adapter](#lora) goes on the whole model on Hugging Face, which still
 reads images with it. `frugl export` writes the text model alone, as a
 `Qwen2ForCausalLM` or a `Qwen3ForCausalLM`.
 
-`crates/frugl-train/tests/families.rs` checks a small Qwen2.5-VL and a small
-Qwen3-VL with random weights against transformers 5.27: logits within 7.6e-6,
-the same greedy tokens and LoRA gradients within 5.9e-7 of their norm.
-Qwen3-VL-2B with its own weights gave the 98 tokens of transformers for three
-prompts on a T4 GPU and its loss on two texts was within 5e-5.
-
 ## Nanbeige 4.3
 
-[Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) is a Llama
-whose tokens go through its 22 layers twice, with the same weights and with the
-last norm after each time. The KV cache holds both.
+[Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) is a Llama whose tokens go through its 22
+layers twice with the same weights:
 
 ```
 frugl chat Nanbeige/Nanbeige4.3-3B
@@ -6026,23 +4764,13 @@ frugl new Nanbeige/Nanbeige4.3-3B --chat --lora 16 --weights q4 --batch 1 --cont
 frugl plan nanbeige.frugl --budget 11GiB
 ```
 
-A LoRA update is used both times too. `frugl export --merge-lora` adds it to
-its weight once, which gives the same model. The chat template is written with
-thinking off and a conversation without a system message gets the one of the
-template.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against the code on the model's page: logits within 3.2e-6, the
-same greedy tokens and LoRA gradients within 3.7e-7 of their norm. With its
-own weights it gave the 120 tokens of that code for three prompts on a T4 GPU
-and its loss on two texts was within 1.3e-4.
+Its chat format is written with thinking off. A conversation without a system message gets the one of the
+model.
 
 ## LFM3
 
-[LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) has 1,728,801,536
-params in 24 layers. In 13 of them a gated convolution over 7 tokens takes the
-place of attention, 5 have attention over the last 256 tokens and 6 have
-attention over all of them.
+[LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) has 24 layers. A convolution over 7 tokens takes the
+place of attention in 13 of them:
 
 ```
 frugl chat LiquidAI/LFM3-1.7B
@@ -6050,26 +4778,13 @@ frugl new LiquidAI/LFM3-1.7B --chat --lora 16 --weights q4 --batch 4 --context 5
 frugl plan lfm3.frugl --budget 8GiB
 ```
 
-LoRA on `q`, `k` or `v` also adapts the matrix `in_proj` of the convolutions
-and LoRA on `o` their `out_proj`. The model calls the three matrices of an MLP
-`w1`, `w3` and `w2`, which are `gate`, `up` and `down` here. The chat template
-is written with thinking off.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against the code on the model's page: logits within 1.3e-5, the
-same greedy tokens and LoRA gradients within 1.1e-6 of their norm. That code
-turns the first half of the channels of a head by RoPE in the layers that see
-all tokens, as `partial_rotary_factor` in the config says. With its own
-weights LFM3 gave the 103 tokens of that code for three prompts on a T4 GPU and
-its loss on two texts was within 9e-5.
+LoRA on `q`, `k` or `v` also adapts the matrix `in_proj` of the convolutions and LoRA on `o` their
+`out_proj`. Its chat format is written with thinking off.
 
 ## Granite
 
-[granite-3.3-2b-instruct](https://huggingface.co/ibm-granite/granite-3.3-2b-instruct) and
-[granite-4.2-3b](https://huggingface.co/ibm-granite/granite-4.2-3b) are Llamas
-with four multipliers in the config. So are the 8B models, whose weights were not
-run here. The multipliers scale the embedding, the attention scores, what
-attention and the MLP add in a layer and the logits.
+Talk to [granite-4.2-3b](https://huggingface.co/ibm-granite/granite-4.2-3b), serve it or teach it your work in
+a budget of 5 GiB:
 
 ```
 frugl chat ibm-granite/granite-4.2-3b
@@ -6078,27 +4793,19 @@ frugl new ibm-granite/granite-4.2-3b --chat --lora 16 --weights q4 --batch 4 --c
 frugl plan granite.frugl --backend cuda --budget 5GiB
 ```
 
-Granite 4.2's chat template is written with thinking off, and it calls tools. A conversation with
-Granite 3.3 that has no system message gets that of the template. It says that
-today is April 16, 2025, the day of the model's release, so that the tokens stay
-the same from day to day. Give your own system message to say another date.
+[granite-3.3-2b-instruct](https://huggingface.co/ibm-granite/granite-3.3-2b-instruct) works too. The weights of
+the 8B models were not run.
 
-A LoRA of a Granite starts at a learning rate of 2e-4 and not at 1e-3. In a test
-with granite-4.2-3b on a T4 the loss fell from 9.1 to 2.4 at 1e-3 and then jumped
-to 24. At 2e-4 it fell to 0.05.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against transformers: logits within 4.8e-6, the same greedy
-tokens and gradients within 3.9e-7 of their norm, also for LoRA. With their own
-weights in bf16, on a text of 160 tokens that went through the KV cache one at
-a time, the logits were within 8.3e-5 for granite-3.3-2b-instruct and
-1.4e-4 for granite-4.2-3b. Both gave the 120 greedy tokens of
-transformers for three chats.
+- Granite 4.2 calls tools. Its chat format is written with thinking off.
+- Granite 3.3 without a system message is told that today is April 16, 2025, the day of its release. Give
+  your own system message to say another date.
+- Keep the learning rate of 2e-4 that `frugl new` writes. At 1e-3 the loss of a test fell from 9.1 to 2.4 and
+  then jumped to 24. At 2e-4 it fell to 0.05.
 
 ## SmolLM3
 
-[SmolLM3-3B](https://huggingface.co/HuggingFaceTB/SmolLM3-3B) is a Llama of
-3,075,098,624 params in which every fourth layer has attention without RoPE.
+Talk to [SmolLM3-3B](https://huggingface.co/HuggingFaceTB/SmolLM3-3B), serve it or teach it your work in a
+budget of 5 GiB:
 
 ```
 frugl chat HuggingFaceTB/SmolLM3-3B
@@ -6107,26 +4814,14 @@ frugl new HuggingFaceTB/SmolLM3-3B --chat --lora 16 --weights q4 --batch 4 --con
 frugl plan smollm3.frugl --backend cuda --budget 5GiB
 ```
 
-The chat template is written with thinking off, as `/no_think` does. Its system
-message says that today is 08 July 2025, the day of the model's release, so that
-the tokens stay the same from day to day. Your system message comes after it.
-With `/system_override` in yours the template writes yours alone.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against transformers: logits within 8.0e-6, the same greedy
-tokens and gradients within 6.2e-7 of their norm, also for LoRA. With its own
-weights in bf16, on a text of 151 tokens that went through the KV cache one at
-a time, the logits were within 5.9e-4 and it gave the 120 greedy tokens
-of transformers for three chats.
+Its chat format is written with thinking off, as `/no_think` does. Its system message says that today is 08
+July 2025, the day of its release, and yours comes after it. With `/system_override` in yours the model
+reads yours alone.
 
 ## OLMo 2
 
-[OLMo-2-0425-1B-Instruct](https://huggingface.co/allenai/OLMo-2-0425-1B-Instruct)
-has 1,484,916,736 params in 16 layers. Its layers are those of a Llama with the
-norms after attention and after the MLP instead of before them and a norm on
-the queries and one on the keys. The 7B and 13B models have the same design and
-the same chat template, and their weights were not run here. The chat template of
-the 32B model is another one, which frugl does not know.
+Talk to [OLMo-2-0425-1B-Instruct](https://huggingface.co/allenai/OLMo-2-0425-1B-Instruct), serve it or teach it
+your work in a budget of 4 GiB:
 
 ```
 frugl chat allenai/OLMo-2-0425-1B-Instruct
@@ -6135,16 +4830,9 @@ frugl new allenai/OLMo-2-0425-1B-Instruct --chat --lora 16 --weights q4 --batch 
 frugl plan olmo2.frugl --backend cuda --budget 4GiB
 ```
 
-The markers of the chat template, such as `<|user|>`, are text and not tokens of
-their own. frugl puts a space into one that is in a message of the user, as it
-does with special tokens.
-
-`crates/frugl-train/tests/families.rs` checks a small model of this design with
-random weights against transformers: logits within 2.0e-6, the same greedy
-tokens and gradients within 2.9e-7 of their norm, also for LoRA. With its own
-weights in bf16, on a text of 153 tokens that went through the KV cache one at
-a time, the logits were within 8.2e-5 and it gave the 120 greedy tokens
-of transformers for three chats.
+The 7B and 13B have the same design. Their weights were not run. frugl does not know the chat format of the
+32B. If a message has a marker of the chat format in it, such as `<|user|>`, frugl puts a space into it so
+that it stays text.
 
 ## OLMo 3, Aion and MiniCPM5-MoE
 
@@ -6158,86 +4846,39 @@ frugl new ml-resources/MiniCPM5-15B-A2.5B-Midtrain --lora 16 --lora-targets q,k,
 frugl plan minicpm5.frugl --backend cuda --budget 6.5GiB
 ```
 
-The first layer has an MLP. The others have experts, as DeepSeek-V3 has them: a sigmoid scores them, a
-bias that only steers the choice picks them and one more expert reads every token. LoRA adapts the attention.
+The first layer has an MLP and the others have experts. LoRA adapts the attention.
 
 [Olmo-3.1-32B-Think](https://huggingface.co/Syninresearch/Olmo-3.1-32B-Think) (2026-12-04) has
-32,233,522,176 params. Three of four layers see the last 4,096 tokens and the fourth sees all of them,
-with a RoPE that YaRN stretches. The plan to write text with its weights in 4 bits takes 18.00 GiB:
+32,233,522,176 params. The plan to write text with its weights in 4 bits takes 18.00 GiB:
 
 ```
 frugl new Syninresearch/Olmo-3.1-32B-Think --lora 16 --weights q4 --batch 1 --context 1024 -o olmo3.frugl
 frugl plan olmo3.frugl --sample --weights q4
 ```
 
-`frugl new` takes Microsoft's Aion 1.0 Instruct too, whose layers also have a window and YaRN.
-
-`crates/frugl-train/tests/families.rs` checks a small model of each design with random weights against
-the PyTorch code: logits within 6.7e-6, the same greedy tokens and gradients within 5.1e-7 of their norm.
+`frugl new` takes Microsoft's Aion 1.0 Instruct too. The three designs were checked on small random models.
 
 ## Muse Glimmer 1.5
 
-[Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)
-reads text, images and video. frugl writes a program for its text model, which
-has 27,854,780,928 params in 52 layers of 6656 channels, and skips the tensors
-of the other parts. The model itself has not been run with frugl yet. The
-program was checked on a small model with random weights, described below.
+[Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) reads text, images and video.
+frugl writes a program for its text model with 27,854,780,928 params:
 
 ```
 frugl new meta-models/Muse-Glimmer-1.5-30B --chat --lora 16 --weights q4 --batch 1 --context 512 -o glimmer.frugl
+frugl plan glimmer.frugl --backend cuda --budget 21GiB
 ```
 
-The program computes these as transformers' `modeling_muse_glimmer.py` does,
-and the rest as for Llama:
-
-- The embeddings, the queries and the keys go through an RMSNorm without a
-  weight, and the queries are multiplied by 3.87.
-- Every fourth layer sees all earlier tokens and has no RoPE. The others have
-  RoPE and a sliding window of 2048 tokens.
-- Each channel of the attention's output is multiplied by the sigmoid of a
-  linear layer of its own, `out_gate_w`.
-- There is an RMSNorm before and after attention and the MLP, as in Gemma 3. The
-  two after them have an epsilon of their own.
-- The logits go through `20 * tanh(logits * 0.196 / 20)`.
-
-`--lora-targets` with `gate` adapts both that linear layer and the gate of the
-MLP. The model's files call both `gate_proj`, so PEFT does the same.
-
-A rank-16 LoRA adds 104,792,064 params. With q4 weights the params take 14.98
-GiB and AdamW's state 0.78 GiB. The plans for a CUDA GPU, with what CUDA itself
-takes:
+The program was checked on a small random model. The model itself has not been run with frugl yet. The plans of
+a rank-16 LoRA step with q4 weights on a CUDA GPU:
 
 | batch | without a budget | with `--budget 21GiB` | with `--budget 17.5GiB` |
 |---|---|---|---|
 | 4x128 | 29.80 GiB | 21.35 GiB | 17.91 GiB |
 | 1x512 | 31.02 GiB | 21.43 GiB | 17.91 GiB |
 
-To fit the budget the planner recomputes values in the backward pass.
-
-`frugl new` refuses a context above 4096 tokens, the longest that was checked,
-and a config that the program would not follow. frugl shows this model no
-pictures. `frugl export --gguf` does not support it.
-
-### Checked on a small model
-
-Transformers 5.27 and PyTorch 2.15 gave the reference for a model with 8 layers
-of 16 channels, a window of 6 tokens and rows of 24. Its config has the same
-fields as the real one.
-
-- The logits are within 2.1e-5 (the largest possible is 2.5), also with the KV
-  cache, and greedy decoding adds the same tokens to 3 prompts.
-- With the real window of 2048 tokens the logits at 32 positions of 4,096
-  tokens are within 1.0e-4.
-- With LoRA on every linear layer the loss is within 8.3e-8 and the gradients
-  are within 7.1e-5 of their norm.
-- The C step gives the bits of the interpreter for 40 steps with bf16 and q4
-  weights. The losses of the Metal step and of the CUDA step compiled as C are
-  within 1.3e-6.
-- PEFT 0.22.0 loads the adapter into the whole model and transformers loads the
-  merged model. Their logits are within 3.4e-5 of those of frugl.
-
-The tokenizer gave the same 1,952,822 tokens as Hugging Face's tokenizers 0.23.3
-for 3.5 MB of code, text in many scripts and random Unicode characters.
+`frugl new` refuses a context above 4096 tokens, the longest that was checked. frugl shows this model no
+pictures and `frugl export --gguf` does not support it. `--lora-targets` with `gate` adapts the gate of the MLP
+and the one of the attention, as the model's files call both `gate_proj`.
 
 ## Dory 2.0
 
@@ -6317,20 +4958,9 @@ frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o dor
 frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/tokenizer.json --save dory/full.safetensors
 ```
 
-On one 16 GB Tesla T4 with 2 loops a step took 12.9 seconds, 2.09 times a LoRA
-step, and 14.1 GiB of the GPU. The loss fell over 40 steps. The run took
-28.9 GiB of the computer's memory: 19.98 GiB for the sums of AdamW and the
-gradients that wait for the other loop, and the weights until the GPU has them.
-frugl counts both and says before the first step if the computer has less.
-Copies bring each layer its part while the GPU computes. The program says
-[`store bf16 for params;`](language.md#the-train-block), so what 16 bits round off an update is
-kept for the next one. [More on states in host memory](memory-planning.md#optimizer-states-in-host-memory).
-
-`crates/frugl-train/tests/dory2.rs` compares a small model with random weights
-with `dory2_reference.py`, a second program of it in PyTorch, at 1, 2 and 3
-loops. The logits are within 2.1e-6 in f32. A token at a time gives the bits of
-the whole text. The 4B itself, with q4 weights on a CPU, named the capital of
-France and wrote a correct Fibonacci function at 1 and 4 loops.
+On one 16 GB Tesla T4 with 2 loops a step took 12.9 seconds and 14.1 GiB of the GPU. The run took 28.9 GiB of
+the computer's memory, where the sums of AdamW wait. frugl says before the first step if the computer has less.
+[More on states in host memory](memory-planning.md#optimizer-states-in-host-memory).
 
 ## Nemotron 3 and Cascade 3
 
@@ -6374,12 +5004,6 @@ LoRA on `q`, `k` or `v` also adapts the matrix `in_proj` of the Mamba-2 layers.
 `up` and `down` adapt the MLPs and the expert that every token goes through. PEFT
 loads the adapter that frugl saves and frugl runs one that PEFT saved.
 [Three ways to pay attention](three-ways.md) shows how the model works.
-
-`crates/frugl-train/tests/nemotron.rs` checks small models with random weights
-against transformers 5.27. The programs for the layers of Cascade 3, for those
-of the 4B and for all kinds of layers in one model give logits within 3.7e-6 and
-the same greedy tokens. The LoRA gradients of the last one are within 1.9e-7 of
-their norm.
 
 ## On a Mac
 
@@ -6666,70 +5290,17 @@ losses. That run shows the memory and the time and not what the model learns.
 Without an NVIDIA GPU of your own, you can run frugl on a free one in
 [this Kaggle notebook](https://www.kaggle.com/code/adwee59412/frugl-quickstart).
 
-Generating one token at a time reads every weight once per token, so its
-matmuls run as matrix-vector kernels that read the weights at close to the
-speed of the GPU's memory. `frugl serve --backend cuda` and Ollama 0.40.21
-answered the same requests on a Tesla T4 with Qwen3-0.6B, each at a context
-of 4096. They took turns for 3 rounds in one run, and these are medians:
+`frugl serve --backend cuda` with Qwen3-0.6B wrote 239.4 tokens per second with q4 weights, 174.4 with q8 and
+148.6 with bf16 on a Tesla T4. [Qwen3-0.6B on a Tesla T4](t4-2026-12-18.md) has a run next to Ollama, llama.cpp and
+vLLM with the first token and long chats.
 
-| Qwen3-0.6B, Tesla T4 | frugl, bf16 | Ollama, fp16 | Ollama's default, 4-bit |
-|---|---|---|---|
-| tokens per second | 125.4 | 117.3 | 216.9 |
-| first token, new prompt of 25 to 30 tokens | 0.109 s | 0.024 s | 0.025 s |
-| first token, second turn of a chat | 0.115 s | 0.039 s | 0.036 s |
-| first token, prompt of about 950 tokens | 0.521 s | 0.103 s | 0.110 s |
-| whole reply to a request with a tool | 0.289 s | 0.230 s | 0.155 s |
-| peak GPU memory | 2,295 MiB | 1,753 MiB | 1,035 MiB |
-
-frugl decodes about 7% faster at 16-bit: 123.2 to 133.6 tokens per second
-over 6 replies, against 113.1 to 120.4. Ollama is ahead in the other rows.
-In a later run on the same kind of GPU, frugl with `--weights q4` generated
-143 to 168 tokens per second over 3 replies and peaked at 1,477 MiB.
-Since then a step groups its small kernels, loads quantized weights
-sooner, gives a matrix-vector kernel more and smaller blocks, and with
-temperature 0 picks each token on the GPU with two steps queued, so the
-host no longer downloads the logits of every token. A later run on a T4
-timed frugl and Ollama 0.40.22 in turn again, at a context of 4096. Both
-got the same prompt with thinking off, and every reply ran to the limit
-of 200 tokens. Both are measured from the first token of the stream to
-the last, as medians of the 3 replies after the first:
-
-| tokens per second, Tesla T4 | frugl | Ollama |
-|---|---|---|
-| Qwen3-0.6B, q4 against Q4_K_M | 239.4 | 224.6 |
-| the same, a second round | 235.6 | 223.6 |
-| Qwen3-0.6B, q8 against Q8_0 | 174.4 | 189.7 |
-| Qwen3-0.6B, bf16 against F16 | 148.6 | 110.4 |
-| Llama 3.2 1B, q4 against Q4_K_M | 179.1 | 190.0 |
-
-frugl is ahead in the q4 and bf16 rows and Ollama in the q8 and Llama
-rows. Ollama ran each model wholly on the GPU. Its F16 file gave 110 to
-112 tokens per second in three turns of this run, on a cool GPU, after
-frugl and with thinking on, against 117.3 with Ollama 0.40.21 in the
-earlier run on another T4.
-
-A run on 2026-12-18 gave Ollama 0.40.23 the same Q4_0 and Q8_0 files as
-frugl instead of Q4_K_M. There Ollama is ahead with q4 and q8 and frugl
-with bf16. [Qwen3-0.6B on a Tesla T4](t4-2026-12-18.md) has that run with
-llama.cpp and vLLM, the first token and long chats.
-
-A run before it timed frugl against its build without these changes, with
-a shorter reply: 241.0 tokens per second against 197.6 with q4 weights,
-171.1 against 148.6 with q8, 141.6 against 132.2 with bf16 and 167.6
-against 148.8 for Llama 3.2 1B, each with the same text as before.
-Qwen3-1.7B was only timed in earlier, separate runs: frugl generated 52 to
-59 tokens per second in two, and Ollama with fp16 weights 66 in another.
-
-How soon frugl's reply starts depends on how many new tokens it reads. In
-the same run, at the default context of 1024, `frugl serve` gave its first
-token after about 0.10 s for 13 to 190 new tokens, 0.49 s for 790 and 0.50
+How soon a reply starts depends on how many new tokens the model reads. At
+the default context of 1024 `frugl serve` gave its first token after about 0.10 s for 13 to 190 new tokens, 0.49 s for 790 and 0.50
 s for 1,000. At a context of 4096 it took 1.2 s for 2,000 and 3.1 s for 3,900.
 `frugl chat` started its reply after 0.15 s for a short message, 0.32 s for
 about 100 new tokens and 0.34 s for about 200.
 
-An empty CUDA context took 105 MiB on this T4, and the GPU's peak was 126
-MiB above the arena for a GPT-2 124M training step and 134 MiB above it for
-the server in the table. A training step also takes memory outside the
+A training step also takes memory outside the
 arena where its matmuls widen frozen weights or round an activation to f16.
 `frugl train --backend cuda` and `frugl plan --backend cuda` count that
 memory in the plan and in `--budget`, and the arena gets the rest. The
@@ -6741,24 +5312,10 @@ above the rest on a T4, 255 to 280 MiB on an A10 and about 420 MiB on an
 L40S. Leave the memory for CUDA free when you set a budget. `frugl serve`
 counts neither.
 
-Measured once on a Kaggle machine with a Tesla T4, CUDA 13.0 and 4 CPUs,
-against the C backend on the same machine, all in fp32:
+On a Kaggle machine with a Tesla T4 and 4 CPUs a GPT-2 124M step at batch 4x64 took 82.5 ms with CUDA and
+1,839 ms with the C backend. The losses of 8 steps differed by at most 5.7e-7.
 
-| Model | CUDA | C backend | Largest loss difference |
-|---|---|---|---|
-| tiny GPT, 27k params, batch 8x16, 200 steps | 1.35 ms/step | 4.85 ms/step | 4.9e-7 |
-| GPT, 3.2M params, batch 16x64, 200 steps | 10.9 ms/step | 224 ms/step | 1.6e-2 |
-| GPT-2 124M, batch 4x64 | 82.5 ms/step | 1,839 ms/step | 5.7e-7 |
-
-The times are the median step after 2 warmup steps without evaluation. GPT-2
-ran 8 steps. The loss difference is relative to the C backend's loss, over every
-training and evaluation loss of the run. The losses of the 3.2M-param GPT are
-sensitive to rounding: the two backends agree to 5.4e-7 for the first 6 steps
-and then drift apart. The GPT-2 runs start from random params and read the
-nursery rhymes as characters, so they measure the step, not training.
-
-A later run on the same kind of Kaggle machine timed llm.c on the GPT-2 124M
-step at batch 4x64. Each tool ran 5 times, in turns, for 100 steps after 10 warmup steps. The times are medians of the runs' median
+A later run timed llm.c on the same step. Each tool ran 5 times, in turns, for 100 steps after 10 warmup steps. The times are medians of the runs' median
 steps, and the memory is the peak that the GPU reported:
 
 | GPT-2 124M, batch 4x64, Tesla T4 | ms/step | peak GPU memory |
@@ -6766,23 +5323,10 @@ steps, and the memory is the peak that the GPU reported:
 | frugl, CUDA backend, fp32 | 85.8 | 2,101 MiB |
 | llm.c `train_gpt2_fp32.cu`, fp32 | 81.3 | 2,263 MiB |
 
-llm.c is a little faster than frugl. It reads tinyshakespeare as GPT-2 tokens
-instead of the rhymes as characters, which does not change the shapes of the
-step. frugl computes this step in fp32.
-
-The same tests run in two ways. In CI the generated CUDA file is compiled
-as C, which runs the threads of every kernel one after another on the
-CPU, so no GPU is needed. `scripts/kaggle-cuda.sh` builds them with `nvcc`
-and runs them on a Kaggle GPU, then trains the three models above with
-`cargo run --release -p frugl-codegen-cuda --example cuda_train` and runs
-the two PyTorch models. `scripts/kaggle-cuda.sh driver` trains tiny with `nvcc`
-and with the Python packages of CUDA 12 and 13 and compares the losses.
-
 To see where a step of your own program spends its time on an NVIDIA GPU, run
 `cargo run --release -p frugl-codegen-cuda --example cuda_times -- FILE.frugl
 --weights q4`. It prints the time of each kernel, the slowest first, and needs
-no weights and no tokens. `scripts/kaggle-cuda.sh lora` does that for LoRA
-steps of Qwen3-0.6B and 8B on a Kaggle GPU.
+no weights and no tokens. It needs the [source of frugl](#from-source).
 
 ### Two computers
 
