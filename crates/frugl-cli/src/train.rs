@@ -1149,8 +1149,18 @@ impl Report<'_> {
             Some(v) => v.to_string(),
             None => "null".into(),
         };
+        // What a step with a reward did before it trained.
+        let replies = l.grpo.as_ref().map_or(String::new(), |g| {
+            format!(
+                ",\"reward\":{},\"reply_tokens\":{},\"writing\":{:.3},\"scoring\":{:.3}",
+                num(Some(g.reward)),
+                g.length,
+                g.writing.as_secs_f64(),
+                g.scoring.as_secs_f64()
+            )
+        });
         let line = format!(
-            "{{\"step\":{},\"loss\":{},\"val\":{},\"seconds\":{:.3}}}\n",
+            "{{\"step\":{},\"loss\":{},\"val\":{},\"seconds\":{:.3}{replies}}}\n",
             l.step,
             num(Some(l.loss)),
             num(l.val),
