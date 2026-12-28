@@ -298,27 +298,6 @@ FRUGL_FN float frugl_minf(float x, float y)
 #endif
 #endif
 
-/* The IR's pow, with the bits of the interpreter: x * x for an exponent of 2,
- * x for one of 1, which the gradient of a square needs, and 1 / x for one of
- * -1. The last bit of powf can differ from these. With a constant exponent
- * the compiler keeps one of them, so none costs a call. Every other power is
- * the C library's powf, and a step is compiled with -fno-builtin-powf so
- * that no compiler puts a square root in its place. */
-FRUGL_FN float frugl_powf(float x, float y)
-{
-    if (y == 2.0f)
-        return x * x;
-    if (y == 1.0f)
-        return x;
-    if (y == -1.0f)
-        return 1.0f / x;
-#if defined(FRUGL_CHIP)
-    return NAN; /* frugl build refuses every other power */
-#else
-    return powf(x, y);
-#endif
-}
-
 /* 24 random bits for one element of a dropout, as frugl_ir::dropout::bits:
  * the top bits of Philox2x32 with 10 rounds, the counter (index, step) and
  * the key made of seed and the run's seed. */
@@ -363,29 +342,29 @@ FRUGL_FN float frugl_float(uint32_t u)
     return x;
 }
 
-/* exp(x). On x86-64 Linux, where it was measured, it is frugl's own: the
- * same bits as the interpreter, which runs the same operations in the same
- * order there. Every result is within 1.03 ulp of the true value. That was
+/* The functions below are frugl's own, so that a step gives the same bits on
+ * every processor and system: those of the C library differ in the last bit
+ * from one to the next. They use only sums, products and quotients, which
+ * round the same everywhere. The interpreter runs the same operations in the
+ * same order. Code compiled for CUDA keeps the functions of its library and is
+ * compared within a tolerance. */
+#if defined(__CUDACC__)
+#define frugl_expf expf
+#define frugl_logf logf
+#define frugl_sinf sinf
+#define frugl_cosf cosf
+#else
+/* exp(x). Every result is within 1.03 ulp of the true value. That was
  * measured over all 2^32 inputs. There is no call in it and nothing that a
  * compiler has to turn into a branch, so a loop of it becomes vector code,
- * which a loop of expf cannot. Everywhere else it is the C library's expf,
- * which the interpreter calls there too. Code compiled for CUDA keeps expf on
- * every machine and is compared within a tolerance.
+ * which a loop of expf cannot.
  *
  * x = k * ln 2 + r with |r| <= 0.35, where ln 2 is split so that the
  * product with its upper 16 bits is exact. exp(r) is the Taylor series up to
  * r^7. Two factors make 2^k, so that neither overflows where the result is
  * finite and a subnormal result is rounded once. The clamp keeps k in
  * range: below -104 the result is 0 and above 89 it is infinity. It also
- * takes a NaN out of the arithmetic, which the last line puts back.
- *
- * The file of a model for a chip, which defines FRUGL_CHIP, has it too: there
- * is no C library that has the bits of another machine.
- *
- * Android defines __linux__ too, but it is another system to the interpreter,
- * which calls the system's exp there. */
-#if defined(FRUGL_CHIP) || (defined(__x86_64__) && defined(__linux__) &&                          \
-                            !defined(__ANDROID__) && !defined(__CUDACC__))
+ * takes a NaN out of the arithmetic, which the last line puts back. */
 FRUGL_FN float frugl_expf(float x)
 {
     float z = x > -104.0f ? x : -104.0f;
@@ -409,9 +388,166 @@ FRUGL_FN float frugl_expf(float x)
     q = q * frugl_float((uint32_t)(k - k / 2 + 127) << 23);
     return q + (x == x ? 0.0f : x);
 }
-#else
-#define frugl_expf expf
+
+#if !defined(FRUGL_CHIP) /* frugl build refuses these for a chip */
+/* The next ones compute in double precision and round once, so nearly every
+ * result is the float closest to the true value. The polynomials are Taylor
+ * series cut where the next term is below the rounding. frugl_ir::math has
+ * the same operations. */
+FRUGL_FN double frugl_double(uint64_t u)
+{
+    double x;
+    memcpy(&x, &u, 8);
+    return x;
+}
+
+FRUGL_FN uint64_t frugl_bits64(double x)
+{
+    uint64_t u;
+    memcpy(&u, &x, 8);
+    return u;
+}
+
+/* x is 2^k * m with m between sqrt(1/2) and sqrt(2), and ln(m) is
+ * 2 * atanh(s) with s = (m - 1) / (m + 1). No subnormal double comes here. */
+FRUGL_FN double frugl_log(double x)
+{
+    uint64_t u = frugl_bits64(x) - 0x3FE6A09E667F3BCDu;
+    int32_t k = (int32_t)((int64_t)u >> 52);
+    double m = frugl_double((u & 0xFFFFFFFFFFFFFu) + 0x3FE6A09E667F3BCDu);
+    double s = (m - 1.0) / (m + 1.0), z = s * s, p = 1.0 / 21.0;
+    p = p * z + 1.0 / 19.0;
+    p = p * z + 1.0 / 17.0;
+    p = p * z + 1.0 / 15.0;
+    p = p * z + 1.0 / 13.0;
+    p = p * z + 1.0 / 11.0;
+    p = p * z + 1.0 / 9.0;
+    p = p * z + 1.0 / 7.0;
+    p = p * z + 1.0 / 5.0;
+    p = p * z + 1.0 / 3.0;
+    p = 2.0 * s + 2.0 * s * z * p + (double)k * 0.6931471805599453;
+    p = x == (double)INFINITY ? x : p;
+    p = x == 0.0 ? -(double)INFINITY : p;
+    return x >= 0.0 ? p : (double)NAN;
+}
+
+/* x * 2 / pi less a multiple of 4, for an x with the bits of a float. Each
+ * piece of 2 / pi has 24 bits, so its product with x is exact and so is what
+ * is left of it. */
+FRUGL_FN double frugl_quarters(double x)
+{
+    static const double pieces[8] = {10680707.0, 7228996.0,  1387004.0, 2578385.0,
+                                     16069853.0, 12639074.0, 9804092.0, 4427841.0};
+    double unit = 1.0, sum = 0.0;
+    int i;
+    for (i = 0; i < 8; i++) {
+        double part;
+        unit *= 1.0 / 16777216.0;
+        part = x * (pieces[i] * unit);
+        sum += part - 4.0 * floor(part * 0.25);
+    }
+    return sum;
+}
+
+/* The sine of x + q * pi / 2. Takes a multiple k of pi / 2 off x in three
+ * parts, of which the first two have 33 bits, so their products are exact.
+ * Adding and subtracting 1.5 * 2^52 rounds to the nearest integer, which is
+ * then in the low bits of the sum. */
+FRUGL_FN double frugl_sin(double x, int q)
+{
+    double t, k, r, z, s, c;
+    uint32_t n;
+    if (fabs(x) > 1e6)
+        x = frugl_quarters(x) * 1.5707963267948966;
+    t = x * 0.6366197723675814 + 6755399441055744.0;
+    k = t - 6755399441055744.0;
+    r = x - k * 1.5707963267341256 - k * 6.077100506303966e-11 - k * 2.0222662487959506e-21;
+    z = r * r;
+    n = (uint32_t)frugl_bits64(t) + (uint32_t)q;
+    s = -1.0 / 1307674368000.0;
+    s = s * z + 1.0 / 6227020800.0;
+    s = s * z + -1.0 / 39916800.0;
+    s = s * z + 1.0 / 362880.0;
+    s = s * z + -1.0 / 5040.0;
+    s = s * z + 1.0 / 120.0;
+    s = s * z + -1.0 / 6.0;
+    s = (s * z + 1.0) * r;
+    c = 1.0 / 20922789888000.0;
+    c = c * z + -1.0 / 87178291200.0;
+    c = c * z + 1.0 / 479001600.0;
+    c = c * z + -1.0 / 3628800.0;
+    c = c * z + 1.0 / 40320.0;
+    c = c * z + -1.0 / 720.0;
+    c = c * z + 1.0 / 24.0;
+    c = c * z + -0.5;
+    c = c * z + 1.0;
+    s = n & 1 ? c : s;
+    return n & 2 ? -s : s;
+}
+
+FRUGL_FN float frugl_logf(float x)
+{
+    return (float)frugl_log(x);
+}
+
+FRUGL_FN float frugl_sinf(float x)
+{
+    return (float)frugl_sin(x, 0);
+}
+
+FRUGL_FN float frugl_cosf(float x)
+{
+    return (float)frugl_sin(x, 1);
+}
+
+/* x to the power y with the special cases of powf: e^(y * ln(|x|)), which is
+ * s + s * p where s is a power of 2 and p is e^r - 1 with |r| <= 0.35. */
+FRUGL_FN float frugl_power(float x, float y)
+{
+    int whole = truncf(y) == y, odd = whole && truncf(y * 0.5f) != y * 0.5f;
+    double z = (double)y * frugl_log(fabsf(x)), t, r, s, p = 1.0 / 39916800.0;
+    z = z < -104.0 ? -104.0 : z > 89.0 ? 89.0 : z;
+    t = z * 1.4426950408889634 + 6755399441055744.0;
+    r = z - (t - 6755399441055744.0) * 0.6931471805599453;
+    p = p * r + 1.0 / 3628800.0;
+    p = p * r + 1.0 / 362880.0;
+    p = p * r + 1.0 / 40320.0;
+    p = p * r + 1.0 / 5040.0;
+    p = p * r + 1.0 / 720.0;
+    p = p * r + 1.0 / 120.0;
+    p = p * r + 1.0 / 24.0;
+    p = p * r + 1.0 / 6.0;
+    p = p * r + 0.5;
+    p = p * r * r + r;
+    s = frugl_double((frugl_bits64(t) + 1023) << 52);
+    p = fabsf(x) == 1.0f ? 1.0 : s * p + s;
+    p = signbit(x) && odd ? -p : p;
+    p = x < 0.0f && x != -INFINITY && !whole ? (double)NAN : p;
+    return x == 1.0f || y == 0.0f ? 1.0f : x != x || y != y ? NAN : (float)p;
+}
 #endif
+#endif
+
+/* The IR's pow, with the bits of the interpreter: x * x for an exponent of 2,
+ * x for one of 1, which the gradient of a square needs, and 1 / x for one of
+ * -1. With a constant exponent the compiler keeps one of them, so none costs
+ * more than that. */
+FRUGL_FN float frugl_powf(float x, float y)
+{
+    if (y == 2.0f)
+        return x * x;
+    if (y == 1.0f)
+        return x;
+    if (y == -1.0f)
+        return 1.0f / x;
+#if defined(FRUGL_CHIP)
+    return NAN; /* frugl build refuses every other power */
+#elif defined(__CUDACC__)
+    return powf(x, y);
+#else
+    return frugl_power(x, y);
+#endif
+}
 
 FRUGL_FN float frugl_bf16_load(uint16_t h)
 {
@@ -914,7 +1050,7 @@ static inline double frugl_rng_normal(frugl_rng *r)
 {
     double u = frugl_rng_f64(r);
     double v = frugl_rng_f64(r);
-    return sqrt(-2.0 * log(u)) * cos(2.0 * 3.141592653589793 * v);
+    return sqrt(-2.0 * frugl_log(u)) * frugl_sin(2.0 * 3.141592653589793 * v, 1);
 }
 
 /* A GEMM of few rows of C with a transposed f32 B has dot products of its

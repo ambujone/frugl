@@ -139,17 +139,15 @@ covers and what it does not.
   random programs in `crates/frugl-train/tests/selfcheck.rs`.
 - With the portable GEMM the generated C trains a small GPT for 50 steps to the
   same bits as the interpreter. Some tests of single ops ask for the same bits
-  and others allow a relative difference of 1e-5. On x86-64 Linux `exp` on a
-  CPU is frugl's own function, the same operations in C and in the interpreter,
-  and every result is within 1.03 ulp of the true value. Elsewhere `exp`, and
-  everywhere functions such as `logf`, come from the system's C library, so the
-  bits can differ between machines. `tanh` in f32 is frugl's own function, so
-  that compilers turn the loop of a GELU into vector code. It has the same bits
-  on every machine.
+  and others allow a relative difference of 1e-5.
+- A step on a CPU calls no math function of the system's C library, whose last
+  bit differs between systems and processors. `exp`, `log`, `sin`, `cos`, `tanh`
+  and `pow` are frugl's own, the same sums, products and quotients in C and in
+  the interpreter, so the bits are [the same on every
+  computer](train-here-finish-there.md). `exp` is within 1.03 ulp of the true
+  value and a compiler turns its loops into vector code.
   A power of 2 is a multiply and one of -1 a division in C and in the
-  interpreter, and a power of 1 is the value. Every other `pow`
-  is the C library's `powf` on both sides, and a step is compiled so that no
-  compiler replaces it with a square root.
+  interpreter, and a power of 1 is the value.
 - Plans that reuse memory or recompute activations give the same bits as a
   plan with no reuse.
 - Loaded with the GPT-2 124M weights, frugl matches llm.c's reference

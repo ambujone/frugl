@@ -3500,13 +3500,12 @@ fn build_of_a_program_emits_its_training_step() {
     );
     let out = frugl(&["build", tiny, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
-    // The printed command keeps contraction off and `powf` a call, as the C
-    // backend does.
+    // The printed command keeps contraction off, as the C backend does.
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(
         stdout.contains(&format!(
             "build: {CC} -std=c99 -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math \
-             -fno-builtin-powf tiny.c tiny_main.c -o tiny"
+             tiny.c tiny_main.c -o tiny"
         )),
         "{stdout}"
     );

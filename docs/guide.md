@@ -16,6 +16,7 @@
 | use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
 | train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
+| start training on one computer and finish on another | [Train on your laptop, finish on a server](train-here-finish-there.md) |
 | train a model that came out today | [Add a model in an evening](add-a-model.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](#teach-a-model-facts-from-your-own-text) |
@@ -605,22 +606,12 @@ their shapes.
 **What it cannot do yet.** A model that learns in the page takes no `accumulate`,
 `lines` data, `reward` or pictures and gets an error.
 
-**How close it is to the native step.** One build in the file adds in the same
-order as the C step of `frugl build` with the portable GEMM and has the same
-`tanh`, which is frugl's own. After 5 steps of `examples/tiny` its losses were
-within 3.4e-9 of the native ones on Linux on x86-64 and no param or optimizer
-state was more than 4.5e-6 apart. A small model that starts from a file and has
-frozen params was closer: 617 of its 1980 numbers differed, by at most 3e-8.
-What differs comes from functions such as `exp` and `log`, where each system has
-its own. The browser's `exp` computes in floats, so that SIMD does four at a
-time. It is within 0.66 units in the last place of the exact result, which the
-test `exp_of_the_browser_is_close` checks against the C library. The tests
-`the_browser_and_the_native_step_agree` and
-`the_browser_and_the_native_step_agree_on_a_fine_tune` in
-`crates/frugl-cli/tests/web.rs` print these numbers. The other build in the file
-uses relaxed SIMD and `create` picks it where the browser runs it. It may round
-a multiply and an add once instead of twice, so its last bits depend on the
-processor.
+**The same bits as the native step.** One build in the file gives the bits of the
+C step of `frugl build` with the portable GEMM: after 5 steps of `examples/tiny`
+0 of its numbers differ. The tests in `crates/frugl-cli/tests/web.rs` check that
+for three programs. The other build in the file uses relaxed SIMD and `create`
+picks it where the browser runs it. It may round a multiply and an add once
+instead of twice, so its last bits depend on the processor.
 
 `node scripts/web-speed.mjs build/tune/tune.js` prints how long the first step
 and each later step take in Node. With `--chromium` it runs them in headless
@@ -1232,7 +1223,8 @@ frugl train my.frugl --steps 200 --load my.ck --save my.ck
 f32 and with the C backend, training 200 steps and resuming for 200 more
 gives the same model as training 400. That holds with int8 optimizer
 state too and with `accumulate`, DPO and GRPO. Give each part the same
-`--seed`, `--weights` and `--budget`.
+`--seed`, `--weights` and `--budget`. With `--portable-gemm` the parts can run on
+[different kinds of computers](train-here-finish-there.md).
 
 A program with a [`freeze`](language.md#the-train-block) line and
 `model ... from "FILE"` leaves the frozen weights of that file out of the

@@ -1,9 +1,9 @@
 # What frugl checks, tests and trusts
 
-124 of the 141 rewrites that frugl lists are checked by machine. For 82 a solver
+126 of the 143 rewrites that frugl lists are checked by machine. For 82 a solver
 proves a model of the rewrite, most of them written by hand. For 34 the compiler
-runs on unknown numbers, up to a size, and 8 are tried on every input. 63 of the
-124 are checked in real numbers, where rounding is nothing. The other 17 have
+runs on unknown numbers, up to a size, and 10 are tried on every input. 63 of the
+126 are checked in real numbers, where rounding is nothing. The other 17 have
 tests on examples. [proofs](../proofs/README.md) lists them all and [one
 shortcut](checked-shortcuts.md) shows how a check works.
 frugl is pre-alpha with one author. This page says what you can rely on:
@@ -81,6 +81,10 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   tests of single ops ask for the same bits and others allow a relative
   difference of 1e-5. Accelerate and OpenBLAS add in another order, so their
   results are close but not the same.
+- **Every computer.** A small GPT and a small LoRA train for 50 steps, in one go
+  and with a stop after step 30. CI compares the SHA-256 of the files with one
+  stored value on Linux, Windows and macOS. [Try it on
+  yours](train-here-finish-there.md).
 - **What each kernel touches.** On Linux a test runs the C of 60 random programs
   and of every graph in `crates/frugl-codegen-c/tests/graphs` and watches each
   load and store in the planned memory. A kernel that touches a byte there that
@@ -95,10 +99,10 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   it on the CPU. The same tests on a real GPU are started by hand.
 - **The browser.** The trainer of the web page gives the same losses as
   `frugl train` in the interpreter when both run as native code. A model that
-  `frugl build --target web` makes trains 5 steps in WebAssembly in Node and its
-  losses stay within 1e-5 of those of the native C step and its params within
-  1e-4. CI builds the WebAssembly file of the web page and checks the memory
-  plans of the published one against stored answers.
+  `frugl build --target web` makes trains 5 steps in WebAssembly in Node and has
+  the losses and the bits of the native C step. CI builds the WebAssembly file of
+  the web page and checks the memory plans of the published one against stored
+  answers.
 - **A microcontroller.** The C of `frugl build --target c` gives the bits of the
   interpreter for 100 inputs of each test model, on this computer and on a
   Cortex-M33 in QEMU where it is installed. The three models in

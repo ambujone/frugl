@@ -44,17 +44,12 @@ pub const CC: &str = if cfg!(windows) {
 /// with a square root scalar. No operation is taken to raise an exception
 /// that a handler sees, so the compiler may compute both sides of a choice,
 /// as vector code for `frugl_expf` does.
-///
-/// Without `errno` a compiler turns `powf(x, 0.5f)` into a square root,
-/// which can differ from the C library's `powf` in the last bit. So `powf`
-/// stays a call of the library, which the interpreter calls too.
-/// `frugl_powf` of the runtime computes a square itself.
-pub const LOOP_FLAGS: [&str; 3] = ["-fno-math-errno", "-fno-trapping-math", "-fno-builtin-powf"];
+pub const LOOP_FLAGS: [&str; 2] = ["-fno-math-errno", "-fno-trapping-math"];
 
-/// The flag for a step on x86-64 Linux, where `frugl_expf` is code and not
-/// a call: a loop computes 64 values before it adds them to a sum in the
-/// same order, and a pass of maximums keeps 64 of them. So these loops
-/// become vector code and the results stay the same.
+/// The flag for a step: a loop computes 64 values before it adds them to a
+/// sum in the same order, and a pass of maximums keeps 64 of them. The
+/// functions of `frugl_rt.h` are code and not calls, so these loops become
+/// vector code and the results stay the same.
 pub const CHUNK_FLAG: &str = "-DFRUGL_CHUNK=64";
 
 /// More such flags, which only GCC knows. At `-O2` GCC only vectorizes a

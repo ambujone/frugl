@@ -484,9 +484,7 @@ pub fn step_flags() -> Vec<&'static str> {
     if frugl_codegen_c::cc_is_gcc() {
         flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
     }
-    if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-        flags.push(frugl_codegen_c::CHUNK_FLAG);
-    }
+    flags.push(frugl_codegen_c::CHUNK_FLAG);
     flags
 }
 

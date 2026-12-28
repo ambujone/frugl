@@ -321,8 +321,7 @@ min-in-c bits proved
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs max_and_min_of_nan_zeros_and_infinities
 
 powers bits open
-  if: the C library's powf is the one that the interpreter calls
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_powf
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_powf frugl_power
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs powers_have_the_interpreters_bits
 
 i32-constants bits proved
@@ -352,8 +351,15 @@ cast-to-i32 bits inputs
   test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
 
 exp-in-c bits inputs
-  if: on x86-64 Linux. Elsewhere both sides call the system's
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_expf
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+log-in-c bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_log frugl_logf
+  test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
+
+sin-and-cos-in-c bits inputs
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_cosf frugl_quarters frugl_sin frugl_sinf
   test: crates/frugl-codegen-c/tests/every_input.rs every_f32_has_the_interpreters_bits
 
 tanh-in-c bits inputs
@@ -741,7 +747,8 @@ no-rewrite
   code: crates/frugl-codegen-c/src/chip.rs aligned
   code: crates/frugl-plan/src/verify.rs verify_for
   code: crates/frugl-sched/src/schedule.rs align
-  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bits frugl_cpus frugl_default_threads
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bits frugl_bits64 frugl_cpus
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_default_threads frugl_double
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_float frugl_index frugl_min frugl_parallel
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in frugl_pool frugl_pool_stop
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads frugl_publish frugl_random

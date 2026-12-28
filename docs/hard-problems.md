@@ -76,6 +76,9 @@ frugl train examples/tiny/tiny.frugl --steps 100 --load my.ck --save my.ck
 [train.rs](../crates/frugl-train/tests/train.rs) runs in CI. Give both parts the [same
 options](guide.md#checkpoints-and-sampling).</sub>
 
+The second part can run on another kind of computer: [train on your laptop, finish on a
+server](train-here-finish-there.md).
+
 ## Change the loss and skip the calculus
 
 **Two separate programs train a small GPT for 50 steps and 0 bits differ.** A training

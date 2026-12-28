@@ -20,7 +20,7 @@ mod quant;
 
 pub use float::{Float, round_to, tanh_f32, to_bf16, to_f16};
 use frugl_ir::{
-    DType, Graph, Init, Leaf, Node, Op, ParamSource, Persistent, TensorType, sum_bytes,
+    DType, Graph, Init, Leaf, Node, Op, ParamSource, Persistent, TensorType, math, sum_bytes,
 };
 pub use ops::{compute, eval_op};
 pub use quant::{dequantize, quantize, quantize_into, round_values};
@@ -407,7 +407,7 @@ impl Rng {
 
     pub fn normal(&mut self) -> f64 {
         let (u, v) = (self.next_f64(), self.next_f64());
-        (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
+        (-2.0 * math::log(u)).sqrt() * math::cos(2.0 * std::f64::consts::PI * v)
     }
 }
 

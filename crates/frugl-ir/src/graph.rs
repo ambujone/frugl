@@ -104,7 +104,7 @@ pub enum BinaryOp {
     /// IEEE 754-2019 minimumNumber, as for `Max`.
     Min,
     /// `a` raised to the power `b`: `a * a` for a `b` of 2, `a` for one of
-    /// 1, `1 / a` for one of -1 and else C `powf`.
+    /// 1, `1 / a` for one of -1 and else [`crate::math::powf`].
     Pow,
     Eq,
     Ne,

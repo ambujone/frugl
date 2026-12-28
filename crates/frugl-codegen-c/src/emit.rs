@@ -1365,9 +1365,12 @@ impl<'a> Model<'a> {
             let pad = ind(d);
             for (r, i) in &pass.insts {
                 let rhs = match i {
-                    // `frugl_rt.h` says where this is frugl's own exp. The
-                    // GPU backends share `inst` and keep their own.
+                    // The GPU backends share `inst` and keep the functions
+                    // of their libraries.
                     Inst::Unary(UnaryOp::Exp, x) => format!("frugl_expf(r{})", x.0),
+                    Inst::Unary(UnaryOp::Log, x) => format!("frugl_logf(r{})", x.0),
+                    Inst::Unary(UnaryOp::Sin, x) => format!("frugl_sinf(r{})", x.0),
+                    Inst::Unary(UnaryOp::Cos, x) => format!("frugl_cosf(r{})", x.0),
                     _ => inst(self.p, &l.regs, *r, i, |a| {
                         self.access(w, &pad, &ptrs, a, nl, &mut ix)
                     }),
@@ -1956,10 +1959,10 @@ fn abreast(l: &LoopNest) -> Option<usize> {
     let (pass, rest) = l.passes.split_first()?;
     let sum =
         |r: &Reduction| r.op == ReduceOp::Sum && !r.wide && l.regs[r.value.index()] == DType::F32;
-    // This path writes the C library's exp, which differs in the last bit from
-    // frugl's own, so a loop with it must not come here.
-    // The C library's functions take most of the time of a loop with them. The
-    // number of a loop would change where loops are joined.
+    // This path writes the C library's functions, which differ in the last bit
+    // from frugl's own, so a loop with them must not come here. They would take
+    // most of its time anyway. The number of a loop would change where loops
+    // are joined.
     let other = |i: &Inst| {
         use UnaryOp::*;
         matches!(
