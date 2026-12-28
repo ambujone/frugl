@@ -6,6 +6,7 @@
 //! that finds no room in time, or that could never have any, is refused.
 
 use crate::http::MAX_BODY;
+use frugl_train::Guide;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -46,6 +47,11 @@ const TOKEN: usize = 256;
 /// word, as all of it is for Gemma's tokenizer.
 const ENCODING: usize = 32;
 
+/// How many times the text of a reply is there when its last part is written:
+/// what the reply keeps of it, the four events of the Responses API that repeat
+/// it and the pieces of the last of them.
+const LAST: usize = 12;
+
 /// The most bytes that a body has.
 pub fn longest(pictures: bool) -> usize {
     if pictures { MAX_BODY } else { 10 << 20 }
@@ -62,10 +68,12 @@ pub fn requests(context: usize, rows: usize, pictures: bool) -> usize {
 
 /// The bytes that the server takes besides the model and the copies of its
 /// caches: the program, a tokenizer of `tokens` tokens, the connections and
-/// their requests, and what `rows` replies take while they are written.
+/// their requests, what `rows` replies take while they are written, and the
+/// schema or the tools of the last request and those that are read, which are
+/// of one request at a time.
 pub fn server(tokens: usize, context: usize, rows: usize, pictures: bool) -> u64 {
     let logits = (rows + 4) * tokens * size_of::<f64>();
-    let guides = (rows + 1) * frugl_train::Guide::MOST;
+    let guides = (rows + 1) * Guide::MOST + 3 * Guide::LARGEST;
     let text = context * TEXT * ENCODING;
     let waiting = CONNECTIONS * CONNECTION + requests(context, rows, pictures);
     (PROGRAM + tokens * TOKEN + logits + guides + text + waiting) as u64
@@ -102,6 +110,11 @@ pub fn encoding(length: usize, context: usize) -> usize {
 /// `logprobs` says.
 pub fn reply(tokens: usize, logprobs: Option<usize>) -> usize {
     tokens * (PART + logprobs.map_or(0, |top| (top + 1) * LOGPROB))
+}
+
+/// The bytes that the end of a reply with a text of `length` bytes takes.
+pub fn end(length: usize) -> usize {
+    LAST * length
 }
 
 /// Room for a fixed amount, which many threads take from.

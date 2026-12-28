@@ -1798,11 +1798,10 @@ impl Kept {
         }
     }
 
-    /// Keeps `guide` for the next request with the same schema, unless the
-    /// schema is large.
+    /// Keeps `guide` for the next request with the same schema.
     fn keep(&mut self, guide: Option<Guide>) {
         if guide.is_some() {
-            self.guide = guide.filter(|g| g.bytes() <= Guide::MOST);
+            self.guide = guide;
         }
     }
 
@@ -2123,13 +2122,15 @@ fn prepare<'m>(
     }
     let d = &model.draw;
     let most = r.max_tokens.map_or(size, |n| n.min(size));
-    // A reply that is not a stream waits for its end.
-    let waits = most.min(if r.stream {
-        BEHIND
-    } else {
-        size - prompt.len()
-    });
-    if (held.as_ref()).is_some_and(|h| !h.add(room::reply(waits, r.logprobs))) {
+    // Only the text of a stream goes out as it is written. A tool call waits
+    // for its end, and the last event of the Responses API has all of the reply.
+    let waits = most.min(size - prompt.len());
+    let waits = match r.stream && r.api != Api::Responses && r.tools.is_empty() {
+        true => waits.min(BEHIND),
+        false => waits,
+    };
+    let takes = room::reply(waits, r.logprobs);
+    if held.as_ref().is_some_and(|h| !h.add(takes)) {
         return refuse(ApiError::new(503, BUSY.into()));
     }
     let draw = Draw {
@@ -2163,7 +2164,8 @@ fn prepare<'m>(
         run,
         out,
         came,
-        _held: held,
+        held,
+        takes,
         started,
         id: match api {
             Api::OpenAi => format!("chatcmpl-{}-{n}", now()),
@@ -2217,8 +2219,10 @@ struct Call<'m> {
     out: mpsc::SyncSender<Vec<u8>>,
     /// When the request came and when the model took it.
     came: Instant,
-    /// The memory that the request may take, until it is answered.
-    _held: Option<Arc<Held>>,
+    /// The memory that the request may take, until it is answered, and that of
+    /// it which is for the reply.
+    held: Option<Arc<Held>>,
+    takes: usize,
     started: Instant,
     id: String,
     created: u64,
@@ -2404,6 +2408,13 @@ impl Call<'_> {
         text.push(&self.lead.push(&self.utf8.finish()));
         text.push(&self.lead.finish());
         text.finish();
+        // More than that take only tokens that are long, such as many spaces.
+        let more = room::end(text.text.len()).saturating_sub(self.takes);
+        if more > 0 && self.held.as_ref().is_some_and(|h| !h.add(more)) {
+            self.refuse(ApiError::new(503, BUSY.into()));
+            return self.log("no memory for its end", cached, read);
+        }
+        let text = &mut self.text;
         let r = &self.request;
         let said = self.run.is_none().then_some(n);
         let cut = end != End::Stop && text.hit.is_none();
