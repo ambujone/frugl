@@ -92,6 +92,18 @@ impl HttpError {
     pub fn new(status: u16, message: String) -> HttpError {
         HttpError { status, message }
     }
+
+    /// The error `e` of reading `what`.
+    fn reading(what: &str, e: &std::io::Error) -> HttpError {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        match e.kind() {
+            // The clock of the connection gives one or the other.
+            TimedOut | WouldBlock => {
+                HttpError::new(408, format!("{what} did not come in time: send it again"))
+            }
+            _ => HttpError::new(400, format!("reading {what}: {e}")),
+        }
+    }
 }
 
 /// Passes each connection of `conns` to `start`, which starts a thread for
@@ -128,7 +140,7 @@ pub fn read_request_if<S: std::io::Read + Write>(
         let n = (&mut r)
             .take((MAX_HEAD + 1 - head.len()) as u64)
             .read_until(b'\n', &mut head)
-            .map_err(|e| HttpError::new(400, format!("reading the request: {e}")))?;
+            .map_err(|e| HttpError::reading("the request", &e))?;
         if head.len() > MAX_HEAD {
             return Err(HttpError::new(
                 431,
@@ -157,7 +169,7 @@ pub fn read_request_if<S: std::io::Read + Write>(
         body.reserve_exact(length);
         r.take(length as u64)
             .read_to_end(body)
-            .map_err(|e| HttpError::new(400, format!("reading the request's body: {e}")))?;
+            .map_err(|e| HttpError::reading("the request's body", &e))?;
         if body.len() < length {
             return Err(HttpError::new(400, "the request's body ended early".into()));
         }
@@ -288,6 +300,7 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
         411 => "Length Required",
         413 => "Content Too Large",
@@ -386,6 +399,32 @@ mod tests {
         let e = read_request(&mut conn).unwrap_err();
         assert_eq!(e.message, "the request's body ended early");
         assert!(conn.1 < 1 << 20, "asked for {} bytes at once", conn.1);
+    }
+
+    /// A body that stops coming is refused in words that a person can read.
+    #[test]
+    fn a_body_that_stops_is_late() {
+        struct Stops(&'static [u8]);
+        impl std::io::Read for Stops {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(std::io::ErrorKind::WouldBlock.into()),
+                    n => Ok(n),
+                }
+            }
+        }
+        impl Write for Stops {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut conn = Stops(b"POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nabc");
+        let e = read_request(&mut conn).unwrap_err();
+        let want = "the request's body did not come in time: send it again";
+        assert_eq!((e.status, &e.message[..]), (408, want));
     }
 
     #[test]
