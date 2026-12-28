@@ -28,6 +28,20 @@ examples/requests/run.sh mail.csv    # your own table
 [in your browser](https://colab.research.google.com/github/ambujone/frugl/blob/main/examples/quickstart/frugl-quickstart.ipynb)
 with nothing to install. You need a Google account.
 
+## Play chess against yourself
+
+**It guessed 77% of the first five moves of ten players after 500 games of each and 55% before.** Over
+whole games it is 54.5% and 49.8% before. You give the file with your games from Lichess or chess.com and
+get an AI that opens the game like you, on a board in your browser.
+
+```sh
+examples/chess/chess.py play                      # play the finished AI
+examples/chess/chess.py me games.pgn YOUR_NAME    # teach it your games
+examples/chess/chess.py learn                     # teach a small one from nothing in minutes
+```
+
+[Teach it your own games](chess)
+
 ## Show your boss what it saves
 
 **One command gives you the page that you show your boss.** It has the right answers out of the
