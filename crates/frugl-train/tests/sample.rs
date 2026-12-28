@@ -340,6 +340,37 @@ fn kv_graphs_give_the_forward_logits() {
     }
 }
 
+/// The tiny model whose tokens read only the pair of tokens before them with
+/// the largest score in `s`, which `mask` makes of the scores, and those of
+/// a pair that is not whole yet. The score of a pair is that of its second
+/// token.
+fn picked(mask: &str) -> Trainer {
+    let new = format!(
+        "let scores = q @ k.T * (1.0 / sqrt(HS));
+  let s = {mask};
+  let second = min(((arange(T) * 0.5) as i32) as f32 * 2.0 + 1.0, T - 1.0) as i32;
+  let pair = s.permute(3, 0, 1, 2)[second].permute(1, 2, 3, 0);
+  let read = where(pair < -1e30, 1e30, pair) >= max(pair, axis = -1, keep);
+  let p = softmax(causal_mask(where(read, scores, -1e39)), -1);"
+    );
+    let old = "let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);";
+    trainer(TINY, &[(old, &new)])
+}
+
+/// Which keys a token reads may come from its scores once they are masked,
+/// also after a sum over the keys or a lookup of some. From scores that see
+/// later tokens it may not.
+#[test]
+fn an_attention_may_pick_its_keys_by_masked_scores() {
+    let t = picked("causal_mask(scores)");
+    same_logits::<f32>(&t);
+    same_logits::<f64>(&t);
+    for mask in ["scores", "causal_mask(scores) * 0.0 + scores"] {
+        let why = picked(mask).kv.unwrap_err();
+        assert!(why.contains("looks up rows or positions"), "{mask}: {why}");
+    }
+}
+
 /// With grouped-query attention, the cache holds the keys and values of
 /// each key/value head once, not once for each query head: 2 x L x NKV x
 /// HS values per token.
