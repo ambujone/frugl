@@ -148,6 +148,9 @@ impl Head {
             while shape.len() > 1 && shape.last() == Some(&1) {
                 shape.pop();
             }
+            if shape.contains(&0) {
+                return Err(format!("`{name}` has an axis of 0"));
+            }
             shape.reverse();
             infos.push((name, shape, r.u32()?, r.u64()?));
         }

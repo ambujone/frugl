@@ -2722,6 +2722,8 @@ mod tests {
         let mut other = bytes.clone();
         // IQ2_XXS.
         other[kind.unwrap() + 11 + 4 + 8] = 16;
+        let mut empty = bytes.clone();
+        empty[kind.unwrap() + 11 + 4] = 0;
         for (bytes, want) in [
             (&bytes[..bytes.len() - 64], "the file ends before `"),
             (&bytes[..100], "the file ends in its header"),
@@ -2731,6 +2733,7 @@ mod tests {
                 "the file has no `blk.0.ssm_conv1d.weight` of 3232 rows",
             ),
             (&head, "`qwen35.attention.key_length` is 0"),
+            (&empty, "`blk.0.ssm_a` has an axis of 0"),
             (
                 &other[..],
                 "`blk.0.ssm_a` is stored in a way that frugl does not read",
