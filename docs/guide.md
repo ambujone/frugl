@@ -564,6 +564,14 @@ The page has to use the tokens that the model was trained with. For a model
 trained on `.txt` files, token 0 is the first character of the sorted set of
 characters in all the files of its `data` clause.
 
+**Let it name a whole row.** A model can give one answer for all tokens of a row,
+such as the word for a drawing or the kind of a message. Return `[B, V]` scores
+and let the loss read the last target only:
+`mean(cross_entropy(forward(model, batch.idx), batch.tgt[:, T - 1]))`. A row of
+`train` is then the `T` tokens and their answer, and `predict` takes all `T`
+tokens and gives a score for each answer. The tokens of a row have to be numbers
+below `V` too.
+
 **Predict from columns.** A model of [your own columns](#your-own-columns) answers
 in a page too. The one that grades wines takes about 30 KB. Train it first:
 

@@ -24,6 +24,7 @@ int EXPORT(batch)(void) { return BATCH; }
 int EXPORT(context)(void) { return CONTEXT; }
 int EXPORT(vocab)(void) { return VOCAB; }
 int EXPORT(masked)(void) { return MASKED; }
+int EXPORT(one_answer)(void) { return ONE_ANSWER; }
 int32_t *EXPORT(idx_ptr)(void) { return idx; }
 int32_t *EXPORT(tgt_ptr)(void) { return tgt; }
 float *EXPORT(mask_ptr)(void) { return mask; }

@@ -203,19 +203,26 @@ fn a_model_goes_on_after_a_load_as_if_it_had_never_stopped() {
     check(&dir.0, "turned", "masked", &about(false, false));
 }
 
-/// A page can ask a model for its next token, so the loss has to read the
-/// logits of every token. The error comes before a compiler is looked for.
+/// A model that gives one answer for a whole row, as one that names a picture
+/// does, learns and answers in the page like the native step.
 #[test]
-fn a_loss_of_the_last_tokens_names_the_one_to_write() {
+fn a_model_with_one_answer_for_a_row_learns_in_a_page() {
     let dir = temp_dir();
     let p = dir.0.join("last.frugl");
     std::fs::write(&p, small(SOFTMAX, "0.0", LAST)).unwrap();
-    let out = build(&p, &dir.0);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(stderr.contains("logits of shape [3, 13]"), "{stderr}");
-    let instead = "as in `cross_entropy(forward(model, batch.idx), batch.tgt)`\n";
-    assert!(stderr.ends_with(instead), "{stderr}");
+    let other = dir.0.join("other.frugl");
+    std::fs::write(&other, small(SOFTMAX, "0.0", MEAN)).unwrap();
+    if !built(&p, &dir.0) || !built(&other, &dir.0) {
+        return;
+    }
+    let about =
+        "\"batch\": 3, \"lr\": 3e-3, \"masked\": false, \"dropout\": false, \"oneAnswer\": true";
+    let web = check(&dir.0, "last", "other", about);
+    let Some((losses, tensors)) = native(&dir.0, &p, "last", &[]) else {
+        return;
+    };
+    let saved = std::fs::read(dir.0.join("plain.bytes")).unwrap();
+    compare((&web, &saved), (&losses, &tensors));
 }
 
 /// The params of [`SMALL`] with their shapes.
