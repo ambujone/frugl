@@ -1573,8 +1573,13 @@ fn facts(
     opts: &Options,
     m: &Module,
     o: &Common,
-    measured: Measured,
+    mut measured: Measured,
 ) -> Result<Facts, String> {
+    // The system may not count the buffers of Metal in the memory of the
+    // process, so the page leaves it out there.
+    if o.backend == Some(Backend::Metal) {
+        measured.memory = None;
+    }
     let start = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
     let start = start.map(|f| program_dir(files.program).join(f));
     let template = o.tokenizer.and_then(|t| {
