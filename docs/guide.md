@@ -561,8 +561,39 @@ The page has to use the tokens that the model was trained with. For a model
 trained on `.txt` files, token 0 is the first character of the sorted set of
 characters in all the files of its `data` clause.
 
-**What it cannot do yet.** `accumulate`, `lines` data, `reward` and pictures get
-an error.
+**Predict from columns.** A model of [your own columns](#your-own-columns) answers
+in a page too, from one file: 29 KB for the grades of the wine example. Train it
+first:
+
+```
+python3 examples/wine/wine.py
+frugl train examples/wine/wine.frugl --save examples/wine/wine.ck
+```
+
+Change its `model` line to `model MLP from "wine.ck";` and then:
+
+```
+frugl build examples/wine/wine.frugl --target web -o build/wine
+```
+
+The module has one typed array for each column that the model reads and `predict`
+gives what `frugl predict` writes as `predicted`:
+
+```js
+import { create } from "./wine.js";
+
+const model = await create();
+model.batch.x.set(numbers);          // 64 rows of 12 numbers, row after row
+const grades = model.predict();      // a Float32Array with 64 grades
+```
+
+The arrays keep their numbers between calls, so a page writes only what changed.
+`predict` gives the memory of the model: copy it with `slice()` if you need it
+after the next call. The comment at the top of `wine.js` lists the columns with
+their shapes.
+
+**What it cannot do yet.** A model that learns in the page takes no `accumulate`,
+`lines` data, `reward` or pictures and gets an error.
 
 **How close it is to the native step.** One build in the file adds in the same
 order as the C step of `frugl build` with the portable GEMM and has the same
