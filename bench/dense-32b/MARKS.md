@@ -68,8 +68,8 @@ it rounds them to q4.
 | Mark | Result |
 |---|---|
 | Loss with weights in host memory against all on the card, a small random model with the same layers, kernels built as C | within 1e-4. Measured: at most 7.7e-7 apart, relative to the loss, with 64 layers |
-| A step from weights that were rounded while they were downloaded, against one from the original files | the same bits |
-| The most disk that the weights of the model need | 26 GB |
+| A step from weights that were rounded while they were downloaded, against one from the original files | the same bits. Measured: the same |
+| The most disk that the weights of the model need | 26 GB. Worked out from the sizes of the files that were downloaded and rounded: 23.0 GB |
 
 ## Part 2, one Tesla T4 on Kaggle, started by the maintainer
 
@@ -100,6 +100,13 @@ The method was checked on Qwen3-0.6B with the same rows, all measured on a CPU:
 | frugl, q4 | 3.6103 |
 
 So both compute the same thing. What q4 rounds off moves the loss of a model this small by 0.26.
+
+### The loss in 4 bits, measured on 2026-12-28 before the run
+
+`frugl download --weights q4` rounded all 13 files here. They have 18.4 GB. `q4_loss.py` reads them
+and computes the loss of the same rows with numpy, one layer at a time. On Qwen3-0.6B it gives the
+3.6103 of frugl. On the 32B it gives **2.7027**, 0.033 above llama.cpp in Q8_0. So the rounded files
+are right and the mark of 0.25 is open only for the kernels of the GPU.
 
 ### What the run times first
 
