@@ -411,11 +411,8 @@ fn tables<'a>(
     let mut seen: HashMap<&str, Span> = HashMap::new();
     let mut cx = Ctx {
         src,
-        consts: HashMap::new(),
-        fns: HashMap::new(),
-        models: Vec::new(),
-        opts: HashMap::new(),
         watch,
+        ..Ctx::default()
     };
     for item in &prog.items {
         let id = item.name();

@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Program-wide tables, built once by [`crate::check`].
+#[derive(Default)]
 pub(crate) struct Ctx<'a> {
     pub src: &'a str,
     pub consts: HashMap<&'a str, Num>,

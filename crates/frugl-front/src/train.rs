@@ -1222,11 +1222,7 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
     let (n, unit) = crate::parse::size(text).map_err(|d| d.message)?;
     let cx = Ctx {
         src: text,
-        consts: HashMap::new(),
-        fns: HashMap::new(),
-        models: Vec::new(),
-        opts: HashMap::new(),
-        watch: None,
+        ..Ctx::default()
     };
     let v = Lowerer::new(&cx, "const", Phase::Forward)
         .num(&n)

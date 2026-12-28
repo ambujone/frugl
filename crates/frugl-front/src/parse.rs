@@ -420,6 +420,7 @@ const BOUNDED_BLOCKS: usize = 200;
 /// optimizations takes about four times as much.
 pub const STACK: usize = if cfg!(debug_assertions) { 2048 } else { 512 } << 20;
 
+#[derive(Default)]
 struct Parser<'a> {
     src: &'a str,
     toks: Vec<Token>,
@@ -456,15 +457,7 @@ impl<'a> Parser<'a> {
         Parser {
             src,
             toks,
-            pos: 0,
-            callee: None,
-            glued: HashSet::new(),
-            errors: None,
-            bounded: false,
-            parts: 0,
-            blocks: 0,
-            declares_not: None,
-            nest: 0,
+            ..Parser::default()
         }
     }
 
