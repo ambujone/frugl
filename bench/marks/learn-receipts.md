@@ -81,3 +81,16 @@ The old rate was tried on 20 practice receipts, rows 10 to 29 of the first train
 file. Row 15 is also row 35 of the validation file and is left out here. It made the model
 worse there too: 40 of 71 fields before and 22 after the same 100 steps. The held-out loss
 went from 0.394 to 0.393 at 1e-3 and to 0.028 at 2e-4.
+
+## Marks for the run on a T4
+
+Written on December 28, 2026 before the run. There is no second try with other
+settings. `frugl new receipts --job fields` gets the rows 0 to 99 of the validation
+file and keeps 20 of them back. The test is the rows 40 to 99 of the test file without
+the four that have the same fields as one of those 100, so 56 receipts.
+
+| Part | Mark |
+|---|---|
+| 1. After the training | At least 85 of 100 fields that the receipts have are right. |
+| 2. Against the model before the training | At least 10 of 100 fields more. |
+| 3. The run | It ends within 3 hours and the GPU holds at most 15 GiB. |
