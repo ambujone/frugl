@@ -252,7 +252,7 @@ values-in-main-memory bits shapes
 # ---- What a GPU launches
 
 kernels-in-one-launch bits shapes
-  if: nothing that runs together touches the same place, or the passes run in order
+  if: nothing that runs together touches the same place, or the passes run in order. With a KV cache every value is finite
   code: crates/frugl-codegen-wgsl/src/lib.rs joined
   code: crates/frugl-codegen-metal/src/lib.rs arrange joined_kernels
   code: crates/frugl-codegen-cuda/src/lib.rs joined joined_kernels prepare
@@ -263,7 +263,7 @@ kernels-in-one-launch bits shapes
   test: crates/frugl-train/tests/rewrites/graphs.rs kernels_in_one_launch
 
 iota-in-its-readers bits shapes
-  if: every reader walks the iota by its own loops
+  if: every reader walks the iota by its own loops. With a KV cache every value is finite
   code: crates/frugl-sched/src/iota.rs of walks
   code: crates/frugl-codegen-cuda/src/iota.rs folds folded fold
   test: crates/frugl-train/tests/rewrites/graphs.rs iota_in_its_readers

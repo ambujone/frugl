@@ -1,8 +1,8 @@
 # One shortcut of a compiler and the check that keeps your numbers
 
-**frugl skips work in your formula and a machine checks that the answer keeps every bit.** This page
-shows one such shortcut, its rule and the check. The formula is `exp(x * y)`: multiply two tables of
-numbers, then take the exponential. Save it as `exp.fgir`:
+**frugl joins two loops of your formula and a machine checks that the answer keeps every bit.** This
+page shows that shortcut, its rule and the check. The formula is `exp(x * y)`: multiply two tables
+of numbers, then take the exponential. Save it as `exp.fgir`:
 
 ```
 input x: f32[2,3]
@@ -143,6 +143,7 @@ and not
 
 It names the first element that is wrong and the place where the two formulas part.
 
-This check compares the kernels, before frugl writes them as C or CUDA. [The
-rules](../proofs/README.md) lists the other shortcuts and what each check covers. [What frugl checks,
-tests and trusts](trust.md) has the rest.
+This check compares the kernels, before frugl writes them as C or CUDA. It covers the shapes above
+and no larger ones. 124 of the 140 shortcuts on frugl's list have a check of this or another kind
+and 16 have tests on examples. [The list](../proofs/README.md) says what each check covers. [What
+frugl checks, tests and trusts](trust.md) has the rest.
