@@ -18,7 +18,7 @@
 //! `where(other != other, where(mine != mine, first, 1.0), 0.0)`. The
 //! `.values` and `.indices` of one `x` and `k` share the picks.
 
-use super::{Binding, CallArg, Lowerer, R, Val, err};
+use super::{Binding, CallArg, Lowerer, R, Val, err, positional};
 use crate::ast::{Arg, BinOp, Expr, ExprKind, Ident};
 use crate::diag::Span;
 use frugl_ir::DType;
@@ -65,23 +65,17 @@ impl Build {
     }
 }
 
-/// The `f(args)` of `recv.field` when it is a call of the builtin
-/// `topk`, as a function or as a method.
-pub(super) fn topk_call(recv: &Expr) -> Option<(&Ident, Vec<CallArg<'_>>)> {
-    match &recv.kind {
-        ExprKind::Call(f, args) if f.name == "topk" => {
-            Some((f, args.iter().map(CallArg::from).collect()))
-        }
-        ExprKind::Method(x, f, args) if f.name == "topk" => {
-            let mut all = vec![CallArg {
-                name: None,
-                value: x,
-            }];
-            all.extend(args.iter().map(CallArg::from));
-            Some((f, all))
-        }
-        _ => None,
-    }
+/// The function and the arguments of the call `e`, the receiver of a method
+/// first.
+pub(super) fn call_of(e: &Expr) -> Option<(&Ident, Vec<CallArg<'_>>)> {
+    let (f, receiver, args) = match &e.kind {
+        ExprKind::Call(f, args) => (f, None, args),
+        ExprKind::Method(x, f, args) => (f, Some(&**x), args),
+        _ => return None,
+    };
+    let receiver = receiver.map(|value| CallArg { name: None, value });
+    let args = receiver.into_iter().chain(args.iter().map(CallArg::from));
+    Some((f, args.collect()))
 }
 
 impl Lowerer<'_> {
@@ -102,11 +96,7 @@ impl Lowerer<'_> {
             );
         }
         self.arity(f, args, 2, 3, &["axis"])?;
-        let pos: Vec<&Expr> = args
-            .iter()
-            .filter(|a| a.name.is_none())
-            .map(|a| a.value)
-            .collect();
+        let pos = positional(args);
         let named = args.iter().find(|a| a.name.is_some()).map(|a| a.value);
         let x = self.float_tensor(pos[0], "`topk`")?;
         let ty = self.ty(x).clone();

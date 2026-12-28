@@ -689,20 +689,12 @@ impl<'a> Lowerer<'a> {
                     self.emit(Op::Cast, &[t], Some(ty), e.span).map(Val::Tensor)
                 }
             },
-            ExprKind::Call(f, args) => {
-                let args: Vec<_> = args.iter().map(CallArg::from).collect();
+            ExprKind::Call(..) | ExprKind::Method(..) => {
+                let (f, args) = topk::call_of(e).expect("a call");
                 self.call(f, &args, e.span)
             }
-            ExprKind::Method(recv, f, args) => {
-                let mut all = vec![CallArg {
-                    name: None,
-                    value: recv,
-                }];
-                all.extend(args.iter().map(CallArg::from));
-                self.call(f, &all, e.span)
-            }
             ExprKind::Field(recv, name) => {
-                if let Some((f, args)) = topk::topk_call(recv) {
+                if let Some((f, args)) = topk::call_of(recv).filter(|c| c.0.name == "topk") {
                     return self.topk(f, &args, name, recv.span);
                 }
                 let v = self.expr(recv)?;
