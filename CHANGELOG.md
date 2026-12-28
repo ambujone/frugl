@@ -19,6 +19,8 @@ User-visible changes in each release. A pull request that changes what users see
 - See which mistakes your next version fixed, which it still makes and which are new: `frugl score NEW --last OLD`. Make it with `frugl new DATA --job labels --last OLD -o NEW` and every row stays on its side, test or training, so the two versions answer the same fair test. [The steps](docs/train-on-your-spreadsheet.md#make-the-next-version-and-see-if-it-is-better). A run of `frugl app` is such a folder too: `frugl score ~/frugl-runs/run-1 --page report.html`.
 - Drop in your spreadsheet, click the column you want filled in and train: `frugl app` opens Excel files (.xlsx), CSV and TSV with as many columns as you like, and the trained model fills in that column for a new row. `frugl new` takes .xlsx files too.
 - Show your boss what your AI saves: `frugl score --page report.html` writes one page with the right answers next to other ways to do the job, what the model can do alone, every mistake and what a million cases cost at your prices. It loads nothing and sends nothing. `--other` adds the answers of the tool that you use now and `frugl new` names labels that are easy to mix up. The [example](examples/score-page/README.md) makes the page for tickets, orders and invoices.
+- See which answers a person should check: `frugl app TABLE.csv` shows a finished table in your browser with those rows first. [examples/inbox](examples/inbox) turns a shared inbox into such a table.
+- Short texts train in shorter steps on Qwen 3.5 models too.
 
 ## 0.5.15 (2026-12-28)
 
