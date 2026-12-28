@@ -75,6 +75,14 @@ request of a session:
 Without the cache the whole prompt is computed each time. That number is worked
 out, since frugl has no switch that turns the cache off.
 
+## Once more with the memory plan
+
+Measured on December 28, 2026 at the commit "test(bench): run the T4 script with tools and
+agents in 40 minutes", where `frugl serve` also stays in the memory that it prints. The marks
+are in [bench/serve-memory](../serve-memory/MARKS.md). The clients, the versions, the script
+in place of a model and the options are those above. All 22 clients finished the ten tool
+calls 20 of 20 times without a protocol fault and each call fits the schema of its tool.
+
 ## A small model of December 2026
 
 Written on December 27, 2026, before the first job ran.
