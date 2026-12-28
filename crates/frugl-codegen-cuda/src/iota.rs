@@ -13,7 +13,8 @@
 //! bits.
 
 use frugl_ir::DType;
-use frugl_sched::{Inst, Iota, Kernel, KernelBody, KernelProgram, LoopNest, Reg};
+use frugl_sched::{BufferId, Inst, Iota, Kernel, KernelBody, KernelProgram, LoopNest, Reg};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// True if `l` touches the buffer of `io` only in loads that [`Iota::walks`]
@@ -63,29 +64,40 @@ fn folded(io: &Iota, l: &LoopNest) -> LoopNest {
 /// `p` without the iotas that every reader can take from a loop index.
 pub fn fold(p: &KernelProgram) -> KernelProgram {
     let mut kernels: Vec<Option<Arc<Kernel>>> = p.kernels.iter().cloned().map(Some).collect();
+    // The kernels that touch the buffer of each iota.
+    let iotas = p.kernels.iter().filter_map(|k| Iota::of(p, k));
+    let mut users: HashMap<BufferId, Vec<usize>> = iotas.map(|io| (io.buf, vec![])).collect();
+    if users.is_empty() {
+        return p.clone();
+    }
+    for (i, k) in p.kernels.iter().enumerate() {
+        let mut used = [k.reads(), k.writes()].concat();
+        used.sort_unstable();
+        used.dedup();
+        for b in used {
+            users.entry(b).and_modify(|of| of.push(i));
+        }
+    }
     for (at, k) in p.kernels.iter().enumerate() {
         let Some(io) = Iota::of(p, k) else { continue };
+        let others = users[&io.buf].iter().copied().filter(|j| *j != at);
         // A kernel before the iota would read what an earlier step left.
-        let ok = kernels.iter().enumerate().all(|(j, other)| {
-            let Some(other) = other.as_ref().filter(|_| j != at) else {
-                return true;
-            };
-            let touches = other.reads_from(io.buf) || other.writes_to(io.buf);
-            match &other.body {
-                _ if !touches => true,
-                KernelBody::Loop(l) => j > at && folds(&io, l),
-                KernelBody::Gemm(_)
-                | KernelBody::Conv(_)
-                | KernelBody::Fetch(_)
-                | KernelBody::Attention(_) => false,
+        let ok = others.clone().all(|j| match &p.kernels[j].body {
+            KernelBody::Loop(_) => {
+                let now = kernels[j].as_ref().map(|k| &k.body);
+                j > at && matches!(now, Some(KernelBody::Loop(l)) if folds(&io, l))
             }
+            KernelBody::Gemm(_)
+            | KernelBody::Conv(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_) => false,
         });
         if !ok {
             continue;
         }
-        for other in kernels.iter_mut().skip(at + 1).flatten() {
-            if let KernelBody::Loop(l) = &other.body
-                && other.reads_from(io.buf)
+        for j in others {
+            if let Some(other) = &mut kernels[j]
+                && let KernelBody::Loop(l) = &other.body
             {
                 let body = KernelBody::Loop(folded(&io, l));
                 Arc::make_mut(other).body = body;
