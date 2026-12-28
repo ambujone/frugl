@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Use Claude Code, Codex, OpenCode and other coding agents with a model on your own computer: copy [one line for each](docs/coding-agents.md). `frugl serve` now answers OpenAI's Responses API, keeps tool calls to the lengths and patterns of their tool and reads only what is new in a session. In a test of ten tool calls 21 of 22 agents and SDK uses passed 20 of 20 times. Qwen Code failed and passed only after a fix.
 - Train a LoRA on a model in q4 faster on a Linux computer without a GPU: a step of SmolLM2-135M took 865 ms in place of 1,012 ms on 4 threads of a processor with AVX2. frugl now multiplies the frozen weights itself and leaves only the other products to OpenBLAS.
 - Train a LoRA without a GPU in less time on a Linux computer whose processor has AMX, such as an Intel Xeon of the 4th generation or later: frugl multiplies the frozen bf16 weights in its matrix units. It needs no flag and the same program still runs on a processor without AMX.
 - The score of a model that sorts texts now counts labels with few rows too: `frugl new DATA --job labels` keeps each row back with the same chance. In a large file it left labels with few rows out of the test, so the score could be too good.
