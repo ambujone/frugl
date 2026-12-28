@@ -458,10 +458,17 @@ fn conversations_of_a_recurrent_model_take_turns() {
     let sampler = t
         .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
         .unwrap();
+    // What the plan counts for a conversation that fills the context.
+    let m = frugl_front::compile(&source(QWEN3_5)).ok().unwrap();
+    let plan =
+        frugl_train::plan_sampling_by(&m, Target::Cpu, Weights::F32, CHUNK, DType::F32).unwrap();
+    let most = plan.parked_bytes() as usize;
     // What each turn of the conversations `order` held and got.
     let run = |order: &[usize], room: usize| {
         let mut got = vec![Vec::new(); 2];
         t.with_sampler(&sampler, params.clone(), 0, |m, _| {
+            let takes = m.parks(T, T);
+            assert!(takes <= most && most < takes + takes / 2, "{takes} {most}");
             let mut ctx = t.context(Device::Cpu).with_room(room);
             let mut talks = [text(100, 1), text(90, 2)];
             for turn in 0..4 {
@@ -481,7 +488,7 @@ fn conversations_of_a_recurrent_model_take_turns() {
         .unwrap();
         got
     };
-    let turns = run(&[0, 1], 1 << 30);
+    let turns = run(&[0, 1], 3 * most);
     for (k, turn) in turns.iter().enumerate() {
         assert_eq!(*turn, run(&[k], 0)[k], "conversation {k}");
         let held: Vec<usize> = turn.iter().map(|t| t.0).collect();
