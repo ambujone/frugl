@@ -136,7 +136,7 @@ fn bounds(name: &str) -> &'static [(&'static str, u64)] {
 
 fn scalars(name: &str) -> &'static [(&'static str, f64)] {
     match name {
-        "dropout" | "dropout_mlp" => &[("t", 5.0), ("r", 3.0)],
+        "dropout" | "dropout_mlp" | "random" => &[("t", 5.0), ("r", 3.0)],
         "elementwise" => &[("s", -1.5)],
         "gather" | "scatter_acc" | "late_read" | "moved" => &[("lr", 0.25)],
         "names" => &[("EOF", 2.0), ("a.b", 3.0), ("a_b", 4.0)],
