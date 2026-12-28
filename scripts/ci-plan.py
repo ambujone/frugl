@@ -112,14 +112,10 @@ def gate(needs, event):
             want["checks-windows"] = "skipped"
         elif out("plan", "windows") != "full":
             want["plan"] = "a plan for Windows"
-        if out("plan", "metal") == "false":
-            want["metal"] = "skipped"
-        elif out("plan", "metal") != "true":
-            want["plan"] = "a plan for Metal"
         if out("build-windows", "windows") != out("plan", "windows"):
             want["build-windows"] = "a build of what the plan says"
     elif event == "push":
-        want["plan"] = want["metal"] = "skipped"
+        want["plan"] = "skipped"
         # The pull request ran these on exactly the same files.
         if out("tested", "tested") == "true":
             want["test"] = want["checks"] = "skipped"
@@ -168,11 +164,11 @@ def test():
     unit = (ROOT / "crates/frugl-train/src/nvrtc.rs").read_text(encoding="utf-8")
     assert "--lib" in part and "fn a_damaged_package_is_passed_over" in unit
 
-    jobs = ["plan", "metal", "tested", "build", "build-windows", "test", "test-windows", "checks", "checks-windows"]
+    jobs = ["plan", "tested", "build", "build-windows", "test", "test-windows", "checks", "checks-windows"]
 
-    def needs(windows="part", tested="", built="", mac="false", **results):
+    def needs(windows="part", tested="", built="", **results):
         n = {j: {"result": "success", "outputs": {}} for j in jobs}
-        n["plan"]["outputs"] = {"windows": windows, "metal": mac}
+        n["plan"]["outputs"] = {"windows": windows}
         n["build-windows"]["outputs"] = {"windows": built or windows}
         n["tested"]["outputs"] = {"tested": tested}
         for job, result in results.items():
@@ -180,21 +176,17 @@ def test():
         return n
 
     skip = "skipped"
-    ok = dict(checks_windows=skip, metal=skip)
+    ok = dict(checks_windows=skip)
     pr = lambda windows="part", **r: gate(needs(windows, **r) | {"tested": {"result": skip, "outputs": {}}}, "pull_request")
     assert not pr(**ok)
-    assert not pr("full", mac="true")
-    assert not pr(checks_windows=skip, mac="true")
-    for bad in ["failure", "cancelled", skip]:
-        assert pr(checks_windows=skip, mac="true", metal=bad), "Metal was needed"
-    assert pr(**ok, mac=""), "there is no plan for Metal"
-    assert pr("full", mac="true", checks_windows=skip), "all of Windows was needed"
+    assert not pr("full")
+    assert pr("full", checks_windows=skip), "all of Windows was needed"
     assert pr(""), "there is no plan"
-    assert pr("full", mac="true", built="part"), "Windows built less than the plan says"
+    assert pr("full", built="part"), "Windows built less than the plan says"
     for job in ["plan", "build", "build_windows", "test", "test_windows", "checks"]:
         for bad in ["failure", "cancelled", skip]:
             assert pr(**ok, **{job: bad}), (job, bad)
-    push = lambda **r: gate(needs(**{"plan": skip, "metal": skip, **r}), "push")
+    push = lambda **r: gate(needs(**{"plan": skip, **r}), "push")
     assert not push()
     assert not push(tested="true", test=skip, checks=skip)
     assert push(test=skip), "nothing tested these files"

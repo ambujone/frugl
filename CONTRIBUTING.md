@@ -73,7 +73,9 @@ With `FRUGL_REQUIRE_TOOLS=1` a test fails instead of skipping when a tool it
 needs is missing. The tools are `cc`, a Metal device on macOS and on Linux
 OpenBLAS (`libopenblas-dev`) and NVRTC, which is installed below. The Metal
 tests run only on macOS. CI runs them for a pull request that changes code they
-depend on and every night. On Windows the C compiler is
+depend on and every night. If GitHub has no Mac free, the check `metal tests` is green
+with the warning "No Mac". Then run `scripts/metal-tests.sh` on a Mac and write its
+last line in the pull request. That run counts. On Windows the C compiler is
 `x86_64-w64-mingw32-clang` from [llvm-mingw](docs/guide.md#windows). The CUDA tests
 compile the generated step as C and run it on the CPU, so they need no
 GPU. `scripts/kaggle-cuda.sh` runs them with `nvcc` on a Kaggle GPU.

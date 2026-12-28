@@ -1,0 +1,83 @@
+name: metal
+
+# The tests with Metal for a pull request that can break them. Free macOS runners
+# are scarce and GitHub stops a job that found none after a while. That says nothing
+# about the pull request, but it would fail test.yml, so these tests have a run of
+# their own. The job `metal tests` is the one to look at: it fails if a test did and
+# warns if no Mac ran them.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_TEST_STRIP: symbols
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  plan:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      metal: ${{ steps.plan.outputs.metal }}
+    steps:
+      # With the commit before the merge, to see what changed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: plan
+        run: python3 scripts/ci-plan.py | tee -a "$GITHUB_OUTPUT"
+
+  metal:
+    needs: plan
+    if: needs.plan.outputs.metal == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    outputs:
+      started: ${{ steps.start.outputs.started }}
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/target/ccache
+    steps:
+      - id: start
+        run: echo started=true >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+      # What the full suite on main compiled.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: cc-macos-latest-1-1-newest
+          restore-keys: cc-macos-latest-1-1-
+      - name: Install ccache
+        run: scripts/ci-install-ccache.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Fail instead of skipping the tests if the runner has no Metal device.
+      - run: scripts/metal-tests.sh --profile ci
+        env:
+          FRUGL_REQUIRE_TOOLS: 1
+
+  # `always` because GitHub can count a job without a runner as cancelled.
+  result:
+    name: metal tests
+    needs: [plan, metal]
+    if: ${{ always() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/ci-metal-result.sh
+        env:
+          PLAN: ${{ needs.plan.outputs.metal }}
+          RESULT: ${{ needs.metal.result }}
+          STARTED: ${{ needs.metal.outputs.started }}
