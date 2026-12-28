@@ -2739,6 +2739,74 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Layers that run one after another and pick more experts than the GPU
+/// holds, as the chunks of a long prompt do, leave most of them there for the
+/// next pass. Leaving out the oldest one each time would copy all of them in
+/// each pass. Picks that fit are copied once, and every pick finds its expert.
+#[test]
+fn a_pass_over_more_experts_than_fit_copies_only_a_few() {
+    if !have_cc() {
+        eprintln!("expert_passes: skipped, no `cc` found");
+        return;
+    }
+    let dir = scratch("expert_passes");
+    std::fs::write(dir.join("frugl_cuda.h"), frugl_codegen_cuda::HOST).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    // Four layers of six experts, each a matrix of eight bytes. The arena on
+    // the GPU has the picks, their slots and then the experts.
+    let main = "#define FRUGL_CUDA_HOST_AT 4096
+#include \"frugl_cuda.h\"
+#include <stdio.h>
+enum { LAYERS = 4, EXPERTS = 6, ALL = LAYERS * EXPERTS, BYTES = 8 };
+static uint8_t host[ALL * BYTES], dev[64 + ALL * BYTES];
+/* What four passes after the first copy with `slots` slots, or -1 for a
+ * wrong expert. */
+static int copies(int slots, int picks)
+{
+    static frugl_cuda_model m;
+    const frugl_cuda_table table = {0, 0, 64, 0, BYTES, 0};
+    int pass, l, i, n = 0;
+    memset(&m, 0, sizeof m);
+    m.dev = dev;
+    for (pass = 0; pass < 5; pass++)
+        for (l = 0; l < LAYERS; l++) {
+            int32_t *at = (int32_t *)dev;
+            for (i = 0; i < picks; i++) {
+                at[i] = (i + pass) % picks;
+                if (pass)
+                    n += !m.cache || m.cache->slot[l * EXPERTS + at[i]] < 0;
+            }
+            frugl_cuda_keep(&m, host, &table, 1, ALL, slots, 0, 1, (size_t)picks, l * EXPERTS,
+                            EXPERTS, 32);
+            for (i = 0; i < picks; i++)
+                if (memcmp(dev + 64 + ((int32_t *)(dev + 32))[i] * BYTES,
+                           host + (l * EXPERTS + at[i]) * BYTES, BYTES))
+                    return -1;
+        }
+    free(m.cache);
+    return n;
+}
+int main(void)
+{
+    int i;
+    for (i = 0; i < ALL * BYTES; i++)
+        host[i] = (uint8_t)(i * 7 + i / 8);
+    printf(\"%d %d %d %d\", copies(24, 6), copies(18, 6), copies(6, 6),
+           copies(18, 4));
+    return 0;
+}
+";
+    std::fs::write(dir.join("main.c"), main).unwrap();
+    let mut flags = EMULATE_FLAGS.to_vec();
+    flags.extend(["-Wall", "-Wextra", "-Werror", "-O2", "-Wno-unused-function"]);
+    build_c(&dir, &flags, &["main.c"], "passes", &["-lm"]);
+    let out = driver(&dir, "passes").output().unwrap();
+    assert!(out.status.success(), "{}", out.status);
+    // With 18 slots no way copies fewer than 24 of the 96 picks.
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "0 30 96 0");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Matmuls in f16 stop a step at a weight that f16 cannot hold before any
 /// param changes. `w` is read as B before the first update. `v`
 /// multiplies from the left, so no matmul reads it as B by then, and the

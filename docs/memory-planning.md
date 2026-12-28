@@ -274,8 +274,10 @@ the 256 experts of each layer. When not all of them fit on an NVIDIA GPU,
 `frugl serve` keeps the experts in the computer's memory and as many on the
 GPU as the budget has room for. Before a layer runs, the host looks at which
 experts it picks and copies those that the GPU does not hold over the ones
-that were used longest ago. All layers share this memory, so a layer that
-needs more experts gets more. A model that you taught runs the same way from
+that were used longest ago. A long prompt picks more experts than fit. Then
+the GPU keeps those of the layers that run next, so each part of the prompt
+copies only the ones that did not fit. All layers share this memory, so a layer
+that needs more experts gets more. A model that you taught runs the same way from
 the same files.
 
 Texts pick the same experts again and again. Of 573,440 picks of this model in
