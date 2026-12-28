@@ -4,7 +4,10 @@
     cargo build --release
     python3 scripts/what-can-you-train.py           # after a change of the planner or of a list below
     python3 scripts/what-can-you-train.py --check   # plans all of it again
-    python3 scripts/what-can-you-train.py --check --quick   # what CI runs
+    python3 scripts/what-can-you-train.py --check --quick   # a quick check
+
+A pull request checks the page only if it changes the code that the numbers come from
+(.github/workflows/numbers-page.yml). Then it has to write the page again.
 
 Each number is what `frugl fit` or `frugl plan` says about a LoRA on one text of 1,024 tokens, in
 3/4 of the memory as `frugl app` does. It tries weights in 16, 8 and 4 bits in that order. The

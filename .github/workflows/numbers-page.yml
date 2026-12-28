@@ -1,0 +1,36 @@
+name: numbers page
+
+# The numbers in docs/what-can-you-train.html come from the planner. They are
+# written once and checked again only by a change of the code they come from,
+# so a change elsewhere never has to make the page again.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "crates/frugl-plan/**"
+      - "crates/frugl-sched/**"
+      - "crates/frugl-autodiff/**"
+      - "crates/frugl-front/**"
+      - "crates/frugl-codegen-c/**"
+      - "crates/frugl-codegen-cuda/**"
+      - "crates/frugl-cli/src/new*"
+      - "scripts/what-can-you-train.*"
+      - "docs/what-can-you-train.html"
+      - ".github/workflows/numbers-page.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the numbers in what-can-you-train.html
+        run: |
+          cargo build --release -p frugl-cli
+          python3 scripts/what-can-you-train.py --check --quick
