@@ -981,11 +981,8 @@ impl<'a> Writer<'a> {
         args.extend(needs.device.then(|| "device".into()));
         let pad = "    ".repeat(indent);
         let (above, _) = self.above(f.name.span);
-        self.out.extend(
-            above
-                .iter()
-                .map(|c| format!("{pad}{c}").trim_end().to_string()),
-        );
+        let above = above.iter().map(|c| format!("{pad}{c}"));
+        self.out.extend(above.map(|c| c.trim_end().to_string()));
         let name = &self.globals[&*f.name.name];
         self.line(indent, format!("def {name}({}):", args.join(", ")), None);
         let ret = (!f.ret.is_empty()).then(|| {
@@ -1314,11 +1311,8 @@ impl<'a> Writer<'a> {
             if blank && i > 0 {
                 self.out.push(String::new());
             }
-            self.out.extend(
-                above
-                    .iter()
-                    .map(|c| format!("{pad}{c}").trim_end().to_string()),
-            );
+            let above = above.iter().map(|c| format!("{pad}{c}"));
+            self.out.extend(above.map(|c| c.trim_end().to_string()));
             if !matches!(s.kind, StmtKind::For { .. } | StmtKind::If { .. }) {
                 let inside = self.inside(s.span);
                 self.out.extend(inside.iter().map(|c| format!("{pad}{c}")));

@@ -1950,10 +1950,7 @@ impl<'a> Lowerer<'a> {
             }
             "zeros" | "ones" if !args.is_empty() => {
                 self.arity(f, args, 1, usize::MAX, &[])?;
-                let mut shape = Vec::new();
-                for e in &pos {
-                    shape.push(self.dim(e)?);
-                }
+                let shape = pos.iter().map(|e| self.dim(e)).collect::<R<Vec<_>>>()?;
                 let v = if name == "ones" { 1 } else { 0 };
                 let ty = TensorType::new(DType::F32, shape);
                 self.constant(Num::Int(v), ty, span).map(Val::Tensor)
@@ -1984,10 +1981,7 @@ impl<'a> Lowerer<'a> {
                     );
                 }
                 self.arity(f, args, 1, usize::MAX, &[])?;
-                let mut shape = Vec::new();
-                for e in &pos {
-                    shape.push(self.dim(e)?);
-                }
+                let shape = pos.iter().map(|e| self.dim(e)).collect::<R<Vec<_>>>()?;
                 let ty = TensorType::new(DType::F32, shape);
                 let u = self.uniform(&ty, f.span, span)?;
                 if name == "rand" {
