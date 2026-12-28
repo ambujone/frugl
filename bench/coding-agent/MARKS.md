@@ -58,3 +58,16 @@ first, then Claude Code. The same jobs with the same model in llama.cpp.
   tokens a second within 13 GiB, with copies at 6 GB/s.
 - A change has to give what the interpreter gives: the same bits from the generated C with the
   portable GEMM, and from the CUDA code built as C what its tests allow.
+
+## Result of step 1 on 2026-12-28
+
+One T4 of Kaggle at commit `19edc94d`.
+
+| Mark | Result |
+|---|---|
+| Memory | met: 13.31 GiB with 32,768 tokens of context |
+| First prompt | missed: 95.1 s for 13,563 tokens, the mark is 60 s |
+| Next request | met: 3.7 s with 325 new tokens |
+
+The answer had the number from the prompt. A missed mark ends the claim, so step 2 did not
+run and nothing says that this is fast enough for a coding agent.
