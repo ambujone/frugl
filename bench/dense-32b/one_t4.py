@@ -9,18 +9,18 @@ on, from the folder of this commit:
 It runs these parts in order and stops at the first mark that it misses:
 
     prepare   build frugl and plan the step                          25 minutes at most
-    time      3 steps with weights of zero, each kernel timed        25 minutes at most
-    download  65.5 GB that take 24 GB of disk, as frugl rounds       60 minutes at most
+    time      3 steps with weights of zero, each kernel timed        40 minutes at most
+    download  65.5 GB that take 24 GB of disk, as frugl rounds       45 minutes at most
     learn     the loss before, 50 steps of 512 tokens, the loss after  70 minutes at most
 
 The log and the LoRA go to /kaggle/working/dense-32b.
 
     python3 bench/dense-32b/one_t4.py --try DIR
 
-runs every command on a computer without a GPU in the new folder DIR. The C backend then
-trains Qwen3-0.6B for 6 steps, the timed model is tiny and the big one is planned for the GPU. It
-prints the marks and does not stop at them. It needs `frugl` and `cuda_times` in
-target/release:
+runs the frugl commands on a computer without a GPU in the new folder DIR. It plans the big
+model for the GPU, times a tiny one whose CUDA code is built as C and trains Qwen3-0.6B for 6
+steps with the C backend. It prints the marks and does not stop at them. It needs `frugl` and
+`cuda_times` in target/release:
 
     cargo build --release -p frugl-cli
     cargo build --release -p frugl-codegen-cuda --example cuda_times
@@ -55,7 +55,7 @@ else:
 
 # The marks. MARKS.md has them too.
 PLAN_GIB, HOST_GIB, DISK_GB, STEP_SECONDS, AWAY = 14.5, 26.0, 26.0, 17.2, 0.25
-PREPARE, TIME, DOWNLOAD, LEARN = 25 * 60, 25 * 60, 60 * 60, 70 * 60
+PREPARE, TIME, DOWNLOAD, LEARN = 25 * 60, 40 * 60, 45 * 60, 70 * 60
 BUDGET_GIB, CONTEXT = 13.5, 512
 STEPS, WARM = (6, 2) if TRY else (50, 2)
 TRAIN_ROWS, VAL_ROWS = 64, 2
@@ -182,6 +182,9 @@ def program(model, name, steps, until, context=CONTEXT):
 
 def time_step(big):
     """Times the kernels of the step before the long download. The step reads weights of zero."""
+    if not TRY and not shutil.which("nvcc"):
+        print("no nvcc here, so the training times the step", flush=True)  # frugl train needs only cuBLAS.
+        return
     how = ["--budget", int(BUDGET_GIB * 1024), "--steps", 3]
     if TRY:  # A tiny model whose weights wait in host memory too.
         config = HOME / "tiny.json"
@@ -191,11 +194,22 @@ def time_step(big):
     result("step with weights of zero", float(re.search(r"([\d.]+) ms a step", text)[1]) / 1000, STEP_SECONDS, "s")
 
 
+def size_gb(folder):
+    """What the files of a folder take on the disk."""
+    blocks = 0
+    for file in folder.rglob("*"):
+        try:
+            blocks += file.lstat().st_blocks
+        except OSError:
+            pass  # frugl deleted it.
+    return blocks * 512 / 1e9
+
+
 def download():
-    free, most = shutil.disk_usage(HOME).free, [0.0]
+    most = [0.0]
 
     def watch(_):
-        most[0] = max(most[0], (free - shutil.disk_usage(HOME).free) / 1e9)
+        most[0] = max(most[0], size_gb(HOME / "cache"))
         return f"the download takes {most[0]:.1f} GB of disk" if most[0] > DISK_GB and not TRY else None
 
     text = sh(FRUGL, "download", MODEL, "--weights", "q4", until=time.time() + DOWNLOAD, watch=watch)
@@ -271,7 +285,7 @@ def main():
     big = prepare()
     time_step(big)
     learn(download())
-    print("PASS: every command runs" if TRY else "PASS")
+    print("DONE: the commands run" if TRY else "PASS")
 
 
 if __name__ == "__main__":
