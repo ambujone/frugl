@@ -77,7 +77,7 @@ pub fn unread() -> bool {
 }
 
 #[cfg(unix)]
-mod sys {
+pub mod sys {
     use super::{IGNORED, Ordering, PRESSED};
     pub const SIGHUP: i32 = 1;
     pub const SIGINT: i32 = 2;

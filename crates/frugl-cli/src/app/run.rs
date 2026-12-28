@@ -8,6 +8,8 @@ use super::save::Copy;
 use crate::fit::Room;
 use crate::http::HttpError;
 use crate::hub;
+#[cfg(unix)]
+use crate::interrupt::sys::{SIGHUP, SIGINT, SIGTERM, raise, signal};
 use crate::tune::{self, BATCH_TOKENS, ROWS, bring_model, context_of, set_up};
 use frugl_train::json::Json;
 use std::fs::File;
@@ -578,24 +580,17 @@ fn interrupt(child: &Child) {
 }
 
 #[cfg(unix)]
-const SIGINT: i32 = 2;
-#[cfg(unix)]
 const SIGKILL: i32 = 9;
-#[cfg(unix)]
-const SIGTERM: i32 = 15;
 
 #[cfg(unix)]
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
-    fn signal(sig: i32, handler: usize) -> usize;
-    fn raise(sig: i32) -> i32;
 }
 
 /// Makes Ctrl-C, a closed terminal and `kill` end the command that runs
 /// before they end this process.
 #[cfg(unix)]
 pub fn end_with_this_process() {
-    const SIGHUP: i32 = 1;
     extern "C" fn on_signal(sig: i32) {
         let group = GROUP.load(Ordering::SeqCst);
         // SAFETY: a signal handler may call these three. 0 is SIG_DFL,

@@ -10,7 +10,6 @@ const DETACHED: &str = "FRUGL_DETACHED";
 #[cfg(unix)]
 unsafe extern "C" {
     fn setsid() -> i32;
-    fn signal(sig: i32, handler: usize) -> usize;
     fn dup2(from: i32, to: i32) -> i32;
     fn getdtablesize() -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
@@ -55,12 +54,11 @@ pub fn adopt() {}
 /// is the error of this command. It saves to `save`.
 #[cfg(unix)]
 pub fn start(save: &Path) -> Result<(), String> {
+    use crate::interrupt::sys::{SIG_DFL, SIGINT, signal};
     use crate::status::{Status, check_command, claim, output_file, status_file};
     use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::time::{Duration, Instant};
-    const SIGINT: i32 = 2;
-    const SIG_DFL: usize = 0;
     const F_SETFD: i32 = 2;
     const FD_CLOEXEC: i32 = 1;
     /// The longest wait for the checks.

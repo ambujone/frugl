@@ -85,13 +85,8 @@ static ALLOC: frugl_train::MapLarge = frugl_train::MapLarge;
 /// a run can say so and save elsewhere.
 #[cfg(unix)]
 fn set_signals() {
-    const SIGPIPE: std::ffi::c_int = 13;
-    const SIGXFSZ: std::ffi::c_int = 25;
-    const SIG_DFL: usize = 0;
-    const SIG_IGN: usize = 1;
-    unsafe extern "C" {
-        fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
-    }
+    use interrupt::sys::{SIG_DFL, SIG_IGN, SIGPIPE, signal};
+    const SIGXFSZ: i32 = 25;
     // SAFETY: `signal` is the C library's and both are valid handlers.
     unsafe {
         signal(SIGPIPE, SIG_DFL);
@@ -123,12 +118,7 @@ fn quiet_print_errors() {
 /// go on and panic before the signal ends frugl. This ends it there.
 #[cfg(unix)]
 fn end_on_closed_pipe() {
-    const SIGPIPE: std::ffi::c_int = 13;
-    const SIG_DFL: usize = 0;
-    unsafe extern "C" {
-        fn signal(sig: std::ffi::c_int, handler: usize) -> usize;
-        fn raise(sig: std::ffi::c_int) -> std::ffi::c_int;
-    }
+    use interrupt::sys::{SIG_DFL, SIGPIPE, raise, signal};
     // SAFETY: both are the C library's and the handler is valid.
     unsafe {
         signal(SIGPIPE, SIG_DFL);
