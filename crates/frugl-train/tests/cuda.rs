@@ -1803,7 +1803,8 @@ fn a_lora_step_keeps_gradients_in_parts_in_f32() {
 
 /// Keys that a matmul picks from a table stay in f32, and so do the weights of
 /// the attention with their dropout. The matmuls that read neither read f16, as
-/// does the gradient of the picked keys, whose queries the step rounds itself.
+/// do the gradients of the picked keys and of the queries and keys, since the
+/// step rounds queries, keys and values itself.
 #[test]
 fn a_lora_step_leaves_picked_keys_and_dropout_in_f32() {
     let softmax = "softmax(causal_mask(s), -1)";
@@ -1815,7 +1816,7 @@ fn a_lora_step_leaves_picked_keys_and_dropout_in_f32() {
         ("const B = 1;", "const B = 16;"),
         ("const T = 800;", "const T = 256;"),
     ];
-    for (all, edit) in [(6, ("let s = q @ k.T", picked)), (5, (softmax, &*dropout))] {
+    for (all, edit) in [(6, ("let s = q @ k.T", picked)), (7, (softmax, &*dropout))] {
         let mut src = GROUPED.to_string();
         for (from, to) in QUERIES.iter().chain(&size).chain([&edit]) {
             assert!(src.contains(from), "the program no longer has `{from}`");
@@ -2098,13 +2099,13 @@ fn a_lora_step_gives_the_same_bits_in_its_smallest_budget() {
 
 /// The tiny program with a LoRA and values that are large enough to be rounded
 /// to f16 in the forward pass, after `edits`.
-fn wide_lora(edits: &[(&str, &str)]) -> Trainer {
+fn wide_lora(edits: &[(&str, &str)], weights: Weights) -> Trainer {
     let size = [
         ("const C = 32;", "const C = 512;"),
         ("const T = 16;", "const T = 32;"),
         ("const maxT = 16;", "const maxT = 32;"),
     ];
-    let mut t = mute(lora(&[&size, edits].concat(), Weights::F16));
+    let mut t = mute(lora(&[&size, edits].concat(), weights));
     t.allow = Allow::default();
     t
 }
@@ -2129,7 +2130,10 @@ fn a_lora_step_rounds_its_large_forward_values() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let (mut base, mut least, mut wide) = (wide_lora(&[]), wide_lora(&[]), wide_lora(&[]));
+    // The product with the frozen weights and that of the LoRA are one sum.
+    let from = "linear(h, m.qkv_w[l], m.qkv_b[l]) + (h @ m.lora_down[l].T) @ m.lora_up[l].T";
+    let to = "h @ m.qkv_w[l].T + (h @ m.lora_down[l].T) @ m.lora_up[l].T + m.qkv_b[l]";
+    let [mut base, mut least, mut wide] = [(); 3].map(|_| wide_lora(&[(from, to)], Weights::F16));
     let whole = base.fit_for(None, Target::Cuda).unwrap();
     assert!(rounded(&whole.graph) >= 4, "{}", rounded(&whole.graph));
     wide.f32_values = true;
@@ -2140,6 +2144,16 @@ fn a_lora_step_rounds_its_large_forward_values() {
     let budget = smallest(&mut least, Target::Cuda);
     let small = least.fit_for(Some(budget), Target::Cuda).unwrap();
     assert!(small.total_bytes() < whole.total_bytes());
+    // The products are stored in f16 by the GEMMs of the frozen weights and of
+    // the LoRA, and what reads them checks them.
+    let narrow = |adds: bool| {
+        let c = |k: &&std::sync::Arc<frugl_sched::Kernel>| {
+            matches!(&k.body, frugl_sched::KernelBody::Gemm(m)
+                if m.c.dtype == DType::F16 && (m.beta == 1.0) == adds)
+        };
+        whole.program.kernels.iter().filter(c).count()
+    };
+    assert!(narrow(false) >= 2 && narrow(true) >= 2);
     let o = RunOptions::new(3, 1);
     let got = cuda(&base, &o);
     same(&got, &cuda(&least, &o));
@@ -2161,7 +2175,7 @@ fn a_forward_value_too_large_for_f16_names_the_option() {
     let from = "linear(h, m.qkv_w[l], m.qkv_b[l])";
     let large = "linear(h * 1e6 * exp(h * 0.01), m.qkv_w[l], m.qkv_b[l]) * 1e-6";
     for f32_values in [false, true] {
-        let mut t = wide_lora(&[(from, large)]);
+        let mut t = wide_lora(&[(from, large)], Weights::F16);
         t.f32_values = f32_values;
         t.fit_for(None, Target::Cuda).unwrap();
         let c = t.build_native(&portable(), device(), || {}).unwrap();
@@ -2170,6 +2184,66 @@ fn a_forward_value_too_large_for_f16_names_the_option() {
             true => drop(run.unwrap()),
             false => assert!(run.err().unwrap().contains("--matmul f32")),
         }
+    }
+}
+
+/// A matmul whose operands f16 holds and whose sums it does not stops the step
+/// too: in the loop that reads its result, or if only another matmul reads that,
+/// in the loop that reads the result of the other one.
+#[test]
+fn a_product_too_large_for_f16_stops_the_step() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let products = [
+        (
+            (
+                "linear(h, m.qkv_w[l], m.qkv_b[l])",
+                "qkv_w[l].T + m.qkv_b[l]",
+            ),
+            ("3*C, C]  = normal(0.02)", "3*C, C]  = normal(1.0)"),
+        ),
+        (
+            ("gelu(linear(h, m.fc_w[l], m.fc_b[l]))", "fc_w[l].T"),
+            ("4*C, C]  = normal(0.02)", "4*C, C]  = normal(1.0)"),
+        ),
+    ];
+    for ((from, by), (weights, ones)) in products {
+        for (x, fits) in [("1e2", true), ("6e3", false)] {
+            let to = format!("((h * {x} * exp(h * 0.01)) @ m.{by})");
+            let mut t = wide_lora(&[(from, &to), (weights, ones)], Weights::F16);
+            t.fit_for(None, Target::Cuda).unwrap();
+            let c = t.build_native(&portable(), device(), || {}).unwrap();
+            let run = t.run_c(&c, RunOptions::new(1, 1), |_| {});
+            match fits {
+                true => drop(run.unwrap()),
+                false => assert!(run.err().unwrap().contains("--matmul f32")),
+            }
+        }
+    }
+}
+
+/// Frozen weights that a matmul first unpacks to f16 store their products in
+/// f16 too.
+#[test]
+fn unpacked_weights_store_their_products_in_f16() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    for weights in [Weights::Bf16, Weights::Q4] {
+        let mut t = wide_lora(&[], weights);
+        let f = t.fit_for(None, Target::Cuda).unwrap();
+        let narrow = f.program.kernels.iter().filter(|k| {
+            matches!(&k.body, frugl_sched::KernelBody::Gemm(m)
+                if m.c.dtype == DType::F16 && m.b.dtype != DType::F16 && m.b.dtype != DType::F32)
+        });
+        assert!(narrow.count() >= 6);
+        let o = RunOptions::new(1, 1);
+        let mut interp = Vec::new();
+        t.run::<f32>(o.clone(), |l| interp.push(l.clone())).unwrap();
+        close("unpacked weights", &cuda(&t, &o).0, &interp, 1e-4);
     }
 }
 

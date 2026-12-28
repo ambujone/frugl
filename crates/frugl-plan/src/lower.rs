@@ -3,7 +3,7 @@
 use crate::inline::inline;
 use crate::remat::{finish, forward, is_given, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, Update};
-use frugl_sched::{Target, by_frozen, values};
+use frugl_sched::{Target, Values, by_frozen, values};
 
 /// The fewest elements of a value that [`halve`] rounds in a training step. A
 /// smaller one is read and written in less time than its kernel takes to
@@ -21,10 +21,13 @@ pub const HALF_VALUES: usize = 1 << 16;
 /// scheduler makes the cast back a view and fuses the cast into the kernel of
 /// the value.
 ///
-/// Only elementwise ops that a matmul of the forward pass depends on are
-/// rounded. So the logits and the loss stay as they are. So do outputs and the
-/// scores of attention, since a softmax makes the rounding of a large score a
-/// large part of a weight.
+/// Only elementwise ops and matmuls that a matmul of the forward pass depends
+/// on are rounded. So the logits and the loss stay as they are. So do outputs
+/// and the scores of attention, since a softmax makes the rounding of a large
+/// score a large part of a weight. Of a matmul that others are added to, as a
+/// LoRA adds its own, only the last sum is rounded, so that their GEMMs still
+/// add up in one buffer. The backward pass reads none of its parts, so no plan
+/// keeps one without the others and all round alike.
 pub fn halve(g: &Graph, least: usize) -> Graph {
     let fwd = forward(g);
     let n = g.nodes.len();
@@ -34,22 +37,31 @@ pub fn halve(g: &Graph, least: usize) -> Graph {
         }
         i
     };
+    let elementwise = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where);
     let mut kept = vec![by_frozen(g).next().is_none(); n];
     let given = (g.outputs.iter().map(|o| o.node)).chain(g.updates.iter().map(|u| u.value));
     given.for_each(|v| kept[root(v.index())] = true);
     let mut multiplied = vec![false; n];
+    let mut scores = vec![false; n];
     for (i, node) in g.nodes.iter().enumerate().rev().filter(|(i, _)| fwd[*i]) {
         let by = multiplied[i] || matches!(node.op, Op::MatMul { .. });
         for a in &node.args {
             multiplied[a.index()] |= by;
-            kept[root(a.index())] |= matches!(node.op, Op::Softmax | Op::CausalMask { .. });
+            let passes = scores[i] && (elementwise(&node.op) || is_view(&node.op));
+            scores[a.index()] |= passes || matches!(node.op, Op::Softmax | Op::CausalMask { .. });
         }
     }
     // Of the values that every plan computes where it reads them none is
     // stored, so none is rounded.
     let (plan, at) = rewrite_mapped(g, &inline(g, Target::Cuda), &[], false, Target::Cuda);
-    let own = values(&plan, Target::Cuda).own;
-    let own = |i: usize| at[i].is_some_and(|i| own[i.index()]);
+    let Values { own, added_to, .. } = values(&plan, Target::Cuda);
+    let mut last: Vec<bool> = (own.iter().zip(&added_to))
+        .map(|(own, sum)| *own || sum.is_some())
+        .collect();
+    for a in added_to.iter().flatten() {
+        last[a.index()] = false;
+    }
+    let stored = |i: usize| at[i].is_some_and(|i| last[i.index()]);
     let mut nodes: Vec<Node> = Vec::with_capacity(n + n / 8);
     let mut map: Vec<NodeId> = Vec::with_capacity(n);
     for (i, node) in g.nodes.iter().enumerate() {
@@ -58,9 +70,9 @@ pub fn halve(g: &Graph, least: usize) -> Graph {
             ..node.clone()
         });
         let mut id = NodeId(nodes.len() as u32 - 1);
-        let elementwise = matches!(node.op, Op::Unary(_) | Op::Binary(_) | Op::Where);
+        let rounds = elementwise(&node.op) || matches!(node.op, Op::MatMul { .. });
         let large = node.ty.dtype == DType::F32 && node.ty.elems() >= least;
-        if elementwise && large && own(i) && multiplied[i] && !kept[i] {
+        if rounds && large && stored(i) && multiplied[i] && !kept[i] && !scores[i] {
             for dtype in [DType::F16, DType::F32] {
                 let ty = node.ty.with_dtype(dtype);
                 id = push(&mut nodes, Op::Cast, id, ty, &node.origin);

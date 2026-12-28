@@ -1095,6 +1095,22 @@ fn gemm(
             m.batch_stride
         )
     };
+    let half_c = (g.c.dtype == DType::F16) as u8;
+    if half_c == 1 && g.factors.is_none() && g.b.dtype == DType::F32 {
+        return Ok(format!(
+            "frugl_cuda_gemm_rounded(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+            g.ta as u8,
+            g.tb as u8,
+            g.m,
+            g.n,
+            g.k,
+            float(g.alpha),
+            matrix(addr, &g.a),
+            matrix(addr, &g.b),
+            float(g.beta),
+            matrix(addr, &g.c)
+        ));
+    }
     if let Some(f) = g.factors {
         let both = [&g.a, &g.b].iter().all(|m| m.dtype == DType::F16);
         if g.batch != 1 && !both || g.limits().next().is_some() {
@@ -1105,7 +1121,7 @@ fn gemm(
         }
         if g.batch != 1 {
             return Ok(format!(
-                "frugl_cuda_gemm_batch(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {});",
+                "frugl_cuda_gemm_batch(m_, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {half_c});",
                 g.ta as u8,
                 g.tb as u8,
                 g.batch,
@@ -1119,9 +1135,13 @@ fn gemm(
             ));
         }
         let matrix = |m| matrix(addr, m);
+        let mut last = format!(", {half_c}");
         let (callee, b) = match (g.a.dtype, g.b.dtype) {
             (DType::F16, DType::F16) => ("halves(m_, ".to_string(), matrix(&g.b)),
-            (_, DType::F16) => ("stored_b(m_, ".to_string(), matrix(&g.b)),
+            (_, DType::F16) => {
+                last.clear();
+                ("stored_b(m_, ".to_string(), matrix(&g.b))
+            }
             _ => {
                 let (kind, b, s) = b_of(p, addr, g)?;
                 let b = format!("{b}, {s}, {}", g.b.ld);
@@ -1129,7 +1149,7 @@ fn gemm(
             }
         };
         return Ok(format!(
-            "frugl_cuda_gemm_{callee}{}, {}, {}, {}, {}, {}, {}, {b}, {});",
+            "frugl_cuda_gemm_{callee}{}, {}, {}, {}, {}, {}, {}, {b}, {}{last});",
             g.ta as u8,
             g.tb as u8,
             g.m,
@@ -1163,16 +1183,16 @@ fn gemm(
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
-        DType::F16 if half != 0 && b_is_weights(p, g) => {
+        DType::F16 if (half != 0 || half_c == 1) && b_is_weights(p, g) => {
             ("frugl_cuda_gemm_half(m_, ".to_string(), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         _ => narrow(half)?,
     };
-    let rounds = ["frugl_cuda_gemm_half", "frugl_cuda_gemm_narrow"];
-    let known = match rounds.iter().any(|f| callee.starts_with(f)) {
-        true => format!(", {}", known as u8),
-        false => String::new(),
+    let known = match callee.split('(').next() {
+        Some("frugl_cuda_gemm_half") => format!(", {}, {half_c}", known as u8),
+        Some("frugl_cuda_gemm_narrow") => format!(", {}", known as u8),
+        _ => String::new(),
     };
     Ok(format!(
         "{callee}{}, {}, {}, {}, {}, {}, {}, {}, {b}, {}, {}{known});",
@@ -1225,7 +1245,7 @@ fn thin(g: &Gemm, widen: Widen) -> bool {
         && cols >= 512
         && !gemv::fits(g)
         && (g.limits().next().is_none() && !g.tb && g.beta == 0.0 && g.n <= 32)
-        && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F32)
+        && [&g.a, &g.b, &g.c].iter().all(|m| m.dtype == DType::F32)
         && half(g, widen) == 0
 }
 
@@ -1395,6 +1415,7 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// and store A in, as `frugl_cuda_wide` in `frugl_cuda.h` grows it for
 /// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half`,
 /// `frugl_cuda_gemm_stored_a`, `frugl_cuda_gemm_stored_b`,
+/// `frugl_cuda_gemm_rounded`,
 /// `frugl_cuda_gemm_f16`, `frugl_cuda_gemm_picked` and
 /// `frugl_cuda_tiles`: the most that one GEMM needs, after the most that
 /// `frugl_cuda_thin` holds for later ones. The memory is never freed, and the
@@ -1442,8 +1463,11 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
             DType::F16 if g.a.dtype == DType::F16 => 0,
             _ if g.a.dtype == DType::F16 => f16(sliced) + FACTORS,
             DType::F16 if g.factors.is_some() => a + FACTORS,
+            DType::F32 if g.c.dtype == DType::F16 => a + f16(g.k * g.n) + THIN,
             DType::F32 if half == 0 => 0,
-            DType::F16 if half != 0 && b_is_weights(p, g) => a + FACTORS,
+            DType::F16 if (half != 0 || g.c.dtype == DType::F16) && b_is_weights(p, g) => {
+                a + FACTORS
+            }
             DType::F16 => {
                 let each = if g.b.batch_stride > 0 { g.batch } else { 1 } * cols;
                 let step = (WIDE / each).max(1).min(rows);
@@ -1613,6 +1637,7 @@ fn scatters(p: &KernelProgram, addr: &[u64], l: &LoopNest) -> bool {
     };
     last.inner.iter().product::<usize>() >= PARTS
         && last.reductions.is_empty()
+        && last.finite.is_empty()
         && p.buffer(access.buf).dtype == DType::F32
         && access.strides[outer..].iter().all(|&s| s == 0)
         && loads().all(|(_, a)| a.index.is_none() && !p.overlap(addr, a, access))

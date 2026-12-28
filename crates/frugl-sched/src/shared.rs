@@ -22,7 +22,9 @@
 use crate::half::{GEMV_ROWS, copy, copy_scaled, factors, scale_by, stored, temp, widen};
 use crate::heads::{Heads, halve_heads, operands};
 use crate::schedule::{access, is_view};
-use crate::{BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Matrix, Pass, Reg};
+use crate::{
+    BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Matrix, Pass, Reg, one_to_one,
+};
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Phase};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -444,6 +446,112 @@ pub(crate) fn read_halves(p: &mut KernelProgram) {
         p.kernels.extend(before.into_iter().map(Arc::new));
         p.kernels.push(k);
     }
+}
+
+/// Lets the GEMMs of a LoRA step store in f16 what a loop only casts to f16.
+/// Then the loops of the forward pass that read such a product fail the step
+/// if one of its values overflowed.
+///
+/// The loop has to read the whole product, and each GEMM that adds to it has
+/// to take operands in f16: a stored A, frozen weights in f16, or two
+/// matrices that are small next to the product, as the update of a LoRA has.
+pub(crate) fn store_halves(p: &mut KernelProgram) {
+    let mut casts: HashMap<BufferId, (usize, BufferId)> = (p.kernels.iter().enumerate())
+        .filter_map(|(i, k)| cast_of(p, k).map(|(from, to)| (from, (i, to))))
+        .collect();
+    p.outputs.iter().for_each(|(_, b)| _ = casts.remove(b));
+    for (i, k) in p.kernels.iter().enumerate() {
+        for b in [k.reads(), k.writes()].concat() {
+            let adds = |at| matches!(&k.body, KernelBody::Gemm(m) if i < at && m.c.buf == b && rounds(p, m));
+            if casts.get(&b).is_some_and(|c| c.0 != i && !adds(c.0)) {
+                casts.remove(&b);
+            }
+        }
+    }
+    for i in 0..p.kernels.len() {
+        let KernelBody::Gemm(m) = &p.kernels[i].body else {
+            continue;
+        };
+        if let Some(&(_, to)) = casts.get(&m.c.buf)
+            && let KernelBody::Gemm(m) = &mut p.kernel_mut(i).body
+        {
+            (m.c.buf, m.c.dtype) = (to, DType::F16);
+        }
+    }
+    let gone: HashSet<usize> = casts.values().map(|c| c.0).collect();
+    let mut at = 0..p.kernels.len();
+    p.kernels
+        .retain(|_| at.next().is_some_and(|i| !gone.contains(&i)));
+    // An infinity in an operand makes every sum that it is in infinite or
+    // NaN, so a product that only GEMMs read is checked where theirs is.
+    let mut open: HashSet<BufferId> = HashSet::new();
+    for i in 0..p.kernels.len() {
+        if p.kernels[i].origin.phase != Phase::Forward {
+            continue;
+        }
+        match &p.kernels[i].body {
+            KernelBody::Gemm(m) => {
+                let spreads = [&m.a, &m.b, &m.c].iter().any(|x| open.contains(&x.buf));
+                if spreads || m.c.dtype == DType::F16 {
+                    open.insert(m.c.buf);
+                }
+            }
+            KernelBody::Loop(_) if p.kernels[i].reads().iter().any(|b| open.contains(b)) => {
+                let KernelBody::Loop(l) = &mut p.kernel_mut(i).body else {
+                    unreachable!("kernel {i} is a loop")
+                };
+                for pass in &mut l.passes {
+                    let loads = pass.insts.iter().filter_map(|(r, i)| match i {
+                        Inst::Load(a) if open.contains(&a.buf) => Some(*r),
+                        _ => None,
+                    });
+                    pass.finite = loads.collect();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The temp in f32 and the one in f16 of a loop that only casts all of the
+/// first to the second.
+fn cast_of(p: &KernelProgram, k: &Kernel) -> Option<(BufferId, BufferId)> {
+    let KernelBody::Loop(l) = &k.body else {
+        return None;
+    };
+    let [pass] = &l.passes[..] else {
+        return None;
+    };
+    let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
+        return None;
+    };
+    let (x, y) = (p.buffer(from.buf), p.buffer(to.access.buf));
+    let extents = [&l.outer[..], &pass.inner[..]].concat();
+    let whole = extents.iter().product::<usize>() == x.elems
+        && x.elems == y.elems
+        && one_to_one(&from.strides, &extents);
+    let same = (from.offset, &from.strides) == (to.access.offset, &to.access.strides);
+    let plain = to.value == *r && !to.accumulate && from.index.is_none();
+    let kinds = (x.kind, y.kind) == (BufKind::Temp, BufKind::Temp);
+    let dtypes = (x.dtype, y.dtype) == (DType::F32, DType::F16);
+    (whole && same && plain && kinds && dtypes && to.access.index.is_none())
+        .then_some((from.buf, to.access.buf))
+}
+
+/// True if `m` can store its C in f16, for which cuBLAS takes A and B in f16
+/// only.
+fn rounds(p: &KernelProgram, m: &Gemm) -> bool {
+    let plain = m.m > GEMV_ROWS && m.pick.is_none() && m.limits().next().is_none();
+    let [a, b] = [&m.a, &m.b].map(|x| x.dtype);
+    let elems = |o: usize| stored(m)[o].iter().product::<usize>();
+    let whole = m.beta == 0.0 || m.beta == 1.0;
+    let weights = b == DType::F16 && p.buffer(m.b.buf).kind == BufKind::Param;
+    let small = b == DType::F32 && m.batch == 1 && 2 * (elems(0) + elems(1)) <= m.m * m.n;
+    plain
+        && match a {
+            DType::F16 => m.factors.is_some(),
+            _ => m.factors.is_none() && whole && (weights || small),
+        }
 }
 
 /// True if kernel `k` is a loop of the forward pass, or of one that computes
