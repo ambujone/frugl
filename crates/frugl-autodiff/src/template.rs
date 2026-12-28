@@ -2,7 +2,7 @@
 
 use crate::emit::Emit;
 use crate::gather::{StepOptions, gather};
-use crate::optim::{differentiate, root, scalar, state, update_origin};
+use crate::optim::{differentiate, root, scalar, splat, state, update_origin};
 use crate::{AdError, Step, error};
 use frugl_ir::{DType, Graph, Init, NodeId, Op, Origin, Persistent, TensorType};
 
@@ -256,12 +256,7 @@ impl Instance<'_> {
             _ => {
                 let s = self.shared(i)?;
                 let mut e = Emit { g: self.g, origin };
-                let s = if e.ty(s).dtype == want.dtype {
-                    s
-                } else {
-                    e.typed(Op::Cast, &[s], &TensorType::scalar(want.dtype))
-                };
-                e.broadcast(s, &want)
+                splat(&mut e, s, &want)
             }
         };
         vals[i] = Some(v);
