@@ -704,8 +704,7 @@ impl Small<'_> {
         // A param that no update writes still has its value.
         for (i, p) in probe.params.iter().enumerate() {
             let i = i as u32;
-            let split = (probe.params.iter())
-                .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == i));
+            let split = probe.has_slices(i);
             let target = Persistent::Param(i);
             if !split && !probe.updates.iter().any(|u| u.target == target) {
                 let none = Tensor::full(p.ty.shape.clone(), 0.0);
@@ -935,8 +934,7 @@ impl Small<'_> {
             root = *parent;
         }
         let root = &step.params[root as usize].name;
-        let split = (step.params.iter())
-            .any(|p| matches!(p.source, ParamSource::Slice { parent, .. } if parent == i));
+        let split = step.has_slices(i);
         if split || !step.params[i as usize].ty.dtype.is_float() {
             return Ok(());
         }

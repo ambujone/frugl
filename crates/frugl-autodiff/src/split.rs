@@ -94,9 +94,7 @@ fn splittable(g: &Graph, p: u32) -> bool {
     if !matches!(info.source, ParamSource::Init(_))
         || info.ty.rank() == 0
         || info.ty.shape[0] > MAX_LEAVES
-        || g.params
-            .iter()
-            .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == p))
+        || g.has_slices(p)
         || g.updates.iter().any(|u| u.target == Persistent::Param(p))
         || g.states.iter().any(|s| s.param == Some(p))
         || (0..info.ty.shape[0]).any(|l| g.lookup(&format!("{}.{l}", info.name)).is_some())

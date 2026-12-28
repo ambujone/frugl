@@ -1,6 +1,6 @@
 //! The evaluation form of a graph.
 
-use crate::graph::{Graph, NodeId, Op};
+use crate::graph::{Graph, NodeId, Op, ParamSource};
 
 impl Graph {
     /// Makes every [`Op::StopGradient`] a reshape to its own type, which
@@ -35,6 +35,14 @@ impl Graph {
             scalars: self.scalars.clone(),
             ..Graph::default()
         }
+    }
+
+    /// Whether any param is a slice of param `p`.
+    pub fn has_slices(&self, p: u32) -> bool {
+        self.params.iter().any(|q| match q.source {
+            ParamSource::Slice { parent, .. } => parent == p,
+            _ => false,
+        })
     }
 
     fn dropouts_removed(&self) -> Graph {

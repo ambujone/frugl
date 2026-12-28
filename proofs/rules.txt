@@ -729,7 +729,7 @@ no-rewrite
   code: crates/frugl-plan/src/verify.rs transient uses verify write
   code: crates/frugl-autodiff/src/gather.rs cast default is_mask is_whole made_of same targets_of_loss
   code: crates/frugl-autodiff/src/lib.rs error
-  code: crates/frugl-autodiff/src/optim.rs adamw build_step differentiate has_children lerp root scalar splat
+  code: crates/frugl-autodiff/src/optim.rs adamw build_step differentiate lerp root scalar splat
   code: crates/frugl-autodiff/src/optim.rs state update_origin
   code: crates/frugl-autodiff/src/rules.rs differentiable
   code: crates/frugl-autodiff/src/sweep.rs backward_origin check_node grad hvp vjp
