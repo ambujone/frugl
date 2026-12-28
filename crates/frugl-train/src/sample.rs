@@ -440,18 +440,14 @@ impl Trainer {
                 given = (0..live.len()).collect();
                 out = logits(Feeds::Live(&feeds))?;
             }
-            let mut done = Vec::with_capacity(group.len());
             let ends = stop.into_iter().zip(logprobs);
-            for ((mut tokens, start), (stop, logprob)) in tokens.into_iter().zip(prompts).zip(ends)
-            {
-                let tokens = tokens.split_off(start);
-                done.push(Sampled {
-                    tokens,
-                    stop,
-                    logprob,
-                });
-            }
-            each(done)?;
+            let rows = tokens.into_iter().zip(prompts).zip(ends);
+            let done = rows.map(|((mut tokens, start), (stop, logprob))| Sampled {
+                tokens: tokens.split_off(start),
+                stop,
+                logprob,
+            });
+            each(done.collect())?;
         }
         Ok(())
     }
@@ -552,7 +548,8 @@ pub fn plan_sampling(
     target: Target,
     weights: Weights,
 ) -> Result<SamplePlan, String> {
-    plan(module, target, weights, None, DType::F32)
+    let (fwd, _, kv) = forward_model(module, None, DType::F32)?;
+    plan_models(&fwd, &kv, target, weights)
 }
 
 /// As [`plan_sampling`], with a prefill that reads `chunk` tokens at
@@ -565,17 +562,7 @@ pub fn plan_sampling_by(
     chunk: usize,
     cache: DType,
 ) -> Result<SamplePlan, String> {
-    plan(module, target, weights, Some(chunk), cache)
-}
-
-fn plan(
-    module: &Module,
-    target: Target,
-    weights: Weights,
-    chunk: Option<usize>,
-    cache: DType,
-) -> Result<SamplePlan, String> {
-    let (fwd, _, kv) = forward_model(module, chunk, cache)?;
+    let (fwd, _, kv) = forward_model(module, Some(chunk), cache)?;
     plan_models(&fwd, &kv, target, weights)
 }
 
