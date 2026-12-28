@@ -246,22 +246,14 @@ impl Rows {
     /// changing the tokens before it.
     pub fn batch(&self, rows: &[usize], t: usize) -> Batch {
         let n = rows.len() * t;
-        let (mut idx, mut tgt, mut mask) = (
-            Vec::with_capacity(n),
-            Vec::with_capacity(n),
-            Vec::with_capacity(n),
-        );
+        let [mut idx, mut tgt, mut mask] = [(); 3].map(|_| Vec::with_capacity(n));
         for &r in rows {
             let (tokens, marks) = &self.rows[r];
             for i in 0..t {
                 let at = |i: usize| tokens.get(i).copied().unwrap_or(self.pad) as f64;
                 idx.push(at(i));
                 tgt.push(at(i + 1));
-                mask.push(if marks.get(i + 1) == Some(&true) {
-                    1.0
-                } else {
-                    0.0
-                });
+                mask.push(f64::from(marks.get(i + 1) == Some(&true)));
             }
         }
         Batch {
