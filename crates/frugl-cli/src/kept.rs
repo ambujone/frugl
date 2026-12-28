@@ -3,7 +3,7 @@
 
 use crate::help::unknown_option;
 use crate::hub::{self, Need};
-use frugl_train::{PEFT_CONFIG, PEFT_FILE};
+use frugl_train::{PEFT_CONFIG, PEFT_FILE, printable};
 use std::path::Path;
 
 /// Compares the GGUF file `path` with the adapter after `--like` and its base model. An error
@@ -55,7 +55,8 @@ pub fn check(path: &str, args: &[String]) -> Result<(), String> {
         .map_err(|e| format!("{path}: {e}"))?;
     match found.whole {
         true => {
-            println!("{path}: {}", found.text);
+            // The names in it come from the files.
+            println!("{path}: {}", printable(&found.text));
             Ok(())
         }
         false => Err(format!("{path}: {}", found.text)),
