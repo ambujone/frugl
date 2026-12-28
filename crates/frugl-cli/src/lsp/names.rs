@@ -154,10 +154,7 @@ impl<'a> Finder<'a> {
     }
 
     fn train(&mut self, t: &'a TrainDecl) {
-        let model = t.clauses.iter().find_map(|c| match &c.kind {
-            ClauseKind::Model { name, .. } => Some(name),
-            _ => None,
-        });
+        let model = t.model();
         if let Some(m) = model {
             self.global(m);
             self.locals.push(Local {
