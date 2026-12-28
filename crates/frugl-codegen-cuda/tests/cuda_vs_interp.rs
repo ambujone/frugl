@@ -570,17 +570,22 @@ fn matmuls_share_an_activation_of_any_size_in_f16() {
 /// has no other copy, though its gradient reads it too. Each of its rows is
 /// almost sure of one element, so that gradient is a small difference. The other
 /// values have scales, so they may be smaller or larger than what f16 holds.
-/// A softmax that is computed again for its gradient alone is in f16 too.
-// Slow: the emulated GEMMs take 400 million products in each of three steps.
+/// A softmax that is computed again for its gradient alone is in f16 too. The
+/// scores stay in f32, so a softmax of scores over 65504 is still right.
+// Slow: the emulated GEMMs take 400 million products in each of four steps.
 #[test]
 fn matmuls_of_heads_read_f16() {
     let again = "%p2 = softmax(%s) : f32[16,256,256] loc(\"\", phase=recompute)\n";
     let sizes = [
-        ("small", "2e-9", "", "%p"),
-        ("large", "2e9", "", "%p"),
-        ("again", "1", again, "%p2"),
+        ("small", 2e-9, 10.0, "", "%p"),
+        ("large", 2e9, 10.0, "", "%p"),
+        ("again", 1.0, 10.0, again, "%p2"),
+        ("sure", 1.0, 1e6, "", "%p"),
     ];
-    for (size, by, again, p2) in sizes {
+    for (size, by, own, again, p2) in sizes {
+        // Of a product with a constant a GEMM reads the other factor, so each
+        // large or small value is multiplied once more.
+        let c = 0.125 / by;
         let src: &str = format!(
             "param f: f16[8,64] = normal(0.1)\n\
              input x: f32[16,256,64]\n\
@@ -592,25 +597,26 @@ fn matmuls_of_heads_read_f16() {
              %f = param(f) : f16[8,64]\n\
              %w = cast(%f) : f32[8,64]\n\
              %z = matmul(%x, %w, tb) : f32[16,256,8]\n\
-             %q = tanh(%x) : f32[16,256,64]\n\
+             %by = const({by:e}) : f32[16,256,64]\n\
+             %yby = mul(%y, %by) : f32[16,256,64]\n\
+             %q = mul(%yby, %x) : f32[16,256,64]\n\
              %k = exp(%x) : f32[16,256,64]\n\
-             %by = const({by}) : f32[16,256,64]\n\
-             %yy = mul(%y, %y) : f32[16,256,64]\n\
-             %v = mul(%yy, %by) : f32[16,256,64]\n\
+             %v = mul(%yby, %y) : f32[16,256,64]\n\
              %qk = matmul(%q, %k, tb) : f32[16,256,256]\n\
-             %c = const(0.125) : f32[16,256,256]\n\
+             %c = const({c:e}) : f32[16,256,256]\n\
              %qkc = mul(%qk, %c) : f32[16,256,256]\n\
              %i = iota(axis=1) : i32[16,256,256]\n\
              %j = iota(axis=2) : i32[16,256,256]\n\
              %own = eq(%i, %j) : bool[16,256,256]\n\
-             %ten = const(10) : f32[16,256,256]\n\
+             %ten = const({own:e}) : f32[16,256,256]\n\
              %none = const(0) : f32[16,256,256]\n\
              %add = where(%own, %ten, %none) : f32[16,256,256]\n\
              %s = add(%qkc, %add) : f32[16,256,256]\n\
              %p = softmax(%s) : f32[16,256,256]\n\
              %o = matmul(%p, %v) : f32[16,256,64]\n\
              %dt = tanh(%d) : f32[16,256,64] loc(\"\", phase=bwd)\n\
-             %do = mul(%dt, %by) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             %dby = mul(%dt, %by) : f32[16,256,64] loc(\"\", phase=bwd)\n\
+             %do = mul(%dby, %y) : f32[16,256,64] loc(\"\", phase=bwd)\n\
              %dp = matmul(%do, %v, tb) : f32[16,256,256] loc(\"\", phase=bwd)\n\
              %dv = matmul(%p, %do, ta) : f32[16,256,64] loc(\"\", phase=bwd)\n\
              {again}\
