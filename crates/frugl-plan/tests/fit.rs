@@ -1329,3 +1329,23 @@ fn an_optimizer_that_squares_a_value_many_times_plans() {
     let label = |k: &Kernel| k.label.matches("mul").count() > 60;
     assert!(f.program.kernels.iter().any(|k| label(k)));
 }
+
+/// The same for the values of a forward pass, their gradients and a sum over
+/// the rows of such a value.
+#[test]
+fn a_long_chain_plans() {
+    let src = include_str!("../../../examples/tiny/tiny.frugl");
+    let end = "  return layernorm(x, m.lnf_w";
+    assert!(src.contains(end));
+    for chain in [
+        "for i in 0..60 { x = x * (1.5 - 0.5 * x * x); }",
+        "var y = tanh(m.wte);
+         for i in 0..60 { y = y * y; }
+         x = x + sum((y > 0.5) as f32, axis = 0);",
+    ] {
+        let g = step(&src.replace(end, &format!("{chain}\n{end}")));
+        for target in [Target::Cpu, Target::Cuda] {
+            fit_for(&g, None, Allow::default(), target).unwrap();
+        }
+    }
+}
