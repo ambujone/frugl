@@ -6,16 +6,22 @@
 //! `model.safetensors` and `tokenizer.json` of HuggingFaceTB/SmolLM2-135M
 //! and the `reference.bin` and `encodings.bin` that
 //! `smollm2_reference.py` writes, about 2.1 GB of memory and a C
-//! compiler. docs/guide.md gives the commands and the numbers of one run.
+//! compiler. On a batch of 4x128 tokens the logits were within 1.4e-4 of
+//! transformers 4.57, the loss within 3.5e-5 and the gradients within 7.6e-4.
+//!
+//! The script also needs `tokenizer_config.json` in DIR, `torch` and `transformers`:
 //!
 //! ```text
+//! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+//! python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR
 //! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture --test-threads 1
 //! ```
 //!
 //! `generated_program_matches_transformers` runs the same check on the
 //! program that `frugl new` writes from DIR's `config.json`, at the batch
 //! of `reference.bin`. It works for any model that `frugl new` supports
-//! and whose weights are one `model.safetensors`:
+//! and whose weights are one `model.safetensors`. If a batch of 4x128 needs too
+//! much memory, give the script a smaller one after the last DIR, such as `1 128`:
 //!
 //! ```text
 //! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture

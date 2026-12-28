@@ -17,10 +17,13 @@
 //! `config.json`, `tokenizer.json` and the weights of the model, in
 //! `model.safetensors` or the files of `model.safetensors.index.json`. DIR
 //! also needs the `greedy.bin` and `long.bin` that `gemma3_reference.py`
-//! writes. The tests need a C compiler. docs/guide.md gives the commands and
-//! the numbers of one run.
+//! writes. The tests need a C compiler. At a context of 1024 tokens the logits
+//! of gemma-3-270m-it were within 1.0e-4 of transformers 5.27.
 //!
 //! ```text
+//! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+//! python crates/frugl-train/tests/gemma3_reference.py DIR DIR
+//! python crates/frugl-train/tests/gemma3_reference.py --long DIR DIR/input.txt DIR
 //! FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
 //! ```
 

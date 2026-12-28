@@ -5,10 +5,14 @@
 //! It is ignored by default. It needs a directory DIR with
 //! `model.safetensors` and `tokenizer.json` of Qwen/Qwen2.5-0.5B and the
 //! `reference.bin` and `encodings.bin` that `qwen2_reference.py`
-//! writes, about 5.5 GB of memory and a C compiler. docs/guide.md gives the
-//! commands and the numbers of one run.
+//! writes, about 5.5 GB of memory and a C compiler. On a batch of 4x128 tokens
+//! the logits were within 2.8e-4 of transformers 5.26.
+//!
+//! The script also needs `tokenizer_config.json` in DIR, `torch` and `transformers`:
 //!
 //! ```text
+//! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
+//! python crates/frugl-train/tests/qwen2_reference.py DIR DIR/input.txt DIR
 //! FRUGL_QWEN2_DIR=DIR cargo test --release -p frugl-train --test qwen2 -- --ignored --nocapture
 //! ```
 
