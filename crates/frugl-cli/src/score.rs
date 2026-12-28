@@ -1778,10 +1778,13 @@ fn facts(
     })
 }
 
-/// `path` as the page shows it. A whole path has the name of the person who
-/// made the page in it, so only its last part is there.
+/// `path` as the page shows it. A whole path or one that goes up can have the name
+/// of the person who made the page in it, so only its last part is there.
 fn last_part(path: &Path) -> String {
-    let last = path.file_name().filter(|_| path.is_absolute());
+    let up = path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir);
+    let last = path.file_name().filter(|_| up || path.is_absolute());
     last.map_or(path.display().to_string(), |n| n.to_string_lossy().into())
 }
 
@@ -1954,6 +1957,16 @@ fn score_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_shows_no_folder_of_a_person() {
+        let shown = |path: &str| last_part(Path::new(path));
+        assert_eq!(shown("../../home/anna/run-1"), "run-1");
+        assert_eq!(shown("mail2/val.jsonl"), "mail2/val.jsonl");
+        let whole = std::env::temp_dir().join("anna").join("a.csv");
+        assert_eq!(last_part(&whole), "a.csv");
+        assert_eq!(shown("--page"), "--page");
+    }
 
     /// A model of `frugl app` learned no system message, and one of `frugl new`
     /// learned one with the names of its labels.
