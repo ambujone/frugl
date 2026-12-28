@@ -374,6 +374,7 @@ fn only_a_sum_over_targets_lets_rows_change_their_batch() {
         "mean(EACH * batch.adv) * (sum(batch.adv * batch.mask) / sum(batch.mask));",
         "sum(EACH * batch.adv) / sum(batch.mask) * max(batch.adv);",
         "mean(sum(EACH * batch.adv, 1) / sum(batch.mask, 1));",
+        "sum(mean(EACH) * batch.adv);",
     ] {
         assert!(!sums(loss), "{loss}");
     }
