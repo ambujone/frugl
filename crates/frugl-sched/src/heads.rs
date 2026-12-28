@@ -67,7 +67,7 @@ impl Heads {
             let fits = |a: &NodeId| match grad[&value(a)] {
                 // The parts of a larger one would each have a scale.
                 true => g.ty(*a).bytes() <= PART,
-                false => !wide[value(a)],
+                false => !wide[value(a)] || rounded(g, &g.nodes[source(g, &scales, *a)]),
             };
             let next = (g.nodes.iter().zip(&matmul)).map(|(n, m)| *m && n.args.iter().all(fits));
             let next: Vec<bool> = next.collect();
@@ -129,6 +129,13 @@ fn source(g: &Graph, scales: &[Option<Scaled>], a: NodeId) -> usize {
     i
 }
 
+/// True if `n` is a value that the step computes and rounds to f16 for all its
+/// readers.
+fn rounded(g: &Graph, n: &Node) -> bool {
+    let from = |n: &Node, d: DType| n.op == Op::Cast && g.ty(n.args[0]).dtype == d;
+    from(n, DType::F16) && from(g.node(n.args[0]), DType::F32)
+}
+
 /// True if `n` is a matmul of a batch of matrices by as many others, with
 /// enough products. No operand is a leaf or rows that a GEMM may pick from a
 /// table.
@@ -144,7 +151,7 @@ fn large(g: &Graph, scales: &[Option<Scaled>], n: &Node) -> bool {
     let k = shape[shape.len() - if ta { 2 } else { 1 }];
     let made = |a: &NodeId| {
         let of = &g.nodes[source(g, scales, *a)];
-        let picked = matches!(of.op, Op::Cast | Op::Gather { .. });
+        let picked = matches!(of.op, Op::Cast | Op::Gather { .. }) && !rounded(g, of);
         of.ty.dtype == DType::F32 && of.op.leaf().is_none() && !picked
     };
     n.ty.shape[n.ty.rank() - 2] > GEMV_ROWS
@@ -179,9 +186,8 @@ pub(crate) fn halve_heads(p: &mut KernelProgram, g: &Graph, number: &[usize], he
             continue;
         }
         let plain = m.pick.is_none() && m.factors.is_none() && m.limits().next().is_none();
-        let wide = [&m.a, &m.b].iter().all(|o| o.dtype == DType::F32);
-        debug_assert!(plain && wide, "kernel {i} is no matmul of two values");
-        if plain && wide {
+        debug_assert!(plain, "kernel {i} is no matmul of two values");
+        if plain {
             gemms.push(i);
         }
     }
@@ -277,6 +283,10 @@ fn store(
     gemms: &[usize],
     before: &mut [Vec<Kernel>],
 ) -> (BufferId, Option<BufferId>, usize) {
+    // The step itself rounds some values.
+    if p.buffer(b).dtype == DType::F16 {
+        return (b, None, 0);
+    }
     let writers: Vec<usize> = (0..p.kernels.len())
         .filter(|&k| p.kernels[k].writes().contains(&b))
         .collect();

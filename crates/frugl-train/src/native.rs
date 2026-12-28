@@ -3054,7 +3054,8 @@ fn failure(e: c_int) -> Result<(), String> {
         2 => Err("the C step failed on the GPU".into()),
         3 => Err(
             "a weight or an activation is too large for matmuls in f16, which hold values up to \
-             65504. The step stopped before it changed the model. Train with --matmul f32"
+             65504. The step stopped before it changed the model. Train with --matmul f32 and \
+             without `allow store f16 for activations`"
                 .into(),
         ),
         4 => Err(PEER_FAILED.into()),

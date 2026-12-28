@@ -139,13 +139,13 @@ crates/frugl-sched/src/schedule.rs limit 7e425eb2958b2b9c
 crates/frugl-sched/src/schedule.rs masked 7322d022562e3d56
 crates/frugl-sched/src/schedule.rs masked_softmax dd0ef16b651b63e1
 crates/frugl-sched/src/schedule.rs matrix 934ecc72a1604071
-crates/frugl-sched/src/schedule.rs node abe210cdf6c80089
+crates/frugl-sched/src/schedule.rs node 065c50490346c845
 crates/frugl-sched/src/schedule.rs pick 7eab75a72b062a2b
 crates/frugl-sched/src/schedule.rs picked 1c694f3e664045fe
 crates/frugl-sched/src/schedule.rs place 867d9f4bfc910135
 crates/frugl-sched/src/schedule.rs plain 188d84d716ed2f4f
 crates/frugl-sched/src/schedule.rs reshaped 0f604c5f179248b3
-crates/frugl-sched/src/schedule.rs stored 46bae8617a4398ee
+crates/frugl-sched/src/schedule.rs stored ecdfa130fcd48ec9
 crates/frugl-sched/src/schedule.rs terms a86c05a2e0932b55
 crates/frugl-sched/src/schedule.rs walks_kept c2b297fe27a04d10
 crates/frugl-train/src/replies.rs counted bec03025ab4565fd

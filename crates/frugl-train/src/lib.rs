@@ -238,6 +238,10 @@ pub struct Trainer {
     /// Set it before [`Trainer::fit_for`] counts the memory that the
     /// rounded copies take.
     pub f16_matmuls: bool,
+    /// Whether a CUDA training step that multiplies by frozen weights in f16
+    /// keeps the large values of its forward pass in f32 and not in f16 (see
+    /// [`frugl_plan::halve`]). Set it before [`Trainer::fit_for`].
+    pub f32_values: bool,
     /// How many experts a CUDA GPU holds at once while the models of a
     /// [`Sampler`] run and all of them wait in the computer's memory, as
     /// [`SamplePlan::slots`] says. 0 keeps every weight on the GPU.
@@ -1595,6 +1599,7 @@ impl Trainer {
             grams: OnceLock::new(),
             allow: frugl_plan::Allow::of(&train.allow).0,
             f16_matmuls: false,
+            f32_values: false,
             experts: 0,
             no_text: false,
             inexact: None,
@@ -1666,6 +1671,7 @@ impl Trainer {
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         use frugl_plan::{Fit, FitError};
+        let step = &*self.halved(Cow::Borrowed(step), target, self.shape[1]);
         let most = budget.unwrap_or(u64::MAX);
         // `fit` with what runs for a batch counted, if that is in the budget.
         let within = |mut fit: Fit| {
@@ -1709,6 +1715,18 @@ impl Trainer {
                 (fit, _) => return fit,
             }
         }
+    }
+
+    /// `step`, a training step on rows of `tokens` tokens, with the large values
+    /// of its forward pass in f16 if a step for `target` keeps them so. A step
+    /// for shorter rows rounds the same values as the program's step.
+    fn halved<'a>(&self, step: Cow<'a, Graph>, target: Target, tokens: usize) -> Cow<'a, Graph> {
+        // `--matmul f16` stores the values that its GEMMs read in f16 itself.
+        if target != Target::Cuda || self.f32_values {
+            return step;
+        }
+        let least = frugl_plan::HALF_VALUES * tokens / self.shape[1].max(1);
+        Cow::Owned(frugl_plan::halve(&step, least))
     }
 
     /// The plan of `step` alone for [`Trainer::plan_for`], beside the other

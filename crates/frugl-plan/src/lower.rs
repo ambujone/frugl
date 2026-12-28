@@ -1,7 +1,76 @@
 //! Lower-precision storage of the forward values the backward pass reads.
 
-use crate::remat::{finish, forward, is_given, is_view};
+use crate::inline::inline;
+use crate::remat::{finish, forward, is_given, is_view, rewrite_mapped};
 use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, Update};
+use frugl_sched::{Target, by_frozen, values};
+
+/// The fewest elements of a value that [`halve`] rounds in a training step. A
+/// smaller one is read and written in less time than its kernel takes to
+/// start.
+pub const HALF_VALUES: usize = 1 << 16;
+
+/// Rounds the large forward values of `g` to f16, those of `least` elements or
+/// more, if `g` is a step for CUDA that multiplies by frozen weights in f16.
+/// The loops of such a step take as long as the GPU takes to read and write
+/// their values, and f16 has half the bytes.
+///
+/// Each such value is cast to f16 right after it is computed. All its readers
+/// read a cast back, those of the forward pass too. So the rounding is a part
+/// of the step, and a plan that computes a value again gets the same bits. The
+/// scheduler makes the cast back a view and fuses the cast into the kernel of
+/// the value.
+///
+/// Only elementwise ops that a matmul of the forward pass depends on are
+/// rounded. So the logits and the loss stay as they are. So do outputs and the
+/// scores of attention, since a softmax makes the rounding of a large score a
+/// large part of a weight.
+pub fn halve(g: &Graph, least: usize) -> Graph {
+    let fwd = forward(g);
+    let n = g.nodes.len();
+    let root = |mut i: usize| {
+        while is_view(&g.nodes[i].op) {
+            i = g.nodes[i].args[0].index();
+        }
+        i
+    };
+    let mut kept = vec![by_frozen(g).next().is_none(); n];
+    let given = (g.outputs.iter().map(|o| o.node)).chain(g.updates.iter().map(|u| u.value));
+    given.for_each(|v| kept[root(v.index())] = true);
+    let mut multiplied = vec![false; n];
+    for (i, node) in g.nodes.iter().enumerate().rev().filter(|(i, _)| fwd[*i]) {
+        let by = multiplied[i] || matches!(node.op, Op::MatMul { .. });
+        for a in &node.args {
+            multiplied[a.index()] |= by;
+            kept[root(a.index())] |= matches!(node.op, Op::Softmax | Op::CausalMask { .. });
+        }
+    }
+    // Of the values that every plan computes where it reads them none is
+    // stored, so none is rounded.
+    let (plan, at) = rewrite_mapped(g, &inline(g, Target::Cuda), &[], false, Target::Cuda);
+    let own = values(&plan, Target::Cuda).own;
+    let own = |i: usize| at[i].is_some_and(|i| own[i.index()]);
+    let mut nodes: Vec<Node> = Vec::with_capacity(n + n / 8);
+    let mut map: Vec<NodeId> = Vec::with_capacity(n);
+    for (i, node) in g.nodes.iter().enumerate() {
+        nodes.push(Node {
+            args: node.args.iter().map(|a| map[a.index()]).collect(),
+            ..node.clone()
+        });
+        let mut id = NodeId(nodes.len() as u32 - 1);
+        let elementwise = matches!(node.op, Op::Unary(_) | Op::Binary(_) | Op::Where);
+        let large = node.ty.dtype == DType::F32 && node.ty.elems() >= least;
+        if elementwise && large && own(i) && multiplied[i] && !kept[i] {
+            for dtype in [DType::F16, DType::F32] {
+                let ty = node.ty.with_dtype(dtype);
+                id = push(&mut nodes, Op::Cast, id, ty, &node.origin);
+            }
+        }
+        map.push(id);
+    }
+    let order: Vec<usize> = (0..nodes.len()).collect();
+    finish(g, nodes, &order, |i| map[i]).0
+}
 
 /// Stores the f32 forward values that the rest of the step reads in
 /// `dtype` instead. Returns the new graph, the nodes of `g` it stores
@@ -57,7 +126,10 @@ pub(crate) fn lower(g: &Graph, dtype: DType) -> (Graph, Vec<usize>, Vec<Option<N
         for a in &node.args {
             let b = base[a.index()];
             let bn = &g.nodes[b];
-            low[b] |= fwd[b] && !kept[b] && !is_given(g, bn) && bn.ty.dtype == DType::F32;
+            // One that [`halve`] rounded is in f16 already.
+            let halved = || bn.op == Op::Cast && g.node(bn.args[0]).ty.dtype == DType::F16;
+            let given = is_given(g, bn) || (dtype == DType::F16 && halved());
+            low[b] |= fwd[b] && !kept[b] && !given && bn.ty.dtype == DType::F32;
         }
     }
 

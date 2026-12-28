@@ -82,7 +82,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if let Some(devices) = devices.filter(|n| *n > 1) {
-        return plan_devices(path, budget, matmul == Some(true), weights, device, devices);
+        return plan_devices(path, budget, matmul, weights, device, devices);
     }
     let weights = |m: &Module| step_weights(weights, m, device);
     let (g, own, allow, at) = if frugl {
@@ -107,7 +107,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     for n in notes {
         println!("{n}");
     }
-    let f16 = matmul == Some(true);
+    let (f16, f32) = (matmul == Some(true), matmul == Some(false));
     let target = device.step_target(f16);
     // The trainer counts the memory that a run takes besides the step's arena.
     // A program that it cannot train has only the step.
@@ -117,6 +117,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             match Trainer::for_plan(&m, weights(&m)) {
                 Ok(mut t) => {
                     t.f16_matmuls = f16;
+                    t.f32_values = f32;
                     leave_out_text(&mut t, &m);
                     Some(t)
                 }
@@ -195,11 +196,12 @@ fn print_run(at: &str, budget: Option<u64>, t: &Trainer, fit: &Fit) -> Result<(u
 fn plan_devices(
     path: &str,
     budget: Option<Option<u64>>,
-    f16: bool,
+    matmul: Option<bool>,
     weights: Option<frugl_train::Weights>,
     device: Device,
     devices: usize,
 ) -> Result<(), String> {
+    let f16 = matmul == Some(true);
     let (src, given) = program::compile_source(path)?;
     let m = train::on_devices(path, &src, &given, devices, device == Device::Cuda)?;
     kinds::check_lines(&m, program_dir(path), None, None)?;
@@ -216,6 +218,7 @@ fn plan_devices(
         let t = frugl_train::Trainer::for_plan(m, step_weights(weights, m, device));
         let mut t = t.map_err(|e| format!("{path}: {e}"))?;
         t.f16_matmuls = f16;
+        t.f32_values = matmul == Some(false);
         Ok(t)
     };
     let target = device.step_target(f16);

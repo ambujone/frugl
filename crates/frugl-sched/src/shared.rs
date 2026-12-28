@@ -19,10 +19,10 @@
 //! kernels around them. So a plan that computes an activation again gets the
 //! same bits.
 
-use crate::half::{GEMV_ROWS, copy, copy_scaled, factors, scale_by, stored, temp};
+use crate::half::{GEMV_ROWS, copy, copy_scaled, factors, scale_by, stored, temp, widen};
 use crate::heads::{Heads, halve_heads, operands};
 use crate::schedule::{access, is_view};
-use crate::{BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Pass, Reg};
+use crate::{BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Matrix, Pass, Reg};
 use frugl_ir::{BinaryOp, DType, Graph, Node, NodeId, Op, Phase};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -345,7 +345,7 @@ pub fn may_be_f16(g: &Graph) -> impl Iterator<Item = usize> {
 
 /// The values of the forward pass that frozen weights multiply, as node
 /// indices.
-pub(crate) fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
+pub fn by_frozen(g: &Graph) -> impl Iterator<Item = usize> {
     (g.nodes.iter())
         .filter(|n| matches!(n.op, Op::MatMul { .. }) && n.origin.phase == Phase::Forward)
         .filter(|n| frozen(g, n.args[1]))
@@ -397,6 +397,53 @@ fn fits(p: &KernelProgram, m: &Gemm, o: usize) -> bool {
         && (m.pick.is_none() && m.factors.is_none() && m.limits().next().is_none())
         && (x.buf != other.buf && x.buf != m.c.buf)
         && (weights || other.dtype == DType::F32 && elems(1 - o) <= elems(o))
+}
+
+/// Lets the GEMMs of a LoRA step read what the graph itself stores in f16. A
+/// GEMM that reads no f16 there gets a copy in f32.
+pub(crate) fn read_halves(p: &mut KernelProgram) {
+    let mut made: Vec<([f32; 2], BufferId)> = Vec::new();
+    let mut first: Vec<Kernel> = Vec::new();
+    let mut before: Vec<Vec<Kernel>> = vec![Vec::new(); p.kernels.len()];
+    for (i, before) in before.iter_mut().enumerate() {
+        let KernelBody::Gemm(m) = &p.kernels[i].body else {
+            continue;
+        };
+        let half = |x: &Matrix| x.dtype == DType::F16 && p.buffer(x.buf).kind == BufKind::Temp;
+        let (a, b) = (half(&m.a), half(&m.b));
+        if m.factors.is_some() || !a && !b {
+            continue;
+        }
+        let plain = m.m > GEMV_ROWS && m.pick.is_none() && m.limits().next().is_none();
+        let origin = p.kernels[i].origin.clone();
+        if a && b && plain || a != b && fits(p, m, b as usize) {
+            let by = [m.alpha, m.beta];
+            let known = made.iter().find(|(k, _)| *k == by).map(|k| k.1);
+            let f = known.unwrap_or_else(|| {
+                let (f, store) = factors(p, "factors".into(), ([None; 2], by), &origin);
+                first.push(store);
+                made.push((by, f));
+                f
+            });
+            if let KernelBody::Gemm(m) = &mut p.kernel_mut(i).body {
+                m.factors = Some(f);
+            }
+        } else if a {
+            let x = m.a.buf;
+            let (name, elems) = (format!("{} in f32", p.buffer(x).name), p.buffer(x).elems);
+            let wide = temp(p, name, DType::F32, elems, &origin);
+            before.push(widen(x, wide, elems, &origin));
+            if let KernelBody::Gemm(m) = &mut p.kernel_mut(i).body {
+                (m.a.buf, m.a.dtype) = (wide, DType::F32);
+            }
+        }
+    }
+    let kernels = std::mem::take(&mut p.kernels);
+    p.kernels.extend(first.into_iter().map(Arc::new));
+    for (k, before) in kernels.into_iter().zip(before) {
+        p.kernels.extend(before.into_iter().map(Arc::new));
+        p.kernels.push(k);
+    }
 }
 
 /// True if kernel `k` is a loop of the forward pass, or of one that computes
