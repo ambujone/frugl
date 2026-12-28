@@ -14,6 +14,9 @@ use std::sync::Arc;
 const DEAD: u32 = u32::MAX;
 /// A transition that was not computed yet.
 const UNKNOWN: u32 = u32::MAX - 1;
+/// The most bytes that the states of a [`Guide`] take. A `pattern` can stand
+/// for more of them than any memory holds.
+const ROOM: usize = 128 << 20;
 
 /// The tokens of a tokenizer in the order of their bytes, so that those
 /// with the same start are next to each other.
@@ -96,6 +99,9 @@ pub struct Guide {
     closes: bool,
     sets: Vec<Set>,
     ids: HashMap<Vec<u32>, u32>,
+    /// About how many bytes `sets` and `ids` take, and the most they may.
+    held: usize,
+    room: usize,
     /// Whether [`Guide::set`] has seen each state of the automaton. All are
     /// false between its calls.
     seen: Vec<bool>,
@@ -123,6 +129,8 @@ impl Guide {
             closes: tools.is_empty() || shape.choice != Choice::Auto || shape.schema.is_some(),
             sets: Vec::new(),
             ids: HashMap::new(),
+            held: 0,
+            room: ROOM,
             at: 0,
         };
         match guide.set(vec![0]) {
@@ -162,6 +170,8 @@ impl Guide {
         if let Some(&id) = self.ids.get(&states) {
             return id;
         }
+        // The states are there twice, once with room to grow.
+        self.held += size_of::<Set>() + 1024 + 12 * states.len();
         let id = self.sets.len() as u32;
         let of = |s: &u32| &self.automaton.states[*s as usize];
         self.sets.push(Set {
@@ -193,9 +203,21 @@ impl Guide {
         to
     }
 
+    /// Forgets all states but that of the reply, which then has another number.
+    fn forget(&mut self) {
+        let here = std::mem::take(&mut self.sets[self.at as usize].states);
+        self.sets.clear();
+        self.ids.clear();
+        self.held = 0;
+        // A reply starts at the first one.
+        self.set(vec![0]);
+        self.at = self.set(here);
+    }
+
     /// The tokens after which a reply at `at` can still keep to the shape
-    /// and end within `most` bytes.
-    fn next(&mut self, at: u32, most: usize) -> Next {
+    /// and end within `most` bytes. `None` if finding them takes more than
+    /// the room for states.
+    fn next(&mut self, at: u32, most: usize) -> Option<Next> {
         let pieces = self.pieces.clone();
         let mut next = Next {
             may: vec![0; pieces.bytes.len().div_ceil(64)],
@@ -206,10 +228,24 @@ impl Guide {
         if self.sets[at as usize].free {
             self.walk(at, most, &pieces.bytes, &pieces.special, &mut next);
         }
-        next
+        (self.held <= self.room).then_some(next)
     }
 
-    /// Adds those of the tokens `order` to `next` that [`Guide::next`] says.
+    /// Finds the tokens that may follow the reply, if they are not known.
+    /// Returns whether they are now.
+    fn look(&mut self) -> bool {
+        let at = self.at as usize;
+        if self.sets[at].next.is_none()
+            && let Some(next) = self.next(self.at, usize::MAX)
+        {
+            self.held += 8 * next.may.len();
+            self.sets[at].next = Some(next);
+        }
+        self.sets[at].next.is_some()
+    }
+
+    /// Adds those of the tokens `order` to `next` that [`Guide::next`] says,
+    /// until the states take more than their room.
     fn walk(
         &mut self,
         at: u32,
@@ -228,6 +264,9 @@ impl Guide {
             path.truncate(same + 1);
             let bytes = &bytes[k as usize];
             for &b in &bytes[same..] {
+                if self.held > self.room {
+                    return;
+                }
                 match self.step(*path.last().unwrap(), b) {
                     DEAD => break,
                     to => path.push(to),
@@ -253,16 +292,20 @@ impl Guide {
     /// needs `n` bytes to end can end in `n` tokens. After free text and in
     /// the calls that follow it, `most` does not count.
     pub fn keep(&mut self, row: &[f64], stops: &[u32], most: usize) -> Result<Vec<f64>, String> {
-        let at = self.at as usize;
-        if self.sets[at].next.is_none() {
-            self.sets[at].next = Some(self.next(self.at, usize::MAX));
+        const FULL: &str = "the schema takes too much memory: make its `pattern` simpler";
+        if self.held > self.room / 2 {
+            self.forget();
         }
+        if !self.look() {
+            return Err(FULL.into());
+        }
+        let at = self.at as usize;
         // If not even the shortest end fits, each token has to come nearer
         // to it.
         let left = self.sets[at].left;
         let most = most.max(left).saturating_sub(1);
         let near = match &self.sets[at].next {
-            Some(n) if self.closes && n.most > most => Some(self.next(self.at, most)),
+            Some(n) if self.closes && n.most > most => Some(self.next(self.at, most).ok_or(FULL)?),
             _ => None,
         };
         let all = self.sets[at].next.as_ref().unwrap();
@@ -310,11 +353,8 @@ impl Guide {
     /// [`Guide::at`] stays the same.
     pub(crate) fn free(&mut self, most: usize) -> usize {
         let at = self.at as usize;
-        if !self.sets[at].free {
+        if !self.sets[at].free || !self.look() {
             return 0;
-        }
-        if self.sets[at].next.is_none() {
-            self.sets[at].next = Some(self.next(self.at, usize::MAX));
         }
         match &self.sets[at].next {
             Some(n) if n.count == self.pieces.bytes.len() => match self.closes {
@@ -899,6 +939,8 @@ mod tests {
             closes: true,
             sets: Vec::new(),
             ids: HashMap::new(),
+            held: 0,
+            room: ROOM,
             at: 0,
         };
         guide.set(vec![0]);
@@ -907,6 +949,43 @@ mod tests {
         assert_eq!(b, 0);
         let took = start.elapsed();
         assert!(took.as_secs() < 3, "{took:?}");
+    }
+
+    /// A pattern with more states than any memory holds stays in its room and
+    /// the same tokens may follow. Without the room for one token it is refused.
+    #[test]
+    fn a_large_pattern_stays_in_its_room() {
+        let tk = tokenizer();
+        let shape = Shape {
+            schema: Some(json(
+                r#"{"type": "string", "pattern": "^[ab]*a[ab]{300}$"}"#,
+            )),
+            ..Shape::default()
+        };
+        let pieces = Arc::new(Pieces::new(&tk));
+        let new = |room: usize| {
+            let guide = Guide::new(&Template::Qwen3, &[], &shape, &pieces);
+            Guide {
+                room,
+                ..guide.unwrap().unwrap()
+            }
+        };
+        let row = vec![0.0; tk.len()];
+        let (mut small, mut large) = (new(1 << 16), new(usize::MAX));
+        let mut noise = Rng(0);
+        for i in 0..200 {
+            let kept = small.keep(&row, &tk.stops, 9999).unwrap();
+            assert_eq!(kept, large.keep(&row, &tk.stops, 9999).unwrap(), "{i}");
+            let k = match i {
+                0 => b'"',
+                _ => b"ab"[usize::from(noise.uniform() < 0.5)],
+            };
+            assert!(small.push(k.into()) && large.push(k.into()));
+            assert!(small.held <= 1 << 16, "{i}: {}", small.held);
+        }
+        assert!(large.held > 1 << 17, "{}", large.held);
+        let e = new(1000).keep(&row, &tk.stops, 9999).unwrap_err();
+        assert!(e.contains("too much memory"), "{e}");
     }
 
     #[test]
