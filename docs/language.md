@@ -1072,7 +1072,8 @@ other loss has to read `batch.mask` or the program is an error.
 
 This loss can come close to 0. With a fixed learning rate it can then jump up
 again in the last steps and the model gives wrong answers. Let the rate fall
-to 0 as in [examples/questions](../examples/questions/questions.frugl).
+to 0 in the `train` block, as in
+`optimizer AdamW(lr = 3e-3 * max(1.0 - batch.step / STEPS, 0.0));`.
 
 **`data NAME = columns("file.safetensors"), ...;`** reads named columns of
 numbers, with a **`batch`** clause that gives each column its type. See
