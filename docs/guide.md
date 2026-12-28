@@ -2894,7 +2894,7 @@ ones that go on. Before the first step the run also says how it trains short
 replies faster:
 
 ```
-a step reads replies of about the same length padded to 64, 72, 88, 104 or 128 tokens
+a step reads the replies padded to 64, 72, 88, 104 or 128 tokens
 ```
 
 Each line of the log shows the step's mean reward, the groups that tied and
