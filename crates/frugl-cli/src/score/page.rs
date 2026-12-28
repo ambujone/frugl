@@ -164,15 +164,7 @@ fn base64(bytes: &[u8]) -> String {
 
 /// `n` with a comma between thousands.
 fn whole(n: usize) -> String {
-    let digits = n.to_string();
-    let mut s = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            s.push(',');
-        }
-        s.push(c);
-    }
-    s
+    frugl_train::grouped(n as u64)
 }
 
 /// A measured number with as many digits as mean something.
