@@ -101,17 +101,13 @@ pub fn answers(o: &Options, rows: &mut Vec<Row>, over: &Over) -> Result<Tiny, St
             context: Some(longest),
             ..o.clone()
         };
-        let skip = Options {
-            skip: true,
-            ..o.clone()
-        };
         if !o.skip {
             return Err(format!(
                 "{long} longer than {most} characters. A tiny model learns short answers best. \
                  This reads them whole:\n  {}\nThis leaves them out:\n  {}\nFor long texts teach \
                  an open model with --job answers",
                 whole.command(),
-                skip.command()
+                o.skipping()
             ));
         }
         notes.push(format!(

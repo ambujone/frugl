@@ -205,6 +205,15 @@ impl Options {
         format!("{data}\nThen give frugl that file:\n  {}", o.command())
     }
 
+    /// The command that asks for this and leaves out the rows with a problem.
+    fn skipping(&self) -> String {
+        Options {
+            skip: true,
+            ..self.clone()
+        }
+        .command()
+    }
+
     /// The command that asks for this.
     fn command(&self) -> String {
         let mut c = format!(
@@ -653,10 +662,6 @@ fn left_out(o: &Options, bad: &[Bad], over: &Over) -> Result<String, String> {
     let problems = (bad.iter())
         .map(|b| format!("Line {}: {}.", b.line, b.what))
         .collect();
-    let skip = Options {
-        skip: true,
-        ..o.clone()
-    };
     let (rows, them) = match at.len() {
         1 => ("1 row has".to_string(), "it"),
         n => (format!("{n} rows have"), "them"),
@@ -666,7 +671,7 @@ fn left_out(o: &Options, bad: &[Bad], over: &Over) -> Result<String, String> {
          out:\n  {}",
         o.data,
         first_few(problems).join("\n  "),
-        skip.command()
+        o.skipping()
     ))
 }
 
@@ -1016,10 +1021,6 @@ fn task(o: &Options, found: &Found) -> Option<String> {
 /// The error for the rows on the lines `at` with tools, which `model` does
 /// not read.
 fn no_tools(o: &Options, model: &str, at: &[usize]) -> String {
-    let skip = Options {
-        skip: true,
-        ..o.clone()
-    };
     let other = Options {
         model: Some(WITH_TOOLS.into()),
         ..o.clone()
@@ -1030,7 +1031,7 @@ fn no_tools(o: &Options, model: &str, at: &[usize]) -> String {
          does not compare replies with tools yet:\n  {}",
         o.data,
         rows_on(at),
-        skip.command(),
+        o.skipping(),
         other.command()
     )
 }
