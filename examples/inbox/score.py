@@ -17,8 +17,8 @@ MONEY = re.compile(r"(?:EUR|[€$£]) ?\d[\d.,]*\d|\d[\d.,]*\d ?(?:€|EUR\b|Eur
 MONTH = "|".join(mails.MONTHS + mails.MONATE + ["Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])
 DATE = re.compile(rf"\d{{4}}-\d\d-\d\d|\b\d\d?/\d\d?/\d{{4}}|(?<![\d.,€$£])(?:[0-2]?\d|3[01])\.(?:0?\d|1[0-2])\.(?:\d{{4}})?|\b\d\d?"
                   rf"(?:st|nd|rd|th|\.)? (?:of )?(?:{MONTH})\b(?: \d{{4}})?|\b(?:{MONTH}) \d\d?\b(?:, \d{{4}})?")
-# A number after a word for an order, or else each that has the form of an order number in the learning mails.
-NUMBER = r"((?:(?:A|SO|ORD)-?|2026-)?\d{4,6}(?:-\d{3})?)(?![\w-]|[.,]\d| ?(?:€|EUR|Euro)| 555)"
+# A number after a word for an order, or else each that can be one: four digits or more, maybe with other parts.
+NUMBER = r"((?:[A-Z]{1,3}-?|\d{1,4}[-/])?\d{4,7}(?:[-/]\d{2,3})?)(?![\w-]|[.,]\d| ?(?:€|EUR|Euro)| 555)"
 NAMED = re.compile(r"(?:order|bestellung|auftrag|number|nummer|no\.|nr\.)[\w ]{0,12}[:#( ]{1,3}" + NUMBER, re.I)
 ANY = re.compile(r"(?<![\w€$£.,+/-])(?<!EUR )" + NUMBER)
 NOT = re.compile(r"\b(invoice|rechnung|bill|customer|kunden|tracking|sendung|phone|tel|call|555)[\w. ]{0,18}[:#( ]{0,3}$", re.I)

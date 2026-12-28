@@ -6528,6 +6528,96 @@ END"#;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The inbox example gives a person each mail with an answer that is not in the
+/// mail, two orders, a date that can be read in two ways, an order number only
+/// in the older mail below or an answer that the model is not sure of.
+#[cfg(unix)]
+#[test]
+fn the_inbox_example_says_which_mails_a_person_has_to_check() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-inbox-{}", std::process::id()));
+    // It answers with the last line of the mail: how sure it is and the fields in hex.
+    let serve = r#"exec python3 - 3<&0 <<'END'
+import json, math, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class Answer(BaseHTTPRequestHandler):
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        sure, text = asked["messages"][-1]["content"].split("\n")[-1].split(" ")
+        text = bytes.fromhex(text).decode()
+        token = {"logprob": math.log(float(sure)), "bytes": list(text.encode())}
+        reply = {"choices": [{"message": {"content": text}, "logprobs": {"content": [token]}}]}
+        reply = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+    def log_message(self, *_): pass
+server = HTTPServer(("127.0.0.1", 0), Answer)
+print(f"serving a test at http://127.0.0.1:{server.server_port}/v1, Ctrl-C stops it", flush=True)
+import threading
+threading.Thread(target=server.serve_forever, daemon=True).start()
+os.fdopen(3).read()
+END"#;
+    fake_program(&dir, "frugl", serve);
+    std::fs::create_dir_all(dir.join("ai")).unwrap();
+    let task = "The queue is one of: order, return. The customer is who writes.";
+    std::fs::write(dir.join("ai/system.txt"), task).unwrap();
+    std::fs::write(dir.join("ai/job.frugl"), "param T = 64;").unwrap();
+    let mail = |body: &str, sure: &str, order: &str, date: &str| {
+        let fields = format!(
+            r#"{{"queue":"order","customer":"Ada Brendorn","order":"{order}","amount":"","date":"{date}"}}"#
+        );
+        let fields: String = fields.bytes().map(|b| format!("{b:02x}")).collect();
+        format!(
+            "From x Mon Jan  5 09:00:00 2026\nFrom: Ada Brendorn <a@example.org>\nSubject: Hi\n\
+             Date: Mon, 05 Jan 2026 09:00:00 +0000\n\n{body}\n{sure} {fields}\n\n"
+        )
+    };
+    let old = "On 3 Jan 2026, Shop <s@example.com> wrote:\n> Your order 48213 is here.\n";
+    let mails = [
+        mail("Where is 48213?", "0.99", "48213", ""),
+        mail("Where is it?", "0.99", "70001", ""),
+        mail("Where are 48213 and 48214?", "0.99", "48213, 48214", ""),
+        mail("It came on 02/01/2026.", "0.99", "", "02/01/2026"),
+        mail(&format!("{old}\nWhere is it?"), "0.99", "", ""),
+        mail("Where is 48213?", "0.2", "48213", ""),
+    ];
+    std::fs::write(dir.join("new.mbox"), mails.concat()).unwrap();
+    let out = Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/inbox/inbox.py"
+        ))
+        .args(["sort", "new.mbox", "--ai", "ai"])
+        .current_dir(&dir)
+        .env("FRUGL", dir.join("frugl"))
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let table = std::fs::read_to_string(dir.join("new-sorted.csv")).unwrap();
+    let starts = [
+        "yes,order: 70001 is not in the mail,order,Ada Brendorn,,,,",
+        "yes,two orders,order,Ada Brendorn,\"48213, 48214\",,,",
+        "yes,date: 02/01/2026 can be read in two ways or is none,order,Ada Brendorn,,,02/01/2026,",
+        "yes,the older mail below has an order number,order,Ada Brendorn,,,,",
+        "yes,not sure of the queue,order,Ada Brendorn,48213,,,",
+        ",,order,Ada Brendorn,48213,,,",
+    ];
+    let rows: Vec<&str> = (table.lines())
+        .filter(|l| l.contains(",Ada Brendorn <a@example.org>,"))
+        .collect();
+    assert_eq!(rows.len(), starts.len(), "{table}");
+    for (row, start) in rows.iter().zip(starts) {
+        assert!(row.starts_with(start), "{row}\n{start}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl app TABLE` shows the rows for a person first and nothing of the
 /// training.
 #[test]
