@@ -340,6 +340,54 @@ fn schema<'a>(tools: &'a Json, name: &str) -> Option<&'a Json> {
     })
 }
 
+/// The response of the server to the `n`th request.
+fn ask(
+    model: &Model,
+    context: &mut Context,
+    script: &mut Script,
+    kept: &mut Kept,
+    n: usize,
+    request: ChatRequest,
+) -> String {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut conn = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let job = Job {
+        run: None,
+        request,
+        out: tests::out_to(listener.accept().unwrap().0),
+        came: Instant::now(),
+    };
+    answer(model, context, script, true, kept, n, job);
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut conn, &mut out).unwrap();
+    out
+}
+
+/// A tool call that a JSON reply quotes stays text and is not run.
+#[test]
+fn a_call_inside_json_is_text() {
+    let (tk, template) = (tests::byte_tokenizer(), Template::Qwen3_5 { json: true });
+    let model = scripted_model(&tk, &template);
+    let call = "<tool_call><function=add><parameter=a>7</parameter></function></tool_call>";
+    let reply = format!(r#"{{"note": "{call}"}}"#);
+    let body = r#"{"messages": [{"role": "user", "content": "Hi"}],
+        "tools": [{"type": "function", "function": {"name": "add", "parameters": {
+            "type": "object", "properties": {"a": {"type": "integer"}}}}}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "n", "schema": {
+            "type": "object", "properties": {"note": {"type": "string"}},
+            "required": ["note"], "additionalProperties": false}}}}"#;
+    let request = parse_chat(body.as_bytes(), model.accepts());
+    let request = request.unwrap_or_else(|e| panic!("{}", e.message));
+    let say = scripted(vec![reply.clone()]);
+    let mut script = Script::new(tests::byte_tokenizer(), &template, say);
+    let mut context = script.context(1 << 13);
+    let mut kept = Kept::new(0);
+    let out = ask(&model, &mut context, &mut script, &mut kept, 0, request);
+    let content = format!(r#""content":{}"#, quote(&reply));
+    assert!(out.contains(&content), "{out}");
+    assert!(calls(&out, "/v1/chat/completions").0.is_empty(), "{out}");
+}
+
 /// The requests that real agents and SDKs sent through a task of ten tool
 /// calls get the same calls again. Each fits the schema of its tool, each
 /// stream has its end, and no token of a prompt that a client goes on with is
@@ -397,17 +445,7 @@ fn replay(file: &std::path::Path) {
         };
         let request = request.unwrap_or_else(|e| panic!("{client} {n}: {}", e.message));
         let before = script.read;
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let mut conn = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let job = Job {
-            run: None,
-            request,
-            out: tests::out_to(listener.accept().unwrap().0),
-            came: Instant::now(),
-        };
-        answer(&model, &mut context, &mut script, true, &mut kept, n, job);
-        let mut out = String::new();
-        std::io::Read::read_to_string(&mut conn, &mut out).unwrap();
+        let out = ask(&model, &mut context, &mut script, &mut kept, n, request);
         assert!(out.starts_with("HTTP/1.1 200"), "{client} {n}: {out}");
         let (got, ends) = calls(&out, path);
         assert!(ends, "{client} {n}: {out}");
