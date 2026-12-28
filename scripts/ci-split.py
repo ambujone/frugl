@@ -9,10 +9,9 @@ follows from its name and goes to the first one with room, by the times in
 .config/test-times.txt. So a new test or a new time moves few others and the
 parts keep what ccache has for them.
 
-    ... | ci-split.py windows 6 DIR 3
-
-joins the 6 parts to 3, each with what ccache has for two of them. The list can
-leave out tests: the others stay in their part.
+The list can leave out tests: the others stay in their part. If the slow tests
+left take less than half of all, two parts share a machine, which gets what
+ccache has for both. DIR/parts.json names the parts of each machine for GitHub.
 
 A pull request leaves out the tests in .config/after-merge.txt, a line such as
 `frugl-cli::cli name_of_the_test` each. They run on main after the merge, on
@@ -117,7 +116,13 @@ def place(times, tests, parts):
     return part_of
 
 
-def split(system, parts, out, joined):
+def machines(times, tests, parts):
+    """How many machines run the parts."""
+    left = sum(times.get(t, 0) for t in tests)
+    return parts // 2 if left < sum(times.values()) / 2 else parts
+
+
+def split(system, parts, out):
     times = read_times(system)
     sys.stdin.reconfigure(encoding="utf-8")  # not so by itself on Windows
     text = sys.stdin.read()
@@ -132,14 +137,20 @@ def split(system, parts, out, joined):
     for binary, test in sorted(later & set(tests)):
         print(f"runs after the merge: {binary} {test}")
     if system == "linux":
-        for binary, test in sorted(later - set(tests)):
+        for binary, test in sorted(t for t in later - set(tests) if t[0] in suites):
             print(f"::warning::.config/after-merge.txt names no test: {binary} {test}")
     tests = [t for t in tests if t not in later]
+    joined = machines(times, tests, parts)
     part_of = {t: part % joined for t, part in place(times, tests, parts).items()}
 
     out.mkdir(parents=True, exist_ok=True)
+    # nextest takes no filter without a test, so a part without one gets no machine.
+    full = sorted(set(part_of[t] for t in tests))
+    assert full, "no test is left to run"
+    each = [{"part": n + 1} | ({"second": n + 1 + joined} if joined < parts else {}) for n in full]
+    (out / "parts.json").write_text(json.dumps(each), encoding="utf-8")
     count = 0
-    for part in range(joined):
+    for part in full:
         mine = [t for t in tests if part_of[t] == part]
         count += len(mine)
         config = f"[profile.ci]\ndefault-filter = '{filter_of(mine)}'\n"
@@ -223,6 +234,9 @@ def test():
     assert moved(times | {("a", "new"): 40}) < 0.1 * sum(load)
     assert moved({t: times[t] * (100 + i % 21) // 110 for i, t in enumerate(times)}) < 0.35 * sum(load)
 
+    some = list(times)
+    assert machines(times, some, 8) == 8 and machines(times, some[:100], 8) == 4
+
     log = [f"        PASS [ {s:7.3f}s] ({i}/9) a::b {t}" for i, (t, s) in enumerate(
         [("new", 11), ("quick", 9.9), ("known", 39), ("grown", 41), ("explained", 60)])]
     times = {("a::b", t): 20 for t in ["known", "grown"]}
@@ -242,4 +256,4 @@ elif sys.argv[1] == "--times":
 elif sys.argv[1] == "--quick":
     quick(sys.argv[2], pathlib.Path(sys.argv[3]))
 else:
-    split(sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]), int((sys.argv[4:] or sys.argv[2:])[0]))
+    split(sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3]))
