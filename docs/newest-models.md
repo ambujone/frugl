@@ -55,7 +55,7 @@ frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --
 ```
 
 It downloads 60 GB once. The parts that the GPU has no room for wait in the memory of your computer, which
-needs about 20 GB free. This comes with frugl 0.5.15. Until then install it [from source](guide.md#from-source).
+needs about 20 GB free.
 Your NVIDIA GPU needs [three lines once](guide.md#cuda).
 ([The test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass))
 

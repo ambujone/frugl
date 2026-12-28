@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.15 (2026-12-28)
+
+Talk to a model of 35 billion parameters on one 16 GB NVIDIA GPU, train one model on two computers and let your own model fill in a whole table with one short command.
+
 - Your model keeps its numbers in two rare cases: one value that goes into two states reaches both and a `pad` that adds nothing keeps its param.
 - Train a LoRA on a model in q4 faster on a Linux computer without a GPU: a step of SmolLM2-135M took 865 ms in place of 1,012 ms on 4 threads of a processor with AVX2. frugl now multiplies the frozen weights itself and leaves only the other products to OpenBLAS.
 - Train a LoRA without a GPU in less time on a Linux computer whose processor has AMX, such as an Intel Xeon of the 4th generation or later: frugl multiplies the frozen bf16 weights in its matrix units. It needs no flag and the same program still runs on a processor without AMX.

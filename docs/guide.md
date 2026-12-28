@@ -2968,7 +2968,7 @@ each prompt into the tokens the model expects.
 
 You can train the model behind your agent on the agent's own runs. One that looks up
 answers in a database got 61 of 173 new questions right before and 118 after, on average
-over three seeds. Its code was not changed. Try it with frugl 0.5.15 or newer:
+over three seeds. Its code was not changed. Try it:
 
 ```sh
 git clone https://github.com/ambujone/frugl
@@ -3544,8 +3544,8 @@ the answer:
 frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda
 ```
 
-That is with a Qwen3 0.6B model. Before it took 1.88 s and 24.7 s. The speed
-comes with frugl 0.5.15 and is on main now. One kernel per layer reads the attention of the
+That is with a Qwen3 0.6B model. Up to frugl 0.5.14 it took 1.88 s and 24.7 s.
+One kernel per layer reads the attention of the
 prompt on the tensor cores and keeps the scores in the GPU's registers. It needs
 272 MiB beside the weights and the cache instead of 551 MiB and rounds the
 queries and the output of the softmax to f16.
@@ -5091,8 +5091,7 @@ second and 3.2 on the CPU next to it
 frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024
 ```
 
-This comes with frugl 0.5.15 and is on main now. The computer needs about 20 GB of
-free memory for it.
+The computer needs about 20 GB of free memory for it.
 
 The model has the layers of
 Qwen 3.5 with a mixture of experts. Its layers read and write 4 streams in
