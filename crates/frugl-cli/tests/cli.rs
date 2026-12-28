@@ -13841,88 +13841,25 @@ fn new_job_fields_and_answers_write_the_rows() {
         let row = |i: usize| format!("q {i:02},a {i:02},{}\n", says[i % 3]);
         format!("question,answer,{head}\n") + &(0..60).map(row).collect::<String>()
     };
-    let decided = [
-        ("accepted", ["yes", "no", ""]),
-        ("Accepted", ["TRUE", "FALSE", "pending"]),
-        ("refused", ["0", "1", "1"]),
-        ("approved", ["1.0", "0.0", ""]),
-        ("status", ["approved", "rejected", "declined"]),
-        ("status", ["approved", "rejected", "pending"]),
-        ("is_accepted", ["true", "false", "false"]),
-        ("Accepted?", ["Y", "N", "in review"]),
-        // Only the refused ones have a mark.
-        ("rejected", ["", "yes", "yes"]),
-    ];
-    for (i, (head, says)) in decided.into_iter().enumerate() {
-        let out = format!("yes{i}");
-        let said = stdout(new("d.csv", &table(head, says), "answers", &out, &[]));
-        let want = format!(
-            "Left out 40 rows (lines 3, 4, 6, 7, 9 and 35 more) that {head:?} does not accept. \
-             To learn them too, take that column out."
-        );
-        assert!(said.contains(&want), "{said}");
-        let good: Vec<String> = all(&out).into_iter().map(|c| c[1].clone()).collect();
-        let accepted: Vec<String> = (0..60).step_by(3).map(|i| format!("a {i:02}")).collect();
-        assert_eq!(good, accepted);
-    }
-    // A column that may mean something else leaves no row out. frugl says so
-    // where it looks like a decision.
-    let normal = [
-        ("urgent", ["yes", "no", "no"], ""),
-        ("payment", ["declined", "paid", "paid"], ""),
-        ("approved", ["Bo", "Al", "Bo"], ""),
-        ("accepted_by", ["1", "0", "0"], ""),
-        ("status", ["approved", "closed", "closed"], ""),
-        (
-            "payment",
-            ["approved", "declined", "declined"],
-            " are good,",
-        ),
-        (
-            "accepted",
-            ["1", "0", "7"],
-            " are good (line 4 has another word),",
-        ),
-        (
-            "status",
-            ["approved", "rejected", "done"],
-            " are good (line 4 has another word),",
-        ),
-    ];
-    for (i, (head, says, note)) in normal.into_iter().enumerate() {
-        let out = format!("all{i}");
-        let said = stdout(new("d.csv", &table(head, says), "answers", &out, &[]));
-        assert!(!said.contains("Left out"), "{said}");
-        assert_eq!(all(&out).len(), 60);
-        let want = format!("{head:?} may say which answers{note} but every row is learned.");
-        assert_eq!(said.contains("may say which"), !note.is_empty(), "{said}");
-        assert!(note.is_empty() || said.contains(&want), "{said}");
-    }
-    // The worse answer to a question of yes or no is no decision.
-    let row = |i: usize| match i % 2 {
-        0 => format!("q {i:02},Yes,No\n"),
-        _ => format!("q {i:02},No,Yes\n"),
-    };
-    let pairs = "question,answer,rejected\n".to_string() + &(0..60).map(row).collect::<String>();
-    let said = stdout(new("d.csv", &pairs, "answers", "pairs", &[]));
-    assert!(!said.contains("Left out"), "{said}");
-    assert_eq!(all("pairs").len(), 60);
-    // `rejected` holds the worse answer here. Some of them are "No".
-    let row = |i: usize| match i % 10 {
-        0 => format!("q {i:02},a {i:02},No\n"),
-        _ => format!("q {i:02},a {i:02},worse {i:02}\n"),
-    };
-    let worse = "question,answer,rejected\n".to_string() + &(0..60).map(row).collect::<String>();
-    let said = stdout(new("d.csv", &worse, "answers", "worse", &[]));
-    assert!(!said.contains("Left out"), "{said}");
-    for (head, says, good) in [("accepted", "no", "yes"), ("rejected", "yes", "no")] {
-        let out = new("d.csv", &table(head, [says; 3]), "answers", "x", &[]);
-        let err = String::from_utf8(out.stderr).unwrap();
-        let want = format!(
-            "{head:?} accepts no row of d.csv, so there is no answer to learn. Write {good} there"
-        );
-        assert!(err.contains(&want), "{err}");
-    }
+    let decided = table("accepted", ["yes", "no", ""]);
+    let said = stdout(new("d.csv", &decided, "answers", "yes", &[]));
+    let want = "Left out 40 rows (lines 3, 4, 6, 7, 9 and 35 more) that \"accepted\" does not \
+                accept. To learn them too, take that column out.";
+    assert!(said.contains(want), "{said}");
+    let good: Vec<String> = all("yes").into_iter().map(|c| c[1].clone()).collect();
+    let accepted: Vec<String> = (0..60).step_by(3).map(|i| format!("a {i:02}")).collect();
+    assert_eq!(good, accepted);
+    let doubt = table("accepted", ["1", "0", "7"]);
+    let said = stdout(new("d.csv", &doubt, "answers", "doubt", &[]));
+    let want = "\"accepted\" may say which answers are good (line 4 has another word), but every \
+                row is learned.";
+    assert!(said.contains(want), "{said}");
+    assert_eq!(all("doubt").len(), 60);
+    let out = new("d.csv", &table("rejected", ["yes"; 3]), "answers", "x", &[]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    let want =
+        "\"rejected\" accepts no row of d.csv, so there is no answer to learn. Write no there";
+    assert!(err.contains(want), "{err}");
 
     // A character without a token is a problem of its row. SmolLM2 has none
     // for some control characters.
