@@ -36,7 +36,8 @@
 use super::gemma3::{count, fixed, flag, full_layers, positive, zero};
 use super::usage;
 use super::{
-    EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, WeightFiles,
+    Adapted, EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, SIGMOID_FN, SILU_FN, SOFTPLUS_FN,
+    WeightFiles,
     adapted_block, adapted_linear, comment, multiple,
 };
 use super::{HEAD_PARAM, Param, on_layers, table};
@@ -138,10 +139,6 @@ struct Streams {
     /// What picks the tokens that its attention reads.
     index: Index,
 }
-
-/// A linear layer with LoRA: its name, the program's number of them and its
-/// sizes of input and output.
-type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 /// What the program needs from a config.
 #[derive(Debug)]

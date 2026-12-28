@@ -12,7 +12,7 @@
 use super::gemma3::{count, fixed, positive};
 use super::table;
 use super::{
-    LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
+    Adapted, LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
     adapted_linear, comment, grouped, multiple, on_layers, pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
@@ -33,9 +33,6 @@ enum Kind {
     Sliding,
     Full,
 }
-
-/// A linear layer that LoRA adapts, as [`adapted_block`] takes it.
-type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 /// What the program needs from a config.
 struct Config {

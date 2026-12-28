@@ -25,7 +25,7 @@ use super::gemma3::{count, fixed, flag, only, positive};
 use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
-use super::{HEAD_PARAM, adapted_linear, multiple, on_layers, table};
+use super::{Adapted, HEAD_PARAM, adapted_linear, multiple, on_layers, table};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -186,10 +186,6 @@ fn read(j: &Json) -> Result<Config, String> {
         rank: count(j, "loop_adapter_rank", 256)?,
     })
 }
-
-/// A linear layer with LoRA: its name, the program's number of them and its
-/// sizes of input and output.
-type Adapted = (&'static str, &'static str, &'static str, &'static str);
 
 impl Config {
     fn layers(&self, kind: Kind) -> Vec<usize> {

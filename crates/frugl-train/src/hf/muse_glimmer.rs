@@ -19,7 +19,7 @@
 use super::gemma3::{count, positive, zero};
 use super::table;
 use super::{
-    LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
+    Adapted, LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
     adapted_linear, comment, grouped, multiple, pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
@@ -178,7 +178,7 @@ impl Config {
 /// The linear layers that LoRA on `lora`'s targets adapts, as
 /// [`adapted_block`] takes them. The files call the gate of the attention
 /// and that of the MLP `gate_proj`, so `gate` is both, as in PEFT.
-fn adapted(lora: &Lora) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+fn adapted(lora: &Lora) -> Vec<Adapted> {
     let all = [
         ("q", "q", "C", "QC"),
         ("k", "k", "C", "KC"),
