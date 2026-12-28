@@ -627,6 +627,64 @@ pub fn hf_image_program(config: &[u8], o: &NewOptions) -> Result<String, String>
 /// number of the layer.
 const PER_LAYER: &str = "per_layer_config";
 
+/// A model family with a file of its own: whether a config is one of its, the
+/// writer of its program, the longest context of a config that gives none and
+/// whether its MLP is a mixture of experts. Those of Gemma 4 are next to an MLP.
+type Family = (
+    fn(&Json) -> bool,
+    fn(&Json, &NewOptions) -> Result<String, String>,
+    u64,
+    fn(&Json) -> bool,
+);
+
+const FAMILIES: [Family; 10] = [
+    (
+        gemma4::is_gemma4,
+        gemma4::program,
+        gemma4::POSITIONS,
+        |_| false,
+    ),
+    (
+        gemma3::is_gemma3,
+        gemma3::program,
+        gemma3::POSITIONS,
+        |_| false,
+    ),
+    (
+        qwen3_5::is_qwen3_5,
+        qwen3_5::program,
+        qwen3_5::POSITIONS,
+        qwen3_5::has_experts,
+    ),
+    (
+        muse_glimmer::is_muse_glimmer,
+        muse_glimmer::program,
+        muse_glimmer::LONGEST,
+        |_| false,
+    ),
+    (
+        inkling2::is_inkling2,
+        inkling2::program,
+        inkling2::POSITIONS,
+        |_| true,
+    ),
+    (gpt2::is_gpt2, gpt2::program, gpt2::POSITIONS, |_| false),
+    (lfm3::is_lfm3, lfm3::program, lfm3::POSITIONS, |_| false),
+    (dory2::is_dory2, dory2::program, dory2::POSITIONS, |_| false),
+    (
+        nemotron_h::is_nemotron_h,
+        nemotron_h::program,
+        nemotron_h::POSITIONS,
+        nemotron_h::has_experts,
+    ),
+    (zaya::is_zaya, zaya::program, zaya::POSITIONS, |_| true),
+];
+
+/// The family of `config`, or `None` for a model like Llama.
+fn family(config: &Json) -> Option<&'static Family> {
+    FAMILIES.iter().find(|f| f.0(config))
+}
+
 /// The program for the text model of `config`.
 fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
     if o.lora.as_ref().is_some_and(|l| l.adapts(GATE)) && !qwen3_5::is_qwen3_5(config) {
@@ -644,38 +702,12 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
                 .into(),
         );
     }
-    if gemma4::is_gemma4(config) {
-        return gemma4::program(config, o);
-    }
-    if matches!(config.get(PER_LAYER), Some(Json::Obj(own)) if !own.is_empty()) {
+    let own = matches!(config.get(PER_LAYER), Some(Json::Obj(own)) if !own.is_empty());
+    if own && !gemma4::is_gemma4(config) {
         return Err(refused(PER_LAYER, "gives some layers fields of their own"));
     }
-    if gemma3::is_gemma3(config) {
-        return gemma3::program(config, o);
-    }
-    if qwen3_5::is_qwen3_5(config) {
-        return qwen3_5::program(config, o);
-    }
-    if muse_glimmer::is_muse_glimmer(config) {
-        return muse_glimmer::program(config, o);
-    }
-    if inkling2::is_inkling2(config) {
-        return inkling2::program(config, o);
-    }
-    if gpt2::is_gpt2(config) {
-        return gpt2::program(config, o);
-    }
-    if lfm3::is_lfm3(config) {
-        return lfm3::program(config, o);
-    }
-    if dory2::is_dory2(config) {
-        return dory2::program(config, o);
-    }
-    if nemotron_h::is_nemotron_h(config) {
-        return nemotron_h::program(config, o);
-    }
-    if zaya::is_zaya(config) {
-        return zaya::program(config, o);
+    if let Some((_, program, ..)) = family(config) {
+        return program(config, o);
     }
     let c = read(config)?;
     check_window(c.window, o.context)?;
@@ -694,28 +726,10 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
 /// neither.
 pub fn hf_longest(config: &[u8]) -> Result<Option<usize>, String> {
     let j = text_config(config)?;
-    let (window, default) = if gemma3::is_gemma3(&j) {
-        (None, Some(gemma3::POSITIONS))
-    } else if gemma4::is_gemma4(&j) {
-        (None, Some(gemma4::POSITIONS))
-    } else if qwen3_5::is_qwen3_5(&j) {
-        (None, Some(qwen3_5::POSITIONS))
-    } else if muse_glimmer::is_muse_glimmer(&j) {
-        (Some(muse_glimmer::LONGEST), None)
-    } else if inkling2::is_inkling2(&j) {
-        (None, Some(inkling2::POSITIONS))
-    } else if gpt2::is_gpt2(&j) {
-        (None, Some(gpt2::POSITIONS))
-    } else if lfm3::is_lfm3(&j) {
-        (None, Some(lfm3::POSITIONS))
-    } else if dory2::is_dory2(&j) {
-        (None, Some(dory2::POSITIONS))
-    } else if nemotron_h::is_nemotron_h(&j) {
-        (None, Some(nemotron_h::POSITIONS))
-    } else if zaya::is_zaya(&j) {
-        (None, Some(zaya::POSITIONS))
-    } else {
-        (read(&j)?.window, None)
+    let (window, default) = match family(&j) {
+        _ if muse_glimmer::is_muse_glimmer(&j) => (Some(muse_glimmer::LONGEST), None),
+        Some((_, _, positions, _)) => (None, Some(*positions)),
+        None => (read(&j)?.window, None),
     };
     let field = match (gpt2::is_gpt2(&j), j.get("model_max_length")) {
         (true, _) => "n_positions",
@@ -747,25 +761,11 @@ pub fn hf_lora_targets(config: &[u8]) -> Vec<&'static str> {
 }
 
 /// Whether the model of `config`, the bytes of a `config.json`, has a mixture
-/// of experts for an MLP. Those of Gemma 4 are next to an MLP.
+/// of experts for an MLP.
 pub fn hf_is_mixture(config: &[u8]) -> bool {
-    let own = |j: &Json| {
-        gpt2::is_gpt2(j)
-            || gemma3::is_gemma3(j)
-            || gemma4::is_gemma4(j)
-            || muse_glimmer::is_muse_glimmer(j)
-    };
-    text_config(config).is_ok_and(|j| {
-        if qwen3_5::is_qwen3_5(&j) {
-            return qwen3_5::has_experts(&j);
-        }
-        if nemotron_h::is_nemotron_h(&j) {
-            return nemotron_h::has_experts(&j);
-        }
-        if inkling2::is_inkling2(&j) || zaya::is_zaya(&j) {
-            return true;
-        }
-        !own(&j) && read(&j).is_ok_and(|c| c.moe.is_some() || c.mixture.is_some())
+    text_config(config).is_ok_and(|j| match family(&j) {
+        Some((.., has_experts)) => has_experts(&j),
+        None => read(&j).is_ok_and(|c| c.moe.is_some() || c.mixture.is_some()),
     })
 }
 
