@@ -2,21 +2,14 @@
 
 ### Build an LLM that you own
 
-**You teach it your own work and it runs on your computer. This one reads receipts: 154 of 187
-new ones fully right, up from 87 with the best prompt.** A million receipts cost about $9,000
-with Claude Opus. Your own LLM sends no bill. [See every
-answer](https://ambujone.github.io/frugl/receipts.html) or [build a tiny one in
-your browser](https://ambujone.github.io/frugl/teach.html).
+**Run Qwen4 with 35 billion parameters on one 16 GB GPU at 36 tokens a second.** frugl is a
+compiler for LLMs. It plans every buffer before the run, so you know a model fits before you
+start. Then you teach it your work and it answers on your computer. No bill comes for a call.
+[See the test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass)
+or [copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu).
 
-```
-You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
-You get     6 | TWIST DONUT | 54000
-            1 | REDBEAN BREAD | 9000
-            total | 63000
-```
-
-**Now build your own.** Yours learns to sort customer reviews from 60 examples in 4 to 6 minutes
-on a Mac, the download included. Then it sorts your own list, a text on each line of `new.txt`:
+**Teach your own LLM in 4 to 6 minutes on a Mac.** It learns to sort customer reviews from 60
+examples. Then it sorts your list with one text on each line of `new.txt`:
 
 ```
 brew install ambujone/tap/frugl
@@ -32,34 +25,25 @@ text,predicted
 The food was cold and nobody said sorry.,unhappy
 ```
 
-It got 467 of 500 new reviews right and counting words got 281. [Test
-yours](docs/own-your-ai.md). To talk to it run `frugl chat reviews`.
+**467 of 500 new reviews right.** [Test yours](docs/own-your-ai.md) or talk to it with
+`frugl chat reviews`. [Install it on Linux](docs/guide.md#install) or [on
+Windows](docs/guide.md#windows), where you write `curl.exe` in PowerShell.
 
-On Ubuntu [two other lines](docs/own-your-ai.md) take the place of the first one. On Windows
-[install it like this](docs/guide.md#windows) and write `curl.exe` in PowerShell.
+- **It reads receipts too.** 154 of 187 new receipts fully right, up from 87 with the best
+  prompt. [See every answer](https://ambujone.github.io/frugl/receipts.html).
+- **It is yours.** Your LLM and your data stay on your computer. frugl is free and open source.
+  You can read it, change it and keep it.
+- **Try it in your browser.** [Press three buttons](https://ambujone.github.io/frugl/teach.html)
+  and a tiny language model learns in front of you. Nothing gets installed.
+- **Hand it to your coding agent.** Tell it: "Set up frugl from https://github.com/ambujone/frugl
+  and read its skill."
+- **Get one for your team.** An LLM for one task on your own computers. [Pilots are free](#for-teams).
 
-- **New in 0.5.15: 35 billion parameters answer you on one 16 GB NVIDIA GPU.** Qwen4 writes 36
-  tokens a second there. Or [train one model on two computers](docs/train-on-two-computers.md). [See
-  what else is new](#new-in-0515).
-- **For your team.** Get an LLM for one task on your own computers. [Pilots are free](#for-teams).
-- **Build one in your browser.** [Press three buttons](https://ambujone.github.io/frugl/teach.html) and
-  a tiny language model learns in front of you. You can add your own lines and nothing gets
-  installed.
-- **Your own work next.** `frugl app` opens a page that takes your spreadsheet. Or [talk to
-  your LLM and call it from your app](docs/own-your-ai.md#use-it).
-- **With a coding agent.** Tell it: "Set up frugl from https://github.com/ambujone/frugl and
-  read its skill."
-- **It is yours.** Your LLM and your data stay on your computer and no bill comes for a call.
-  frugl is free and open source. You can read it, change it and keep it.
-- **Under it is a compiler.** [You write the whole model in one file](#write-the-model-yourself)
-  and know the memory before you train. A GPT-2 124M training step takes 1,904 MiB on a Tesla T4
-  against 2,564 MiB with PyTorch 2.16 ([the test](docs/benchmarks.md#against-pytorch-on-a-tesla-t4)).
+Star the repo to find it again. [See what is new in 0.5.15](#new-in-0515).
 
-Star the repo to find it again.
-
-<sub>The full tests: [receipts](examples/jobs/README.md#receipt), where Claude Opus 5.5 got 169 of
-the 187 and [reviews](docs/own-your-ai.md). The bill is at the list price of December 20, 2026 without
-discounts. The 4 to 6 minutes are two runs with frugl 0.5.14, one on a MacBook Air.</sub>
+<sub>The tests: [Qwen4-35B-A3B on a Tesla T4](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass),
+[reviews](docs/own-your-ai.md) and [receipts](examples/jobs/README.md#receipt). The 4 to 6 minutes are two
+runs with frugl 0.5.14, one on a MacBook Air.</sub>
 
 ## Quickstarts
 
