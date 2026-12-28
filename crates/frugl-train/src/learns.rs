@@ -253,7 +253,7 @@ impl ChatModel {
     /// Reads the model of the `tokenizer.json` at `path` with the files next to
     /// it.
     pub fn read(path: &Path) -> Result<ChatModel, String> {
-        let tk = Tokenizer::read(path)?;
+        let tk = Tokenizer::read(path).map_err(|e| clean(&e))?;
         let dir = path.parent().unwrap_or(Path::new("."));
         let text = template_text(path)?.ok_or_else(|| {
             format!(
@@ -274,7 +274,7 @@ impl ChatModel {
     /// The model with the chat template `text`, whose special tokens are in
     /// `config`, or else in `map`.
     pub fn new(tk: Tokenizer, text: &str, config: &Json, map: &Json) -> Result<ChatModel, String> {
-        let jinja = Jinja::parse(text).map_err(|e| format!("the chat template: {e}"))?;
+        let jinja = Jinja::parse(text).map_err(|e| format!("the chat template: {}", clean(&e)))?;
         let name = |v: &Json| match v {
             Json::Obj(_) => v.get("content").cloned(),
             Json::Str(_) => Some(v.clone()),
@@ -384,7 +384,9 @@ impl ChatModel {
             let mut plain = String::with_capacity(text.len());
             let mut found = vec![End::Gone; messages.len()];
             for c in with.chars() {
-                match at.iter().find(|&&k| mark(k) == Some(c)) {
+                let own = MARKS.contains(&(c as u32));
+                let own = own.then(|| at.iter().find(|&&k| mark(k) == Some(c)));
+                match own.flatten() {
                     Some(&k) if found[k] == End::Gone => found[k] = End::At(plain.len()),
                     Some(_) => {}
                     None => plain.push(c),
@@ -476,7 +478,8 @@ impl ChatModel {
         let last = text.rfind("Q0")? + 2;
         let gap = text[last..].split("A0").next()?;
         let end = &text[text.rfind("A0")? + 2..];
-        let between = &text[text.find("A0")? + 2..last - 2];
+        // A template may write only the last question and its reply.
+        let between = text.get(text.find("A0")? + 2..last - 2)?;
         // Behind what ends the reply.
         let question = &between[same_start(between, end)..];
 
@@ -513,7 +516,9 @@ impl ChatModel {
         if rest(head).starts_with(&prefilled) {
             head += prefilled.len();
         }
-        let reply = gap[asks.min(head)..head].trim_start_matches([' ', '\t']);
+        let reply = gap
+            .get(asks.min(head)..head)?
+            .trim_start_matches([' ', '\t']);
         if reply.trim().is_empty() || question.trim().is_empty() {
             return None;
         }
@@ -561,7 +566,7 @@ impl ChatModel {
                  enable_thinking"
             ));
         }
-        let refuses = |e: String| format!("the chat template refuses this chat: {e}");
+        let refuses = |e: String| format!("the chat template refuses this chat: {}", clean(&e));
         let (all, tools) = (&chat.messages[..], chat.tools.as_ref());
         let whole = self.write(all, tools, false, &[]).map_err(refuses)?;
         let text = &whole.text;
@@ -595,7 +600,7 @@ impl ChatModel {
         let mut notes = Vec::new();
         match self.frugl(chat, context) {
             Ok(view) => views.push(view),
-            Err(e) => notes.push(format!("frugl does not train on it: {e}")),
+            Err(e) => notes.push(format!("frugl does not train on it: {}", clean(&e))),
         }
         match self.jinja.marks() {
             true => {
@@ -628,7 +633,14 @@ impl ChatModel {
             Some(parts) => views.push(self.unsloth(text, &parts, held)?),
             None => notes.push("Unsloth does not find the replies in this template".into()),
         }
-        views.push(self.mlx(chat, &tokens)?);
+        match self.mlx(chat, &tokens)? {
+            Some(view) => views.push(view),
+            None => notes.push(
+                "mlx-lm asks for the messages before the last one alone and this template refuses \
+                 them"
+                    .into(),
+            ),
+        }
         Ok(Look {
             views,
             faults,
@@ -685,7 +697,9 @@ impl ChatModel {
             loop {
                 at = find(t, at)?;
                 let next = &text[at + t.len()..];
-                let role = next.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+                let word = |c: &char| c.is_alphanumeric() || *c == '_';
+                let name = next.chars().take(64).take_while(word);
+                let role = &next[name.map(char::len_utf8).sum::<usize>()..];
                 let own = role.starts_with('\n') || self.tk.added_at(role) > 0;
                 if bare || (own && role.len() < next.len()) {
                     return Some(at);
@@ -698,16 +712,29 @@ impl ChatModel {
         // The token that ends a text is learned too.
         let eos = self.special("eos_token").filter(|t| !t.is_empty());
         let last: Vec<&String> = eos.iter().chain(&parts.joined).collect();
+        // The next place of each text. It is looked for again only once the
+        // replies have passed it, so a long chat is read once.
+        let mut starts: Vec<_> = starts.iter().map(|t| (*t, find(t, 0))).collect();
+        let mut stops: Vec<_> = parts.stops.iter().map(|t| (t, find(t, 0))).collect();
+        let mut openers: Vec<_> = parts.openers.iter().map(|t| (t, opens(t, 0))).collect();
+        let mut last: Vec<_> = last.into_iter().map(|t| (t, find(t, 0))).collect();
         let mut spans = Vec::new();
         let mut at = 0;
-        while let Some(from) = (starts.iter())
-            .filter_map(|t| Some(find(t, at)? + t.len()))
-            .min()
-        {
-            let stops = parts.stops.iter().filter_map(|t| find(t, from));
-            let stops = stops.chain(parts.openers.iter().filter_map(|t| opens(t, from)));
-            let own = last.iter().filter_map(|t| Some(find(t, from)? + t.len()));
-            at = stops.chain(own).min().unwrap_or(text.len());
+        loop {
+            for (t, next) in &mut starts {
+                *next = next.and_then(|i| if i < at { find(t, at) } else { Some(i) });
+            }
+            let next = starts.iter().filter_map(|(t, i)| Some((*i)? + t.len()));
+            let Some(from) = next.min() else { break };
+            for (t, next) in stops.iter_mut().chain(&mut last) {
+                *next = next.and_then(|i| if i < from { find(t, from) } else { Some(i) });
+            }
+            for (t, next) in &mut openers {
+                *next = next.and_then(|i| if i < from { opens(t, from) } else { Some(i) });
+            }
+            let stop = stops.iter().chain(&openers).filter_map(|s| s.1);
+            let own = last.iter().filter_map(|(t, i)| Some((*i)? + t.len()));
+            at = stop.chain(own).min().unwrap_or(text.len());
             spans.push(from..at);
         }
         let (mut tokens, mut learned) = self.marked(text, &spans)?;
@@ -741,13 +768,15 @@ impl ChatModel {
     }
 
     /// The tokens that mlx-lm trains on. It learns what follows as many tokens as
-    /// the messages before the last one have.
-    fn mlx(&self, chat: &Chat, tokens: &[u32]) -> Result<View, String> {
+    /// the messages before the last one have. None if the template refuses those.
+    fn mlx(&self, chat: &Chat, tokens: &[u32]) -> Result<Option<View>, String> {
         let (all, tools) = (&chat.messages[..], chat.tools.as_ref());
         let n = all.len() - 1;
         let reply = is_reply(&all[n]);
-        let before = self.write(&all[..n], tools, reply, &[]);
-        let before = before.map_or(Ok(0), |w| Ok::<_, String>(self.encode(&w.text)?.len()))?;
+        let Ok(before) = self.write(&all[..n], tools, reply, &[]) else {
+            return Ok(None);
+        };
+        let before = self.encode(&before.text)?.len();
         let fault = Fault {
             what: format!(
                 "mlx-lm learns the last message only and message {} has the role {:?}, so the \
@@ -757,23 +786,24 @@ impl ChatModel {
             ),
             fix: "end each chat with a reply".into(),
         };
-        Ok(View {
+        Ok(Some(View {
             tool: "mlx-lm",
             tokens: tokens.to_vec(),
             learned: (0..tokens.len()).map(|i| i >= before).collect(),
             faults: if reply { Vec::new() } else { vec![fault] },
-        })
+        }))
     }
 
     /// The text at the start of the last reply that the loss counts although it
     /// is in `held`, the tokens that the prompt puts before a reply.
     fn twice(&self, tokens: &[u32], learned: &[bool], held: Range<usize>) -> Option<String> {
-        let last = learned.iter().rposition(|&l| l)?;
-        let from = learned[..last]
+        // The loss may leave the last reply out, so what it counts ends before.
+        let last = learned
             .iter()
-            .rposition(|&l| !l)
-            .map_or(0, |i| i + 1);
-        let from = from.max(held.start);
+            .rposition(|&l| l)
+            .filter(|&l| l >= held.end)?;
+        let from = learned[..last].iter().rposition(|&l| !l);
+        let from = from.map_or(0, |i| i + 1).max(held.start);
         (from < held.end).then(|| self.tk.decode(&tokens[from..held.end]))
     }
 
@@ -964,7 +994,22 @@ fn empty(all: &[Json]) -> Option<Fault> {
 
 /// `text` in one line, in quotes.
 fn shown(text: &str) -> String {
-    format!("`{}`", text.replace('\n', "\\n").replace('\t', "\\t"))
+    let text = text.replace('\n', "\\n").replace('\t', "\\t");
+    format!("`{}`", text.chars().map(plain).collect::<String>())
+}
+
+/// `c`, but no control character, which would change the terminal.
+fn plain(c: char) -> char {
+    match c.is_control() {
+        true => '\u{fffd}',
+        false => c,
+    }
+}
+
+/// An error that may hold text of a template, which can be long.
+fn clean(text: &str) -> String {
+    let own = |c: char| if c == '\n' { c } else { plain(c) };
+    text.chars().take(1000).map(own).collect()
 }
 
 #[cfg(test)]
@@ -1183,6 +1228,45 @@ mod tests {
                 .what
                 .contains("message 5 has the role \"user\"")
         );
+    }
+
+    /// Templates that a stranger could write.
+    #[test]
+    fn odd_templates_give_a_note_or_an_error() {
+        // Only the last question and its reply.
+        let short = chatml(PLAIN, "").replace("in messages %}", "in messages[-2:] %}");
+        let found = look(&model(&short, "{}"), CHAT);
+        assert!(
+            (found.notes.iter()).any(|n| n.starts_with("Unsloth does not find")),
+            "{:?}",
+            found.notes
+        );
+        // The last reply is not learned, so none of the prompt is either.
+        let first = "{{ '<|im_start|>assistant\\n' }}{% if loop.last %}\
+                     {{ m.content + '<|im_end|>' }}{% else %}{% generation %}\
+                     {{ m.content + '<|im_end|>' }}{% endgeneration %}{% endif %}{{ '\\n' }}";
+        let m = model(&chatml(first, ""), "{}");
+        let found = look(&m, CHAT);
+        let trl = view(&found, "TRL");
+        assert_eq!(learned(&m, trl), "On Monday.<|im_end|>");
+        assert_eq!(trl.faults, []);
+        // Four messages are refused, which mlx-lm asks for alone.
+        let four = "{% if messages | length == 4 %}{{ raise_exception('a\\x1b[2Jb') }}{% endif %}";
+        let m = model(&(four.to_string() + &chatml(PLAIN, "")), "{}");
+        let more = CHAT.replace(
+            "Friday.\"}]",
+            "Friday.\"}, {\"role\": \"user\", \"content\": \"Hi.\"}]",
+        );
+        let found = look(&m, &more);
+        assert!(found.views.iter().all(|v| v.tool != "mlx-lm"));
+        assert!(found.notes.iter().any(|n| n.starts_with("mlx-lm asks")));
+        // No text of a template changes the terminal.
+        let e = m
+            .look(&Chat::parse(CHAT).unwrap(), &[], None)
+            .err()
+            .unwrap();
+        assert!(e.ends_with("a\u{fffd}[2Jb"), "{e:?}");
+        assert_eq!(shown("a\n\u{1b}[2J"), "`a\\n\u{fffd}[2J`");
     }
 
     #[test]
