@@ -821,7 +821,8 @@ impl Last {
             return Err(format!(
                 "{} has {learned} of the {} rows that {dir} learned and {tested} of the {} that it \
                  kept back. Add the new rows to the file that it was made from and give frugl the \
-                 whole file",
+                 whole file, with the same column for the texts. This does not work for a run of \
+                 `frugl app` that read several columns",
                 o.data, self.learned, self.tested
             ));
         }
@@ -1236,7 +1237,7 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
 /// Prints what frugl did and the next commands.
 fn report(o: &Options, next: &Next) {
     for s in &next.say {
-        println!("{s}");
+        println!("{}", crate::for_stdout(s));
     }
     let at = |name: &str| shell_arg(&o.out.join(name).display().to_string());
     println!("Wrote {}.", at("job.frugl"));
