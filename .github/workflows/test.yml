@@ -176,6 +176,10 @@ jobs:
       - { uses: ./.github/actions/keep-ccache, with: { part: 6 } }
       - { uses: ./.github/actions/keep-ccache, with: { part: 7 } }
       - { uses: ./.github/actions/keep-ccache, with: { part: 8 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 9 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 10 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 11 } }
+      - { uses: ./.github/actions/keep-ccache, with: { part: 12 } }
 
   # Linux and Windows build the tests once. The jobs below unpack them and run
   # a share each. A draft has a quick job of its own and marking it ready runs
@@ -218,7 +222,7 @@ jobs:
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/tests"
-          args=(--workspace) system=linux split=8
+          args=(--workspace) system=linux split=12
           [ "$RUNNER_OS" = Linux ] || system=windows split=6
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             python3 scripts/ci-plan.py | tr -d '\r' | tee -a "$GITHUB_OUTPUT"
