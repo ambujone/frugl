@@ -53,7 +53,16 @@ Pick the work that you want to hand over. Each one starts with one command after
 ### Read receipts
 
 **154 of 187 receipts fully right and 87 with the best prompt before the training.** That test
-reads every item and price. To pull out single fields such as company, date and total put the text of each
+reads every item and price:
+
+```
+You give    6 TWIST DONUT 54,000  1 REDBEAN BREAD 9,000  TOTAL 63,000  CASH 70,000  CHANGE 7,000
+You get     6 | TWIST DONUT | 54000
+            1 | REDBEAN BREAD | 9000
+            total | 63000
+```
+
+To pull out single fields such as company, date and total put the text of each
 receipt in a CSV file with a column for each field:
 
 ```
@@ -416,15 +425,8 @@ questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for m
 [two computers](https://github.com/ambujone/frugl/blob/main/bench/two-computers.md) with 4
 processor cores each in one data centre and [the long text](docs/guide.md#long-texts) with a Qwen3 0.6B model in 4 bits.
 [Everything that is
-new](https://github.com/ambujone/frugl/releases/tag/v0.5.15).</sub>
-
-## New in 0.5.14
-
-Run [Claude Code on your own model](docs/claude-code.md). Stop a training and go on later.
-`--save` saves it every 10 minutes and on Ctrl-C. Train on [two NVIDIA
-GPUs](docs/train-on-two-gpus.md) and without the CUDA toolkit. Take your model [to
-PyTorch](docs/guide.md#take-your-own-model-to-pytorch). [Everything that is
-new](https://github.com/ambujone/frugl/releases/tag/v0.5.14).
+new](https://github.com/ambujone/frugl/releases/tag/v0.5.15) and [what came
+before](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md).</sub>
 
 ## Built with frugl
 
@@ -444,10 +446,10 @@ or on [LinkedIn](https://www.linkedin.com/in/ambujaa/) and I will add it to this
 ## Where it runs
 
 You need a Mac with Apple silicon, a Linux computer with or without an NVIDIA GPU or a
-[Windows computer](docs/guide.md#windows), where it uses the processor. It trains small LLMs
-such as Qwen3, Llama 3.2, Gemma 3, Gemma 4, Qwen 4, LFM3 and SmolLM2. See [all models that were
-checked](docs/guide.md#models-checked-against-transformers). It is early. Read [what it does not
-do yet](docs/guide.md#limits) before you plan on it.
+[Windows computer](docs/guide.md#windows), where it uses the processor. Bring Qwen, Llama,
+Gemma, LFM or SmolLM: [every model checked against
+Transformers](docs/guide.md#models-checked-against-transformers) and [what it does not do
+yet](docs/guide.md#limits).
 
 ## Docs
 
@@ -460,8 +462,6 @@ do yet](docs/guide.md#limits) before you plan on it.
 - [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it
 
 Bug reports, examples and fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-A star helps other people find frugl.
 
 <a href="https://www.producthunt.com/posts/frugl-3?utm_source=badge-featured&amp;utm_medium=badge"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=dark"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1354313&amp;theme=light" alt="frugl on Product Hunt" width="250" height="54"></picture></a>
 
