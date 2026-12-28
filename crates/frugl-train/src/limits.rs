@@ -2,7 +2,7 @@
 //! `pattern`, as an automaton that reads it a byte at a time.
 
 use crate::json::Json;
-use crate::schema::{Automaton, Built, MAX_STATES};
+use crate::schema::{Automaton, Built, MAX_STATES, MAX_STEPS};
 use std::collections::HashMap;
 
 /// The most characters or items that a limit counts.
@@ -339,8 +339,8 @@ impl Automaton {
         for part in limits(schema, strict)? {
             // Built apart, so that nothing of one that is too large stays.
             let mut a = Automaton {
-                states: Vec::new(),
                 lost: self.lost + self.states.len(),
+                ..Automaton::default()
             };
             let start = a.state();
             let last = match end {
@@ -352,7 +352,7 @@ impl Automaton {
                 }
             };
             self.lost += a.states.len();
-            let size = self.states.len();
+            let size = self.size();
             let first = self.state();
             let read =
                 last.and_then(|last| self.add(first, &a, last, end.unwrap_or("").as_bytes()));
@@ -454,12 +454,11 @@ impl Automaton {
             if at == last {
                 self.skip(this, end);
             }
-            let state = &other.states[at as usize];
-            for &s in &state.skips {
+            for s in other.skips(at) {
                 let s = to(self, &mut order, (s, seen));
                 self.skip(this, s);
             }
-            for &(first, high, s) in &state.bytes {
+            for (first, high, s) in other.bytes(at) {
                 let mut low = first;
                 let marks = without.get(seen).into_iter().chain(without.first());
                 let mut marks: Vec<u8> = marks.copied().collect();
@@ -492,8 +491,9 @@ impl Automaton {
     /// limits of a schema leave the rest to what it says else. Those built in
     /// vain count too, as other replies wait meanwhile.
     pub(crate) fn room(&self) -> Result<(), String> {
-        let size = self.states.len();
-        match size > MAX_STATES / 4 * 3 || size + self.lost > 4 * MAX_STATES {
+        let (size, steps) = self.size();
+        let full = size > MAX_STATES / 4 * 3 || steps > MAX_STEPS / 4 * 3;
+        match full || size + self.lost > 4 * MAX_STATES {
             true => Err("the schema is too large".into()),
             false => Ok(()),
         }

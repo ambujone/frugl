@@ -5,9 +5,9 @@
 //! are found once for each state that a reply comes to and kept, so most
 //! tokens of a reply take one look at a bitset.
 
-use crate::schema::{Automaton, State};
+use crate::schema::Automaton;
 use crate::{Choice, Shape, Template, Tokenizer};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 /// The state that no reply comes back from.
@@ -88,7 +88,7 @@ struct Set {
 pub struct Guide {
     automaton: Automaton,
     /// The fewest bytes from each state to an end.
-    left: Vec<usize>,
+    left: Vec<u32>,
     pieces: Arc<Pieces>,
     /// Whether the reply ends in the shape before it has no token left. A
     /// call that the model chose to make does not: cut short it would do
@@ -157,7 +157,7 @@ impl Guide {
         let mut states = Vec::new();
         while let Some(s) = from.pop() {
             if !std::mem::replace(&mut self.seen[s as usize], true) {
-                from.extend(&self.automaton.states[s as usize].skips);
+                from.extend(self.automaton.skips(s));
                 states.push(s);
             }
         }
@@ -165,7 +165,7 @@ impl Guide {
             self.seen[s as usize] = false;
         }
         // No reply ends after the others.
-        states.retain(|&s| self.left[s as usize] < usize::MAX);
+        states.retain(|&s| self.left[s as usize] < u32::MAX);
         states.sort_unstable();
         if states.is_empty() {
             return DEAD;
@@ -178,7 +178,7 @@ impl Guide {
         let id = self.sets.len() as u32;
         let of = |s: &u32| &self.automaton.states[*s as usize];
         self.sets.push(Set {
-            left: states.iter().map(|&s| self.left[s as usize]).min().unwrap(),
+            left: states.iter().map(|&s| self.left[s as usize]).min().unwrap() as usize,
             free: states.iter().any(|s| of(s).free),
             to: Box::new([UNKNOWN; 256]),
             states: states.clone(),
@@ -195,7 +195,7 @@ impl Guide {
         }
         let mut to = Vec::new();
         for &s in &self.sets[at as usize].states {
-            for &(first, last, t) in &self.automaton.states[s as usize].bytes {
+            for (first, last, t) in self.automaton.bytes(s) {
                 if (first..=last).contains(&b) {
                     to.push(t);
                 }
@@ -344,16 +344,13 @@ impl Guide {
             }
         }
         let set = &self.sets[self.at as usize];
-        (set.states.iter()).any(|&s| !self.automaton.states[s as usize].bytes.is_empty())
+        (set.states.iter()).any(|&s| self.automaton.bytes(s).next().is_some())
     }
 
     /// About the bytes that it takes for the schema and the tools alone.
     /// [`Guide::MOST`] bounds the rest.
     pub fn bytes(&self) -> usize {
-        let heap = |s: &State| 4 * s.skips.len() + 8 * s.bytes.len();
-        let states = &self.automaton.states;
-        let each = size_of::<State>() + size_of::<usize>() + 1;
-        each * states.len() + states.iter().map(heap).sum::<usize>()
+        self.automaton.memory() + (size_of::<u32>() + 1) * self.left.len()
     }
 
     /// Where the reply is, to compare.
@@ -378,26 +375,46 @@ impl Guide {
     }
 }
 
-/// The fewest bytes from each state of `a` to one where the reply may end.
-fn distances(a: &Automaton) -> Vec<usize> {
-    let mut from = vec![Vec::new(); a.states.len()];
-    for (s, state) in a.states.iter().enumerate() {
-        for &t in &state.skips {
-            from[t as usize].push((s, 0));
-        }
-        for &(_, _, t) in &state.bytes {
-            from[t as usize].push((s, 1));
-        }
+/// The fewest bytes from each state of `a` to one where the reply may end, or
+/// `u32::MAX`.
+fn distances(a: &Automaton) -> Vec<u32> {
+    let states = 0..a.states.len() as u32;
+    // The steps to each state, with those to the same one next to each other:
+    // twice where they come from, and one more if they read a byte.
+    let mut ends = vec![0u32; a.states.len() + 1];
+    let to = |s: u32| {
+        let skips = a.skips(s).map(move |t| (t, 2 * s));
+        skips.chain(a.bytes(s).map(move |(_, _, t)| (t, 2 * s + 1)))
+    };
+    for (t, _) in states.clone().flat_map(to) {
+        ends[t as usize + 1] += 1;
     }
-    let mut left = vec![usize::MAX; a.states.len()];
-    let ends = (0..a.states.len()).filter(|&s| a.states[s].ends);
-    let mut queue: std::collections::VecDeque<(usize, usize)> = ends.map(|s| (s, 0)).collect();
+    for i in 1..ends.len() {
+        ends[i] += ends[i - 1];
+    }
+    let mut from = vec![0u32; ends[a.states.len()] as usize];
+    for (t, step) in states.clone().flat_map(to) {
+        // It ends where the steps to the next state start.
+        from[ends[t as usize] as usize] = step;
+        ends[t as usize] += 1;
+    }
+    let mut left = vec![u32::MAX; a.states.len()];
+    let mut queue: VecDeque<(u32, u32)> = states
+        .filter(|&s| a.states[s as usize].ends)
+        .map(|s| (s, 0))
+        .collect();
     while let Some((s, n)) = queue.pop_front() {
+        let s = s as usize;
         if left[s] <= n {
             continue;
         }
         left[s] = n;
-        for &(p, cost) in &from[s] {
+        let start = if s == 0 { 0 } else { ends[s - 1] };
+        for &step in &from[start as usize..ends[s] as usize] {
+            let (p, cost) = (step / 2, step % 2);
+            if left[p as usize] <= n + cost {
+                continue;
+            }
             match cost {
                 0 => queue.push_front((p, n)),
                 _ => queue.push_back((p, n + 1)),
@@ -966,16 +983,15 @@ mod tests {
     /// alternatives it stands for.
     #[test]
     fn many_alternatives_are_found_fast() {
-        use crate::schema::State;
         let n = 300_000;
-        let mut states = vec![State::default(); n + 2];
-        states[0].skips = (1..=n as u32).collect();
-        for s in &mut states[1..=n] {
-            s.bytes.push((b'a', b'a', n as u32 + 1));
-            s.bytes.push((b'b', b'b', 0));
+        let mut automaton = Automaton::default();
+        (0..n + 2).for_each(|_| _ = automaton.state());
+        for s in 1..=n as u32 {
+            automaton.skip(0, s);
+            automaton.byte(s, b'a', b'a', n as u32 + 1);
+            automaton.byte(s, b'b', b'b', 0);
         }
-        states[n + 1].ends = true;
-        let automaton = Automaton { states, lost: 0 };
+        automaton.states[n + 1].ends = true;
         let start = std::time::Instant::now();
         let mut guide = Guide {
             left: distances(&automaton),
