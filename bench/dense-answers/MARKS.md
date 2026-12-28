@@ -166,3 +166,32 @@ other. What was measured before lies between them:
 | A100, 32B | 22.8 to 46.4 | 15.3 to 34.9 | 1.33 to 1.51 |
 
 Run it with `modal run --detach bench/dense-answers/t4.py`.
+
+## Result of part 3: STOP
+
+Run once on 2026-12-27, on one Tesla T4 of Kaggle with 4 processor cores and
+CUDA 13.0, with the functions, the turns and the prompt of `t4.py`. One card
+and one model.
+
+| | Tokens a second, median of 5 | Lowest to highest |
+|---|---|---|
+| main | 27.84 | 27.22 to 29.95 |
+| patch | 38.75 | 37.68 to 39.18 |
+| llama.cpp | 30.36 | 29.72 to 36.17 |
+
+main and the patch gave the same reply. The kernel tests that `t4.py` picks
+passed on the card.
+
+| Training step, ms | First run | Second run | Smaller |
+|---|---|---|---|
+| main | 1,496.9 | 1,573.8 | 1,496.9 |
+| patch | 1,542.8 | 1,605.3 | 1,542.8 |
+
+That is 1.031 times the step of main and the mark is at most 1.03. The mark is
+missed, so the result is STOP although the answers are above the mark of PASS.
+
+On 2026-12-28 the code of that training step was compared without a GPU. main
+`a5e488fe` and the patch generate the same `times.cu`, byte for byte. nvcc
+13.0.88, the version of the run, makes the same machine code for the T4 and
+the same host instructions from both. So the patch did not cause the 1.031.
+The two runs of main alone are 5% apart.
