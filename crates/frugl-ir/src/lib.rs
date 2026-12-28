@@ -10,6 +10,7 @@ mod chain;
 pub mod dropout;
 mod eval;
 mod graph;
+pub mod math;
 mod round;
 pub mod text;
 mod types;
