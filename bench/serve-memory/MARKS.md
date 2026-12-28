@@ -124,3 +124,42 @@ memory as it can.
 | A request that does not fit | a 4xx or 503 answer that says why |
 | `frugl serve --budget` of 0.5.15 | picks and refuses the same as before, `serve_keeps_the_budget_of_0_5_15` |
 | Agents and SDKs that install without an account | each finishes the ten tool calls 20 of 20 times, and each call fits its schema |
+
+### What came out
+
+Measured on 2026-12-28 at the commit "fix(serve): keep the tools of a reply once and refuse
+a schema that is too large with 400", on Linux with 4 processor cores and 13.35 GiB of memory
+for all servers together. Sizes are MiB. The peak has the three floods in it.
+
+| Model | Plan | Peak | Peak to plan | Goes on |
+|---|---|---|---|---|
+| SLM4ALL-v1 | 915 | 817 | 0.89 | yes |
+| OLMo-2-0425-1B-Instruct-Plato-v4 | 5929 | 5539 | 0.93 | no |
+| sakthai-context-0.5b-merged-v9 | 1444 | 1324 | 0.92 | yes |
+| Chefir-1-Lite | 3932 | 3577 | 0.91 | yes |
+| moe-944m-a321m-chat | 2519 | 2422 | 0.96 | yes |
+| MiniIndo-1B-A100M-MoE | 2642 | 2347 | 0.89 | yes |
+| Nemotron-Labs-Dory2.0-4B | 5171 | 4083 | 0.79 | yes |
+| gemma-3-270m-it-map | 1085 | 899 | 0.83 | yes |
+| Sico-GUI-0.8B | 3031 | 2634 | 0.87 | yes |
+| Wrobel-Cwir-1.7B-v0.4 | 4157 | 3879 | 0.93 | yes |
+
+| Mark | Result | |
+|---|---|---|
+| Servers that go on | 9 of 10 | missed |
+| Largest peak | 0.96 times the plan | holds |
+| Smallest peak | 0.79 times the plan | holds |
+| A request that does not fit | a 400, 413 or 503 answer, none lost | holds, but for the 16 of the server that ended |
+| `frugl serve --budget` of 0.5.15 | the test passes | holds |
+
+The claim ends here. The kernel ended OLMo in the last flood, as the three servers that this
+test ran at once took more than the 13.35 GiB. Their plans add up to 13.7 GiB. The server
+itself was 390 MiB below its plan.
+
+Three of the ten models have a chat template with tools: Chefir, Dory and Sico-GUI. The
+others refuse tools, so their load has the schemas of `response_format` and `text.format`.
+Dory answered 5 requests before the floods, as it is the slowest here.
+
+An earlier version of this branch went over its plan in a review before these runs: an error
+repeated 10 MB of a request seven times as long, and the server took 1032 MiB of 915. Now an
+error has at most the first 100 characters of a name. The same request leaves it at 796.
