@@ -542,14 +542,7 @@ pub fn start_group(command: &mut Command) -> std::io::Result<Child> {
 /// Kills a command of [`start_group`] and all that it started, also if they
 /// hang or if the command itself has ended.
 pub fn kill_group(child: &mut Child) {
-    #[cfg(unix)]
-    // SAFETY: `kill` is the C library's. No other group gets the number while
-    // the child or a process that it started is there.
-    unsafe {
-        kill(-(child.id() as i32), SIGKILL);
-    }
-    #[cfg(windows)]
-    crate::windows::end_owned();
+    end(child);
     GROUP.store(0, Ordering::SeqCst);
     let _ = child.kill();
     let _ = child.wait();
@@ -559,8 +552,9 @@ pub fn kill_group(child: &mut Child) {
 /// first after another signal.
 fn end(child: &mut Child) {
     #[cfg(unix)]
-    // SAFETY: `kill` is the C library's. The child is not waited for yet,
-    // so its number is still its own.
+    // SAFETY: `kill` is the C library's. No other group gets the number while
+    // the child, which is not waited for yet, or a process that it started is
+    // there.
     unsafe {
         kill(-(child.id() as i32), SIGKILL);
     }
