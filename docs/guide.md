@@ -390,7 +390,7 @@ it, so keep the folder together. `--dir` picks another folder.
 
 The folder of a run goes on in the terminal. The first line writes [one page to show your
 boss](#did-it-learn) and the others make the next version from the same spreadsheet with new or
-corrected rows and say which mistakes it fixed:
+corrected rows and say which mistakes it fixed, if the model reads one column:
 
 ```
 frugl score ~/frugl-runs/run-1 --page report.html
