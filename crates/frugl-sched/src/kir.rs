@@ -618,6 +618,21 @@ impl Kernel {
         v.dedup();
         v
     }
+
+    /// Whether the kernel reads `b`, without a list of all that it reads, since
+    /// some passes ask each kernel about each value.
+    pub fn reads_from(&self, b: BufferId) -> bool {
+        let mut found = false;
+        self.each_read(|x| found |= x == b);
+        found
+    }
+
+    /// Whether the kernel writes `b`.
+    pub fn writes_to(&self, b: BufferId) -> bool {
+        let mut found = false;
+        self.each_write(|x| found |= x == b);
+        found
+    }
 }
 
 /// A scheduled training step.
@@ -685,7 +700,7 @@ impl KernelProgram {
         let all = self.buffer(b).elems;
         let quantized = self.buffer(b).dtype.is_quantized();
         let mut table: Option<Table> = None;
-        for k in self.kernels.iter().filter(|k| k.reads().contains(&b)) {
+        for k in self.kernels.iter().filter(|k| k.reads_from(b)) {
             let KernelBody::Gemm(g) = &k.body else {
                 return None;
             };
@@ -738,7 +753,7 @@ impl KernelProgram {
         let mut all: Vec<Crossing> = Vec::new();
         for &buf in &self.inputs {
             if let Some(id) = id(&self.buffer(buf).name) {
-                let reads = |k: &Arc<Kernel>| k.reads().contains(&buf);
+                let reads = |k: &Arc<Kernel>| k.reads_from(buf);
                 let at = self.kernels.iter().position(reads);
                 all.push(Crossing {
                     at: at.unwrap_or(self.kernels.len()),
@@ -750,7 +765,7 @@ impl KernelProgram {
         }
         for (name, buf) in &self.outputs {
             if let Some(id) = id(name) {
-                let writes = |k: &Arc<Kernel>| k.writes().contains(buf);
+                let writes = |k: &Arc<Kernel>| k.writes_to(*buf);
                 all.push(Crossing {
                     at: self.kernels.iter().rposition(writes).map_or(0, |k| k + 1),
                     takes: false,
@@ -794,7 +809,7 @@ impl KernelProgram {
                 KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
                 KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
                 KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {
-                    k.reads().contains(&b) || k.writes().contains(&b)
+                    k.reads_from(b) || k.writes_to(b)
                 }
             })
         };

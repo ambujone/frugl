@@ -92,7 +92,7 @@ impl Uses {
         let of = self.of_buffer(b);
         !self.output[b.index()]
             && of.first() == Some(&k)
-            && (of[1..].iter()).all(|&i| !p.kernels[i].writes().contains(&b))
+            && (of[1..].iter()).all(|&i| !p.kernels[i].writes_to(b))
     }
 }
 

@@ -377,7 +377,7 @@ fn put_back(p: &mut KernelProgram, states: &[BufferId]) {
             } else {
                 like(p, b, end - start)
             };
-            let written = run.iter().any(|u| p.kernels[u.0].writes().contains(&b));
+            let written = run.iter().any(|u| p.kernels[u.0].writes_to(b));
             for &(k, _) in run.iter() {
                 let k = Arc::make_mut(&mut p.kernels[k]);
                 shift(k, b, start);

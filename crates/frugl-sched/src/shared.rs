@@ -170,7 +170,7 @@ fn logits_of(p: &mut KernelProgram, g: &Graph, i: usize) -> Option<Vec<Kernel>> 
     let times =
         matches!(of(second, store.value)?, Inst::Binary(BinaryOp::Mul, _, r) if r == by.acc);
     let b = store.access.buf;
-    let uses = |k: &Kernel| k.reads().contains(&b) || k.writes().contains(&b);
+    let uses = |k: &Kernel| k.reads_from(b) || k.writes_to(b);
     let users: Vec<usize> = (0..p.kernels.len())
         .filter(|&u| u != i && uses(&p.kernels[u]))
         .collect();
@@ -188,7 +188,7 @@ fn logits_of(p: &mut KernelProgram, g: &Graph, i: usize) -> Option<Vec<Kernel>> 
         && p.buffer(b).dtype == DType::F32
         && p.outputs.iter().all(|(_, o)| *o != b)
         && p.buffer(from.buf).dtype == DType::F32
-        && !k.reads().contains(&b);
+        && !k.reads_from(b);
     if users.is_empty() || !only || !users.iter().all(by_weights) {
         return None;
     }
