@@ -525,7 +525,7 @@ impl<'a> Writer<'a> {
             }
         }
         // The first size of every column is the batch.
-        if let Some((_, t)) = w.columns().next()
+        if let Some((_, t)) = w.train.columns().next()
             && let Some(Dim::Expr(e)) = dims(t).first()
             && let ExprKind::Name(n) = &e.kind
         {
@@ -596,10 +596,7 @@ impl<'a> Writer<'a> {
 
     /// The model that the program trains.
     fn trained(&self) -> Option<&'a str> {
-        self.train.clauses.iter().find_map(|c| match &c.kind {
-            ClauseKind::Model { name, .. } => Some(&*name.name),
-            _ => None,
-        })
+        self.train.model().map(|name| &*name.name)
     }
 
     /// Whether frugl ever builds `b`. It does not build the side of an `if`
@@ -1027,7 +1024,7 @@ impl<'a> Writer<'a> {
             read.insert("mask");
         }
         let mut types = Vec::new();
-        let columns = self.columns().map(|(name, t)| {
+        let columns = self.train.columns().map(|(name, t)| {
             let TypeKind::Tensor { dtype, .. } = &t.kind else {
                 unreachable!("a column is a tensor")
             };
@@ -1107,15 +1104,6 @@ impl<'a> Writer<'a> {
             _ => false,
         });
         mean_of(loss).filter(|_| lines)
-    }
-
-    /// The columns that the `batch` clause names, if there is one.
-    fn columns(&self) -> impl Iterator<Item = &'a (Ident, TypeExpr)> + use<'a> {
-        let list = self.train.clauses.iter().find_map(|c| match &c.kind {
-            ClauseKind::Batch(list) => Some(&list[..]),
-            _ => None,
-        });
-        list.unwrap_or_default().iter()
     }
 
     /// The rows and the tokens of the batch that `f` gets from its caller.

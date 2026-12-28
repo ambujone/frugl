@@ -185,7 +185,7 @@ fn lowered<'a>(
                     if let ClauseKind::Loss(e) = &c.kind {
                         let mut r = Resolver::new(&cx, names.clone(), Vec::new());
                         r.models = trained(&cx, t).map(|m| (0, m)).into_iter().collect();
-                        r.loss = Some(columns(t));
+                        r.loss = Some(t.columns().map(|(n, _)| n.name.as_str()).collect());
                         r.expr(e, &mut errs);
                     }
                 }
@@ -268,24 +268,9 @@ fn lowered<'a>(
 
 /// The model that `t` trains.
 fn trained<'a>(cx: &Ctx<'a>, t: &TrainDecl) -> Option<&'a ModelDecl> {
-    let name = t.clauses.iter().find_map(|c| match &c.kind {
-        ClauseKind::Model { name, .. } => Some(&name.name),
-        _ => None,
-    })?;
+    let name = &t.model()?.name;
     let model = cx.models.iter().find(|m| m.decl.name.name == *name)?;
     Some(model.decl)
-}
-
-/// The columns that the `batch` clause of `t` names.
-fn columns(t: &TrainDecl) -> Vec<&str> {
-    (t.clauses.iter())
-        .filter_map(|c| match &c.kind {
-            ClauseKind::Batch(list) => Some(list),
-            _ => None,
-        })
-        .flatten()
-        .map(|(name, _)| name.name.as_str())
-        .collect()
 }
 
 /// Whether the signature of `f` gives every shape, so that it can be

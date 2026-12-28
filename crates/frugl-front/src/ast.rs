@@ -180,6 +180,25 @@ pub struct TrainDecl {
     pub clauses: Vec<Clause>,
 }
 
+impl TrainDecl {
+    /// The model that it trains.
+    pub fn model(&self) -> Option<&Ident> {
+        self.clauses.iter().find_map(|c| match &c.kind {
+            ClauseKind::Model { name, .. } => Some(name),
+            _ => None,
+        })
+    }
+
+    /// The columns that its `batch` clause names.
+    pub fn columns(&self) -> impl Iterator<Item = &(Ident, TypeExpr)> {
+        let lists = self.clauses.iter().filter_map(|c| match &c.kind {
+            ClauseKind::Batch(list) => Some(list),
+            _ => None,
+        });
+        lists.flatten()
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Clause {
     pub kind: ClauseKind,
