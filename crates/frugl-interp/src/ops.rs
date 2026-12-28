@@ -14,14 +14,6 @@ fn bool_of<F: Float>(b: bool) -> F {
     if b { F::ONE } else { F::ZERO }
 }
 
-/// Multi-index of flat position `flat` in a row-major tensor with `strides`.
-fn unravel(mut flat: usize, strides: &[usize], out: &mut [usize]) {
-    for (o, &s) in out.iter_mut().zip(strides) {
-        *o = flat / s;
-        flat %= s;
-    }
-}
-
 fn ravel(idx: &[usize], strides: &[usize]) -> usize {
     idx.iter().zip(strides).map(|(i, s)| i * s).sum()
 }
@@ -163,19 +155,14 @@ pub fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
             gather_by(a[0], &shape, ravel(start, &xs), &xs)
         }
         Op::Pad { start } => {
-            let mut out = Tensor::full(shape.clone(), F::ZERO);
-            let (os, xs) = (contiguous_strides(&shape), contiguous_strides(&a[0].shape));
-            let mut xi = vec![0; xs.len()];
-            for (f, &v) in a[0].data.iter().enumerate() {
-                unravel(f, &xs, &mut xi);
-                let o: usize = xi
-                    .iter()
-                    .zip(start)
-                    .zip(&os)
-                    .map(|((i, s), st)| (i + s) * st)
-                    .sum();
-                out.data[o] = v;
-            }
+            let os = contiguous_strides(&shape);
+            let mut out = Tensor::full(shape, F::ZERO);
+            let mut from = a[0].data.iter();
+            runs(&a[0].shape, ravel(start, &os), &os, |at, len, step| {
+                for (i, &v) in from.by_ref().take(len).enumerate() {
+                    out.data[at + i * step] = v;
+                }
+            });
             out
         }
         Op::Concat { axis } => {
@@ -253,44 +240,21 @@ pub fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
         }
         Op::DecayMul { reverse } => decay(a, false, *reverse),
         Op::DecaySolve { reverse } => decay(a, true, *reverse),
-        Op::Conv2d { stride } => {
-            let mut y = Tensor::full(shape, F::ZERO);
-            conv2d(
-                &a[0].shape,
-                &a[1].shape,
-                &y.shape.clone(),
-                *stride,
-                |x, w, o| {
-                    y.data[o] = y.data[o] + a[0].data[x] * a[1].data[w];
-                },
-            );
-            y
-        }
-        Op::Conv2dInputBwd { stride } => {
-            let mut dx = Tensor::full(shape, F::ZERO);
-            conv2d(
-                &dx.shape.clone(),
-                &a[1].shape,
-                &a[0].shape,
-                *stride,
-                |x, w, o| {
-                    dx.data[x] = dx.data[x] + a[0].data[o] * a[1].data[w];
-                },
-            );
-            dx
-        }
-        Op::Conv2dWeightBwd { stride } => {
-            let mut dw = Tensor::full(shape, F::ZERO);
-            conv2d(
-                &a[1].shape,
-                &dw.shape.clone(),
-                &a[0].shape,
-                *stride,
-                |x, w, o| {
-                    dw.data[w] = dw.data[w] + a[0].data[o] * a[1].data[x];
-                },
-            );
-            dw
+        Op::Conv2d { stride } | Op::Conv2dInputBwd { stride } | Op::Conv2dWeightBwd { stride } => {
+            let (p, q, stride) = (a[0], a[1], *stride);
+            let mut out = Tensor::full(shape.clone(), F::ZERO);
+            let mut add = |o: usize, i: usize, j: usize| {
+                out.data[o] = out.data[o] + p.data[i] * q.data[j];
+            };
+            let (p, q, out_shape) = (&p.shape, &q.shape, &shape);
+            match op {
+                Op::Conv2d { .. } => conv2d(p, q, out_shape, stride, |x, w, y| add(y, x, w)),
+                Op::Conv2dInputBwd { .. } => {
+                    conv2d(out_shape, q, p, stride, |x, w, y| add(x, y, w))
+                }
+                _ => conv2d(q, out_shape, p, stride, |x, w, y| add(w, y, x)),
+            }
+            out
         }
         Op::Gather { axis } => {
             let (t, idx) = (a[0], a[1]);
