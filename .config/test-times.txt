@@ -301,34 +301,34 @@
   3   4 frugl-train::resume int8_state_resumes
   8   9 frugl-train::resume lora_resumes_in_every_dtype_of_the_frozen_weights
   6   8 frugl-train::resume weights_stored_in_two_dtypes_keep_their_values
-  5   5 frugl-train::rewrites grads::d_conv2d
-  5   5 frugl-train::rewrites grads::d_many_readers
- 14  14 frugl-train::rewrites grads::d_pad
-  8   8 frugl-train::rewrites graphs::attention_in_one_kernel
- 78  78 frugl-train::rewrites graphs::compute_again
-  7   7 frugl-train::rewrites graphs::iota_in_its_readers
- 10  10 frugl-train::rewrites graphs::kernels_in_one_launch
- 18  18 frugl-train::rewrites graphs::kv_cache
- 49  49 frugl-train::rewrites graphs::rows_of_several_prompts
- 41  41 frugl-train::rewrites graphs::sums_in_two_levels
- 21  21 frugl-train::rewrites graphs::two_cards
- 15  15 frugl-train::rewrites graphs::update_of_the_sums
- 23  23 frugl-train::rewrites graphs::values_in_main_memory
- 26  26 frugl-train::rewrites graphs::weights_in_bf16
-  6   6 frugl-train::rewrites kernels::add_by_matmul
- 35  35 frugl-train::rewrites kernels::f16_operands
- 32  32 frugl-train::rewrites kernels::fuse_elementwise
- 11  11 frugl-train::rewrites kernels::fuse_softmax_gradient
- 33  33 frugl-train::rewrites kernels::join_matmuls
- 34  34 frugl-train::rewrites kernels::one_copy_for_two
- 17  17 frugl-train::rewrites kernels::put_in_place
- 12  12 frugl-train::rewrites kernels::scale_by_matmul
- 10  10 frugl-train::rewrites kernels::scan_by_column
- 10  10 frugl-train::rewrites kernels::scatter_by_matmul
- 16  16 frugl-train::rewrites kernels::scatter_by_place
- 11  11 frugl-train::rewrites kernels::softmax_keeps_exps
-  4   4 frugl-train::rewrites kernels::view_of_a_constant
- 18  18 frugl-train::rewrites kernels::view_reshape
+  5   5 frugl-rewrites::rewrites grads::d_conv2d
+  5   5 frugl-rewrites::rewrites grads::d_many_readers
+ 14  14 frugl-rewrites::rewrites grads::d_pad
+  8   8 frugl-rewrites::rewrites graphs::attention_in_one_kernel
+ 78  78 frugl-rewrites::rewrites graphs::compute_again
+  7   7 frugl-rewrites::rewrites graphs::iota_in_its_readers
+ 10  10 frugl-rewrites::rewrites graphs::kernels_in_one_launch
+ 18  18 frugl-rewrites::rewrites graphs::kv_cache
+ 49  49 frugl-rewrites::rewrites graphs::rows_of_several_prompts
+ 41  41 frugl-rewrites::rewrites graphs::sums_in_two_levels
+ 21  21 frugl-rewrites::rewrites graphs::two_cards
+ 15  15 frugl-rewrites::rewrites graphs::update_of_the_sums
+ 23  23 frugl-rewrites::rewrites graphs::values_in_main_memory
+ 26  26 frugl-rewrites::rewrites graphs::weights_in_bf16
+  6   6 frugl-rewrites::rewrites kernels::add_by_matmul
+ 35  35 frugl-rewrites::rewrites kernels::f16_operands
+ 32  32 frugl-rewrites::rewrites kernels::fuse_elementwise
+ 11  11 frugl-rewrites::rewrites kernels::fuse_softmax_gradient
+ 33  33 frugl-rewrites::rewrites kernels::join_matmuls
+ 34  34 frugl-rewrites::rewrites kernels::one_copy_for_two
+ 17  17 frugl-rewrites::rewrites kernels::put_in_place
+ 12  12 frugl-rewrites::rewrites kernels::scale_by_matmul
+ 10  10 frugl-rewrites::rewrites kernels::scan_by_column
+ 10  10 frugl-rewrites::rewrites kernels::scatter_by_matmul
+ 16  16 frugl-rewrites::rewrites kernels::scatter_by_place
+ 11  11 frugl-rewrites::rewrites kernels::softmax_keeps_exps
+  4   4 frugl-rewrites::rewrites kernels::view_of_a_constant
+ 18  18 frugl-rewrites::rewrites kernels::view_reshape
  11  11 frugl-train::sample bf16_weights_sample_as_f32_on_rounded_params
   3   4 frugl-train::sample c_short_prefill
  11   7 frugl-train::sample caches_move_between_one_row_and_several

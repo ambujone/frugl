@@ -118,7 +118,7 @@ for every input at that shape. Only the payload of a NaN, the spare bits in "not
 Try it in a clone of frugl:
 
 ```
-cargo test -p frugl-train --test rewrites fuse_elementwise -- --nocapture
+cargo test -p frugl-rewrites fuse_elementwise -- --nocapture
 ```
 
 ```

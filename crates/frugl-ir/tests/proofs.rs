@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// The rules that only tests of examples cover. A new rewrite does not belong
 /// here: write its proof in `proofs/prove.py`, or run it on unknown numbers in
-/// `crates/frugl-train/tests/rewrites`.
+/// `crates/frugl-rewrites/tests/rewrites`.
 const OPEN: [&str; 17] = [
     "state-in-8-bits",
     "attention-text",
@@ -234,7 +234,7 @@ fn listed() -> Listed {
     for name in open.iter().filter(|n| !OPEN.contains(n)) {
         wrong.push(format!(
             "the rule {name} has no proof: write one in proofs/prove.py or run it in \
-             crates/frugl-train/tests/rewrites"
+             crates/frugl-rewrites/tests/rewrites"
         ));
     }
     for name in OPEN.iter().filter(|n| !open.contains(n)) {

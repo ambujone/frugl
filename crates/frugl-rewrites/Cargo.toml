@@ -1,0 +1,29 @@
+[package]
+name = "frugl-rewrites"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+# Only a test: it runs numbers of its own, so Cargo.toml of the workspace
+# builds it with optimizations, which cargo does only for a whole package.
+[[test]]
+name = "rewrites"
+
+[dev-dependencies]
+frugl-autodiff.workspace = true
+frugl-codegen-cuda.workspace = true
+frugl-codegen-metal.workspace = true
+frugl-front.workspace = true
+frugl-interp.workspace = true
+frugl-ir.workspace = true
+frugl-plan.workspace = true
+frugl-sched.workspace = true
+frugl-train.workspace = true
+
+[lints]
+workspace = true
