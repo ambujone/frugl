@@ -642,6 +642,11 @@ options for serve:
                                otherwise 3/4 of this computer's memory,
                                with --backend metal at most the GPU's
                                largest buffer, or none)
+  --budget SIZE                as --memory, for the model alone: the
+                               weights, the KV cache and the models, as
+                               frugl plan --sample plans them, without
+                               the server. It picks the context but not
+                               how many requests run at once
   --rows N                     answer up to N requests at once, each in
                                a row of the model with its own KV cache,
                                as many as fit in the memory above
