@@ -13,7 +13,7 @@ crates/frugl-autodiff/src/emit.rs sum a7eb2500cd8485b7
 crates/frugl-autodiff/src/emit.rs un 1658906f110bf29e
 crates/frugl-autodiff/src/gather.rs count_of_batch 200335adccc16c94
 crates/frugl-autodiff/src/gather.rs counts 11b57b9b93362c42
-crates/frugl-autodiff/src/gather.rs divisor f38a027b86398bb4
+crates/frugl-autodiff/src/gather.rs divisor d0e79274a20e3f8f
 crates/frugl-autodiff/src/gather.rs gather 025a24d168c4854b
 crates/frugl-autodiff/src/gather.rs targets 4ed11c6d2569e173
 crates/frugl-autodiff/src/rules.rs binary bfc2e2d1579a91b8
@@ -29,8 +29,8 @@ crates/frugl-autodiff/src/rules.rs unary 7d59b06079f01033
 crates/frugl-autodiff/src/rules.rs unbroadcast 2117b558057931b4
 crates/frugl-autodiff/src/rules.rs vjp 23a94c818a324c4f
 crates/frugl-autodiff/src/rules.rs xent_bwd 93ce1012d9134f71
-crates/frugl-autodiff/src/split.rs split_params 8a6c025576688df5
-crates/frugl-autodiff/src/split.rs splittable fb7afbd88ba4d5bc
+crates/frugl-autodiff/src/split.rs split_params 8175385e3d0ad1b1
+crates/frugl-autodiff/src/split.rs splittable b44d4dc7f9956b16
 crates/frugl-codegen-c/src/emit.rs chunked 5cb7dd89eb81e4ac
 crates/frugl-codegen-c/src/emit.rs lanes e1514a3dbfd24293
 crates/frugl-codegen-c/src/emit.rs stops_at_limit d9016edc89929ce6
@@ -65,7 +65,7 @@ crates/frugl-codegen-metal/src/merge.rs elementwise 7c91425a00f697ae
 crates/frugl-codegen-metal/src/merge.rs merge 8dd8943e72c97ed3
 crates/frugl-codegen-metal/src/merge.rs rows 88665dbb47868655
 crates/frugl-codegen-wgsl/src/text.rs constant 72c697f7dcce0ada
-crates/frugl-front/src/lower.rs reduce 7bde0eb34abbf18a
+crates/frugl-front/src/lower.rs reduce 586ca271be7f2af8
 crates/frugl-kernels/src/loops.rs constant daf7e4168cfc8a0b
 crates/frugl-plan/src/inplace.rs copy_early 2f30f98da3457bb0
 crates/frugl-plan/src/inplace.rs copy_of eeef333d5a76a9c6
@@ -148,7 +148,7 @@ crates/frugl-sched/src/schedule.rs reshaped 0f604c5f179248b3
 crates/frugl-sched/src/schedule.rs stored ecdfa130fcd48ec9
 crates/frugl-sched/src/schedule.rs terms a86c05a2e0932b55
 crates/frugl-sched/src/schedule.rs walks_kept c2b297fe27a04d10
-crates/frugl-train/src/replies.rs counted bec03025ab4565fd
+crates/frugl-train/src/replies.rs counted b2d6e0c353caca40
 crates/frugl-train/src/replies.rs head dd9e21715ed5a334
 crates/frugl-train/src/replies.rs of_batch bc5272ec3622cb30
 crates/frugl-train/src/replies.rs positions 3416010bff7d382f
