@@ -269,7 +269,7 @@ impl Pattern {
                 _ => at += c.len_utf8(),
             }
         }
-        if from < at {
+        if from < text.len() {
             pieces.push(&text[from..]);
         }
         pieces
