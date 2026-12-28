@@ -602,13 +602,6 @@ struct Llama3Rope {
     old: f64,
 }
 
-/// What a config's `rope_type` asks for beyond plain RoPE.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Scaling {
-    Llama3(Llama3Rope),
-    Yarn(Yarn),
-}
-
 /// Checks what every program needs of `o`.
 fn check_size(o: &NewOptions) -> Result<(), String> {
     if o.batch == 0 || o.context == 0 {
@@ -1079,6 +1072,7 @@ fn read(j: &Json) -> Result<Config, String> {
         let (k, rope) = kinds::read(j, layers, default, pattern)?;
         (kinds, own) = (Some(k), Some(rope));
     }
+    // The fields of Llama 3's scaling or of YaRN.
     let rope_kind = |field: &str, v: &Json, theta: Option<f64>| {
         let kind = v.get("rope_type").or_else(|| v.get("type"));
         // transformers takes the first context of the whole config over the one in `v`.
@@ -1096,17 +1090,17 @@ fn read(j: &Json) -> Result<Config, String> {
             return Err(refused(&at, "is not 1"));
         }
         match kind.map(Json::as_str) {
-            None | Some(Some("default")) => Ok(None),
-            Some(Some("llama3")) => llama3_rope(field, v).map(|r| Some(Scaling::Llama3(r))),
+            None | Some(Some("default")) => Ok((None, None)),
+            Some(Some("llama3")) => llama3_rope(field, v).map(|r| (Some(r), None)),
             Some(Some("yarn")) => {
                 let theta = theta.filter(|t| *t > 1.0).unwrap_or(usual);
-                Yarn::read(field, v, head, theta).map(|y| Some(Scaling::Yarn(y)))
+                Yarn::read(field, v, head, theta).map(|y| (None, Some(y)))
             }
             Some(Some(k)) => Err(refused(&format!("{field}.rope_type"), &format!("is {k}"))),
             Some(None) => Err(refused(&format!("{field}.rope_type"), "is not a name")),
         }
     };
-    let mut scaling = None;
+    let mut scaling = (None, None);
     if let Some(p) = own.as_ref().or(j.get("rope_parameters")) {
         let Json::Obj(members) = p else {
             return Err(refused("rope_parameters", "is not an object"));
@@ -1209,14 +1203,8 @@ fn read(j: &Json) -> Result<Config, String> {
         moe,
         mixture,
         theta,
-        llama3: match scaling {
-            Some(Scaling::Llama3(r)) => Some(r),
-            _ => None,
-        },
-        yarn: match scaling {
-            Some(Scaling::Yarn(y)) => Some(y),
-            _ => None,
-        },
+        llama3: scaling.0,
+        yarn: scaling.1,
         kinds,
         eps,
         // transformers ties those of a SmolLM3 unless the config says not to.
