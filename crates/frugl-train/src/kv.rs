@@ -74,8 +74,10 @@
 //! An analysis checks this on the forward graph: it follows the row and
 //! position axes of `idx` through every op, and lets a sum run over
 //! positions only as the keys of an attention whose scores are causally
-//! masked before their softmax. A graph that does anything else gets no
-//! [`Kv`] and sampling runs the whole forward graph instead.
+//! masked before their softmax. Values computed from masked scores alone,
+//! such as which keys a sparse attention reads, may be summed over the keys
+//! and looked up there too. A graph that does anything else gets no [`Kv`]
+//! and sampling runs the whole forward graph instead.
 
 use crate::LOGITS;
 use crate::rows::Replies;
@@ -565,6 +567,9 @@ enum Key {
     Masked(Option<usize>),
     /// Exact zeros, from a softmax of masked values.
     Zero(Option<usize>),
+    /// Values that depend on no later token, computed from masked ones. They
+    /// may be summed over the keys and moved between them.
+    Fixed,
 }
 
 /// The nodes that the nodes `outs` depend on, and those nodes.
@@ -612,7 +617,7 @@ const NOT_ONE_ROW: &str = "gives logits that are not one row per position";
 /// After an elementwise op, masked or zero keys are just values.
 fn raw(x: Ax) -> Ax {
     match x {
-        Ax::Key(_) => Ax::Key(Key::Raw),
+        Ax::Key(Key::Masked(_) | Key::Zero(_)) => Ax::Key(Key::Fixed),
         x => x,
     }
 }
@@ -620,7 +625,10 @@ fn raw(x: Ax) -> Ax {
 fn join(x: Ax, y: Ax) -> Option<Ax> {
     match (x, y) {
         (Ax::Free, a) | (a, Ax::Free) => Some(raw(a)),
-        (Ax::Key(_), Ax::Key(_)) => Some(Ax::Key(Key::Raw)),
+        (Ax::Key(Key::Raw), Ax::Key(_)) | (Ax::Key(_), Ax::Key(Key::Raw)) => {
+            Some(Ax::Key(Key::Raw))
+        }
+        (Ax::Key(_), Ax::Key(_)) => Some(Ax::Key(Key::Fixed)),
         (a, b) => (a == b).then_some(a),
     }
 }
@@ -804,7 +812,8 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 out
             }
             Op::Reduce { axes, keep, .. } => {
-                if axes.iter().any(|&k| a(0)[k] != Ax::Free) {
+                let sums = |x: Ax| x == Ax::Free || matches!(raw(x), Ax::Key(Key::Fixed));
+                if axes.iter().any(|&k| !sums(a(0)[k])) {
                     return fail("sums over rows or positions");
                 }
                 let kept = a(0).iter().enumerate();
@@ -852,11 +861,13 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                 out
             }
             Op::Gather { axis } => {
-                if a(0)[*axis] != Ax::Free {
-                    return fail("looks up rows or positions");
-                }
                 let mut out = a(0)[..*axis].to_vec();
-                out.extend(a(1));
+                match raw(a(0)[*axis]) {
+                    Ax::Free => out.extend(a(1)),
+                    // Each query looks up the same keys.
+                    x @ Ax::Key(Key::Fixed) if a(1)[..] == [Ax::Free] => out.push(x),
+                    _ => return fail("looks up rows or positions"),
+                }
                 out.extend(&a(0)[axis + 1..]);
                 out
             }
@@ -905,7 +916,8 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
     let out = &ax[logits.index()];
     // A context of one token has no positions to tell apart.
     let places = out.contains(&Ax::Pos) || context == Some(1);
-    if out.contains(&Ax::Key(Key::Raw)) || out.contains(&Ax::Cut) || !places {
+    let keys = |x: &Ax| matches!(x, Ax::Key(Key::Raw | Key::Fixed));
+    if out.iter().any(keys) || out.contains(&Ax::Cut) || !places {
         return Err((logits, NOT_ONE_ROW.into()));
     }
     Ok(ax)
