@@ -23,17 +23,22 @@ How [step1_t4.py](step1_t4.py) measures them, written before its first run:
 
 - `frugl serve` runs with `--budget 13GiB --context 32768`. A T4 lets a program use
   14.56 GiB, so a budget near 15 GiB cannot run. Memory is the most that `nvidia-smi` shows
-  in use, with what CUDA keeps for itself.
+  in use, with what CUDA keeps for itself. All of a T4 is 15.0 GiB, so what misses this mark
+  is a server that does not start or runs out of memory.
 - The first prompt is a system prompt, 4 tools and Python files, at least 13,000 tokens as the
   reply counts them. The time is that from sending the request to the first piece of the
   streamed answer, on a server that has read nothing before.
 - The next request goes on with that conversation. It has the reply, which calls a tool, and
-  a result of about 400 tokens, 40 lines of code. The time is again that to the first piece.
+  a result of 19 lines of code, about 400 new tokens in all. The time is again that to the first piece.
   The reply is written by the script if the model calls no tool, so the prompt always has the
   same form.
-- A third request with a result of about 1,500 tokens is measured too. It has no mark.
+- The first request asks for a number that stands in one of the files, about a quarter into the
+  prompt. An answer without it means that the model reads long prompts wrongly, and then no
+  speed counts.
 - The first prompt decides first. If it misses, the script still measures the next request,
   which takes seconds, and then ends.
+- If both hold, a third request with a result of about 1,500 tokens is measured too. It has no
+  mark.
 
 ## Step 2, only if step 1 passes
 
