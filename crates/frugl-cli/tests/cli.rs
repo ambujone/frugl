@@ -12478,6 +12478,42 @@ fn two_labels(n: usize) -> String {
         .collect()
 }
 
+/// A label that somebody refused is a wrong one, so `--job labels` and `--job
+/// fields` leave it out as `--job answers` does.
+#[test]
+fn new_job_learns_no_refused_label() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-refused-{}", std::process::id()));
+    untrained_model(&dir);
+    let rows = two_labels(30).replace(",cat\n", ",cat,yes\n");
+    let rows = rows.replace(",dog\n", ",dog,yes\n");
+    let wrong: String = (0..9)
+        .map(|i| format!("cat number {i} sleeps,dog,no\n"))
+        .collect();
+    let csv = format!("text,label,accepted\n{rows}{wrong}");
+    for job in ["labels", "fields"] {
+        let args = [
+            "--job", job, "--label", "label", "--model", "model", "-o", job,
+        ];
+        let said = stdout(new_job(&dir, "d.csv", csv.as_bytes(), &args));
+        assert!(said.contains("Left out 9 rows (lines 62, 63, "), "{said}");
+        for (name, n) in [("train.jsonl", 48), ("val.jsonl", 12)] {
+            let rows = contents(&dir.join(job).join(name));
+            assert_eq!(rows.len(), n);
+            assert!(!rows.iter().any(|c| c[1].contains("sleeps")));
+        }
+    }
+    // The column can be what the model learns.
+    let args = ["--job", "labels", "--label", "accepted", "--model", "model"];
+    let said = stdout(new_job(
+        &dir,
+        "d.csv",
+        csv.as_bytes(),
+        &[&args[..], &["-o", "x"]].concat(),
+    ));
+    assert!(!said.contains("Left out"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The conversations of a file, each as its messages' contents.
 fn contents(path: &Path) -> Vec<Vec<String>> {
     let chats = frugl_train::read_chats(path).unwrap();

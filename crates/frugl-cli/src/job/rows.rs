@@ -5,7 +5,7 @@ use super::{Job, Options, file_arg, free};
 use crate::datafile::{
     self, INSIDE, LABELS, TEXTS, chat, chat_line, object, one_line, shared_system,
 };
-use crate::decided::{self, Decided};
+use crate::decided;
 use crate::table::{self, Bad, Over, Stop};
 use crate::xlsx::Sheet;
 use frugl_train::json::{Json, quote};
@@ -549,14 +549,11 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         Job::Fields => ("text", "fields"),
         Job::Answers | Job::Tiny => ("question", "answer"),
     };
-    let decided = match o.job {
-        Job::Answers | Job::Tiny => {
-            decided::decisions(&table.names, &table.rows, &[text], labels[0], |c| {
-                cell(c).unwrap_or_else(|| c.tojson())
-            })
-        }
-        Job::Labels | Job::Fields => Decided::No,
-    };
+    // The columns that the model reads or writes decide on nothing.
+    let mut used = vec![text];
+    used.extend(&labels[1..]);
+    let says = |c: &Json| cell(c).unwrap_or_else(|| c.tojson());
+    let decided = decided::decisions(&table.names, &table.rows, &used, labels[0], says);
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
         let mut problem = |what: String| bad.push(Bad { line: *line, what });
