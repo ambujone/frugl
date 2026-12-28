@@ -117,13 +117,14 @@ pub fn through_cache(p: &mut KernelProgram, addr: &mut Vec<u64>) -> Cache {
             let this = (pick, g.batch, first);
             if now != Some(this) {
                 let call = format!(
-                    "frugl_cuda_keep(m_, H_, cache_, {}, {matrices}, {slots}, {}, {}, {}, {first}, {}, {});",
+                    "frugl_cuda_keep(m_, H_, cache_, {}, {matrices}, {slots}, {}, {}, {}, {first}, {}, {}, {});",
                     tables.len(),
                     addr[pick.buf.index()] + 4 * pick.offset as u64,
                     pick.stride,
                     g.batch,
                     pick.bound,
-                    addr[slot.index()]
+                    addr[slot.index()],
+                    crate::gemv::sorts(g) as u8
                 );
                 cache.calls.push((i, call));
                 now = Some(this);

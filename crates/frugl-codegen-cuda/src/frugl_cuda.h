@@ -535,6 +535,10 @@ typedef struct {
     /* Which matrices of the tables in host memory the device holds, or NULL
      * if none. */
     struct frugl_cuda_cache *cache;
+    /* Always: */
+    /* The matrices that the next GEMM with a pick reads arrive in `parts`
+     * parts, matrix e in part part[e], or are there already if that is 0. */
+    int32_t *part, parts;
     /* Only with weights in host memory: */
 #if defined(FRUGL_CUDA_EMULATE)
     /* The copies that have started and do not count as done yet. */
@@ -736,10 +740,30 @@ static inline void frugl_cuda_start(frugl_cuda_model *m, int slot, size_t at, co
     m->copy[slot].bytes = bytes;
 }
 
+/* Starts several copies that arrive as one. frugl_cuda_part says when they
+ * run here. */
+static inline void frugl_cuda_depart(frugl_cuda_model *m, int slot)
+{
+    m->copy[slot].bytes = 0;
+}
+
+static inline void frugl_cuda_bring(frugl_cuda_model *m, size_t at, const uint8_t *src,
+                                    size_t bytes)
+{
+    memcpy(m->dev + at, src, bytes);
+}
+
+static inline void frugl_cuda_departed(frugl_cuda_model *m, int slot)
+{
+    (void)m;
+    (void)slot;
+}
+
 static inline void frugl_cuda_arrive(frugl_cuda_model *m, int slot)
 {
 #if defined(FRUGL_CUDA_REVERSE)
-    memcpy(m->dev + m->copy[slot].at, m->copy[slot].src, m->copy[slot].bytes);
+    if (m->copy[slot].bytes)
+        memcpy(m->dev + m->copy[slot].at, m->copy[slot].src, m->copy[slot].bytes);
 #endif
     m->copy[slot].bytes = 0;
 }
@@ -900,26 +924,53 @@ static inline cudaError_t frugl_cuda_after(frugl_cuda_model *m, cudaStream_t *st
     return e;
 }
 
-/* Starts a copy of `bytes` at src in host memory to the arena at `at`. It
- * waits for the kernels launched before it, which may use that memory, and
- * those launched after it do not wait for it until frugl_cuda_arrive(). */
-static inline void frugl_cuda_start(frugl_cuda_model *m, int slot, size_t at, const uint8_t *src,
-                                    size_t bytes)
+/* Starts several copies that arrive as one: first this, then
+ * frugl_cuda_bring() for each and frugl_cuda_departed(). They wait for the
+ * kernels launched before this, which may use that memory, and those launched
+ * after it do not wait for them until frugl_cuda_arrive(). */
+static inline void frugl_cuda_depart(frugl_cuda_model *m, int slot)
 {
     cudaError_t e;
     if (m->err != FRUGL_OK)
         return;
     e = frugl_cuda_after(m, &m->copies, &m->arrived[slot]);
-    if (e == cudaSuccess)
-#if defined(FRUGL_CUDA_DRIVER)
-        e = frugl_driver_to_device(m->dev + at, src, bytes, m->copies);
-#else
-        e = cudaMemcpyAsync(m->dev + at, src, bytes, cudaMemcpyHostToDevice, m->copies);
-#endif
-    if (e == cudaSuccess)
-        e = cudaEventRecord(m->arrived[slot], m->copies);
     if (e != cudaSuccess)
         frugl_cuda_fail(m, "copy to the GPU failed", cudaGetErrorString(e));
+}
+
+/* Copies `bytes` at src in host memory to the arena at `at`. */
+static inline void frugl_cuda_bring(frugl_cuda_model *m, size_t at, const uint8_t *src,
+                                    size_t bytes)
+{
+    cudaError_t e;
+    if (m->err != FRUGL_OK)
+        return;
+#if defined(FRUGL_CUDA_DRIVER)
+    e = frugl_driver_to_device(m->dev + at, src, bytes, m->copies);
+#else
+    e = cudaMemcpyAsync(m->dev + at, src, bytes, cudaMemcpyHostToDevice, m->copies);
+#endif
+    if (e != cudaSuccess)
+        frugl_cuda_fail(m, "copy to the GPU failed", cudaGetErrorString(e));
+}
+
+static inline void frugl_cuda_departed(frugl_cuda_model *m, int slot)
+{
+    cudaError_t e;
+    if (m->err != FRUGL_OK)
+        return;
+    e = cudaEventRecord(m->arrived[slot], m->copies);
+    if (e != cudaSuccess)
+        frugl_cuda_fail(m, "copy to the GPU failed", cudaGetErrorString(e));
+}
+
+/* One copy that arrives alone. */
+static inline void frugl_cuda_start(frugl_cuda_model *m, int slot, size_t at, const uint8_t *src,
+                                    size_t bytes)
+{
+    frugl_cuda_depart(m, slot);
+    frugl_cuda_bring(m, at, src, bytes);
+    frugl_cuda_departed(m, slot);
 }
 
 /* Starts a copy of `bytes` of the arena at `at` back to dst in host memory. No
@@ -1070,17 +1121,22 @@ typedef struct {
  * them all, which is no slot, comes before the newest and after the oldest.
  *
  * The calls of frugl_cuda_keep are counted. when[s] is the last one that used
- * slot s and last[f] the last one of the layer whose first matrix is f, or 0. */
+ * slot s and last[f] the last one of the layer whose first matrix is f, or 0.
+ * part[s] is the part of the copies that fills slot s, see frugl_cuda_model. */
 typedef struct frugl_cuda_cache {
-    int32_t *slot, *holds, *newer, *older;
+    int32_t *slot, *holds, *newer, *older, *part;
     uint32_t *when, *last, calls;
+    /* The host arena and the tables that the matrices come from. */
+    const uint8_t *H;
+    const frugl_cuda_table *table;
+    int tables;
 } frugl_cuda_cache;
 
 static inline frugl_cuda_cache *frugl_cuda_cache_new(int32_t matrices, int32_t slots)
 {
     size_t n = (size_t)slots + 1, i;
     frugl_cuda_cache *c = (frugl_cuda_cache *)malloc(
-        sizeof *c + (2 * (size_t)matrices + 4 * n) * sizeof(int32_t));
+        sizeof *c + (2 * (size_t)matrices + 5 * n) * sizeof(int32_t));
     if (!c)
         return NULL;
     c->calls = 0;
@@ -1090,6 +1146,7 @@ static inline frugl_cuda_cache *frugl_cuda_cache_new(int32_t matrices, int32_t s
     c->older = c->newer + n;
     c->when = (uint32_t *)(c->older + n);
     c->last = c->when + n;
+    c->part = (int32_t *)(c->last + matrices);
     memset(c->slot, -1, ((size_t)matrices + n) * sizeof(int32_t));
     memset(c->when, 0, ((size_t)matrices + n) * sizeof(uint32_t));
     for (i = 0; i < n; i++) {
@@ -1130,21 +1187,87 @@ static inline int32_t frugl_cuda_slot(const frugl_cuda_cache *c, int32_t slots, 
     return *at;
 }
 
+/* Copies the codes and the scales of the matrix that slot s holds, next to the
+ * kernels. */
+static inline void frugl_cuda_fill(frugl_cuda_model *m, int32_t s)
+{
+    const frugl_cuda_cache *c = m->cache;
+    size_t i = (size_t)c->holds[s];
+    int t;
+    for (t = 0; t < c->tables; t++) {
+        const frugl_cuda_table *x = c->table + t;
+        frugl_cuda_bring(m, x->to + (size_t)s * x->codes, c->H + x->from + i * x->codes, x->codes);
+        if (x->scales)
+            frugl_cuda_bring(m, x->to_scales + (size_t)s * x->scales,
+                             c->H + x->from_scales + i * x->scales, x->scales);
+    }
+}
+
+#if defined(FRUGL_CUDA_REVERSE)
+/* Fills slot s with NaNs until its copy has arrived. */
+static inline void frugl_cuda_empty(frugl_cuda_model *m, int32_t s)
+{
+    int t;
+    for (t = 0; t < m->cache->tables; t++) {
+        const frugl_cuda_table *x = m->cache->table + t;
+        memset(m->dev + x->to + (size_t)s * x->codes, 0xFF, x->codes);
+        memset(m->dev + x->to_scales + (size_t)s * x->scales, 0xFF, x->scales);
+    }
+}
+#endif
+
+/* Starts the copies for the `n` slots at `fill` as part `part` of a call. No
+ * kernel uses these slots before frugl_cuda_came(). */
+static inline void frugl_cuda_part(frugl_cuda_model *m, const int32_t *fill, int32_t n,
+                                   int32_t part)
+{
+    int32_t j;
+    frugl_cuda_depart(m, part - 1);
+    for (j = 0; j < n; j++) {
+        m->part[fill[j]] = part;
+#if defined(FRUGL_CUDA_REVERSE)
+        frugl_cuda_empty(m, fill[j]);
+#else
+        frugl_cuda_fill(m, fill[j]);
+#endif
+    }
+    frugl_cuda_departed(m, part - 1);
+}
+
+/* Makes the kernels launched from here on wait for part `part` of the copies
+ * of the last frugl_cuda_keep(). With FRUGL_CUDA_REVERSE they run only now. */
+static inline void frugl_cuda_came(frugl_cuda_model *m, int32_t slots, int32_t part)
+{
+#if defined(FRUGL_CUDA_REVERSE)
+    int32_t s;
+    for (s = 0; s < slots; s++)
+        if (m->part[s] == part)
+            frugl_cuda_fill(m, s);
+#endif
+    (void)slots;
+    frugl_cuda_arrive(m, part - 1);
+}
+
 /* Brings the matrices that the next GEMMs pick to the device and stores the
  * slot of each at `to`. Batch p picks matrix `first` plus the i32 at `at` +
  * p * `stride`, which has to be below `bound`. One out of range sets the step
  * status, as it does in a kernel. The matrices held already count as used
  * before any other gives up its slot, so with a slot for each pick none of
- * them does. */
+ * them does.
+ *
+ * The copies run next to the kernels. With `soon` the next GEMM waits for each
+ * part of them with frugl_cuda_came() and starts with the matrices that were
+ * there. Else all kernels after this wait for them. */
 static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
                                    const frugl_cuda_table *table, int tables, int32_t matrices,
                                    int32_t slots, size_t at, size_t stride, size_t batch,
-                                   int32_t first, int32_t bound, size_t to)
+                                   int32_t first, int32_t bound, size_t to, int soon)
 {
     size_t span = (batch - 1) * stride + 1, p;
-    int32_t *pick = (int32_t *)malloc((span + batch) * sizeof(int32_t)), *slot = pick + span;
-    int status = FRUGL_OK, t;
-    int32_t top = slots;
+    int32_t *pick = (int32_t *)malloc((span + 2 * batch) * sizeof(int32_t));
+    int32_t *slot = pick + span, *fill = slot + batch;
+    int status = FRUGL_OK;
+    int32_t top = slots, n = 0, i, part;
     uint32_t before;
     frugl_cuda_cache *c;
     if (!m->cache)
@@ -1160,10 +1283,13 @@ static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
         free(pick);
         return;
     }
+    c->H = H;
+    c->table = table;
+    c->tables = tables;
     before = c->last[first];
     c->last[first] = ++c->calls;
     for (p = 0; p < batch; p++) {
-        int32_t i = pick[p * stride];
+        i = pick[p * stride];
         if (i < 0 || i >= bound) {
             status = FRUGL_ERR_INDEX;
             i = 0;
@@ -1173,7 +1299,7 @@ static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
             frugl_cuda_use(c, slots, c->slot[first + i]);
     }
     for (p = 0; p < batch; p++) {
-        int32_t i = slot[p], s = c->slot[i];
+        int32_t s = c->slot[i = slot[p]];
         if (s < 0) {
             s = frugl_cuda_slot(c, slots, before, &top);
             if (c->holds[s] >= 0)
@@ -1181,16 +1307,22 @@ static inline void frugl_cuda_keep(frugl_cuda_model *m, const uint8_t *H,
             c->holds[s] = i;
             c->slot[i] = s;
             frugl_cuda_use(c, slots, s);
-            for (t = 0; t < tables; t++) {
-                const frugl_cuda_table *x = table + t;
-                frugl_cuda_upload(m, x->to + (size_t)s * x->codes,
-                                  H + x->from + (size_t)i * x->codes, x->codes);
-                if (x->scales)
-                    frugl_cuda_upload(m, x->to_scales + (size_t)s * x->scales,
-                                      H + x->from_scales + (size_t)i * x->scales, x->scales);
-            }
+            fill[n++] = s;
         }
         slot[p] = s;
+    }
+    m->part = c->part;
+    memset(m->part, 0, (size_t)slots * sizeof(int32_t));
+    m->parts = n < FRUGL_CUDA_COPIES ? n : FRUGL_CUDA_COPIES;
+    for (part = 1, i = 0; part <= m->parts; part++) {
+        int32_t end = (int32_t)((long)n * part / m->parts);
+        frugl_cuda_part(m, fill + i, end - i, part);
+        i = end;
+    }
+    if (!soon) {
+        for (part = 1; part <= m->parts; part++)
+            frugl_cuda_came(m, slots, part);
+        m->parts = 0;
     }
     frugl_cuda_upload(m, to, slot, batch * sizeof(int32_t));
     if (status != FRUGL_OK)
@@ -1796,6 +1928,26 @@ FRUGL_CUDA_KERNEL void frugl_cuda_unsort_k(const float *v, const int32_t *order,
 }
 
 #if !defined(FRUGL_KERNELS_ONLY)
+/* The GEMM of rows i to i + mm of the sorted A at sa, of k values each, with
+ * the matrix at value `first` of B, to c. */
+static inline void frugl_cuda_product(frugl_cuda_model *m, int half, int q, int tb, int mm, int n,
+                                      int k, float alpha, const float *sa, int i, const uint8_t *b,
+                                      const uint16_t *s, long first, int ldb, float *w,
+                                      const frugl_cuda_factors *f, float *c)
+{
+    const void *a = half ? (const void *)((const uint16_t *)sa + (long)i * k)
+                         : (const void *)(sa + (long)i * k);
+    if (q != (half ? 4 : 3))
+        frugl_cuda_slices(m, half, q, 0, tb, mm, n, k, alpha, a, k, b, s, first, ldb, w, f, 0.0f,
+                          c, n);
+    else if (half)
+        frugl_cuda_hgemm(m, 0, tb, mm, n, k, &f->alpha, (const uint16_t *)a, k,
+                         (const uint16_t *)b + first, ldb, &f->beta, c, n);
+    else
+        frugl_cuda_sgemm(m, 0, tb, mm, n, k, alpha, (const float *)a, k,
+                         (const float *)b + first, ldb, 0.0f, c, n);
+}
+
 /* A GEMM of `batch` batches of `mm` rows each, whose batch p multiplies by
  * matrix idx[p * stride] of the `bound` ones at b, `sb` values apart: the
  * experts of a mixture that each token picked. B is as frugl_cuda_narrow_at
@@ -1827,7 +1979,8 @@ static inline void frugl_cuda_gemm_picked(frugl_cuda_model *m, int half, int q, 
     int32_t *at = (int32_t *)(sc + cf), *picks, *order, *ends;
     frugl_cuda_factors *f = (frugl_cuda_factors *)(at + rows);
     unsigned na = (unsigned)(rows * (size_t)k), nc = (unsigned)cf;
-    int bad = 0, e, i, p;
+    int bad = 0, e, i, p, part, parts = m->parts;
+    m->parts = 0;
     if (!w)
         return;
     picks = (int32_t *)malloc((held + rows + (size_t)bound + 1) * sizeof(int32_t));
@@ -1866,21 +2019,16 @@ static inline void frugl_cuda_gemm_picked(frugl_cuda_model *m, int half, int q, 
     FRUGL_LAUNCH(m, frugl_cuda_sort_k, (na + 255) / 256, 256, 1,
                  (half, pa, lda, at, (unsigned)rows, (unsigned)k, f, sa));
     frugl_cuda_check(m);
-    for (e = 0, i = 0; e < bound; i = ends[e++]) {
-        const void *ea = half ? (void *)((uint16_t *)sa + (long)i * k) : (void *)(sa + (long)i * k);
-        float *ec = sc + (long)i * n;
-        int nr = ends[e] - i;
-        if (nr == 0)
-            continue;
-        if (lies && half)
-            frugl_cuda_hgemm(m, 0, tb, nr, n, k, &f->alpha, (const uint16_t *)ea, k,
-                             (const uint16_t *)pb + e * sb, ldb, &f->beta, ec, n);
-        else if (lies)
-            frugl_cuda_sgemm(m, 0, tb, nr, n, k, alpha, (const float *)ea, k,
-                             (const float *)pb + e * sb, ldb, 0.0f, ec, n);
-        else
-            frugl_cuda_slices(m, half, q, 0, tb, nr, n, k, alpha, ea, k, pb, ps, e * sb, ldb, w, f,
-                              0.0f, ec, n);
+    /* The matrices that are there go first, while the others arrive. */
+    for (part = 0; part <= parts; part++) {
+        /* Only with a cache of experts: */
+        if (part > 0)
+            frugl_cuda_came(m, bound, part);
+        /* Always: */
+        for (e = 0, i = 0; e < bound; i = ends[e++])
+            if (ends[e] > i && (parts ? m->part[e] : 0) == part)
+                frugl_cuda_product(m, half, q, tb, ends[e] - i, n, k, alpha, sa, i, pb, ps,
+                                   e * sb, ldb, w, f, sc + (long)i * n);
     }
     FRUGL_LAUNCH(m, frugl_cuda_unsort_k, (nc + 255) / 256, 256, 1,
                  (sc, at, (unsigned)rows, (unsigned)n, (float *)(m->dev + c), ldc));

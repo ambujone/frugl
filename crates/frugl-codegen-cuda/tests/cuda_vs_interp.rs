@@ -2829,7 +2829,7 @@ static int copies(int slots, int picks)
                     n += !m.cache || m.cache->slot[l * EXPERTS + at[i]] < 0;
             }
             frugl_cuda_keep(&m, host, &table, 1, ALL, slots, 0, 1, (size_t)picks, l * EXPERTS,
-                            EXPERTS, 32);
+                            EXPERTS, 32, 0);
             for (i = 0; i < picks; i++)
                 if (memcmp(dev + 64 + ((int32_t *)(dev + 32))[i] * BYTES,
                            host + (l * EXPERTS + at[i]) * BYTES, BYTES))
