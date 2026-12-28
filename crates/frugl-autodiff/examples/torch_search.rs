@@ -82,15 +82,19 @@ fn run(case: &str) -> Result<String, String> {
     // equal, or one that it divides by or takes a root of is almost 0, so
     // that rounding decides.
     let zero = |x: NodeId| vals[x.index()].data.iter().any(|&x| almost(x, 0.0));
+    let whole = |x: NodeId| {
+        let mut values = vals[x.index()].data.iter();
+        values.any(|&x| almost(x, x.round()))
+    };
     let close = g.nodes.iter().any(|n| match (&n.op, &n.args[..]) {
         (Op::Binary(b), &[x, y]) if b.is_comparison() => {
             let (x, y) = (&vals[x.index()].data, &vals[y.index()].data);
             x.iter().zip(y).any(|(x, y)| almost(*x, *y))
         }
-        (Op::Cast, &[x]) if n.ty.dtype.is_int() => {
-            vals[x.index()].data.iter().any(|&x| almost(x, x.round()))
-        }
-        (Op::Binary(BinaryOp::Div), &[_, x]) | (Op::Binary(BinaryOp::Pow), &[x, _]) => zero(x),
+        (Op::Cast, &[x]) if n.ty.dtype.is_int() => whole(x),
+        (Op::Binary(BinaryOp::Div), &[_, x]) => zero(x),
+        // A negative number has a power only if the exponent is whole.
+        (Op::Binary(BinaryOp::Pow), &[x, y]) => zero(x) || whole(y),
         (Op::Unary(UnaryOp::Sqrt | UnaryOp::Rsqrt | UnaryOp::Recip | UnaryOp::Log), &[x]) => {
             zero(x)
         }
