@@ -489,22 +489,6 @@ impl Config {
         (mine.clone().map(|a| a.1).collect(), mine.map(|a| a.2).sum())
     }
 
-    /// The runs of layers of one kind, each with whether they have full
-    /// attention, the first layer, the one after the last and how many
-    /// layers of the other kind come before.
-    fn runs(&self) -> Vec<(bool, usize, usize, usize)> {
-        let mut runs = Vec::new();
-        let mut l = 0;
-        while l < self.full.len() {
-            let kind = self.full[l];
-            let n = self.full[l..].iter().take_while(|&&f| f == kind).count();
-            let others = self.full[..l].iter().filter(|&&f| f != kind).count();
-            runs.push((kind, l, l + n, others));
-            l += n;
-        }
-        runs
-    }
-
     /// The layers with full attention, or the others, as a list of indices
     /// for a tensor's name.
     fn layers(&self, full: bool) -> String {
@@ -1021,8 +1005,11 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
         },
     );
     let grams = c.streams.as_ref().map(|s| s.layer);
-    for (full, a, b, others) in c.runs() {
-        let i = match others {
+    // One loop for each run of layers of one kind.
+    let mut a = 0;
+    for run in c.full.chunk_by(|x, y| x == y) {
+        let (full, b) = (run[0], a + run.len());
+        let i = match c.full[..a].iter().filter(|&&f| f != full).count() {
             0 => "l".to_string(),
             n => format!("l - {n}"),
         };
@@ -1041,6 +1028,7 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
                 }
             }
         };
+        a = b;
     }
     let head = head_term(c.tied);
     let last = match c.streams {
