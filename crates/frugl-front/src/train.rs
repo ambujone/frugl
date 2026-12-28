@@ -919,6 +919,13 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 }
             }
             let dtype = storage_of(a)?;
+            if dtype == DType::Ternary {
+                // What trains leaves its three values, also where the trained model
+                // stores all params in this type.
+                let mut params = lw.g.params.iter_mut();
+                (params.by_ref().filter(|p| !frozen.contains(&p.name)))
+                    .for_each(|p| p.exact = true);
+            }
             let src = lw.cx.src;
             let told = |last: &Ident| {
                 let rest = src.get(last.span.hi as usize..).unwrap_or("");
