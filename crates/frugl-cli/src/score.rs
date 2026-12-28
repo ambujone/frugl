@@ -1107,10 +1107,7 @@ fn read_questions(
         );
     }
     if let Some(left) = left {
-        eprintln!(
-            "note: {} has {left}, so the score leaves them out",
-            path.display()
-        );
+        eprintln!("note: {} has {left}", path.display());
     }
     Ok(chats)
 }

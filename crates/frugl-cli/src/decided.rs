@@ -110,13 +110,15 @@ impl Decided {
 
 /// Which answers of `rows`, in the column `answer`, were accepted. Rows are left
 /// out only if a column of [`DECISIONS`] or [`STATUS`] has no word but those known
-/// here. The columns `asks` are the question, so they decide on nothing. `text`
+/// here. The columns `asks` are the question, so they decide on nothing. Where the
+/// answers are `labels` or fields a column of [`STATUS`] often says what became of
+/// the thing in the text, such as an expense, so it only leaves a doubt. `text`
 /// gives that of a cell.
 pub fn decisions<T>(
     names: &[String],
     rows: &[(usize, Vec<T>)],
     asks: &[usize],
-    answer: usize,
+    (answer, labels): (usize, bool),
     text: impl Fn(&T) -> String,
 ) -> Decided {
     let word = |list: &[(&str, bool)], cell: &str| {
@@ -158,7 +160,7 @@ pub fn decisions<T>(
             Some(_) => known > 0 && !worse,
             None => STATUS.contains(&name.as_str()) && !yes.is_empty(),
         };
-        if sure && odd.is_none() {
+        if sure && odd.is_none() && (named.is_some() || !labels) {
             // Who only marks the refused ones leaves the good ones empty.
             if named == Some(false) && yes.is_empty() {
                 yes.extend(empty);
@@ -203,7 +205,7 @@ mod tests {
         };
         let names = ["question", "answer", name].map(String::from);
         let rows: Vec<_> = (0..12).map(row).collect();
-        match decisions(&names, &rows, &[0], 1, String::clone) {
+        match decisions(&names, &rows, &[0], (1, false), String::clone) {
             Decided::No => (None, false),
             Decided::Maybe { .. } => (None, true),
             Decided::By { yes, .. } => {
@@ -250,6 +252,18 @@ mod tests {
             let got = decided(name, ["a", "b"], &cells);
             assert_eq!(got, (None, doubt), "{name} {cells:?}");
         }
+        // The status of an expense says nothing of its category.
+        let status = ["question", "answer", "status"].map(String::from);
+        let row = |i: usize| {
+            (
+                i,
+                ["q", "a", ["approved", "rejected"][i % 2]].map(String::from),
+            )
+        };
+        let rows: Vec<_> = (0..12).map(row).map(|(i, r)| (i, r.to_vec())).collect();
+        let of = |labels| decisions(&status, &rows, &[0], (1, labels), String::clone);
+        assert!(matches!(of(false), Decided::By { .. }));
+        assert!(matches!(of(true), Decided::Maybe { odd: None, .. }));
         // The worse answer to a question of yes or no.
         let got = decided("rejected", ["Yes", "No"], &["No", "Yes"]);
         assert_eq!(got, (None, true));
