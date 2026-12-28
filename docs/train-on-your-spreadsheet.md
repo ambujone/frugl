@@ -61,9 +61,9 @@ which says `nobody` or `a person`. frugl also prints a report for whoever decide
 texts it answers alone, how many of those can be wrong at most and how many more it answers if you
 allow more. [How the promise works](guide.md#how-many-texts-can-it-answer-alone).
 
-## Make the next version better and see it
+## Make the next version and see if it is better
 
-**Every mistake that is gone and every new one, in one command.** Correct wrong labels in your file, add the
+**See which mistakes are gone and which are new, in one command.** Correct wrong labels in your file, add the
 rows that came in since and make the next version from the whole file:
 
 ```
@@ -87,6 +87,8 @@ The new version has 8 more right. That is more than luck.
   was learned is learned again. Of the new rows one in ten joins the test, picked by its text.
 - Without it a longer file is split again. Of 2,000 support tickets with 300 more 155 of the 200 test
   rows were rows that the first version had learned. With `--last` it was none of 227.
+- Correct the label and leave the text as it is, because frugl knows a row by its text. One with another text is a
+  new row.
 - Keep the names of the labels. The last version cannot give a label with a new name, so it would count as wrong.
 - Add all rows that you checked and not only the wrong ones. The model learns from both.
 - The next version after this one is `--last mail2 -o mail3`.
