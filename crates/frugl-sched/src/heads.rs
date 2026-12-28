@@ -13,7 +13,8 @@
 //!
 //! The matmuls that change depend on the values they multiply and not on the
 //! kernels around them, so a plan that computes a value again gets the same
-//! bits. The sums of the matmuls stay in f32.
+//! bits. The sums of the matmuls stay in f32, also one that a matmul goes on
+//! with.
 
 use crate::half::{GEMV_ROWS, copy, copy_scaled, factors, new_reg, temp};
 use crate::parts::PART;
@@ -28,6 +29,11 @@ use std::sync::Arc;
 /// It is half of [`F16_PRODUCTS`](crate::F16_PRODUCTS), since two or three
 /// matmuls read most of these values and each is rounded once.
 const PRODUCTS: usize = 1 << 26;
+
+/// The two values that matmul `n` multiplies.
+fn factors_of(n: &Node) -> &[NodeId] {
+    &n.args[..2]
+}
 
 /// The matmuls of a step in f16.
 pub(crate) struct Heads {
@@ -64,12 +70,16 @@ impl Heads {
                     wide[x] |= !softmax[x] || n.op != Op::SoftmaxBwd;
                 }
             }
+            for (n, _) in g.nodes.iter().zip(&matmul).filter(|(_, m)| **m) {
+                n.args[2..].iter().for_each(|sum| wide[value(sum)] = true);
+            }
             let fits = |a: &NodeId| match grad[&value(a)] {
                 // The parts of a larger one would each have a scale.
                 true => g.ty(*a).bytes() <= PART,
                 false => !wide[value(a)] || rounded(g, &g.nodes[source(g, &scales, *a)]),
             };
-            let next = (g.nodes.iter().zip(&matmul)).map(|(n, m)| *m && n.args.iter().all(fits));
+            let next =
+                (g.nodes.iter().zip(&matmul)).map(|(n, m)| *m && factors_of(n).iter().all(fits));
             let next: Vec<bool> = next.collect();
             if next == matmul {
                 break;
@@ -77,7 +87,9 @@ impl Heads {
             matmul = next;
         }
         let read = (g.nodes.iter().zip(&matmul)).filter(|(_, m)| **m);
-        let read = read.flat_map(|(n, _)| n.args.iter().map(value)).collect();
+        let read = read
+            .flat_map(|(n, _)| factors_of(n).iter().map(value))
+            .collect();
         Heads { matmul, read }
     }
 
@@ -105,7 +117,7 @@ fn candidates(g: &Graph) -> (Vec<bool>, Vec<Option<Scaled>>) {
                 .any(|a| soft[a] || g.nodes[a].op == Op::Softmax);
     }
     let large = |n: &Node| {
-        lora && large(g, &scales, n) && !n.args.iter().any(|a| soft[source(g, &scales, *a)])
+        lora && large(g, &scales, n) && !factors_of(n).iter().any(|a| soft[source(g, &scales, *a)])
     };
     (g.nodes.iter().map(large).collect(), scales)
 }
@@ -115,7 +127,7 @@ fn candidates(g: &Graph) -> (Vec<bool>, Vec<Option<Scaled>>) {
 pub(crate) fn operands(g: &Graph) -> Vec<usize> {
     let (matmul, scales) = candidates(g);
     let matmuls = (g.nodes.iter().zip(matmul)).filter(|(_, m)| *m);
-    let args = matmuls.flat_map(|(n, _)| &n.args);
+    let args = matmuls.flat_map(|(n, _)| factors_of(n));
     args.map(|a| source(g, &scales, *a)).collect()
 }
 
@@ -144,7 +156,7 @@ fn large(g: &Graph, scales: &[Option<Scaled>], n: &Node) -> bool {
         let shape = &g.ty(*a).shape;
         shape[..shape.len() - 2].iter().product::<usize>()
     };
-    let Op::MatMul { ta, .. } = n.op else {
+    let (Op::MatMul { ta, .. } | Op::MatMulAdd { ta, .. }) = n.op else {
         return false;
     };
     let shape = &g.ty(n.args[0]).shape;
@@ -156,7 +168,7 @@ fn large(g: &Graph, scales: &[Option<Scaled>], n: &Node) -> bool {
     };
     n.ty.shape[n.ty.rank() - 2] > GEMV_ROWS
         && n.ty.elems().saturating_mul(k) >= PRODUCTS
-        && n.args.iter().all(|a| batches(a) > 1 && made(a))
+        && factors_of(n).iter().all(|a| batches(a) > 1 && made(a))
 }
 
 /// Stores what the matmuls `heads` of `p` multiply in f16 and lets their GEMMs
