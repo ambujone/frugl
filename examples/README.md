@@ -87,6 +87,8 @@ server with 4 processor cores and no graphics card.</sub>
 
 **2.3% error against 4.3% of the grid operators' own forecasts.** A model of 124 KB forecasts the 20
 largest operators of the United States, hour by hour. Train it on a CPU or give it your own meters.
+The test uses corrected data and not what was public that morning. The hour of the operators' forecasts
+is not known. With their usual miss taken off they get 2.5% and win on the sum of all 20.
 
 ```sh
 python3 examples/grid/grid.py fetch
@@ -96,7 +98,8 @@ python3 examples/grid/grid.py tomorrow
 
 [Forecast your own demand](grid) or
 [make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html). The one for
-[30 countries of Europe](europe) misses 28% less than the grid operators and takes places in Africa and the Americas too.
+[30 countries of Europe](europe) misses 28% less than the grid operators under the same limits, with a thin lead over boosted trees. It
+takes places in Africa and the Americas too, where nobody has measured it.
 
 ## Fit a model in 324 bytes of RAM
 

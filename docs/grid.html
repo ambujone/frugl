@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Make tomorrow hotter and watch the power demand. | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/grid.html">
-<meta name="description" content="A model of 124 KB forecasts the power demand of the 20 largest US grid operators with 47% less error than their own forecasts. It runs in this page.">
+<meta name="description" content="Move a slider and see how the power demand of Texas, New York or France changes, hour by hour. The model has 124 KB and runs in this page.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/grid.html">
 <meta property="og:title" content="Make tomorrow hotter and watch the power demand.">
-<meta property="og:description" content="A model of 124 KB forecasts the power demand of the 20 largest US grid operators with 47% less error than their own forecasts. It runs in this page.">
+<meta property="og:description" content="Move a slider and see how the power demand of Texas, New York or France changes, hour by hour. The model has 124 KB and runs in this page.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
@@ -74,10 +74,11 @@
   <ul class="key" id="key"></ul>
   <details><summary>The numbers</summary><table id="table"></table></details>
 </div>
-<p class="muted">The seven days are the ones around the highest demand of each place in a year that the model never saw. Each forecast uses only what was known in the morning of the day before, at 7:00 in the United States and at 8:00 in Europe. The hours are in standard time.</p>
+<p class="muted">The seven days are the ones around the highest demand of each place in a year that the model never saw. Each forecast reads the demand up to 5:00 of the day before and the weather forecast that was public then. The hours are in standard time. The slider shows what the model learned from past weather. Nobody has tested it as an experiment.</p>
+<p class="muted">The limits of the comparison: the test uses demand data after later corrections and not what was public that morning. The hour at which the operators made their forecasts is not known. With their usual miss of the last 28 days taken off the US operators get 2.5% and win on the sum of all 20. In Europe the model gets 2.2% and the operators 3.1%. The operators win in 6 of the 30 countries and the lead over boosted trees is thin.</p>
 
 <h2>Train it on your own meters</h2>
-<p>The model is one readable program. You train it on a CPU, on the 20 grids or on a table of your own demand. The one for Europe takes places in Africa and much of the Americas too.</p>
+<p>The model is one readable program. You train it on a CPU, on the 20 grids or on a table of your own demand. The one for Europe takes places in Africa and much of the Americas too, where its error was not measured.</p>
 <pre><code>python3 examples/grid/grid.py fetch
 frugl train examples/grid/grid.frugl --save examples/grid/grid.safetensors
 python3 examples/grid/grid.py tomorrow</code></pre>
