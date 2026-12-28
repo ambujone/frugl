@@ -2,7 +2,7 @@
 //! before they meet a tensor.
 
 use crate::ast::BinOp;
-use frugl_ir::{DType, UnaryOp};
+use frugl_ir::{DType, UnaryOp, math};
 use std::fmt;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
@@ -66,14 +66,14 @@ pub fn fold_unary(op: UnaryOp, x: Num) -> Num {
         _ => Num::Float(match op {
             UnaryOp::Neg => -v,
             UnaryOp::Abs => v.abs(),
-            UnaryOp::Exp => v.exp(),
-            UnaryOp::Log => v.ln(),
+            UnaryOp::Exp => math::exp(v),
+            UnaryOp::Log => math::ln(v),
             UnaryOp::Sqrt => v.sqrt(),
             UnaryOp::Rsqrt => 1.0 / v.sqrt(),
             UnaryOp::Recip => 1.0 / v,
-            UnaryOp::Tanh => v.tanh(),
-            UnaryOp::Sin => v.sin(),
-            UnaryOp::Cos => v.cos(),
+            UnaryOp::Tanh => math::tanh(v),
+            UnaryOp::Sin => math::sin(v),
+            UnaryOp::Cos => math::cos(v),
         }),
     }
 }
@@ -131,7 +131,7 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
                 .ok()
                 .and_then(|y| x.checked_pow(y))
                 .ok_or_else(overflow)?),
-            BinOp::Pow => Float((x as f64).powf(y as f64)),
+            BinOp::Pow => Float(math::pow(x as f64, y as f64)),
             _ => return Err(not_numeric(op)),
         },
         _ if op == BinOp::Rem => {
@@ -144,7 +144,7 @@ pub fn fold_binary(op: BinOp, a: Num, b: Num, lhs: &str, rhs: &str) -> Result<Nu
                 BinOp::Sub => x - y,
                 BinOp::Mul => x * y,
                 BinOp::Div => x / y,
-                BinOp::Pow => x.powf(y),
+                BinOp::Pow => math::pow(x, y),
                 _ => return Err(not_numeric(op)),
             })
         }

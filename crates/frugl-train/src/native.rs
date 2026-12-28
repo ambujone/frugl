@@ -3478,9 +3478,7 @@ fn sources<'a>(
             compile.extend(vector_flags(cfg!(windows)));
         }
         compile.extend(frugl_codegen_c::LOOP_FLAGS);
-        if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-            compile.push(frugl_codegen_c::CHUNK_FLAG);
-        }
+        compile.push(frugl_codegen_c::CHUNK_FLAG);
         compile.extend(gemm_compile.iter().map(String::as_str));
         if shared_gemms {
             compile.push(GEMM_EXTERN_FLAG);

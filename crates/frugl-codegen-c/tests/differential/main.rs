@@ -495,7 +495,6 @@ fn threads(most: usize) -> usize {
 
 /// Random programs of fixed seeds.
 #[test]
-#[cfg_attr(windows, ignore = "`expf` of Rust and of the C compiler may differ")]
 fn random_programs() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
@@ -509,7 +508,6 @@ fn random_programs() {
 /// The loss of this program divides by the largest number of a batch, which
 /// `accumulate` refuses.
 #[test]
-#[cfg_attr(windows, ignore = "`expf` of Rust and of the C compiler may differ")]
 fn a_loss_that_accumulate_refuses_trains_on_one_batch() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
@@ -538,7 +536,6 @@ fn random_programs_for_a_time() {
 
 /// Sums and maxima of one product or of an input, of fixed seeds.
 #[test]
-#[cfg_attr(windows, ignore = "`expf` of Rust and of the C compiler may differ")]
 fn mixed_sums() {
     if !have_cc() {
         eprintln!("skipped, no `cc` found");

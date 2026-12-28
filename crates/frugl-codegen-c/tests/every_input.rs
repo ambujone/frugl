@@ -1,6 +1,6 @@
-//! What one f32 decides, checked for every f32: the conversions, exp and tanh
-//! of `frugl_rt.h` give the bits of the interpreter. It takes a minute on 4
-//! cores:
+//! What one f32 decides, checked for every f32: the conversions and the math
+//! functions of `frugl_rt.h` give the bits of the interpreter. It takes some
+//! minutes on 4 cores:
 //!
 //! ```text
 //! cargo test --release -p frugl-codegen-c --test every_input -- --ignored
@@ -25,7 +25,7 @@ const RUN: usize = 1 << 16;
 /// Each function of an f32 with what the interpreter gives. The C writes the
 /// results as f32: a number that is stored is loaded again.
 type Same = (&'static str, &'static str, fn(f32) -> f32);
-const SAME: [Same; 6] = [
+const SAME: [Same; 10] = [
     ("bf16", "frugl_bf16_load(frugl_bf16_store(x))", |x| {
         round_to(DType::BF16, x)
     }),
@@ -36,6 +36,10 @@ const SAME: [Same; 6] = [
     ("i32", "(float)frugl_f2i(x)", |x| round_to(DType::I32, x)),
     ("exp", "frugl_expf(x)", <f32 as Float>::exp),
     ("tanh", "frugl_tanhf(x)", tanh_f32),
+    ("log", "frugl_logf(x)", <f32 as Float>::ln),
+    ("sin", "frugl_sinf(x)", <f32 as Float>::sin),
+    ("cos", "frugl_cosf(x)", <f32 as Float>::cos),
+    ("root", "frugl_powf(x, 0.3f)", |x| Float::powf(x, 0.3)),
 ];
 
 type Fill = unsafe extern "C" fn(u32, *mut f32);

@@ -1,8 +1,8 @@
-# 124 of 141 rewrites, checked by machine
+# 126 of 143 rewrites, checked by machine
 
 A compiler takes shortcuts with your model: it skips work that cannot count,
-joins loops, moves values and writes the gradients. A machine checks 124 of the
-141 rewrites listed here beyond single examples: 82 as a model in a solver, 8 on
+joins loops, moves values and writes the gradients. A machine checks 126 of the
+143 rewrites listed here beyond single examples: 82 as a model in a solver, 10 on
 every input and 34 by running the compiler's own code on numbers that nobody
 knows, up to a size. Try the last:
 

@@ -338,34 +338,19 @@ fn native(dir: &Path, program: &Path, name: &str, load: &[&str]) -> Option<(Stri
     Some((losses, tensors[16..].to_vec()))
 }
 
-/// Fails unless the losses and the tensors of the browser's build and of the
-/// native one are close.
+/// Fails unless the losses that both print are the same and so are the bits of
+/// the tensors.
 fn compare(web: (&str, &[u8]), native: (&str, &[u8])) {
-    let number = |l: &str| l.split(' ').next_back().unwrap().parse::<f64>().unwrap();
-    let loss = (web.0.lines().zip(native.0.lines()))
-        .map(|(w, n)| (number(w) - number(n)).abs())
-        .fold(0.0, f64::max);
-    assert_eq!((web.0.lines().count(), native.0.lines().count()), (5, 5));
-    let floats = |bytes: &[u8]| -> Vec<f32> {
-        (bytes.as_chunks::<4>().0.iter())
-            .map(|b| f32::from_le_bytes(*b))
-            .collect()
-    };
-    let (w, n) = (floats(web.1), floats(native.1));
-    assert_eq!(w.len(), n.len());
-    let far = (w.iter().zip(&n)).map(|(a, b)| (a - b).abs());
-    let far = far.fold(0.0, f32::max);
-    let differ = w.iter().zip(&n).filter(|(a, b)| a != b).count();
-    println!(
-        "after 5 steps the losses are at most {loss:e} apart and {differ} of {} numbers \
-         differ, by at most {far:e}",
-        w.len()
-    );
-    assert!(loss < 1e-5 && far < 1e-4);
+    let number = |l: &str| l.split(' ').next_back().unwrap().parse::<f32>().unwrap();
+    let losses = |all: &str| all.lines().map(number).collect::<Vec<_>>();
+    assert_eq!(losses(web.0).len(), 5);
+    assert_eq!(losses(web.0), losses(native.0));
+    assert_eq!(web.1.len(), native.1.len());
+    let differ = (web.1.chunks(4).zip(native.1.chunks(4))).filter(|(a, b)| a != b);
+    assert_eq!(differ.count(), 0, "of {} numbers", web.1.len() / 4);
 }
 
-/// The plain build and the C step of `frugl build` compute the same sums in
-/// the same order. Only exp, log and the like differ, by the last bit.
+/// The plain build and the C step of `frugl build` give the same bits.
 #[test]
 fn the_browser_and_the_native_step_agree() {
     let dir = temp_dir();
@@ -447,45 +432,6 @@ fn the_browser_and_the_native_step_agree_on_a_fine_tune() {
     assert_eq!(kept, tensors[frozen]);
     let saved = std::fs::read(dir.0.join("plain.bytes")).unwrap();
     compare((&web, &saved), (&losses, &after));
-}
-
-/// The exp of the browser's build computes in floats, so that SIMD does
-/// four at a time. Against the C library in double precision it stays
-/// within 0.7 units in the last place and keeps the special values. This
-/// needs a C compiler and no other tool.
-#[test]
-fn exp_of_the_browser_is_close() {
-    if !have_cc() {
-        return;
-    }
-    let dir = temp_dir();
-    let libc = concat!(env!("CARGO_MANIFEST_DIR"), "/src/web/libc.h");
-    let wrap = format!(
-        "#include \"{}\"\nfloat web_expf(float x) {{ return expf(x); }}\n",
-        libc.replace('\\', "/")
-    );
-    std::fs::write(dir.0.join("libc.c"), wrap).unwrap();
-    let run = |c: &mut Command| {
-        let out = c.current_dir(&dir.0).output().unwrap();
-        assert!(out.status.success(), "{c:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let flags = ["-std=c99", "-O2", "-ffp-contract=off"];
-    run(Command::new(CC)
-        .args(flags)
-        .args(["-ffreestanding", "-c", "libc.c", "-o", "libc.o"]));
-    run(Command::new(CC)
-        .args(flags)
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web_libc.c"))
-        .args(["libc.o", "-o", "close", "-lm"]));
-    let out = run(&mut Command::new(dir.0.join("close")));
-    println!("{out}");
-    let words: Vec<&str> = out.split_whitespace().collect();
-    let number = |i: usize| words[i].parse::<f64>().unwrap();
-    // The worst error and the percent of results that are not the closest
-    // float.
-    assert_eq!((words[0], words[3]), ("exp", "ok"), "{out}");
-    assert!(number(1) < 0.7 && number(2) < 3.0, "{out}");
 }
 
 /// Programs that the target does not have yet and wrong options get an error

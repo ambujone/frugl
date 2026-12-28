@@ -1119,7 +1119,9 @@ pub(crate) fn write_values<'a>(
         let mut n = 0;
         values(i, &mut |piece| {
             n += piece.len();
-            (piece.iter()).try_for_each(|v| file.write_all(&v.to_le_bytes()).map_err(io))
+            // The NaN of an invalid operation has another sign on ARM than on x86.
+            let one = |v: &f32| if v.is_nan() { f32::NAN } else { *v };
+            (piece.iter()).try_for_each(|v| file.write_all(&one(v).to_le_bytes()).map_err(io))
         })?;
         if n != shape.iter().product::<usize>() {
             return Err(format!("internal error: `{name}` has {n} values"));

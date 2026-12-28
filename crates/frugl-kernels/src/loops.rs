@@ -1303,8 +1303,7 @@ impl Write {
     }
 }
 
-/// `to[i] = f(i)` for `n` values and a function of the C library, one at a
-/// time as it takes them.
+/// `to[i] = f(i)` for `n` values and a function with branches, one at a time.
 #[inline(always)]
 unsafe fn calls(to: *mut u32, n: usize, f: impl Fn(usize) -> f32) {
     for i in 0..n {
@@ -1360,13 +1359,13 @@ impl Op {
                     UnaryOp::Neg => map1(x, to, n, float!(|x| -x)),
                     UnaryOp::Abs => map1(x, to, n, float!(|x| x.abs())),
                     UnaryOp::Exp => map1(x, to, n, float!(|x| Float::exp(x))),
-                    UnaryOp::Log => calls(to, n, |i| value(x, i).ln()),
+                    UnaryOp::Log => map1(x, to, n, float!(|x| Float::ln(x))),
                     UnaryOp::Sqrt => map1(x, to, n, float!(|x| x.sqrt())),
                     UnaryOp::Rsqrt => map1(x, to, n, float!(|x| 1.0 / x.sqrt())),
                     UnaryOp::Recip => map1(x, to, n, float!(|x| 1.0 / x)),
                     UnaryOp::Tanh => map1(x, to, n, float!(|x| tanh(x))),
-                    UnaryOp::Sin => calls(to, n, |i| value(x, i).sin()),
-                    UnaryOp::Cos => calls(to, n, |i| value(x, i).cos()),
+                    UnaryOp::Sin => calls(to, n, |i| Float::sin(value(x, i))),
+                    UnaryOp::Cos => calls(to, n, |i| Float::cos(value(x, i))),
                 },
                 Code::Binary(op, int) => {
                     macro_rules! compare {

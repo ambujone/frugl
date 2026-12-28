@@ -1,5 +1,5 @@
 use crate::Tensor;
-use frugl_ir::{DType, Op, TensorType, bf16_bits};
+use frugl_ir::{DType, Op, TensorType, bf16_bits, math};
 use std::fmt::{Debug, Display};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -47,7 +47,7 @@ pub trait Float:
 }
 
 macro_rules! impl_float {
-    ($t:ty, $tanh:expr, $exp:expr) => {
+    ($t:ty, $exp:expr, $ln:expr, $tanh:expr, $sin:expr, $cos:expr, $pow:expr) => {
         impl Float for $t {
             const ZERO: Self = 0.0;
             const ONE: Self = 1.0;
@@ -63,7 +63,7 @@ macro_rules! impl_float {
                 $exp(self)
             }
             fn ln(self) -> Self {
-                <$t>::ln(self)
+                $ln(self)
             }
             fn sqrt(self) -> Self {
                 <$t>::sqrt(self)
@@ -72,10 +72,10 @@ macro_rules! impl_float {
                 $tanh(self)
             }
             fn sin(self) -> Self {
-                <$t>::sin(self)
+                $sin(self)
             }
             fn cos(self) -> Self {
-                <$t>::cos(self)
+                $cos(self)
             }
             fn abs(self) -> Self {
                 <$t>::abs(self)
@@ -86,7 +86,7 @@ macro_rules! impl_float {
                     2.0 => self * self,
                     1.0 => self,
                     -1.0 => 1.0 / self,
-                    _ => <$t>::powf(self, e),
+                    _ => $pow(self, e),
                 }
             }
             fn max(self, o: Self) -> Self {
@@ -113,18 +113,31 @@ macro_rules! impl_float {
     };
 }
 
-impl_float!(f32, tanh_f32, exp);
-
-/// The IR's exp in f32. `frugl_rt.h` uses frugl's own exp only where it was
-/// measured, on x86-64 Linux. Elsewhere both sides call the system's.
-#[inline]
-fn exp(x: f32) -> f32 {
-    match cfg!(all(target_arch = "x86_64", target_os = "linux")) {
-        true => exp_f32(x),
-        false => x.exp(),
-    }
+/// A function of f64 as one of f32: it rounds once.
+macro_rules! narrow {
+    ($f:path) => {
+        |x: f32| $f(f64::from(x)) as f32
+    };
 }
-impl_float!(f64, f64::tanh, f64::exp);
+
+impl_float!(
+    f32,
+    exp_f32,
+    narrow!(math::log),
+    tanh_f32,
+    narrow!(math::sin),
+    narrow!(math::cos),
+    math::powf
+);
+impl_float!(
+    f64,
+    math::exp,
+    math::ln,
+    math::tanh,
+    math::sin,
+    math::cos,
+    math::pow
+);
 
 /// The IR's tanh in f32, with the bits of `frugl_tanhf` in the C runtime,
 /// which explains the method. It is made of f32 multiplies, adds and one
@@ -156,7 +169,7 @@ pub fn tanh_f32(x: f32) -> f32 {
 /// `exp(x)` in f32 with the operations of `frugl_expf` in `frugl_rt.h` in
 /// the same order, so that the compiled step gives the same bits. Every
 /// result is within 1.03 ulp of the true value. `frugl_rt.h` says how it
-/// works. The interpreter uses it on x86-64 Linux, as the C does.
+/// works.
 #[inline]
 pub fn exp_f32(x: f32) -> f32 {
     // As written in C: a NaN compares false, so it leaves as -104.
