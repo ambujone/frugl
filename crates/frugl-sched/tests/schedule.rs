@@ -726,6 +726,35 @@ fn weights_are_unpacked_once_into_the_room_there_is() {
     }
 }
 
+/// A copy of a weight holds it with its LoRA update added, whose two GEMMs go
+/// away. They stay without room for the copy and where something else reads
+/// what the first of them computes.
+#[test]
+fn a_copy_of_a_weight_has_its_lora_update_added() {
+    let src = "param w: q4[2,64,32] = zeros\nparam a: f32[2,4,32] = zeros\n\
+        param b: f32[2,64,4] = zeros\ninput x: f32[9,32]\n%x = input(x) : f32[9,32]\n\
+        %w = param(w) : q4[2,64,32]\n%wf = cast(%w) : f32[2,64,32]\n\
+        %a = param(a) : f32[2,4,32]\n%b = param(b) : f32[2,64,4]\n\
+        %w1 = slice(%wf, start=[1,0,0], end=[2,64,32]) : f32[1,64,32]\n\
+        %a1 = slice(%a, start=[1,0,0], end=[2,4,32]) : f32[1,4,32]\n\
+        %b1 = slice(%b, start=[1,0,0], end=[2,64,4]) : f32[1,64,4]\n\
+        %wm = reshape(%w1) : f32[64,32]\n%am = reshape(%a1) : f32[4,32]\n\
+        %bm = reshape(%b1) : f32[64,4]\n%y = matmul(%x, %wm, tb) : f32[9,64]\n\
+        %t = matmul(%x, %am, tb) : f32[9,4]\n%u = matmul(%t, %bm, tb) : f32[9,64]\n\
+        %two = const(2.0) : f32[9,64]\n%s = mul(%u, %two) : f32[9,64]\n\
+        %z = add(%y, %s) : f32[9,64]\noutput z = %z\n";
+    let read = format!("{src}output t = %t\n");
+    // One matrix of the two that `w` holds.
+    let bytes = 2 * 64 * 32;
+    let cases = [(src, bytes, 1), (src, bytes - 1, 3), (&read, bytes, 3)];
+    for (src, room, left) in cases {
+        let mut p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+        assert_eq!(gemms(&p).len(), 3);
+        let taken = frugl_sched::unpack(&mut p, room, 64);
+        assert_eq!((taken == bytes, gemms(&p).len()), (room == bytes, left));
+    }
+}
+
 /// For CUDA a matmul that only an add reads, as it is or times a constant,
 /// adds its products to the other operand where a GEMM stored it. A CPU
 /// keeps the add, whose rounding the interpreter has, and so does Metal.

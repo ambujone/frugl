@@ -665,53 +665,190 @@ fn tops_in(p: &mut KernelProgram, w: usize, b: BufferId, name: &str) -> Option<B
     Some(tops)
 }
 
-/// Gives the weights that the large GEMMs of `p` unpack a copy in f16, as many
-/// as fit in `room` bytes. The weights stay in
+/// Gives the weights that the large GEMMs of `p` unpack a copy in f16, a
+/// matrix at a time and as many as fit in `room` bytes. The weights stay in
 /// their dtype too. A model that writes text runs for one token after another,
 /// so it unpacks them once and not for every token. Returns the bytes taken,
 /// each copy starting at a multiple of `align`.
 ///
+/// If a LoRA update adapts the matrix, the copy holds the weights with the
+/// update added and the two GEMMs of the update go away. They have few
+/// products but take a GPU as long to start as any other.
+///
 /// The program has to run with [`Target::Cuda`](crate::Target::Cuda) and GEMMs
-/// that round their operands to f16. A copy holds what such a GEMM unpacks, so
-/// it changes no result.
+/// that round their operands to f16. A copy without an update holds what such
+/// a GEMM unpacks, so it changes no result. One with an update rounds the sum,
+/// where the GEMMs of the update were in f32.
 pub fn unpack(p: &mut KernelProgram, room: u64, align: u64) -> u64 {
-    let mut copies: Vec<(BufferId, Option<BufferId>)> = Vec::new();
+    type Weights = (BufferId, [usize; 2], bool, Option<Update>);
+    let mut copies: Vec<(Weights, Option<BufferId>)> = Vec::new();
+    let mut gone = Vec::new();
     let mut taken = 0;
+    let uses = Uses::of(p);
     for i in 0..p.kernels.len() {
         let KernelBody::Gemm(g) = &p.kernels[i].body else {
             continue;
         };
-        let b = g.b.buf;
-        let Buffer {
-            name,
-            dtype,
-            elems,
-            kind,
-            origin,
-            ..
-        } = p.buffer(b).clone();
-        let narrow = dtype.is_quantized() || dtype == DType::BF16;
-        let on_gpu = kind == BufKind::Param && !p.host.contains(&b);
-        if !(narrow && on_gpu && g.m > GEMV_ROWS && g.pick.is_none()) {
+        let b = p.buffer(g.b.buf);
+        let narrow = b.dtype.is_quantized() || b.dtype == DType::BF16;
+        let on_gpu = b.kind == BufKind::Param && !p.host.contains(&g.b.buf);
+        if !(narrow && on_gpu && g.m > GEMV_ROWS && g.batch == 1 && g.pick.is_none()) {
             continue;
         }
-        let known = copies.iter().find(|c| c.0 == b).map(|c| c.1);
+        let g = g.clone();
+        let update = uses.update(p, i);
+        let (update, pair) = (update.as_ref().map(|u| u.0.clone()), update.map(|u| u.1));
+        let key = (g.b.buf, [g.b.offset, g.b.ld], g.tb, update);
+        let known = copies.iter().find(|c| c.0 == key).map(|c| c.1);
         let copy = known.unwrap_or_else(|| {
-            let bytes = DType::F16.bytes(elems).next_multiple_of(align);
+            let bytes = DType::F16.bytes(g.n * g.k).next_multiple_of(align);
             let copy = (taken + bytes <= room).then(|| {
                 taken += bytes;
-                kept_copy(p, b, &name, elems, &origin)
+                unpacked(p, &g, key.3.as_ref())
             });
-            copies.push((b, copy));
+            copies.push((key, copy));
             copy
         });
         if let Some(copy) = copy
             && let KernelBody::Gemm(g) = &mut p.kernel_mut(i).body
         {
             (g.b.buf, g.b.dtype) = (copy, DType::F16);
+            (g.b.offset, g.b.ld) = (0, if g.tb { g.k } else { g.n });
+            gone.extend(pair.into_iter().flatten());
         }
     }
+    let mut at = 0..;
+    p.kernels.retain(|_| !gone.contains(&at.next().unwrap()));
     taken
+}
+
+/// What a LoRA update adds to a weight matrix: `scale` times the product of
+/// two params, each with whether its GEMM transposes it.
+#[derive(Clone, PartialEq)]
+struct Update {
+    /// The part that the inputs are multiplied by first.
+    down: (Matrix, bool),
+    up: (Matrix, bool),
+    rank: usize,
+    scale: f32,
+}
+
+/// The kernels that read and write each buffer.
+struct Uses {
+    readers: Vec<Vec<usize>>,
+    writers: Vec<Vec<usize>>,
+}
+
+impl Uses {
+    fn of(p: &KernelProgram) -> Uses {
+        let mut u = Uses {
+            readers: vec![Vec::new(); p.buffers.len()],
+            writers: vec![Vec::new(); p.buffers.len()],
+        };
+        for (i, k) in p.kernels.iter().enumerate() {
+            k.reads().iter().for_each(|b| u.readers[b.index()].push(i));
+            k.writes().iter().for_each(|b| u.writers[b.index()].push(i));
+        }
+        u
+    }
+
+    /// The LoRA update of the matrix that GEMM `i` multiplies `x` by and the
+    /// two GEMMs that compute it: `t = x @ down` and `c += scale * t @ up`,
+    /// where `c` is what GEMM `i` computes and only they use `t`.
+    fn update(&self, p: &KernelProgram, i: usize) -> Option<(Update, [usize; 2])> {
+        let gemm = |k: usize| match &p.kernels[k].body {
+            KernelBody::Gemm(g) => Some(g),
+            _ => None,
+        };
+        let plain = |g: &Gemm| {
+            g.batch == 1 && g.pick.is_none() && g.factors.is_none() && g.limits().next().is_none()
+        };
+        let param = |m: &Matrix| {
+            let kept = p.buffer(m.buf).kind == BufKind::Param && !p.host.contains(&m.buf);
+            kept && m.dtype == DType::F32 && self.writers[m.buf.index()].is_empty()
+        };
+        // A single matrix has no use for its stride from batch to batch.
+        let at = |m: &Matrix| (m.buf, m.dtype, m.offset, m.ld);
+        let g = gemm(i).filter(|g| plain(g) && g.alpha == 1.0)?;
+        // The next kernel that touches `c` has to be the one that adds to it.
+        let touch = self.readers[g.c.buf.index()].iter();
+        let touch = touch.chain(&self.writers[g.c.buf.index()]);
+        let add = *touch.filter(|&&k| k > i).min()?;
+        let up = gemm(add)
+            .filter(|u| plain(u) && at(&u.c) == at(&g.c) && u.beta == 1.0 && param(&u.b))?;
+        let t = up.a.buf;
+        let (&[make], &[_]) = (&self.writers[t.index()][..], &self.readers[t.index()][..]) else {
+            return None;
+        };
+        let down = gemm(make).filter(|d| plain(d) && d.beta == 0.0 && param(&d.b))?;
+        let same_x = (at(&down.a), down.ta, down.m, down.k) == (at(&g.a), g.ta, g.m, g.k);
+        let sizes = (up.ta, up.m, up.n, up.k) == (false, g.m, g.n, down.n);
+        let whole = sizes && at(&up.a) == at(&down.c);
+        let between = i.min(make)..i.max(make);
+        let x_stays = !(self.writers[g.a.buf.index()].iter()).any(|w| between.contains(w));
+        let only_here = p.buffer(t).kind == BufKind::Temp && p.outputs.iter().all(|o| o.1 != t);
+        (same_x && whole && x_stays && only_here).then(|| {
+            let update = Update {
+                down: (down.b.clone(), down.tb),
+                up: (up.b.clone(), up.tb),
+                rank: up.k,
+                scale: down.alpha * up.alpha,
+            };
+            (update, [make, add])
+        })
+    }
+}
+
+/// A copy in f16 of the B of `g` with `update` added, stored in the order that
+/// `g` reads it in, and the kernel that makes it again.
+fn unpacked(p: &mut KernelProgram, g: &Gemm, update: Option<&Update>) -> BufferId {
+    let [_, [rows, cols]] = stored(g);
+    let Buffer { name, origin, .. } = p.buffer(g.b.buf).clone();
+    let buf = temp(
+        p,
+        format!("{name} in f16"),
+        DType::F16,
+        rows * cols,
+        &origin,
+    );
+    p.buffers[buf.index()].kind = BufKind::Copy;
+    let mut lb = Lb::default();
+    let sum = update.map(|u| {
+        // Element (k, r) of `down` and (r, n) of `up`, where (row, col) of B as
+        // stored is (n, k) if `g` transposes it.
+        lb.pass(vec![u.rank]);
+        let mut load = |(m, t): &(Matrix, bool), first: bool| {
+            let (outer, inner) = match first != *t {
+                true => (m.ld as isize, 1),
+                false => (1, m.ld as isize),
+            };
+            // `outer` steps along k for `down` and along n for `up`.
+            let strides = match first == g.tb {
+                true => vec![0, outer, inner],
+                false => vec![outer, 0, inner],
+            };
+            lb.def(
+                DType::F32,
+                Inst::Load(access(m.buf, m.offset as isize, strides)),
+            )
+        };
+        let (a, b) = (load(&u.down, true), load(&u.up, false));
+        let product = lb.bin(BinaryOp::Mul, a, b);
+        (lb.reduce(ReduceOp::Sum, product), u.scale)
+    });
+    lb.pass(vec![]);
+    let from = access(g.b.buf, g.b.offset as isize, vec![g.b.ld as isize, 1]);
+    let mut x = lb.def(DType::F32, Inst::Load(from));
+    if let Some((sum, scale)) = sum {
+        let scale = lb.def(DType::F32, Inst::Const(scale as f64));
+        let more = lb.bin(BinaryOp::Mul, scale, sum);
+        x = lb.bin(BinaryOp::Add, x, more);
+    }
+    fit(&mut lb, access(buf, 0, vec![cols as isize, 1]), x);
+    let label = format!("copy f32[{rows},{cols}] in f16");
+    p.refresh
+        .push(kernel(lb, vec![rows, cols], label, &origin).into());
+    buf
 }
 
 /// A copy of param `b` in f16 and the kernel that makes it again.

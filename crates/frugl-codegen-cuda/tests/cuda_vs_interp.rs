@@ -514,6 +514,62 @@ fn quantized_weights_in_f16() {
     check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16);
 }
 
+/// Weights in q4 with a LoRA update, unpacked to f16 with the update added:
+/// read transposed and as stored, with factors stored either way.
+#[test]
+fn quantized_weights_with_their_lora_update_in_f16() {
+    let src = "param w: q4[2,48,64] = normal(0.1)\n\
+               param a: f32[2,4,64] = normal(0.2)\n\
+               param b: f32[2,48,4] = normal(0.2)\n\
+               param c: f32[48,4] = normal(0.2)\n\
+               param d: f32[4,64] = normal(0.2)\n\
+               input x: f32[12,64]\n\
+               %x = input(x) : f32[12,64]\n\
+               %w = param(w) : q4[2,48,64]\n\
+               %wf = cast(%w) : f32[2,48,64]\n\
+               %a = param(a) : f32[2,4,64]\n\
+               %b = param(b) : f32[2,48,4]\n\
+               %c = param(c) : f32[48,4]\n\
+               %d = param(d) : f32[4,64]\n\
+               %w0 = slice(%wf, start=[0,0,0], end=[1,48,64]) : f32[1,48,64]\n\
+               %w1 = slice(%wf, start=[1,0,0], end=[2,48,64]) : f32[1,48,64]\n\
+               %a1 = slice(%a, start=[1,0,0], end=[2,4,64]) : f32[1,4,64]\n\
+               %b1 = slice(%b, start=[1,0,0], end=[2,48,4]) : f32[1,48,4]\n\
+               %v0 = reshape(%w0) : f32[48,64]\n\
+               %v1 = reshape(%w1) : f32[48,64]\n\
+               %am = reshape(%a1) : f32[4,64]\n\
+               %bm = reshape(%b1) : f32[48,4]\n\
+               %y = matmul(%x, %v1, tb) : f32[12,48]\n\
+               %t = matmul(%x, %am, tb) : f32[12,4]\n\
+               %u = matmul(%t, %bm, tb) : f32[12,48]\n\
+               %two = const(2.0) : f32[12,48]\n\
+               %s = mul(%u, %two) : f32[12,48]\n\
+               %z = add(%y, %s) : f32[12,48]\n\
+               %h = tanh(%z) : f32[12,48]\n\
+               %k = matmul(%h, %v0) : f32[12,64]\n\
+               %p = matmul(%h, %c) : f32[12,4]\n\
+               %q = matmul(%p, %d) : f32[12,64]\n\
+               %r = add(%k, %q) : f32[12,64]\n\
+               output z = %z\n\
+               output r = %r\n";
+    let g = text::parse(src).unwrap();
+    let mut p = schedule_for(&g, Target::Cuda).unwrap();
+    let bytes = 2 * 48 * 64;
+    assert_eq!(frugl_sched::unpack(&mut p, 1 << 20, 64), 2 * bytes);
+    let gemms = |k: &&Arc<Kernel>| matches!(k.body, KernelBody::Gemm(_));
+    assert_eq!(p.kernels.iter().filter(gemms).count(), 2);
+    let case = Case {
+        name: "lora_f16",
+        src,
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    let layout = Layout::no_reuse(&p);
+    check_program(case, &g, &p, &layout, ROUNDED_TOL, Widen::F16);
+}
+
 /// Weights stored in f16: matmuls that read them as B, transposed and as
 /// stored, and loops that read their values. cuBLAS reads them where they
 /// lie with A in f16, as a prompt is read and as a training step runs, and
