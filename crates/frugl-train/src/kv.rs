@@ -246,20 +246,12 @@ impl Kv {
             true => Some(build(Mode::Prefill(SHORT))?.0),
             false => None,
         };
+        let own = (!recurrent).then_some(&step.0);
         Ok(Kv {
             prefill: prefill.0,
-            greedy: match recurrent {
-                true => None,
-                false => greedy(&step.0, t).ok(),
-            },
-            draw: match recurrent {
-                true => None,
-                false => draw(&step.0, t, false).ok(),
-            },
-            sorted: match recurrent {
-                true => None,
-                false => draw(&step.0, t, true).ok(),
-            },
+            greedy: own.and_then(|g| greedy(g, t).ok()),
+            draw: own.and_then(|g| draw(g, t, false).ok()),
+            sorted: own.and_then(|g| draw(g, t, true).ok()),
             short,
             step: step.0,
             chunk,
@@ -1634,10 +1626,8 @@ impl Build<'_> {
                 Sel::Last(_) => return Err(ONLY_CACHED.into()),
             },
             Op::Unary(_) | Op::Binary(_) | Op::Where | Op::Cast => {
-                let mut args = Vec::new();
-                for k in 0..node.args.len() {
-                    args.push(self.emit(arg(k), sel.to_vec())?);
-                }
+                let args = node.args.iter().map(|&a| self.emit(a, sel.to_vec()));
+                let args = args.collect::<Result<Vec<_>, _>>()?;
                 let declared = (node.op == Op::Cast).then_some(ty);
                 self.push(node.op.clone(), &args, declared, o)?
             }
@@ -1722,10 +1712,8 @@ impl Build<'_> {
                 self.select(x, &after, o)?
             }
             Op::Concat { axis } if sel[*axis] == Sel::All => {
-                let mut args = Vec::new();
-                for k in 0..node.args.len() {
-                    args.push(self.emit(arg(k), sel.to_vec())?);
-                }
+                let args = node.args.iter().map(|&a| self.emit(a, sel.to_vec()));
+                let args = args.collect::<Result<Vec<_>, _>>()?;
                 self.push(node.op.clone(), &args, None, o)?
             }
             Op::Reduce { axes, keep, .. } => {
@@ -1852,11 +1840,9 @@ impl Build<'_> {
                 self.push(Op::Where, &[keep, x, fill], None, o)?
             }
             op if *sel == all[..] && op.leaf().is_none() => {
-                let mut args = Vec::new();
-                for k in 0..node.args.len() {
-                    let a = vec![Sel::All; aty(k).rank()];
-                    args.push(self.emit(arg(k), a)?);
-                }
+                let all = |a| vec![Sel::All; g.ty(a).rank()];
+                let args = node.args.iter().map(|&a| self.emit(a, all(a)));
+                let args = args.collect::<Result<Vec<_>, _>>()?;
                 let declared = op.is_declared().then_some(ty);
                 self.push(op.clone(), &args, declared, o)?
             }
