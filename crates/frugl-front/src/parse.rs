@@ -801,28 +801,24 @@ impl<'a> Parser<'a> {
     /// optimizer.
     fn opt_group(&mut self) -> Result<OptGroup, Diagnostic> {
         self.expect_kw("with")?;
-        if matches!(self.peek(), Tok::Ident(_)) && matches!(self.peek_at(1), Tok::Punct("(")) {
-            let optimizer = self.ident()?;
-            let args = self.args(&optimizer.name)?;
-            let optimizer = Some(optimizer);
-            self.expect_kw("for")?;
-            let params = self.commas(Self::pattern)?;
-            return Ok(OptGroup {
-                optimizer,
-                args,
-                params,
-            });
-        }
-        let args = self.commas(|p| {
-            let name = Some(p.ident()?);
-            p.expect("=")?;
-            let value = p.expr()?;
-            Ok(Arg { name, value })
-        })?;
+        let called = matches!(self.peek_at(1), Tok::Punct("("));
+        let optimizer = match self.peek() {
+            Tok::Ident(_) if called => Some(self.ident()?),
+            _ => None,
+        };
+        let args = match &optimizer {
+            Some(o) => self.args(&o.name)?,
+            None => self.commas(|p| {
+                let name = Some(p.ident()?);
+                p.expect("=")?;
+                let value = p.expr()?;
+                Ok(Arg { name, value })
+            })?,
+        };
         self.expect_kw("for")?;
         let params = self.commas(Self::pattern)?;
         Ok(OptGroup {
-            optimizer: None,
+            optimizer,
             args,
             params,
         })
@@ -1172,7 +1168,7 @@ impl<'a> Parser<'a> {
             Tok::Ident(s) => s.clone(),
             _ => return self.unexpected("a train clause"),
         };
-        self.clause_form().map_err(|d| {
+        self.clause_form(&word).map_err(|d| {
             let shown = ["as in", "write `"].iter().any(|s| d.message.contains(s))
                 || !d.message.starts_with("expected ");
             match example(&word) {
@@ -1184,17 +1180,13 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn clause_form(&mut self) -> Result<Clause, Diagnostic> {
+    fn clause_form(&mut self, kind: &str) -> Result<Clause, Diagnostic> {
         let lo = self.span();
-        let kind = match self.peek() {
-            Tok::Ident(s) => s.clone(),
-            _ => return self.unexpected("a train clause"),
-        };
         self.bump();
         let nameless = kind == "data"
             && (matches!(self.peek(), Tok::Str(_)) || self.peek_at(1) == &Tok::Punct("("));
-        if (self.is("=") || self.is(":") || nameless) && CLAUSES.contains(&kind.as_str()) {
-            let msg = match kind.as_str() {
+        if (self.is("=") || self.is(":") || nameless) && CLAUSES.contains(&kind) {
+            let msg = match kind {
                 "data" => "name the data, as in `data train = tokens(\"file\", B, T);`".into(),
                 "batch" => "name the columns, as in `batch x: f32[B, 8], y: f32[B];`".into(),
                 _ => format!(
@@ -1204,7 +1196,7 @@ impl<'a> Parser<'a> {
             };
             return Err(Diagnostic::new(self.span(), msg));
         }
-        let kind = match kind.as_str() {
+        let kind = match kind {
             "model" => {
                 let name = self.ident()?;
                 let from = if self.eat_kw("from") {
@@ -1309,7 +1301,7 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 self.pos -= 1;
-                return Err(unknown_clause(&kind, lo));
+                return Err(unknown_clause(kind, lo));
             }
         };
         self.expect(";")?;
@@ -1615,17 +1607,10 @@ impl<'a> Parser<'a> {
         if self.is_kw("in") {
             let at = self.bump().span;
             let c = crate::print::expr(&cond);
-            let close = match self.peek() {
-                Tok::Punct("[") => "]",
-                Tok::Punct("(") => ")",
-                _ => "",
-            };
-            let items = match close {
-                "" => Vec::new(),
-                _ => {
-                    let open = if close == "]" { "[" } else { "(" };
-                    self.list(open, close, |p| p.expr())?
-                }
+            let items = match self.peek() {
+                Tok::Punct("[") => self.list("[", "]", Self::expr)?,
+                Tok::Punct("(") => self.list("(", ")", Self::expr)?,
+                _ => Vec::new(),
             };
             let (is, join) = if not { ("!=", " and ") } else { ("==", " or ") };
             let write = (items.iter())
@@ -2090,16 +2075,12 @@ impl<'a> Parser<'a> {
             let msg = "there is no `...` in an index, write `:` for each axis to keep whole";
             return Err(Diagnostic::new(self.span(), msg));
         }
-        let lo = if self.is(":") {
-            None
-        } else {
-            Some(self.expr()?)
+        let lo = match self.is(":") {
+            true => None,
+            false => Some(self.expr()?),
         };
         if !self.eat(":") {
-            return match lo {
-                Some(e) => Ok(IndexItem::Expr(e)),
-                None => self.error("an index"),
-            };
+            return Ok(IndexItem::Expr(lo.expect("no `:` comes next")));
         }
         let hi = if self.is(",") || self.is("]") {
             None
