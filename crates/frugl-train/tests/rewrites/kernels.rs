@@ -435,23 +435,39 @@ fn softmax_keeps_exps() {
                 let mut b = b.clone();
                 let y = b.op(Op::Softmax, &[x]);
                 b.out(y);
-                graphs.push((b.g, 1));
+                graphs.push((b.g, 1, false));
             }
             for classes in BTreeSet::from([1, v.div_ceil(2), v]) {
                 let mut b = b.clone();
                 let t = b.input("t", DType::I32, rows);
                 let d = b.input("d", DType::F32, rows);
-                let y = b.op(Op::SoftmaxXent { classes }, &[x, t]);
-                b.out(y);
-                let y = b.op(Op::SoftmaxXentBwd { classes }, &[x, t, d]);
-                b.out(y);
-                graphs.push((b.g, classes as u64));
+                let (mut loss, mut grad) = (b.clone(), b.clone());
+                for (b, both) in [(&mut loss, false), (&mut b, true)] {
+                    let y = b.op(Op::SoftmaxXent { classes }, &[x, t]);
+                    b.out(y);
+                    if both {
+                        let y = b.op(Op::SoftmaxXentBwd { classes }, &[x, t, d]);
+                        b.out(y);
+                    }
+                }
+                let y = grad.op(Op::SoftmaxXentBwd { classes }, &[x, t, d]);
+                grad.out(y);
+                for (b, both) in [(loss, false), (grad, false), (b, true)] {
+                    graphs.push((b.g, classes as u64, both));
+                }
             }
-            for (g, ints) in graphs {
+            for (g, ints, both) in graphs {
                 for t in TARGETS {
+                    // With CUDA the gradient reads the maximum and the sum
+                    // of its loss, as sums of one value. They make a plain
+                    // zero of a minus zero.
+                    let rules = match both && t.cuda() {
+                        true => Rules::Real,
+                        false => Rules::Bits,
+                    };
                     let how = How {
                         ints,
-                        ..How::new(Rules::Bits)
+                        ..How::new(rules)
                     };
                     rule.kernels(&g, t, how, acts, wrong);
                 }
