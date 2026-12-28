@@ -1100,7 +1100,7 @@ pub fn build_step(
 /// params, if it is not f32: that of `weights` for those that `o` freezes. q8
 /// and q4 quantize the frozen params that every graph can read quantized,
 /// forward and backward (see [`frugl_plan::quantizable`]), and store the
-/// others in bf16.
+/// others in bf16, and ternary does so with the others in f32.
 fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<String, DType> {
     let d = weights.dtype();
     let mut dtypes: HashMap<String, DType> = match o.rest {
@@ -1112,9 +1112,9 @@ fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<Strin
     dtypes.extend(o.frozen.iter().map(|n| (n.clone(), d)));
     if d.is_quantized() {
         for g in graphs {
-            for (p, q) in g.params.iter().zip(quantizable(g, true)) {
+            for (p, q) in g.params.iter().zip(quantizable(g, d, true)) {
                 if let (false, Some(d)) = (q, dtypes.get_mut(&p.name)) {
-                    *d = DType::BF16;
+                    *d = weights.others();
                 }
             }
         }

@@ -1190,7 +1190,7 @@ gradients and optimizer state. [LoRA](guide.md#lora) freezes every param of
 the model it loads.
 
 **`store DTYPE for frozen;`** stores the frozen params in `bf16` (the
-default), `f16`, `f32`, `q8` or `q4`. f16 rounds every weight to nearest
+default), `f16`, `f32`, `q8`, `q4` or `ternary`. f16 rounds every weight to nearest
 even and holds magnitudes from 2^-24 to 65504. A CUDA training step
 multiplies by f16 weights as they are stored. That is why `frugl train
 --backend cuda` stores them in f16 when the program has no such clause. The C
@@ -1199,6 +1199,9 @@ and the token embedding in blocks of 32 values with a scale each, as
 `frugl sample --weights` does, and keep the other frozen params in bf16.
 Training LoRA on such a model is QLoRA. The forward pass and the backward
 pass read the same quantized values, and the params that train stay f32.
+ternary holds weights that are -1, 0 or 1 times a scale of each 128 values of a row, in 2.125
+bits a weight and without rounding. It is for models that come that way, and frugl stops at a
+weight that has other values. The other frozen params stay f32.
 `frugl train --weights` and `frugl plan --weights` override the clause.
 `store q4 for frozen except router_w, *_gate;` never quantizes the params that it
 names, also with `--weights q8` or `q4`, and stores them in bf16 then. With

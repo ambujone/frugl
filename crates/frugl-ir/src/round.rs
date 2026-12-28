@@ -15,7 +15,7 @@ impl DType {
             DType::I32 => (x as i32) as f64,
             DType::I8 => (x as i8) as f64,
             DType::Bool => (x != 0.0) as u8 as f64,
-            DType::Q8 | DType::Q4 => panic!("{self} rounds values by blocks"),
+            DType::Q8 | DType::Q4 | DType::Ternary => panic!("{self} rounds values by blocks"),
         }
     }
 }

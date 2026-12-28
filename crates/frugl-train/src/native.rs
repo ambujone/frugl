@@ -55,7 +55,7 @@ use frugl_codegen_c::{
 use frugl_codegen_cuda::{F16_PRODUCTS, Widen};
 use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
-use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, dropout};
+use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, dropout};
 use frugl_kernels::Step;
 use frugl_plan::{Plan, cache_tables, prepare};
 use frugl_sched::{
@@ -4241,8 +4241,8 @@ impl Fnv {
 /// Values of a tensor stored as `dtype`, as f32.
 fn values(bytes: &[u8], dtype: DType) -> Vec<f32> {
     if dtype.is_quantized() {
-        let blocks = bytes.len() as u64 / dtype.bytes(QBLOCK);
-        return dequantize(dtype, bytes, blocks as usize * QBLOCK);
+        let blocks = bytes.len() as u64 / dtype.bytes(dtype.block());
+        return dequantize(dtype, bytes, blocks as usize * dtype.block());
     }
     let n = dtype.size();
     bytes
@@ -4270,10 +4270,10 @@ fn value_pieces(
         let mut pieces = bytes.chunks(Fill::TASK * dtype.size());
         return pieces.try_for_each(|b| f(&values(b, dtype)));
     }
-    let blocks = bytes.len() / dtype.bytes(QBLOCK) as usize;
-    let (codes, scales) = bytes.split_at(dtype.code_bytes(blocks * QBLOCK) as usize);
+    let blocks = bytes.len() / dtype.bytes(dtype.block()) as usize;
+    let (codes, scales) = bytes.split_at(dtype.code_bytes(blocks * dtype.block()) as usize);
     let codes = codes.chunks(dtype.code_bytes(Fill::TASK) as usize);
-    let scales = scales.chunks(2 * Fill::TASK / QBLOCK);
+    let scales = scales.chunks(dtype.scale_bytes(Fill::TASK) as usize);
     // Codes of whole blocks and then their scales are a tensor too.
     (codes.zip(scales)).try_for_each(|(c, s)| f(&values(&[c, s].concat(), dtype)))
 }
@@ -5706,7 +5706,13 @@ impl<'a> Model<'a> {
         let b = p.buffer(p.persistent[i]);
         let known = matches!(
             b.dtype,
-            DType::F32 | DType::BF16 | DType::F16 | DType::I8 | DType::Q8 | DType::Q4
+            DType::F32
+                | DType::BF16
+                | DType::F16
+                | DType::I8
+                | DType::Q8
+                | DType::Q4
+                | DType::Ternary
         );
         if !known || b.elems != n {
             return Err(format!(
@@ -5951,9 +5957,10 @@ impl Drop for Model<'_> {
 /// Sets a persistent tensor from its values, given a piece at a time in
 /// order. An f32 tensor takes each value, a bf16 or f16 one each value
 /// rounded to nearest even, which keeps a value that came from bf16 exactly
-/// in bf16, and an i8 one each value as an integer. A q8 or q4 tensor quantizes them a few
+/// in bf16, and an i8 one each value as an integer. A quantized tensor quantizes them a few
 /// blocks at a time, so no copy of the tensor is made. A large piece is
-/// split among all cores.
+/// split among all cores. A ternary tensor only holds values from a file that
+/// it stores as they are.
 struct Fill<'a> {
     name: String,
     dtype: DType,
@@ -5961,22 +5968,21 @@ struct Fill<'a> {
     out: &'a mut [u8],
     /// The values given so far.
     at: usize,
-    /// The values of a q8 or q4 block not yet quantized, fewer than
-    /// [`QBLOCK`].
+    /// The values of a block not yet quantized, fewer than it has.
     x: Vec<f32>,
 }
 
 impl Fill<'_> {
     /// The values that one thread stores or quantizes at once, whole
     /// blocks.
-    const TASK: usize = 512 * QBLOCK;
+    const TASK: usize = 1 << 14;
 
     /// The values that one thread reads and stores at once, whole blocks: a
     /// row of the blocks of an FP8 matrix of 2,048 columns. They fit in the
     /// cache of a core.
     const PART: usize = 1 << 18;
 
-    /// Checks that every value was given. A q8 or q4 tensor holds whole
+    /// Checks that every value was given. A quantized tensor holds whole
     /// blocks, so none waits in `x` then. Fails if a value became infinite in
     /// f16, as the model would then compute NaN and write nothing.
     fn finish(self) -> Result<(), String> {
@@ -6016,20 +6022,21 @@ impl Store for Fill<'_> {
         }
         // The block that waits in `x` comes first.
         if !self.x.is_empty() {
-            let (now, rest) = piece.split_at(piece.len().min(QBLOCK - self.x.len()));
+            let (now, rest) = piece.split_at(piece.len().min(dtype.block() - self.x.len()));
             now.extend_f32(&mut self.x);
             self.at += now.len();
             piece = rest;
-            if self.x.len() < QBLOCK {
+            if self.x.len() < dtype.block() {
                 return;
             }
             self.quantize();
         }
-        let (now, rest) = piece.split_at(piece.len() / QBLOCK * QBLOCK);
+        let (now, rest) = piece.split_at(piece.len() / dtype.block() * dtype.block());
         let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(self.elems) as usize);
         let codes = codes[dtype.code_bytes(self.at) as usize..]
             .chunks_mut(dtype.code_bytes(Self::TASK) as usize);
-        let scales = scales[2 * self.at / QBLOCK..].chunks_mut(2 * Self::TASK / QBLOCK);
+        let scales = scales[dtype.scale_bytes(self.at) as usize..]
+            .chunks_mut(dtype.scale_bytes(Self::TASK) as usize);
         let tasks = now.chunks(Self::TASK).zip(codes).zip(scales);
         in_parallel(tasks, |((piece, codes), scales)| match piece {
             Piece::F32(v) => quantize_into(dtype, v, codes, scales),
@@ -6053,7 +6060,17 @@ impl Store for Fill<'_> {
                 return;
             }
             match read(part(at)) {
-                Ok(x) if dtype.is_quantized() => quantize_into(dtype, &x, out, scales),
+                Ok(x) if dtype.is_quantized() => {
+                    quantize_into(dtype, &x, out, scales);
+                    if dtype == DType::Ternary && values(&[&*out, &*scales].concat(), dtype) != x {
+                        *failed.lock().unwrap() = Some(format!(
+                            "`{}` has more than three values in a row of 128, so ternary does not \
+                             hold them. Write `store q4 for frozen;` in the train block or use \
+                             `--weights q4`",
+                            self.name
+                        ));
+                    }
+                }
                 Ok(x) => store_as(dtype, out, &x, |x| x),
                 Err(e) => *failed.lock().unwrap() = Some(e),
             }
@@ -6062,7 +6079,7 @@ impl Store for Fill<'_> {
         if dtype.is_quantized() {
             let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(n) as usize);
             let codes = codes.chunks_mut(dtype.code_bytes(Self::PART) as usize);
-            let scales = scales.chunks_mut(2 * Self::PART / QBLOCK);
+            let scales = scales.chunks_mut(dtype.scale_bytes(Self::PART) as usize);
             in_parallel(starts.zip(codes).zip(scales), |((at, c), s)| {
                 store(at, c, s)
             });
@@ -6080,7 +6097,8 @@ impl Fill<'_> {
     fn quantize(&mut self) {
         let (dtype, start) = (self.dtype, self.at - self.x.len());
         let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(self.elems) as usize);
-        let (c, s) = (dtype.code_bytes(start) as usize, 2 * start / QBLOCK);
+        let (c, s) = (dtype.code_bytes(start), dtype.scale_bytes(start));
+        let (c, s) = (c as usize, s as usize);
         quantize_into(dtype, &self.x, &mut codes[c..], &mut scales[s..]);
         self.x.clear();
     }
@@ -6784,12 +6802,21 @@ mod tests {
     /// quantized at once.
     #[test]
     fn filling_by_pieces_stores_as_all_at_once() {
-        let n = Fill::PART + 5 * QBLOCK;
-        let bits: Vec<u16> = (0..n)
-            .map(|i| to_bf16(((i * 7919 % 1013) as f32 - 506.0) * 1e-3 * (1 + i % 5) as f32))
-            .collect();
-        let x: Vec<f32> = bits.iter().map(|&b| bf16_to_f32(b)).collect();
-        for dtype in [DType::Q8, DType::Q4, DType::BF16, DType::F16, DType::F32] {
+        let n = Fill::PART + 5 * DType::Ternary.block();
+        for dtype in [
+            DType::Ternary,
+            DType::Q8,
+            DType::Q4,
+            DType::BF16,
+            DType::F16,
+            DType::F32,
+        ] {
+            let value = |i: usize| match dtype {
+                DType::Ternary => ((i * 7919 % 3) as f32 - 1.0) * (1 + i / 128 % 5) as f32,
+                _ => ((i * 7919 % 1013) as f32 - 506.0) * 1e-3 * (1 + i % 5) as f32,
+            };
+            let bits: Vec<u16> = (0..n).map(|i| to_bf16(value(i))).collect();
+            let x: Vec<f32> = bits.iter().map(|&b| bf16_to_f32(b)).collect();
             let want = match dtype.is_quantized() {
                 true => frugl_interp::quantize(dtype, &x),
                 false => x

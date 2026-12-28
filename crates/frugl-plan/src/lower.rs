@@ -1,7 +1,7 @@
 //! Lower-precision storage of the forward values the backward pass reads.
 
 use crate::remat::{finish, forward, is_given, is_view};
-use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, Update};
+use frugl_ir::{DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Update};
 
 /// Stores the f32 forward values that the rest of the step reads in
 /// `dtype` instead. Returns the new graph, the nodes of `g` it stores
@@ -203,9 +203,9 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
     out
 }
 
-/// Whether each param of `g` can be quantized along the dim that a matmul
+/// Whether each param of `g` can be stored as `dtype`, quantized along the dim that a matmul
 /// sums over: it is an f32 root param of rank 2 or more whose last dim is
-/// a multiple of [`QBLOCK`] and the sum's dim, wherever it is read. Every
+/// a multiple of [`DType::block`] and the sum's dim, wherever it is read. Every
 /// node that reads it, through views that keep its last dim whole, is a
 /// matmul that reads it as `B` and sums over its last dim, or a gather
 /// that reads it as the table, such as a token embedding. A GEMM then
@@ -215,13 +215,13 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
 /// With `columns`, a matmul may also read it with its last dim as the
 /// columns of `op(B)`, as the backward pass reads a weight to compute the
 /// gradient of the matmul's input.
-pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
+pub fn quantizable(g: &Graph, dtype: DType, columns: bool) -> Vec<bool> {
     let mut ok: Vec<bool> = (g.params.iter())
         .map(|p| {
             let n = p.ty.rank();
             p.ty.dtype == DType::F32
                 && n >= 2
-                && p.ty.shape[n - 1].is_multiple_of(QBLOCK)
+                && p.ty.shape[n - 1].is_multiple_of(dtype.block())
                 && matches!(p.source, ParamSource::Init(_))
                 && !p.exact
         })
@@ -296,9 +296,10 @@ mod tests {
              output z = %z\n",
         )
         .unwrap();
-        assert_eq!(quantizable(&g, false), [true, false]);
+        assert_eq!(quantizable(&g, DType::Q4, false), [true, false]);
+        assert_eq!(quantizable(&g, DType::Ternary, false), [false, false]);
         g.params[0].exact = true;
-        assert_eq!(quantizable(&g, false), [false, false]);
+        assert_eq!(quantizable(&g, DType::Q4, false), [false, false]);
     }
 
     /// A frozen param stored in bf16 is read as f32 through a cast that

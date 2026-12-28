@@ -26,7 +26,7 @@ fn to_bf16(x: f32) -> u16 {
     }
 }
 
-fn f16(h: u16) -> f32 {
+pub fn f16(h: u16) -> f32 {
     let (s, e, m) = (
         (h as u32 & 0x8000) << 16,
         h as u32 >> 10 & 0x1F,
@@ -108,6 +108,15 @@ impl Mem {
                         ((q as i32 - 8) as f32 * bf16(*s.add(i / QBLOCK))).to_bits()
                     },
                 ),
+                DType::Ternary => f.run(
+                    #[inline(always)]
+                    |i| {
+                        let i = i as usize;
+                        let q = *p.add(i / 4) >> (i % 4 * 2) & 3;
+                        let s = f16(*s.add(i / DType::Ternary.block()));
+                        ((q as i32 - 1) as f32 * s).to_bits()
+                    },
+                ),
             }
         }
     }
@@ -128,7 +137,9 @@ impl Mem {
                 DType::BF16 => *p.cast::<u16>().offset(i) = to_bf16(x),
                 DType::F16 => *p.cast::<u16>().offset(i) = to_f16(x),
                 DType::I8 => *p.cast::<i8>().offset(i) = x as i8,
-                DType::Q8 | DType::Q4 => unreachable!("no kernel stores {}", self.dtype),
+                DType::Q8 | DType::Q4 | DType::Ternary => {
+                    unreachable!("no kernel stores {}", self.dtype)
+                }
             }
         }
     }

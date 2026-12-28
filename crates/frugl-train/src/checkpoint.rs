@@ -93,7 +93,7 @@ use frugl_autodiff::is_sum;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_to, round_values, to_bf16,
 };
-use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, TensorType};
+use frugl_ir::{DType, Init, ParamInfo, Persistent, TensorType};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -711,7 +711,7 @@ fn round_pieces(stored: &[DType], wait: &mut [Vec<f32>], piece: Piece, f: &mut d
     }
     piece.extend_f32(now);
     let rest = match dtype.is_quantized() {
-        true => now.split_off(now.len() / QBLOCK * QBLOCK),
+        true => now.split_off(now.len() / dtype.block() * dtype.block()),
         false => Vec::new(),
     };
     let whole = round_values(*dtype, std::mem::replace(now, rest));
@@ -721,7 +721,7 @@ fn round_pieces(stored: &[DType], wait: &mut [Vec<f32>], piece: Piece, f: &mut d
 /// Rounds `x` to `dtype`, whole blocks of it on each core. The copies that
 /// rounding makes are of a small part.
 fn round_parts(dtype: DType, x: &mut [f32]) {
-    in_parallel(x.chunks_mut(2048 * QBLOCK), |x| {
+    in_parallel(x.chunks_mut(1 << 16), |x| {
         x.copy_from_slice(&round_values(dtype, x.to_vec()));
     });
 }
@@ -1008,10 +1008,10 @@ impl Resume {
                 ["base", h] => hash = Some(h.to_string()),
                 ["frozen", name, stored, ref dims @ ..] => {
                     let shape = shape(dims)?;
-                    let blocks = shape.last().is_some_and(|d| d % QBLOCK == 0);
+                    let blocks = |d: DType| shape.last().is_some_and(|n| n % d.block() == 0);
                     let stored = stored.split(',').map(|d| {
                         DType::from_name(d)
-                            .filter(|d| d.is_float() || d.is_quantized() && blocks)
+                            .filter(|d| d.is_float() || d.is_quantized() && blocks(*d))
                             .ok_or_else(|| damaged(&format!("the line `{line}` in its header")))
                     });
                     frozen.push(Frozen {

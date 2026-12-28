@@ -19,6 +19,11 @@ use std::fmt;
 /// per byte for `Q4`, then its scales. In each block of `Q4`, byte `j`
 /// holds code `j` in its low 4 bits and code `j + 16` in its high 4 bits,
 /// each plus 8. Only a param may be quantized, and only a cast reads it.
+///
+/// `Ternary` stores weights that are `-s`, 0 or `s` exactly, with an f16
+/// scale `s` for each 128 values (see [`DType::block`]). Its codes are -1, 0
+/// and 1. Byte `j` holds codes `4 * j` to `4 * j + 3`, each plus 1 in 2 bits,
+/// the first in the lowest.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DType {
     F32,
@@ -29,13 +34,14 @@ pub enum DType {
     Bool,
     Q8,
     Q4,
+    Ternary,
 }
 
-/// Values per block of a quantized dtype, which share one scale.
+/// Values per block of `Q8` and `Q4`, which share one scale.
 pub const QBLOCK: usize = 32;
 
 impl DType {
-    pub const ALL: [DType; 8] = [
+    pub const ALL: [DType; 9] = [
         DType::F32,
         DType::BF16,
         DType::F16,
@@ -44,6 +50,7 @@ impl DType {
         DType::Bool,
         DType::Q8,
         DType::Q4,
+        DType::Ternary,
     ];
 
     /// Name used in the text format and in diagnostics.
@@ -57,6 +64,7 @@ impl DType {
             DType::Bool => "bool",
             DType::Q8 => "q8",
             DType::Q4 => "q4",
+            DType::Ternary => "ternary",
         }
     }
 
@@ -71,7 +79,7 @@ impl DType {
             DType::F32 | DType::I32 => 4,
             DType::BF16 | DType::F16 => 2,
             DType::I8 | DType::Bool => 1,
-            DType::Q8 | DType::Q4 => panic!("{self} has no size per element"),
+            DType::Q8 | DType::Q4 | DType::Ternary => panic!("{self} has no size per element"),
         }
     }
 
@@ -79,9 +87,26 @@ impl DType {
     /// quantized dtype.
     pub fn bytes(self, elems: usize) -> u64 {
         match self {
-            DType::Q8 | DType::Q4 => self.code_bytes(elems) + 2 * elems.div_ceil(QBLOCK) as u64,
+            d if d.is_quantized() => {
+                d.code_bytes(elems) + d.scale_bytes(elems.next_multiple_of(d.block()))
+            }
             d => elems as u64 * d.size() as u64,
         }
+    }
+
+    /// The values that share a scale in a quantized dtype. The blocks of the
+    /// others are of no meaning and as long as those of `Q8`.
+    pub fn block(self) -> usize {
+        match self {
+            DType::Ternary => 128,
+            _ => QBLOCK,
+        }
+    }
+
+    /// The bytes of the scales of the first `elems` elements of a quantized
+    /// dtype, whole blocks.
+    pub fn scale_bytes(self, elems: usize) -> u64 {
+        2 * (elems / self.block()) as u64
     }
 
     /// The bytes of the codes of `elems` elements of a quantized dtype,
@@ -90,12 +115,13 @@ impl DType {
         match self {
             DType::Q8 => elems as u64,
             DType::Q4 => elems.div_ceil(2) as u64,
+            DType::Ternary => elems.div_ceil(4) as u64,
             d => panic!("{d} is not quantized"),
         }
     }
 
     pub fn is_quantized(self) -> bool {
-        matches!(self, DType::Q8 | DType::Q4)
+        matches!(self, DType::Q8 | DType::Q4 | DType::Ternary)
     }
 
     pub fn is_float(self) -> bool {

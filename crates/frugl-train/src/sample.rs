@@ -36,6 +36,10 @@ pub enum Weights {
     Q8,
     /// q4: as q8, with codes from -8 to 7, 4.5 bits per value.
     Q4,
+    /// ternary: for a model whose weights are 0 and one size with either
+    /// sign, in blocks of 128 values with an f16 scale, 2.125 bits per
+    /// value. It holds such weights exactly, so the other params stay f32.
+    Ternary,
 }
 
 impl Weights {
@@ -48,6 +52,15 @@ impl Weights {
             Weights::F16 => DType::F16,
             Weights::Q8 => DType::Q8,
             Weights::Q4 => DType::Q4,
+            Weights::Ternary => DType::Ternary,
+        }
+    }
+
+    /// The dtype of the params that quantized weights leave alone.
+    pub(crate) fn others(self) -> DType {
+        match self {
+            Weights::Ternary => DType::F32,
+            _ => DType::BF16,
         }
     }
 
@@ -72,7 +85,7 @@ impl Weights {
     }
 
     /// The weights that `--weights NAME` asks for: `f32`, `bf16`, `f16`,
-    /// `q8` or `q4`.
+    /// `q8`, `q4` or `ternary`.
     pub fn parse(name: &str) -> Option<Weights> {
         match name {
             "f32" => Some(Weights::F32),
@@ -80,14 +93,15 @@ impl Weights {
             "f16" => Some(Weights::F16),
             "q8" => Some(Weights::Q8),
             "q4" => Some(Weights::Q4),
+            "ternary" => Some(Weights::Ternary),
             _ => None,
         }
     }
 
     /// The dtype of each param of `graphs`, which share their params, in
-    /// models that sample with these weights. q8 and q4 quantize the
+    /// models that sample with these weights. q8, q4 and ternary quantize the
     /// params that every graph can read quantized (see
-    /// [`frugl_plan::quantizable`]) and store the others in bf16.
+    /// [`frugl_plan::quantizable`]) and store the others as [`Self::others`].
     pub(crate) fn dtypes(self, graphs: &[&Graph]) -> Vec<DType> {
         let d = self.dtype();
         let n = graphs[0].params.len();
@@ -96,12 +110,12 @@ impl Weights {
         }
         let mut ok = vec![true; n];
         for g in graphs {
-            for (ok, q) in ok.iter_mut().zip(quantizable(g, false)) {
+            for (ok, q) in ok.iter_mut().zip(quantizable(g, d, false)) {
                 *ok &= q;
             }
         }
         ok.into_iter()
-            .map(|q| if q { d } else { DType::BF16 })
+            .map(|q| if q { d } else { self.others() })
             .collect()
     }
 }

@@ -482,6 +482,33 @@ fn quantized_weights() {
     });
 }
 
+/// Weights stored in ternary, read in the same ways. f16 holds their values,
+/// so a training step widens them to f16 as a prompt does.
+#[test]
+fn ternary_weights() {
+    let src = include_str!("../../frugl-codegen-c/tests/graphs/ternary.fgir");
+    let case = |name| Case {
+        name,
+        src,
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 24)],
+        scalars: &[],
+    };
+    check_for(case("ternary"), Target::Cuda, GEMM_TOL);
+    check_with(case("ternary_f16"), Target::Cuda, ROUNDED_TOL, Widen::F16);
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    for widen in [Widen::F16, Widen::F16Step] {
+        let files = emit_with(&p, &Layout::no_reuse(&p), &options("ternary"), widen);
+        let mut files = files.unwrap().files.into_iter();
+        let cu = files.find(|f| f.0.ends_with(".cu")).unwrap().1;
+        assert_eq!(
+            cu.matches("    frugl_cuda_gemm_narrow(m_, 1, 5, ").count(),
+            4
+        );
+    }
+}
+
 /// The same with A and B rounded to f16 for cuBLAS, as a prompt is read. A
 /// training step keeps a q8 B in f32.
 #[test]

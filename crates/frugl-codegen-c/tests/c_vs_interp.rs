@@ -503,6 +503,19 @@ fn quantized_weights() {
     });
 }
 
+/// Weights stored in ternary, read in the same ways.
+#[test]
+fn ternary_weights() {
+    check(Case {
+        name: "ternary",
+        src: include_str!("graphs/ternary.fgir"),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[("idx", 24)],
+        scalars: &[],
+    });
+}
+
 /// With a CBLAS library the dot products of q8 and of f32 weights use
 /// AVX2 where the compiler has it. They give the same bytes as the plain C.
 #[test]
@@ -517,6 +530,7 @@ fn dot_products_have_the_same_bits_with_avx2() {
     }
     let graphs = [
         ("q8_avx2", include_str!("graphs/quant.fgir")),
+        ("ternary_avx2", include_str!("graphs/ternary.fgir")),
         ("f32_avx2", include_str!("graphs/few_rows.fgir")),
     ];
     for (name, src) in graphs {
@@ -2352,7 +2366,7 @@ fn few_rows_of_f32_skip_the_library() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Calls the GEMMs of f32, bf16, q8 and q4 weights with 7 rows of A, which
+/// Calls the GEMMs of f32, bf16, q8, q4 and ternary weights with 7 rows of A, which
 /// run four rows at once and then one at a time, and with each row alone.
 /// Fails unless each row of C has the same bits both times, with and
 /// without alpha and beta. The rows of q8 and q4 end in half a block.
@@ -2371,7 +2385,7 @@ static void gemm(int kind, int m, const float *x, float alpha, float beta, float
     else if (kind == 1)
         frugl_sgemm_bf16(0, 1, m, N, K, alpha, x, K, bh, K, beta, c, N);
     else
-        frugl_sgemm_q(kind == 3, 0, 1, m, N, QK, alpha, x, QLD, bq, bs, QLD, beta, c, N);
+        frugl_sgemm_q(16 >> (kind - 1), 0, 1, m, N, QK, alpha, x, QLD, bq, bs, QLD, beta, c, N);
 }
 
 int main(void)
@@ -2387,7 +2401,7 @@ int main(void)
         bq[i] = (uint8_t)((i * 31) % 251);
     for (i = 0; i < N * QLD / 32; i++)
         bs[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.001f);
-    for (kind = 0; kind < 4; kind++) {
+    for (kind = 0; kind < 5; kind++) {
         int lda = kind < 2 ? K : QLD;
         for (pass = 0; pass < 2; pass++) {
             float alpha = pass ? 0.75f : 1.0f, beta = pass ? 0.5f : 0.0f;
@@ -3462,7 +3476,7 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A product with bf16, q8 or q4 weights that the pool splits for a library
+/// A product with bf16, q8, q4 or ternary weights that the pool splits for a library
 /// widens runs of rows of B of at most 4 MiB and gives the library each run
 /// once for each block of rows of C. Under 64 rows of C for each of several
 /// threads, and runs of under 64 rows of B that are not all of B, stay in
@@ -3517,7 +3531,7 @@ int main(void)
     for (i = 0; i < B / FRUGL_QBLOCK + 1; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
     for (s = 0; s < 9; s++)
-        for (kind = 0; kind < 3; kind++)
+        for (kind = 0; kind < 4; kind++)
             for (ta = 0; ta < 2; ta++)
                 for (tb = 0; tb < 2; tb++) {
                     int m = cases[s][0], n = cases[s][1], k = cases[s][2], ldc = n + 3;
@@ -3526,7 +3540,8 @@ int main(void)
                     for (i = 0; i < size; i++)
                         wide[i] = kind == 0   ? frugl_bf16_load(half[i])
                                   : kind == 1 ? frugl_q8_at(codes, scales, i)
-                                              : frugl_q4_at(codes, scales, i);
+                                  : kind == 2 ? frugl_q4_at(codes, scales, i)
+                                              : frugl_ternary_at(codes, scales, i);
                     for (i = 0; i < m * ldc; i++)
                         c[i] = 7.0f;
                     calls = 0;
@@ -3534,7 +3549,7 @@ int main(void)
                         frugl_sgemm_bf16_split(&pool, ta, tb, m, n, k, 2.0f, a, lda, half, ldb,
                                                0.5f, c, ldc);
                     else
-                        frugl_sgemm_q_split(&pool, kind == 2, ta, tb, m, n, k, 2.0f, a, lda, codes,
+                        frugl_sgemm_q_split(&pool, 16 >> kind, ta, tb, m, n, k, 2.0f, a, lda, codes,
                                             scales, ldb, 0.5f, c, ldc);
                     want_calls = cases[s][3 + tb];
                     if (own_kernel())
@@ -3596,7 +3611,7 @@ int main(void)
 }
 
 /// With a CBLAS library and FMA the products of a prompt, 9 to 256 rows of C
-/// with a transposed B in bf16, q8 or q4, run without the library, and so do
+/// with a transposed B in bf16, q8, q4 or ternary, run without the library, and so do
 /// those of more rows, in the GEMM that packs the weights. Each is the product
 /// of the widened weights, with an alpha and a beta, for sizes that end inside
 /// a vector, a loop and a block. It writes nothing past a row of C. 1 and 3
@@ -3627,7 +3642,7 @@ static void product(int kind, frugl_pool *on, int m, int n, int k, int ldb, floa
     if (kind == 0)
         frugl_sgemm_bf16_split(on, 0, 1, m, n, k, 2.0f, a, k + 2, half, ldb, beta, to, n + 3);
     else
-        frugl_sgemm_q_split(on, kind == 2, 0, 1, m, n, k, 2.0f, a, k + 2, codes, scales, ldb, beta,
+        frugl_sgemm_q_split(on, 16 >> kind, 0, 1, m, n, k, 2.0f, a, k + 2, codes, scales, ldb, beta,
                             to, n + 3);
 }
 int main(void)
@@ -3650,7 +3665,7 @@ int main(void)
     for (i = 0; i < N * LDB / FRUGL_QBLOCK; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
     for (s = 0; s < SIZES; s++)
-        for (kind = 0; kind < 3; kind++)
+        for (kind = 0; kind < 4; kind++)
             for (p = 0; p < 2; p++) {
                 int m = cases[s][0], n = cases[s][1], k = cases[s][2], ldc = n + 3;
                 int ldb = (k + FRUGL_QBLOCK - 1) / FRUGL_QBLOCK * FRUGL_QBLOCK;
@@ -3658,7 +3673,8 @@ int main(void)
                 for (i = 0; i < n * ldb; i++)
                     wide[i] = kind == 0   ? frugl_bf16_load(half[i])
                               : kind == 1 ? frugl_q8_at(codes, scales, i)
-                                          : frugl_q4_at(codes, scales, i);
+                              : kind == 2 ? frugl_q4_at(codes, scales, i)
+                                          : frugl_ternary_at(codes, scales, i);
                 calls = 0;
                 product(kind, NULL, m, n, k, ldb, beta, one);
                 product(kind, &pool, m, n, k, ldb, beta, c);
@@ -3954,8 +3970,8 @@ static float a[LD * LD], b[LD * LD], wide[LD * LD], c[LD * ROWS], want[LD * ROWS
 static uint16_t half[LD * LD], scales[LD * LD / FRUGL_QBLOCK];
 static uint8_t codes[LD * LD];
 
-/* C = al * op(A) * op(B) + be * C with B as f32, bf16, q8 or q4, on the pool
-   or without it. */
+/* C = al * op(A) * op(B) + be * C with B as f32, bf16, q8, q4 or ternary,
+   on the pool or without it. */
 static void product(int kind, frugl_pool *on, int ta, int tb, int m, int n, int k, float al,
                     float be)
 {
@@ -3968,10 +3984,10 @@ static void product(int kind, frugl_pool *on, int ta, int tb, int m, int n, int 
     else if (kind == 1)
         frugl_sgemm_bf16(ta, tb, m, n, k, al, a, LD, half, LD, be, c, LD);
     else if (on)
-        frugl_sgemm_q_split(on, kind == 3, ta, tb, m, n, k, al, a, LD, codes, scales, LD, be, c,
+        frugl_sgemm_q_split(on, 16 >> (kind - 1), ta, tb, m, n, k, al, a, LD, codes, scales, LD, be, c,
                             LD);
     else
-        frugl_sgemm_q(kind == 3, ta, tb, m, n, k, al, a, LD, codes, scales, LD, be, c, LD);
+        frugl_sgemm_q(16 >> (kind - 1), ta, tb, m, n, k, al, a, LD, codes, scales, LD, be, c, LD);
 }
 
 int main(void)
@@ -3992,12 +4008,13 @@ int main(void)
     }
     for (i = 0; i < LD * LD / FRUGL_QBLOCK; i++)
         scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
-    for (kind = 0; kind < 4; kind++) {
+    for (kind = 0; kind < 5; kind++) {
         for (i = 0; i < LD * LD; i++)
             wide[i] = kind == 0   ? b[i]
                       : kind == 1 ? frugl_bf16_load(half[i])
                       : kind == 2 ? frugl_q8_at(codes, scales, i)
-                                  : frugl_q4_at(codes, scales, i);
+                      : kind == 3 ? frugl_q4_at(codes, scales, i)
+                                  : frugl_ternary_at(codes, scales, i);
         for (s = 0; s < SIZES; s++)
             for (t = 0; t < 8; t++)
                 for (p = 0; p < 9; p++) {
@@ -4084,7 +4101,7 @@ int main(int argc, char **argv)
     switch (argv[argc - 1][0]) {
     case 'f': break;
     case 'h': frugl_sgemm_bf16(0, 0, 16, 16, 16, 1.0f, a, 16, bh, 16, 0.0f, c, 16); break;
-    default: frugl_sgemm_q(0, 0, 0, 32, 32, 32, 1.0f, a, 32, bq, scale, 32, 0.0f, c, 32);
+    default: frugl_sgemm_q(8, 0, 0, 32, 32, 32, 1.0f, a, 32, bq, scale, 32, 0.0f, c, 32);
     }
     frugl_sgemm(0, 0, 8, 8, 8, 1.0f, a, 8, b, 8, 0.0f, c, 8);
     printf("%d\n", most);

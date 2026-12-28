@@ -36,7 +36,7 @@ crates/frugl-codegen-c/src/emit.rs lanes e1514a3dbfd24293
 crates/frugl-codegen-c/src/emit.rs stops_at_limit d9016edc89929ce6
 crates/frugl-codegen-c/src/expr.rs bf16_bits 4569c189e04d0966
 crates/frugl-codegen-c/src/expr.rs f16_bits 8ee21d9b2f969b4c
-crates/frugl-codegen-c/src/expr.rs inst dd2f315b29943364
+crates/frugl-codegen-c/src/expr.rs inst ebf81f61d26d210b
 crates/frugl-codegen-c/src/expr.rs literal 1fa4b601a3ae747a
 crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_load 7a237e176a84bedf
 crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_store 357a42f898aca78d
@@ -52,6 +52,7 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_minf 52a56d9ddeaf67cb
 crates/frugl-codegen-c/src/frugl_rt.h frugl_q4_at 7f9d6853c169a8c7
 crates/frugl-codegen-c/src/frugl_rt.h frugl_q8_at eef628b27e53d595
 crates/frugl-codegen-c/src/frugl_rt.h frugl_tanhf 0ab59e1ec3e4d448
+crates/frugl-codegen-c/src/frugl_rt.h frugl_ternary_at 0c0e0a06e88fb0ba
 crates/frugl-codegen-c/src/frugl_rt.h frugl_topf 2becd1e1dc4ac051
 crates/frugl-codegen-cuda/src/rows.rs rows 41a9d8193b1544be
 crates/frugl-codegen-metal/src/merge.rs elementwise 7c91425a00f697ae
@@ -138,7 +139,7 @@ crates/frugl-sched/src/schedule.rs picked 1c694f3e664045fe
 crates/frugl-sched/src/schedule.rs place 867d9f4bfc910135
 crates/frugl-sched/src/schedule.rs plain 188d84d716ed2f4f
 crates/frugl-sched/src/schedule.rs reshaped 0f604c5f179248b3
-crates/frugl-sched/src/schedule.rs stored 46bae8617a4398ee
+crates/frugl-sched/src/schedule.rs stored 29bf7270f356b2ea
 crates/frugl-sched/src/schedule.rs terms a86c05a2e0932b55
 crates/frugl-sched/src/schedule.rs walks_kept c2b297fe27a04d10
 crates/frugl-train/src/replies.rs counted bec03025ab4565fd
@@ -152,8 +153,9 @@ crates/frugl-codegen-c/src/emit.rs new is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_amx is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_conv is there 8 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_f8 is there 3 times
-crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 19 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm is there 20 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_gemm_vec is there 2 times
+crates/frugl-codegen-c/src/frugl_rt.h frugl_i8 is there 3 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_minf is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_parallel_in is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_pool is there 30 times
@@ -161,6 +163,7 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_pool_threads is there 2 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_rng is there 3 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_rows_fn is there 7 times
 crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info is there 2 times
+crates/frugl-plan/src/pieces.rs pieces is there 2 times
 crates/frugl-plan/src/order.rs of is there 2 times
 crates/frugl-plan/src/fit.rs fit is there 2 times
 crates/frugl-plan/src/fit.rs fmt is there 2 times
@@ -168,13 +171,12 @@ crates/frugl-plan/src/fit.rs make is there 2 times
 crates/frugl-plan/src/fit.rs started_early is there 2 times
 crates/frugl-plan/src/quant.rs dequantize is there 2 times
 crates/frugl-plan/src/quant.rs quantize is there 2 times
-crates/frugl-plan/src/pieces.rs pieces is there 2 times
-crates/frugl-sched/src/half.rs factors is there 2 times
+crates/frugl-sched/src/parts.rs of is there 2 times
 crates/frugl-sched/src/kir.rs index is there 2 times
 crates/frugl-sched/src/kir.rs work is there 3 times
-crates/frugl-sched/src/schedule.rs whole is there 2 times
 crates/frugl-sched/src/copies.rs of is there 2 times
-crates/frugl-sched/src/parts.rs of is there 2 times
+crates/frugl-sched/src/schedule.rs whole is there 2 times
+crates/frugl-sched/src/half.rs factors is there 2 times
 crates/frugl-train/src/kv.rs push is there 2 times
 crates/frugl-train/src/kv.rs rows is there 2 times
 crates/frugl-train/src/rows.rs rows is there 2 times

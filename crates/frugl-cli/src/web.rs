@@ -160,7 +160,7 @@ fn start(t: &mut Trainer, m: &Module, dir: &Path) -> Result<Vec<(String, Vec<u8>
             DType::F32 => x.iter().flat_map(|v| v.to_le_bytes()).collect(),
             DType::BF16 => x.iter().flat_map(|v| to_bf16(*v).to_le_bytes()).collect(),
             DType::F16 => x.iter().flat_map(|v| to_f16(*v).to_le_bytes()).collect(),
-            DType::Q8 | DType::Q4 => quantize(ty.dtype, x),
+            DType::Q8 | DType::Q4 | DType::Ternary => quantize(ty.dtype, x),
             d => return Err(format!("--target web has no params in {d}")),
         };
         let kind = match train.frozen.contains(name) {

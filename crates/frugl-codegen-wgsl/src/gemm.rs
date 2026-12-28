@@ -80,6 +80,10 @@ impl Operand<'_> {
                 DType::Q4 => format!(
                     "{scale} * four_q4(word(words + j / 32 * 4 + j % 16 / 4) >> (u32((j >> 4u) & 1) * 4u))"
                 ),
+                DType::Ternary => {
+                    let one = |i| narrow(d, "words", "scales", &format!("(j + {i})"));
+                    format!("vec4<f32>({})", [0, 1, 2, 3].map(one).join(", "))
+                }
                 _ => unreachable!("no matmul reads {d}"),
             };
             return format!("{head}{starts}  return {v};\n}}\n");

@@ -34,6 +34,7 @@ fn tie(weights: Weights) -> f64 {
         Weights::Bf16 => 0.15,
         Weights::Q8 => 0.25,
         Weights::Q4 => 0.5,
+        Weights::Ternary => unreachable!("no whole GGUF file has them"),
     }
 }
 
