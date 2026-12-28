@@ -399,6 +399,9 @@ frugl train mail2
 frugl score mail2 --last ~/frugl-runs/run-1
 ```
 
+If you picked another model than the first one on the page, add `--model` with its id to the second
+line. If your columns have other names frugl prints that line with them.
+
 A model that you save goes to `~/frugl-runs/models/NAME`. This is what
 `frugl export --merge-lora --weights bf16` writes, so the folder has the whole
 model and works without the run. A name that is taken is refused and nothing is
