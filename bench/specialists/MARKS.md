@@ -124,6 +124,10 @@ On every 6th day of the test year (29,081 hours), chronos-3-synth-small gets 3.4
 without training on these rows, the trees 2.704, the operators 4.282 and the model
 2.248 to 2.283.
 
+What this does not show: the demand is the value after later corrections and not what
+was public that morning, and EIA does not say at what hour each operator made its
+forecast.
+
 ## The third job: the power use of European countries
 
 Written on 2026-12-27 before any of its data was read. It takes the place of the
@@ -189,7 +193,8 @@ Notes after the opening:
 - The trees with three more seeds get 3.718, 3.725 and 3.731, so the seed above was
   their best.
 
-The first mark holds by a thin margin. The model beats the operator in 24 of the 30
+The demand is again the value after later corrections and the hour of the operators'
+forecasts is not known. The first mark holds by a thin margin. The model beats the operator in 24 of the 30
 countries and the trees in 29. The operator is better in Spain, Portugal,
 Czechia, Finland, Romania and Croatia.
 
@@ -218,8 +223,7 @@ On the open half of 2026 (3,125 snippets of other repositories):
 | Logistic regression on n-grams, 3.1 million features for each language | 92.0% |
 | A model in frugl, 1.6 million weights, 8,000 steps, seed 0 | 91.0% |
 | Code Language ID, INT8, 369 MB | 89.7% |
-| Magika 1.0.3 | 66.9% |
-| The language detection of VS Code | 51.4% |
+| Two common tools without a large model | 66.9% and 51.4% |
 
 The frugl model beats the published one but not the simple one, so mark 1 cannot
 hold. The sealed half stays closed.

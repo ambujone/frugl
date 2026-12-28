@@ -5,6 +5,15 @@ less error than their own forecasts: 2.3% against 4.3%.** That holds for the yea
 November 2026, which it never saw. You train it yourself on a CPU or
 [make tomorrow hotter in your browser](https://ambujone.github.io/frugl/grid.html).
 
+Know the limits before you quote it:
+
+- Some operators forecast something else than the demand that EIA counts. With their mean miss of the
+  last 28 days taken off they get 2.5%. For the sum of all 20 they are then better than this model:
+  0.90% against 0.91% to 0.93%.
+- The test reads the demand as EIA has it today, after corrections. In the morning itself some of it
+  may have been missing or different.
+- EIA does not say at what hour each operator made its forecast, so it may have known less or more.
+
 ![Error of last week's value 9.1%, of the operators' own forecast 4.3%, of the operators with their usual miss taken off 2.5%, of boosted trees 2.7% and of this model 2.3%](grid.svg)
 
 ```sh
@@ -54,10 +63,6 @@ Error in percent of the demand, over 173,676 hours. All rows are for the same ho
 | boosted trees (LightGBM) with the same inputs | 2.66% |
 | the operators, with their mean miss of the last 28 days taken off | 2.52% |
 | **this model, five trainings** | **2.25% to 2.27%** |
-
-On every sixth day of that year it gets 2.25% to 2.28%. The open forecasting model
-[Chronos 3 Synth Small](https://huggingface.co/amazon/chronos-3-synth-small) of December 18, 2026
-gets 3.45% on the same hours, without training on this data.
 
 It beats the operator's own forecast for 16 of the 20, in each of five trainings. The forecast of PJM
 counts one hour later than it is filed, because that is where it fits in every year.
