@@ -8724,10 +8724,10 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
     // Without a tensor every param starts from its init.
     std::fs::write(model.join("model.safetensors"), b"\x02\0\0\0\0\0\0\0{}").unwrap();
     // What it says before it serves.
-    let serve = |budget: &str| {
+    let serve = |option: &str, size: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(["serve", model.to_str().unwrap(), "--port", "0"])
-            .args(["--backend", "cuda", "--weights", "q4", "--memory", budget])
+            .args(["--backend", "cuda", "--weights", "q4", option, size])
             .args(["--rows", "2"])
             .envs(vars.clone())
             .env("XDG_CACHE_HOME", dir.join("cache"))
@@ -8742,11 +8742,14 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
         child.wait().unwrap();
         lines.join("\n")
     };
-    let whole = serve("1GiB");
+    let whole = serve("--memory", "1GiB");
     assert!(whole.contains("fits in 1.00 GiB"), "{whole}");
     assert!(!whole.contains("experts"), "{whole}");
     // 64 experts of three matrices of 64 x 1024 take 6.75 MiB in q4.
-    let some = serve("8MiB");
+    let some = serve("--memory", "8MiB");
+    // The published command says the same on a GPU.
+    let plan = |s: &str| s.lines().nth(1).unwrap().to_string();
+    assert_eq!(plan(&some), plan(&serve("--budget", "8MiB")));
     let held = |s: &str| -> usize {
         let at = s.split(" of 64 experts ").next().unwrap();
         at.rsplit(' ').next().unwrap().parse().unwrap()
@@ -8758,7 +8761,7 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
             && some.contains("fits in 8.00 MiB"),
         "{some}"
     );
-    let none = serve("1MiB");
+    let none = serve("--memory", "1MiB");
     assert!(
         none.contains("the model does not fit in 1.00 MiB"),
         "{none}"
@@ -8822,6 +8825,9 @@ fn serve_keeps_the_budget_of_0_5_15() {
         let out = start(&[&small[..], &["--rows", "8"]].concat());
         assert!(out.contains("2 calls at once "), "{out}");
     }
+    let run = args(&["--budget", "4MiB", "--memory", "1GB"]).output();
+    let out = String::from_utf8(run.unwrap().stderr).unwrap();
+    assert!(out.contains("give one of them"), "{out}");
     let run = args(&["--budget", "4MiB", "--context", "4096"]).output();
     let out = String::from_utf8(run.unwrap().stderr).unwrap();
     assert!(out.contains("does not fit in 4.00 MiB: "), "{out}");

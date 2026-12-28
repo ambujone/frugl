@@ -621,6 +621,9 @@ pub struct Budget {
     /// The largest plan that a budget can make room for, or 0 if the
     /// user set one already.
     pub most: u64,
+    /// Whether it is for the model alone, without what `frugl serve` takes
+    /// besides it.
+    pub alone: bool,
 }
 
 impl Budget {
@@ -630,6 +633,7 @@ impl Budget {
             limit,
             whence: String::new(),
             most: 0,
+            alone: false,
         }
     }
 
@@ -639,6 +643,7 @@ impl Budget {
             limit: self.limit.map(|_| self.most),
             whence: ", all the memory there is".into(),
             most: 0,
+            alone: self.alone,
         }
     }
 
@@ -662,6 +667,7 @@ impl Budget {
             limit: Some(limit),
             whence: format!(" ({part} of the {text} free on the GPU)"),
             most: free,
+            alone: false,
         }
     }
 
