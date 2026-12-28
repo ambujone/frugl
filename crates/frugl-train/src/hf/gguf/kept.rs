@@ -566,11 +566,11 @@ impl Places {
                 "k.weight" => Some(kv),
                 _ => None,
             });
-        let Some(heads) = heads.filter(|h| *h > 0 && w.shape[0].is_multiple_of(2 * h)) else {
+        let Some(order) = heads.and_then(|heads| turned(w.shape[0], heads)) else {
             return Ok(Some((place, sums)));
         };
         let moved = Place {
-            change: Change::rows(Some(Order::rope(w.shape[0], heads))),
+            change: Change::rows(Some(order)),
             ..place.clone()
         };
         let others = all.compare(w, u, h, &moved)?;
@@ -604,11 +604,23 @@ impl Places {
         // The file can have more or fewer rows of tokens than the model.
         let tokens = matches!(weight, EMBED_WEIGHT | HEAD_WEIGHT);
         let rows = t.shape.iter().rev().skip(1).product::<usize>();
+        // The config of the model can have other sizes than its weights.
+        let whole = |order: &Option<Order>, n| order.as_ref().is_none_or(|o| o.0.len() == n);
         let fits = shape.len() == 2
+            && whole(&place.change.rows, shape[0])
+            && whole(&place.change.cols, shape[1])
             && t.shape.last() == Some(&shape[1])
             && (tokens || rows * shape[1] >= place.before + shape[0] * shape[1]);
         fits.then_some(place)
     }
+}
+
+/// The order of llama.cpp for the `rows` rows of `heads` heads. `None` if they are not pairs of
+/// rows for each head, as with a wrong number in the file.
+fn turned(rows: usize, heads: usize) -> Option<Order> {
+    let each = rows.checked_div(heads)?;
+    (each > 0 && each.is_multiple_of(2) && rows.is_multiple_of(heads))
+        .then(|| Order::rope(rows, heads))
 }
 
 /// Sums over the values of a matrix, where `w` is the base model's, `d` the update and `e`
@@ -1456,6 +1468,34 @@ mod tests {
             let noted = found.text.contains("so a wrong order is not found");
             assert_eq!(noted, kind == "other", "{}", found.text);
         }
+    }
+
+    #[test]
+    fn a_wrong_number_of_heads_gives_no_order() {
+        assert_eq!(turned(8, 2).unwrap().0, [0, 2, 1, 3, 4, 6, 5, 7]);
+        for heads in [0, 3, 8, 16, usize::MAX / 2 + 2, usize::MAX] {
+            assert!(turned(8, heads).is_none(), "{heads}");
+        }
+        assert!(turned(0, 2).is_none());
+    }
+
+    /// The config of the base model gives its queries more rows than its weights have.
+    #[test]
+    fn a_config_of_other_sizes_is_no_crash() {
+        let t = Tiny::new("sizes", 0.02, &[]);
+        assert!(t.check(&t.merged(|_| 1.0), Weights::F16).unwrap().whole);
+        let path = t.dir.join("config.json");
+        let config = std::fs::read_to_string(&path).unwrap();
+        let half = config.replace("\"hidden_size\": 256", "\"hidden_size\": 128");
+        assert_ne!(config, half);
+        std::fs::write(&path, half).unwrap();
+        let found = kept(&t.dir.join("model.gguf"), &t.adapter, &t.dir).unwrap();
+        assert!(!found.whole, "{}", found.text);
+        assert!(
+            found.text.contains("no `blk.0.attn_q.weight` of the size"),
+            "{}",
+            found.text
+        );
     }
 
     #[test]
