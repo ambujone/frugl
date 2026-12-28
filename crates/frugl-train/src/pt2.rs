@@ -91,6 +91,7 @@ struct Sizes {
 }
 
 /// The lines of a model.
+#[derive(Default)]
 struct Graph {
     inputs: Vec<Input>,
     sizes: Sizes,

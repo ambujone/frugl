@@ -147,14 +147,9 @@ impl Archive {
                 if id == Some(1) {
                     let mut y = x + 4;
                     // The packed size comes between the two.
-                    for (v, keep) in [(size, 0), (field(20, 4)?, 1), (place, 2)] {
-                        if v == u32::MAX as u64 {
-                            let long = le(&dir, y, 8).ok_or_else(bad)?;
-                            match keep {
-                                0 => size = long,
-                                2 => place = long,
-                                _ => {}
-                            }
+                    for v in [&mut size, &mut field(20, 4)?, &mut place] {
+                        if *v == u32::MAX as u64 {
+                            *v = le(&dir, y, 8).ok_or_else(bad)?;
                             y += 8;
                         }
                     }
