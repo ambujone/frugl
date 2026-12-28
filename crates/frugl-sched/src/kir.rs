@@ -580,7 +580,8 @@ impl Kernel {
             KernelBody::Fetch(x) => f(x.from),
             KernelBody::Attention(a) => {
                 let parts = a.parts.iter().flat_map(|(q, k, _)| [q.buf, k.buf]);
-                parts.chain([a.v.buf, a.mask.buf, a.limit.buf]).for_each(f);
+                let masks = a.masks.iter().map(|m| m.buf);
+                (parts.chain(masks).chain([a.v.buf, a.limit.buf])).for_each(f);
             }
         }
     }

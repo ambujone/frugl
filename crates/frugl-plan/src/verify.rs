@@ -411,7 +411,8 @@ fn touched(k: &Kernel) -> (Vec<BufferId>, Vec<BufferId>) {
         }
         KernelBody::Attention(a) => {
             reads.extend(a.parts.iter().flat_map(|(q, k, _)| [q.buf, k.buf]));
-            reads.extend([a.v.buf, a.mask.buf, a.limit.buf]);
+            reads.extend(a.masks.iter().map(|m| m.buf));
+            reads.extend([a.v.buf, a.limit.buf]);
             writes.push(a.c.buf);
         }
     }

@@ -40,6 +40,8 @@ struct Model {
     graded: bool,
     /// The attention reads the last two tokens only.
     window: bool,
+    /// The keys pick which of them the attention reads, for all heads at once.
+    sparse: bool,
     /// More statements of a layer, on `x` and its norm `h`.
     more: &'static str,
     /// The scores before the mask and what the weights multiply, of the
@@ -61,6 +63,7 @@ const SMALL: Model = Model {
     clip: false,
     graded: false,
     window: false,
+    sparse: false,
     more: "",
     attention: ["q @ k.T", "p @ k"],
 };
@@ -84,6 +87,16 @@ impl Model {
         let lora = or(self.lora, more, "");
         let add = or(self.lora, "+ (h @ m.la[l].T) @ m.lb[l].T", "");
         let window = or(self.window, ", window = 2", "");
+        let pick = or(
+            self.sparse,
+            "let few = where(causal_mask(k @ k.T) > 0.1, 1.0, 0.0);
+    let few = sum(few, 1, keep) > 0.5;",
+            "",
+        );
+        let [some, low] = match self.sparse {
+            true => ["where(few, ", ", -1e39)"],
+            false => [""; 2],
+        };
         let places = match extra {
             _ if extra.contains("m.at") => "param at: f32[C, T + 1] = normal(0.5);",
             _ if extra.contains("m.gap") => "param gap: f32[3, C] = normal(0.5);",
@@ -134,7 +147,8 @@ fn forward(m: M, idx: i32[B, T]) -> f32[B, T, V] {{
     let h = norm(x);
     let q = heads(h @ m.w[l].T {add});
     let k = heads(h);
-    let p = softmax(causal_mask(({scores}) * (1.0 / sqrt(HS)){window}), -1);
+    {pick}
+    let p = softmax(causal_mask({some}({scores}) * (1.0 / sqrt(HS)){low}{window}), -1);
     x = x + ({values}).permute(0, 2, 1, 3).reshape(B, T, C);
     {extra}
     let h = norm(x) @ m.fc[l].T;
@@ -1258,7 +1272,15 @@ fn attention_in_one_kernel() {
         attention,
         ..SMALL
     });
-    let all = all.chain(more);
+    // Two masks.
+    let sparse = Model {
+        context: 2,
+        heads: 2,
+        layers: 2,
+        sparse: true,
+        ..SMALL
+    };
+    let all = all.chain(more).chain([sparse]);
     for (m, context) in all.flat_map(|m| [(m, 9), (m, 10)]) {
         // The kernel reads eight values of a head at a time.
         let width = 8 * m.heads;
@@ -1280,6 +1302,13 @@ fn attention_in_one_kernel() {
                     let mut p = schedule_for(&g, Target::Cuda).map_err(|e| e.to_string())?;
                     update_in_place(&mut p);
                     let acts = fuse_attention(&mut p);
+                    let two = p
+                        .kernels
+                        .iter()
+                        .any(|k| matches!(&k.body, KernelBody::Attention(a) if a.masks.len() == 2));
+                    if m.sparse != two {
+                        return Err(format!("{m:?} has not the masks it should have"));
+                    }
                     if plant {
                         let scale =
                             p.kernels

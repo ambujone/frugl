@@ -30,6 +30,12 @@ const TOKENS: usize = 8;
 /// of the queries and of the sums in registers, of which a GPU has 255.
 const WIDEST: usize = 160;
 
+/// The widest ones of an attention with a mask of its own, such as a sparse
+/// one, whose scores for a long context would take most of a GPU's memory.
+/// Those wider than [`WIDEST`] have the sums in parts of [`Attention::part`]
+/// columns, each of which computes the scores again.
+const WIDEST_MASKED: usize = 256;
+
 /// For each batch: `C = softmax(scale * Q @ K.T, but -inf where masked) @ V`,
 /// where `C` is `[m, n]`, `V` is `[keys, n]` and `Q` and `K` are `[m, k]` and
 /// `[keys, k]`. `C` and `Q` are f32, `K` and `V` f16.
@@ -46,20 +52,29 @@ pub struct Attention {
     pub v: Matrix,
     pub c: Matrix,
     /// The loops whose iterations are the rows of all batches, in order, and
-    /// a bool for each of them and each key, false where masked.
+    /// one or more bools for each of them and each key, false where masked.
     pub rows: Vec<usize>,
-    pub mask: Access,
+    pub masks: Vec<Access>,
     /// The keys from this limit on are masked too.
     pub limit: Limit,
 }
 
 impl Attention {
+    /// The columns of `C` that a block of threads computes.
+    pub fn part(&self) -> usize {
+        let k: usize = self.parts.iter().map(|p| p.2).sum();
+        match self.n.max(k) <= WIDEST {
+            true => self.n,
+            false => self.n.min(WIDEST_MASKED / 2),
+        }
+    }
+
     /// The buffers it uses.
     pub fn buffers(&mut self) -> impl Iterator<Item = &mut BufferId> {
         let parts = self.parts.iter_mut().flat_map(|(q, k, _)| [q, k]);
         let matrices = parts.chain([&mut self.v, &mut self.c]);
-        let others = [&mut self.mask.buf, &mut self.limit.buf];
-        matrices.map(|m| &mut m.buf).chain(others)
+        let masks = self.masks.iter_mut().map(|m| &mut m.buf);
+        (matrices.map(|m| &mut m.buf).chain(masks)).chain([&mut self.limit.buf])
     }
 }
 
@@ -74,7 +89,13 @@ pub fn fuse_attention(p: &mut KernelProgram) -> bool {
             let mut nodes = Vec::new();
             // From the last on, so that each index stays right.
             for &i in &scores {
-                nodes.splice(..0, p.kernels.remove(i).nodes.iter().copied());
+                let k = p.kernels.remove(i);
+                nodes.splice(..0, k.nodes.iter().copied());
+                // Nothing uses what it wrote, but a buffer would still take
+                // its place in the plan.
+                k.writes()
+                    .iter()
+                    .for_each(|b| p.buffers[b.index()].elems = 0);
             }
             let k = p.kernel_mut(at - scores.len());
             nodes.append(&mut k.nodes);
@@ -125,8 +146,7 @@ fn fused(p: &KernelProgram, last: usize) -> Option<(Attention, Vec<usize>)> {
         && s.weights == values.a.buf
         && dies(p, values.a.buf, &[softmax, last])
         && p.buffer(values.c.buf).kind == BufKind::Temp
-        && n % 8 == 0
-        && n <= WIDEST;
+        && n % 8 == 0;
     if !ok {
         return None;
     }
@@ -157,7 +177,7 @@ fn fused(p: &KernelProgram, last: usize) -> Option<(Attention, Vec<usize>)> {
         v: values.b.clone(),
         c: values.c.clone(),
         rows: l.outer.clone(),
-        mask: s.mask,
+        masks: s.masks,
         limit,
     };
     gone.sort_unstable_by(|a, b| b.cmp(a));
@@ -169,7 +189,12 @@ fn fused(p: &KernelProgram, last: usize) -> Option<(Attention, Vec<usize>)> {
         let mut between = (i..last).filter(|j| !gone.contains(j));
         between.all(|j| p.kernels[j].writes().iter().all(|b| !read.contains(b)))
     });
-    let fits = a.parts.iter().map(|p| p.2).sum::<usize>() <= WIDEST;
+    let widest = match a.masks.len() {
+        1 => WIDEST,
+        _ => WIDEST_MASKED,
+    };
+    let k: usize = a.parts.iter().map(|p| p.2).sum();
+    let fits = k.max(n) <= widest && n % a.part() == 0;
     (kept && fits && gone.len() == s.scores.len() + 1).then_some((a, gone))
 }
 
@@ -194,7 +219,7 @@ struct Softmax {
     /// The buffers whose sum, times `scale`, is the scores.
     scores: Vec<BufferId>,
     scale: f32,
-    mask: Access,
+    masks: Vec<Access>,
     weights: BufferId,
 }
 
@@ -255,14 +280,11 @@ impl Softmax {
             && again.masked(p, exp, x, limit, &ext)
             && scores == again
             && scores.loads.iter().all(whole);
-        let [mask] = &scores.masks[..] else {
-            return None;
-        };
-        ok.then(|| Softmax {
+        (ok && !scores.masks.is_empty()).then(|| Softmax {
             keys,
             scores: scores.loads.iter().map(|a| a.buf).collect(),
             scale: scores.scale.unwrap_or(1.0) as f32,
-            mask: mask.clone(),
+            masks: scores.masks,
             weights: w.access.buf,
         })
     }
@@ -316,7 +338,9 @@ impl Scores {
                     }
                     _ => false,
                 };
-                let low = matches!(of(*low), Some(Inst::Const(c)) if *c == f64::NEG_INFINITY);
+                // A program writes -1e39 for the -inf of an f32.
+                let low =
+                    matches!(of(*low), Some(Inst::Const(c)) if *c as f32 == f32::NEG_INFINITY);
                 let first = self.loads.is_empty() && self.scale.is_none();
                 keeps && low && first && self.masked(p, pass, *x, limit, ext)
             }
