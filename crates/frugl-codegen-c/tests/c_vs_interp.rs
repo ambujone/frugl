@@ -1729,6 +1729,35 @@ fn dropout_has_the_interpreters_bits() {
     }
 }
 
+/// Random numbers have the interpreter's bits at every rank and step, also
+/// read through a transposed view. They lie in [0, 1) and change with the
+/// step, the op's seed and the run's seed.
+#[test]
+fn random_has_the_interpreters_bits() {
+    let g = text::parse(include_str!("graphs/random.fgir")).unwrap();
+    let outs = same_bits_each_step("random", &g, 3, &[("r", 9.0)]);
+    let value = |step: &[(String, Vec<f64>)], name: &str| {
+        let o = step.iter().find(|o| o.0 == name).unwrap();
+        o.1.clone()
+    };
+    for step in &outs {
+        let u = value(step, "u");
+        for name in ["u", "u2", "uv", "uc"] {
+            assert!(value(step, name).iter().all(|v| (0.0..1.0).contains(v)));
+        }
+        assert_ne!(value(step, "u2"), u);
+        assert_ne!(value(step, "ur"), u);
+        // `ut` is `u` transposed: 8 rows of 6.
+        let t = value(step, "ut");
+        assert!((0..48).all(|i| t[i] == u[(i % 6) * 8 + i / 6]));
+    }
+    for w in outs.windows(2) {
+        assert_ne!(value(&w[0], "u"), value(&w[1], "u"));
+        // `un` runs one step ahead.
+        assert_eq!(value(&w[0], "un"), value(&w[1], "u"));
+    }
+}
+
 /// The evaluation form has no random kernel and reads no scalar. In C, as in
 /// the interpreter, every dropout output has the bits of its operand.
 #[test]
