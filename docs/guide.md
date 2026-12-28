@@ -2642,7 +2642,7 @@ test. It is one run with one seed.
 - `--last FOLDER` asks the version before this one too and says which of its mistakes are gone, which are
   still there and which are new. Make the new version with `frugl new DATA --last FOLDER` and no version
   learns the test of the other.
-  [The steps](train-on-your-spreadsheet.md#make-the-next-version-better-and-see-it)
+  [The steps](train-on-your-spreadsheet.md#make-the-next-version-and-see-if-it-is-better)
 - `--test FILE` takes other questions, also as a table (CSV) with a question and its
   answer in each row. `-o FILE` writes every question with its answers as JSON lines.
 
