@@ -66,6 +66,9 @@ write `--chat -`.
 | `unsloth` | what follows the start of a reply, as `train_on_responses_only` does |
 | `mlx-lm` | the last message, as with `--mask-prompt` |
 
+The rules of TRL and Unsloth were compared with the tools themselves. Those of mlx-lm and axolotl come
+from reading their code.
+
 ## What it finds
 
 | Warning | What happens without the change |
