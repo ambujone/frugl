@@ -3,8 +3,9 @@
 ### Build an LLM that you own
 
 **Run Qwen4 with 35 billion parameters on one 16 GB GPU at 36 tokens a second.** frugl is a
-compiler for LLMs. It plans every buffer before the run, so you know a model fits before you
-start. Then you teach it your work and it answers on your computer. No bill comes for a call.
+programming language and compiler for training and running LLMs. It writes C, CUDA and Metal
+and plans every buffer before the run. You know a model fits before you start. Then you teach
+a model your work and it answers on your computer. No bill comes for a call.
 [See the test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass)
 or [copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu).
 
@@ -29,8 +30,8 @@ The food was cold and nobody said sorry.,unhappy
 `frugl chat reviews`. [Install it on Linux](docs/guide.md#install) or [on
 Windows](docs/guide.md#windows), where you write `curl.exe` in PowerShell.
 
-- **It reads receipts too.** 154 of 187 new receipts fully right, up from 87 with the best
-  prompt. [See every answer](https://ambujone.github.io/frugl/receipts.html).
+- **Read receipts.** Your LLM gets 154 of 187 new receipts fully right, up from 87 with the
+  best prompt. [See every answer](https://ambujone.github.io/frugl/receipts.html).
 - **It is yours.** Your LLM and your data stay on your computer. frugl is free and open source.
   You can read it, change it and keep it.
 - **Try it in your browser.** [Press three buttons](https://ambujone.github.io/frugl/teach.html)
