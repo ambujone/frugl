@@ -672,6 +672,30 @@ fn the_gradient_of_the_logits_is_one_pass() {
     assert!(grad(&graph("%l", "f16", ""), Target::Cpu).0 > 1);
 }
 
+/// A LoRA step stores what the matmuls of its heads multiply in f16 once no
+/// kernel changes it any more. So a product that is added to such a value goes
+/// into a copy, also if the matmul has its kernel by then.
+#[test]
+fn a_value_that_heads_read_in_f16_is_not_added_to() {
+    let src = include_str!("add_to_half.fgir");
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let half = |b: &frugl_sched::BufferId| {
+        let b = p.buffer(*b);
+        b.kind == BufKind::Temp && b.dtype == DType::F16
+    };
+    let mut made = Vec::new();
+    let mut read = 0;
+    for k in &p.kernels {
+        for b in k.reads().into_iter().filter(half) {
+            assert!(made.contains(&b), "{} is read too early", p.buffer(b).name);
+            read += 1;
+        }
+        made.extend(k.writes());
+    }
+    // Both products, with two values each that they read in f16.
+    assert!(read >= 4, "{read}");
+}
+
 /// The weights that a GEMM of many rows unpacks get a copy in f16 while there
 /// is room. A GEMM of few rows reads them as stored.
 #[test]

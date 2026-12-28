@@ -8,10 +8,10 @@ use crate::kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
-use crate::shared::{losses, share};
+use crate::shared::{losses, may_be_f16, share};
 use frugl_ir::{
-    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, QBLOCK, ReduceOp,
-    TensorType, UnaryOp, Update, contiguous_strides, dropout,
+    BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
+    ReduceOp, TensorType, UnaryOp, Update, contiguous_strides, dropout,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -748,6 +748,9 @@ struct Sched<'g> {
     factors: Vec<f32>,
     /// What [`losses`] finds for each node, for a target with CUDA.
     losses: Vec<Option<NodeId>>,
+    /// The values that a step for CUDA may store in f16 after all its kernels
+    /// are made (see [`share`]).
+    half: HashSet<usize>,
     /// The buffer with the row maxima and sums of exps that each of
     /// `losses` leaves for its gradient.
     row_sums: HashMap<NodeId, BufferId>,
@@ -796,6 +799,7 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
         sums,
         scales,
     } = Gemms::of(g, target);
+    let backward = g.nodes.iter().any(|n| n.origin.phase == Phase::Backward);
     let mut s = Sched {
         g,
         target,
@@ -815,6 +819,10 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
         losses: match target.cuda() {
             true => losses(g),
             false => vec![None; g.nodes.len()],
+        },
+        half: match target.cuda() && backward {
+            true => may_be_f16(g).collect(),
+            false => HashSet::new(),
         },
         row_sums: HashMap::new(),
         uses: g.use_counts(),
@@ -2481,7 +2489,8 @@ impl Sched<'_> {
 
     /// Whether only the node being scheduled still reads `a`: every other
     /// reader is a matmul that has its kernel. Any other op may be fused
-    /// into a later kernel or be a view of `a`.
+    /// into a later kernel or be a view of `a`. A matmul that reads `a` in f16
+    /// reads a copy that is made once `a` does not change any more.
     fn last_read(&self, a: NodeId) -> bool {
         let others = self.uses[a.index()] - 1;
         let done = |i: usize| {
@@ -2490,7 +2499,8 @@ impl Sched<'_> {
                 && self.joins.place[i].is_none()
         };
         let reads = |i: usize| self.g.nodes[i].args.iter().filter(|&&n| n == a).count();
-        others == 0 || others == (0..self.vals.len()).filter(|&i| done(i)).map(reads).sum()
+        let all = || (0..self.vals.len()).filter(|&i| done(i)).map(reads).sum();
+        others == 0 || !self.half.contains(&a.index()) && others == all()
     }
 
     /// The buffer of `v` if it is a whole contiguous temp buffer of

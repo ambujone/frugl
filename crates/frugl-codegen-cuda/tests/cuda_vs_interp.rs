@@ -381,6 +381,22 @@ fn matmuls_add_to_a_buffer_or_a_copy() {
     });
 }
 
+/// A matmul reads the f16 copy of a value that takes a product after it, also
+/// of random numbers.
+#[test]
+fn products_go_into_a_copy_of_what_a_matmul_reads_in_f16() {
+    let case = Case {
+        name: "add_to_half",
+        src: include_str!("../../frugl-sched/tests/add_to_half.fgir"),
+        steps: 2,
+        seed: 5,
+        int_bounds: &[],
+        scalars: &[("t", 5.0), ("r", 3.0)],
+    };
+    // Two values on the way to a product are rounded.
+    check_for(case, Target::Cuda, 2.0 * ROUNDED_TOL);
+}
+
 /// The first step of a scan loads the state before any step stored it.
 /// gcc 11 warns about that if the array is this short and nothing set it.
 #[test]

@@ -1,0 +1,30 @@
+// A LoRA step for CUDA stores what its large matmuls multiply in f16. Two such
+// values, one computed and one of random numbers, are read by a matmul and
+// then take a product. The f16 copy is of the value before it.
+param f: f16[8,64] = normal(0.1)
+input x: f32[16,256,64]
+input y: f32[16,256,64]
+scalar t
+scalar r
+
+%x = input(x) : f32[16,256,64]
+%y = input(y) : f32[16,256,64]
+%t = scalar(t) : f32[]
+%r = scalar(r) : f32[]
+%f = param(f) : f16[8,64]
+%w = cast(%f) : f32[8,64]
+%z = matmul(%x, %w, tb) : f32[16,256,8]
+%v = mul(%y, %x) : f32[16,256,64]
+%e = exp(%y) : f32[16,256,64]
+%d = tanh(%y) : f32[16,256,64] loc("", phase=bwd)
+%p = matmul(%d, %v, tb) : f32[16,256,256] loc("", phase=bwd)
+%s = matmul_add(%p, %e, %d) : f32[16,256,64] loc("", phase=bwd)
+%u = random(%t, %r, seed=1) : f32[16,256,64] loc("", phase=bwd)
+%pu = matmul(%u, %v, tb) : f32[16,256,256] loc("", phase=bwd)
+%su = matmul_add(%pu, %e, %u) : f32[16,256,64] loc("", phase=bwd)
+
+output z = %z
+output p = %p
+output s = %s
+output pu = %pu
+output su = %su
