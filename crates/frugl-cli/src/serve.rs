@@ -2968,14 +2968,8 @@ pub fn fit_serving(
     }
     let whole = fitted.is_some();
     // On other devices no expert waits, so nothing more fits.
-    if let Some(b) = limit.filter(|_| !whole && device == Device::Cuda) {
-        // A short prefill picks few experts at once.
-        for &t in &contexts {
-            if least(weights, t, fit::SHORTEST)? <= b {
-                fitted = Some((t, fit::SHORTEST));
-                break;
-            }
-        }
+    if !whole && device == Device::Cuda {
+        fitted = fit::pick_for_experts(&contexts, limit, |t, chunk| least(weights, t, chunk))?;
     }
     let (t, chunk) = fitted.unwrap_or((contexts[contexts.len() - 1], fit::SHORTEST));
     let m = find(t)?;
