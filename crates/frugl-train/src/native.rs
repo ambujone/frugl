@@ -7611,13 +7611,14 @@ mod tests {
         let src = include_str!("../../../examples/tiny/tiny.frugl");
         let text = include_str!("../../../examples/tiny/rhymes.txt");
         // The model for 512 rows needs all of the memory. Those for fewer rows
-        // have room for some of the q4 weights in f16, which change no bit.
+        // have room for some of the q4 weights in f16, which change no bit. All
+        // models of 64 rows have room and share what the first one unpacked.
         let frozen = src.replace(
             "  steps ",
             "  freeze *_w;\n  store q4 for frozen;\n  steps ",
         );
         let kept = |p: &KernelProgram| p.buffers.iter().any(|b| b.kind == BufKind::Copy);
-        for (src, rows) in [(src, 8), (&frozen, 512)] {
+        for (src, rows) in [(src, 8), (&frozen, 64), (&frozen, 512)] {
             let t =
                 Trainer::from_texts(&frugl_front::compile(src).unwrap(), &[text, text]).unwrap();
             let opts = COptions {
@@ -7629,8 +7630,9 @@ mod tests {
                 let c = t.build_with_rows(&opts, device, rows, || {}).unwrap();
                 assert!(!c.live.is_empty(), "{device:?}");
                 let (kv, [pre, next]) = c.rows.as_ref().unwrap();
-                let copies = rows == 512 && device == Device::CudaEmulated;
-                assert!(!kept(next) && c.live.iter().all(|l| kept(&l.1) == copies));
+                let copies = rows > 8 && device == Device::CudaEmulated;
+                assert_eq!(kept(next), copies && rows == 64);
+                assert!(c.live.iter().all(|l| kept(&l.1) == copies));
                 let run = |left: &[Vec<usize>], narrow: bool| -> Vec<Vec<f64>> {
                     let arena = Rc::new(Arena::new(c.arena_bytes).unwrap());
                     let mut step = Model::new(&c.lib, device, FWD, &c.fwd, &arena, BATCH).unwrap();

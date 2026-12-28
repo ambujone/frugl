@@ -107,7 +107,7 @@ float small_step_v(small_model *model, const void *const *inputs, const float *s
 {
     uint8_t *H_ = (uint8_t *)model;
     frugl_cuda_model *m_ = frugl_cuda_begin(H_, SMALL_ARENA_BYTES, SMALL_NUM_PERSISTENT,
-                                            persistent_offset, small_persistent);
+                                            persistent_offset, small_persistent, 0);
     uint8_t *A_;
     (void)scalars;
     if (!m_)
