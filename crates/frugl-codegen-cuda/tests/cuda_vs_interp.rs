@@ -101,7 +101,9 @@ fn build(dir: &Path, n: &str, files: &[(String, String)], exe: &str, other: bool
         return;
     }
     let mut flags = EMULATE_FLAGS.to_vec();
-    flags.extend(["-Wall", "-Wextra", "-Werror", "-O2"]);
+    // The warnings of -O2 are the same for both ways and -O1 compiles sooner.
+    let level = if other { "-O1" } else { "-O2" };
+    flags.extend(["-Wall", "-Wextra", "-Werror", level]);
     // Kernels declare every register and accumulator, used or not.
     flags.extend(["-Wno-unused-variable", "-Wno-unused-but-set-variable"]);
     // gcc does not see that a thread's index is below the size of its block
