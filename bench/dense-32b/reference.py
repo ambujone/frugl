@@ -16,7 +16,6 @@ import subprocess
 import sys
 import tempfile
 
-import llama_cpp
 import numpy as np
 
 import one_t4
@@ -24,23 +23,9 @@ import one_t4
 T = one_t4.CONTEXT
 
 
-def loss(logits, tokens, learned):
-    """The mean loss of the tokens that count, as the program of `frugl new --chat` has it."""
-    total = 0.0
-    for at in np.flatnonzero(learned[1 : T + 1]):
-        row = logits[at].astype(np.float64)
-        top = row.max()
-        total += np.log(np.exp(row - top).sum()) + top - row[tokens[at + 1]]
-    return total / sum(learned[1 : T + 1])
-
-
-def main():
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    model, gguf = sys.argv[1:]
+def rows(model):
+    """The tokens of the held-out rows and the places whose next token a reply wrote."""
     look = one_t4.ROOT / "target/release/examples/chat_tokens"
-    llama = llama_cpp.Llama(gguf, n_ctx=T, n_batch=T, n_ubatch=T, logits_all=True, verbose=False)
-    losses = []
     for chat in one_t4.chats("val", one_t4.VAL_ROWS):
         with tempfile.TemporaryDirectory() as dir:
             file = pathlib.Path(dir) / "chat.json"
@@ -49,11 +34,37 @@ def main():
         tokens, learned = row["train"], row["views"]["frugl"]["learned"]
         if len(tokens) <= T:
             sys.exit(f"a row has {len(tokens)} tokens and needs {T + 1}")
+        yield tokens[: T + 1], np.flatnonzero(learned[1 : T + 1])
+
+
+def loss(logits, tokens, at):
+    """The mean loss of the tokens after the places `at`, whose logits these are."""
+    logits = logits.astype(np.float64)
+    top = logits.max(1)
+    want = logits[np.arange(len(at)), np.array(tokens)[at + 1]]
+    return (np.log(np.exp(logits - top[:, None]).sum(1)) + top - want).mean()
+
+
+def show(losses, places):
+    for i, (one, at) in enumerate(zip(losses, places)):
+        print(f"row {i + 1}: {len(at)} tokens count, loss {one:.4f}")
+    print(f"mean {np.mean(losses):.4f}")
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    model, gguf = sys.argv[1:]
+    import llama_cpp
+
+    llama = llama_cpp.Llama(gguf, n_ctx=T, n_batch=T, n_ubatch=T, logits_all=True, verbose=False)
+    losses, places = [], []
+    for tokens, at in rows(model):
         llama.reset()
         llama.eval(tokens[:T])
-        losses.append(loss(np.asarray(llama.scores)[:T], tokens, learned))
-        print(f"row {len(losses)}: {sum(learned[1 : T + 1])} tokens count, loss {losses[-1]:.4f}", flush=True)
-    print(f"mean {np.mean(losses):.4f}")
+        losses.append(loss(np.asarray(llama.scores)[at], tokens, at))
+        places.append(at)
+    show(losses, places)
 
 
 if __name__ == "__main__":
