@@ -410,12 +410,12 @@ pub fn sums_targets(g: &Graph, loss: &str) -> bool {
                 Op::Unary(UnaryOp::Neg)
                 | Op::Reshape
                 | Op::Cast
-                | Op::Broadcast
                 | Op::Reduce {
                     op: ReduceOp::Sum, ..
                 },
                 &[a],
             ) => a,
+            // Also a sum that is broadcast, which meets numbers of other rows.
             _ => return false,
         };
     }
