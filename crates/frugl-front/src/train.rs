@@ -949,6 +949,13 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 lw.g = k4::split(std::mem::take(&mut lw.g), keeps);
                 frozen.extend(lw.g.params[known..].iter().map(|p| p.name.clone()));
             }
+            if dtype == DType::Ternary {
+                // What trains leaves its three values, also where the trained model
+                // stores all params in this type.
+                let params = lw.g.params.iter_mut();
+                (params.filter(|p| !frozen.contains(&p.name)))
+                    .for_each(|p| p.stored = Some(DType::F32));
+            }
             let src = lw.cx.src;
             let told = |last: &Ident| {
                 let rest = src.get(last.span.hi as usize..).unwrap_or("");
