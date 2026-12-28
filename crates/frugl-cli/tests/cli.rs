@@ -2724,7 +2724,9 @@ fn two_gpus_choose_as_measured_with_smollm2() {
     plans_on_two("smollm2", "693288084", write, &says);
 }
 
-/// The same for a LoRA of Qwen3-30B-A3B on the attention.
+/// The same for a LoRA of Qwen3-30B-A3B on the attention. The more
+/// memory a step takes, the more weights wait in host memory and the less the
+/// copies gain.
 #[test]
 fn two_gpus_choose_as_measured_with_a_mixture() {
     let write = |dir: &Path| {
@@ -2751,7 +2753,7 @@ fn two_gpus_choose_as_measured_with_a_mixture() {
         assert!(out.status.success(), "{out:?}");
     };
     let says = [
-        "so each GPU trains a copy of it with weights in host memory. That trains about 1.3 times \
+        "so each GPU trains a copy of it with weights in host memory. That trains about 1.5 times \
          as many rows a second as its layers split over two",
         "On a computer with less than 42.99 GiB `frugl train` splits the layers",
         "\nGPU 0, layers 0 to 24: ",

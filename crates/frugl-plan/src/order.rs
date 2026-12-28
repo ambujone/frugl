@@ -402,9 +402,10 @@ impl Touched {
                 insts,
                 reductions,
                 stores,
+                finite,
             } = pass;
             let sizes = (insts.len(), reductions.len(), stores.len());
-            (inner, limit.is_some(), sizes).hash(&mut self.code);
+            (inner, limit.is_some(), sizes, finite).hash(&mut self.code);
             self.reads.extend(limit.as_ref().map(at));
             let extents = [&outer[..], &inner[..]].concat();
             for (r, inst) in insts {

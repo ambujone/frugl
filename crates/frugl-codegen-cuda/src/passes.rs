@@ -102,6 +102,7 @@ fn joined(p: &KernelProgram, addr: &[u64], l: &LoopNest, a: &Pass, b: &Pass) -> 
     both.insts.extend(rest.insts);
     both.reductions.extend(rest.reductions);
     both.stores.extend(rest.stores);
+    both.finite.extend(rest.finite);
     Some(both)
 }
 

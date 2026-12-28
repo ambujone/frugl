@@ -8,7 +8,7 @@ use crate::kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
-use crate::shared::{by_frozen, losses, may_be_f16, read_halves, share};
+use crate::shared::{by_frozen, losses, may_be_f16, read_halves, share, store_halves};
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
     ReduceOp, TensorType, UnaryOp, Update, contiguous_strides, dropout,
@@ -862,6 +862,7 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     }
     if s.lora {
         read_halves(&mut s.p);
+        store_halves(&mut s.p);
     }
     Ok(s.p)
 }
@@ -1486,6 +1487,20 @@ pub fn values(g: &Graph, target: Target) -> Values {
     let fuse = fusable(g, &sums, &scales, &passed, target);
     let in_sum = summed(&sums);
     let cast_back = |n: &Node| narrow(g.ty(n.args[0]).dtype) && n.ty.dtype == DType::F32;
+    // The GEMMs of a LoRA step may store their products in the buffer of a
+    // cast to f16 that alone reads them (see [`store_halves`]).
+    let mut into_cast = vec![false; g.nodes.len()];
+    if target.cuda() && by_frozen(g).next().is_some() {
+        let uses = g.use_counts();
+        for n in (g.nodes.iter()).filter(|n| n.op == Op::Cast && n.ty.dtype == DType::F16) {
+            let mut a = n.args[0].index();
+            while let Some(s) = &sums[a] {
+                a = s.acc.index();
+            }
+            let product = matches!(g.nodes[a].op, Op::MatMul { .. });
+            into_cast[a] |= product && uses[n.args[0].index()] == 1;
+        }
+    }
     let own =
         (g.nodes.iter())
             .zip(&fuse)
@@ -1493,6 +1508,7 @@ pub fn values(g: &Graph, target: Target) -> Values {
             .enumerate()
             .map(|(i, ((n, &fused), picked))| match n.op {
                 _ if sums[i].is_some() || in_sum[i] || scales[i].is_some() => false,
+                _ if into_cast[i] => false,
                 _ if joins.place[i].is_some() || passed[i].is_some() => false,
                 Op::Cast => !fused && !cast_back(n),
                 Op::Unary(_)
@@ -1794,6 +1810,15 @@ impl Sched<'_> {
     /// Copies `v` (of type `ty`) into a new contiguous buffer.
     fn materialize(&mut self, v: &Val, ty: &TensorType, src: &Src, why: &str) -> BufferId {
         let v = v.clone();
+        // A copy of what a LoRA step stores in f16 holds the same values in f16.
+        let half = |w: &View| {
+            let b = self.p.buffer(w.buf);
+            self.lora && b.dtype == DType::F16 && b.kind == BufKind::Temp
+        };
+        let ty = &match &v {
+            Val::View(w) if half(w) => ty.with_dtype(DType::F16),
+            _ => ty.clone(),
+        };
         let label = match v {
             Val::View(_) => format!("copy {ty} for {why}"),
             Val::Const(c) => format!("fill {ty} with {c:?} for {why}"),
@@ -3187,7 +3212,7 @@ impl Sched<'_> {
         let buf = self.materialize(v, ty, src, "matmul");
         let m = Matrix {
             buf,
-            dtype: ty.dtype,
+            dtype: self.p.buffer(buf).dtype,
             offset: 0,
             ld: cols,
             batch_stride: if r > 2 { rows * cols } else { 0 },

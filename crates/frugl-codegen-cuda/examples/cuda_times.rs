@@ -238,7 +238,9 @@ fn row(label: &str, call: &str) -> (String, f64) {
         "frugl_cuda_tiles" => (1, None),
         "frugl_cuda_gemm_tiles" | "frugl_cuda_thin" | "frugl_cuda_gemm_thin" => (2, None),
         "frugl_cuda_gemm_stored_a" => (4, None),
-        "frugl_cuda_gemm_stored_b" | "frugl_cuda_gemm_halves" => (3, None),
+        "frugl_cuda_gemm_stored_b" | "frugl_cuda_gemm_halves" | "frugl_cuda_gemm_rounded" => {
+            (3, None)
+        }
         _ => return (label.to_string(), 0.0),
     };
     let args: Vec<&str> = args.split(", ").collect();

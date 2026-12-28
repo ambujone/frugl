@@ -816,7 +816,9 @@ fn thin_matmuls_read_the_f16_copy_of_the_weights() {
             _ => "frugl_cuda_gemm_narrow",
         };
         let weights = calls_of(&src, name);
-        let known: Vec<bool> = weights.iter().map(|c| c.ends_with(", 1)")).collect();
+        let known: Vec<bool> = (weights.iter())
+            .map(|c| c.ends_with(", 1)") || c.ends_with(", 1, 0)"))
+            .collect();
         assert_eq!(known, [false, true]);
         assert!(calls_of(&src, "frugl_cuda_tiles").is_empty());
         check_thin(format!("thin_{frozen}_{i}"), src);

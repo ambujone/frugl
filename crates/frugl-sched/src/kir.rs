@@ -181,6 +181,9 @@ pub struct Pass {
     pub insts: Vec<(Reg, Inst)>,
     pub reductions: Vec<Reduction>,
     pub stores: Vec<Store>,
+    /// Loaded values that fail the step if one is infinite or NaN. A GEMM
+    /// does not tell if its C in f16 overflows, so the loops that read it do.
+    pub finite: Vec<Reg>,
 }
 
 impl Pass {
@@ -257,6 +260,7 @@ impl Pass {
             insts: insts.collect(),
             reductions: reductions.collect(),
             stores: stores.collect(),
+            finite: self.finite.iter().map(r).collect(),
         }
     }
 }
@@ -313,6 +317,9 @@ pub struct Matrix {
 /// With `factors`, one or both operands are f16 and hold values times scales
 /// that kernels compute when the step runs. A kernel before the GEMM stores
 /// `factors` and makes up for the scales there.
+///
+/// `C` is f32, or f16 for CUDA, with sums in f32 all the same. The backend
+/// then rounds an operand in f32 to f16 for the GEMM.
 ///
 /// With `pick`, `B` holds a table of matrices and each batch reads the one
 /// its index picks, as the experts of a mixture-of-experts layer are read.

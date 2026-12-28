@@ -129,10 +129,11 @@ fn indexed(l: &LoopNest) -> bool {
 }
 
 /// True if `l` may set the step status: it checks runtime indices or
-/// whether f16 holds what it stores. Copies of params set the status of the
+/// whether f16 holds what it loads or stores. Copies of params set the status of the
 /// next step instead.
 pub fn reports(p: &KernelProgram, l: &LoopNest) -> bool {
-    indexed(l) || checks(p, l, false)
+    let finite = l.passes.iter().any(|pass| !pass.finite.is_empty());
+    indexed(l) || finite || checks(p, l, false)
 }
 
 /// True if `l` checks what it stores in copies of params or, without
@@ -349,6 +350,9 @@ fn iteration(
         let rhs = inst(p, &l.regs, *r, i, |a| checked(&mut pre, pad, ptrs, a, ix));
         w.push_str(&pre);
         writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
+    }
+    for r in &pass.finite {
+        writeln!(w, "{pad}frugl_cuda_finite(status_, r{});", r.0).unwrap();
     }
     for red in &pass.reductions {
         let (a, v) = (red.acc.0, red.value.0);
