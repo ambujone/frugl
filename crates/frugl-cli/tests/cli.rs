@@ -6599,6 +6599,9 @@ END"#;
         mail(&format!("{old}\nWhere is it?"), "0.99", "", ""),
         mail("Where is 48213?", "0.2", "48213", ""),
         mail("I send 48213 back.", "0.99", "48213", ""),
+        mail("Where is 482137?", "0.99", "48213", ""),
+        mail("Where are 48213 and 48214?", "0.99", "48213", ""),
+        mail("Hi\n\n>From my side: where is 48213?", "0.99", "48213", ""),
     ];
     std::fs::write(dir.join("new.mbox"), mails.concat()).unwrap();
     let out = Command::new("python3")
@@ -6621,6 +6624,9 @@ END"#;
         "a person,the older mail below has an order number,order,Ada Brendorn,,,,",
         "a person,not sure of the queue,order,Ada Brendorn,48213,,,",
         "a person,queue: by its words it is return,order,Ada Brendorn,48213,,,",
+        "a person,order: 48213 is not in the mail,order,Ada Brendorn,,,,",
+        "a person,order: 48214 is in the mail and was left out,order,Ada Brendorn,48213,,,",
+        "nobody,,order,Ada Brendorn,48213,,,",
         "nobody,,order,Ada Brendorn,48213,,,",
     ];
     let rows: Vec<&str> = (table.lines())
