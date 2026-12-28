@@ -323,6 +323,21 @@ fn dropout_masks_like_the_interpreter() {
     assert_eq!(n.serial, 0);
 }
 
+/// No kernel of random numbers runs on one thread and each makes the
+/// interpreter's numbers, as dropout does with its masks.
+#[test]
+fn random_numbers_like_the_interpreter() {
+    let n = check(Case {
+        name: "random",
+        src: include_str!("../../frugl-codegen-c/tests/graphs/random.fgir"),
+        steps: 3,
+        seed: 10,
+        int_bounds: &[],
+        scalars: &[("t", 5.0), ("r", 3.0)],
+    });
+    assert_eq!(n.serial, 0);
+}
+
 #[test]
 fn slice_pad_permute_reshape() {
     let n = check(Case {
