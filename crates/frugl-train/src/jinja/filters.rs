@@ -223,7 +223,7 @@ fn string(env: &Env, name: &str, v: &Val, args: Args) -> Res<Val> {
             let [chars] = args.take(name, ["chars"], 0)?;
             let (s, safe) = soft(env, v)?;
             env.burn_text(s.len())?;
-            Ok(Val::Str(strip(&s, &chars, true, true)?.into(), safe))
+            Ok(Val::Str(strip(env, &s, &chars, true, true)?.into(), safe))
         }
         "replace" => {
             let [old, new, count] = args.take(name, ["old", "new", "count"], 2)?;
@@ -544,7 +544,7 @@ fn items(env: &Env, name: &str, v: &Val, args: Args) -> Res<Val> {
             for part in v.items(env)?.items.chunks(n) {
                 let mut part = part.to_vec();
                 if let Some(fill) = fill.as_ref().filter(|f| !matches!(f, Val::None)) {
-                    env.burn(n - part.len())?;
+                    env.burn_items(n - part.len())?;
                     part.resize(n, fill.clone());
                 }
                 out.push(list(part)?);

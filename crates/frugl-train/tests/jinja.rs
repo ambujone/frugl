@@ -123,6 +123,10 @@ fn endless_and_deep_templates_are_errors() {
         "{{ 'a' * 10 ** 15 }}".into(),
         "{{ '%1000000000d' % 1 }}".into(),
         "{{ 10 ** 100 }}".into(),
+        "{{ 'a' * 2 ** 25 }}".into(),
+        "{{ [1] | batch(10 ** 8, 0) | list }}".into(),
+        "{{ ('a' * 10 ** 6).strip('b' * 10 ** 6 ~ 'a') }}".into(),
+        "{% for i in range(-(2 ** 126) * 2) %}{% endfor %}".into(),
         "{% set n = namespace(a='ab') %}{% for i in range(99) %}{% set n.a = n.a ~ n.a %}{% endfor %}"
             .into(),
     ] {

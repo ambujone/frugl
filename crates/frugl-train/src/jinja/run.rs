@@ -15,6 +15,10 @@ use std::sync::Arc;
 /// run. The stack of a thread has room for this many.
 const MAX_CALLS: usize = 200;
 
+/// The most bytes that a template may write. A chat of a million tokens has
+/// about 4 MB.
+const MAX_TEXT: usize = 16 << 20;
+
 struct Run {
     env: Env,
     /// What the template wrote, and after it the texts that the macros and
@@ -71,6 +75,9 @@ impl Run {
     fn write(&mut self, s: &str) -> Res<()> {
         self.env.burn_text(s.len())?;
         if let Some(out) = self.outs.last_mut() {
+            if out.len() + s.len() > MAX_TEXT {
+                return fail("the template writes more than 16 MB");
+            }
             *out += s;
         }
         Ok(())

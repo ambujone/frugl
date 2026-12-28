@@ -1023,7 +1023,7 @@ pub fn slice(env: &Env, v: &Val, parts: [Option<Val>; 3]) -> Res<Val> {
         Val::Range(r) => {
             // The numbers stay far from the largest one.
             let step = r.step.checked_mul(range.step);
-            let Some(step) = step.filter(|s| s.abs() < 1 << 100) else {
+            let Some(step) = step.filter(|s| s.unsigned_abs() < 1 << 100) else {
                 return fail("the step of a range is too large");
             };
             Ok(Val::Range(Range {
