@@ -25,7 +25,7 @@
 //! of a tensor's largest value, so that check fails.
 
 use frugl_train::json::Json;
-use frugl_train::{Batch, COptions, RunOptions, Saved, SavedData, Trainer};
+use frugl_train::{Batch, COptions, Device, Log, RunOptions, Saved, SavedData, Trainer};
 use std::collections::HashMap;
 
 #[path = "../../frugl-codegen-c/tests/support/tools.rs"]
@@ -258,4 +258,57 @@ fn every_gradient_matches_open_neon() {
     );
     let most = std::env::var("FRUGL_NEON_MOST").map_or(1e-6, |s| s.parse().unwrap());
     assert!(worst.0 <= most);
+}
+
+// Slow: the threads of every CUDA kernel run one after another on the CPU.
+/// The CUDA step, compiled as C as it is without a GPU, trains the program
+/// on the nursery rhymes for 2 steps within 1e-4 of the interpreter in f32.
+/// With `FRUGL_CUDA_NVCC=1` it is built with `nvcc` and runs on the GPU.
+/// Rounding grows fast in this model: at step 3 the interpreter in f32 is
+/// 1.5e-3 off its own loss in f64, and the CUDA step, whose kernels add in
+/// another order, 3.8e-4. So more steps would check the rounding.
+#[test]
+fn the_cuda_step_trains_as_the_interpreter() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let mut src = PROGRAM.to_string();
+    for [from, to] in [
+        ["const B = 6;", "const B = 2;"],
+        ["const T = 128;", "const T = 72;"],
+    ] {
+        assert_eq!(src.matches(from).count(), 1, "{from}");
+        src = src.replacen(from, to, 1);
+    }
+    let m = frugl_front::compile(&src).unwrap();
+    let rhymes = include_str!("../../../examples/tiny/rhymes.txt");
+    let rhymes_val = include_str!("../../../examples/tiny/rhymes_val.txt");
+    let mut t = Trainer::from_texts(&m, &[rhymes, rhymes_val]).unwrap();
+    t.write_no_text();
+    let o = RunOptions::new(2, 0);
+    let mut want: Vec<Log> = Vec::new();
+    t.run::<f32>(o.clone(), |l| want.push(l.clone())).unwrap();
+    let opts = COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    };
+    let gpu = std::env::var_os("FRUGL_CUDA_NVCC").is_some_and(|v| v == "1");
+    let device = if gpu {
+        Device::Cuda
+    } else {
+        Device::CudaEmulated
+    };
+    let c = t.build_native(&opts, device, || {}).unwrap();
+    let mut got: Vec<Log> = Vec::new();
+    t.run_c(&c, o, |l| got.push(l.clone())).unwrap();
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(&want) {
+        let off = (g.loss - w.loss).abs() / w.loss.abs();
+        println!(
+            "step {}: CUDA {} against {}, off by {off:.1e}",
+            g.step, g.loss, w.loss
+        );
+        assert!(off < 1e-4);
+    }
 }
