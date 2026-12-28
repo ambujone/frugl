@@ -392,8 +392,17 @@ impl<'a> Common<'a> {
     pub fn compiling(&self, opts: &frugl_train::COptions) {
         let device = self.device();
         if device == Device::Vulkan {
-            let card = frugl_train::check_vulkan().map_or("the graphics card", |c| &c.name);
-            return interrupt::tell(&format!("the driver of {card} compiles the step..."));
+            let card = frugl_train::check_vulkan().ok();
+            static SAID: std::sync::Once = std::sync::Once::new();
+            if card.is_some_and(|c| c.processor) {
+                SAID.call_once(|| {
+                    interrupt::tell(
+                        "note: Vulkan finds no graphics card and runs on the processor",
+                    );
+                });
+            }
+            let name = card.map_or("the graphics card", |c| &c.name);
+            return interrupt::tell(&format!("the driver of {name} compiles the step..."));
         }
         let cc = match device {
             Device::Cuda => frugl_train::cuda_compiler(),
