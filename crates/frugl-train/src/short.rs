@@ -351,7 +351,7 @@ pub(crate) fn first(g: &Graph, s: usize, zero: &[&str]) -> Option<Graph> {
     }
     for (i, n) in g.nodes.iter().enumerate().rev() {
         let Some(cut) = &cuts[i] else { continue };
-        for (&a, need) in n.args.iter().zip(args(g, n, cut, zero)?) {
+        for (&a, need) in n.args.iter().zip(args(g, n, t, cut, zero)?) {
             match &cuts[a.index()] {
                 Some(old) if *old != need => return None,
                 _ => cuts[a.index()] = Some(need),
@@ -376,8 +376,9 @@ pub(crate) fn first(g: &Graph, s: usize, zero: &[&str]) -> Option<Graph> {
         for a in &mut n.args {
             *a = map[a.index()];
         }
+        // All of these are `t`, or less for the values that a shift keeps.
         for (d, _) in n.ty.shape.iter_mut().zip(cut).filter(|x| *x.1) {
-            *d = s;
+            *d = d.checked_sub(t - s).filter(|&d| d > 0)?;
         }
         match &mut n.op {
             Op::Slice { start, end } => {
@@ -407,8 +408,8 @@ pub(crate) fn first(g: &Graph, s: usize, zero: &[&str]) -> Option<Graph> {
 }
 
 /// The axes of each arg of node `n` of which the first indices are enough
-/// for the first indices of the axes `cut` of `n`.
-fn args(g: &Graph, n: &Node, cut: &[bool], zero: &[&str]) -> Option<Vec<Vec<bool>>> {
+/// for the first indices of the axes `cut` of `n`, for batches of `t` tokens.
+fn args(g: &Graph, n: &Node, t: usize, cut: &[bool], zero: &[&str]) -> Option<Vec<Vec<bool>>> {
     let rank = cut.len();
     let shape = |k: usize| &g.ty(n.args[k]).shape;
     Some(match &n.op {
@@ -439,10 +440,30 @@ fn args(g: &Graph, n: &Node, cut: &[bool], zero: &[&str]) -> Option<Vec<Vec<bool
                     .collect(),
             ]
         }
-        // A slice of a table of positions reads less of the whole table.
-        Op::Slice { .. } => {
-            let whole = shape(0).iter().zip(&n.ty.shape);
-            vec![whole.zip(cut).map(|((a, b), &c)| c && a == b).collect()]
+        // A slice of a table of positions reads less of the whole table and a
+        // shift leaves out the last tokens.
+        Op::Slice { start, .. } => {
+            let whole = |k: usize| shape(0)[k] == n.ty.shape[k];
+            let first = |k: usize| start[k] == 0 && shape(0)[k] == t;
+            vec![
+                (0..rank)
+                    .map(|k| cut[k] && (whole(k) || first(k)))
+                    .collect(),
+            ]
+        }
+        // A shift puts zeros before the first tokens and nothing after the last.
+        Op::Pad { start } => {
+            let ends = |k: usize| start[k] + shape(0)[k] == n.ty.shape[k];
+            if (0..rank).any(|k| cut[k] && !ends(k)) {
+                return None;
+            }
+            vec![cut.to_vec()]
+        }
+        // Each position reads those before it. The keys in `a` and `b` have
+        // an axis of their own and `g` has none for the values.
+        Op::DecayMul { reverse: false } | Op::DecaySolve { reverse: false } => {
+            let key = [&cut[..rank - 1], &[false]].concat();
+            vec![key.clone(), key, cut.to_vec(), cut[..rank - 1].to_vec()]
         }
         Op::Concat { axis } if !cut[*axis] => vec![cut.to_vec(); n.args.len()],
         Op::Reduce { op, axes, keep } => {
@@ -525,7 +546,8 @@ mod tests {
 
     /// A graph that may read more than the first tokens is not cut: without
     /// a causal mask, with one that lets later keys in, with dropout, whose
-    /// mask depends on `T`, and with a value that sums over positions.
+    /// mask depends on `T`, with a value that sums over positions and with a
+    /// shift by as many tokens as the cut leaves.
     #[test]
     fn only_a_graph_that_reads_no_later_token_is_cut() {
         let cut = |edits: &[(&str, &str)]| first(&module(edits).graph, 16, &[MASK]);
@@ -537,6 +559,8 @@ mod tests {
             "* (1.0 / sqrt(HEAD_WIDTH)), window = 4)",
         );
         assert!(cut(&[window]).is_some());
+        let shift = "return (norm(x, m.n3) + shift(x, 3, axis = 1)) @ m.head.T;";
+        assert!(cut(&[("return norm(x, m.n3) @ m.head.T;", shift)]).is_some());
         let share = "softmax(causal_mask(query @ key.T * (1.0 / sqrt(HEAD_WIDTH))), -1)";
         let logits = "return norm(x, m.n3) @ m.head.T;";
         for (from, to) in [
@@ -552,6 +576,10 @@ mod tests {
             (
                 logits,
                 "return (norm(x, m.n3) + mean(x, 1, keep)) @ m.head.T;",
+            ),
+            (
+                logits,
+                "return (norm(x, m.n3) + shift(x, 16, axis = 1)) @ m.head.T;",
             ),
         ] {
             assert!(cut(&[(from, to)]).is_none(), "{to}");
