@@ -2113,6 +2113,19 @@ your memory, so you can stop there. `frugl serve` checks that the model fits.
 frugl checks the downloaded weights against the SHA-256 that Hugging Face
 lists for them.
 
+A model with 32 billion parameters takes 24 GB of disk in place of 66 GB if you
+round it to 4 bits while it downloads:
+
+```
+frugl download revy1/CodeV-T1-32B-RL --weights q4
+```
+
+frugl rounds each file as soon as it is there and deletes the original before the
+next one. The command prints the folder of the model, which you give to `frugl chat`,
+`serve` and `new` in place of the id. With `--weights q4` they compute the same bits as from
+the original files and read less than a third of the bytes at each start. `--weights q8`
+keeps 8 bits.
+
 A gated model, such as Llama 3.2, needs an access token. Accept the
 model's license on its Hugging Face page, create a token at
 https://huggingface.co/settings/tokens and set `HF_TOKEN` to it. If you

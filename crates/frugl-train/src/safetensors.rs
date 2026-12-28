@@ -116,7 +116,7 @@ impl SafeTensors<std::fs::File> {
     }
 
     /// The file at `path` with the tensors as its header lists them.
-    fn stored(path: &std::path::Path) -> Result<Self, String> {
+    pub(crate) fn stored(path: &std::path::Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| crate::io_message(&e))?;
         let len = file.metadata().map_err(|e| crate::io_message(&e))?.len();
         SafeTensors::header(file, len)
@@ -432,7 +432,12 @@ impl<R: Read + Seek> SafeTensors<R> {
         if (&a.dtype, &a.shape, a.end - a.start) != (&b.dtype, &b.shape, b.end - b.start) {
             return Ok(false);
         }
-        if a.packed.is_some() || b.packed.is_some() {
+        let own = |t: &TensorInfo| match t.packed.as_deref() {
+            None => true,
+            Some(Packed::Blocks(_)) => a.packed == b.packed,
+            Some(_) => false,
+        };
+        if !own(a) || !own(b) {
             return Ok(false);
         }
         let io = |e: std::io::Error| format!("`{}`: {}", a.name, crate::io_message(&e));
@@ -727,6 +732,23 @@ pub(crate) fn write_head<'a>(
         DType::BF16 => "BF16",
         _ => "F32",
     };
+    let metadata: Vec<_> = (metadata.iter())
+        .map(|&(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let tensors: Vec<_> = tensors
+        .map(|(name, shape)| (name.to_string(), of.to_string(), shape.to_vec()))
+        .collect();
+    write_header(w, &metadata, tensors.iter())
+}
+
+/// Writes the start of a safetensors file with `metadata` to `w`: all of it but
+/// the bytes of `tensors`, given by name, dtype and shape, which must follow in
+/// that order.
+pub(crate) fn write_header<'a>(
+    w: &mut impl Write,
+    metadata: &[(String, String)],
+    tensors: impl Iterator<Item = &'a (String, String, Vec<usize>)>,
+) -> std::io::Result<()> {
     let mut head = String::from("{");
     if !metadata.is_empty() {
         head += &format!("{}:{{", quote(METADATA));
@@ -738,8 +760,9 @@ pub(crate) fn write_head<'a>(
         head += "},";
     }
     let mut at = 0;
-    for (name, shape) in tensors {
-        let end = at + dtype.size() * shape.iter().product::<usize>();
+    for (name, of, shape) in tensors {
+        let size = dtype_bytes(of).expect("a dtype that this file knows") as usize;
+        let end = at + size * shape.iter().product::<usize>();
         let shape: Vec<String> = shape.iter().map(usize::to_string).collect();
         head += &format!(
             "{}:{{\"dtype\":\"{of}\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}},",
