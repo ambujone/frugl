@@ -14,7 +14,7 @@ The loss is the sum of lines, each times a param of its shape, so that param's g
 value of the line. A third of the programs has params of small whole numbers, which meet ties in
 `max`, 0 in `sqrt` and an infinite branch of a `where`.
 
-Where frugl and PyTorch differ on purpose, `judge` follows frugl and gives the reason.
+Where frugl differs from `torch` on purpose, the exported model follows frugl.
 """
 import argparse, inspect, math, pathlib, random, subprocess, sys, time
 
@@ -269,6 +269,13 @@ def softmax(p):
     return (*s[:-1], 1 if "max(c" in f and "soft" not in f else s[-2]), f.format(x, x, window)
 
 
+def topk(p):
+    x, s = p.any(1)
+    k = p.r.randint(1, s[-1])
+    f = p.r.choice(["topk({}, {}).values", "topk({}, {}).values", "(topk({}, {}).indices as f32)"])
+    return (*s[:-1], k), f.format(x, k)
+
+
 def entropy(p):
     n = p.r.choice([(p.b, p.t), p.shape(0, 2)])
     v = p.r.randint(3, 5)
@@ -343,32 +350,17 @@ def call(p):
     return s, f"{f}({x}, {p.of(y)})", fn
 
 
-OPS = [unary, binary, where, reduce, matmul, view, gather, join, softmax, entropy, decay, conv, cast,
-       part, loop, call]
-WEIGHTS = [4, 4, 3, 4, 2, 4, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1]
+OPS = [unary, binary, where, reduce, matmul, view, gather, join, softmax, topk, entropy, decay, conv,
+       cast, part, loop, call]
+WEIGHTS = [4, 4, 3, 4, 2, 4, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1]
 
 
 # The judge.
-class Sqrt(torch.autograd.Function):
-    """frugl takes the slope of `sqrt` at 0 as 0, so that `sqrt(sum(x * x))` trains from x = 0.
-    PyTorch has inf there. See `UnaryOp::Sqrt` in crates/frugl-autodiff/src/rules.rs."""
-
-    @staticmethod
-    def forward(ctx, x):
-        y = x.sqrt()
-        ctx.save_for_backward(y)
-        return y
-
-    @staticmethod
-    def backward(ctx, dy):
-        y, = ctx.saved_tensors
-        return dy / torch.where(y == 0, math.inf, 2 * y)
-
-
 class Corners(torch.overrides.TorchFunctionMode):
     """Notes a value that lies next to a corner, or next to 0 if it divides or has a root taken. A sum
     that cancels is 0 on one side and 1e-17 on the other, so the two can take another slope there.
-    The Rust half looks at frugl's values."""
+    `topk` can order two almost equal values either way, and a negative number has a power only if
+    the exponent is whole. The Rust half looks at frugl's values."""
     TWO = ["gt", "lt", "ge", "le", "eq", "ne", "fmax", "fmin", "amax", "amin"]
     WHOLE = ["int", "char"]
     ZERO = ["abs", "div", "rdiv", "log", "rsqrt", "reciprocal", "pow"]
@@ -377,23 +369,29 @@ class Corners(torch.overrides.TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         out = func(*args, **(kwargs or {}))
         name = func.__name__.strip("_")
-        if name in self.TWO + self.WHOLE + self.ZERO:
-            with torch.no_grad(), torch._C.DisableTorchFunction():
+        with torch.no_grad(), torch._C.DisableTorchFunction():
+            if name in self.TWO + self.WHOLE + self.ZERO:
                 x = torch.as_tensor(args[name == "div"])
                 y = x.round() if name in self.WHOLE else args[1] if name in self.TWO else 0
                 if name in ["amax", "amin"]:
                     y = func(x, y, keepdim=True)
-                gap = (x - y).abs()
-                self.close |= bool(((gap > 0) & (gap < 1e-12 * x.abs().clamp(min=1))).any())
+                self.look(x, y)
+            if name == "pow":
+                y = torch.as_tensor(args[1])
+                self.look(y, y.round())
+            if name == "sort":
+                self.look(out[0][..., 1:], out[0][..., :-1])
         return out
+
+    def look(self, x, y):
+        gap = (x - y).abs()
+        self.close |= bool(((gap > 0) & (gap < 1e-12 * x.abs().clamp(min=1))).any())
 
 
 def judge(p, code, values):
     """The loss and the gradients of the exported program in PyTorch."""
     space = {}
-    code = code.replace(".float()", ".double()").replace("torch.sqrt(", "sqrt_at_0(")
-    exec(compile(code, "model.py", "exec"), space)
-    space["sqrt_at_0"] = lambda x: (x == 0, Sqrt.apply(x))[1]  # `==` shows it to `Corners`.
+    exec(compile(code.replace(".float()", ".double()"), "model.py", "exec"), space)
     model = space["M"]()
     for n, s in p.params.items():
         getattr(model, n).data = torch.tensor(values[n]).reshape(s)
@@ -423,7 +421,7 @@ def compare(p, answer, values):
     try:
         want = judge(p, code, values)
         # Large numbers next to each other cancel, and more so in the gradients.
-        what = differs(got, want, 1e-11 * got["top"][0] * got["top"][0])
+        what = differs(got, want, 1e-11 * got["top"][0] * got["top"][0], "decay_" in p.source())
         if what and (got["close"][0] or p.rounds):
             p.corner, what = True, None
     except Exception as e:
@@ -432,17 +430,17 @@ def compare(p, answer, values):
     return what
 
 
-def differs(got, want, bound):
+def differs(got, want, bound, decays):
     """The first number that differs. Without a finite loss nothing trains, so its gradients do not
     count. If PyTorch has one that is not finite, only those that are finite on both sides count:
-    frugl has 0 for the slope of `abs` at 0 even times infinity, and the rule of `decay_solve` runs
-    over the whole row, so that a NaN spreads to other steps than in PyTorch."""
-    finite = all(map(math.isfinite, sum(want.values(), [])))
+    frugl has 0 for the slope of `abs` at 0 even times infinity. With `decays` it is always so: their
+    rules run over the whole row, so that a NaN also reaches steps that PyTorch leaves out."""
+    finite = not decays and all(map(math.isfinite, sum(want.values(), [])))
 
     def near(a, b):
         if math.isfinite(a) and math.isfinite(b):
             return abs(a - b) <= bound
-        return not finite and (n != "loss" or not math.isfinite(a))
+        return not finite and (n != "loss" or not (math.isfinite(a) or math.isfinite(b)))
 
     for n, w in want.items():
         for i, (a, b) in enumerate(zip(got[n], w, strict=True)):
@@ -450,7 +448,9 @@ def differs(got, want, bound):
                 return f"value: {n}[{i}] is {a!r}, in PyTorch {b!r}"
         if not math.isfinite(want["loss"][0]):
             return None
-        for i, (a, b) in enumerate(zip(got.get("step " + n, w), got[n], strict=True)):
+        if n == "loss":
+            continue
+        for i, (a, b) in enumerate(zip(got["step " + n], got[n], strict=True)):
             if not near(a, b):
                 return f"step: {n}[{i}] is {a!r} in the training step and {b!r} in the gradient"
     return None
