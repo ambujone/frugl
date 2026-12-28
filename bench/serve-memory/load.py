@@ -63,6 +63,29 @@ TOOL = {
 }
 
 
+
+def agent_tools(flat):
+    """20 tools whose schemas have a length, a pattern or a list, for the Responses API if `flat`."""
+    kinds = [
+        {"type": "string", "minLength": 1, "maxLength": 200},
+        {"type": "string", "pattern": "^[A-Z]{2}-[0-9]{4}$"},
+        {"type": "array", "items": {"type": "integer"}, "maxItems": 20},
+    ]
+    tools = []
+    for i in range(20):
+        parameters = {"type": "object", "properties": {"of": kinds[i % 3]}, "required": ["of"]}
+        f = {"name": f"{WORDS[i]}_{i}", "parameters": parameters}
+        tools.append({"type": "function", **f} if flat else {"type": "function", "function": f})
+    return tools
+
+
+def large_schema(i):
+    """A schema that takes about as much memory as frugl gives one: each character of its text may
+    be one of 34 that are not next to each other."""
+    text = {"type": "string", "pattern": "^([02468ACEGIKMOQSUWYacegikmoqsuwy!#%]{4000}){5}$"}
+    return {"type": "object", "properties": {f"n{i}": text}, "required": [f"n{i}"], "additionalProperties": False}
+
+
 class Load:
     def __init__(self, port, pictures):
         self.port, self.pictures = port, pictures
@@ -91,12 +114,14 @@ class Load:
 
     def ask(self, rng, until):
         """One request, or one conversation of a few turns."""
-        kinds = ["short", "short", "long", "talk", "tools", "schema", "stream", "leave", "over"]
+        kinds = ["short", "short", "long", "talk", "tools", "schema", "stream", "leave", "over", "agent", "agent", "held"]
         kind = rng.choice(kinds + ["picture"] * (2 if self.pictures else 0))
+        if kind == "agent":
+            return self.agent(rng, until)
         say = lambda t: [{"role": "user", "content": t}]
         body = {"messages": say(text(rng, rng.randint(3, 30))), "max_tokens": rng.randint(8, 64)}
         body["seed"] = rng.randint(0, 1 << 30)
-        want, leave, turns = 200, None, 1
+        want, leave, turns, path = 200, None, 1, "/v1/chat/completions"
         if kind == "long":
             body["messages"] = say(text(rng, rng.randint(500, 1000)))
         elif kind == "talk":
@@ -108,6 +133,9 @@ class Load:
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "a", "strict": True, "schema": schema}}
         elif kind == "stream":
             body |= {"stream": True, "logprobs": True, "top_logprobs": 5}
+        elif kind == "held":
+            body = {"input": text(rng, rng.randint(3, 600)), "max_output_tokens": 64, "stream": True}
+            path = "/v1/responses"
         elif kind == "leave":
             body |= {"stream": rng.random() < 0.5, "max_tokens": 1000}
             leave = rng.random() * 3
@@ -121,7 +149,7 @@ class Load:
             if time.time() > until:
                 return
             try:
-                status, reply = self.post(body, leave)
+                status, reply = self.post(body, leave, path)
             except OSError as e:
                 status, reply = type(e).__name__, b""
             self.note(kind, status)
@@ -132,6 +160,66 @@ class Load:
                 return
             said = json.loads(reply)["choices"][0]["message"]["content"] or ""
             body["messages"] += [{"role": "assistant", "content": said}] + say(text(rng, rng.randint(20, 200)))
+
+    def agent(self, rng, until):
+        """A conversation of four turns with 20 tools. The model may call one, and gets a text back."""
+        flat = rng.random() < 0.5
+        path = "/v1/responses" if flat else "/v1/chat/completions"
+        said = [{"role": "user", "content": text(rng, rng.randint(10, 100))}]
+        body = {"tools": agent_tools(flat), "input" if flat else "messages": said, "stream": False}
+        body["max_output_tokens" if flat else "max_tokens"] = 64
+        for turn in range(4):
+            if time.time() > until:
+                return
+            # A call is asked for once, so that a schema is used whatever the model writes.
+            body["tool_choice"] = "required" if turn == 0 else "auto"
+            try:
+                status, reply = self.post(body, None, path)
+            except OSError as e:
+                status, reply = type(e).__name__, b""
+            self.note("agent responses" if flat else "agent chat", status)
+            if status != 200:
+                with self.lock:
+                    self.odd.append(["agent", status, reply[:300].decode("utf-8", "replace")])
+                return
+            result = text(rng, rng.randint(20, 100))
+            if flat:
+                calls = [x for x in json.loads(reply)["output"] if x["type"] == "function_call"]
+                said += json.loads(reply)["output"]
+                said += [{"type": "function_call_output", "call_id": c["call_id"], "output": result} for c in calls]
+            else:
+                message = json.loads(reply)["choices"][0]["message"]
+                calls = message.get("tool_calls") or []
+                said.append(message)
+                said += [{"role": "tool", "tool_call_id": c["id"], "content": result} for c in calls]
+            if not calls:
+                said.append({"role": "user", "content": result})
+
+    def schemas(self):
+        """16 callers at once, each with a schema of its own that takes as much memory as it can."""
+        got = {}
+
+        def run(i):
+            schema = {"name": "a", "strict": True, "schema": large_schema(i)}
+            if i % 2:
+                path, body = "/v1/responses", {"input": "Write a code.", "max_output_tokens": 16}
+                body["text"] = {"format": {"type": "json_schema", **schema}}
+            else:
+                path, body = "/v1/chat/completions", {"messages": [{"role": "user", "content": "Write a code."}], "max_tokens": 16}
+                body["response_format"] = {"type": "json_schema", "json_schema": schema}
+            try:
+                status, reply = self.post(body, None, path)
+            except OSError as e:
+                status, reply = type(e).__name__, b""
+            if status != 200:
+                status = f"{status} {reply[:200].decode('utf-8', 'replace')}"
+            with self.lock:
+                got[str(status)] = got.get(str(status), 0) + 1
+
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(16)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        return got
 
     def callers(self, n, seed, seconds):
         until = time.time() + seconds
@@ -277,7 +365,7 @@ def main():
     # One flood at a time, as several would fill this computer.
     with open(os.path.join(tempfile.gettempdir(), "frugl-serve-flood"), "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        for name in ["flood", "idle"]:
+        for name in ["flood", "idle", "schemas"]:
             try:
                 r[name] = getattr(load, name)()
                 r["after " + name] = load.answers()
