@@ -51,14 +51,6 @@ struct Weighted {
     adv: f64,
 }
 
-/// A reply to a prompt, or a run of an agent.
-struct Drawn {
-    text: String,
-    /// The tokens that the model wrote.
-    length: usize,
-    rows: Vec<AgentRow>,
-}
-
 impl Trainer {
     /// Trains with GRPO as `g` sets it: each optimizer step draws a group
     /// of replies to each of `accumulate` prompts of the first data
@@ -201,14 +193,14 @@ impl Trainer {
         let mut groups = Vec::with_capacity(picks.len());
         let mut replies = replies.into_iter();
         for &q in picks {
-            let group: Vec<Drawn> = replies.by_ref().take(n).collect();
+            let group: Vec<AgentRun> = replies.by_ref().take(n).collect();
             let rewards = self.score(reward, prompts, q, &group)?;
-            let texts: Vec<&str> = group.iter().map(|d| d.text.as_str()).collect();
+            let texts: Vec<&str> = group.iter().map(|d| d.output.as_str()).collect();
             if let Some(w) = watch.group(prompts, q, &texts, &rewards) {
                 let _ = tell(&format!("warning: {w}"));
             }
             sum += rewards.iter().sum::<f64>();
-            length += group.iter().map(|d| d.length).sum::<usize>();
+            length += group.iter().map(AgentRun::written).sum::<usize>();
             low = rewards.iter().copied().fold(low, f64::min);
             high = rewards.iter().copied().fold(high, f64::max);
             let adv = advantages(&rewards);
@@ -372,7 +364,7 @@ impl Trainer {
         g: &Grpo,
         o: &RunOptions,
         draws: &[(usize, u64)],
-    ) -> Result<Vec<Drawn>, String> {
+    ) -> Result<Vec<AgentRun>, String> {
         if let Some(command) = &g.agent {
             return self.run_agents(engine, prompts, g, (o, command), draws);
         }
@@ -393,9 +385,8 @@ impl Trainer {
         })?;
         let tk = (self.tokenizer.as_ref()).ok_or("GRPO needs a tokenizer to read the replies")?;
         Ok((out.iter().zip(&s))
-            .map(|(r, s)| Drawn {
-                text: tk.decode_after(&s.prompt, &r.tokens),
-                length: reply_len(r),
+            .map(|(r, s)| AgentRun {
+                output: tk.decode_after(&s.prompt, &r.tokens),
                 rows: vec![row_of(&s.prompt, r)],
             })
             .collect())
@@ -410,7 +401,7 @@ impl Trainer {
         g: &Grpo,
         (o, command): (&RunOptions, &str),
         draws: &[(usize, u64)],
-    ) -> Result<Vec<Drawn>, String> {
+    ) -> Result<Vec<AgentRun>, String> {
         let agents = (o.agents).ok_or("`agent` needs `frugl train`, which answers the agent")?;
         let mut runs = Vec::with_capacity(draws.len());
         for &(q, seed) in draws {
@@ -431,13 +422,7 @@ impl Trainer {
             done = agents.0(&calls, logits)?;
             Ok(())
         })?;
-        Ok((done.into_iter())
-            .map(|r| Drawn {
-                length: r.written(),
-                text: r.output,
-                rows: r.rows,
-            })
-            .collect())
+        Ok(done)
     }
 
     /// The rewards of the replies `group` to prompt `q`.
@@ -446,9 +431,9 @@ impl Trainer {
         reward: &mut Reward,
         prompts: &Prompts,
         q: usize,
-        group: &[Drawn],
+        group: &[AgentRun],
     ) -> Result<Vec<f64>, String> {
-        let texts: Vec<&str> = group.iter().map(|d| d.text.as_str()).collect();
+        let texts: Vec<&str> = group.iter().map(|d| d.output.as_str()).collect();
         let p = &prompts.prompts[q];
         let scores = reward
             .score(&p.task, &texts)
@@ -531,11 +516,6 @@ fn batch_of(b: usize, t: usize, rows: &[Weighted]) -> Batch {
         mask: Some(mask),
         adv: Some(weights),
     }
-}
-
-/// The tokens of a reply, with its stop token.
-fn reply_len(s: &Sampled) -> usize {
-    s.tokens.len() + usize::from(matches!(s.stop, Stop::Token(_)))
 }
 
 /// The advantage of each reward over its group: how far above the mean it
