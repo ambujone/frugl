@@ -895,6 +895,11 @@ pub fn unknown_option(cmd: &str, a: &str) -> String {
         .filter(|w| w.len() > 1 && w.starts_with('-'))
         .min_by_key(|o| edit_distance(&a_name, &name(o)))
         .filter(|o| edit_distance(&a_name, &name(o)) <= (a_name.len() / 2).min(2));
+    // The other commands call it --budget.
+    let near = match (cmd, a) {
+        ("serve", "--budget") => Some("--memory"),
+        _ => near,
+    };
     let hint = match near {
         Some(o) => format!("did you mean `{o}`? "),
         None => String::new(),

@@ -1037,6 +1037,10 @@ fn unknown_option_suggests_the_closest() {
             "error: unknown option `--emitmain`\ndid you mean `--emit-main`? Run `frugl help build` for its options\n",
         ),
         (
+            &["serve", tiny, "--budget", "6GB"],
+            "error: unknown option `--budget`\ndid you mean `--memory`? Run `frugl help serve` for its options\n",
+        ),
+        (
             &["plan", tiny, "--fast"],
             "error: unknown option `--fast`\nRun `frugl help plan` for its options\n",
         ),
