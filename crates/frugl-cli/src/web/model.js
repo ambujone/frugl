@@ -26,7 +26,7 @@ OPEN_MODULE
   c.init(BigInt(seed));
 
   const memory = c.memory.buffer;
-  const batch = c.batch(), context = c.context(), vocab = c.vocab(), masked = c.masked();
+  const batch = c.batch(), context = c.context(), vocab = c.vocab(), masked = c.masked(), oneAnswer = c.one_answer();
   const idx = new Int32Array(memory, c.idx_ptr(), batch * context);
   const tgt = new Int32Array(memory, c.tgt_ptr(), batch * context);
   const mask = new Float32Array(memory, c.mask_ptr(), batch * context);
@@ -90,9 +90,12 @@ OPEN_MODULE
 GPU_TRAIN
     /** The scores of the tokens that can come after `tokens`, as a
      * Float32Array. The highest is the most likely. It reads the last
-     * `context` tokens. */
+     * `context` tokens. A model with one answer for each row, such as one that
+     * names a picture, needs all `context` of them. */
     predict(tokens) {
       if (!tokens.length) throw new RangeError("predict needs at least one token");
+      if (oneAnswer && tokens.length !== context)
+        throw new RangeError(`predict got ${tokens.length} tokens, this model needs all ${context} of a row`);
       const last = tokens.slice(-context);
       check(last);
       idx.fill(0);

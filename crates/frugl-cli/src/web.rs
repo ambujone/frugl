@@ -229,13 +229,18 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
     t.set_kv(m, context, DType::F32)?;
     // The model that reads one row, or the whole forward graph where that
     // cannot be made. Its scores then have a row for each token, and those of
-    // the next token are `stride` rows further.
+    // the next token are `stride` rows further. A model that gives one answer
+    // for a whole row of tokens has the scores of the first row first.
+    let one_answer = context > 1
+        && (t.fwd.output("logits"))
+            .is_some_and(|l| matches!(t.fwd.ty(l).shape[..], [rows, _] if rows == batch));
     let (reader, stride) = match &t.kv {
         Ok(kv) => (kv.prefill.clone(), 0),
         Err(_) => {
             let mut g = t.fwd.clone();
             g.outputs.retain(|o| o.name == "logits");
-            (g, t.logits_stride()?)
+            let stride = if one_answer { 0 } else { t.logits_stride()? };
+            (g, stride)
         }
     };
     let reader = as_in_step(&t, &reader);
@@ -328,6 +333,7 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
         ("PARAMS", params.to_string()),
         ("SCORES", scores.expect("the logits").to_string()),
         ("SCORES_STRIDE", stride.to_string()),
+        ("ONE_ANSWER", (one_answer as u8).to_string()),
         ("STEP_INPUTS", step_inputs),
         ("STEP_SCALARS", scalars.join(", ")),
         ("PREDICT_INPUTS", inputs(&reader.graph)?),

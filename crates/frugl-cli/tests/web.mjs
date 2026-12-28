@@ -11,7 +11,7 @@ import { writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const [path, other, where, json] = process.argv.slice(2);
-const { batch, masked, dropout, lr, plain, drawn = true } = JSON.parse(json);
+const { batch, masked, dropout, lr, plain, drawn = true, oneAnswer = false } = JSON.parse(json);
 if (plain) WebAssembly.validate = () => false;
 const { create } = await import(pathToFileURL(path));
 const model = await create();
@@ -46,7 +46,8 @@ assert(lossOfWhole < (await create(7)).train(rows));
 assert(same((await create(7)).save(), (await create(7)).save()));
 assert.equal(same((await create(7)).save().subarray(40), (await create(8)).save().subarray(40)), !drawn);
 const before = whole.save();
-assert.deepEqual(whole.predict([1, 2]), whole.predict([1, 2]));
+const asked = oneAnswer ? makeRow(context) : [1, 2];
+assert.deepEqual(whole.predict(asked), whole.predict(asked));
 assert(same(whole.save(), before));
 
 // What cannot be loaded is refused and the model stays as it is.
@@ -59,7 +60,7 @@ assert.throws(() => whole.train([]), /at least one row/);
 assert.throws(() => whole.train([[...rows[0], 0]]), /tokens, it needs/);
 assert.throws(() => whole.train([rows[0].with(3, vocab)]), /is not a token/);
 assert.throws(() => whole.predict([]), /at least one token/);
-assert.throws(() => whole.predict([-1]), /is not a token/);
+assert.throws(() => whole.predict(Array(context).fill(-1)), /is not a token/);
 assert(same(whole.save(), before));
 whole.load(file.slice().buffer); // an ArrayBuffer is fine too
 assert(same(whole.save(), file));
@@ -74,7 +75,7 @@ if (!dropout) {
   for (let b = 0; b < batch; b++) {
     // The 50 steps before read this many rows.
     const row = some[(50 * batch + b) % some.length];
-    for (let t = 1; t < row.length; t++) {
+    for (let t = oneAnswer ? context : 1; t < row.length; t++) {
       const p = half.predict(row.slice(0, t));
       assert.equal(p.length, vocab);
       const top = Math.max(...p), total = p.reduce((a, x) => a + Math.exp(x - top), 0);
@@ -85,9 +86,10 @@ if (!dropout) {
   const loss = half.train(some);
   assert(Math.abs(loss - sum / n) < 1e-5 * Math.max(1, loss), `${loss} is not ${sum / n}`);
 }
-// Only the last tokens count.
+// Only the last tokens count. One answer for a row needs the whole row.
 const long = makeRow(context + 9);
-assert.deepEqual(half.predict(long), half.predict(long.slice(-context)));
+if (oneAnswer) assert.throws(() => half.predict(long), /this model needs all/);
+else assert.deepEqual(half.predict(long), half.predict(long.slice(-context)));
 
 // The same steps as the native program that web.rs runs. A record of its
 // feed has the tokens, the targets, the number of the step and lr.
