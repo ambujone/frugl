@@ -11,6 +11,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Training with a reward pads your replies less: with `accumulate` above 1 a step trains replies of about the same length together, whichever prompt they answer. It learns the same as before.
 - Ask your trained model about new rows: `frugl predict FILE.frugl --load FILE ROWS.safetensors -o OUT.safetensors` now takes programs that read columns. Two new examples use it to forecast tomorrow's power demand on your CPU, for [20 US grid operators](examples/grid/README.md) and [30 European countries](examples/europe/README.md) or for your own meters.
 - See how much of your training is in a GGUF file from any tool: `frugl check MODEL.gguf --like ADAPTER` compares it with your LoRA adapter and says kept, partly lost or lost, with the tensor and what to do. `frugl new` also reads a Qwen 3.5 in the K-quant and IQ4 files of llama.cpp, such as Q4_K_M.
+- Use Claude Code, Codex, OpenCode and other coding agents with a model on your own computer: copy [one line for each](docs/coding-agents.md). `frugl serve` now answers OpenAI's Responses API, keeps tool calls to the lengths and patterns of their tool and reads only what is new in a session. In a test of ten tool calls 21 of 22 agents and SDK uses passed 20 of 20 times. Qwen Code failed and passed only after a fix.
 
 ## 0.5.15 (2026-12-28)
 
