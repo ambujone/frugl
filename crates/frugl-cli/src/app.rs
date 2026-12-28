@@ -15,6 +15,7 @@ mod run;
 mod save;
 mod search;
 mod table;
+pub use table::escape;
 
 use crate::fit::{self, Room};
 use crate::http::{
