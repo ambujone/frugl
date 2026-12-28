@@ -526,6 +526,9 @@ typedef struct {
      * into and store A in f16 in, of wide_floats f32 values. */
     float *wide;
     size_t wide_floats;
+    /* The values at the start of it that frugl_cuda_thin keeps for later
+     * GEMMs of the step. */
+    size_t held;
     /* Only with weights in host memory: */
     /* That memory, once a step tried to pin it. NULL if it could not be
      * pinned. */
@@ -1243,15 +1246,21 @@ static inline void frugl_cuda_gemm(frugl_cuda_model *m, int ta, int tb, long bat
 }
 
 /* The memory of at least `floats` f32 values that GEMMs keep a widened B
- * and an A in f16 in, or NULL after a failure. `wide_bytes` in lib.rs
- * says how large the GEMMs of a model make it, so the GEMMs that call
- * this and it change together. */
+ * and an A in f16 in, after what is held there, or NULL after a failure.
+ * `wide_bytes` in lib.rs says how large the GEMMs of a model make it, so the
+ * GEMMs that call this and it change together. */
 static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
 {
     if (m->err != FRUGL_OK)
         return NULL;
+    floats += m->held;
     if (floats > m->wide_floats) {
         void *w = NULL;
+        /* Growing it would lose the matrix that it holds. */
+        if (m->held) {
+            frugl_cuda_fail(m, "cannot widen a matrix", "a GEMM needs more memory than planned");
+            return NULL;
+        }
 #if defined(FRUGL_CUDA_EMULATE)
         free(m->wide);
         w = malloc(floats * sizeof(float));
@@ -1269,7 +1278,7 @@ static inline float *frugl_cuda_wide(frugl_cuda_model *m, size_t floats)
         m->wide = (float *)w;
         m->wide_floats = w ? floats : 0;
     }
-    return m->wide;
+    return m->wide ? m->wide + m->held : NULL;
 }
 
 #endif
@@ -1585,6 +1594,63 @@ FRUGL_CUDA_KERNEL void frugl_cuda_sum_k(const float *sums, unsigned rows, unsign
     }
 }
 
+/* A matrix in f32 that is rounded to f16 at h, its rows next to each other,
+ * and the alpha of the GEMM that multiplies it. One of no rows is none. */
+typedef struct {
+    const float *x;
+    long ld;
+    unsigned rows, cols;
+    float alpha;
+    uint16_t *h;
+} frugl_cuda_operand;
+
+/* The A of thin GEMMs and what multiplies it (see frugl_cuda_thin). */
+typedef struct {
+    frugl_cuda_operand of[3];
+} frugl_cuda_operands;
+
+/* Raises f[j].top to the bits of the largest magnitude of matrix j of `r`, in
+ * one launch for all three. */
+FRUGL_CUDA_KERNEL void frugl_cuda_tops_k(frugl_cuda_operands r, frugl_cuda_factors *f)
+{
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x, j;
+    FRUGL_UNROLL_ALL
+    for (j = 0; j < 3; j++) {
+        unsigned n = r.of[j].rows * r.of[j].cols, top = 0;
+        for (; i < n; i += gridDim.x * blockDim.x) {
+            float x = r.of[j].x[frugl_cuda_at(i, r.of[j].cols, r.of[j].ld)];
+            unsigned v = frugl_bits(x) & 0x7fffffffu;
+            top = v > top ? v : top;
+        }
+        if (top > 0)
+            atomicMax(&f[j].top, top);
+        i -= n;
+    }
+}
+
+/* Stores the matrices of `r` in f16 times powers of two from f[j].top, and in
+ * f[j] the factors that go with matrix j and the first. */
+FRUGL_CUDA_KERNEL void frugl_cuda_operands_k(frugl_cuda_operands r, frugl_cuda_factors *f)
+{
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x, at = i, j;
+    int up = frugl_cuda_up(f->top, 100);
+    FRUGL_UNROLL_ALL
+    for (j = 0; j < 3; j++) {
+        unsigned n = r.of[j].rows * r.of[j].cols;
+        int up_b = j > 0 ? frugl_cuda_up(f[j].top, FRUGL_CUDA_UP_B) : 0;
+        if (i == j && n > 0) {
+            f[j].alpha = r.of[j].alpha * frugl_cuda_pow2(-up) * frugl_cuda_pow2(-up_b);
+            f[j].one = 1.0f;
+        }
+        /* Past the end of a matrix `at` goes on in the next. Before its start
+         * it wraps around and is larger than any place in it. */
+        if (at < n)
+            r.of[j].h[at] = frugl_cuda_to_f16(r.of[j].x[frugl_cuda_at(at, r.of[j].cols, r.of[j].ld)] *
+                                              frugl_cuda_pow2(j > 0 ? up_b : up));
+        at -= n;
+    }
+}
+
 #if !defined(FRUGL_KERNELS_ONLY)
 
 /* Raises *most to the bits of the largest magnitude in a matrix, as
@@ -1597,18 +1663,14 @@ static inline void frugl_cuda_top(frugl_cuda_model *m, const float *a, long ld, 
 }
 
 /* Stores the A of a GEMM in f16 at h and its factors at f, which is clear
- * but for the largest magnitude in B. That of A is at `top`, unless it is
- * NULL. */
+ * but for the largest magnitude in B. */
 static inline void frugl_cuda_half(frugl_cuda_model *m, const float *a, long ld, unsigned rows,
                                    unsigned cols, float alpha, float beta, const float *by,
-                                   const unsigned *top, frugl_cuda_factors *f, uint16_t *h)
+                                   frugl_cuda_factors *f, uint16_t *h)
 {
-    if (!top) {
-        frugl_cuda_top(m, a, ld, rows, cols, &f->top);
-        top = &f->top;
-    }
+    frugl_cuda_top(m, a, ld, rows, cols, &f->top);
     FRUGL_LAUNCH(m, frugl_cuda_half_k, (rows * cols + 255) / 256, 256, 1,
-                 (a, ld, rows, cols, alpha, beta, by, top, f, h));
+                 (a, ld, rows, cols, alpha, beta, by, &f->top, f, h));
     frugl_cuda_check(m);
 }
 
@@ -1703,7 +1765,8 @@ static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int t
         frugl_cuda_widen(m, half, q, b, s, first + (long)r * ldb, ldb, w, nr, cols, f);
         if (half)
             frugl_cuda_hgemm(m, ta, tb, mm, nn, nk, &f->alpha, (const uint16_t *)a + at, lda,
-                             (const uint16_t *)w, cols, ra ? &f->one : &f->beta, c + rc, ldc);
+                             (const uint16_t *)w, cols, ra || beta == 1.0f ? &f->one : &f->beta,
+                             c + rc, ldc);
         else
             frugl_cuda_sgemm(m, ta, tb, mm, nn, nk, alpha, (const float *)a + at, lda, w, cols,
                              ra ? 1.0f : beta, c + rc, ldc);
@@ -1728,11 +1791,11 @@ static inline void frugl_cuda_slices(frugl_cuda_model *m, int half, int q, int t
  * rounded too, which doubles that. With `half` 1 B keeps its scale: weights
  * of 65520 or more would overflow, which stops the step for an f32 B, and
  * those below 2^-14 keep fewer bits. With 2 an f32 B is scaled as A is, so
- * that neither overflows. */
+ * that neither overflows. With `known`, frugl_cuda_thin holds A in f16. */
 static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, int ta, int tb,
                                           long batch, int mm, int n, int k, float alpha, size_t a,
                                           int lda, long sa, size_t b, size_t s, int ldb, long sb,
-                                          float beta, size_t c, int ldc, long sc)
+                                          float beta, size_t c, int ldc, long sc, int known)
 {
     const float *pa = (const float *)(m->dev + a);
     const uint8_t *pb = m->dev + b;
@@ -1744,11 +1807,17 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
     size_t slice = (size_t)frugl_cuda_step(rows, cols) * (size_t)cols;
     /* In f16, a slice of B comes first, then A and its factors. */
     size_t bf = (slice + 7) / 8 * 4, af = ((size_t)arows * (size_t)acols + 7) / 8 * 4;
-    float *w = frugl_cuda_wide(m, half ? bf + af + sizeof(frugl_cuda_factors) / 4 : slice);
+    float *w = frugl_cuda_wide(
+        m, known ? bf : half ? bf + af + sizeof(frugl_cuda_factors) / 4 : slice);
     uint16_t *ha;
     frugl_cuda_factors *f;
     if (!w)
         return;
+    if (known) {
+        frugl_cuda_slices(m, half, q, ta, tb, mm, n, k, alpha, m->wide, acols, pb, ps, 0, ldb, w,
+                          (frugl_cuda_factors *)(m->wide + af), beta, pc, ldc);
+        return;
+    }
     ha = (uint16_t *)(w + bf);
     f = (frugl_cuda_factors *)(w + bf + af);
     for (p = 0; p < batch; p++) {
@@ -1758,7 +1827,7 @@ static inline void frugl_cuda_gemm_narrow(frugl_cuda_model *m, int half, int q, 
                 frugl_cuda_top(m, (const float *)pb + p * sb, ldb, (unsigned)rows, (unsigned)cols,
                                &f->top_b);
             frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta,
-                            NULL, NULL, f, ha);
+                            NULL, f, ha);
         }
         frugl_cuda_slices(m, half, q, ta, tb, mm, n, k, alpha, half ? (void *)ha : (void *)(pa + p * sa),
                           half ? acols : lda, pb, ps, p * sb, ldb, w, f, beta, pc + p * sc, ldc);
@@ -1927,11 +1996,78 @@ static inline void frugl_cuda_gemm_tiles(frugl_cuda_model *m, int ta, int mm, in
     frugl_cuda_check(m);
 }
 
+/* The f32 values that `values` values in f16 take, a multiple of 16 bytes. */
+static inline size_t frugl_cuda_halved(size_t values)
+{
+    return (values + 7) / 8 * 4;
+}
+
+/* The f32 values of the factors of the three matrices of frugl_cuda_thin, a
+ * multiple of 16 bytes too. */
+#define FRUGL_CUDA_FACTORS 16
+
+/* Stores what frugl_cuda_gemm_thin multiplies in f16: an A of mm rows of k
+ * values, the B of `alpha` * A * B and the D of `alpha_d` * A^T * D, of n
+ * columns each. Offset 0 is no B or no D. All three are rounded with one
+ * launch that finds their largest magnitudes and one that stores them. A
+ * stays at the start of the memory of frugl_cuda_wide for the GEMMs of the
+ * step that read it after these, and other GEMMs use what comes after it.
+ * With `known` it is there already. */
+static inline void frugl_cuda_thin(frugl_cuda_model *m, int known, int mm, int n, int k, size_t a,
+                                   int lda, size_t b, int ldb, float alpha, size_t d, int ldd,
+                                   float alpha_d)
+{
+    size_t rows = (size_t)mm, cols = (size_t)k, by = (size_t)n;
+    size_t held = frugl_cuda_halved(rows * cols) + FRUGL_CUDA_FACTORS;
+    size_t bf = frugl_cuda_halved(cols * by);
+    unsigned values, grid;
+    frugl_cuda_factors *f;
+    frugl_cuda_operands r;
+    float *w;
+    m->held = 0;
+    w = frugl_cuda_wide(m, held + bf + frugl_cuda_halved(rows * by));
+    if (!w)
+        return;
+    m->held = held;
+    f = (frugl_cuda_factors *)(w + held - FRUGL_CUDA_FACTORS);
+    r.of[0].x = (const float *)(m->dev + a), r.of[0].ld = lda, r.of[0].alpha = 1.0f;
+    r.of[0].rows = known ? 0 : (unsigned)mm, r.of[0].cols = (unsigned)k;
+    r.of[0].h = (uint16_t *)w;
+    r.of[1].x = (const float *)(m->dev + b), r.of[1].ld = ldb, r.of[1].alpha = alpha;
+    r.of[1].rows = b ? (unsigned)k : 0, r.of[1].cols = (unsigned)n;
+    r.of[1].h = (uint16_t *)(w + held);
+    r.of[2].x = (const float *)(m->dev + d), r.of[2].ld = ldd, r.of[2].alpha = alpha_d;
+    r.of[2].rows = d ? (unsigned)mm : 0, r.of[2].cols = (unsigned)n;
+    r.of[2].h = (uint16_t *)(w + held + bf);
+    values = r.of[0].rows * r.of[0].cols + (r.of[1].rows + r.of[2].rows) * (unsigned)n;
+    grid = (values + 255) / 256;
+    frugl_cuda_clear(m, f + (known != 0), (size_t)(3 - (known != 0)) * sizeof *f);
+    FRUGL_LAUNCH(m, frugl_cuda_tops_k, (grid < 256 ? grid : 256), 256, 1, (r, f));
+    FRUGL_LAUNCH(m, frugl_cuda_operands_k, grid, 256, 1, (r, f));
+    frugl_cuda_check(m);
+}
+
+/* C = alpha * A * B, or alpha * A^T * D with ta, of mm rows of n values and
+ * sums of k products in f32, from the frugl_cuda_thin before it. The tensor
+ * cores multiply, and A in f16 is half the bytes to read. */
+static inline void frugl_cuda_gemm_thin(frugl_cuda_model *m, int ta, int mm, int n, int k, size_t c,
+                                        int ldc)
+{
+    size_t held = m->held, first = ta ? frugl_cuda_halved((size_t)mm * (size_t)n) : 0;
+    const frugl_cuda_factors *f;
+    if (m->err != FRUGL_OK)
+        return;
+    f = (const frugl_cuda_factors *)(m->wide + held - FRUGL_CUDA_FACTORS) + (ta ? 2 : 1);
+    frugl_cuda_hgemm(m, ta, 0, mm, n, k, &f->alpha, (const uint16_t *)m->wide, ta ? mm : k,
+                     (const uint16_t *)(m->wide + held + first), n, &f->beta, (float *)(m->dev + c),
+                     ldc);
+}
+
 /* frugl_cuda_gemm_f16 for a B that holds weights, on the tensor cores of
  * the GPU: cuBLAS reads B where it lies, so nothing is widened. A is
  * rounded to f16 as frugl_cuda_gemm_narrow rounds it, and the sums stay in
- * f32. With `known`, the last frugl_cuda_tiles of the step read the same
- * A, so its largest magnitude is known. */
+ * f32. With `known`, frugl_cuda_thin holds A in f16, alpha is 1 and beta 0
+ * or 1. */
 static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int ta, int tb, long batch, int mm,
                                         int n, int k, float alpha, size_t a, int lda, long sa,
                                         size_t b, int ldb, long sb, float beta, size_t c, int ldc,
@@ -1942,19 +2078,21 @@ static inline void frugl_cuda_gemm_half(frugl_cuda_model *m, int ta, int tb, lon
     float *pc = (float *)(m->dev + c);
     int arows = ta ? k : mm, acols = ta ? mm : k;
     size_t af = ((size_t)arows * (size_t)acols + 7) / 8 * 4;
-    float *w = frugl_cuda_wide(m, af + sizeof(frugl_cuda_factors) / 4);
+    float *w = known ? m->wide : frugl_cuda_wide(m, af + sizeof(frugl_cuda_factors) / 4);
     uint16_t *ha = (uint16_t *)w;
     frugl_cuda_factors *f;
     long p;
-    if (!w)
+    if (m->err != FRUGL_OK)
         return;
     f = (frugl_cuda_factors *)(w + af);
     for (p = 0; p < batch; p++) {
-        frugl_cuda_clear(m, f, sizeof *f);
-        frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta, NULL,
-                        known ? FRUGL_CUDA_TOP(m) : NULL, f, ha);
-        frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, ha, acols, pb + p * sb, ldb, &f->beta,
-                         pc + p * sc, ldc);
+        if (!known) {
+            frugl_cuda_clear(m, f, sizeof *f);
+            frugl_cuda_half(m, pa + p * sa, lda, (unsigned)arows, (unsigned)acols, alpha, beta,
+                            NULL, f, ha);
+        }
+        frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, ha, acols, pb + p * sb, ldb,
+                         beta == 1.0f ? &f->one : &f->beta, pc + p * sc, ldc);
     }
 }
 
@@ -2018,7 +2156,7 @@ static inline void frugl_cuda_gemm_stored_b(frugl_cuda_model *m, int ta, int tb,
     f = (frugl_cuda_factors *)(w + af);
     frugl_cuda_clear(m, f, sizeof *f);
     frugl_cuda_half(m, (const float *)(m->dev + a), lda, (unsigned)arows, (unsigned)acols, 0.0f,
-                    0.0f, (const float *)(m->dev + by), NULL, f, (uint16_t *)w);
+                    0.0f, (const float *)(m->dev + by), f, (uint16_t *)w);
     frugl_cuda_hgemm(m, ta, tb, mm, n, k, &f->alpha, (const uint16_t *)w, acols,
                      (const uint16_t *)(m->dev + b), ldb, &f->beta, (float *)(m->dev + c), ldc);
 }
@@ -2155,6 +2293,7 @@ static inline frugl_cuda_model *frugl_cuda_begin(uint8_t *H, size_t bytes, int c
     int i, zero[2] = {FRUGL_OK, FRUGL_OK};
     if (!m)
         return NULL;
+    m->held = 0;
     frugl_cuda_upload(m, 0, zero, sizeof zero);
     for (i = 0; i < m->written.len; i++) {
         frugl_cuda_range r = m->written.at[i];

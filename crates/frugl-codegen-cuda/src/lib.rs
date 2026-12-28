@@ -337,6 +337,7 @@ pub fn emit_sending(
     let mut addr = addresses(p, layout);
     let arena = frugl_codegen_c::arena_bytes(p, layout);
     let host = emit_host(p, layout, opts)?;
+    let wide = wide_bytes(p, widen);
     let mut p = prepare(p, &addr);
     let cache = cache::through_cache(&mut p, &mut addr);
     let p = &p;
@@ -414,10 +415,13 @@ pub fn emit_sending(
     // since.
     let mut written = false;
     let mut checked: Vec<Elems> = Vec::new();
-    // The last matrix whose largest magnitude a GEMM found, until a kernel
-    // changes its buffer.
-    let mut topped: Option<Stored> = None;
-    // True if the kernel before this one summed the tiles of its GEMM.
+    let half_thin = by_frozen(p, widen);
+    let held = held(p, widen);
+    // True once a thin GEMM left its A in f16 in the memory of
+    // `frugl_cuda_wide`.
+    let mut holds = false;
+    // True if the kernel before this one read A for the thin GEMM of this one
+    // too.
     let mut ready = false;
     // True if the step only launches kernels, without a wait for the GPU
     // or a call to cuBLAS.
@@ -479,7 +483,6 @@ pub fn emit_sending(
         };
         written |= writes;
         checked.retain(|c| !stores.iter().any(|s| s.overlap(c)));
-        topped = topped.filter(|a| stores.iter().all(|s| s.buf != a.2));
         let guard = unchecked && writes && on_device;
         if unchecked && writes && !on_device {
             writeln!(
@@ -578,11 +581,11 @@ pub fn emit_sending(
                                 && on_way.iter().all(|(to, _)| *to != d.b.buf)
                         });
                         let ready = std::mem::replace(&mut ready, next.is_some());
-                        topped = tiles_of(g).0;
-                        tiles(&addr, g, next, ready)?
+                        let known = half_thin.then_some(held[i]);
+                        holds |= half_thin;
+                        tiles(&addr, g, next, ready, known)?
                     } else {
-                        let known = topped.is_some() && topped == tiles_of(g).0;
-                        gemm(p, &addr, g, widen, keep, known)?
+                        gemm(p, &addr, g, widen, keep, held[i])?
                     };
                     writeln!(body, "    {call}").unwrap();
                     send(&mut body, i);
@@ -687,6 +690,10 @@ pub fn emit_sending(
     }
     writeln!(w, "    if (!m_)\n        return NAN;").unwrap();
     writeln!(w, "    A_ = m_->dev;\n    (void)A_;").unwrap();
+    if holds {
+        // At once, since growing it later would lose what it holds.
+        writeln!(w, "    frugl_cuda_wide(m_, {});", wide / 4).unwrap();
+    }
     if let Some(at) = host_at.filter(|_| !p.host.is_empty()) {
         writeln!(w, "    frugl_cuda_pin(m_, H_ + {at}, {});", arena - at).unwrap();
     }
@@ -1033,7 +1040,7 @@ fn rows(p: &KernelProgram, addr: &[u64], f: &Fetch, r: Rows) -> String {
 /// It stops at a limit of `g` that is an input, such as the position that
 /// a KV cache is filled up to (see [`host_limit`]). An f32 B that is
 /// rounded to f16 gets a scale of its own unless `keep` is set. With `known`
-/// the largest magnitude in A is known.
+/// an earlier GEMM left A in f16 (see [`held`]).
 fn gemm(
     p: &KernelProgram,
     addr: &[u64],
@@ -1162,7 +1169,8 @@ fn gemm(
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
         _ => narrow(half)?,
     };
-    let known = match callee.starts_with("frugl_cuda_gemm_half") {
+    let rounds = ["frugl_cuda_gemm_half", "frugl_cuda_gemm_narrow"];
+    let known = match rounds.iter().any(|f| callee.starts_with(f)) {
         true => format!(", {}", known as u8),
         false => String::new(),
     };
@@ -1204,10 +1212,12 @@ fn matrix(addr: &[u64], m: &Matrix) -> String {
     format!("{at}, {}", m.ld)
 }
 
-/// True if `frugl_cuda_tiles` can sum the products of `g`: A B or A^T D for
-/// at most 32 columns and an A of at least 512, where cuBLAS spends its time
-/// on reading A. It always does, together with another GEMM or alone, so that
-/// a plan in a budget, which can move the two apart, gets the same bits.
+/// True if `g` is A B or A^T D for at most 32 columns and an A of at least 512
+/// in f32, where cuBLAS would spend its time on reading A. `frugl_cuda_thin`
+/// rounds A to f16 for it in a step with frozen weights that are multiplied in
+/// f16 (see [`by_frozen`]), and `frugl_cuda_tiles` sums its products in f32 in
+/// any other. They always do, together with another GEMM or alone, so that a
+/// plan in a budget, which can move the two apart, gets the same bits.
 fn thin(g: &Gemm, widen: Widen) -> bool {
     let cols = if g.ta { g.m } else { g.k };
     let plain = g.batch == 1 && g.pick.is_none() && g.factors.is_none();
@@ -1217,6 +1227,46 @@ fn thin(g: &Gemm, widen: Widen) -> bool {
         && (g.limits().next().is_none() && !g.tb && g.beta == 0.0 && g.n <= 32)
         && [&g.a, &g.b].iter().all(|m| m.dtype == DType::F32)
         && half(g, widen) == 0
+}
+
+/// True if `g` multiplies an A in f32 or f16 by frozen weights in f16. Trained
+/// weights have a copy in f16 only for large GEMMs, so they do not count.
+fn frozen(p: &KernelProgram, g: &Gemm, widen: Widen) -> bool {
+    let kept = p.buffer(g.b.buf).kind == frugl_sched::BufKind::Copy;
+    let narrow = g.b.dtype != DType::F32 && half(g, widen) != 0;
+    narrow && !gemv::fits(g) && !kept && b_is_weights(p, g)
+}
+
+/// True if a GEMM of `p` multiplies by [`frozen`] weights, so that its step
+/// rounds activations and gradients to f16.
+fn by_frozen(p: &KernelProgram, widen: Widen) -> bool {
+    let gemm = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Gemm(g) if frozen(p, g, widen));
+    p.kernels.iter().any(gemm)
+}
+
+/// Whether each kernel of `p` is a GEMM that reads its A where the last
+/// [`thin`] GEMM left it in f16: the other factor of a LoRA or the [`frozen`]
+/// weights, and no kernel changed it in between.
+fn held(p: &KernelProgram, widen: Widen) -> Vec<bool> {
+    if !by_frozen(p, widen) {
+        return vec![false; p.kernels.len()];
+    }
+    let mut last: Option<Stored> = None;
+    let mut of = |k: &Arc<Kernel>| {
+        let mut known = false;
+        if let KernelBody::Gemm(g) = &k.body {
+            let (a, thin) = (tiles_of(g).0, thin(g, widen));
+            // The factors that are stored with A are for these.
+            let plain = g.alpha == 1.0 && (g.beta == 0.0 || g.beta == 1.0);
+            known = a.is_some() && a == last && (thin || plain && frozen(p, g, widen));
+            if thin {
+                last = a;
+            }
+        }
+        last = last.filter(|a| !k.writes().contains(&a.2));
+        known
+    };
+    p.kernels.iter().map(&mut of).collect()
 }
 
 /// The A of a GEMM as stored: its rows, its columns, its buffer, its first
@@ -1237,9 +1287,16 @@ fn both(g: &Gemm, next: &Gemm) -> bool {
     !g.ta && next.ta && tiles_of(g) == tiles_of(next) && g.c.buf != next.b.buf
 }
 
-/// The calls that run the [`thin`] GEMM `g` and sum the tiles of the `next`
-/// one too. Those of `g` are summed if it is `ready`.
-fn tiles(addr: &[u64], g: &Gemm, next: Option<&Gemm>, ready: bool) -> Result<String, CgError> {
+/// The calls that run the [`thin`] GEMM `g` and read A for the `next` one too.
+/// It was read for `g` already if that is `ready`. The products are of f16
+/// values if `known` says whether A is [`held`].
+fn tiles(
+    addr: &[u64],
+    g: &Gemm,
+    next: Option<&Gemm>,
+    ready: bool,
+    known: Option<bool>,
+) -> Result<String, CgError> {
     check_dims(g)?;
     let at = |m| matrix(addr, m);
     let none = || "0, 0".to_string();
@@ -1248,6 +1305,27 @@ fn tiles(addr: &[u64], g: &Gemm, next: Option<&Gemm>, ready: bool) -> Result<Str
         true => (none(), at(&g.b)),
     };
     let (rows, cols) = if g.ta { (g.k, g.m) } else { (g.m, g.k) };
+    if let Some(known) = known {
+        let alpha = float(g.alpha);
+        let alpha_d = next.map_or(alpha.clone(), |n| float(n.alpha));
+        let round = match ready {
+            false => format!(
+                "frugl_cuda_thin(m_, {}, {rows}, {}, {cols}, {}, {b}, {alpha}, {d}, {alpha_d}); ",
+                known as u8,
+                g.n,
+                at(&g.a)
+            ),
+            true => String::new(),
+        };
+        return Ok(format!(
+            "{round}frugl_cuda_gemm_thin(m_, {}, {}, {}, {}, {});",
+            g.ta as u8,
+            g.m,
+            g.n,
+            g.k,
+            at(&g.c)
+        ));
+    }
     let sum = match ready {
         false => format!(
             "frugl_cuda_tiles(m_, {rows}, {}, {cols}, {}, {b}, {d}); ",
@@ -1318,10 +1396,10 @@ fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
 /// `frugl_cuda_gemm_narrow`, `frugl_cuda_gemm_half`,
 /// `frugl_cuda_gemm_stored_a`, `frugl_cuda_gemm_stored_b`,
 /// `frugl_cuda_gemm_f16`, `frugl_cuda_gemm_picked` and
-/// `frugl_cuda_tiles`: the most that one GEMM needs. The memory is
-/// never freed, and the models of one arena share it, so they need the
-/// most that any of them does. A GEMM that stops at a limit needs at
-/// most this.
+/// `frugl_cuda_tiles`: the most that one GEMM needs, after the most that
+/// `frugl_cuda_thin` holds for later ones. The memory is never freed, and the
+/// models of one arena share it, so they need the most that any of them does.
+/// A GEMM that stops at a limit needs at most this.
 ///
 /// A widened slice of B is at most 16 MiB, but A in f16 grows with A: it
 /// takes 2 bytes per value. A GEMM that sorts its rows keeps them and those of
@@ -1330,11 +1408,15 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     // FRUGL_CUDA_WIDE, and the f32 values of a frugl_cuda_factors.
     const WIDE: usize = 1 << 22;
     const FACTORS: usize = 5;
-    let floats = |g: &Gemm| {
+    // FRUGL_CUDA_FACTORS.
+    const THIN: usize = 16;
+    let half_thin = by_frozen(p, widen);
+    let f16 = |values: usize| values.div_ceil(8) * 4;
+    // What a GEMM needs, with an A that is held or not.
+    let floats = |g: &Gemm, held: bool| {
         let half = half(g, widen);
         // B's rows as stored and their length, and A in f16.
         let (rows, cols) = if g.tb { (g.n, g.k) } else { (g.k, g.n) };
-        let f16 = |values: usize| values.div_ceil(8) * 4;
         let a = f16(g.m * g.k);
         // As frugl_cuda_step.
         let step = match WIDE / cols {
@@ -1353,6 +1435,8 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
                 + FACTORS;
         }
         match g.b.dtype {
+            DType::F16 if held => 0,
+            _ if held => f16(sliced),
             // The sums of frugl_cuda_tiles.
             _ if thin(g, widen) => g.m.div_ceil(128) * g.k.div_ceil(128) * g.n * 256,
             DType::F16 if g.a.dtype == DType::F16 => 0,
@@ -1369,11 +1453,24 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
             _ => f16(sliced) + a + FACTORS,
         }
     };
-    let gemms = p.kernels.iter().filter_map(|k| match &k.body {
-        KernelBody::Gemm(g) if !gemv::fits(g) => Some(g),
-        _ => None,
-    });
-    gemms.map(|g| 4 * floats(g) as u64).max().unwrap_or(0)
+    // The most that is held, that a thin GEMM needs and that another needs.
+    let [mut most, mut thins, mut others] = [0; 3];
+    for (k, held) in p.kernels.iter().zip(held(p, widen)) {
+        let KernelBody::Gemm(g) = &k.body else {
+            continue;
+        };
+        if gemv::fits(g) {
+            continue;
+        }
+        if half_thin && thin(g, widen) {
+            let a = f16(g.m * g.k) + THIN;
+            most = most.max(a);
+            thins = thins.max(a + f16(g.m * g.n) + f16(g.k * g.n));
+        } else {
+            others = others.max(floats(g, held));
+        }
+    }
+    4 * thins.max(most + others) as u64
 }
 
 /// `p` as it runs: iotas folded, consecutive kernels that run one thread

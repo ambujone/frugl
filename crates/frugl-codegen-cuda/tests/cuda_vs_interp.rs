@@ -711,56 +711,154 @@ fn matmuls_of_heads_read_f16() {
 }
 
 /// Two matmuls of one large matrix by thin ones, as the gradients of the two
-/// factors of a LoRA are, run as one kernel over it. The matmul after them
-/// that reads it in f16 knows its largest magnitude then, unless a kernel
-/// changed it. Rows and columns fill their last tile in part.
+/// factors of a LoRA are, and one by weights stored as `frozen`. A kernel of `by`
+/// makes the large matrix and one of the thin ones. The matmul `y` of another
+/// matrix by the weights comes first, or between two of the others as `y_at`
+/// says. Rows and columns fill their last tile in part.
+fn thin_step(frozen: &str, by: &str, y_at: usize) -> String {
+    let mut products = vec![
+        "%p = matmul(%h, %b) : f32[200,12]\n",
+        "%q = matmul(%h, %d, ta) : f32[608,12]\n",
+        "%z = matmul(%h, %w, tb) : f32[200,40]\n",
+    ];
+    products.insert(y_at, "%y = matmul(%x, %w, tb) : f32[200,40]\n");
+    let products = products.concat();
+    format!(
+        "param f: {frozen}[40,608] = normal(0.1)\n\
+         param b: f32[608,12] = normal(0.1)\n\
+         input x: f32[200,608]\n\
+         input e: f32[200,12]\n\
+         %x = input(x) : f32[200,608]\n\
+         %e = input(e) : f32[200,12]\n\
+         %b = param(b) : f32[608,12]\n\
+         %f = param(f) : {frozen}[40,608]\n\
+         %w = cast(%f) : f32[40,608]\n\
+         %u = exp(%x) : f32[200,608]\n\
+         {by}\
+         {products}\
+         output p = %p\n\
+         output q = %q\n\
+         output z = %z\n\
+         output y = %y\n"
+    )
+}
+
+/// `h` and `d` of [`thin_step`], both times `by`, which a value multiplied
+/// last keeps out of the factor of the matmuls.
+fn times(by: &str) -> String {
+    format!(
+        "%by = const({by}) : f32[200,608]\n\
+         %sized = mul(%x, %by) : f32[200,608]\n\
+         %h = mul(%sized, %u) : f32[200,608]\n\
+         %of = const({by}) : f32[200,12]\n\
+         %small = mul(%e, %of) : f32[200,12]\n\
+         %g = exp(%e) : f32[200,12]\n\
+         %d = mul(%small, %g) : f32[200,12]\n"
+    )
+}
+
+fn check_thin(name: String, src: String) {
+    let case = Case {
+        name: name.leak(),
+        src: src.leak(),
+        steps: 2,
+        seed: 3,
+        int_bounds: &[],
+        scalars: &[],
+    };
+    check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
+}
+
+/// The calls of `name` in the code of [`thin_step`] `src`.
+fn calls_of(src: &str, name: &str) -> Vec<String> {
+    let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
+    let files = emit_with(&p, &Layout::no_reuse(&p), &options("thin"), Widen::F16Step);
+    let files = files.unwrap().files;
+    let (_, cu) = files.iter().find(|f| f.0.ends_with(".cu")).unwrap();
+    let lines = cu.lines().filter(|l| l.starts_with("    frugl_cuda_"));
+    let calls = lines.flat_map(|l| l.trim().split("; "));
+    let of = calls.filter(|c| c.starts_with(&format!("{name}(m_, ")));
+    of.map(|c| c.trim_end_matches(';').to_string()).collect()
+}
+
+/// In a step with frozen weights that are multiplied in f16, the thin matmuls
+/// and that of the weights read one copy of the large matrix in f16, whether
+/// other matmuls run between them or not. It has a scale of its own and so do
+/// the thin matrices, so values of any size keep their bits.
 #[test]
-fn thin_matmuls_of_one_matrix_read_it_once() {
-    for (size, by) in [("small", "2e-9"), ("large", "2e9")] {
-        let src: &str = format!(
-            "param f: f16[40,600] = normal(0.1)\n\
-             param b: f32[600,12] = normal(0.1)\n\
-             input x: f32[200,600]\n\
-             input d: f32[200,12]\n\
-             %x = input(x) : f32[200,600]\n\
-             %d = input(d) : f32[200,12]\n\
-             %b = param(b) : f32[600,12]\n\
-             %f = param(f) : f16[40,600]\n\
-             %by = const({by}) : f32[200,600]\n\
-             %sized = mul(%x, %by) : f32[200,600]\n\
-             %e = exp(%x) : f32[200,600]\n\
-             %h = mul(%sized, %e) : f32[200,600]\n\
-             %p = matmul(%h, %b) : f32[200,12]\n\
-             %q = matmul(%h, %d, ta) : f32[600,12]\n\
-             %w = cast(%f) : f32[40,600]\n\
-             %z = matmul(%h, %w, tb) : f32[200,40]\n\
-             %y = matmul(%x, %w, tb) : f32[200,40]\n\
-             output p = %p\n\
-             output q = %q\n\
-             output z = %z\n\
-             output y = %y\n"
-        )
-        .leak();
-        let p = schedule_for(&text::parse(src).unwrap(), Target::Cuda).unwrap();
-        let at = Layout::no_reuse(&p);
-        let files = emit_with(&p, &at, &options("thin"), Widen::F16Step).unwrap();
-        let (_, cu) = (files.files.iter()).find(|f| f.0.ends_with(".cu")).unwrap();
-        let known: Vec<bool> = (cu.lines())
-            .filter(|l| l.contains("  frugl_cuda_gemm_half(m_, "))
-            .map(|l| l.ends_with(", 1);"))
-            .collect();
-        assert_eq!(known, [true, false]);
-        assert_eq!(cu.matches(" frugl_cuda_tiles(m_, ").count(), 1);
-        assert_eq!(cu.matches(" frugl_cuda_gemm_tiles(m_, ").count(), 2);
-        let case = Case {
-            name: format!("thin_{size}").leak(),
-            src,
-            steps: 2,
-            seed: 3,
-            int_bounds: &[],
-            scalars: &[],
+fn thin_matmuls_read_the_f16_copy_of_the_weights() {
+    for (i, (frozen, by, y_at)) in [
+        ("f16", "2e-9", 0),
+        ("f16", "1e-7", 2),
+        ("f16", "0.0", 2),
+        ("f16", "2e9", 1),
+        ("bf16", "1e-7", 2),
+        ("q4", "2e9", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let src = thin_step(frozen, &times(by), y_at);
+        // Whether the copy was there: it was not for the first thin matmul.
+        let thin = calls_of(&src, "frugl_cuda_thin");
+        let known: Vec<bool> = thin.iter().map(|c| c.contains("(m_, 1, ")).collect();
+        assert_eq!(
+            known,
+            if y_at == 1 {
+                &[false, true][..]
+            } else {
+                &[false]
+            }
+        );
+        assert_eq!(calls_of(&src, "frugl_cuda_gemm_thin").len(), 2);
+        let name = match frozen {
+            "f16" => "frugl_cuda_gemm_half",
+            _ => "frugl_cuda_gemm_narrow",
         };
-        check_with(case, Target::Cuda, ROUNDED_TOL, Widen::F16Step);
+        let weights = calls_of(&src, name);
+        let known: Vec<bool> = weights.iter().map(|c| c.ends_with(", 1)")).collect();
+        assert_eq!(known, [false, true]);
+        assert!(calls_of(&src, "frugl_cuda_tiles").is_empty());
+        check_thin(format!("thin_{frozen}_{i}"), src);
+    }
+    // A copy of 200 x 608 values, with 16 values of factors after it, stays
+    // while `y` rounds as large a matrix, whose factors take 5.
+    let src = thin_step("f16", &times("1.0"), 2);
+    let p = schedule_for(&text::parse(&src).unwrap(), Target::Cuda).unwrap();
+    let copy = 2 * 200 * 608;
+    assert_eq!(wide_bytes(&p, Widen::F16Step), 2 * copy + 4 * (16 + 5));
+}
+
+/// An infinity in the large matrix gives the infinities that it gives in f32
+/// and leaves all other products as they are.
+#[test]
+fn thin_matmuls_in_f16_keep_an_infinity() {
+    let one = "%v = mul(%x, %u) : f32[200,608]\n\
+               %i = iota(axis=0) : i32[200,608]\n\
+               %j = iota(axis=1) : i32[200,608]\n\
+               %r = const(130) : i32[200,608]\n\
+               %c = const(7) : i32[200,608]\n\
+               %ir = eq(%i, %r) : bool[200,608]\n\
+               %jc = eq(%j, %c) : bool[200,608]\n\
+               %inf = const(inf) : f32[200,608]\n\
+               %s = where(%ir, %inf, %v) : f32[200,608]\n\
+               %h = where(%jc, %s, %v) : f32[200,608]\n\
+               %d = exp(%e) : f32[200,12]\n";
+    let src = thin_step("f16", one, 2);
+    assert_eq!(calls_of(&src, "frugl_cuda_gemm_thin").len(), 2);
+    check_thin("thin_infinity".into(), src);
+}
+
+/// Without weights that are multiplied in f16 the thin matmuls stay in f32 and
+/// run as one kernel over the large matrix.
+#[test]
+fn thin_matmuls_of_a_step_in_f32_read_their_matrix_once() {
+    for (size, by) in [("small", "2e-9"), ("large", "2e9")] {
+        let src = thin_step("q8", &times(by), 2);
+        assert_eq!(calls_of(&src, "frugl_cuda_tiles").len(), 1);
+        assert_eq!(calls_of(&src, "frugl_cuda_gemm_tiles").len(), 2);
+        assert!(calls_of(&src, "frugl_cuda_gemm_thin").is_empty());
+        check_thin(format!("tiles_{size}"), src);
     }
 }
 
