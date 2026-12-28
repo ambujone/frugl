@@ -7,7 +7,9 @@
 //! brings, such as the definition of a tool or a system message, is written
 //! where it came and never at the start.
 
-use super::{Accepts, Api, ApiError, ChatRequest, Members, flag, no_tools, now, unread};
+use super::{
+    Accepts, Api, ApiError, ChatRequest, Members, bad, flag, no_tools, now, object, unread,
+};
 use crate::pictures;
 use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
@@ -53,10 +55,6 @@ const MEMBERS: [&str; 23] = [
     "tools",
 ];
 
-fn bad(message: String) -> ApiError {
-    ApiError::new(400, message)
-}
-
 /// A tool of a request.
 struct Tool {
     name: String,
@@ -72,10 +70,7 @@ struct Tool {
 /// says. What would change the reply in a way that frugl cannot do is
 /// refused. With `count` only the tokens of its prompt are asked for.
 pub(super) fn parse(body: &[u8], accepts: Accepts, count: bool) -> Result<ChatRequest, ApiError> {
-    let root = Json::parse(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
-    if !matches!(root, Json::Obj(_)) {
-        return Err(bad("the body is not a JSON object".into()));
-    }
+    let root = object(body)?;
     let mut odd = unread(&root, &[&MEMBERS[..], &["top_k", "top_p"]].concat(), "");
     refuse_members(&root)?;
     let mut shape = Shape::default();

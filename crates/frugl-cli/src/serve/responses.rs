@@ -6,7 +6,8 @@
 //! `input`, as these clients send it.
 
 use super::{
-    Accepts, Api, ApiError, ChatRequest, Members, flag, no_tools, now, picture_of, unread,
+    Accepts, Api, ApiError, ChatRequest, Members, bad, flag, no_tools, now, object, picture_of,
+    schema_of, unread,
 };
 use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
@@ -61,10 +62,6 @@ pub(super) type Names = HashMap<String, Named>;
 /// namespace counts for each of its tools.
 const LONGEST_NAME: usize = 160;
 
-fn bad(message: String) -> ApiError {
-    ApiError::new(400, message)
-}
-
 /// The name that the model knows the tool `name` of a `namespace` by.
 fn known_as(namespace: Option<&str>, name: &str) -> String {
     match namespace {
@@ -77,10 +74,7 @@ fn known_as(namespace: Option<&str>, name: &str) -> String {
 /// says. What would change the reply in a way that frugl cannot do is
 /// refused.
 pub(super) fn parse(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiError> {
-    let root = Json::parse(body).map_err(|e| bad(format!("the body is not JSON: {e}")))?;
-    if !matches!(root, Json::Obj(_)) {
-        return Err(bad("the body is not a JSON object".into()));
-    }
+    let root = object(body)?;
     for name in ["previous_response_id", "conversation"] {
         if root.get(name).is_some() {
             let e = format!(
@@ -131,24 +125,8 @@ pub(super) fn parse(body: &[u8], accepts: Accepts) -> Result<ChatRequest, ApiErr
     }
     shape.one_call = root.get("parallel_tool_calls") == Some(&Json::Bool(false));
     if let Some(format) = root.get("text").and_then(|t| t.get("format")) {
-        let bad = |e: &str| bad(e.into()).param("text");
-        shape.schema = match format.get("type").and_then(Json::as_str) {
-            Some("text") => None,
-            Some("json_object") => {
-                Some(Json::Obj(vec![("type".into(), Json::Str("object".into()))]))
-            }
-            Some("json_schema") => {
-                let schema = format.get("schema");
-                let e = "`text.format` has no `schema`";
-                Some(schema.ok_or_else(|| bad(e))?.clone())
-            }
-            _ => {
-                return Err(bad(
-                    "the `type` of `text.format` must be \"text\", \"json_object\" or \
-                     \"json_schema\"",
-                ));
-            }
-        };
+        let schema = format.get("schema").ok_or("`text.format` has no `schema`");
+        shape.schema = schema_of(format, "text", "text.format", schema)?;
     }
     if !accepts.tools && !tools.is_empty() {
         return Err(no_tools("tools"));
