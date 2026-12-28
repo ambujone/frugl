@@ -499,44 +499,30 @@ enum Arch {
 }
 
 impl Arch {
-    const ALL: [(&str, Arch); 14] = [
-        ("LlamaForCausalLM", Arch::Llama),
-        ("MistralForCausalLM", Arch::Mistral),
-        ("Qwen2ForCausalLM", Arch::Qwen2),
-        ("Qwen3ForCausalLM", Arch::Qwen3),
-        ("Qwen3MoeForCausalLM", Arch::Qwen3Moe),
-        ("Qwen2MoeForCausalLM", Arch::Qwen2Moe),
-        ("NanbeigeForCausalLM", Arch::Nanbeige),
-        ("GraniteForCausalLM", Arch::Granite),
-        ("SmolLM3ForCausalLM", Arch::SmolLm3),
-        ("Olmo2ForCausalLM", Arch::Olmo2),
-        ("Olmo3ForCausalLM", Arch::Olmo3),
-        ("AionInstructForCausalLM", Arch::Aion),
+    const ALL: [(&str, &str, Arch); 14] = [
+        ("LlamaForCausalLM", "Llama", Arch::Llama),
+        ("MistralForCausalLM", "Mistral", Arch::Mistral),
+        ("Qwen2ForCausalLM", "Qwen2", Arch::Qwen2),
+        ("Qwen3ForCausalLM", "Qwen3", Arch::Qwen3),
+        ("Qwen3MoeForCausalLM", "Qwen3Moe", Arch::Qwen3Moe),
+        ("Qwen2MoeForCausalLM", "Qwen2Moe", Arch::Qwen2Moe),
+        ("NanbeigeForCausalLM", "Nanbeige", Arch::Nanbeige),
+        ("GraniteForCausalLM", "Granite", Arch::Granite),
+        ("SmolLM3ForCausalLM", "SmolLM3", Arch::SmolLm3),
+        ("Olmo2ForCausalLM", "Olmo2", Arch::Olmo2),
+        ("Olmo3ForCausalLM", "Olmo3", Arch::Olmo3),
+        ("AionInstructForCausalLM", "Aion", Arch::Aion),
         // Its page and transformers write it in two ways.
-        ("MiniCPM5MoEForCausalLM", Arch::MiniCpm5Moe),
-        ("MiniCPM5MoeForCausalLM", Arch::MiniCpm5Moe),
+        ("MiniCPM5MoEForCausalLM", "MiniCpm5Moe", Arch::MiniCpm5Moe),
+        ("MiniCPM5MoeForCausalLM", "MiniCpm5Moe", Arch::MiniCpm5Moe),
     ];
 
     fn hf_name(self) -> &'static str {
-        Self::ALL.iter().find(|a| a.1 == self).unwrap().0
+        Self::ALL.iter().find(|a| a.2 == self).unwrap().0
     }
 
     fn model_name(self) -> &'static str {
-        match self {
-            Arch::Llama => "Llama",
-            Arch::Mistral => "Mistral",
-            Arch::Qwen2 => "Qwen2",
-            Arch::Qwen3 => "Qwen3",
-            Arch::Qwen3Moe => "Qwen3Moe",
-            Arch::Qwen2Moe => "Qwen2Moe",
-            Arch::Nanbeige => "Nanbeige",
-            Arch::Granite => "Granite",
-            Arch::SmolLm3 => "SmolLM3",
-            Arch::Olmo2 => "Olmo2",
-            Arch::Olmo3 => "Olmo3",
-            Arch::Aion => "Aion",
-            Arch::MiniCpm5Moe => "MiniCpm5Moe",
-        }
+        Self::ALL.iter().find(|a| a.2 == self).unwrap().1
     }
 }
 
@@ -979,7 +965,7 @@ fn read(j: &Json) -> Result<Config, String> {
         [name] => Arch::ALL
             .iter()
             .find(|a| a.0 == name)
-            .map(|a| a.1)
+            .map(|a| a.2)
             .ok_or_else(|| format!("`architectures` is {name}. {} {supported}", nearest(j)))?,
         _ => {
             return Err(format!(
