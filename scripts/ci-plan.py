@@ -33,20 +33,22 @@ import sys
 ROOT = pathlib.Path(__file__).parent.parent
 
 # Each crate, and whether a change of it needs the tests with Metal before the
-# merge. A crate that is not here needs everything.
+# merge. Only the Metal code does: free Macs are scarce and a pull request should
+# not wait for one. The macOS suite at night tests the rest with Metal. A crate
+# that is not here needs everything.
 CRATES = {
-    "frugl-autodiff": True,
+    "frugl-autodiff": False,
     "frugl-cli": False,
-    "frugl-codegen-c": True,
+    "frugl-codegen-c": False,
     "frugl-codegen-cuda": False,
     "frugl-codegen-metal": True,
     "frugl-front": False,
     "frugl-image": False,
-    "frugl-interp": True,
-    "frugl-ir": True,
+    "frugl-interp": False,
+    "frugl-ir": False,
     "frugl-kernels": False,
-    "frugl-plan": True,
-    "frugl-sched": True,
+    "frugl-plan": False,
+    "frugl-sched": False,
     "frugl-train": False,  # but see METAL_FILES
     "frugl-web": False,
 }
@@ -61,7 +63,7 @@ METAL_FILES = {
 # own for Windows or Metal.
 OTHER = re.compile(
     r"(assets|bench|docs|editors|examples|notebooks|proofs|spaces)/|[^/]+\.md$|LICENSE$|Dockerfile$"
-    r"|pyproject\.toml$|scripts/(?!ci-)|\.github/workflows/(docs|mac-speed|new-prs|numbers|proofs)\.yml$"
+    r"|pyproject\.toml$|scripts/(?!ci-)|\.github/workflows/(docs|mac-speed|new-prs|numbers|numbers-page|proofs)\.yml$"
 )
 
 
@@ -131,6 +133,8 @@ def test():
         (["crates/frugl-train/src/nvrtc.rs", "examples/tiny/tiny.frugl"], ("part", "false")),
         (["crates/frugl-train/src/kv.rs"], ("part", "true")),
         (["crates/frugl-codegen-metal/src/lib.rs"], ("part", "true")),
+        (["crates/frugl-sched/src/schedule.rs", "crates/frugl-plan/src/lib.rs"], ("part", "false")),
+        ([".github/workflows/numbers-page.yml"], ("part", "false")),
         (["README.md", "scripts/numbers.py"], ("part", "false")),
         (["proofs/prove.py"], ("part", "false")),
         (["crates/frugl-cli/src/main.rs", "Cargo.lock"], everything),
