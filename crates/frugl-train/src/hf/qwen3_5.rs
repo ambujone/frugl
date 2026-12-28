@@ -39,7 +39,7 @@ use super::{
     Adapted, EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, SIGMOID_FN, SILU_FN, SOFTPLUS_FN,
     WeightFiles, adapted_block, adapted_linear, comment, head_term, heads_fit, lm_head, multiple,
 };
-use super::{HEAD_PARAM, Param, on_layers, table};
+use super::{HEAD_PARAM, Param, architecture, on_layers, table};
 use super::{
     grouped, lora_consts, lora_rate, moe_fns, readable_weights, refused, shared_params, train_block,
 };
@@ -61,15 +61,9 @@ pub(super) fn is_qwen3_5(config: &Json) -> bool {
 
 /// The architecture of `config` if it is one of these.
 pub(super) fn arch(config: &Json) -> Option<&'static str> {
-    match config.get("architectures") {
-        Some(Json::Arr(a)) => match &a[..] {
-            [name] => [ARCH, MOE_ARCH, QWEN4_ARCH]
-                .into_iter()
-                .find(|&n| name.as_str() == Some(n)),
-            _ => None,
-        },
-        _ => None,
-    }
+    let name = architecture(config)?;
+    let all = [ARCH, MOE_ARCH, QWEN4_ARCH];
+    all.into_iter().find(|arch| *arch == name)
 }
 
 /// Whether `config`, a Qwen 3.5's or Qwen 4's, has a mixture of experts.

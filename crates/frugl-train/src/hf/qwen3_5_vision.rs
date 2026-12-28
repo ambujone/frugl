@@ -13,7 +13,7 @@
 
 use super::gemma3::{count, positive};
 use super::table;
-use super::{adapted_block, comment, refused};
+use super::{adapted_block, architecture, comment, refused};
 use crate::encoder::Values;
 use crate::json::Json;
 use frugl_image::Rgb;
@@ -55,12 +55,7 @@ impl Vision {
     /// `Qwen3_5VisionConfig` does.
     pub fn new(config: &[u8]) -> Result<Vision, String> {
         let whole = Json::parse(config)?;
-        let is_qwen3_5 = match whole.get("architectures") {
-            Some(Json::Arr(a)) => {
-                matches!(&a[..], [a] if a.as_str() == Some("Qwen3_5ForConditionalGeneration"))
-            }
-            _ => false,
-        };
+        let is_qwen3_5 = architecture(&whole) == Some("Qwen3_5ForConditionalGeneration");
         let j = match whole.get("vision_config") {
             Some(j @ Json::Obj(_)) if is_qwen3_5 => j,
             _ => return Err(super::ONLY_QWEN3_5.into()),
