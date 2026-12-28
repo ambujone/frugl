@@ -192,8 +192,10 @@ fn case(dir: &Path, name: &str, src: &str) -> PathBuf {
     };
     let batch = fields(&m.graph);
     // Without a seed the interpreter drops as in training, so a program with
-    // dropout gets a graph without.
-    let quiet = src.replace("dropout(x, 0.5)", "x");
+    // dropout gets a graph without. Random numbers need a step and a seed, and
+    // PyTorch draws others, so a program takes them times 0.
+    let quiet =
+        (src.replace("dropout(x, 0.5)", "x")).replace("rand(2, 3) + randn(2, 3)", "zeros(2, 3)");
     // The gradients of the params that train are further outputs of the loss.
     let graphs = |src: &str| {
         let mut loss = compile(name, src).graph;
