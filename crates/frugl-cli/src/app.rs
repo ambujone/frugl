@@ -487,14 +487,19 @@ impl App {
                 "this page is from an earlier start of frugl app. Load it again".into(),
             ));
         }
+        // The text that the body has as `name`.
+        let text = |name: &str| {
+            let body = Json::parse(&r.body).ok()?;
+            Some(body.get(name)?.as_str()?.to_string())
+        };
         match (r.method.as_str(), r.path.as_str()) {
             ("GET", "/") => {
                 let page = INDEX.replace("{{token}}", &self.token);
-                Ok(Answer::Page("text/html", page))
+                return Ok(Answer::Page("text/html", page));
             }
-            ("GET", "/style.css") => Ok(Answer::Page("text/css", STYLE.into())),
-            ("GET", "/app.js") => Ok(Answer::Page("text/javascript", SCRIPT.into())),
-            ("GET", "/api/state") => Ok(Answer::Json(self.state_json())),
+            ("GET", "/style.css") => return Ok(Answer::Page("text/css", STYLE.into())),
+            ("GET", "/app.js") => return Ok(Answer::Page("text/javascript", SCRIPT.into())),
+            ("GET", "/api/state") => {}
             ("POST", "/api/examples") => {
                 // The file's name, a newline and the file. The name is only
                 // shown.
@@ -504,46 +509,35 @@ impl App {
                 let read = examples::read(name.trim(), file)
                     .map_err(|problems| HttpError::new(400, problems.join("\n")))?;
                 self.lock().give(read);
-                Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/columns") => {
-                self.columns(&r.body).map_err(|e| HttpError::new(400, e))?;
-                Ok(Answer::Json(self.state_json()))
+                self.columns(&r.body).map_err(|e| HttpError::new(400, e))?
             }
             ("POST", "/api/own-example") => {
-                let body = Json::parse(&r.body).ok();
-                let id = body.as_ref().and_then(|b| b.get("example")?.as_str());
-                let own = id
-                    .and_then(own_example)
+                let own = text("example")
+                    .and_then(|id| own_example(&id))
                     .ok_or_else(|| HttpError::new(400, "there is no such example here".into()))?;
                 self.lock().give(own);
-                Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/train") => {
-                let body = Json::parse(&r.body).ok();
-                let id = body.as_ref().and_then(|b| b.get("model")?.as_str());
-                let model = self.lock().models.iter().position(|m| Some(&*m.id) == id);
+                let id = text("model");
+                let model = (self.lock().models.iter()).position(|m| Some(&m.id) == id.as_ref());
                 let model = model
                     .ok_or_else(|| HttpError::new(400, "there is no such model here".into()))?;
                 run::start(self, model)?;
-                Ok(Answer::Json(self.state_json()))
             }
             ("POST", "/api/pick") => {
-                let body = Json::parse(&r.body).ok();
-                let id = body.as_ref().and_then(|b| b.get("model")?.as_str());
-                let id = id
+                let id = text("model")
                     .filter(|id| hub::is_id(id))
                     .ok_or_else(|| HttpError::new(400, "this is not the id of a model".into()))?;
-                self.pick(id);
-                Ok(Answer::Json(self.state_json()))
+                self.pick(&id);
             }
             ("POST", "/api/search") => {
-                let body = Json::parse(&r.body).ok();
-                let typed = body.as_ref().and_then(|b| b.get("words")?.as_str());
+                let typed = text("words").unwrap_or_default();
                 let bad = |e| HttpError::new(400, e);
                 let endpoint = hub::Hub::from_env().endpoint;
-                Ok(Answer::Json(
-                    match search::words(typed.unwrap_or(""), &endpoint).map_err(bad)? {
+                return Ok(Answer::Json(
+                    match search::words(&typed, &endpoint).map_err(bad)? {
                         Words::Id(id) => format!(r#"{{"id":{},"hits":[]}}"#, quote(&id)),
                         Words::Search(words) => {
                             let hits =
@@ -552,25 +546,19 @@ impl App {
                             format!(r#"{{"id":null,"hits":[{}]}}"#, hits.join(","))
                         }
                     },
-                ))
+                ));
             }
             ("POST", "/api/stop") => {
                 let body = Json::parse(&r.body).ok();
                 let keep = body.as_ref().and_then(|b| b.get("keep"));
                 run::stop(self, keep == Some(&Json::Bool(true)))?;
-                Ok(Answer::Json(self.state_json()))
             }
-            ("POST", "/api/save") => {
-                save::start(self, &r.body)?;
-                Ok(Answer::Json(self.state_json()))
-            }
-            ("POST", "/api/show") => {
-                save::show(self)?;
-                Ok(Answer::Json(self.state_json()))
-            }
-            ("POST", "/api/chat") => chat::ask(self, &r.body).map(Answer::Chat),
-            _ => Err(HttpError::new(404, "there is nothing here".into())),
+            ("POST", "/api/save") => save::start(self, &r.body)?,
+            ("POST", "/api/show") => save::show(self)?,
+            ("POST", "/api/chat") => return chat::ask(self, &r.body).map(Answer::Chat),
+            _ => return Err(HttpError::new(404, "there is nothing here".into())),
         }
+        Ok(Answer::Json(self.state_json()))
     }
 
     /// Takes the columns that the user picked: a list for the question, or
