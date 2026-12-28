@@ -369,11 +369,13 @@ def check(m, got, sure, second, limit=LIMIT, queues=None):
 
 def write(path, table):
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        out = csv.DictWriter(f, COLUMNS, extrasaction="ignore")
+        out = csv.DictWriter(f, COLUMNS)
         out.writeheader()
-        out.writerows(sorted(table, key=lambda r: r["goes to"] != PERSON))
+        for r in sorted(table, key=lambda r: r["goes to"] != PERSON):
+            # Excel would run a subject that starts as a formula.
+            out.writerow({k: "'" + v if v.startswith(("=", "+", "-", "@")) else v for k, v in r.items() if k in COLUMNS})
     n = sum(r["goes to"] == PERSON for r in table)
-    print(f"{path} has {len(table)} mails. {len(table) - n} are done and {n} need a person. Those are at the top")
+    print(f"{path} has {len(table)} mails: {n} for a person to check, which are at the top, and {len(table) - n} done")
     counts = collections.Counter(r["queue"] or "no queue" for r in table)
     print("  " + ", ".join(f"{n} {q}" for q, n in counts.most_common()))
 
