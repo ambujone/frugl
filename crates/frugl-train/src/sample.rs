@@ -632,55 +632,17 @@ pub(crate) fn stored<'a>(g: &'a Graph, weights: Weights, dtypes: &[DType]) -> Co
     }
 }
 
-/// The program and plan of the greedy graph of `kv`, with its params
-/// stored as [`plan_models`] stores those of the other models. `None` if
-/// there is no such graph or it cannot be scheduled.
-pub(crate) fn plan_greedy(
+/// The program and plan of the graph `extra` of `kv`, with its params stored
+/// as [`plan_models`] stores those of the other models. `None` if there is no
+/// such graph or it cannot be scheduled.
+pub(crate) fn plan_extra(
     fwd: &Graph,
     kv: &Result<Kv, String>,
+    extra: impl Fn(&Kv) -> Option<&Graph>,
     target: Target,
     weights: Weights,
 ) -> Option<(KernelProgram, Plan)> {
-    plan_extra(fwd, kv, kv.as_ref().ok()?.greedy.as_ref()?, target, weights)
-}
-
-/// As [`plan_greedy`], for the draw graph of `kv`.
-pub(crate) fn plan_draw(
-    fwd: &Graph,
-    kv: &Result<Kv, String>,
-    target: Target,
-    weights: Weights,
-) -> Option<(KernelProgram, Plan)> {
-    plan_extra(fwd, kv, kv.as_ref().ok()?.draw.as_ref()?, target, weights)
-}
-
-/// As [`plan_greedy`], for the sorted draw graph of `kv`.
-pub(crate) fn plan_sorted(
-    fwd: &Graph,
-    kv: &Result<Kv, String>,
-    target: Target,
-    weights: Weights,
-) -> Option<(KernelProgram, Plan)> {
-    plan_extra(fwd, kv, kv.as_ref().ok()?.sorted.as_ref()?, target, weights)
-}
-
-/// As [`plan_greedy`], for the short prefill of `kv`.
-pub(crate) fn plan_short(
-    fwd: &Graph,
-    kv: &Result<Kv, String>,
-    target: Target,
-    weights: Weights,
-) -> Option<(KernelProgram, Plan)> {
-    plan_extra(fwd, kv, kv.as_ref().ok()?.short.as_ref()?, target, weights)
-}
-
-fn plan_extra(
-    fwd: &Graph,
-    kv: &Result<Kv, String>,
-    extra: &Graph,
-    target: Target,
-    weights: Weights,
-) -> Option<(KernelProgram, Plan)> {
+    let extra = extra(kv.as_ref().ok()?)?;
     let g = stored(extra, weights, &stored_dtypes(fwd, kv, weights));
     let (p, _, plan) = prepare(&g, target).ok()?;
     Some((p, plan))
