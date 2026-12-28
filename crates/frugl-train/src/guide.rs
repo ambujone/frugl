@@ -113,6 +113,9 @@ impl Guide {
     /// any memory holds.
     pub const MOST: usize = 4 << 20;
 
+    /// The error of a reply whose schema needs more than [`Guide::MOST`].
+    pub const FULL: &str = "the schema takes too much memory: make its `pattern` simpler";
+
     /// The most bytes that the schema and the tools take next to
     /// [`Guide::MOST`]. While they are read they take up to twice that.
     pub const LARGEST: usize = Automaton::MOST + (size_of::<u32>() + 1) * MAX_STATES;
@@ -299,12 +302,11 @@ impl Guide {
     /// needs `n` bytes to end can end in `n` tokens. After free text and in
     /// the calls that follow it, `most` does not count.
     pub fn keep(&mut self, row: &[f64], stops: &[u32], most: usize) -> Result<Vec<f64>, String> {
-        const FULL: &str = "the schema takes too much memory: make its `pattern` simpler";
         if self.held > self.room / 2 {
             self.forget();
         }
         if !self.look() {
-            return Err(FULL.into());
+            return Err(Guide::FULL.into());
         }
         let at = self.at as usize;
         // If not even the shortest end fits, each token has to come nearer
@@ -312,7 +314,9 @@ impl Guide {
         let left = self.sets[at].left;
         let most = most.max(left).saturating_sub(1);
         let near = match &self.sets[at].next {
-            Some(n) if self.closes && n.most > most => Some(self.next(self.at, most).ok_or(FULL)?),
+            Some(n) if self.closes && n.most > most => {
+                Some(self.next(self.at, most).ok_or(Guide::FULL)?)
+            }
             _ => None,
         };
         let all = self.sets[at].next.as_ref().unwrap();
