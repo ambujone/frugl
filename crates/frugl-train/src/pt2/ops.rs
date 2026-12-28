@@ -203,14 +203,7 @@ impl<'j> Op<'j> {
                 args.insert(a.get("name")?.as_str()?, arg);
             }
         }
-        let mut outs = Vec::new();
-        for o in items(n.get("outputs")) {
-            let all = match o.get("as_tensor") {
-                Some(t) => vec![t],
-                None => items(o.get("as_tensors")).iter().collect(),
-            };
-            outs.extend(all.iter().filter_map(|t| t.get("name")?.as_str()));
-        }
+        let outs = items(n.get("outputs")).iter().flat_map(names).collect();
         let meta = |k: &str| n.get("metadata")?.get(k)?.as_str();
         // `L__self__blocks.0,blocks.0,model.Block` for each module.
         let stack = meta("nn_module_stack").unwrap_or("");
@@ -258,12 +251,7 @@ impl<'j> Op<'j> {
 
     /// The names of the tensors it reads.
     fn reads(&self) -> Vec<&'j str> {
-        let of = |a: &&'j Json| match a.get("as_tensor") {
-            Some(t) => vec![t],
-            None => items(a.get("as_tensors")).iter().collect(),
-        };
-        let all = self.args.values().flat_map(of);
-        all.filter_map(|t| t.get("name")?.as_str()).collect()
+        self.args.values().flat_map(|a| names(a)).collect()
     }
 
     fn number(&self, name: &str) -> Option<f64> {
@@ -547,15 +535,7 @@ pub fn graph(archive: &mut Archive) -> Result<Graph, String> {
         placed: Vec::new(),
         buffers: HashMap::new(),
         read: Vec::new(),
-        g: Graph {
-            inputs: Vec::new(),
-            sizes: Sizes::default(),
-            lines: Vec::new(),
-            params: Vec::new(),
-            out: 0,
-            functions: Vec::new(),
-            notes: Vec::new(),
-        },
+        g: Graph::default(),
     };
     w.inputs(items(signature.get("input_specs")))?;
     w.sizes();
@@ -1282,32 +1262,38 @@ impl<'j> Writer<'j> {
         let a = self.known.get(name);
         let all = a.ok_or_else(|| format!("`{name}` is missing in the graph"))?;
         let own = self.buffers.get(name).copied().unwrap_or("");
-        let a = &if own.is_empty() {
+        let a = if own.is_empty() {
             all.once()
         } else {
             all.clone()
         };
+        let shape = all.shape.clone();
         let (kind, _) = self.meta(name)?;
-        let same = |p: &Param| p.name == own && p.table.as_ref() == Some(a);
-        let n = match self.g.params.iter().position(same) {
-            Some(n) => n,
-            None => {
-                self.g.params.push(Param {
-                    name: own.into(), // The others are named once it is known which ones stay.
-                    shape: a.shape.clone(),
-                    table: Some(a.clone()),
-                    trains: false,
-                });
-                self.g.params.len() - 1
-            }
-        };
-        let mut v = param(n, a.shape.clone()).with(all.shape.clone());
+        // The others are named once it is known which ones stay.
+        let n = self.fixed(own, a);
+        let mut v = param(n, self.g.params[n].shape.clone()).with(shape);
         if kind == "bool" {
             v.expr = join(SUM, "({} != 0.0)", &[(&v.expr, ATOM)]);
             v.expr.binds = ATOM;
             v.kind = "bool";
         }
         Ok(v)
+    }
+
+    /// The param `name` with the values `a`, which is new if there is none.
+    fn fixed(&mut self, name: &str, a: Array) -> usize {
+        let (shape, table) = (a.shape.clone(), Some(a));
+        let mut params = self.g.params.iter();
+        if let Some(n) = params.position(|p| p.name == name && p.table == table) {
+            return n;
+        }
+        self.g.params.push(Param {
+            name: name.into(),
+            shape,
+            table,
+            trains: false,
+        });
+        self.g.params.len() - 1
     }
 
     /// The tensor that argument `name` gives.
@@ -1707,11 +1693,7 @@ impl<'j> Writer<'j> {
             "linear" => {
                 let (x, w) = (self.whole(op, "input")?, self.whole(op, "weight")?);
                 if x.shape.len() < 2 {
-                    return Err(
-                        "frugl multiplies matrices: give a vector an axis of size 1 with \
-                                `unsqueeze`"
-                            .into(),
-                    );
+                    return Err(VECTOR.into());
                 }
                 let e = join(PRODUCT, "{} @ {}.T", &[(&x.expr, PRODUCT), (&w.expr, ATOM)]);
                 self.plus(op, e, "bias")?
@@ -1731,11 +1713,7 @@ impl<'j> Writer<'j> {
                 let second = if op.name == "matmul" { "other" } else { "mat2" };
                 let (a, b) = (self.whole(op, "self")?, self.whole(op, second)?);
                 if a.shape.len() < 2 || b.shape.len() < 2 {
-                    return Err(
-                        "frugl multiplies matrices: give a vector an axis of size 1 with \
-                                `unsqueeze`"
-                            .into(),
-                    );
+                    return Err(VECTOR.into());
                 }
                 join(PRODUCT, "{} @ {}", &[(&a.expr, PRODUCT), (&b.expr, MINUS)])
             }
@@ -2253,20 +2231,7 @@ impl<'j> Writer<'j> {
             return Err(no.into());
         }
         let flat = Array::new(&[t, n], |i| (i[0] * k) as f64 + at.data[i[0] * n + i[1]]);
-        self.g.params.push(Param {
-            name: String::new(),
-            shape: vec![t, n],
-            table: Some(flat),
-            trains: false,
-        });
-        let last = self.g.params.len() - 1;
-        let same = self
-            .g
-            .params
-            .iter()
-            .position(|p| p.name.is_empty() && p.table == self.g.params[last].table);
-        let at = same.unwrap_or(last);
-        self.g.params.truncate(last.max(at + 1));
+        let at = self.fixed("", flat);
         let form = format!(
             "{{}}.permute(1, 2, 0).reshape({}, {})[{{}} as i32].permute(2, 0, 1)",
             self.g.sizes.text(t * k),
@@ -2586,6 +2551,17 @@ const PLACES: &str = "frugl reads one row of `x` for each row of a batch at the 
                       at the tokens write `torch.nn.functional.embedding(tokens, x)`";
 const WHOLE: &str = "it computes with whole numbers that come from the tokens. frugl only \
                      compares them and reads tables with them. Call `.float()` on a mask first";
+
+/// The names of the tensors that `a` holds, one or a list.
+fn names(a: &Json) -> Vec<&str> {
+    let all = match a.get("as_tensor") {
+        Some(t) => std::slice::from_ref(t),
+        None => items(a.get("as_tensors")),
+    };
+    all.iter().filter_map(|t| t.get("name")?.as_str()).collect()
+}
+
+const VECTOR: &str = "frugl multiplies matrices: give a vector an axis of size 1 with `unsqueeze`";
 
 /// Scores below this are as good as minus infinity in a softmax.
 const LOWEST: f64 = -3e38;
