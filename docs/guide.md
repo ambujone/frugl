@@ -3309,7 +3309,7 @@ December 2026, on the CPU:
 
 ```
 context: 4096 tokens, to fit in memory. --context T sets it
-memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 4096 tokens, working memory 74.49 MiB to read 256 tokens at once, 4 calls at once 1017.89 MiB, server 169.31 MiB, 1.66 GiB in all, fits in 1.86 GiB
+memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 4096 tokens, working memory 74.49 MiB to read 256 tokens at once, 4 calls at once 1017.89 MiB, server 215.06 MiB, 1.70 GiB in all, fits in 1.86 GiB
 serving SLM4ALL-v1 at http://127.0.0.1:8080/v1, 4 calls at once, Ctrl-C stops it
 ```
 
