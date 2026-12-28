@@ -260,8 +260,8 @@ impl Dumps {
             Ok(())
         };
         for (i, v) in items.iter().enumerate() {
+            env.burn_text(self.item.len() + self.key.len())?;
             if i > 0 {
-                env.burn_text(self.item.len() + self.key.len())?;
                 *out += &self.item;
             }
             line(out, depth + 1)?;

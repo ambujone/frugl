@@ -39,7 +39,10 @@ pub fn function(env: &Env, name: &str, args: Args) -> Res<Val> {
             if step == 0 {
                 return fail("the step of `range` cannot be 0");
             }
-            if [start, stop, step].iter().any(|i| i.abs() > 1 << 62) {
+            if [start, stop, step]
+                .iter()
+                .any(|i| i.unsigned_abs() > 1 << 62)
+            {
                 return fail("a number of `range` is too large");
             }
             let range = Range { start, stop, step };
@@ -183,11 +186,19 @@ pub fn len_arg(v: &Option<Val>) -> Res<Option<usize>> {
 }
 
 /// Removes white space or any of `chars` from the ends of `s`.
-pub fn strip<'a>(s: &'a str, chars: &Option<Val>, left: bool, right: bool) -> Res<&'a str> {
+pub fn strip<'a>(
+    env: &Env,
+    s: &'a str,
+    chars: &Option<Val>,
+    left: bool,
+    right: bool,
+) -> Res<&'a str> {
     let set = match chars {
         None | Some(Val::None) => None,
         Some(v) => Some(v.str()?),
     };
+    // Each character of `s` may look at all of `chars`.
+    env.burn(s.len().saturating_mul(set.map_or(0, |set| set.len())) / 32)?;
     let cut = |c: char| set.map_or(is_space(c), |set| set.contains(c));
     let s = if left { s.trim_start_matches(cut) } else { s };
     Ok(if right { s.trim_end_matches(cut) } else { s })
@@ -275,7 +286,8 @@ fn str_method(env: &Env, s: &str, safe: bool, name: &'static str, args: Args) ->
     match name {
         "strip" | "lstrip" | "rstrip" => {
             let [chars] = args.take(name, [""], 0)?;
-            made(strip(s, &chars, name != "rstrip", name != "lstrip")?.into())
+            let (left, right) = (name != "rstrip", name != "lstrip");
+            made(strip(env, s, &chars, left, right)?.into())
         }
         "split" | "rsplit" => {
             let [sep, max] = args.take(name, ["sep", "maxsplit"], 0)?;
@@ -285,13 +297,13 @@ fn str_method(env: &Env, s: &str, safe: bool, name: &'static str, args: Args) ->
                 return fail("cannot split at an empty string");
             }
             let parts = split(s, sep.map(|s| &**s), len_arg(&max)?, name == "rsplit");
-            env.burn(parts.len())?;
+            env.burn_items(parts.len())?;
             list(parts.into_iter().map(part).collect())
         }
         "splitlines" => {
             let [keep] = args.take(name, ["keepends"], 0)?;
             let lines = split_lines(s, keep.is_some_and(|k| k.truthy()));
-            env.burn(lines.len())?;
+            env.burn_items(lines.len())?;
             list(lines.into_iter().map(part).collect())
         }
         "partition" | "rpartition" => {
