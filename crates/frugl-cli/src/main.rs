@@ -28,6 +28,7 @@ mod build;
 mod chat;
 mod chip;
 mod datafile;
+mod decided;
 mod detach;
 mod encode;
 mod export;
