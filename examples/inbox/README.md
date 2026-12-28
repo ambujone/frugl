@@ -1,7 +1,7 @@
 # Get your shared inbox as one table
 
-**The AI got 205 of 300 new mails fully right, and 25 before it was trained.** Your emails never leave
-your computer. You see which answers need a person to check.
+**The AI got 205 of 300 test mails fully right, and 25 before it was trained.** A script made up the
+mails. Your emails never leave your computer. You see which answers need a person to check.
 
 You have one address for the whole team, such as orders@ or support@. You give its mails and get one
 table with the queue of each mail, the customer, the order number, the amount and the date. In the
@@ -87,4 +87,5 @@ for these mails, gets 189 of 300 fully right. `run.sh look` shows both for the q
 The model is [Sico-GUI-0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) by Microsoft from
 December 4, 2026, under the MIT license. The run is from December 28, 2026 with frugl 0.5.15 on a
 Linux server without a graphics card. [The marks](MARKS.md) were written before it. The AI met four
-of the eight and missed those for the queue, the customer and the mails that a person checks.</sub>
+of the eight. It missed those for the queue, the customer, the mails that a person checks and the
+mistakes in the others.</sub>
