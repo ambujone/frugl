@@ -3482,14 +3482,19 @@ fn sources<'a>(
             }
         }
     } else {
-        // The check of a step runs once, so compiling it takes longest.
+        // The check of a step runs once, so compiling it takes longest. So it does
+        // for emulated CUDA, which only tests run, and only on small models.
+        let emulated = device == Device::CudaEmulated;
         let level = match check {
             true => "-O0",
+            false if emulated => "-O1",
             false => "-O2",
         };
         let mut compile = vec!["-std=c99", level, "-fPIC", "-ffp-contract=off"];
         // arm64 always has NEON, so only x86-64 needs flags for its vectors.
-        if cfg!(target_arch = "x86_64") {
+        // Without them the C of a test is the same on every processor, so
+        // ccache has it for each machine of CI.
+        if cfg!(target_arch = "x86_64") && !emulated {
             compile.extend(vector_flags(cfg!(windows)));
         }
         compile.extend(frugl_codegen_c::LOOP_FLAGS);
@@ -3983,7 +3988,8 @@ fn compile_in(
         cc
     };
     let mut flags = compiler.compile.clone();
-    if compiler.program == CC && frugl_codegen_c::cc_is_gcc() {
+    let emulated = !compiler.first.is_empty();
+    if compiler.program == CC && !emulated && frugl_codegen_c::cc_is_gcc() {
         flags.extend(frugl_codegen_c::GCC_LOOP_FLAGS);
     }
     let run = |cc: &mut Command| {
