@@ -666,6 +666,17 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
         }
         let a = |k: usize| &ax[n.args[k].index()];
         let fail = |what: &str| Err((NodeId(i as u32), what.to_string()));
+        let mix = |out: &mut [Ax], x: &[Ax]| {
+            for (o, &x) in out.iter_mut().zip(x) {
+                *o = join(*o, x).ok_or_else(|| {
+                    (
+                        NodeId(i as u32),
+                        "mixes rows, positions or keys".to_string(),
+                    )
+                })?;
+            }
+            Ok(())
+        };
         let mut out = match &n.op {
             Op::Input(k) => {
                 let name = g.inputs[*k as usize].name.as_str();
@@ -681,12 +692,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
             Op::Binary(_) | Op::Where => {
                 let mut out = free;
                 for k in 0..n.args.len() {
-                    for (o, &x) in out.iter_mut().zip(a(k)) {
-                        match join(*o, x) {
-                            Some(j) => *o = j,
-                            None => return fail("mixes rows, positions or keys"),
-                        }
-                    }
+                    mix(&mut out, a(k))?;
                 }
                 out
             }
@@ -775,12 +781,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                     if k < 3 && a(k)[rank - 1] != Ax::Free {
                         return fail("sums over rows or positions");
                     }
-                    for (o, &x) in out[..rank - 1].iter_mut().zip(a(k)) {
-                        match join(*o, x) {
-                            Some(j) => *o = j,
-                            None => return fail("mixes rows, positions or keys"),
-                        }
-                    }
+                    mix(&mut out[..rank - 1], a(k))?;
                 }
                 let time = out[rank - 2];
                 if !matches!(time, Ax::Pos | Ax::Steps(_)) && out.iter().any(|&x| x != Ax::Free) {
@@ -794,12 +795,7 @@ fn axes(g: &Graph, logits: NodeId) -> Result<Vec<Vec<Ax>>, (NodeId, String)> {
                     if a(k)[*axis] != Ax::Free {
                         return fail("joins along rows, positions or keys");
                     }
-                    for (o, &x) in out.iter_mut().zip(a(k)) {
-                        match join(*o, x) {
-                            Some(j) => *o = j,
-                            None => return fail("mixes rows, positions or keys"),
-                        }
-                    }
+                    mix(&mut out, a(k))?;
                 }
                 out
             }
