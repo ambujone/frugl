@@ -116,6 +116,8 @@ pub(crate) fn rewrite_mapped(
 /// the forward nodes it recomputes. With `short`, not those that would keep
 /// more memory than they save: a sum of several values that nothing else reads
 /// after the forward pass, such as a convolution over time, is computed once.
+/// So is a value that is read in slices, which are views of all of it and fuse
+/// with nothing.
 pub(crate) fn for_each_reader(g: &Graph, marked: &[bool], cuda: bool, short: bool) -> Vec<bool> {
     let fwd = match short {
         true => forward(g),
@@ -129,6 +131,14 @@ pub(crate) fn for_each_reader(g: &Graph, marked: &[bool], cuda: bool, short: boo
         if short && is_view(&n.op) && read[i] {
             read[n.args[0].index()] = true;
         }
+    }
+    let mut sliced = vec![false; g.nodes.len()];
+    for n in g
+        .nodes
+        .iter()
+        .filter(|n| short && matches!(n.op, Op::Slice { .. }))
+    {
+        sliced[n.args[0].index()] = true;
     }
     // How many matmuls of the backward pass read each.
     let mut matmuls = vec![0; g.nodes.len()];
@@ -166,7 +176,7 @@ pub(crate) fn for_each_reader(g: &Graph, marked: &[bool], cuda: bool, short: boo
             let count = n.args.iter().fold(1, |s, a| s + ops[a.index()]);
             let held = alone.get(i).into_iter().flatten();
             let held: u64 = held.map(|&a| g.nodes[a].ty.bytes()).sum();
-            let pays = held < 2 * n.ty.bytes();
+            let pays = held < 2 * n.ty.bytes() && !sliced[i];
             ops[i] = if count <= INLINE && pays { count } else { 0 };
         }
     }
