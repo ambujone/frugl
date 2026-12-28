@@ -6474,6 +6474,27 @@ fn the_calendar_example_scores_whole_programs() {
     );
 }
 
+/// The chess example reads PGN files and teaches only the moves that count.
+#[test]
+fn the_chess_example_learns_the_moves_that_count() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: no python3");
+        return;
+    }
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/chess");
+    let out = Command::new("python3")
+        .args(["-B", "test_chess.py"])
+        .current_dir(example)
+        .env("FRUGL", env!("CARGO_BIN_EXE_frugl"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The scripts that ask a model through `frugl serve` stop when that server
 /// cannot start, also when a server of someone else answers on its port.
 #[cfg(unix)]
