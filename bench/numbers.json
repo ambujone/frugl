@@ -17,7 +17,6 @@
   "values": {"frugl": "68.3 ms", "torch": "65.9 ms", "frugl_memory": "1,904 MiB", "torch_memory": "2,564 MiB"},
   "pages": {
     "README.md": [
-      "A GPT-2 124M training step takes {frugl_memory} MiB on a Tesla T4 against {torch_memory} MiB with PyTorch 2.16",
       "GPT-2 training step took {frugl_memory<torch_memory}% less memory on a GPU",
       "at batch 4x64 peaked at {frugl_memory} MiB on a Tesla T4 and at {torch_memory} MiB in PyTorch 2.16"
     ],
