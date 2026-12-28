@@ -533,7 +533,7 @@ impl Touched {
             v,
             c,
             rows,
-            mask,
+            masks,
             limit,
         } = a;
         (batch, m, n, keys, rows, scale.to_bits()).hash(&mut self.code);
@@ -543,11 +543,11 @@ impl Touched {
             self.reads.extend([q, key]);
         }
         let v = self.matrix(v, *batch, (*keys, *n));
-        let mask = Range {
-            pass: None,
-            ..self.access(mask, 0, &[&rows[..], &[*keys]].concat())
-        };
-        self.reads.extend([v, mask, at(limit)]);
+        for mask in masks {
+            let mask = self.access(mask, 0, &[&rows[..], &[*keys]].concat());
+            self.reads.push(Range { pass: None, ..mask });
+        }
+        self.reads.extend([v, at(limit)]);
         let c = self.matrix(c, *batch, (*m, *n));
         self.writes.push(c);
     }
