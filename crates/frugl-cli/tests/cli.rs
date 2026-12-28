@@ -12258,6 +12258,7 @@ fn a_download_goes_on_from_the_same_commit() {
 
 /// `frugl download --weights q4` keeps only the rounded weights, beside the
 /// original model, and a LoRA learns the same bits from both.
+// Slow: a whole training run from the original files and one from the rounded ones.
 #[test]
 fn a_model_is_rounded_while_it_downloads() {
     if !have_curl() {
