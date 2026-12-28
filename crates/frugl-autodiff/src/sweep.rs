@@ -1,8 +1,8 @@
 //! The gradient sweep.
 
-use crate::AdError;
 use crate::emit::Emit;
 use crate::rules::{differentiable, vjp as rule};
+use crate::{AdError, error};
 use frugl_ir::{Graph, Leaf, Node, NodeId, Op, Origin, Phase};
 
 /// Appends the gradient of the scalar `loss` with respect to each leaf in
@@ -11,7 +11,7 @@ use frugl_ir::{Graph, Leaf, Node, NodeId, Op, Origin, Phase};
 pub fn grad(g: &mut Graph, loss: NodeId, wrt: &[Leaf]) -> Result<Vec<Option<NodeId>>, AdError> {
     check_node(g, loss)?;
     if g.ty(loss).rank() != 0 {
-        return Err(AdError::new(
+        return Err(error(
             Some(loss),
             format!("the loss must be a scalar, got {}", g.ty(loss)),
         ));
@@ -32,7 +32,7 @@ pub fn vjp(
     check_node(g, output)?;
     check_node(g, seed)?;
     if g.ty(seed) != g.ty(output) {
-        return Err(AdError::new(
+        return Err(error(
             Some(seed),
             format!("seed is {} but the output is {}", g.ty(seed), g.ty(output)),
         ));
@@ -53,7 +53,7 @@ pub fn hvp(
 ) -> Result<Vec<Option<NodeId>>, AdError> {
     if v.len() != wrt.len() {
         let message = format!("{} vectors for {} leaves", v.len(), wrt.len());
-        return Err(AdError::new(None, message));
+        return Err(error(None, message));
     }
     for (&w, &v) in wrt.iter().zip(v) {
         check_node(g, v)?;
@@ -62,7 +62,7 @@ pub fn hvp(
         {
             let name = g.leaf_name(w).unwrap_or("?");
             let message = format!("the vector is {} but `{name}` is {t}", g.ty(v));
-            return Err(AdError::new(Some(v), message));
+            return Err(error(Some(v), message));
         }
     }
     let grads = grad(g, loss, wrt)?;
@@ -78,7 +78,7 @@ fn check_node(g: &Graph, id: NodeId) -> Result<(), AdError> {
     if id.index() < g.nodes.len() {
         Ok(())
     } else {
-        Err(AdError::new(None, format!("node {id} does not exist")))
+        Err(error(None, format!("node {id} does not exist")))
     }
 }
 
@@ -95,7 +95,7 @@ fn sweep(
 ) -> Result<Vec<Option<NodeId>>, AdError> {
     for &(output, _) in outputs {
         if !g.ty(output).dtype.is_float() {
-            return Err(AdError::new(
+            return Err(error(
                 Some(output),
                 format!("cannot differentiate a {} value", g.ty(output)),
             ));
@@ -105,7 +105,7 @@ fn sweep(
         match g.leaf_type(w) {
             Some(t) if t.dtype.is_float() => {}
             Some(t) => {
-                return Err(AdError::new(
+                return Err(error(
                     None,
                     format!(
                         "`{}` is {t} and has no gradient",
@@ -113,7 +113,7 @@ fn sweep(
                     ),
                 ));
             }
-            None => return Err(AdError::new(None, format!("{w:?} does not exist"))),
+            None => return Err(error(None, format!("{w:?} does not exist"))),
         }
     }
 
