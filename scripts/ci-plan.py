@@ -159,6 +159,10 @@ def gate(needs, event):
     result = {job: about["result"] for job, about in needs.items()}
     out = lambda job, name: needs[job]["outputs"].get(name)
     want = dict.fromkeys(needs, "success")
+    # The same condition as that of the job.
+    crates = (out("build", "crates") or "all").split()
+    if "all" not in crates and "frugl-train" not in crates:
+        want["test-more"] = "skipped"
     if event == "pull_request":
         want["tested"] = "skipped"
         if out("plan", "windows") == "part":
@@ -171,7 +175,7 @@ def gate(needs, event):
         want["plan"] = "skipped"
         # The pull request ran these on exactly the same files.
         if out("tested", "tested") == "true":
-            want["test"] = want["checks"] = "skipped"
+            want["test"] = want["test-more"] = want["checks"] = "skipped"
     else:
         return [f"unknown event {event}"]
     return [f"{job} is {result[job]}, not {want[job]}" for job in needs if result[job] != want[job]]
@@ -241,12 +245,13 @@ def test():
     unit = (ROOT / "crates/frugl-train/src/nvrtc.rs").read_text(encoding="utf-8")
     assert "--lib" in part and "fn a_damaged_package_is_passed_over" in unit
 
-    jobs = ["plan", "tested", "build", "build-windows", "test", "test-windows", "checks", "checks-windows"]
+    jobs = ["plan", "tested", "build", "build-windows", "test", "test-more", "test-windows", "checks", "checks-windows"]
 
-    def needs(windows="part", tested="", built="", **results):
+    def needs(windows="part", tested="", built="", crates="", **results):
         n = {j: {"result": "success", "outputs": {}} for j in jobs}
         n["plan"]["outputs"] = {"windows": windows}
         n["build-windows"]["outputs"] = {"windows": built or windows}
+        n["build"]["outputs"] = {"crates": crates}
         n["tested"]["outputs"] = {"tested": tested}
         for job, result in results.items():
             n[job.replace("_", "-")]["result"] = result
@@ -260,15 +265,18 @@ def test():
     assert pr("full", checks_windows=skip), "all of Windows was needed"
     assert pr(""), "there is no plan"
     assert pr("full", built="part"), "Windows built less than the plan says"
-    for job in ["plan", "build", "build_windows", "test", "test_windows", "checks"]:
+    assert not pr(crates="frugl-cli", test_more=skip, **ok)
+    assert not pr(crates="frugl-cli frugl-train", **ok)
+    assert pr(crates="frugl-cli frugl-train", test_more=skip, **ok), "it reaches the tests of training"
+    for job in ["plan", "build", "build_windows", "test", "test_more", "test_windows", "checks"]:
         for bad in ["failure", "cancelled", skip]:
             assert pr(**ok, **{job: bad}), (job, bad)
     push = lambda **r: gate(needs(**{"plan": skip, **r}), "push")
     assert not push()
-    assert not push(tested="true", test=skip, checks=skip)
+    assert not push(tested="true", test=skip, test_more=skip, checks=skip)
     assert push(test=skip), "nothing tested these files"
     for job in ["build", "build_windows", "test_windows", "checks_windows"]:
-        assert push(tested="true", test=skip, checks=skip, **{job: skip}), job
+        assert push(tested="true", test=skip, test_more=skip, checks=skip, **{job: skip}), job
     assert gate(needs(), "schedule")
     print("ci-plan.py is right")
 
