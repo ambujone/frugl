@@ -752,6 +752,8 @@ struct Last {
     kept: HashMap<(Option<String>, String), bool>,
     learned: usize,
     tested: usize,
+    /// What each of its rows asks.
+    asked: Vec<String>,
 }
 
 /// The system message of `c`.
@@ -786,6 +788,9 @@ impl Last {
             kept,
             learned: learned.len(),
             tested: tested.len(),
+            asked: (learned.iter().chain(&tested))
+                .map(|c| asks(&c.messages))
+                .collect(),
         })
     }
 
@@ -841,7 +846,14 @@ impl Last {
              where they were, so `--last` can compare the two versions.",
             new - more
         );
-        if let Some(gone @ 1..) = (self.learned + self.tested).checked_sub(learned + tested) {
+        // What the rows ask, also before each earlier reply of a chat that goes on.
+        let mut here: HashSet<String> = asked.into_iter().collect();
+        for c in chats {
+            let replies = (0..c.messages.len()).filter(|&i| c.messages[i].role == Role::Assistant);
+            here.extend(replies.map(|i| asks(&c.messages[..=i])));
+        }
+        let gone = self.asked.iter().filter(|a| !here.contains(*a)).count();
+        if gone > 0 {
             say += &format!(
                 " {gone} rows of {dir} are not in this version, so the model does not learn them."
             );

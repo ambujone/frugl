@@ -13145,6 +13145,27 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     assert!((1..=10).contains(&new), "{new} of 40 are tested");
     assert_eq!(test.len() + learned.len(), 101);
 
+    // Rows that come again do not hide those that are gone.
+    let old_rows = side("one", "train.jsonl");
+    let is_gone = |l: &str| {
+        old_rows[..5]
+            .iter()
+            .any(|r| l == format!("{},{}", r.0, r.1))
+    };
+    let (mut less, all) = (head.to_string(), two_labels(30));
+    all.lines()
+        .filter(|l| !is_gone(l))
+        .for_each(|l| less += &format!("{l}\n"));
+    for (text, label) in &old_rows[5..11] {
+        less += &format!("{},{label}\n", text.to_uppercase());
+    }
+    let last = [&args("less")[..], &["--last", "one"]].concat();
+    let said = stdout(new_job(&dir, "less.csv", less.as_bytes(), &last));
+    assert!(
+        said.contains(" 5 rows of one are not in this version"),
+        "{said}"
+    );
+
     // A file with only the new rows would make the model forget the others.
     let err = |csv: &str, args: &[&str]| {
         let out = new_job(&dir, "some.csv", csv.as_bytes(), args);
