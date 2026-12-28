@@ -133,7 +133,8 @@ impl Pattern {
         // bounds of their ranges.
         let bounds = self.sets.iter().flat_map(|s| s.ranges.iter().copied());
         let one = |c: char| {
-            let text = c.encode_utf8(&mut [0; 4]);
+            let mut bytes = [0; 4];
+            let text = c.encode_utf8(&mut bytes);
             self.run(text, false, &mut (1 << 16)).is_some()
         };
         let mut chars = bounds.chain([0]).filter_map(char::from_u32);
