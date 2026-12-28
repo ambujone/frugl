@@ -79,5 +79,13 @@ are missed.**
 | 4. Training on 4 CPU threads | at most 30 minutes | under 30 minutes | met |
 
 The most common queue is right in 16.0%. All five answers are right in 205 of 300 mails, in 19 before
-the training and in 189 with counting words and the simple rule. Nothing was changed for the answers after the test.
-`run.sh look` counts all of this again.
+the training and in 189 with counting words and the simple rule.
+
+**Fixed after the test.** A reviewer broke the checks with mails of their own. A value now has to be
+in the mail as a whole, an order number that was left out goes to a person and more ways to write an
+amount or a date count. The answers of the AI stayed as they were and so did every number above but
+one: before the training 25 of 300 mails are fully right and not 19, since more values that the
+untrained model made up are taken out. `run.sh look` counts all of this again.
+
+The order numbers of the test are in no other set. Some of their forms differ from those to learn
+from only in the letters or the first digit, such as PX123456 and VK123456.

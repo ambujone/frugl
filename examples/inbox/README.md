@@ -1,11 +1,12 @@
 # Get your shared inbox as one table
 
-**The AI got 205 of 300 new mails fully right, and 19 before it was trained.** Your emails never leave
+**The AI got 205 of 300 new mails fully right, and 25 before it was trained.** Your emails never leave
 your computer. You see which answers need a person to check.
 
 You have one address for the whole team, such as orders@ or support@. You give its mails and get one
 table with the queue of each mail, the customer, the order number, the amount and the date. In the
-test 200 of the 300 mails went to a person and 94 of the other 100 were fully right:
+test with 300 made-up mails 200 went to a person and 94 of the other 100 were fully right, so look
+over the rest now and then:
 
 | goes to | why | queue | customer | order | amount | date |
 |---|---|---|---|---|---|---|
@@ -24,9 +25,10 @@ examples/inbox/run.sh look
 frugl app inbox-example.csv
 ```
 
-The first command takes the answers that the AI gave to the 300 test mails, counts what is right and
-writes them as the table `inbox-example.csv`. The second one shows the table in your browser with the mails for a
-person at the top and the reason next to each. Excel, Numbers and Google Sheets open it too.
+`run.sh look` takes the answers that the AI gave to the 300 test mails, counts what is right and
+writes them as the table `inbox-example.csv`. `frugl app` shows it in your browser with the mails for
+a person at the top and the reason above each. Ctrl-C stops it. Excel, Numbers and Google Sheets open
+the table too.
 
 ## Sort your own mails
 
@@ -39,12 +41,12 @@ frugl app new-sorted.csv
 ```
 
 `new.mbox` is what Thunderbird, Apple Mail and Google Takeout save. A folder of `.eml` files, which
-Outlook on the web saves, or a table (CSV) with a column `text` works as well. After the download it
-also works with no internet.
+Outlook on the web saves, or a table (CSV) with a column `text` works as well. Sorting works
+with no internet.
 
-A graphics card makes it faster. On a Mac run
-`BACKEND="--backend metal" examples/inbox/run.sh train` and with an NVIDIA GPU
-`BACKEND="--backend cuda" examples/inbox/run.sh train`. Put the same in front of `sort`.
+To use the graphics card of a Mac run `BACKEND="--backend metal" examples/inbox/run.sh train`. For an
+NVIDIA GPU it is `BACKEND="--backend cuda" examples/inbox/run.sh train`. Put the same in front of
+the `sort` command.
 
 This AI knows the mails of a shop: order, delivery, return, invoice, question and other.
 
@@ -71,16 +73,18 @@ some hundred of each queue if you can.
 
 - The AI and a second opinion, which only counts words, do not name the same queue.
 - The AI is not sure of an answer.
-- A name, number, amount or date is not in the mail. It is then taken out, so no name or number
-  in the table is made up.
-- An amount or a date of the mail was left out or a date such as 03/05/2026 can be read in two ways.
+- A name, number, amount or date is not in the mail. It is then taken out, so no name or number in
+  the table is made up.
+- An order number, an amount or a date of the mail was left out or a date such as 03/05/2026 can be
+  read in two ways.
 - The mail has two orders, was forwarded, is long or has its order number only in the quoted mail.
 
 <sub>**The test.** A mail is fully right if the queue and all four fields are. All mails are made up
 by `mails.py` from templates, in English and German, with quoted replies, signatures and HTML. The
 names, the order numbers and the templates of the 300 test mails are in none of the 1,000 to learn
-from. A plain program, which counts words for the queue and has a rule for each field that we wrote for these
-mails, gets 189 of 300 fully right. `run.sh look` shows both for the queue and each field. The model is
-[Sico-GUI-0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) by Microsoft from December 4, 2026,
-under the MIT license. The run is from December 28, 2026 with frugl 0.5.15 on a Linux server without
-a graphics card. [The marks](MARKS.md) were written before it.</sub>
+from. A plain program, which counts words for the queue and has a rule for each field that we wrote
+for these mails, gets 189 of 300 fully right. `run.sh look` shows both for the queue and each field.
+The model is [Sico-GUI-0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) by Microsoft from
+December 4, 2026, under the MIT license. The run is from December 28, 2026 with frugl 0.5.15 on a
+Linux server without a graphics card. [The marks](MARKS.md) were written before it. The AI met four
+of the eight and missed those for the queue, the customer and the mails that a person checks.</sub>

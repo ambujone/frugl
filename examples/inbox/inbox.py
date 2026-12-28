@@ -7,7 +7,7 @@ python3 inbox.py ask new.mbox -o answers.json     writes only what the AI answer
 A file of mails is an .mbox file, a folder of .eml files or a table (CSV) with a column text and maybe from,
 subject and date. It is read on this computer and sent nowhere.
 """
-import argparse, collections, csv, email, email.policy, email.utils, html.parser, json, mailbox, math, os, re, subprocess, sys
+import argparse, collections, csv, datetime, email, email.policy, email.utils, html.parser, io, json, math, os, re, subprocess, sys
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -22,10 +22,11 @@ LIMIT = 0.65
 
 # ---- reading mails ----
 
-SAID = r"(On|Am)\b.{5,200}?\b(wrote|schrieb)\b[^\n]{0,80}:"
+# The line above a quoted mail. It has a year or a time, or it could be a sentence of the mail.
+SAID = r"(?:On|Am)\b(?=.{0,150}?(?:\b20\d\d\b|\d\d?:\d\d)).{5,200}?\b(?:wrote|schrieb)\b[^\n]{0,80}:"
 OLDER = re.compile(
-    rf"^[ \t]*({SAID}[ \t]*$|-{{2,}} ?(Original Message|Urspr(ü|ue)ngliche Nachricht) ?-{{2,}}|_{{10,}}[ \t]*$"
-    r"|(From|Von): [^\n]+\n(Sent|Gesendet|Date|Datum): )", re.M | re.S)
+    rf"^[ \t]*(?:{SAID}[ \t]*$|-{{2,}} ?(?:Original Message|Urspr(?:ü|ue)ngliche Nachricht) ?-{{2,}}"
+    r"|(?:From|Von): [^\n]+\n(?:(?:Sent|Gesendet|Date|Datum|To|An|Cc|Subject|Betreff): [^\n]*\n){2})", re.M | re.S)
 FORWARDED = re.compile(r"^-{2,} ?(Forwarded message|Weitergeleitete Nachricht)|^Begin forwarded message:", re.M)
 
 
@@ -60,8 +61,8 @@ def tidy(text):
     return re.sub(r"\n{3,}", "\n\n", re.sub(r" ?\n ?", "\n", text)).strip()
 
 
-def split_older(text):
-    """What the sender wrote and the older mail that is quoted in it."""
+def split_older(text, quoted):
+    """What the sender wrote and the older mail that is quoted in it. `quoted` says that a quote of it was taken out."""
     new, older = [], []
     for line in text.split("\n"):
         (older if line.startswith(">") else new).append(line)
@@ -69,8 +70,8 @@ def split_older(text):
     found = OLDER.search(text)
     if found:
         after = text[found.end():].strip()
-        # Answers can stand below a quote that has a > on each line.
-        below = bool(older) and re.match(rf"\s*{SAID}", found[0], re.S) is not None
+        # Answers can stand below a quote that is marked as one.
+        below = (quoted or bool(older)) and re.match(rf"\s*{SAID}", found[0], re.S) is not None
         older.append(found[0] if below else text[found.start():])
         text = text[:found.start()] + ("\n" + after if below else "")
     return tidy(text), tidy("\n".join(older))
@@ -81,36 +82,54 @@ def mail(sender, subject, sent, body, page=False):
     if page:
         reader = Page()
         reader.feed(body)
+        reader.close()
         body, older = "".join(reader.text), "".join(reader.older)
-    text, quoted = split_older(tidy(body))
+    text, quoted = split_older(tidy(body), bool(older.strip()))
     head = f"From: {tidy(sender)}\nSubject: {tidy(subject)}\n\n"
     return {"from": tidy(sender), "subject": tidy(subject), "sent": sent, "text": (head + text)[:LONGEST],
             "long": len(head + text) > LONGEST, "empty": not text, "older": tidy(older + "\n" + quoted)}
 
 
+def parse(raw):
+    return email.message_from_bytes(raw, policy=email.policy.default)
+
+
 def of_message(m):
     """A message of Python's email package as a mail."""
+    def head(name):
+        try:
+            return str(m[name] or "")
+        except (ValueError, IndexError, AttributeError):  # what the package gives for some broken ones
+            return ""
     part = m.get_body(preferencelist=("plain", "html"))
     body = ""
     if part is not None:
         try:
             body = part.get_content()
-        except (LookupError, UnicodeError):  # a character set that Python does not know
+        except (LookupError, ValueError):  # a character set that Python does not know
             body = part.get_payload(decode=True).decode("utf-8", "replace")
     try:
-        sent = email.utils.parsedate_to_datetime(str(m["Date"])).date().isoformat()
+        sent = email.utils.parsedate_to_datetime(head("Date")).date().isoformat()
     except (TypeError, ValueError):
         sent = ""
     page = part is not None and part.get_content_subtype() == "html"
-    return mail(str(m["From"] or ""), str(m["Subject"] or ""), sent, body, page)
+    return mail(head("From"), head("Subject"), sent, body, page)
 
 
 def rows(path):
     """The rows of a table, whatever separates its columns."""
-    with open(path, encoding="utf-8-sig", newline="") as f:
-        text = f.read()
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", "replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:  # an older Windows program
+            text = raw.decode("cp1252", "replace")
     first = text.split("\n", 1)[0]
-    table = csv.DictReader(text.splitlines(keepends=True), delimiter=max(",;\t", key=first.count), restval="")
+    csv.field_size_limit(10 ** 9)
+    table = csv.DictReader(io.StringIO(text, newline=""), delimiter=max(",;\t", key=first.count), restval="")
     names = [n.strip().lower() for n in table.fieldnames or []]
     if "text" not in names:
         sys.exit(f"{path} has no column named text. Its columns are {', '.join(names) or 'missing'}. Name the one with "
@@ -120,19 +139,32 @@ def rows(path):
 
 
 def of_row(r):
-    if r["text"].startswith("From: "):  # a row of a table that this program wrote
-        return dict(r, long=False, empty=False, older="")
+    if "sent" in r and r["text"].startswith("From: "):  # a row of a table that this program wrote
+        return dict({"from": "", "subject": ""}, **r, long=False, empty=False, older="")
     page = re.search(r"<(html|body|p|br|div)\b", r["text"], re.I) is not None
     return mail(r.get("from", ""), r.get("subject", ""), r.get("sent") or r.get("date", ""), r["text"], page)
+
+
+def messages(path):
+    """The mails of an .mbox file. A mail starts after an empty line with "From ", who and when."""
+    lines, blank = [], True
+    with open(path, "rb") as f:
+        for line in f:
+            if blank and re.match(rb"From .*\d\d:\d\d", line):
+                if lines:
+                    yield b"".join(lines)
+                lines = []
+            else:
+                # The program that wrote the file put a > before such a line in a mail.
+                lines.append(re.sub(rb"^>(>*From )", rb"\1", line))
+            blank = not line.strip()
+    yield b"".join(lines)
 
 
 def read(path):
     """All mails of an .mbox file, a folder with .eml files, one .eml file or a table."""
     if not os.path.exists(path):
         sys.exit(f"There is no {path}. Give an .mbox file, a folder of .eml files or a .csv table")
-
-    def parse(f):
-        return email.message_from_binary_file(f, policy=email.policy.default)
 
     if path.lower().endswith((".csv", ".tsv")):
         return [of_row(r) for r in rows(path)]
@@ -147,11 +179,11 @@ def read(path):
             if f.read(5) != b"From ":
                 sys.exit(f"{path} is no .mbox file, as those start with \"From \". Give an .mbox file, a folder of .eml "
                          "files or a .csv table")
-        return [of_message(m) for m in mailbox.mbox(path, factory=parse, create=False)]
+        return [of_message(parse(m)) for m in messages(path)]
     mails = []
     for name in names:
         with open(name, "rb") as f:
-            mails.append(of_message(parse(f)))
+            mails.append(of_message(parse(f.read())))
     if not mails:
         sys.exit(f"{path} has no .eml files")
     return mails
@@ -163,9 +195,9 @@ NAMES = ("January February March April May June July August September October No
          "Januar Februar März April Mai Juni Juli August September Oktober November Dezember").split()
 MONTHS = {m[:3].lower(): i % 12 + 1 for i, m in enumerate(NAMES)}
 MONTH = "|".join(NAMES + [m[:3] for m in NAMES])
-DATE = re.compile(rf"\d{{4}}-\d\d-\d\d|\b\d\d?/\d\d?/\d{{4}}|(?<![\d.,€$£])(?:[0-2]?\d|3[01])\.(?:0?\d|1[0-2])\.(?:\d{{4}})?|\b\d\d?"
+DATE = re.compile(rf"\d{{4}}-\d\d-\d\d|\b\d\d?/\d\d?/(?:\d{{4}}|\d\d)\b|(?<![\d.,€$£])(?:[0-2]?\d|3[01])\.(?:0?\d|1[0-2])\.(?:\d{{4}})?|\b\d\d?"
                   rf"(?:st|nd|rd|th|\.)? (?:of )?(?:{MONTH})\b(?: \d{{4}})?|\b(?:{MONTH}) \d\d?\b(?:, \d{{4}})?")
-MONEY = re.compile(r"(?:EUR|[€$£]) ?\d[\d.,]*\d|\d[\d.,]*\d ?(?:€|EUR\b|Euro\b)", re.I)
+MONEY = re.compile(r"(?:\b(?:EUR|USD|GBP|CHF)|[€$£]) ?\d(?:[\d.,]*\d)?|\b\d(?:[\d.,]*\d)? ?(?:[€$£]|(?:EUR|USD|GBP|CHF|Euros?)\b)", re.I)
 SIGNS = {"€": "EUR", "$": "USD", "£": "GBP", "EURO": "EUR", "EUROS": "EUR"}
 
 
@@ -191,15 +223,16 @@ def as_date(text, sent=""):
     else:
         return None
     d, mo = int(d), int(mo or 0)
-    if not (1 <= d <= 31 and 1 <= mo <= 12):
-        return None
     if y is None:
         if not re.match(r"\d{4}-\d\d-\d\d", sent):
             return None
         year, month = int(sent[:4]), int(sent[5:7])
         y = year + (month - mo > 6) - (mo - month > 6)
     y = int(y) + (2000 if int(y) < 100 else 0)
-    return f"{y}-{mo:02}-{d:02}"
+    try:
+        return datetime.date(y, mo, d).isoformat()
+    except ValueError:  # such as February 31
+        return None
 
 
 def as_amount(text):
@@ -323,6 +356,11 @@ ORDER = re.compile(r"\b(?:order|bestellung|auftrag|bestellnummer|auftragsnummer)
                    r"((?=[\w/-]*\d{3})[A-Z\d][\w/-]+)", re.I)
 
 
+def shape(number):
+    """The form of an order number: A-10001 and B-20482 have the same."""
+    return re.sub(r"\d", "0", re.sub(r"[^\W\d_]", "a", number))
+
+
 def check(m, got, sure, second, limit=LIMIT, queues=None):
     """The row of the table for the mail `m` with the answers `got`, and why a person has to look at it. `second` is the
     queue by counting words."""
@@ -346,16 +384,28 @@ def check(m, got, sure, second, limit=LIMIT, queues=None):
     if unsure and sure:
         why.append("not sure of the " + ", ".join(unsure))
     here = " ".join(m["text"].casefold().split())
+
+    def there(value):
+        # As a whole: 48213 is not in 482137 and 249.50 is not in 1,249.50.
+        value = re.escape(" ".join(value.casefold().split()))
+        return re.search(rf"(?<!\w)(?<!\w[-/])(?<!\d[.,]){value}(?!\w|[-/]\w|[.,]\d)", here)
     for k in FIELDS:
         for part in orders(got[k]) if k == "order" else [got[k]]:
-            if part and " ".join(part.casefold().split()) not in here:
+            if part and not there(part):
                 why.append(f"{k}: {part} is not in the mail")
                 row[k] = ""
+    text = m["text"].partition("\n")[2]  # without the sender
     for k, form in (("amount", MONEY), ("date", DATE)):
-        # The first line is the sender.
-        if not got[k] and (left := form.search(m["text"].partition("\n")[2])):
+        if not got[k] and (left := form.search(text)):
             why.append(f"{k}: {left[0]} is in the mail and was left out")
-    if len(orders(row["order"])) > 1:
+    given = orders(got["order"])
+    shapes = {shape(o) for o in given}
+    missed = [n for n in re.findall(r"[\w#/-]*\d[\w/-]*", text) if shape(n) in shapes and n not in given]
+    if not given:
+        missed = ORDER.findall(text)
+    if missed:
+        why.append(f"order: {missed[0]} is in the mail and was left out")
+    if len(given) > 1:
         why.append("two orders")
     if not row["order"] and ORDER.search(m["older"]):
         why.append("the older mail below has an order number")
