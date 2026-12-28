@@ -521,7 +521,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let short: Vec<String> = short.iter().map(|s| s.to_string()).collect();
         let padded = format!("padded to {} or {t} tokens", short.join(", "));
         match m.train.as_ref().is_some_and(|t| t.grpo.is_some()) {
-            true => println!("a step reads replies of about the same length {padded}"),
+            true => println!("a step reads the replies {padded}"),
             false => println!("a batch takes rows of about the same length and is {padded}"),
         }
     }
