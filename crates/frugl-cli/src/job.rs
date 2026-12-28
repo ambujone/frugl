@@ -1005,7 +1005,11 @@ fn task(o: &Options, found: &Found) -> Option<String> {
         Job::Fields => Some(format!(
             "Read the {what} and give these fields: {}. Answer with one JSON object only. A field \
              that is not in the {what} is \"\".",
-            found.fields.join(", "),
+            // The name of a column can go over two lines and `frugl chat` reads one.
+            (found.fields.iter())
+                .map(|f| f.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+                .join(", "),
             what = if found.pictures { "picture" } else { "text" }
         )),
         Job::Answers | Job::Tiny => None,
@@ -1034,8 +1038,99 @@ fn no_tools(o: &Options, model: &str, at: &[usize]) -> String {
     )
 }
 
+/// The names of the pictures in the folder of the job `last` with the hash of
+/// each file.
+fn pictures_of(last: &Path) -> Result<Vec<(String, String)>, String> {
+    let top = last.join(PICTURES);
+    let (mut all, mut open) = (Vec::new(), vec![top.clone()]);
+    while let Some(dir) = open.pop() {
+        let error = |e| crate::file_error(&dir, &e);
+        for file in std::fs::read_dir(&dir).map_err(error)? {
+            let path = file.map_err(error)?.path();
+            if path.is_dir() {
+                open.push(path);
+                continue;
+            }
+            let hash = sha256::file(&path).map_err(|e| crate::file_error(&path, &e))?;
+            all.push((plain_name(path.strip_prefix(&top).unwrap_or(&path)), hash));
+        }
+    }
+    Ok(all)
+}
+
+/// The name of a picture as two versions compare it.
+fn plain_name(name: &Path) -> String {
+    let parts = name.components().filter_map(|c| match c {
+        std::path::Component::Normal(part) => Some(part.to_string_lossy().to_lowercase()),
+        _ => None,
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
+/// Takes out of `rows` the pictures that are there twice and those that have
+/// another name in the last version, and gives why. A model that learned a
+/// picture knows it under each name, so its score would be too good.
+fn same_pictures(o: &Options, rows: &mut Vec<Row>) -> Result<Vec<Bad>, String> {
+    let from = Path::new(&o.data).parent().unwrap_or(Path::new(""));
+    let hashes: Vec<String> = (rows.iter())
+        .map(|r| {
+            let path = from.join(&r.question);
+            sha256::file(&path).map_err(|e| crate::file_error(&path, &e))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut same: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for (hash, r) in hashes.iter().zip(&*rows) {
+        same.entry(hash).or_default().push(r);
+    }
+    let last = o.last.as_deref().unwrap_or(Path::new(""));
+    let old = match &o.last {
+        Some(last) if last.join(PICTURES).is_dir() => pictures_of(last)?,
+        _ => Vec::new(),
+    };
+    let last = last.display();
+    let mut bad = Vec::new();
+    for (hash, r) in hashes.iter().zip(&*rows) {
+        let mut twins = same[hash.as_str()].iter();
+        // The first of them stays if all have the same answer.
+        let twin = twins.find(|t| t.line < r.line || t.answer != r.answer);
+        let name = plain_name(Path::new(&r.question));
+        let mut known = old.iter().filter(|(_, h)| h == hash).peekable();
+        let first = known.peek().map(|k| &k.0);
+        let what = if let Some(twin) = twin {
+            let fields = if twin.answer == r.answer {
+                ""
+            } else {
+                " with other fields"
+            };
+            format!(
+                "{:?} is the same picture as {:?} on line {}{fields}. Keep one of them",
+                r.question, twin.question, twin.line
+            )
+        } else if let Some(first) = first {
+            if known.any(|k| k.0 == name) {
+                continue;
+            }
+            format!(
+                "{:?} is the picture {first:?} of {last}. Give it that name again",
+                r.question
+            )
+        } else if old.iter().any(|k| k.0 == name) {
+            format!(
+                "{:?} is another picture in {last}. Give the new one another name",
+                r.question
+            )
+        } else {
+            continue;
+        };
+        bad.push(Bad { line: r.line, what });
+    }
+    let at: HashSet<usize> = bad.iter().map(|b| b.line).collect();
+    rows.retain(|r| !at.contains(&r.line));
+    Ok(bad)
+}
+
 /// Reads the pictures that `rows` name, for the model in `dir`.
-/// Takes out those that it cannot read and gives why.
+/// Takes out those that it cannot use and gives why.
 fn see(o: &Options, rows: &mut Vec<Row>, model: &str, dir: &Path) -> Result<Vec<Bad>, String> {
     let config = dir.join("config.json");
     let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
@@ -1071,6 +1166,8 @@ fn see(o: &Options, rows: &mut Vec<Row>, model: &str, dir: &Path) -> Result<Vec<
             false
         }
     });
+    unread.extend(same_pictures(o, rows)?);
+    unread.sort_by_key(|b| b.line);
     Ok(unread)
 }
 
@@ -1248,7 +1345,12 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
                 .collect();
             let chats = frugl_train::parse_shown_chats(lines.as_bytes())
                 .map_err(|e| format!("{}{e}", o.data))?;
-            let (kept, of) = last.keep_back(o, &chats)?;
+            let (kept, of) = last
+                .keep_back(o, &chats)
+                .map_err(|e| match found.pictures {
+                    true => format!("{e}. Pictures also need the fields of the last version"),
+                    false => e,
+                })?;
             say.push(of);
             kept
         }
