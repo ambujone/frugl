@@ -7,6 +7,9 @@ use super::{LETTERS, LOWER, MARKS, NUMBERS, UPPER};
 /// The most steps of a compiled pattern. Known patterns have fewer than 100.
 const MOST_STEPS: usize = 10_000;
 
+/// The most bytes of a pattern. Known patterns have fewer than 1000.
+const MOST_BYTES: usize = 20_000;
+
 /// The most groups inside each other.
 const MOST_DEEP: usize = 100;
 
@@ -92,6 +95,9 @@ impl Set {
 impl Pattern {
     /// Compiles `pattern`. The error names what frugl does not read in it.
     pub(super) fn new(pattern: &str) -> Result<Pattern, String> {
+        if pattern.len() > MOST_BYTES {
+            return Err(format!("more than {MOST_BYTES} bytes"));
+        }
         let mut parser = Parser {
             rest: pattern,
             sets: Vec::new(),
@@ -113,8 +119,10 @@ impl Pattern {
     }
 
     /// The length in bytes of the match at the start of `text`.
-    pub(super) fn at(&self, text: &str) -> Option<usize> {
-        self.run(text, true)
+    #[cfg(test)]
+    fn at(&self, text: &str) -> Option<usize> {
+        let mut left = usize::MAX;
+        self.run(text, true, &mut left)
     }
 
     /// Whether every text is all matches. It may say no for a pattern of
@@ -124,18 +132,28 @@ impl Pattern {
         // is also there with more text after it. The sets change only at the
         // bounds of their ranges.
         let bounds = self.sets.iter().flat_map(|s| s.ranges.iter().copied());
-        let one = |c: char| self.run(c.encode_utf8(&mut [0; 4]), false).is_some();
+        let one = |c: char| {
+            let text = c.encode_utf8(&mut [0; 4]);
+            self.run(text, false, &mut (1 << 16)).is_some()
+        };
         let mut chars = bounds.chain([0]).filter_map(char::from_u32);
         !self.empty && chars.all(one)
     }
 
-    /// As [`Pattern::at`]. Without `groups` no look-ahead and no group with a
-    /// possessive quantifier matches. The places to go back to are on a stack
-    /// of their own, so that a long text cannot overflow the call stack.
-    fn run(&self, text: &str, groups: bool) -> Option<usize> {
+    /// The length in bytes of the match at the start of `text`. Without
+    /// `groups` no look-ahead and no group with a possessive quantifier
+    /// matches. The places to go back to are on a stack of their own, so that a
+    /// long text cannot overflow the call stack. Each step and each character
+    /// takes one from `left`. At 0 there is no match, as a pattern such as
+    /// `(?:a|aa)+b` can try for years.
+    fn run(&self, text: &str, groups: bool, left: &mut usize) -> Option<usize> {
         let mut back = Vec::new();
         let (mut step, mut at) = (0, 0);
         while let Some(&now) = self.steps.get(step) {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                return None;
+            }
             let ok = match now {
                 Step::Take {
                     set,
@@ -155,6 +173,7 @@ impl Pattern {
                             least = end;
                         }
                     }
+                    *left = left.saturating_sub(n);
                     at = end;
                     step += 1;
                     if n >= min && at > least && !keep {
@@ -224,12 +243,17 @@ impl Pattern {
         Some(at)
     }
 
-    /// The matches in `text` and the texts between them.
+    /// The matches in `text` and the texts between them. What is left once the
+    /// pattern has tried for too long is one piece.
     fn split<'a>(&self, text: &'a str) -> Vec<&'a str> {
         let mut pieces = Vec::new();
         let (mut from, mut at) = (0, 0);
+        let mut left = (1 << 26) + text.len().saturating_mul(1000);
         while let Some(c) = text[at..].chars().next() {
-            let found = self.at(&text[at..]);
+            let found = self.run(&text[at..], true, &mut left);
+            if left == 0 {
+                break;
+            }
             if found.is_some() && from < at {
                 pieces.push(&text[from..at]);
                 from = at;
@@ -1051,6 +1075,18 @@ mod tests {
         assert_eq!(Pattern::new(r"(?:a|b)+c").unwrap().at(&run), None);
     }
 
+    /// Each of these would try for years.
+    #[test]
+    fn a_pattern_that_tries_too_long_stops() {
+        let text = format!("b{}", "a".repeat(200));
+        for pattern in [r"b|(?:a|aa)+c", r"b|(?:(?:a|a)(?:a|a))+c"] {
+            let pattern = [Pattern::new(pattern).unwrap()];
+            assert_eq!(pieces(&pattern, &text), ["b", &text[1..]]);
+        }
+        let empty = format!("{}c", "(?:|)".repeat(60));
+        assert!(!Pattern::new(&empty).unwrap().covers());
+    }
+
     #[test]
     fn knows_the_patterns_that_match_every_character() {
         let covers = |p: &str| Pattern::new(p).unwrap().covers();
@@ -1104,7 +1140,8 @@ mod tests {
             (r"[z-a]", "the range `z-a`"),
             (r"[a", "a class without its `]`"),
             (r"(?:(?:ab){1000}){1000}", "more than 10000 steps"),
-            (&"(".repeat(100_000), "more than 100 groups"),
+            (&"(".repeat(1000), "more than 100 groups"),
+            (&"a".repeat(20_001), "more than 20000 bytes"),
         ] {
             let e = Pattern::new(pattern).unwrap_err();
             assert!(e.starts_with(want), "{e}");
