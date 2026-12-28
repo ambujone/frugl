@@ -88,6 +88,6 @@ frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --answer-with enable_thin
 ```
 
 We put 18 unusual chats with tools, empty replies and several replies in a row through 39 models of
-December 2026. The learned words were those of Unsloth itself in 645 of 649 cases. The
+December 2026 and compared the learned words with those of Unsloth itself. The
 [results](https://github.com/ambujone/frugl/blob/main/bench/chat-check/RESULTS.md) name each model with its date.
 All looks right? Then [train it on your chats](fine-tune-on-your-chats.md).

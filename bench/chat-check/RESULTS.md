@@ -81,16 +81,11 @@ for these models were known before, so the row of Unsloth is not blind.
 **Odd chats.** A review with 18 unusual chats broke the first version: two
 replies in a row gave wrong marks and a crash. The code now follows Unsloth's
 rule more closely. [odd.py](odd.py) puts these chats, with tools, reasoning,
-empty replies and more, through the 39 models:
-
-| 18 odd chats | Same as the real tool |
-| --- | --- |
-| The tokens of transformers | 647 of 649 |
-| The learned tokens of Unsloth | 645 of 649 |
-
-The two other token rows are SLM4ALL-v1, for which transformers leaves out a step
-that its `tokenizer.json` asks for. frugl does what the file says. The other two
-are replies that hold a typed `<|im_start|>`.
+empty replies and more, through the 39 models. The checker changed after its last
+run, so it has no count here until it runs again. In that run the tokens differed
+for SLM4ALL-v1, for which transformers leaves out a step that its
+`tokenizer.json` asks for. frugl does what the file says. The learned tokens
+differed for replies that hold a typed `<|im_start|>`.
 
 **The advice.** For 12 models for which the checker says that Unsloth learns what
 the prompt holds, the two options that it advises were given to Unsloth's own
