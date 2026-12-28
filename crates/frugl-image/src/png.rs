@@ -133,8 +133,10 @@ pub fn read(bytes: &[u8]) -> Result<(Rgb, Option<Turn>), String> {
     if header.colour == Colour::Palette && palette.is_empty() {
         return Err(BAD.into());
     }
-    let colours = Colours::new(&header, palette);
-    Ok((pixels(&header, &packed, &colours)?, turn))
+    let mut palette = palette.as_chunks().0.to_vec();
+    // A sample can be more than the palette has.
+    palette.resize(256, [0; 3]);
+    Ok((pixels(&header, &packed, &palette)?, turn))
 }
 
 fn crc(bytes: &[u8]) -> u32 {
@@ -162,7 +164,7 @@ fn crc(bytes: &[u8]) -> u32 {
 }
 
 /// Unpacks the pixels and puts them where they belong.
-fn pixels(header: &Header, packed: &[&[u8]], colours: &Colours) -> Result<Rgb, String> {
+fn pixels(header: &Header, packed: &[&[u8]], palette: &[[u8; 3]]) -> Result<Rgb, String> {
     let bits = header.bits_per_pixel();
     let row = |p: &Pass| 1 + (p.width * bits).div_ceil(8);
     let passes = header.passes();
@@ -181,7 +183,7 @@ fn pixels(header: &Header, packed: &[&[u8]], colours: &Colours) -> Result<Rgb, S
             let start = ((p.y + y * p.dy) * header.width + p.x) * 3;
             let places = data[start..].chunks_mut(3 * p.dx).take(p.width);
             for (x, place) in places.enumerate() {
-                place[..3].copy_from_slice(&colours.at(&line[1..], x));
+                place[..3].copy_from_slice(&header.colour_at(palette, &line[1..], x));
             }
             above = line;
         }
@@ -225,32 +227,11 @@ fn paeth(left: u8, above: u8, corner: u8) -> u8 {
     }
 }
 
-/// Finds the colours of the pixels in a row. Transparency is left out, as
-/// transformers leaves it out: the alpha of a pixel and the tRNS chunk.
-struct Colours {
-    colour: Colour,
-    depth: usize,
-    /// The colours of a palette.
-    palette: Vec<[u8; 3]>,
-}
-
-impl Colours {
-    fn new(header: &Header, plte: &[u8]) -> Colours {
-        let mut palette = Vec::new();
-        if header.colour == Colour::Palette {
-            palette = plte.as_chunks().0.to_vec();
-            // A sample can be more than the palette has.
-            palette.resize(256, [0; 3]);
-        }
-        Colours {
-            colour: header.colour,
-            depth: header.depth,
-            palette,
-        }
-    }
-
-    /// The colour of pixel `x` of `row`.
-    fn at(&self, row: &[u8], x: usize) -> [u8; 3] {
+impl Header {
+    /// The colour of pixel `x` of `row`, with the `palette` of the file.
+    /// Transparency is left out, as transformers leaves it out: the alpha of a
+    /// pixel and the tRNS chunk.
+    fn colour_at(&self, palette: &[[u8; 3]], row: &[u8], x: usize) -> [u8; 3] {
         // Sample `i` of the row, and from 0 to 255.
         let sample = |i: usize| match self.depth {
             16 => usize::from(row[2 * i]) << 8 | usize::from(row[2 * i + 1]),
@@ -269,7 +250,7 @@ impl Colours {
             Colour::GreyAlpha => [byte(sample(2 * x)); 3],
             Colour::Rgb => rgb(3 * x),
             Colour::RgbAlpha => rgb(4 * x),
-            Colour::Palette => self.palette[sample(x)],
+            Colour::Palette => palette[sample(x)],
         }
     }
 }
