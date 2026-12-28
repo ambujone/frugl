@@ -70,7 +70,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -5989,7 +5989,17 @@ impl Fill<'_> {
         debug_assert_eq!(self.at, self.elems);
         debug_assert!(self.x.is_empty());
         let infinite = |v: &[u8; 2]| u16::from_ne_bytes(*v) & 0x7fff == 0x7c00;
-        if self.dtype == DType::F16 && self.out.as_chunks().0.iter().any(infinite) {
+        let found = AtomicBool::new(false);
+        if self.dtype == DType::F16 {
+            in_parallel(self.out.chunks(2 * Self::TASK), |part| {
+                // A loop without an early end looks at several values at once.
+                let any = |v: &[[u8; 2]]| v.iter().fold(false, |any, v| any | infinite(v));
+                if part.as_chunks().0.chunks(4096).any(any) {
+                    found.store(true, Ordering::Relaxed);
+                }
+            });
+        }
+        if found.into_inner() {
             return Err(format!(
                 "`{}` has a value beyond 65504, the largest in f16. Use `--weights bf16`, which \
                  takes as much memory",
