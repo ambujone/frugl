@@ -213,9 +213,9 @@ pub(crate) fn state(
     Ok(g.add_state(name, ty.clone(), init, p))
 }
 
-/// An f32 scalar node converted to the dtype of `ty` and broadcast to it.
+/// A scalar node converted to the dtype of `ty` and broadcast to it.
 pub(crate) fn splat(e: &mut Emit, s: NodeId, ty: &TensorType) -> NodeId {
-    let s = if ty.dtype == DType::F32 {
+    let s = if e.ty(s).dtype == ty.dtype {
         s
     } else {
         e.typed(Op::Cast, &[s], &TensorType::scalar(ty.dtype))
