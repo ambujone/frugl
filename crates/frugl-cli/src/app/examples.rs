@@ -4,7 +4,7 @@
 use crate::datafile::{
     self, FEWEST, INSIDE, LABELS, NotText, TEXTS, chat, chat_line, first_few, object,
 };
-use crate::decided::{Decided, decisions};
+use crate::decided::{self, Decided, decisions};
 use crate::job::{lines, rows_on};
 use crate::right::are_labels;
 use crate::table::{self, Stop, Table};
@@ -424,13 +424,13 @@ pub fn asked(
         let half = |line| format!("Line {line}: the question or the answer is empty.");
         bad.extend(table.above.iter().map(half));
     }
-    let decided = match accepted {
+    let found = match accepted {
         true => decided_by(&table, &[question], answer),
         false => Decided::No,
     };
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
-        if decided.refuses(*line) {
+        if found.refuses(*line) {
             refused.push(*line);
             continue;
         }
@@ -446,11 +446,11 @@ pub fn asked(
             }),
         }
     }
-    let left = match &decided {
-        Decided::By { column, .. } if !refused.is_empty() => Some(format!(
-            "{} that {:?} does not accept, so the score leaves them out",
+    let left = match &found {
+        Decided::By { columns, .. } if !refused.is_empty() => Some(format!(
+            "{} that {}, so the score leaves them out",
             rows_on(&refused),
-            table.names[*column]
+            decided::refuse(&table.names, columns)
         )),
         Decided::Maybe { column, .. } => Some(format!(
             "a column {:?} that may say which answers are good, but every row is asked. To ask the \

@@ -6,19 +6,28 @@ use std::collections::HashSet;
 
 /// Names of a column that says yes or no to an answer, and what a yes in it
 /// means. In a cell they say the same.
-const DECISIONS: [(&str, bool); 8] = [
+const DECISIONS: [(&str, bool); 11] = [
     ("accepted", true),
     ("accept", true),
     ("approved", true),
     ("approve", true),
+    ("approval", true),
     ("rejected", false),
     ("reject", false),
     ("refused", false),
     ("declined", false),
+    ("not accepted", false),
+    ("not approved", false),
 ];
+
+/// Marks for a yes in a column that has nothing in its other cells.
+const MARKS: [&str; 3] = ["x", "\u{2713}", "\u{2714}"];
 
 /// Names of a column that can hold `approved` and `rejected` for an answer.
 const STATUS: [&str; 4] = ["status", "decision", "verdict", "review"];
+
+/// The word for a good answer in a column of [`STATUS`].
+const STATUS_GOOD: &str = "approved";
 
 /// Yes and no in a column of [`DECISIONS`].
 const PLAIN: [(&str, bool); 10] = [
@@ -52,10 +61,10 @@ const UNDECIDED: [&str; 11] = [
 /// What the columns that are not learned say of the answers.
 pub enum Decided {
     No,
-    /// `column` accepts the rows on the lines `yes`. A good one has the word
-    /// `good` there.
+    /// The `columns` all accept the rows on the lines `yes`. A good one has the
+    /// word `good` in the first.
     By {
-        column: usize,
+        columns: Vec<usize>,
         good: &'static str,
         yes: HashSet<usize>,
     },
@@ -65,6 +74,14 @@ pub enum Decided {
         column: usize,
         odd: Option<usize>,
     },
+}
+
+/// `"accepted" does not accept`, for the `columns` of a table.
+pub fn refuse(names: &[String], columns: &[usize]) -> String {
+    let shown: Vec<String> = columns.iter().map(|&c| format!("{:?}", names[c])).collect();
+    let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+    let does = if shown.len() == 1 { "does" } else { "do" };
+    format!("{} {does} not accept", crate::list(&shown))
 }
 
 impl Decided {
@@ -82,17 +99,21 @@ impl Decided {
         refused: &[usize],
     ) -> Result<Option<String>, String> {
         Ok(match self {
-            Decided::By { column, good, yes } if yes.is_empty() => {
+            Decided::By { columns, good, yes } if yes.is_empty() => {
                 return Err(format!(
                     "{:?} accepts no row of {data}, so there is no answer to learn. Write {good} \
                      there for the good ones, or take the column out to learn every row",
-                    names[*column]
+                    names[columns[0]]
                 ));
             }
-            Decided::By { column, .. } if !refused.is_empty() => Some(format!(
-                "Left out {} that {:?} does not accept. To learn them too, take that column out",
+            Decided::By { columns, .. } if !refused.is_empty() => Some(format!(
+                "Left out {} that {}. To learn them too, take {} out",
                 rows_on(refused),
-                names[*column]
+                refuse(names, columns),
+                match columns.len() {
+                    1 => "that column",
+                    _ => "those columns",
+                }
             )),
             Decided::Maybe { column, odd } => {
                 let odd = odd.map_or(String::new(), |l| format!(" (line {l} has another word)"));
@@ -127,13 +148,18 @@ pub fn decisions<T>(
             .map(|w| w.1)
     };
     let column = |column: usize| {
-        // `is_accepted`, `Was accepted` and `Accepted?` are `accepted`.
-        let name: String = (names[column].chars())
+        // `is_accepted`, `Was accepted`, `Accepted?` and `Accepted (Y/N)` are
+        // `accepted`.
+        let name = names[column].split('(').next().unwrap_or_default();
+        let name: String = (name.chars())
             .filter(|c| c.is_alphanumeric())
             .map(|c| c.to_ascii_lowercase())
             .collect();
         let short = name.strip_prefix("is").or(name.strip_prefix("was"));
         let named = word(&DECISIONS, short.unwrap_or(&name));
+        let mark = |cell: &str| MARKS.iter().any(|m| m.eq_ignore_ascii_case(cell));
+        let marks = (rows.iter().map(|(_, cells)| text(&cells[column])))
+            .all(|cell| cell.is_empty() || mark(&cell));
         let (mut yes, mut empty) = (HashSet::new(), Vec::new());
         let (mut no, mut filled, mut odd) = (0, 0, None);
         for (line, cells) in rows {
@@ -143,7 +169,7 @@ pub fn decisions<T>(
                 continue;
             }
             filled += 1;
-            let plain = || Some(word(&PLAIN, &cell)? == named?);
+            let plain = || Some((marks || word(&PLAIN, &cell)?) == named?);
             match word(&DECISIONS, &cell).or_else(plain) {
                 Some(true) => _ = yes.insert(*line),
                 Some(false) => no += 1,
@@ -168,26 +194,44 @@ pub fn decisions<T>(
             let good = match named {
                 Some(true) => "yes",
                 Some(false) => "no",
-                None => "approved",
+                None => STATUS_GOOD,
             };
-            return Decided::By { column, good, yes };
+            let columns = vec![column];
+            return Decided::By { columns, good, yes };
         }
         match known > 0 && known * 2 >= filled && (no > 0 || named.is_some()) {
             true => Decided::Maybe { column, odd },
             false => Decided::No,
         }
     };
-    let mut found = Decided::No;
+    // A column whose name says accepted decides before one called `status`, and a
+    // row has to pass all of those.
+    let (mut found, mut status) = (Decided::No, Decided::No);
     for c in (0..names.len()).filter(|c| *c != answer && !asks.contains(c)) {
-        let new = column(c);
-        if matches!(new, Decided::By { .. }) {
-            return new;
-        }
-        if matches!(found, Decided::No) {
-            found = new;
+        match (column(c), &mut found) {
+            (
+                new @ Decided::By {
+                    good: STATUS_GOOD, ..
+                },
+                _,
+            ) => {
+                if matches!(status, Decided::No) {
+                    status = new;
+                }
+            }
+            (Decided::By { yes: new, .. }, Decided::By { columns, yes, .. }) => {
+                columns.push(c);
+                yes.retain(|line| new.contains(line));
+            }
+            (new @ Decided::By { .. }, _) => found = new,
+            (new, Decided::No) => found = new,
+            _ => {}
         }
     }
-    found
+    match (&found, status) {
+        (Decided::By { .. }, _) | (_, Decided::No) => found,
+        (_, status) => status,
+    }
 }
 
 #[cfg(test)]
@@ -227,6 +271,11 @@ mod tests {
             ("status", ["approved", "rejected", "pending"]),
             ("is_accepted", ["true", "false", "false"]),
             ("Accepted?", ["Y", "N", "in review"]),
+            ("Accepted (Y/N)", ["Y", "N", "N"]),
+            ("Approval", ["yes", "no", ""]),
+            ("status", ["Approved", "Not approved", ""]),
+            // A mark for each good one, and nothing in the others.
+            ("accepted", ["x", "", ""]),
             // Only the refused ones have a mark.
             ("rejected", ["", "yes", "yes"]),
         ] {
@@ -247,6 +296,8 @@ mod tests {
             ("rejected", ["worse 1", "worse 2", "No"], false),
             ("payment", ["approved", "declined", "declined"], true),
             ("accepted", ["1", "0", "7"], true),
+            // A mark next to a yes may be a no.
+            ("accepted", ["yes", "yes", "x"], true),
             ("status", ["approved", "rejected", "done"], true),
         ] {
             let got = decided(name, ["a", "b"], &cells);
@@ -267,5 +318,34 @@ mod tests {
         // The worse answer to a question of yes or no.
         let got = decided("rejected", ["Yes", "No"], &["No", "Yes"]);
         assert_eq!(got, (None, true));
+    }
+
+    /// A row has to pass each column that says accepted. The status of a claim is
+    /// not that of its answer if there is one.
+    #[test]
+    fn a_row_passes_every_column_of_decisions() {
+        let names = ["question", "answer", "status", "rejected", "accepted"].map(String::from);
+        let row = |i: usize| {
+            let status = ["approved", "rejected"][i % 2];
+            let cells = [
+                "q",
+                "a",
+                status,
+                ["", "yes", ""][i % 3],
+                ["yes", "yes", "no"][i % 3],
+            ];
+            (i, cells.map(String::from).to_vec())
+        };
+        let rows: Vec<_> = (0..12).map(row).collect();
+        let found = decisions(&names, &rows, &[0], (1, false), String::clone);
+        let Decided::By { columns, yes, .. } = &found else {
+            panic!("no decision");
+        };
+        assert_eq!((&columns[..], yes.len()), (&[3, 4][..], 4));
+        assert!((0..12).all(|i| yes.contains(&i) == (i % 3 == 0)));
+        let said = found.say("f.csv", &names, &[1, 2]).unwrap().unwrap();
+        let want = "Left out 2 rows (lines 1 and 2) that \"rejected\" and \"accepted\" do not \
+                    accept. To learn them too, take those columns out";
+        assert_eq!(said, want);
     }
 }
