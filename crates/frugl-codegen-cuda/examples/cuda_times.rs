@@ -13,10 +13,14 @@
 //!                    the arena is part of it
 //!     --steps N      steps to time (default 10)
 //!     --top N        rows of the table to print (default 40)
+//!     --tokens N     give the step random tokens below N (default: all 0)
 //!     --emulate      build the step as C and run it on the CPU
 //!
 //! The step is the one that `frugl train` runs. It needs no weights and no
-//! tokens: all of them are zero, which changes no kernel. Inputs of floats
+//! tokens. The narrow params get random values and the others are 0. In a
+//! mixture of experts that and `--tokens` with the size of the vocabulary
+//! spread the tokens over the experts. With all of them on the same few
+//! experts a step takes less time than a real one. Inputs of floats
 //! are 1, since a loss divides by the sum of `batch.mask`. The times of the
 //! kernels come from CUDA events between them, in steps after those whose
 //! whole time is measured without any. Rows are sums over one step.
@@ -37,6 +41,7 @@ struct Args {
     budget: Option<u64>,
     steps: usize,
     top: usize,
+    tokens: usize,
     emulate: bool,
 }
 
@@ -47,6 +52,7 @@ fn parse_args() -> Result<Args, String> {
         budget: None,
         steps: 10,
         top: 40,
+        tokens: 1,
         emulate: false,
     };
     let mut rest = std::env::args().skip(1);
@@ -68,6 +74,7 @@ fn parse_args() -> Result<Args, String> {
             "--budget" => a.budget = Some((number(value()?)? as u64) << 20),
             "--steps" => a.steps = number(value()?)?.max(1),
             "--top" => a.top = number(value()?)?,
+            "--tokens" => a.tokens = number(value()?)?.max(1),
             "--emulate" => a.emulate = true,
             _ if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
             _ => program = Some(PathBuf::from(arg)),
@@ -122,15 +129,46 @@ static double now(void)
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec * 1e-6;
 }
+static uint64_t seed = 88172645463325252u;
+static uint64_t next(void)
+{
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    return seed;
+}
+/* Random values of about 0.02 in the narrow params. */
+static void fill(uint8_t *arena)
+{
+    const frugl_tensor_info *t = step_persistent;
+    size_t i, j;
+    for (i = 0; t[i].name; i++) {
+        uint8_t *p = arena + persistent_offset[i];
+        int q = t[i].dtype == FRUGL_Q4 || t[i].dtype == FRUGL_Q8;
+        /* The codes of q8 and q4 come before the scales of their blocks. */
+        size_t codes = t[i].dtype == FRUGL_Q4 ? (t[i].elems + 1) / 2 : t[i].elems;
+        for (j = 0; q && j + 8 <= codes; j += 8) {
+            uint64_t x = next();
+            memcpy(p + j, &x, 8);
+        }
+        for (j = codes; q && j < t[i].bytes; j += 2)
+            *(uint16_t *)(p + j) = t[i].dtype == FRUGL_Q4 ? 0x3b80 : 0x3980;
+        for (j = 0; t[i].dtype == FRUGL_BF16 && j < t[i].elems; j++)
+            ((uint16_t *)p)[j] = (uint16_t)((next() >> 40 & 0x807f) | 0x3c80);
+        for (j = 0; t[i].dtype == FRUGL_F16 && j < t[i].elems; j++)
+            ((uint16_t *)p)[j] = (uint16_t)((next() >> 40 & 0x83ff) | 0x2400);
+    }
+}
 int main(void)
 {
     static double sums[N_MARKS];
     const void *inputs[STEP_NUM_INPUTS + 1];
-    float scalars[STEP_NUM_SCALARS + 1];
+    float scalars[STEP_NUM_SCALARS + 1], loss = 0.0f;
     step_model *m = step_create_uninit(calloc(1, step_arena_bytes()));
     int i, s;
     if (!m)
         return 1;
+    fill((uint8_t *)m);
 #if !defined(FRUGL_CUDA_EMULATE)
     size_t before = in_use();
     printf("before %zu\n", before);
@@ -140,6 +178,8 @@ int main(void)
         size_t j;
         for (j = 0; step_inputs[i].dtype == FRUGL_F32 && j < step_inputs[i].bytes / 4; j++)
             x[j] = 1.0f;
+        for (j = 0; step_inputs[i].dtype == FRUGL_I32 && j < step_inputs[i].bytes / 4; j++)
+            ((int32_t *)x)[j] = (int32_t)(next() % TOKENS);
         inputs[i] = x;
     }
     for (i = 0; i < STEP_NUM_SCALARS; i++)
@@ -147,7 +187,7 @@ int main(void)
     for (s = -2; s < 2 * STEPS; s++) {
         double start = now();
         marking = s >= STEPS;
-        step_step_v(m, inputs, scalars);
+        loss = step_step_v(m, inputs, scalars);
         finish();
         if (step_error(m)) {
             fprintf(stderr, "the step failed with error %d\n", step_error(m));
@@ -164,6 +204,7 @@ int main(void)
     }
     for (i = 0; i + 1 < N_MARKS; i++)
         printf("kernel %f\n", sums[i] / STEPS);
+    printf("loss %f\n", loss);
 #if !defined(FRUGL_CUDA_EMULATE)
     printf("memory %zu\n", in_use());
 #endif
@@ -339,7 +380,10 @@ fn time(a: &Args, step: &CSource, plan: u64, dir: &Path) -> Result<(), String> {
             writeln!(body, "{line}").unwrap();
         }
         let n = kernels.len() + 1;
-        let head = format!("#define N_MARKS {n}\n#define STEPS {}\n", a.steps);
+        let head = format!(
+            "#define N_MARKS {n}\n#define STEPS {}\n#define TOKENS {}\n",
+            a.steps, a.tokens
+        );
         write("times.cu", &format!("{head}{MARKS}{body}{MAIN}"))?;
     }
     if a.emulate {
@@ -364,11 +408,12 @@ fn time(a: &Args, step: &CSource, plan: u64, dir: &Path) -> Result<(), String> {
     steps.sort_by(f64::total_cmp);
     let (memory, before) = (of("memory "), of("before "));
     println!(
-        "{} with {:?} weights: {:.1} ms a step, the median of {}{}",
+        "{} with {:?} weights: {:.1} ms a step, the median of {}, loss {}{}",
         a.program.display(),
         a.weights,
         steps[steps.len() / 2],
         steps.len(),
+        of("loss ")[0],
         memory.first().map_or(String::new(), |m| format!(
             ", with {m} MiB of GPU memory in use: {plan} MiB planned and {} MiB before the first step",
             before[0]
@@ -407,6 +452,7 @@ mod tests {
             budget: None,
             steps: 1,
             top: 1,
+            tokens: 1,
             emulate: true,
         };
         let free = planned(&a).unwrap();
@@ -453,6 +499,7 @@ mod tests {
             budget: None,
             steps: 2,
             top: 1,
+            tokens: 1,
             emulate: true,
         };
         run(&a).unwrap();
