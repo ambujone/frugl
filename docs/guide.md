@@ -3304,11 +3304,12 @@ finds no room gets a 503 answer that says to send it again, and one that never f
 gets a 4xx answer that says why. The server goes on.
 
 `--memory` picks the context and how many requests run at once, up to 8. Give 6GB, 12GB
-or whatever your other programs leave.
+or whatever your other programs leave. With `--backend cuda` it is the memory that the model
+takes on the GPU.
 
 Without `--memory` one request runs at a time and the limit is 3/4 of the computer's
-memory, or of what a container on Linux may use. With `--backend metal` it is at most the largest buffer that the GPU
-takes. With `--backend cuda` it is the memory the GPU has free less a tenth of
+memory, or of what a container on Linux may use. With `--backend metal` it is at most the
+largest buffer that the GPU takes. With `--backend cuda` it is the memory the GPU has free less a tenth of
 it or 2 GiB, whichever is less. On a GPU the KV cache is in f16, which takes
 half the memory of f32. On the CPU it is in f32.
 
