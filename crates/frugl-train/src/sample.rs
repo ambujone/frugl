@@ -837,10 +837,12 @@ impl SamplePlan {
     /// The copies that a chat keeps of the states that do not hold a value of
     /// every position.
     fn state_copies(&self) -> usize {
+        crate::generate::most_saves(self.recurrent())
+    }
+
+    fn recurrent(&self) -> bool {
         let (_, p, _) = &self.models[0];
-        let recurrent =
-            (p.persistent.iter()).any(|&b| p.buffer(b).name.starts_with(crate::kv::RECURRENT));
-        crate::generate::most_saves(recurrent)
+        (p.persistent.iter()).any(|&b| p.buffer(b).name.starts_with(crate::kv::RECURRENT))
     }
 
     /// The bytes that the copies of the states that do not hold a value of
@@ -861,19 +863,17 @@ impl SamplePlan {
     /// if the caches are not copied, see [`crate::Context::turn`].
     pub fn parked_bytes(&self) -> u64 {
         let (_, p, _) = &self.models[0];
-        let named = |start: &str| {
-            let mut names = p.buffers.iter().map(|b| &b.name);
-            names.any(|n| n.starts_with(start))
-        };
-        let copies = self.target == Target::Cpu
-            && self.no_kv.is_none()
-            && !named(crate::kv::RECURRENT)
-            && !named(crate::grams::INPUT);
-        if copies {
-            self.report(0).states_bytes
-        } else {
-            0
+        let mut names = p.buffers.iter().map(|b| &b.name);
+        let grams = names.any(|n| n.starts_with(crate::grams::INPUT));
+        if self.target != Target::Cpu || self.no_kv.is_some() || grams {
+            return 0;
         }
+        // Each copy has the saved states of its conversation.
+        let saved = match self.recurrent() {
+            true => self.copied_bytes(),
+            false => 0,
+        };
+        self.report(0).states_bytes + saved
     }
 
     /// The most bytes that a chat takes where the model runs:
@@ -1055,6 +1055,15 @@ pub enum Feed<'a> {
     Next(u32, usize),
 }
 
+/// Frees the copies in all slots but `slots`.
+pub(crate) fn free_others<T>(copies: &mut [Vec<T>], slots: &[usize]) {
+    for (slot, copy) in copies.iter_mut().enumerate() {
+        if !slots.contains(&slot) {
+            *copy = Vec::new();
+        }
+    }
+}
+
 /// A model that predicts the next token. A function from what the model is
 /// fed to the logits is one.
 pub trait Predict {
@@ -1088,6 +1097,9 @@ pub trait Predict {
     fn restore(&mut self, slot: usize) -> Result<(), String> {
         Err(format!("internal error: no state was saved in slot {slot}"))
     }
+
+    /// Frees the copies of [`Predict::save`] in all slots but `slots`.
+    fn keep_saves(&mut self, _slots: &[usize]) {}
 
     /// The bytes that a copy of the first `n` positions of the KV cache
     /// takes, after the model read `top` tokens, or 0 for a model that cannot

@@ -2611,6 +2611,13 @@ impl Predict for Decoder<'_> {
         Ok(())
     }
 
+    fn keep_saves(&mut self, slots: &[usize]) {
+        crate::sample::free_others(&mut self.saved, slots);
+        if let Some(grams) = &mut self.grams {
+            grams.keep_saves(slots);
+        }
+    }
+
     fn parks(&self, n: usize, top: usize) -> usize {
         let bytes = |c: &Cache| c.blocks * c.bytes * c.held(n, top);
         let held: usize = self.caches.iter().map(|(_, c)| bytes(c)).sum();
