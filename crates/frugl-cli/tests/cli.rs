@@ -8335,6 +8335,10 @@ fn a_score_makes_a_page_for_others() {
     let last = Json::parse(last.as_bytes()).unwrap();
     let last = last.get("page").unwrap();
     let html = read("page.html");
+    // The person who gets the page learns no folder of the one who made it.
+    let folder = dir.file_name().unwrap().to_str().unwrap();
+    assert!(!html.contains(folder) && !all.contains(folder), "{html}");
+    assert!(html.contains("score tiny.frugl --load tiny.ck"), "{html}");
     let number = |name: &str| last.get(name).and_then(Json::as_u64).unwrap();
     let title = format!(
         "<h1>The AI got {} of {} right</h1>",
