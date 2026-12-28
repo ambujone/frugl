@@ -477,13 +477,8 @@ impl<'a> Page<'a> {
         let Some(all) = rights.collect::<Option<Vec<_>>>() else {
             return Vec::new();
         };
-        let mut names: Vec<String> = Vec::new();
-        for (name, _) in all.into_iter().flatten() {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        names
+        let names = super::report::names(&all);
+        names.into_iter().map(String::from).collect()
     }
 
     /// The answers that come again and again, if there are only a few.

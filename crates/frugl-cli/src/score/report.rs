@@ -677,14 +677,8 @@ impl Report<'_> {
         let given: Vec<_> = (rows.iter())
             .map(|r| r.given.as_deref().and_then(fields))
             .collect();
-        let mut names: Vec<&str> = Vec::new();
-        for (name, _) in right.iter().flatten() {
-            if !names.contains(&name.as_str()) {
-                names.push(name);
-            }
-        }
         writeln!(s, "Each field on its own:")?;
-        for name in names {
+        for name in names(&right) {
             let (mut n, mut good) = (0, 0);
             let mut wanted = Vec::new();
             for (right, given) in right.iter().zip(&given) {
@@ -841,6 +835,17 @@ fn field<'a>(object: &'a [(String, Json)], name: &str) -> Option<&'a Json> {
     (object.iter().find(|(k, _)| k == name)).map(|(_, v)| v)
 }
 
+/// The names of the fields of `objects`, each once.
+pub fn names(objects: &[Vec<(String, Json)>]) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in objects.iter().flatten() {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// How often the model leaves a field empty that is empty in the file or that
 /// the file leaves out. A count of right answers hides when it never does.
 fn write_empty(
@@ -852,12 +857,7 @@ fn write_empty(
     let (mut empty, mut filled) = ((0, 0), (0, 0));
     // The answers with a field that should be empty and is not.
     let mut wrong = 0;
-    let mut names: Vec<&str> = Vec::new();
-    for (name, _) in right.iter().flatten() {
-        if !names.contains(&name.as_str()) {
-            names.push(name);
-        }
-    }
+    let names = names(right);
     for (right, given) in right.iter().zip(given) {
         let Some(given) = given else {
             continue;
