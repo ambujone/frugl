@@ -749,7 +749,9 @@ options for new:
                                a good start
   --lora-targets LIST          the linear layers LoRA adapts: q, k, v, o,
                                gate, up and down separated by commas, or
-                               all (default: all, since LoRA on the MLP
+                               all of them. Qwen 3.5 and Qwen 4 have z too,
+                               which Unsloth adapts and all leaves out
+                               (default: all, since LoRA on the MLP
                                as well as attention comes closer to a
                                full fine-tune. In a mixture of experts
                                the default is q,k,v,o. gate, up and down

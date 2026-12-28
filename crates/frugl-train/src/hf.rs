@@ -115,8 +115,8 @@ pub struct Lora {
     /// LoRA's alpha: each update is scaled by `alpha / rank`.
     pub alpha: f64,
     /// The linear layers to adapt, among q, k, v, o, gate, up and down, in
-    /// that order, as [`Lora::targets`] reads them. Those of an adapter may
-    /// have [`HEAD`] too.
+    /// that order, as [`Lora::targets`] reads them, and [`GATE`] after
+    /// them. Those of an adapter may have [`HEAD`] too.
     pub targets: Vec<&'static str>,
     /// How the program says that the model's own params, which are frozen,
     /// are stored, such as q4 for QLoRA. With `None` it does not say, and
@@ -141,6 +141,10 @@ const LINEAR: [(&str, &str, &str); 7] = [
 /// Llama family whose head is not its embedding.
 pub(crate) const HEAD: &str = "lm_head";
 
+/// The linear layer that gates the output of a Gated DeltaNet. LoRA adapts it
+/// only where it is named.
+pub(crate) const GATE: &str = "z";
+
 /// The linear layers of [`LINEAR`] that an expert of a mixture has.
 const EXPERT: [&str; 3] = ["gate", "up", "down"];
 
@@ -158,16 +162,19 @@ impl Lora {
     }
 
     /// The linear layers that `list` names: `all`, or names among q, k, v,
-    /// o, gate, up and down separated by commas.
+    /// o, gate, up, down and z separated by commas. `all` leaves out z, which
+    /// only Qwen 3.5 and Qwen 4 have.
     pub fn targets(list: &str) -> Result<Vec<&'static str>, String> {
-        let names = LINEAR.map(|l| l.0);
+        let mut names = LINEAR.map(|l| l.0).to_vec();
         if list == "all" {
-            return Ok(names.to_vec());
+            return Ok(names);
         }
+        names.push(GATE);
         let given: Vec<&str> = list.split(',').map(str::trim).collect();
         if let Some(bad) = given.iter().find(|t| !names.contains(t)) {
             return Err(format!(
-                "no linear layer `{bad}`: LoRA adapts q, k, v, o, gate, up and down, or all of them"
+                "no linear layer `{bad}`: LoRA adapts q, k, v, o, gate, up and down, or \
+                 all of them, and z in Qwen 3.5 and Qwen 4"
             ));
         }
         Ok(names.into_iter().filter(|t| given.contains(t)).collect())
@@ -569,6 +576,12 @@ const PER_LAYER: &str = "per_layer_config";
 
 /// The program for the text model of `config`.
 fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
+    if o.lora.as_ref().is_some_and(|l| l.adapts(GATE)) && !qwen3_5::is_qwen3_5(config) {
+        return Err(
+            "only Qwen 3.5 and Qwen 4 have the linear layer `z`. Leave it out of --lora-targets"
+                .into(),
+        );
+    }
     let head = o.lora.as_ref().is_some_and(|l| l.adapts(HEAD));
     if head && !read(config).is_ok_and(|c| !c.tied) {
         return Err(
@@ -2367,6 +2380,18 @@ mod tests {
             (&b.checkpoint, &b.tensors, &b.data, &b.frozen)
         );
         assert_eq!((a.steps, a.budget, &a.allow), (b.steps, b.budget, &b.allow));
+    }
+
+    /// Only a Gated DeltaNet has the layer z, and `all` leaves it out.
+    #[test]
+    fn lora_on_z_needs_a_gated_deltanet() {
+        assert!(!Lora::targets("all").unwrap().contains(&GATE));
+        let o = NewOptions {
+            lora: lora(16, "q,z"),
+            ..opts()
+        };
+        let e = hf_program(QWEN3_0_6B.as_bytes(), &o).unwrap_err();
+        assert!(e.contains("Leave it out of --lora-targets"), "{e}");
     }
 
     /// The LoRA that `--lora` adds to each family: a param `a` and `b` for

@@ -35,7 +35,7 @@
 
 use super::gemma3::{count, flag, full_layers, positive};
 use super::usage;
-use super::{EXPERT, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
+use super::{EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, WeightFiles, adapted_block, comment};
 use super::{
     grouped, lora_consts, lora_rate, moe_fns, readable_weights, refused, shared_params, train_block,
 };
@@ -507,6 +507,7 @@ impl Config {
         let on = |names: &[&str]| names.iter().any(|t| lora.adapts(t));
         let all = [
             (on(&["q", "k", "v"]), ("qkv", "LD", "C", "D"), ld * (c + d)),
+            (on(&[GATE]), ("z", "LD", "C", "NV * HV"), ld * (c + vc)),
             (on(&["o"]), ("out", "LD", "NV * HV", "C"), ld * (vc + c)),
             (on(&["q"]), ("q", "LA", "C", "2 * QC"), la * (c + 2 * qc)),
             (on(&["k"]), ("k", "LA", "C", "KC"), la * (c + kc)),
@@ -1055,7 +1056,7 @@ fn delta_net(m: {model}, x: f32[B, T, C], i: int) -> f32[B, T, C] {{
   let w = k * beta;
   let y = decay_mul(q, w, decay_solve(k, w, v, g), g).permute(0, 3, 1, 2, 4);
   let y = (unit(y) * m.delta_norm[i]).reshape(B, T, NV * HV);
-  let y = y * {gate}(x @ m.z_w[i].T);
+  let y = y * {gate}({z});
   return {out};
 }}
 
@@ -1115,6 +1116,7 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
         full_layer = layer(&format!("attention(m, X, i, ct, st{more});")),
         gate = c.gate,
         qkv = linear("qkv", "x", "i"),
+        z = linear("z", "x", "i"),
         out = linear("out", "y", "i"),
         q = linear("q", "x", "i"),
         k = linear("k", "x", "i"),
@@ -1631,6 +1633,8 @@ mod tests {
         for (targets, sizes, updates) in [
             ("all", delta + full + 24 * 3 * 4608, 18 * 2 + 6 * 4 + 24 * 3),
             ("q,v", 18 * 7168 + 6 * (5120 + 1536), 18 + 6 * 2),
+            // z (1024 to 2048) in the 18.
+            ("q,k,v,o,z", delta + full + 18 * 3072, 18 * 3 + 6 * 4),
         ] {
             let lora = Some(Lora::new(8, Lora::targets(targets).unwrap()));
             let o = NewOptions { lora, ..opts() };
