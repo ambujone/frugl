@@ -45,8 +45,8 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   The check does not run the Metal and CUDA kernels, the matrix library, what
   two GPUs send each other or anything that only a large size does. With
   `--backend vulkan` it also runs the kernels on your graphics card. It takes
-  the program as the front end read it, so it cannot see a mistake there. On
-  Windows and for CUDA it compares no compiled code.
+  the program as the front end read it, so it cannot see a mistake there. For
+  CUDA it compares no compiled code.
 - **The memory plan.** A separate check goes over every plan that reuses
   memory. Two values that are needed at the same time may not share memory. The
   check reads the plan and not the generated code.
