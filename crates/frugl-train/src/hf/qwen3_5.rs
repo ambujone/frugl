@@ -37,8 +37,7 @@ use super::gemma3::{count, fixed, flag, full_layers, positive, zero};
 use super::usage;
 use super::{
     Adapted, EXPERT, GATE, LORA_FN, Lora, Moe, NewOptions, SIGMOID_FN, SILU_FN, SOFTPLUS_FN,
-    WeightFiles,
-    adapted_block, adapted_linear, comment, multiple,
+    WeightFiles, adapted_block, adapted_linear, comment, head_term, heads_fit, lm_head, multiple,
 };
 use super::{HEAD_PARAM, Param, on_layers, table};
 use super::{
@@ -263,12 +262,7 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         count(j, "linear_num_value_heads", 32)?,
         count(j, "linear_value_head_dim", 128)?,
     ];
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     multiple(
         "linear_num_value_heads",
         value[0],
@@ -651,10 +645,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let index = sparse(c, o.context);
     let layers = c.full.len();
     let full = c.full.iter().filter(|&&f| f).count();
-    let lm_head = match c.tied {
-        true => "an LM head tied to the embedding",
-        false => "a separate LM head",
-    };
+    let lm_head = lm_head(c.tied);
     let w = WeightFiles::new(o.sharded);
     let lora = o.lora.as_ref();
     let adapted = c.adapted(lora);
@@ -1062,10 +1053,7 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
             }
         };
     }
-    let head = match c.tied {
-        true => "m.wte.T;               // tied LM head",
-        false => "m.lm_head.T;",
-    };
+    let head = head_term(c.tied);
     let last = match c.streams {
         Some(_) => "mix(stream_norm(x, m.norm_w), m.mix_down_w, m.mix_up_w)",
         None => "rmsnorm(x, m.norm_w)",

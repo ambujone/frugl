@@ -20,7 +20,7 @@ use super::gemma3::{count, positive, zero};
 use super::table;
 use super::{
     Adapted, LORA_FN, Lora, NewOptions, ROPE_FNS, SIGMOID_FN, SILU_FN, WeightFiles, adapted_block,
-    adapted_linear, comment, grouped, multiple, pairs,
+    adapted_linear, comment, grouped, heads_fit, pairs,
 };
 use super::{lora_consts, not_quantized, refused, train_block, usage};
 use crate::json::Json;
@@ -78,12 +78,7 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "num_attention_heads", 32)?,
         count(j, "num_key_value_heads", 2)?,
     );
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     let head = count(j, "head_dim", 128)?;
     pairs("`head_dim` is", head)?;
     if j.get("hidden_activation")

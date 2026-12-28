@@ -8,7 +8,7 @@
 //! for a faster decoder and are not part of the program.
 
 use super::gemma3::{count, fixed, only, positive, zero};
-use super::{LORA_FN, NewOptions, WeightFiles, adapted_block, comment, grouped, linear, multiple};
+use super::{LORA_FN, NewOptions, WeightFiles, adapted_block, comment, grouped, heads_fit, linear};
 use super::{Param, on_layers, table};
 use super::{lora_consts, lora_term, readable_weights, refused, store_except, train_block, usage};
 use crate::json::Json;
@@ -78,12 +78,7 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "num_attention_heads", 8)?,
         count(j, "num_key_value_heads", 2)?,
     );
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     fixed(j, "attention_bias", false)?;
     fixed(j, "lm_head_bias", false)?;
     fixed(j, "output_router_logits", false)?;

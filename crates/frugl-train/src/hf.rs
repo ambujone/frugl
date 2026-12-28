@@ -261,6 +261,31 @@ fn multiple(name: &str, n: u64, by: &str, d: u64) -> Result<(), String> {
     }
 }
 
+fn heads_fit(heads: u64, kv_heads: u64) -> Result<(), String> {
+    multiple(
+        "num_attention_heads",
+        heads,
+        "num_key_value_heads",
+        kv_heads,
+    )
+}
+
+/// The LM head in the comment of a program.
+fn lm_head(tied: bool) -> &'static str {
+    match tied {
+        true => "an LM head tied to the embedding",
+        false => "a separate LM head",
+    }
+}
+
+/// The LM head at the end of `return x @ `.
+fn head_term(tied: bool) -> &'static str {
+    match tied {
+        true => "m.wte.T;               // tied LM head",
+        false => "m.lm_head.T;",
+    }
+}
+
 /// Refuses heads of `n` channels if RoPE cannot turn all of them. `what` starts
 /// the message.
 fn pairs(what: &str, n: u64) -> Result<(), String> {
@@ -1039,12 +1064,7 @@ fn read(j: &Json) -> Result<Config, String> {
         None => heads,
         Some(_) => count("num_key_value_heads")?,
     };
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     // transformers takes `head_dim` when the config gives one, as Qwen3
     // does, and `hidden_size` over the heads otherwise.
     let head = match j.get("head_dim") {
@@ -1441,11 +1461,7 @@ fn program(c: &Config, o: &NewOptions) -> String {
         true => " (also on each query and key head before RoPE)",
         false => "",
     };
-    let lm_head = if c.tied {
-        "an LM head tied to the embedding"
-    } else {
-        "a separate LM head"
-    };
+    let lm_head = lm_head(c.tied);
     let rope = match c.llama3 {
         None => format!("RoPE with base {}", c.theta),
         Some(r) => format!(

@@ -20,7 +20,9 @@
 //! layers with those sizes.
 
 use super::gemma3::{count, fixed, flag, full_layers, only, positive, zero};
-use super::{Adapted, HEAD_PARAM, Param, adapted_linear, multiple, on_layers, pairs, table};
+use super::{
+    Adapted, HEAD_PARAM, Param, adapted_linear, lm_head, multiple, on_layers, pairs, table,
+};
 use super::{
     LORA_FN, Lora, NewOptions, PER_LAYER, RANK_FN, WeightFiles, adapted_block, comment, count_of,
     grouped, lora_consts, lora_rate,
@@ -435,10 +437,7 @@ pub(crate) fn unread_key(name: &str, names: &HashSet<String>) -> bool {
 fn write(c: &Config, o: &NewOptions) -> String {
     let [l, local, full, own_local, own_full] = c.counts();
     let (shares, wide) = (c.shared < c.full.len(), c.wide());
-    let lm_head = match c.tied {
-        true => "an LM head tied to the embedding",
-        false => "a separate LM head",
-    };
+    let lm_head = lm_head(c.tied);
     let w = WeightFiles::new(o.sharded);
     let lora = o.lora.as_ref();
     let adapted = c.adapted(lora);
