@@ -12,11 +12,11 @@ import inbox
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The set: how many mails, first names, the two parts of last names, products, German products and order numbers.
 SETS = {
-    "learn": (900, "Lina Marek Oda Tobias Femke Jonas Alva Peter Runa Henrik Clara Bastian Nora Emil Greta Louis",
-              "Bren Tol Mar Kel Ost Fen Hal Win Dar Rok Sund Pell", "dorn wick ley mann stad berg low sen quist hoff",
-              "desk lamp,office chair,box of copy paper,HDMI cable,wall shelf,coffee mug,label printer,paper bin,whiteboard",
-              "Schreibtischlampe,Bürostuhl,Drehstuhl,Wandregal,Kaffeebecher,Drucker,Aktenschrank",
-              ["A-{5}", "{5}", "2026-{5}", "SO{5}", "{6}", "ORD-{4}", "{4}-{3}"]),
+    "learn": (1000, "Lina Marek Oda Tobias Femke Jonas Alva Peter Runa Henrik Clara Bastian Nora Emil Greta Louis Mina Jaro Sanne Theo Lotte Finn Edda Matteo Ines Pavel Rosa Till Nele Aron",
+              "Bren Tol Mar Kel Ost Fen Hal Win Dar Rok Sund Pell Brand Heb Kas Lind Mos Rem Tarn Vos", "dorn wick ley mann stad berg low sen quist hoff feldt kamm sson rup vall ing holt",
+              "desk lamp,office chair,box of copy paper,HDMI cable,wall shelf,coffee mug,label printer,paper bin,whiteboard,keyboard,shredder,ink cartridge,desk pad,coat stand,filing cabinet",
+              "Schreibtischlampe,Bürostuhl,Drehstuhl,Wandregal,Kaffeebecher,Drucker,Aktenschrank,Tastatur,Papierkorb,Garderobe,Schreibunterlage",
+              ["A-{5}", "{5}", "2026-{5}", "SO{5}", "{6}", "ORD-{4}", "{4}-{3}", "{4}/{4}", "{3}/{5}", "#{4}"]),
     "dev": (144, "Tilda Anton Mira Oskar Vera Hugo", "Lam Stro Vil Ger Tam", "bach ström kamp dal feld",
             "floor lamp,stapler,monitor arm,notebook,door mat", "Stehlampe,Locher,Fußmatte",
             ["LB-{5}", "26/{5}", "00{5}", "N{6}"]),
