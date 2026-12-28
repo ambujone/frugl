@@ -23,6 +23,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "proofs/**"
+      - "!proofs/**.md"
       - "crates/frugl-autodiff/src/**"
       - "crates/frugl-codegen-c/src/expr.rs"
       - "crates/frugl-codegen-c/src/frugl_rt.h"
