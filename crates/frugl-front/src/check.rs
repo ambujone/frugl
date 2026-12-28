@@ -871,28 +871,16 @@ fn check_fn(cx: &Ctx, f: &FnDecl, kw: &str, errs: &mut Vec<Diagnostic>) -> bool 
             span,
         }) => {
             let (n, want) = (values.len(), f.ret.len());
-            if n > 1 && want != n {
+            // A call may give the values itself: lowering checks it.
+            let given = n > 1 || want > 1 && !matches!(values[0].kind, ExprKind::Call(..));
+            if n != want && given {
+                let (name, s) = (&f.name.name, if n == 1 { "" } else { "s" });
                 let tys = vec!["f32[B]"; n].join(", ");
                 let msg = match want {
-                    0 => format!(
-                        "`{}` returns {n} values, say their types, as in `-> {tys}`",
-                        f.name.name
-                    ),
-                    _ => format!(
-                        "`{}` returns {n} values but its signature says {want}",
-                        f.name.name
-                    ),
+                    0 => format!("`{name}` returns {n} values, say their types, as in `-> {tys}`"),
+                    _ => format!("`{name}` returns {n} value{s} but its signature says {want}"),
                 };
                 errs.push(Diagnostic::new(*span, msg));
-            } else if want > 1 && n != want && !matches!(values[0].kind, ExprKind::Call(..)) {
-                // A call may give the values itself: lowering checks it.
-                errs.push(Diagnostic::new(
-                    *span,
-                    format!(
-                        "`{}` returns {n} value but its signature says {want}",
-                        f.name.name
-                    ),
-                ));
             }
         }
         _ => errs.push(Diagnostic::new(

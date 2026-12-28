@@ -109,18 +109,9 @@ fn transposed(x: &Expr, i: i64, j: i64) -> Option<String> {
         return None;
     }
     let swapped = |rank: i64| {
-        let axes: Vec<String> = (0..rank)
-            .map(|k| {
-                if k == i {
-                    j
-                } else if k == j {
-                    i
-                } else {
-                    k
-                }
-                .to_string()
-            })
-            .collect();
+        let mut axes: Vec<i64> = (0..rank).collect();
+        axes.swap(i as usize, j as usize);
+        let axes: Vec<String> = axes.iter().map(i64::to_string).collect();
         format!("{name}.permute({})", axes.join(", "))
     };
     if let ExprKind::Method(_, f, sizes) = &x.kind
