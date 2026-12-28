@@ -2623,7 +2623,21 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 n => context = Some(n as usize),
             },
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
-            "--memory" => budget = Some(fit::Budget::given(parse_budget(a, rest.next())?)),
+            "--memory" | "--budget" => {
+                let alone = a == "--budget";
+                if budget
+                    .as_ref()
+                    .is_some_and(|b: &fit::Budget| b.alone != alone)
+                {
+                    return Err(
+                        "--memory counts the server too and --budget only the model: \
+                                give one of them"
+                            .into(),
+                    );
+                }
+                let given = fit::Budget::given(parse_budget(a, rest.next())?);
+                budget = Some(fit::Budget { alone, ..given });
+            }
             "--rows" => match num("--rows", rest.next())? {
                 0 => return Err("--rows must be a positive integer".into()),
                 n => rows = Some(n as usize),
@@ -2653,7 +2667,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     // model given by its id is refused before its weights download.
     // More rows take more memory, so only a server that is told how much it may
     // take, or how many to have, has them.
-    let rows = rows.or(budget.is_none().then_some(1));
+    let picks = budget.as_ref().is_some_and(|b| !b.alone);
+    let rows = rows.or((!picks).then_some(1));
     let budget = budget.unwrap_or_else(|| serve_budget(o.device()));
     let mut fitted = None;
     let arg = path;
@@ -2879,8 +2894,13 @@ pub fn fit_serving(
         Device::Cuda => 0,
         _ => room::server(p.classes, p.context, rows, eyes.is_some()),
     };
+    // That of it which the budget is for.
+    let counted = |p: &frugl_train::SamplePlan, rows: usize| match budget.alone {
+        true => 0,
+        false => server(p, rows),
+    };
     // What takes memory next to the model.
-    let beside = |p: &frugl_train::SamplePlan| seeing(p.context) + server(p, 1);
+    let beside = |p: &frugl_train::SamplePlan| seeing(p.context) + counted(p, 1);
     let bytes = |w, t: usize, chunk: usize| {
         let p = plan(&find(t)?, w, chunk)?;
         Ok(p.chat_bytes() + beside(&p))
@@ -2916,7 +2936,7 @@ pub fn fit_serving(
             // About what one more row takes.
             let row = p.total_bytes() - p.report(0).params_bytes;
             let some = CALLS / 2;
-            Ok(p.chat_bytes() + seeing(t) + some as u64 * row + server(&p, some))
+            Ok(p.chat_bytes() + seeing(t) + some as u64 * row + counted(&p, some))
         })?;
     }
     if fitted.is_none() {
@@ -2967,7 +2987,8 @@ pub fn fit_serving(
                     (rows + over) / 2
                 };
                 let bytes = trainer.serving_bytes(device, weights, some)?;
-                let more = bytes.saturating_sub(p.total_bytes()) + server(&p, some) - server(&p, 1);
+                let more =
+                    bytes.saturating_sub(p.total_bytes()) + counted(&p, some) - counted(&p, 1);
                 match fits(total + more) {
                     true => (rows, all, arena) = (some, total + more, bytes),
                     false => over = some,
@@ -2988,7 +3009,12 @@ pub fn fit_serving(
             ("kept conversations", kept),
             ("server", server(&p, rows)),
         ]);
-        let fits = limit.map_or(String::new(), |b| format!(", fits in {}", budget.text(b)));
+        let without = match budget.alone && server(&p, rows) > 0 {
+            true => " without the server",
+            false => "",
+        };
+        let fits = |b| format!(", fits in {}{without}", budget.text(b));
+        let fits = limit.map_or(String::new(), fits);
         let mut notes = format!("memory plan: {summary}{fits}");
         if !compiled {
             notes += "\nnote: --backend interp takes more than this plan, which is that of \
@@ -3011,7 +3037,7 @@ pub fn fit_serving(
         };
         return Ok((m, fits));
     };
-    let summary = p.summary_with(&[("reading pictures", seeing(t)), ("server", server(&p, 1))]);
+    let summary = p.summary_with(&[("reading pictures", seeing(t)), ("server", counted(&p, 1))]);
     let even = match longest {
         Some(_) => format!(" even with a context of {t} tokens"),
         None => String::new(),
@@ -3089,11 +3115,13 @@ pub fn serve_budget(device: Device) -> fit::Budget {
             limit: Some(n),
             whence: " (the largest buffer of this Mac's GPU)".into(),
             most: n,
+            alone: false,
         },
         (Some(m), _) => fit::Budget {
             limit: Some(m / 4 * 3),
             whence: format!(" (3/4 of this computer's {})", frugl_plan::fmt_bytes(m)),
             most: buffer.map_or(m, |n| n.min(m)),
+            alone: false,
         },
         (None, _) => fit::Budget::given(None),
     }
