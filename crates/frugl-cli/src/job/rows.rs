@@ -605,7 +605,7 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         Job::Answers | Job::Tiny => ("question", "answer"),
     };
     let decided = match o.job {
-        Job::Answers | Job::Tiny => decisions(&table, text, labels[0]),
+        Job::Answers | Job::Tiny => decisions(&table.names, &table.rows, text, labels[0]),
         Job::Labels | Job::Fields => Decided::No,
     };
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
@@ -754,9 +754,9 @@ enum Decided {
     },
 }
 
-/// Which answers of `table` were accepted. Rows are left out only if a column
+/// Which answers of `rows` were accepted. Rows are left out only if a column
 /// of [`DECISIONS`] or [`STATUS`] has no word but those known here.
-fn decisions(table: &Table, text: usize, answer: usize) -> Decided {
+fn decisions(names: &[String], rows: &[(usize, Vec<Json>)], text: usize, answer: usize) -> Decided {
     let word = |list: &[(&str, bool)], cell: &str| {
         (list.iter())
             .find(|w| w.0.eq_ignore_ascii_case(cell))
@@ -765,7 +765,7 @@ fn decisions(table: &Table, text: usize, answer: usize) -> Decided {
     let says = |cells: &[Json], c: usize| cell(&cells[c]).unwrap_or_else(|| cells[c].tojson());
     let column = |column: usize| {
         // `is_accepted`, `Was accepted` and `Accepted?` are `accepted`.
-        let name: String = (table.names[column].chars())
+        let name: String = (names[column].chars())
             .filter(|c| c.is_alphanumeric())
             .map(|c| c.to_ascii_lowercase())
             .collect();
@@ -773,7 +773,7 @@ fn decisions(table: &Table, text: usize, answer: usize) -> Decided {
         let named = word(&DECISIONS, short.unwrap_or(&name));
         let (mut yes, mut empty) = (HashSet::new(), Vec::new());
         let (mut no, mut filled, mut odd) = (0, 0, None);
-        for (line, cells) in &table.rows {
+        for (line, cells) in rows {
             let cell = says(cells, column);
             if cell.is_empty() {
                 empty.push(*line);
@@ -792,7 +792,7 @@ fn decisions(table: &Table, text: usize, answer: usize) -> Decided {
         // `rejected` can hold the worse answer, which is "No" where "Yes" is
         // the good one.
         let worse = named == Some(false)
-            && (table.rows.iter()).all(|(_, c)| word(&PLAIN, &says(c, answer)).is_some());
+            && (rows.iter()).all(|(_, c)| word(&PLAIN, &says(c, answer)).is_some());
         let sure = match named {
             Some(_) => known > 0 && !worse,
             None => STATUS.contains(&name.as_str()) && !yes.is_empty(),
@@ -815,7 +815,7 @@ fn decisions(table: &Table, text: usize, answer: usize) -> Decided {
         }
     };
     let mut found = Decided::No;
-    for c in (0..table.names.len()).filter(|&c| c != text && c != answer) {
+    for c in (0..names.len()).filter(|&c| c != text && c != answer) {
         let new = column(c);
         if matches!(new, Decided::By { .. }) {
             return new;
@@ -1114,5 +1114,69 @@ mod tests {
         };
         assert_eq!([1, 5].map(pairs), [None, None]);
         assert_eq!([6, 10].map(pairs), [Some(6), Some(10)]);
+    }
+
+    /// What [`decisions`] says of a table of 12 rows whose last column `name`
+    /// has `cells` again and again: the lines that it keeps, or `None` for all
+    /// and whether there is a doubt.
+    fn decided(name: &str, answers: [&str; 2], cells: &[&str]) -> (Option<Vec<usize>>, bool) {
+        let text = |s: &str| Json::Str(s.into());
+        let row = |i: usize| {
+            let q = format!("q {i}");
+            let cells = [q.as_str(), answers[i % 2], cells[i % cells.len()]];
+            (i + 2, cells.map(text).to_vec())
+        };
+        let names = ["question", "answer", name].map(String::from);
+        let rows: Vec<_> = (0..12).map(row).collect();
+        match decisions(&names, &rows, 0, 1) {
+            Decided::No => (None, false),
+            Decided::Maybe { .. } => (None, true),
+            Decided::By { yes, .. } => {
+                let mut yes: Vec<usize> = yes.into_iter().collect();
+                yes.sort();
+                (Some(yes), false)
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_of_decisions_keeps_the_accepted_rows() {
+        for (name, cells) in [
+            ("accepted", ["yes", "no", ""]),
+            ("Accepted", ["TRUE", "FALSE", "pending"]),
+            ("refused", ["0", "1", "1"]),
+            ("approved", ["1.0", "0.0", ""]),
+            ("status", ["approved", "rejected", "declined"]),
+            ("status", ["approved", "rejected", "pending"]),
+            ("is_accepted", ["true", "false", "false"]),
+            ("Accepted?", ["Y", "N", "in review"]),
+            // Only the refused ones have a mark.
+            ("rejected", ["", "yes", "yes"]),
+        ] {
+            let got = decided(name, ["a", "b"], &cells);
+            assert_eq!(got, (Some(vec![2, 5, 8, 11]), false), "{name} {cells:?}");
+        }
+    }
+
+    /// No row of a table is lost to a column that may mean something else.
+    #[test]
+    fn a_column_that_may_be_no_decision_keeps_every_row() {
+        for (name, cells, doubt) in [
+            ("urgent", ["yes", "no", "no"], false),
+            ("payment", ["declined", "paid", "paid"], false),
+            ("approved", ["Bo", "Al", "Bo"], false),
+            ("accepted_by", ["1", "0", "0"], false),
+            ("status", ["approved", "closed", "closed"], false),
+            ("rejected", ["worse 1", "worse 2", "No"], false),
+            ("payment", ["approved", "declined", "declined"], true),
+            ("accepted", ["1", "0", "7"], true),
+            ("status", ["approved", "rejected", "done"], true),
+        ] {
+            let got = decided(name, ["a", "b"], &cells);
+            assert_eq!(got, (None, doubt), "{name} {cells:?}");
+        }
+        // The worse answer to a question of yes or no.
+        let got = decided("rejected", ["Yes", "No"], &["No", "Yes"]);
+        assert_eq!(got, (None, true));
     }
 }
