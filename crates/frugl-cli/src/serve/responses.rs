@@ -11,6 +11,7 @@ use super::{
 };
 use frugl_train::json::{Json, quote, start_of};
 use frugl_train::{Choice, Message, Role, Shape, ToolCall};
+use std::cell::Cell;
 use std::collections::HashMap;
 
 /// Where clients send a conversation.
@@ -495,13 +496,13 @@ impl Reply<'_> {
     }
 
     /// The events that begin a stream.
-    pub fn begin(&self, seq: &mut usize) -> String {
+    pub fn begin(&self, seq: &Cell<usize>) -> String {
         let body = format!(r#""response":{}"#, self.whole(&[], &State::Runs));
         event("response.created", &body, seq) + &event("response.in_progress", &body, seq)
     }
 
     /// The events of new `text` of a stream, the `first` of its reply or not.
-    pub fn text(&self, text: &str, first: bool, seq: &mut usize) -> String {
+    pub fn text(&self, text: &str, first: bool, seq: &Cell<usize>) -> String {
         let mut out = String::new();
         if first {
             let item = self.message(None, "in_progress");
@@ -528,7 +529,7 @@ impl Reply<'_> {
         text: Option<&str>,
         calls: &[ToolCall],
         state: &State,
-        seq: &mut usize,
+        seq: &Cell<usize>,
     ) -> String {
         let mut out = String::new();
         if let Some(text) = text {
@@ -591,21 +592,20 @@ fn part(text: &str) -> String {
 
 /// The event `name` of a stream with the `members` of its JSON besides its
 /// type and its number, which is `seq`.
-fn event(name: &str, members: &str, seq: &mut usize) -> String {
-    let n = *seq;
-    *seq += 1;
+fn event(name: &str, members: &str, seq: &Cell<usize>) -> String {
+    let n = seq.replace(seq.get() + 1);
     format!("event: {name}\ndata: {{\"type\":\"{name}\",\"sequence_number\":{n},{members}}}\n\n")
 }
 
 /// The event that ends the stream of the response `id` with the error
 /// `message`. It is the `n`th event.
-pub(super) fn failed(id: &str, message: &str, code: &str, mut n: usize) -> String {
+pub(super) fn failed(id: &str, message: &str, code: &str, n: usize) -> String {
     let now = now();
     let error = format!(r#"{{"code":{},"message":{}}}"#, quote(code), quote(message));
     let body = format!(
         r#""response":{{"id":"{id}","object":"response","created_at":{now},"status":"failed","error":{error},"incomplete_details":null,"output":[],"usage":null}}"#
     );
-    event("response.failed", &body, &mut n)
+    event("response.failed", &body, &Cell::new(n))
 }
 
 #[cfg(test)]
