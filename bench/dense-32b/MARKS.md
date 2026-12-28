@@ -1,0 +1,68 @@
+# Marks: LoRA on a dense model with 32 billion parameters on one Tesla T4
+
+Written on 2026-12-28 before the first run. The marks do not move. A missed mark
+ends the claim and there is no second try with other settings.
+
+The claim to earn: "Teach a 32B model your job on the free GPU of Kaggle."
+
+## The model
+
+[revy1/CodeV-T1-32B-RL](https://huggingface.co/revy1/CodeV-T1-32B-RL), created on
+2026-12-21 (`createdAt` of the Hugging Face API), Apache-2.0, revision
+`413454558e8c06cce107e9713a2c23923f1643e3`. It writes Verilog and was trained from
+Qwen/Qwen3-32B. It has 32,762,123,264 parameters in 64 layers and no experts. Its files are
+65.52 GB in bf16.
+
+No lab released a new dense model of 32 to 36 billion parameters in December 2026 that the
+API shows. Muse Glimmer 1.5 30B (2026-12-10) is dense and has 29.8 billion, so it cannot
+carry a sentence that says 32B.
+
+## The count
+
+Of `frugl plan` at commit `9556c647`, rank 16, q4, one row of 512 tokens:
+
+    frugl new revy1/CodeV-T1-32B-RL --chat --lora 16 --weights q4 --batch 1 --context 512 -o codev.frugl
+    frugl plan codev.frugl --backend cuda --budget 13.5GiB
+
+| What | Number | From |
+|---|---|---|
+| GPU memory in all | 14.00 GiB | planned |
+| Weights that wait in host memory | 6.38 GiB | planned |
+| Copied to the GPU a step | 11.86 GiB | planned |
+| Operations a step | 92.0 TFLOP, 24.4 of them computed again | planned |
+| Compute at 8 TFLOP/s | 11.5 s | worked out |
+| Copies at 12 GB/s | 1.06 s | worked out |
+| Copies at 6 GB/s | 2.12 s | worked out |
+| Copies at 3 GB/s | 4.24 s | worked out |
+| Every frozen weight twice at 12 GB/s | 3.16 s | worked out |
+
+The 8 TFLOP/s are what `crates/frugl-plan/src/host.rs` counts with for a LoRA step on a T4.
+No dense model of this size has run, so part 2 tests that number.
+
+The kill test: the copies have to hide behind the compute within 1.5 times the step of a model
+that fits. Even all weights twice, one after the other and not next to the compute, would make
+the step 14.7 s, which is 1.27 times 11.5 s. **GO by the count.**
+
+What the count shows to be missing is the disk. The files have 61.0 GiB. Kaggle keeps 20 GB in
+`/kaggle/working` and does not say how much there is beside it. frugl reads the whole files before
+it rounds them to q4.
+
+## Part 1, the code, on a CPU
+
+| Mark | Result |
+|---|---|
+| Loss with weights in host memory against all on the card, a small random model with the same layers, kernels built as C | within 1e-4 |
+| A step from weights that were rounded while they were downloaded, against one from the original files | the same bits |
+| The most disk that the weights of the model need | 26 GB |
+
+## Part 2, one Tesla T4 on Kaggle, started by the maintainer
+
+At most 3 hours. The run stops at the first missed mark.
+
+| Mark | At most |
+|---|---|
+| GPU memory of the plan | 14.5 GiB |
+| Host memory of the process at its peak | 26 GiB |
+| Median step of 512 tokens, after 2 to warm up | 17.2 s, which is 1.5 times 11.5 s |
+| Loss of the loaded model before training, against llama.cpp on the same tokens | 0.25 away |
+| Held-out loss after 50 steps | below the one before |
