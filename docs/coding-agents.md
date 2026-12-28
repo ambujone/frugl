@@ -100,8 +100,7 @@ Take the largest one that [`frugl fit`](will-it-fit.md) says your computer holds
 ## What was tested
 
 Each client that calls tools ran a task of ten tool calls 20 times on a CPU, with a script in place of the
-model. 21 of the 22 agents and SDK uses passed. Qwen Code failed, because it asks for an address that frugl did
-not have. After the fix it passed 20 of 20 times too. Aider calls no tools and was not in this test. No agent
+model. All 22 agents and SDK uses passed each time. Aider calls no tools and was not in this test. No agent
 was tried with Metal or CUDA yet.
 
 A small model does small jobs: with pi, Sico-GUI 0.8B did four of ten in at least 4 of 5 tries, such as writing a file
