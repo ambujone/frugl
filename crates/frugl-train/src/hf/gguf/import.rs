@@ -37,8 +37,14 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
     let (config, model) = config(&head).map_err(err)?;
     let tokenizer = tokenizer(&head).map_err(err)?;
     let tokenizer_config = tokenizer_config(&head).map_err(err)?;
+    let found = found(&head, &model).map_err(err)?;
+    let ternary = found.iter().any(|t| t.kind.ternary());
+    let basis = ternary::Basis::read(&head).map_err(err)?;
+    let mut from = found.clone();
+    // They are written as they are.
+    from.retain(|_| !ternary);
     let file = RefCell::new(file);
-    let (tensors, moved) = tensors(&head, &model, &file).map_err(err)?;
+    let (tensors, moved) = tensors(from, &file);
     let blocks = head.tensors.values().any(|t| t.kind.in_blocks());
     let dtype = match !blocks && in_bf16(&tensors, &moved).map_err(io)? {
         true => DType::BF16,
@@ -53,6 +59,10 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
         }
         let weights = dir.join(FILES[0]);
         write_file(&weights, |w| {
+            if ternary {
+                return ternary::write(w, &file.borrow(), found, basis.as_ref())
+                    .map_err(|e| format!("{}: {e}", path.display()));
+            }
             write_as(w, &[("format", "pt")], dtype, &tensors)
                 .map_err(|e| format!("{}: {}", weights.display(), io_message(&e)))
         })
@@ -194,7 +204,7 @@ impl Head {
         (self.get(key)?.as_u64()).ok_or_else(|| format!("`{key}` is not a whole number"))
     }
 
-    fn list(&self, key: &str) -> Result<&[Json], String> {
+    pub fn list(&self, key: &str) -> Result<&[Json], String> {
         match self.get(key)? {
             Json::Arr(list) => Ok(list),
             _ => Err(format!("`{key}` is not an array")),
@@ -381,6 +391,12 @@ fn config(h: &Head) -> Result<(String, Model), String> {
     for (kind, id) in special(h) {
         text += &format!("  \"{kind}_token_id\": {id},\n");
     }
+    if h.tensors.values().any(|t| t.kind.ternary()) {
+        text += "  \"quantization\": {\"group_size\": 128, \"bits\": 2},\n";
+    }
+    if let Some(basis) = ternary::Basis::read(h)? {
+        text += &format!("  \"hadamard_block_size\": {},\n", basis.block);
+    }
     let tied = !h.tensors.contains_key("output.weight");
     text += &format!("  \"tie_word_embeddings\": {tied}\n}}\n");
     let model = model(&Json::parse(text.as_bytes())?)?;
@@ -514,20 +530,48 @@ pub(super) fn placed(h: &Head, w: Want) -> Vec<Placed> {
         .collect()
 }
 
-/// The tensors of the model `c` under Hugging Face's names, read from `file`
-/// when they are written, and the names of those that have another value there.
-fn tensors<'a>(
-    h: &Head,
-    c: &Model,
-    file: &'a RefCell<File>,
-) -> Result<(Vec<Out<'a>>, HashSet<String>), String> {
+/// A tensor of the model under Hugging Face's name and where the file has it.
+#[derive(Clone)]
+pub(super) struct Found {
+    pub name: String,
+    pub shape: Vec<usize>,
+    pub change: Change,
+    pub kind: Stored,
+    /// Where its values start in the file.
+    pub start: u64,
+}
+
+/// The tensors `found` read from `file` when they are written, and the names of
+/// those that have another value there.
+fn tensors(found: Vec<Found>, file: &RefCell<File>) -> (Vec<Out<'_>>, HashSet<String>) {
+    let moved = found.iter().filter(|t| t.change.value.is_some());
+    let moved = moved.map(|t| t.name.clone()).collect();
+    let out = found.into_iter().map(|t| {
+        let bytes = t.kind.bytes(t.shape.iter().product());
+        Out {
+            name: t.name,
+            shape: t.shape,
+            data: Box::new(move || {
+                let mut bytes = vec![0; bytes];
+                let mut file = file.borrow_mut();
+                file.seek(io::SeekFrom::Start(t.start))?;
+                file.read_exact(&mut bytes)?;
+                Ok(t.change.undo(t.kind.values(&bytes)).into())
+            }),
+        }
+    });
+    (out.collect(), moved)
+}
+
+/// The tensors of the model `c` in the file.
+fn found(h: &Head, c: &Model) -> Result<Vec<Found>, String> {
     let mut left: HashSet<&str> = h.tensors.keys().map(|k| &k[..]).collect();
     // Those of the layers that guess further tokens.
     let layer = |name: &str| name.strip_prefix("blk.")?.split('.').next()?.parse().ok();
     let ahead = h.count("qwen35.nextn_predict_layers").unwrap_or(0);
     let ahead = c.layers..c.layers.saturating_add(ahead);
     left.retain(|name| layer(name).is_none_or(|l: u64| !ahead.contains(&l)));
-    let (mut out, mut moved) = (Vec::new(), HashSet::new());
+    let mut out = Vec::new();
     for w in wants(c) {
         for p in placed(h, w) {
             let t = h.tensor(&p.gguf)?;
@@ -539,27 +583,17 @@ fn tensors<'a>(
                 ));
             }
             let Piece { hf, shape, change } = p.piece;
-            let elems = shape.iter().product();
-            let start = t.start + t.kind.bytes(p.before) as u64;
-            let kind = t.kind;
-            if change.value.is_some() {
-                moved.insert(hf.clone());
-            }
-            out.push(Out {
+            out.push(Found {
                 name: hf,
                 shape,
-                data: Box::new(move || {
-                    let mut bytes = vec![0; kind.bytes(elems)];
-                    let mut file = file.borrow_mut();
-                    file.seek(io::SeekFrom::Start(start))?;
-                    file.read_exact(&mut bytes)?;
-                    Ok(change.undo(kind.values(&bytes)).into())
-                }),
+                change,
+                kind: t.kind,
+                start: t.start + t.kind.bytes(p.before) as u64,
             });
         }
     }
     match left.into_iter().min() {
         Some(name) => Err(format!("`{name}` is not a tensor of a Qwen 3.5 model")),
-        None => Ok((out, moved)),
+        None => Ok(out),
     }
 }

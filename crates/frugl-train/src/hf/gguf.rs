@@ -61,6 +61,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 mod blocks;
 mod import;
 mod kept;
+mod ternary;
 pub use import::import_gguf;
 pub use kept::{Kept, kept};
 
@@ -1321,6 +1322,9 @@ enum Stored {
     Iq4Nl = 20,
     Iq4Xs = 23,
     Bf16 = 30,
+    Q2_0 = 42,
+    Pq2_0 = 142,
+    Ptq1_0 = 143,
 }
 
 impl Stored {
@@ -1329,6 +1333,7 @@ impl Stored {
         use Stored::*;
         [
             F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Bf16,
+            Q2_0, Pq2_0, Ptq1_0,
         ]
         .into_iter()
         .find(|k| *k as u32 == n)
@@ -1368,6 +1373,9 @@ impl Stored {
                 Stored::Q5K => 176,
                 Stored::Q6K => 210,
                 Stored::Iq4Xs => 136,
+                Stored::Q2_0 => 18,
+                Stored::Pq2_0 => 34,
+                Stored::Ptq1_0 => 28,
             }
     }
 
@@ -1378,6 +1386,8 @@ impl Stored {
             F32 | F16 | Bf16 => 1,
             Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Iq4Nl => QBLOCK,
             Q2K | Q3K | Q4K | Q5K | Q6K | Iq4Xs => blocks::LARGE,
+            Q2_0 => 64,
+            Pq2_0 | Ptq1_0 => 128,
         }
     }
 
@@ -1400,7 +1410,15 @@ impl Stored {
             Iq4Nl => "IQ4_NL",
             Iq4Xs => "IQ4_XS",
             Bf16 => "BF16",
+            Q2_0 => "Q2_0",
+            Pq2_0 => "PQ2_0",
+            Ptq1_0 => "PTQ1_0",
         }
+    }
+
+    /// Whether it is one of [`ternary`].
+    fn ternary(self) -> bool {
+        matches!(self, Stored::Q2_0 | Stored::Pq2_0 | Stored::Ptq1_0)
     }
 
     /// Whether the values are in blocks with a scale.

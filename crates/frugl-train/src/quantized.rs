@@ -5,8 +5,9 @@
 //! In FP8, as Qwen publishes it, a matrix `NAME.weight` holds 8-bit floats
 //! and `NAME.weight_scale_inv` one factor for each block of 128 by 128 of
 //! them. In MLX's format, `NAME.weight` packs whole numbers of 2 to 8 bits
-//! into 32-bit words. Each 64 of a row have a factor in `NAME.scales` and a
-//! number to add in `NAME.biases`.
+//! into 32-bit words. Each 64 of a row, or as many as the `group_size` of the
+//! file's metadata says, have a factor in `NAME.scales` and a number to add in
+//! `NAME.biases`.
 //!
 //! NVFP4 has 4-bit floats, two in a byte with the first in the low bits. Each
 //! 16 of a row have a factor in `NAME.weight_scale`, an 8-bit float, and the
@@ -66,6 +67,7 @@ pub(crate) enum Packed {
     },
     Mlx {
         bits: usize,
+        group: usize,
         scales: TensorInfo,
         biases: TensorInfo,
     },
@@ -160,8 +162,10 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
     }
     // Single layers may have more bits than the others.
     let group = |v: &Json| {
-        number(v, "group_size") == Some(GROUP as u64)
-            && number(v, "bits").is_some_and(|b| (2..=8).contains(&b))
+        let bits = number(v, "bits");
+        let size = number(v, "group_size");
+        let sizes = size == Some(GROUP as u64) && bits.is_some_and(|b| (2..=8).contains(&b));
+        (sizes || (size, bits) == (Some(128), Some(2)))
             && v.get("mode").is_none_or(|m| m.as_str() == Some("affine"))
     };
     let Json::Obj(members) = v else { return false };
@@ -254,6 +258,9 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
         })
         .map(|t| (t.name.clone(), t.clone()))
         .collect();
+    let size = meta.iter().find(|m| m.0 == "group_size");
+    let group = size.map_or(Ok(GROUP), |m| m.1.parse());
+    let group = (group.ok().filter(|n| *n > 0 && n % 8 == 0)).ok_or("bad `group_size`")?;
     let (mut used, mut rounds) = (HashSet::new(), false);
     let mut take = |name: String| {
         let t = part.remove(&name)?;
@@ -319,7 +326,7 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
                 check_readable(&biases)?;
                 let bits = match (&t.shape[..], &scales.shape[..]) {
                     ([rows, words], [r, groups]) if r == rows && *rows > 0 && *groups > 0 => {
-                        let (bits, row) = (words * 32, groups * GROUP);
+                        let (bits, row) = (words * 32, groups * group);
                         (bits.is_multiple_of(row)).then_some(bits / row)
                     }
                     _ => None,
@@ -327,14 +334,15 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
                 let bits = bits.filter(|b| (2..=8).contains(b) && scales.shape == biases.shape);
                 let Some(bits) = bits else {
                     return Err(format!(
-                        "`{}` does not hold numbers of 2 to 8 bits in groups of {GROUP}. Use the \
+                        "`{}` does not hold numbers of 2 to 8 bits in groups of {group}. Use the \
                          original model that it was made from",
                         t.name
                     ));
                 };
-                t.shape = vec![scales.shape[0], scales.shape[1] * GROUP];
+                t.shape = vec![scales.shape[0], scales.shape[1] * group];
                 Packed::Mlx {
                     bits,
+                    group,
                     scales,
                     biases,
                 }
@@ -570,6 +578,7 @@ pub(crate) fn rows<R: Read + Seek>(
         }
         Packed::Mlx {
             bits,
+            group,
             scales,
             biases,
         } => {
@@ -578,7 +587,7 @@ pub(crate) fn rows<R: Read + Seek>(
             let scale = st.read_range(scales, place.clone())?;
             let bias = st.read_range(biases, place)?;
             // A group takes whole bytes, the first number the lowest bits.
-            let size = GROUP / 8 * bits;
+            let size = group / 8 * bits;
             let bytes = st.part(t, rows.start * groups * size..rows.end * groups * size)?;
             let mut out = Vec::with_capacity(rows.len() * cols);
             for ((group, s), b) in bytes.chunks_exact(size).zip(&scale).zip(&bias) {

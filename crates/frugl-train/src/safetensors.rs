@@ -712,18 +712,13 @@ pub struct Out<'a> {
 pub type Values<'a> = Box<dyn Fn() -> std::io::Result<Cow<'a, [f32]>> + 'a>;
 
 /// Writes the start of a safetensors file with `metadata` to `w`: all of it
-/// but the values of `tensors`, given by name and shape, which must follow
-/// in that order as `dtype`, which is f32 or bf16.
+/// but the values of `tensors`, given by name, shape and the name of their
+/// type, of 32 or 16 bits, which must follow in that order.
 pub(crate) fn write_head<'a>(
     w: &mut impl Write,
     metadata: &[(&str, &str)],
-    dtype: DType,
-    tensors: impl Iterator<Item = (&'a str, &'a [usize])>,
+    tensors: impl Iterator<Item = (&'a str, &'a [usize], &'a str)>,
 ) -> std::io::Result<()> {
-    let of = match dtype {
-        DType::BF16 => "BF16",
-        _ => "F32",
-    };
     let mut head = String::from("{");
     if !metadata.is_empty() {
         head += &format!("{}:{{", quote(METADATA));
@@ -735,8 +730,9 @@ pub(crate) fn write_head<'a>(
         head += "},";
     }
     let mut at = 0;
-    for (name, shape) in tensors {
-        let end = at + dtype.size() * shape.iter().product::<usize>();
+    for (name, shape, of) in tensors {
+        let size = if of.ends_with("16") { 2 } else { 4 };
+        let end = at + size * shape.iter().product::<usize>();
         let shape: Vec<String> = shape.iter().map(usize::to_string).collect();
         head += &format!(
             "{}:{{\"dtype\":\"{of}\",\"shape\":[{}],\"data_offsets\":[{at},{end}]}},",
@@ -774,8 +770,12 @@ pub(crate) fn write_as(
     dtype: DType,
     tensors: &[Out],
 ) -> std::io::Result<()> {
-    let heads = tensors.iter().map(|t| (&t.name[..], &t.shape[..]));
-    write_head(w, metadata, dtype, heads)?;
+    let of = match dtype {
+        DType::BF16 => "BF16",
+        _ => "F32",
+    };
+    let heads = tensors.iter().map(|t| (&t.name[..], &t.shape[..], of));
+    write_head(w, metadata, heads)?;
     let mut buf = Vec::with_capacity(1 << 16);
     for t in tensors {
         let data = (t.data)()?;

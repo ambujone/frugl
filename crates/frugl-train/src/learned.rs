@@ -417,7 +417,7 @@ impl Trainer {
             .filter(|(p, _)| learned.params.contains(&p.name))
             .collect();
         let heads = (kept.iter())
-            .flat_map(|(_, (names, shape))| names.iter().map(|n| (n.as_str(), shape.as_slice())));
+            .flat_map(|(_, (names, shape))| names.iter().map(|n| (&n[..], &shape[..], "F32")));
         let vocab = self.vocab_meta();
         let step = step.to_string();
         let mut meta = vec![("format", "pt"), (STEP_KEY, step.as_str())];
@@ -427,7 +427,7 @@ impl Trainer {
         meta.extend(scales.as_deref().map(|s| (SCALE_KEY, s)));
         let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
         write_file(path, |file| {
-            write_head(file, &meta, DType::F32, heads).map_err(io)?;
+            write_head(file, &meta, heads).map_err(io)?;
             // The tensors of a param follow each other, in the order of its
             // values.
             let params = kept.iter().map(|(p, _)| (&p.name[..], &p.ty.shape[..]));

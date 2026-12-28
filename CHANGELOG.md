@@ -4,6 +4,7 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Fine-tune the ternary models of PrismML from the file that you chat with: `frugl new Ternary-Bonsai-2.5-27B-Q2_0.gguf --chat --lora 16` reads Q2_0, PQ2_0 and PTQ1_0. The 27B stays ternary and a LoRA step of 1,024 tokens plans in 7.5 GiB on an NVIDIA GPU.
 - Train LoRA on weights of three values as they are, in 2.125 bits each: write `store ternary for frozen;`. The C and CUDA steps read them without rounding.
 - Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
 - Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.

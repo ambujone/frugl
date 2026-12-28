@@ -272,6 +272,7 @@ fn rounding(kind: Stored) -> f64 {
         Q4_0 | Q4_1 | Q4K | Iq4Nl | Iq4Xs => 0.25,
         Q3K => 0.4,
         Q2K => 0.7,
+        Q2_0 | Pq2_0 | Ptq1_0 => unreachable!("`Places::new` refuses them"),
     }
 }
 
@@ -501,6 +502,13 @@ const MORE: [(&str, &str); 7] = [
 impl Places {
     fn new(h: &Head, base: &Path) -> Result<Places, String> {
         let arch = h.get("general.architecture")?.as_str().unwrap_or_default();
+        if h.tensors.values().any(|t| t.kind.ternary()) {
+            return Err(
+                "it holds ternary weights, which cannot take up an adapter. Give llama.cpp the \
+                 adapter with --lora"
+                    .into(),
+            );
+        }
         let path = base.join("config.json");
         let at = |e: String| format!("{}: {e}", path.display());
         let bytes = std::fs::read(&path).map_err(|e| at(io_message(&e)))?;
