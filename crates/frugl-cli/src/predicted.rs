@@ -206,34 +206,17 @@ pub fn prune(g: &mut Graph) {
                 .for_each(|a| needed[a.index()] = true);
         }
     }
-    let read = |leaf: &dyn Fn(&Op) -> Option<u32>, n: usize| {
-        let mut read = vec![false; n];
-        let ops = g.nodes.iter().zip(&needed).filter(|(_, needed)| **needed);
-        ops.filter_map(|(n, _)| leaf(&n.op))
-            .for_each(|i| read[i as usize] = true);
-        read
-    };
-    let params = read(
-        &|op| match op {
-            Op::Param(i) => Some(*i),
-            _ => None,
-        },
-        g.params.len(),
-    );
-    let inputs = read(
-        &|op| match op {
-            Op::Input(i) => Some(*i),
-            _ => None,
-        },
-        g.inputs.len(),
-    );
-    let scalars = read(
-        &|op| match op {
-            Op::Scalar(i) => Some(*i),
-            _ => None,
-        },
-        g.scalars.len(),
-    );
+    let mut params = vec![false; g.params.len()];
+    let mut inputs = vec![false; g.inputs.len()];
+    let mut scalars = vec![false; g.scalars.len()];
+    for (n, _) in g.nodes.iter().zip(&needed).filter(|n| *n.1) {
+        match n.op {
+            Op::Param(i) => params[i as usize] = true,
+            Op::Input(i) => inputs[i as usize] = true,
+            Op::Scalar(i) => scalars[i as usize] = true,
+            _ => {}
+        }
+    }
     let places = |kept: &[bool]| -> Vec<u32> {
         let mut n = 0;
         let place = |&k: &bool| {
