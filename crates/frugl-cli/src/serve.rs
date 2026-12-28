@@ -6331,8 +6331,9 @@ mod tests {
     }
 
     /// What does not change from one server to another in a response: all but
-    /// the ids, the times and the tokens that the cache held.
+    /// the ids, the times, the pings and the tokens that the cache held.
     fn said(out: &str) -> String {
+        let out = out.replace(&Api::OpenAi.ping(false), "");
         let mut said = String::new();
         for part in out.split_inclusive(['"', ',', '}']) {
             let id = part.starts_with("chatcmpl-") || part.starts_with("call_");
