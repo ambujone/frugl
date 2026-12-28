@@ -3,7 +3,7 @@
 //! what each part of a layer adds and the logits. The other parts are those
 //! of [`super::program`].
 
-use super::refused;
+use super::gemma3::positive;
 use crate::json::Json;
 
 /// The multipliers of a config, which are 1 where it gives none, as in
@@ -20,11 +20,7 @@ pub(super) struct Multipliers {
 }
 
 pub(super) fn read(j: &Json) -> Result<Multipliers, String> {
-    let get = |name: &str| match j.get(name) {
-        None => Ok(1.0),
-        Some(v) => (v.as_f64().filter(|x| x.is_finite() && *x > 0.0))
-            .ok_or_else(|| refused(name, "is not a number above 0")),
-    };
+    let get = |name: &str| positive(j, "", name, 1.0);
     Ok(Multipliers {
         embedding: get("embedding_multiplier")?,
         attention: get("attention_multiplier")?,

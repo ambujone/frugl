@@ -750,7 +750,12 @@ fn text_program(config: &Json, o: &NewOptions) -> Result<String, String> {
         return program(config, o);
     }
     let c = read(config)?;
-    check_window(c.window, o.context)?;
+    // A window as long as the context changes nothing: every query sees every
+    // earlier key either way.
+    if let Some(w) = c.window.filter(|&w| w < o.context as u64) {
+        let why = format!("is {w}, shorter than the context of {} tokens", o.context);
+        return Err(refused("sliding_window", &why));
+    }
     match &c.mixture {
         Some(x) => mixture::program(&c, x, o),
         None => Ok(program(&c, o)),
@@ -879,18 +884,6 @@ pub fn hf_config_of(config: &[u8], src: &str) -> Result<Option<String>, String> 
     Ok(Some(j.tojson() + "\n"))
 }
 
-/// Refuses a context longer than the sliding window. One as long as the
-/// context changes nothing: every query sees every earlier key either way.
-fn check_window(window: Option<u64>, context: usize) -> Result<(), String> {
-    match window {
-        Some(w) if w < context as u64 => Err(refused(
-            "sliding_window",
-            &format!("is {w}, shorter than the context of {context} tokens"),
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// The positive whole number `v` of the config's field `name`. The limits are
 /// far above any model, so that one which is only too large for a computer
 /// is told so. The products of numbers within them fit in 64 bits.
@@ -990,13 +983,7 @@ fn read(j: &Json) -> Result<Config, String> {
                 .ok_or_else(|| format!("`{name}` is not a number")),
         }
     };
-    let flag = |name: &str| -> Result<bool, String> {
-        match j.get(name) {
-            None => Ok(false),
-            Some(Json::Bool(b)) => Ok(*b),
-            Some(_) => Err(format!("`{name}` is not true or false")),
-        }
-    };
+    let flag = |name: &str| gemma3::flag(j, name, false);
 
     let (vocab, hidden, layers, heads) = (
         count("vocab_size")?,
@@ -1160,9 +1147,7 @@ fn read(j: &Json) -> Result<Config, String> {
     if arch == Arch::Qwen2Moe && j.get("qkv_bias").is_some() && !flag("qkv_bias")? {
         return Err(refused("qkv_bias", "is false"));
     }
-    if flag("mlp_bias")? {
-        return Err(refused("mlp_bias", "is true"));
-    }
+    gemma3::fixed(j, "mlp_bias", false)?;
     if number(j, "attention_dropout")?.is_some_and(|p| p != 0.0) {
         return Err(refused("attention_dropout", "is not 0"));
     }
@@ -1206,9 +1191,7 @@ fn read(j: &Json) -> Result<Config, String> {
             if matches!(j.get("loop_loss_weights"), Some(w) if *w != Json::Arr(Vec::new())) {
                 return Err(refused("loop_loss_weights", "is not empty"));
             }
-            if flag("skip_loop_final_norm")? {
-                return Err(refused("skip_loop_final_norm", "is true"));
-            }
+            gemma3::fixed(j, "skip_loop_final_norm", false)?;
             count("num_loops")?
         }
         _ => 1,
@@ -1256,18 +1239,12 @@ fn read(j: &Json) -> Result<Config, String> {
 /// The fields of the `rope_type` llama3 scaling in `v`, the object of the
 /// config's `field`.
 fn llama3_rope(field: &str, v: &Json) -> Result<Llama3Rope, String> {
-    let get = |name: &str| -> Result<f64, String> {
-        let at = format!("{field}.{name}");
-        match v.get(name) {
-            None => Err(refused(
-                &format!("{field}.rope_type"),
-                &format!("is llama3 without `{name}`"),
-            )),
-            Some(x) => x
-                .as_f64()
-                .filter(|x| x.is_finite() && *x > 0.0)
-                .ok_or_else(|| refused(&at, "is not a number above 0")),
+    let get = |name: &str| {
+        if v.get(name).is_none() {
+            let why = format!("is llama3 without `{name}`");
+            return Err(refused(&format!("{field}.rope_type"), &why));
         }
+        gemma3::positive(v, &format!("{field}."), name, 0.0)
     };
     let r = Llama3Rope {
         factor: get("factor")?,
