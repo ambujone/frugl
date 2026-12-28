@@ -129,13 +129,17 @@ static inline float expf(float x)
 {
     int32_t k, h;
     float lo, y, r, hi, e;
-    x = x < -104.0f ? -104.0f : x > 89.0f ? 89.0f : x;
+    /* A product that underflows takes many times as long, so what a mask left
+     * out does not get that far. */
+    int none = x < -104.0f;
+    x = none ? 0.0f : x > 89.0f ? 89.0f : x;
     r = web_expf_parts(x, &k, &lo, &y);
     hi = 1.0f + r;
     e = (1.0f - hi) + r;
     h = k >> 1;
-    return (hi + (e + lo + y)) * web_float((uint32_t)(h + 127) << 23) *
-           web_float((uint32_t)(k - h + 127) << 23);
+    e = (hi + (e + lo + y)) * web_float((uint32_t)(h + 127) << 23) *
+        web_float((uint32_t)(k - h + 127) << 23);
+    return none ? 0.0f : e;
 }
 
 /* x is 2^k * m with m between sqrt(1/2) and sqrt(2), and ln(m) is
