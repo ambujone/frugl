@@ -39,9 +39,9 @@ use crate::sha256::Sha256;
 use crate::{fit, hub};
 use frugl_train::json::{Json, quote};
 use frugl_train::{
-    AgentRun, Choice, Context, Device, Draw, End, Feeds, Guide, Kv, Lead, Logits, Message, Picture,
-    Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall, Utf8, Widths,
-    check_numbers, log_softmax, message_of, tools_of,
+    AgentRun, Choice, Context, Device, Draw, End, Feed, Feeds, Guide, Kv, Lead, Logits, Message,
+    Picture, Pieces, Placed, Read, Rng, Role, RowLogits, Shape, Template, Tokenizer, ToolCall,
+    Utf8, Widths, check_numbers, log_softmax, message_of, tools_of,
 };
 use room::{Held, Room};
 use std::cell::Cell;
@@ -2767,6 +2767,12 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             eprintln!(
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
+        }
+        // The first call locks the experts in the computer's memory, copies the
+        // weights to the GPU and loads the kernels. That takes seconds, so it
+        // comes before the first request and not with it.
+        if fits.experts > 0 {
+            logits.logits(Feed::Window(&vec![0; fits.chunk.min(t.shape[1])], 0))?;
         }
         let many = match &rows {
             Some(r) => format!(", {} calls at once", r.rows()),

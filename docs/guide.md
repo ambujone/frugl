@@ -3502,6 +3502,9 @@ shorter. A context of 32768 or more gets larger chunks, up to 2048 tokens,
 if enough memory is left. So does any context of a model whose experts wait in
 the computer's memory, since each chunk copies and unpacks an expert only once.
 
+A model whose experts wait in the computer's memory is on the GPU before
+`frugl serve` prints its address, so the first request does not wait for that.
+
 Give a client the base URL `http://127.0.0.1:8080/v1` and any API key:
 
 ```python
