@@ -101,3 +101,26 @@ other models of one row by 12%, from the conversations that they kept.
 The bytes of the program and for each token of the tokenizer in the plan were measured
 on SLM4ALL-v1, sakthai, gemma-3-270m and Sico-GUI, so those four are not independent of
 the plan. The other six are.
+
+## With tools, agents and saved states
+
+Written on 2026-12-28 before the first measurement of the branch that has the memory of
+the server and the coding agents. A missed mark ends the claim. There is no second try
+with other settings.
+
+The models, their options, `--context 2048` and the four processor cores are those above.
+Each server runs for 10 minutes, up to three at once. The load has two more kinds of
+request: `agent`, a conversation of four turns with 20 tools whose schemas have lengths,
+patterns and lists, half of them to `/v1/responses`, and `held`, a question to
+`/v1/responses` that is a stream. After the load come the 64 callers with 30 MB and the 256
+that send nothing. Then 16 callers at once each send a schema that is made to take as much
+memory as it can.
+
+| Mark | Result |
+|---|---|
+| Servers that go on | 10 of 10 answer the next request after each flood |
+| Largest peak (`VmHWM`) | at most the printed plan, for all 10 |
+| Smallest peak | at least 0.60 times the plan, for all 10 |
+| A request that does not fit | a 4xx or 503 answer that says why |
+| `frugl serve --budget` of 0.5.15 | picks and refuses the same as before, `serve_keeps_the_budget_of_0_5_15` |
+| Agents and SDKs that install without an account | each finishes the ten tool calls 20 of 20 times, and each call fits its schema |
