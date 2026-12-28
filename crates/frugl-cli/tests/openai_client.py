@@ -146,12 +146,12 @@ def chat():
         raise AssertionError("no messages")
     except openai.BadRequestError as e:
         assert e.param == "messages" and "`messages` is empty" in e.message, e
-    form["json_schema"]["schema"] = {"type": "string", "minLength": 2}
+    form["json_schema"]["schema"] = {"type": "integer", "multipleOf": 3}
     try:
         ask(response_format=form)
         raise AssertionError("a rule that frugl does not know")
     except openai.BadRequestError as e:
-        assert e.param == "response_format" and "minLength" in e.message, e
+        assert e.param == "response_format" and "multipleOf" in e.message, e
 
 
 def tools():
