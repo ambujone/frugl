@@ -156,6 +156,7 @@ struct App {
 }
 
 /// What changes while the server runs.
+#[derive(Default)]
 struct State {
     /// The models of [`MODELS`] and then those that the user looked at. None
     /// is ever taken out, so a place in it stays right.
@@ -182,13 +183,7 @@ impl State {
     fn new() -> State {
         State {
             models: MODELS.iter().map(Offer::of).collect(),
-            pick: None,
-            good: None,
-            looked: None,
-            examples: None,
-            table: None,
-            run: None,
-            chat: None,
+            ..State::default()
         }
     }
 
@@ -279,6 +274,7 @@ fn name_of(id: &str) -> &str {
 
 /// Why the page cannot train a model, in words for the person who picked
 /// it.
+#[derive(Default)]
 struct Refusal {
     text: String,
     /// Whether its license has to be accepted on Hugging Face first.
@@ -293,9 +289,7 @@ impl Refusal {
     fn new(text: String) -> Refusal {
         Refusal {
             text,
-            locked: false,
-            missing: false,
-            base: None,
+            ..Refusal::default()
         }
     }
 }

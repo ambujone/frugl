@@ -16,6 +16,7 @@ use std::collections::HashSet;
 const NAME: usize = 60;
 
 /// A row of the file.
+#[derive(Default)]
 pub struct Row {
     /// The line of the file that it starts on.
     pub line: usize,
@@ -44,10 +45,7 @@ impl Row {
             key: one_line(&question),
             question,
             answer,
-            chat: None,
-            tools: false,
-            offered: String::new(),
-            picture: 0,
+            ..Row::default()
         }
     }
 
@@ -67,6 +65,7 @@ impl Row {
 }
 
 /// What the file has.
+#[derive(Default)]
 pub struct Found {
     pub rows: Vec<Row>,
     pub bad: Vec<Bad>,
@@ -84,6 +83,7 @@ pub struct Found {
 }
 
 /// Named columns and the rows with a value for each.
+#[derive(Default)]
 struct Table {
     names: Vec<String>,
     rows: Vec<(usize, Vec<Json>)>,
@@ -363,15 +363,12 @@ fn chats(
     Ok(Found {
         rows,
         bad,
-        over: Over::new(),
         from: match lost {
             true => "conversations without their system messages, which --job answers keeps".into(),
             false => "conversations".into(),
         },
         system,
-        fields: Vec::new(),
-        others: false,
-        pictures: false,
+        ..Found::default()
     })
 }
 
@@ -444,11 +441,7 @@ fn objects(o: &Options, lines: Vec<(usize, String, Json)>) -> Result<Table, Stri
     Ok(Table {
         names,
         rows,
-        sep: None,
-        says_sep: false,
-        over: Over::new(),
-        sheet: None,
-        names_at: None,
+        ..Table::default()
     })
 }
 
@@ -909,12 +902,8 @@ pub fn lines(text: &str) -> Option<Found> {
     Some(Found {
         rows,
         bad,
-        over: Over::new(),
         from: format!("a question and its answer on each line with {sep:?} between them"),
-        system: None,
-        fields: Vec::new(),
-        others: false,
-        pictures: false,
+        ..Found::default()
     })
 }
 
