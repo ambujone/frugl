@@ -274,17 +274,6 @@ fn of_full_layers(j: &Json, full: &[bool], local: [u64; 2]) -> Result<Option<[u6
     Ok(Some(global))
 }
 
-/// A run of layers of one kind that the program writes one loop for.
-struct Run {
-    full: bool,
-    /// The first layer and the one after the last.
-    layers: [usize; 2],
-    /// Whether they read the keys and values of an earlier layer.
-    shared: bool,
-    /// Whether later layers read the keys and values of this one layer.
-    read: bool,
-}
-
 impl Config {
     /// How many layers there are of the sizes of each param: all, those
     /// with a sliding window and with full attention, then those of the two
@@ -380,27 +369,6 @@ impl Config {
     fn source(&self, full: bool) -> usize {
         let own = &self.full[..self.shared];
         own.iter().rposition(|&f| f == full).expect("read checks")
-    }
-
-    fn runs(&self) -> Vec<Run> {
-        let shares = self.shared < self.full.len();
-        let read = |l| shares && (l == self.source(false) || l == self.source(true));
-        let kind = |l| (self.full[l], l >= self.shared, read(l));
-        let mut runs = Vec::new();
-        let mut l = 0;
-        while l < self.full.len() {
-            let (full, shared, read) = kind(l);
-            let same = (l..self.full.len()).take_while(|&i| kind(i) == (full, shared, read));
-            let end = if read { l + 1 } else { l + same.count() };
-            runs.push(Run {
-                full,
-                layers: [l, end],
-                shared,
-                read,
-            });
-            l = end;
-        }
-        runs
     }
 
     /// The layers below `end` with full attention, or the others, as a list
@@ -839,32 +807,40 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
     if c.side > 0 {
         s += "  let e = own_inputs(m, idx, x);\n";
     }
-    // One loop for each run of layers of one kind.
-    for run in c.runs() {
-        let [a, b] = run.layers;
-        let pre = if run.full { "full_" } else { "" };
+    // One loop for each run of layers of one kind: with full attention or not,
+    // whether they read the keys and values of an earlier layer and whether
+    // later layers read those of this one.
+    let shares = c.shared < c.full.len();
+    let read = |l| shares && (l == c.source(false) || l == c.source(true));
+    let kind = |l: usize| (c.full[l], l >= c.shared, read(l));
+    let kinds: Vec<_> = (0..c.full.len()).map(kind).collect();
+    let mut a = 0;
+    for run in kinds.chunk_by(|x, y| x == y) {
+        let (full, shared, read) = run[0];
+        let b = a + run.len();
+        let pre = if full { "full_" } else { "" };
         let turn = format!("{pre}ct, {pre}st");
-        let others = c.full[..a].iter().filter(|&&f| f != run.full).count();
+        let others = c.full[..a].iter().filter(|&&f| f != full).count();
         let number = |l: &str, before: usize| match before {
             0 => l.to_string(),
             n => format!("{l} - {n}"),
         };
         // A layer that later ones read stands alone.
-        let (l, i) = match run.read {
+        let (l, i) = match read {
             true => (a.to_string(), (a - others).to_string()),
             false => ("l".to_string(), number("l", others)),
         };
-        let mlp = match run.shared && c.wide() {
+        let mlp = match shared && c.wide() {
             true => format!("wide_mlp(m, x, {l}, {})", number(&l, c.shared)),
             false => format!("mlp(m, x, {l}, {l})"),
         };
-        let joined = c.joined && run.full && !run.shared;
+        let joined = c.joined && full && !shared;
         let from = if joined { "kv" } else { "h" };
         let (keys, values) = (
             format!("{pre}keys(m, {from}, {i}, {turn})"),
             format!("{pre}values(m, {from}, {i})"),
         );
-        let kv = match run.shared || run.read {
+        let kv = match shared || read {
             true => format!("{pre}k, {pre}v"),
             false => format!("{keys}, {values}"),
         };
@@ -872,7 +848,7 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
         if joined {
             lines.push(format!("let kv = full_kv(m, h, {i});"));
         }
-        if run.read {
+        if read {
             lines.push(format!("let {pre}k = {keys};"));
             lines.push(format!("let {pre}v = {values};"));
         }
@@ -883,7 +859,7 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
             0 => format!("x = {mlp} * m.layer_scale[{l}];"),
             _ => format!("x = finish(m, {mlp}, e, {l});"),
         });
-        if run.read {
+        if read {
             s += &format!("  // Layer {a}, whose keys and values later layers read too.\n");
             lines.iter().for_each(|line| s += &format!("  {line}\n"));
         } else {
@@ -891,6 +867,7 @@ fn forward(m: Gemma4, idx: i32[B, T]) -> f32[B, T, V] {{
             lines.iter().for_each(|line| s += &format!("    {line}\n"));
             s += "  }\n";
         }
+        a = b;
     }
     let head = if c.tied { "wte" } else { "lm_head" };
     let logits = format!("rmsnorm(x, m.norm_w) @ m.{head}.T");
