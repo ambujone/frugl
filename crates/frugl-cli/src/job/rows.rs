@@ -552,8 +552,9 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
     // The columns that the model reads or writes decide on nothing.
     let mut used = vec![text];
     used.extend(&labels[1..]);
+    let sorts = matches!(o.job, Job::Labels | Job::Fields);
     let says = |c: &Json| cell(c).unwrap_or_else(|| c.tojson());
-    let decided = decided::decisions(&table.names, &table.rows, &used, labels[0], says);
+    let decided = decided::decisions(&table.names, &table.rows, &used, (labels[0], sorts), says);
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
         let mut problem = |what: String| bad.push(Bad { line: *line, what });

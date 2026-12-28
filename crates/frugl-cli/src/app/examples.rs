@@ -6,6 +6,7 @@ use crate::datafile::{
 };
 use crate::decided::{Decided, decisions};
 use crate::job::{lines, rows_on};
+use crate::right::are_labels;
 use crate::table::{self, Stop, Table};
 use frugl_train::{Conversation, Message, Role, last_learned};
 use std::collections::HashSet;
@@ -324,7 +325,7 @@ impl Picked {
         };
         let (asked, given) = (names(question), names(&[answer]));
         let table = &self.table;
-        let decided = decisions(&table.names, &table.rows, question, answer, String::clone);
+        let decided = decided_by(table, question, answer);
         let (mut rows, mut refused) = (Vec::new(), Vec::new());
         let (mut unasked, mut open) = (Vec::new(), Vec::new());
         for (line, cells) in &table.rows {
@@ -383,6 +384,13 @@ fn with(at: &[usize]) -> String {
     format!("{} row{s} ({}) {has}", at.len(), lines(at))
 }
 
+/// Which rows of `table` have an accepted answer in the column `answer`.
+fn decided_by(table: &Table, question: &[usize], answer: usize) -> Decided {
+    let answers: Vec<&str> = table.rows.iter().map(|r| &r.1[answer][..]).collect();
+    let kind = (answer, are_labels(&answers));
+    decisions(&table.names, &table.rows, question, kind, String::clone)
+}
+
 /// The rows of the CSV file `text` as conversations that start with the
 /// system message `system`, and whether the first line names the columns.
 /// Otherwise it is a row as well. With `accepted` it leaves out the answers that a
@@ -417,13 +425,7 @@ pub fn asked(
         bad.extend(table.above.iter().map(half));
     }
     let decided = match accepted {
-        true => decisions(
-            &table.names,
-            &table.rows,
-            &[question],
-            answer,
-            String::clone,
-        ),
+        true => decided_by(&table, &[question], answer),
         false => Decided::No,
     };
     let (mut rows, mut refused) = (Vec::new(), Vec::new());
@@ -446,15 +448,20 @@ pub fn asked(
     }
     let left = match &decided {
         Decided::By { column, .. } if !refused.is_empty() => Some(format!(
-            "{} that {:?} does not accept",
+            "{} that {:?} does not accept, so the score leaves them out",
             rows_on(&refused),
+            table.names[*column]
+        )),
+        Decided::Maybe { column, .. } => Some(format!(
+            "a column {:?} that may say which answers are good, but every row is asked. To ask the \
+             good ones only, name that column \"accepted\" and write yes or no in each row",
             table.names[*column]
         )),
         _ => None,
     };
     match (bad.is_empty(), rows.is_empty(), left) {
         (false, ..) => Err(first_few(bad)),
-        (_, true, Some(left)) => Err(vec![format!("it has only {left}, so no answer is right")]),
+        (_, true, Some(_)) => Err(vec!["it has only answers that were refused".into()]),
         (_, true, None) => Err(vec!["no row has a question and its answer".into()]),
         (.., left) => Ok((rows, named, left)),
     }
@@ -1067,10 +1074,21 @@ mod tests {
         let (rows, _, left) = asked(text, None, true).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].messages[1].content, "a1");
-        let said = "2 rows (lines 3 and 4) that \"accepted\" does not accept";
-        assert_eq!(left.unwrap(), said);
+        let said = "2 rows (lines 3 and 4) that \"accepted\" does not accept, ";
+        assert!(left.unwrap().starts_with(said));
+        let doubt = asked(&text.replace("yes", "maybe"), None, true).unwrap();
+        assert_eq!(doubt.0.len(), 3);
+        assert!(
+            doubt
+                .2
+                .unwrap()
+                .starts_with("a column \"accepted\" that may say")
+        );
         assert_eq!(asked(text, None, false).unwrap().0.len(), 3);
         let none = asked(&text.replace("yes", "no"), None, true).unwrap_err();
-        assert!(none[0].contains("so no answer is right"), "{none:?}");
+        assert!(
+            none[0].contains("only answers that were refused"),
+            "{none:?}"
+        );
     }
 }
