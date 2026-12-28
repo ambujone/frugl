@@ -5,7 +5,7 @@ use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_image_tokens,
-    parse_matmul, step_name,
+    parse_matmul, positive, step_name,
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
@@ -62,10 +62,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             continue;
         }
         match a.as_str() {
-            "--steps" => match num("--steps", rest.next())? {
-                0 => return Err("--steps must be a positive integer".into()),
-                n => steps = Some(n),
-            },
+            "--steps" => steps = Some(positive("--steps", rest.next())?),
             "--warmup" => warmup = num("--warmup", rest.next())?,
             "--check-step" => match num("--check-step", rest.next())? {
                 0 => return Err("--check-step needs the number of a step, from 1".into()),

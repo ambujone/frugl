@@ -11,7 +11,7 @@
 use super::Progress;
 use crate::chat::ChatModel;
 use crate::help::unknown_option;
-use crate::options::{Common, check_output, check_writable, num};
+use crate::options::{Common, check_output, check_writable, positive};
 use crate::sample::{SAMPLE_ROWS, open_params, with_logits, with_row_logits};
 use crate::{file_error, hub};
 use frugl_train::json::Json;
@@ -394,14 +394,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--choices" => file = Some(Path::new(rest.next().ok_or("--choices needs a file")?)),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
-            "--context" => match num("--context", rest.next())? {
-                0 => return Err("--context must be a positive integer".into()),
-                n => context = Some(n as usize),
-            },
-            "--limit" => match num("--limit", rest.next())? {
-                0 => return Err("--limit must be a positive integer".into()),
-                n => limit = Some(n as usize),
-            },
+            "--context" => context = Some(positive("--context", rest.next())? as usize),
+            "--limit" => limit = Some(positive("--limit", rest.next())? as usize),
             "--temperature" | "--prompt" | "--data" => return Err(unknown_option("score", a)),
             _ if o.parse(a, &mut rest)? => {}
             _ => return Err(unknown_option("score", a)),

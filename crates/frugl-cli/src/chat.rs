@@ -2,7 +2,7 @@
 
 use crate::fit::Budget;
 use crate::help::unknown_option;
-use crate::options::{Backend, Common, num, parse_image_tokens};
+use crate::options::{Backend, Common, parse_image_tokens, positive};
 use crate::program::program_dir;
 use crate::sample::{open_params, with_logits};
 use crate::{file_error, first_lines, hub, kinds, partner, pictures, predict, serve};
@@ -31,20 +31,14 @@ pub fn chat(path: &str, args: &[String]) -> Result<(), String> {
             continue;
         }
         match a.as_str() {
-            "--tokens" => match num("--tokens", rest.next())? {
-                0 => return Err("--tokens must be a positive integer".into()),
-                n => tokens = n as usize,
-            },
+            "--tokens" => tokens = positive("--tokens", rest.next())? as usize,
             "--image" => {
                 let file = Path::new(rest.next().ok_or("--image needs a file")?);
                 images.push((file, pictures::read(file)?));
             }
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.clone()),
-            "--context" => match num("--context", rest.next())? {
-                0 => return Err("--context must be a positive integer".into()),
-                n => context = Some(n as usize),
-            },
+            "--context" => context = Some(positive("--context", rest.next())? as usize),
             _ => return Err(unknown_option("chat", a)),
         }
     }

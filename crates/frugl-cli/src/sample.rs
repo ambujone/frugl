@@ -3,7 +3,7 @@
 use crate::file_error;
 use crate::help::unknown_option;
 use crate::job::lines;
-use crate::options::{Backend, Common, check_output, num};
+use crate::options::{Backend, Common, check_output, num, positive};
 use crate::train::missing_line;
 use frugl_front::Module;
 use frugl_interp::Env;
@@ -21,15 +21,9 @@ pub fn sample(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), 
         match a.as_str() {
             "--tokens" => tokens = num("--tokens", rest.next())? as usize,
             "--prompt" => prompts.push(rest.next().ok_or("--prompt needs text")?.as_str()),
-            "--rows" => match num("--rows", rest.next())? {
-                0 => return Err("--rows must be a positive integer".into()),
-                n => rows = Some(n as usize),
-            },
+            "--rows" => rows = Some(positive("--rows", rest.next())? as usize),
             "--prompts" => file = Some(Path::new(rest.next().ok_or("--prompts needs a file")?)),
-            "--samples" => match num("--samples", rest.next())? {
-                0 => return Err("--samples must be a positive integer".into()),
-                n => samples = Some(n as usize),
-            },
+            "--samples" => samples = Some(positive("--samples", rest.next())? as usize),
             "--system" => system = Some(rest.next().ok_or("--system needs text")?.as_str()),
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             _ if o.parse(a, &mut rest)? => {}

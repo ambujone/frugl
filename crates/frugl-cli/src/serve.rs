@@ -32,7 +32,7 @@ use crate::help::unknown_option;
 use crate::http::{
     Foreign, HttpError, Request, accept_each, read_request_if, read_rest, respond, unescaped,
 };
-use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens};
+use crate::options::{Backend, Common, num, parse_budget, parse_image_tokens, positive};
 use crate::pictures::{self, Eyes};
 use crate::sample::{interp_env, open_params};
 use crate::sha256::Sha256;
@@ -2642,10 +2642,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 let v = rest.next().ok_or("--port needs a number")?;
                 port = v.parse().map_err(|_| format!("bad --port `{v}`"))?;
             }
-            "--context" => match num("--context", rest.next())? {
-                0 => return Err("--context must be a positive integer".into()),
-                n => context = Some(n as usize),
-            },
+            "--context" => context = Some(positive("--context", rest.next())? as usize),
             "--image-tokens" => image_tokens = parse_image_tokens(rest.next())?,
             "--memory" | "--budget" => {
                 let alone = a == "--budget";
@@ -2662,10 +2659,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 let given = fit::Budget::given(parse_budget(a, rest.next())?);
                 budget = Some(fit::Budget { alone, ..given });
             }
-            "--rows" => match num("--rows", rest.next())? {
-                0 => return Err("--rows must be a positive integer".into()),
-                n => rows = Some(n as usize),
-            },
+            "--rows" => rows = Some(positive("--rows", rest.next())? as usize),
             "--stop-with-stdin" => with_stdin = true,
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
             "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
