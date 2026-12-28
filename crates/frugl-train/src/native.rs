@@ -4662,6 +4662,34 @@ fn select(gpu: Option<(DeviceFn, c_int)>) -> Result<(), String> {
 /// runs on its GPU, also when they are dropped and free its memory.
 struct Others<'a>(Vec<Replica<'a>>);
 
+impl<'a> Others<'a> {
+    /// Runs the update `own` of the first device and `theirs` on each other
+    /// one at the same time, and returns the loss of the first.
+    fn update(
+        &mut self,
+        own: impl FnOnce() -> Result<f64, String>,
+        theirs: impl Fn(&mut Replica<'a>) -> Result<f64, String> + Copy + Send,
+    ) -> Result<f64, (usize, String)> {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = (self.0.iter_mut())
+                .map(|o| {
+                    s.spawn(move || {
+                        select(o.gpu)?;
+                        theirs(o)
+                    })
+                })
+                .collect();
+            let own = own();
+            let got: Vec<_> = jobs.into_iter().map(joined).collect();
+            let loss = own.map_err(|e| (0, e))?;
+            for (i, other) in got.into_iter().enumerate() {
+                other.map_err(|e| (0, on_device(i + 1, e)))?;
+            }
+            Ok(loss)
+        })
+    }
+}
+
 impl Drop for Others<'_> {
     fn drop(&mut self) {
         std::thread::scope(|s| {
@@ -4809,28 +4837,10 @@ impl Native<'_> {
             u.run(&[])
         };
         let updated = Instant::now();
-        let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
-            let jobs: Vec<_> = (others.0.iter_mut())
-                .map(|o| {
-                    s.spawn(move || {
-                        select(o.gpu)?;
-                        update_on(&mut o.step, &mut o.update)
-                    })
-                })
-                .collect();
-            let own = update_on(step, update);
-            std::iter::once(own)
-                .chain(jobs.into_iter().map(joined))
-                .collect()
-        });
-        let mut got = got.into_iter();
-        let loss = got
-            .next()
-            .expect("the first device updates")
-            .map_err(|e| (0, e))?;
-        for (i, other) in got.enumerate() {
-            other.map_err(|e| (0, on_device(i + 1, e)))?;
-        }
+        let loss = others.update(
+            || update_on(step, update),
+            |o| update_on(&mut o.step, &mut o.update),
+        )?;
         (time.update, time.all) = (updated.elapsed(), start.elapsed());
         Ok((losses, loss, time))
     }
@@ -5003,28 +5013,7 @@ impl Native<'_> {
             u.set(MICRO, micro);
             u.run(&[])
         };
-        let got: Vec<Result<f64, String>> = std::thread::scope(|s| {
-            let jobs: Vec<_> = (others.0.iter_mut())
-                .map(|o| {
-                    s.spawn(move || {
-                        select(o.gpu)?;
-                        update_on(&mut o.update)
-                    })
-                })
-                .collect();
-            let own = update_on(update);
-            std::iter::once(own)
-                .chain(jobs.into_iter().map(joined))
-                .collect()
-        });
-        let mut got = got.into_iter();
-        let loss = got
-            .next()
-            .expect("the first device updates")
-            .map_err(|e| (0, e))?;
-        for (i, other) in got.enumerate() {
-            other.map_err(|e| (0, on_device(i + 1, e)))?;
-        }
+        let loss = others.update(|| update_on(update), |o| update_on(&mut o.update))?;
         let time = Exchange {
             compute: ran,
             sum: added,
