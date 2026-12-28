@@ -1935,25 +1935,19 @@ fn score_text(
         false => None,
     };
     let more = saved_command("sample", files.program, opts.load, o);
+    let before = untrained.map_or(String::new(), |l| format!("before training: {l:.4}\n"));
     if let Some(n) = t.draft {
         // A table of pairs guesses only the next letter.
-        let mut s = format!(
+        return print(&format!(
             "loss {trained:.4} on {}, lower is better: that of the next letter and that of \
-             guessing {n} letters at once, added\n",
+             guessing {n} letters at once, added\n{before}more text: {more}\n",
             test.display()
-        );
-        if let Some(loss) = untrained {
-            s += &format!("before training: {loss:.4}\n");
-        }
-        return print(&(s + &format!("more text: {more}\n")));
+        ));
     }
     let mut s = format!(
-        "loss {trained:.4} on {}, lower is better\ntable of letter pairs: {pairs:.4}\n",
+        "loss {trained:.4} on {}, lower is better\ntable of letter pairs: {pairs:.4}\n{before}",
         test.display()
     );
-    if let Some(loss) = untrained {
-        s += &format!("before training: {loss:.4}\n");
-    }
     s += &format!(
         "The table guesses each letter from the one before it, as often as they come together in \
          {} (each pair counted once more).\n",

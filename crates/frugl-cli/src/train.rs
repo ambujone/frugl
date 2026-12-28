@@ -1436,19 +1436,13 @@ fn train_with(
         (n, d) => format!(", {n} batches for each step on {d} GPUs"),
     };
     let data = match (&t.sources[0].1, &t.vocab) {
-        (frugl_train::Source::Chats(c), _) if c.paired => {
-            let (n, k) = c.rows.counts();
-            format!(
-                "{} preference pairs, {n} tokens with {k} in replies",
-                c.rows.len() / 2
-            )
-        }
         (frugl_train::Source::Chats(c), _) => {
             let (n, k) = c.rows.counts();
-            format!(
-                "{} conversations, {n} tokens with {k} in replies",
-                c.rows.len()
-            )
+            let (rows, what) = match c.paired {
+                true => (c.rows.len() / 2, "preference pairs"),
+                false => (c.rows.len(), "conversations"),
+            };
+            format!("{rows} {what}, {n} tokens with {k} in replies")
         }
         (frugl_train::Source::Lines(rows), _) => {
             let (n, k) = rows.counts();
