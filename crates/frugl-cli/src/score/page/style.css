@@ -12,7 +12,9 @@ section { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 24px
 .lead { font-size: 19px; }
 .card { background: var(--card); border-radius: 8px; padding: 14px 16px; margin: 0 0 12px; break-inside: avoid; }
 .card p:last-child { margin: 0; }
-.text { white-space: pre-wrap; unicode-bidi: plaintext; }
+.text { white-space: pre-wrap; }
+/* A text that turns the direction of writing does so only in itself. */
+.text, b, td, span { unicode-bidi: plaintext; }
 .bar { margin: 14px 0; break-inside: avoid; }
 .bar p { display: flex; justify-content: space-between; gap: 16px; margin: 0 0 4px; }
 .bar p span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
