@@ -1909,7 +1909,7 @@ fn score_text(
     t.eval = Some(eval);
     let compiled = match o.backend {
         Some(Backend::Interp) => None,
-        _ => Some(o.build(&t)?),
+        _ => Some(o.build(&t, None)?),
     };
     // A run of no steps that evaluates first.
     let loss = |params: Params| -> Result<f64, String> {
