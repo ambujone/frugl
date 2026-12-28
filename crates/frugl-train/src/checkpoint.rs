@@ -289,21 +289,8 @@ impl Start {
         self.states.is_some()
     }
 
-    /// The start that resumes `params` and `states`, for a step that
-    /// stores `int8` of its optimizer states in int8.
-    pub(crate) fn resume(params: Params, states: Params, int8: usize) -> Start {
-        Start {
-            params,
-            states: Some(states),
-            seed: None,
-            scales: vec![None; int8],
-            params_used: 0,
-            scale: None,
-        }
-    }
-
     /// The start of a run with `seed` from `params` and fresh optimizer
-    /// state, as for [`Start::resume`].
+    /// state, for a step that stores `int8` of its states in int8.
     pub(crate) fn from(params: Params, seed: u64, int8: usize) -> Start {
         Start {
             params,
@@ -1295,10 +1282,11 @@ impl Trainer {
     /// [`Trainer::restore`].
     pub(crate) fn resume_start(&self, ck: Resume) -> Result<Start, String> {
         self.same_data(&ck.vocab)?;
-        let start = Start::resume(ck.params, ck.states, self.stored.len());
         Ok(Start {
+            states: Some(ck.states),
+            seed: None,
             scale: ck.scale,
-            ..start
+            ..Start::from(ck.params, 0, self.stored.len())
         })
     }
 
