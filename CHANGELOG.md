@@ -7,6 +7,8 @@ User-visible changes in each release. A pull request that changes what users see
 - Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
 - Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
 - Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.
+- See which answers a person should check: `frugl app TABLE.csv` shows a finished table in your browser with those rows first. [examples/inbox](examples/inbox) turns a shared inbox into such a table.
+- Short texts train in shorter steps on Qwen 3.5 models too.
 
 ## 0.5.15 (2026-12-28)
 
