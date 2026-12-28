@@ -1068,10 +1068,7 @@ impl Small<'_> {
             let mut expect = Vec::new();
             for f in &self.feeds {
                 let outs = self.run(g, &mut env, f)?;
-                let outs = (outs.into_iter().zip(&g.outputs))
-                    .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
-                    .map(|(t, _)| t.data);
-                expect.push(outs.chain(persistent_values(g, &env)).collect::<Vec<_>>());
+                expect.push(kept(g, &env, outs));
             }
             let got = job
                 .join()
@@ -1132,14 +1129,7 @@ impl Small<'_> {
         let names = names(expect);
         for f in &self.feeds {
             let (x, y) = (self.run(got, &mut a, f)?, self.run(expect, &mut b, f)?);
-            let of = |g: &Graph, env: &Env<f32>, outs: Vec<Tensor<f32>>| -> Vec<Vec<f32>> {
-                (outs.into_iter().zip(&g.outputs))
-                    .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
-                    .map(|(t, _)| t.data)
-                    .chain(persistent_values(g, env))
-                    .collect()
-            };
-            let (x, y) = (of(got, &a, x), of(expect, &b, y));
+            let (x, y) = (kept(got, &a, x), kept(expect, &b, y));
             for ((name, x), y) in names.iter().zip(&x).zip(&y) {
                 self.same(name, x, y)?;
             }
@@ -1374,6 +1364,15 @@ fn names(g: &Graph) -> Vec<String> {
         Persistent::State(i) => g.states[i as usize].name.clone(),
     }))
     .collect()
+}
+
+/// The outputs `outs` of `g` in f32, then its params and states.
+fn kept(g: &Graph, env: &Env<f32>, outs: Vec<Tensor<f32>>) -> Vec<Vec<f32>> {
+    (outs.into_iter().zip(&g.outputs))
+        .filter(|(_, o)| g.ty(o.node).dtype == DType::F32)
+        .map(|(t, _)| t.data)
+        .chain(persistent_values(g, env))
+        .collect()
 }
 
 /// The values of the persistent tensors of `g` in `env`, in order.
