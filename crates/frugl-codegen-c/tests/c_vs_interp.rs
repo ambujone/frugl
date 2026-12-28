@@ -3967,16 +3967,28 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A model with only small kernels never starts the thread pool. Its first
-/// product still tells OpenBLAS to stay on one thread, or the library's own
+/// A model with only small kernels never starts the thread pool. OpenBLAS is
+/// still on one thread whenever a product calls it, or the library's own
 /// threads would take every core for products too small to split. This
-/// holds for f32, bf16 and quantized weights, with and without the pool.
+/// holds with and without the pool, also after a product of bf16 or
+/// quantized weights, which some processors compute without the library.
 #[test]
 fn a_small_product_keeps_openblas_on_one_thread() {
     const MAIN: &str = r#"
+/* Calls of the library go to the function below. */
+#define cblas_sgemm seen_sgemm
 #include "frugl_rt.h"
 int openblas_get_num_threads(void);
 void openblas_set_num_threads(int n);
+static int most;
+void seen_sgemm(int order, int ta, int tb, int m, int n, int k, float alpha, const float *a,
+                int lda, const float *b, int ldb, float beta, float *c, int ldc)
+{
+    int threads = openblas_get_num_threads();
+    (void)order, (void)ta, (void)tb, (void)m, (void)n, (void)k, (void)alpha, (void)a;
+    (void)lda, (void)b, (void)ldb, (void)beta, (void)c, (void)ldc;
+    most = threads > most ? threads : most;
+}
 static float a[1024], b[1024], c[1024];
 static uint16_t bh[1024], scale[1024];
 static uint8_t bq[1024];
@@ -3985,11 +3997,12 @@ int main(int argc, char **argv)
     /* More than one, also where the machine has one processor. */
     openblas_set_num_threads(4);
     switch (argv[argc - 1][0]) {
-    case 'f': frugl_sgemm(0, 0, 8, 8, 8, 1.0f, a, 8, b, 8, 0.0f, c, 8); break;
+    case 'f': break;
     case 'h': frugl_sgemm_bf16(0, 0, 16, 16, 16, 1.0f, a, 16, bh, 16, 0.0f, c, 16); break;
     default: frugl_sgemm_q(0, 0, 0, 32, 32, 32, 1.0f, a, 32, bq, scale, 32, 0.0f, c, 32);
     }
-    printf("%d\n", openblas_get_num_threads());
+    frugl_sgemm(0, 0, 8, 8, 8, 1.0f, a, 8, b, 8, 0.0f, c, 8);
+    printf("%d\n", most);
     return 0;
 }
 "#;
