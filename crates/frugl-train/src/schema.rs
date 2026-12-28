@@ -313,10 +313,6 @@ impl Automaton {
         Ok(Some(a))
     }
 
-    fn fits(&self) -> Result<(), String> {
-        self.takes(0)
-    }
-
     /// Says so if `more` states are too many.
     fn takes(&self, more: usize) -> Result<(), String> {
         let states = self.states.len().saturating_add(more);
@@ -803,7 +799,7 @@ impl Automaton {
         let end = self.state();
         for (way, within) in ways(schema, within)? {
             // A few `$ref`s can name a schema of any size.
-            self.fits()?;
+            self.takes(0)?;
             let at = self.way(from, &way, &within)?;
             self.skip(at, end);
         }
@@ -815,7 +811,7 @@ impl Automaton {
         match self.exact(from, way, within) {
             // What was built for the way leads to no end, so no reply goes
             // there.
-            Err(_) if within.unknown == Unknown::Open && self.fits().is_ok() => {
+            Err(_) if within.unknown == Unknown::Open && self.takes(0).is_ok() => {
                 self.open(from, OPEN_DEPTH)
             }
             r => r,

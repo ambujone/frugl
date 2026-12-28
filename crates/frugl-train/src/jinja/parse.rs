@@ -233,13 +233,6 @@ impl Parser {
         }
     }
 
-    fn need_name(&mut self, name: &str) -> Res<()> {
-        match self.eat_name(name) {
-            true => Ok(()),
-            false => self.expected(&format!("`{name}`")),
-        }
-    }
-
     fn need_tok(&mut self, tok: Tok, what: &str) -> Res<()> {
         if *self.tok() != tok {
             return self.expected(what);
@@ -450,7 +443,7 @@ impl Parser {
     fn for_(&mut self) -> Res<Stmt> {
         self.loops += 1;
         let target = self.targets(false)?;
-        self.need_name("in")?;
+        self.need_tok(Tok::Name("in".into()), "`in`")?;
         let items = self.tuple(false)?;
         let mut test = None;
         if self.eat_name("if") {
@@ -557,23 +550,18 @@ impl Parser {
     /// What `set`, `for` and `with` give a value to. Only `set` may name an
     /// attribute.
     fn targets(&mut self, attrs: bool) -> Res<Target> {
-        let mut items = Vec::new();
-        loop {
-            items.push(self.target(attrs)?);
-            if !self.eat(",") {
+        let first = self.target(attrs)?;
+        if !self.is(",") {
+            return Ok(first);
+        }
+        let mut items = vec![first];
+        while self.eat(",") {
+            if self.is_name("in") || self.is("=") || self.is(")") || *self.tok() == Tok::TagEnd {
                 break;
             }
-            if self.is_name("in") || self.is("=") || self.is(")") || *self.tok() == Tok::TagEnd {
-                return Ok(Target::Tuple(items));
-            }
+            items.push(self.target(attrs)?);
         }
-        Ok(match items.pop() {
-            Some(t) if items.is_empty() => t,
-            last => {
-                items.extend(last);
-                Target::Tuple(items)
-            }
-        })
+        Ok(Target::Tuple(items))
     }
 
     fn target(&mut self, attrs: bool) -> Res<Target> {
