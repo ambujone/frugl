@@ -132,10 +132,10 @@ one is the score to beat. If the answers are a few that come again it also print
 back a plain method gets right that only counts words. So you know before you train if you need a model.
 
 **Accepted and refused answers.** Your table may say which answers were good, with yes or no in a
-column `accepted`, `approved` or `rejected`, or with `approved` and `rejected` in a column `status`.
-Each job and `frugl app` then learn the accepted ones only and frugl says which rows it left out. A row that
-says `pending` is left out too. If frugl is not sure what a column means it learns every row and tells you
-what to write.
+column `accepted`, `approved` or `rejected`. `frugl new` and `frugl app` then learn the accepted ones only and
+say which rows they left out. A row that says `pending` is left out too. For answers that are texts a column
+`status` with `approved` and `rejected` does the same. For `fields` name those to learn with `--label`. If
+frugl is not sure what a column means it learns every row and tells you what to write.
 
 **The rows kept back.** About a tenth of the rows, from 20 to 200, go to
 `val.jsonl` for the score. Each row has the same chance, so labels with few rows are tested too. If you have fewer
