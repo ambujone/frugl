@@ -1,9 +1,7 @@
 //! Sampling with the KV-cache graphs of `Kv`, checked against running the
 //! whole forward graph for every token.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, have_metal, largest};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Op};
@@ -13,7 +11,6 @@ use frugl_train::{
     Batch, COptions, Device, Draw, Feed, Feeds, Kv, NewOptions, Replies, Rng, RunOptions, Sampled,
     Sampling, Saved, SavedData, Stop, TokenSampling, Trainer, Weights, hf_program, plan_sampling,
 };
-use tools::{have_cc, have_metal, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");

@@ -5,11 +5,8 @@
 //! below. They cover the exact GELU, the tied head, the param groups, the
 //! clipping and the learning rate schedule.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::{have_cc, largest};
 
 const NANOGPT: &str = include_str!("../../../examples/nanogpt/nanogpt.frugl");
 

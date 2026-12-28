@@ -1,16 +1,13 @@
 //! Batches of short rows run in steps for fewer tokens. They train as the
 //! program's own step does on the same batches, on every backend.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, have_metal, largest};
 use frugl_front::Module;
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::BufKind;
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
-use tools::{have_cc, have_metal, largest};
 
 /// The example of questions, small enough for the interpreter.
 const QUESTIONS: &str = include_str!("../../../examples/questions/questions.frugl");

@@ -10,6 +10,8 @@
 //! share. The test writes them under the names of both layouts of a
 //! multimodal model's file.
 
+use crate::common::{numbers, tensors, value};
+use crate::tools::largest;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
@@ -18,13 +20,6 @@ use frugl_train::{
 };
 use std::borrow::Cow;
 use std::path::Path;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
-mod common;
-use common::{numbers, tensors, value};
 
 const CONFIG: &str = include_str!("gemma3_multimodal_config.json");
 const GOLDEN: &str = include_str!("gemma3_multimodal_golden.json");

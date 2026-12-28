@@ -2,15 +2,12 @@
 //! each optimizer step train like one large batch, also when different
 //! numbers of targets count in them.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_autodiff::{ACCUM, LOSS_SUM};
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{Batch, COptions, Log, Run, RunOptions, Session, Trainer};
-use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

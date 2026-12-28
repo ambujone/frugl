@@ -7,22 +7,16 @@
 //! and sizes that all differ. The weights come from a
 //! formula that the script and this test share, so no weights file is kept.
 
+use crate::common::{numbers, tensors, value};
+use crate::tools;
+use crate::tools::largest;
+use crate::two;
 use frugl_train::json::Json;
 use frugl_train::{
     Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
     Weights, hf_program, write_tokens,
 };
 use std::path::PathBuf;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
-mod common;
-use common::{numbers, tensors, value};
-
-#[path = "common/two.rs"]
-mod two;
 
 const CONFIGS: &str = include_str!("nemotron_configs.json");
 const GOLDEN: [&str; 2] = [

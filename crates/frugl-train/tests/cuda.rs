@@ -9,9 +9,7 @@
 //! is built with `nvcc` and runs on the GPU. Tests pass with a note when
 //! there is no `cc`, unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_interp::Env;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
@@ -21,7 +19,6 @@ use frugl_train::{
     Sampling, Saved, SavedData, TokenSampling, Trainer, Weights, hf_program,
 };
 use std::sync::Arc;
-use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");

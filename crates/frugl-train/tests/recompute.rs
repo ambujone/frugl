@@ -1,13 +1,10 @@
 //! A step that recomputes forward values to fit a budget trains exactly
 //! like the step that keeps them, in the interpreter and in C.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_interp::Float;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const SHAKESPEARE: &str = include_str!("../../../examples/shakespeare/shakespeare.frugl");

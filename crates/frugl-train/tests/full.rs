@@ -3,14 +3,11 @@
 //! compiled as C agree bit for bit, and so does a run that stops and goes on.
 //! On a GPU the optimizer states and the gradients can wait in host memory.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::{BufKind, Target};
 use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

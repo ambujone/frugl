@@ -4,12 +4,8 @@
 //! that does none of this.
 #![cfg(unix)]
 
-#[path = "common/chatml.rs"]
-mod chatml;
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-use chatml::tokenizer_json;
+use crate::chatml::tokenizer_json;
+use crate::tools::have_cc;
 use frugl_front::Module;
 use frugl_sched::F16_PRODUCTS;
 use frugl_train::{
@@ -17,7 +13,6 @@ use frugl_train::{
     Tune, hf_program,
 };
 use std::path::PathBuf;
-use tools::have_cc;
 
 const PROMPTS: &str = r#"{"prompt": "hi"}
 {"prompt": "Who are you, and what is the other thing?"}

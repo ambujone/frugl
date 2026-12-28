@@ -2,9 +2,7 @@
 //! frugl checkpoint, an llm.c GPT-2 model file or a safetensors file, and
 //! writing params as safetensors.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
     Batch, COptions, Checkpoint, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Weights,
@@ -12,7 +10,6 @@ use frugl_train::{
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use tools::{have_cc, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 

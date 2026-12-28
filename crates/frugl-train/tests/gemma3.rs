@@ -24,7 +24,7 @@
 //! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 //! python crates/frugl-train/tests/gemma3_reference.py DIR DIR
 //! python crates/frugl-train/tests/gemma3_reference.py --long DIR DIR/input.txt DIR
-//! FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test gemma3 -- --ignored --nocapture
+//! FRUGL_GEMMA3_DIR=DIR cargo test --release -p frugl-train --test all gemma3:: -- --ignored --nocapture
 //! ```
 
 use frugl_train::{

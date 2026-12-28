@@ -14,7 +14,7 @@
 //! ```text
 //! curl -L -o DIR/input.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 //! python crates/frugl-train/tests/smollm2_reference.py DIR DIR/input.txt DIR
-//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 -- --ignored --nocapture --test-threads 1
+//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test all smollm2:: -- --ignored --nocapture --test-threads 1
 //! ```
 //!
 //! `generated_program_matches_transformers` runs the same check on the
@@ -24,7 +24,7 @@
 //! much memory, give the script a smaller one after the last DIR, such as `1 128`:
 //!
 //! ```text
-//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 generated -- --ignored --nocapture
+//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test all smollm2::generated -- --ignored --nocapture
 //! ```
 //!
 //! `metal_steps_run_ahead_with_the_same_text` needs only `config.json`,
@@ -34,7 +34,7 @@
 //! and checks that the text is the same:
 //!
 //! ```text
-//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test smollm2 ahead -- --ignored --nocapture
+//! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test all smollm2::metal_steps -- --ignored --nocapture
 //! ```
 
 use frugl_train::{

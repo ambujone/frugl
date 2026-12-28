@@ -6,9 +6,7 @@
 //! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
 //! CUDA part runs on both.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_plan::{Allow, Fit, FitError};
 use frugl_sched::Target;
@@ -17,7 +15,6 @@ use frugl_train::{
     Tune, Weights, hf_program,
 };
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 const LOSS: &str = "mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));";
 const WEIGHED: &str = "sum(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V) * batch.mask) / sum(batch.mask);";

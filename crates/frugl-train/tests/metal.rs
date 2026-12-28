@@ -5,9 +5,7 @@
 //! pass with a note when there is no `cc` or no Metal device, unless
 //! `FRUGL_REQUIRE_TOOLS=1` is set.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, have_metal, largest};
 use frugl_interp::{Env, Float};
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
@@ -16,7 +14,6 @@ use frugl_train::{
     Batch, COptions, Checkpoint, Device, Feed, Log, NewOptions, Run, RunOptions, Sampling, Saved,
     SavedData, Trainer, Weights, hf_program,
 };
-use tools::{have_cc, have_metal, largest};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const GPT_3M: &str = include_str!("../../../bench/gpt_3m.frugl");

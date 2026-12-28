@@ -4,12 +4,9 @@
 //! examples/wine/reference.py at a small size from the same weights on the
 //! same rows and prints the losses below.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_train::{COptions, RunOptions, Saved, Trainer};
 use std::path::Path;
-use tools::{have_cc, largest};
 
 const WINE: &str = include_str!("../../../examples/wine/wine.frugl");
 

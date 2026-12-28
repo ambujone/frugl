@@ -198,7 +198,7 @@ def driver_only():
             failed.append(f"driver {name}")
         env |= {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
         run = "-- --test-threads=1 --nocapture"
-        stage(f"driver test {name}", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
+        stage(f"driver test {name}", f"cargo test --release -q -p frugl-train --test all cuda:: {run}", env)
 
 
 def left():
@@ -241,8 +241,8 @@ def host():
 
 def host_test():
     env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
-    test = "cargo test --release -q -p frugl-train --test cuda weights_in_host_memory"
-    stage("host test", f"{left()}{test} -- --test-threads=1 --nocapture", env)
+    test = "cargo test --release -q -p frugl-train --test all weights_in_host_memory"
+    stage("host test", f"{left()}{test} -- --skip devices:: --skip short:: --test-threads=1 --nocapture", env)
 
 
 def waits():
@@ -318,7 +318,7 @@ def result(name, check, *args):
 def devices(said, download):
     """Two GPUs train as one and say when one is faster."""
     env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
-    output("cargo test --release -q -p frugl-train --test devices -- --test-threads=1", env)
+    output("cargo test --release -q -p frugl-train --test all devices:: -- --test-threads=1", env)
     with open(f"{WORK}/{TINY}") as f:
         source = f.read()
     with open(f"{WORK}/examples/tiny/one.frugl", "w") as f:
@@ -739,7 +739,7 @@ def main():
         env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
         run = "-- --test-threads=1 --nocapture"
         stage("test", f"cargo test --release -q -p frugl-codegen-cuda {run}", env)
-        stage("test train", f"cargo test --release -q -p frugl-train --test cuda {run}", env)
+        stage("test train", f"cargo test --release -q -p frugl-train --test all cuda:: {run}", env)
         stage("test cli", f"cargo test --release -q -p frugl-cli --test cli cuda_backend {run}", env)
     if "cache" in stages:
         sh("cargo build --release -q -p frugl-cli")

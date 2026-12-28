@@ -1,12 +1,9 @@
 //! Steps whose kernels are timed: they train as the normal step does and
 //! their times belong to lines of the program.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_ir::{DType, Phase, Span};
 use frugl_train::{COptions, RunOptions, Trainer};
-use tools::have_cc;
 
 const TEXT: &str = "one two three four five six seven eight nine ten\n";
 

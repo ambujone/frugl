@@ -13,10 +13,9 @@
 //! transformers, those of the first two with 2 layers. A model with a
 //! sigmoid gate trains in `muse_glimmer.rs`.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-use tools::largest;
-
+use crate::common::{check_gradient, tensors, value};
+use crate::tools;
+use crate::tools::largest;
 use frugl_interp::Env;
 use frugl_ir::Leaf;
 use frugl_sched::Target;
@@ -27,9 +26,6 @@ use frugl_train::{
 use std::path::PathBuf;
 
 // `numbers` is for the checks against transformers.
-#[allow(dead_code)]
-mod common;
-use common::{check_gradient, tensors, value};
 
 const ROWS: usize = 2;
 const CONTEXT: usize = 8;

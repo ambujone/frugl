@@ -7,16 +7,13 @@
 //! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
 //! CUDA part runs on both.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_plan::{Allow, FitError};
 use frugl_train::{
     COptions, Checkpoint, Device, Keep, Log, Run, RunOptions, Saves, Trainer, Weights,
 };
 use std::path::Path;
 use std::sync::Arc;
-use tools::have_cc;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");

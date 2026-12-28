@@ -8,6 +8,13 @@
 //! from a formula that the script and this test share, so no weights file
 //! is kept. The test writes them under the names of the files on the Hub.
 
+use crate::common::{numbers, tensors, value};
+use crate::small::{
+    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, prompts_give,
+    steps_give_the_forward_logits, top, with_lora,
+};
+use crate::tools;
+use crate::two;
 use frugl_ir::Op;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
@@ -17,23 +24,6 @@ use frugl_train::{
 };
 use std::borrow::Cow;
 use std::path::Path;
-
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
-mod common;
-use common::{numbers, tensors, value};
-
-#[path = "common/small.rs"]
-#[allow(dead_code)] // These checks use a part of what the others share.
-mod small;
-use small::{
-    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, prompts_give,
-    steps_give_the_forward_logits, top, with_lora,
-};
-
-#[path = "common/two.rs"]
-mod two;
 
 const CONFIG: &str = include_str!("dory2_config.json");
 const GOLDEN: &str = include_str!("dory2_golden.json");

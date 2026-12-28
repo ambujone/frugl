@@ -1,11 +1,8 @@
 //! Programs that train on columns of safetensors files.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::have_cc;
 use frugl_train::{COptions, Device, Log, RunOptions, Trainer};
 use std::path::{Path, PathBuf};
-use tools::have_cc;
 
 /// The model and the functions that the tasks share.
 const MODEL: &str = "

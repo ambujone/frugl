@@ -1,14 +1,11 @@
 //! Training with frozen params, as LoRA trains: in the interpreter and in C,
 //! frozen params keep their values bit for bit and have no optimizer state.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, have_metal};
 use frugl_interp::{round_values, to_bf16};
 use frugl_ir::DType;
 use frugl_train::{COptions, Run, RunOptions, Saved, SavedData, Trainer, Weights};
 use std::path::Path;
-use tools::{have_cc, have_metal};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 

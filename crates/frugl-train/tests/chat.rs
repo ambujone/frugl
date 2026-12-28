@@ -2,19 +2,13 @@
 //! counts only the replies, the C step on conversations and a dialog that
 //! keeps its KV cache from turn to turn.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::chatml::tokenizer_json;
+use crate::tools::{have_cc, have_metal};
 use frugl_train::{
     COptions, Device, End, Feed, Log, Message, NewOptions, Role, RunOptions, Source, Template,
     Tokenizer, Trainer, Weights, hf_program,
 };
 use std::path::PathBuf;
-use tools::{have_cc, have_metal};
-
-#[path = "common/chatml.rs"]
-mod chatml;
-use chatml::tokenizer_json;
 
 /// A fresh directory for one test.
 fn temp_dir(name: &str) -> PathBuf {

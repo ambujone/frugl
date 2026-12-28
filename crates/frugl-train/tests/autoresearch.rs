@@ -6,11 +6,8 @@
 //! value embeddings of every other layer, the windows of the layers, the
 //! rotary tables in bf16, the norms of the queries and keys and the soft cap.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::{have_cc, largest};
 
 const AUTORESEARCH: &str = include_str!("../../../examples/autoresearch/autoresearch.frugl");
 

@@ -5,12 +5,9 @@
 //! each param after one SGD step with lr 1, six of its values and a
 //! weighted sum of all of them.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_interp::{Env, Float};
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::{have_cc, largest};
 
 /// An embedding, one tanh layer and a tied head. `wte` has more than 4096
 /// values, so its sum of squares is added in two levels.

@@ -4,12 +4,9 @@
 //! examples/cifar/reference.py at a small size from the same weights on the
 //! same batch and prints the losses below.
 
-#[path = "../../frugl-codegen-c/tests/support/tools.rs"]
-mod tools;
-
+use crate::tools::{have_cc, largest};
 use frugl_sched::Target;
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
-use tools::{have_cc, largest};
 
 const CIFAR: &str = include_str!("../../../examples/cifar/cifar.frugl");
 
