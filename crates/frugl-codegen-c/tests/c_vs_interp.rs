@@ -2249,10 +2249,10 @@ fn one_row(name: &'static str, src: &'static str, splits: impl Fn(&str, usize)) 
     };
     let files = emit(&p, &layout, &opts).unwrap().files;
     let file = format!("{model}.c");
-    splits(
-        &files.iter().find(|f| f.0 == file).unwrap().1,
-        p.kernels.len(),
-    );
+    let kernels = frugl_codegen_c::merge_elementwise(&p, &layout)
+        .kernels
+        .len();
+    splits(&files.iter().find(|f| f.0 == file).unwrap().1, kernels);
     check(case);
     if !have_cc() {
         return;

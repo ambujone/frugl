@@ -340,7 +340,7 @@ the GEMM:
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny_1.2 --budget 1.2MiB
 ...
-build/tiny_1.2: 288 kernels, persistent 324096 bytes, transient 793472 bytes
+build/tiny_1.2: 206 kernels, persistent 324096 bytes, transient 793472 bytes
 ```
 
 ```
@@ -389,7 +389,7 @@ block's budget, to C:
 
 ```
 ./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny
-build/tiny: 280 kernels, persistent 324096 bytes, transient 959360 bytes
+build/tiny: 194 kernels, persistent 324096 bytes, transient 959360 bytes
 ```
 
 The scheduler makes one kernel per computing op, with two exceptions. An
@@ -401,24 +401,24 @@ ops it runs. These are some of the kernels of our piece in
 `build/tiny/tiny.c`:
 
 ```
-/* k10 fwd/forward/l0/layernorm (fwd) layer 0: mul+mul+add f32[8,16,32], node %456 %458 %460 */
-/* k11 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
-/* k12 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
+/* k7 fwd/forward/l0/layernorm (fwd) layer 0: mul+mul+add f32[8,16,32], node %456 %458 %460 */
+/* k8 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
+/* k9 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
 ...
-/* k247 bwd/forward/l0/linear (bwd) layer 0: pad+pad+add+pad+add f32[8,16,96], node %1238 %1241 %1242 %1245 %1246 */
-/* k248 bwd/forward/l0/linear (bwd) layer 0: reduce_sum f32[96], node %1247 */
-/* k249 bwd/forward/l0/linear (bwd) layer 0: matmul f32[8,16,32], node %1248 */
-/* k250 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1251 */
+/* k174 bwd/forward/l0/linear (bwd) layer 0: pad+pad+add+pad+add f32[8,16,96], node %1238 %1241 %1242 %1245 %1246 */
+/* k175 bwd/forward/l0/linear (bwd) layer 0: reduce_sum f32[96], node %1247 */
+/* k176 bwd/forward/l0/linear (bwd) layer 0: matmul f32[8,16,32], node %1248 */
+/* k177 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1251 */
 ...
-/* k256 update/qkv_w.0 (update): div+div+sqrt+add+div+mul+add+mul+sub f32[96,32], node %1274 %1275 %1276 %1277 %1278 %143 %1279 %1280 %1281 */
+/* k179 update/qkv_w.0 (update): mul+mul+add f32[96,32] + mul+mul+mul+add f32[96,32] + div+div+sqrt+add+div+mul+add+mul+sub f32[96,32], node %134 %1269 %1270 %137 %1271 %1272 %1273 %1274 %1275 %1276 %1277 %1278 %143 %1279 %1280 %1281 */
 ```
 
 The forward pass of the projection is a GEMM and a loop:
 
 ```c
-/* k11 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
-/* k47 fwd/forward/l1/linear (fwd) layer 1: matmul f32[8,16,96], node %583 */
-FRUGL_KERNEL void k11(uint8_t *A_, const ptrdiff_t *o_)
+/* k8 fwd/forward/l0/linear (fwd) layer 0: matmul f32[8,16,96], node %467 */
+/* k36 fwd/forward/l1/linear (fwd) layer 1: matmul f32[8,16,96], node %583 */
+FRUGL_KERNEL void k8(uint8_t *A_, const ptrdiff_t *o_)
 {
     const float *a = (const float *)(A_ + o_[0]);
     const float *b = (const float *)(A_ + o_[1]);
@@ -426,9 +426,9 @@ FRUGL_KERNEL void k11(uint8_t *A_, const ptrdiff_t *o_)
     frugl_sgemm(0, 1, 128, 96, 32, 1.0f, a, 32, b, 32, 0.0f, c, 96);
 }
 
-/* k12 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
-/* k48 fwd/forward/l1/linear (fwd) layer 1: add f32[8,16,96], node %585 */
-FRUGL_KERNEL void k12_loops(uint8_t *g0, const float *restrict b1)
+/* k9 fwd/forward/l0/linear (fwd) layer 0: add f32[8,16,96], node %469 */
+/* k37 fwd/forward/l1/linear (fwd) layer 1: add f32[8,16,96], node %585 */
+FRUGL_KERNEL void k9_loops(uint8_t *g0, const float *restrict b1)
 {
     const float *b0 = (const float *)g0;
     float *b2 = (float *)g0;
@@ -444,60 +444,59 @@ FRUGL_KERNEL void k12_loops(uint8_t *g0, const float *restrict b1)
     }
 }
 
-FRUGL_KERNEL void k12(uint8_t *A_, const ptrdiff_t *o_)
+FRUGL_KERNEL void k9(uint8_t *A_, const ptrdiff_t *o_)
 {
-    k12_loops(A_ + o_[0], (const float *)(A_ + o_[1]));
+    k9_loops(A_ + o_[0], (const float *)(A_ + o_[1]));
 }
 ```
 
 The second layer runs the same GEMM and the same loops on other buffers,
-so its kernels k47 and k48 share these functions. That is why each has two
+so its kernels k36 and k37 share these functions. That is why each has two
 comments. A kernel passes its function where its buffers are in the arena,
 from the table `at_`, and the step calls them in order:
 
 ```c
 static const ptrdiff_t at_[] = {
     ...
-    /* k11 */ 995904, 6720, 324160,
-    /* k12 */ 324160, 31296,
+    /* k8 */ 995904, 6720, 324160,
+    /* k9 */ 324160, 31296,
     ...
-    /* k47 */ 1126976, 19008, 586304,
-    /* k48 */ 586304, 31680,
+    /* k36 */ 1126976, 19008, 586304,
+    /* k37 */ 586304, 31680,
     ...
 };
 ...
-    k11(A_, at_ + 25);
-    k12(A_, at_ + 28);
+    k8(A_, at_ + 22);
+    k9(A_, at_ + 25);
     ...
-    k11(A_, at_ + 109); /* k47 */
-    k12(A_, at_ + 112); /* k48 */
+    k8(A_, at_ + 97); /* k36 */
+    k9(A_, at_ + 100); /* k37 */
 ```
 
 Every buffer is a constant offset into one arena that the caller
 allocates: a 64-byte header, then params and optimizer state, then the
-transient buffers from offset 324160. For k11, offset 995904 is `h` and
+transient buffers from offset 324160. For k8, offset 995904 is `h` and
 6720 is the start of `qkv_w`, which is also `qkv_w.0`: the slice
-became an offset. For k47 it is 19008, where `qkv_w.1` starts. The GEMM folds the 8x16 batch into 128 rows, because
+became an offset. For k36 it is 19008, where `qkv_w.1` starts. The GEMM folds the 8x16 batch into 128 rows, because
 every row uses the same weight. The second argument, `1`, is the `tb`
 flag. `frugl_sgemm` in [frugl_rt.h](../crates/frugl-codegen-c/src/frugl_rt.h)
 calls Accelerate's `cblas_sgemm` on macOS, OpenBLAS's on Linux when it is
-installed, and otherwise a portable blocked GEMM. In k12 the bias broadcast is `b1[i2]`, an access with stride 0
+installed, and otherwise a portable blocked GEMM. In k9 the bias broadcast is `b1[i2]`, an access with stride 0
 on the outer loops. The add writes over the GEMM's output, which dies in
 it, so `b0` and `b2` are the same memory, at `g0`. The other buffers are
 `restrict` parameters, which tells the C compiler that nothing else reaches
 their memory, so it can vectorize the loop without checks.
 
-Fusion shows in the other kernels. k10 is the layernorm's
+Fusion shows in the other kernels. k7 is the layernorm's
 `xc * rsqrt(...) * w + b` in one loop, but the `rsqrt` before it gets its own
-kernel, because the backward pass reads that value too. k247 pads the three
-gradients of q, k and v and adds them in one pass. The update of `qkv_w.0` takes three loops: new
-`m`, new `v`, then the param. The new `m` and `v` are stored as well as
-read, so they cannot fuse into the param update, but the nine ops of the
-param update (k256) run in one loop that writes `A_ + 6720` in place.
-k251 to k256 update the bias and the weight right after the two GEMMs,
-and after k249, the last kernel that reads the old weight. The step
+kernel, because the backward pass reads that value too. k174 pads the three
+gradients of q, k and v and adds them in one pass. The update of `qkv_w.0`
+is one loop (k179): new `m`, new `v`, then the param. It reads the gradient
+and the moments once and writes `A_ + 6720` in place. k178 and k179 update
+the bias and the weight right after the two GEMMs, and after k176, the last
+kernel that reads the old weight. The step
 function copies the inputs and scalars into the arena and calls `k0` to
-`k279` in order.
+`k193` in order.
 
 Source: [schedule.rs](../crates/frugl-sched/src/schedule.rs) (fusion,
 strides and GEMM batch folding), [kir.rs](../crates/frugl-sched/src/kir.rs)
