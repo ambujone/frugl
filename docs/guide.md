@@ -6224,7 +6224,8 @@ held-out loss is always computed in f32.
 An activation that frozen weights in f16, bf16 or q4 multiply is kept in f16
 too, if another matmul reads it and the backward pass reads it only in
 matmuls, as with LoRA. Each has a scale of its own, so small and large
-activations fit.
+activations fit. With enough tokens in a step the queries, keys, values and
+weights of attention are stored in f16 too. Its scores stay in f32.
 
 To fine-tune on long texts, give a `--budget`. The planner then computes the
 scores of attention again in the backward pass instead of keeping them, and
