@@ -39,7 +39,8 @@ pub struct Kernel {
 
 /// The function that runs `l` as `launch`. With `guard` it first reads the
 /// step status and does nothing after a failure. Nothing reads the buffers
-/// `unread` past the limit of the passes that store them.
+/// `unread` past the limit of the passes that store them. A value that f16 does
+/// not hold sets the status to `error`.
 pub fn kernel(
     p: &KernelProgram,
     addr: &[u64],
@@ -47,8 +48,9 @@ pub fn kernel(
     launch: Launch,
     guard: bool,
     unread: &[BufferId],
+    error: &'static str,
 ) -> Result<Kernel, CgError> {
-    let ptrs = Ptrs::new(p, l, matches!(launch, Launch::Rows { .. }));
+    let ptrs = Ptrs::new(p, l, matches!(launch, Launch::Rows { .. }), error);
     let rows: usize = l.outer.iter().product();
     let mut w = String::new();
     let args: String = (0..ptrs.list.len())
@@ -160,6 +162,8 @@ struct Ptrs {
     own: Vec<(BufferId, usize)>,
     /// The outer loops, which an index in such an array leaves out.
     outer: usize,
+    /// The step status for a value that f16 does not hold.
+    error: &'static str,
 }
 
 /// The limit that a row kernel stops `pass` at, if it has one inner loop.
@@ -175,7 +179,7 @@ fn limit(pass: &Pass) -> Option<Access> {
 
 impl Ptrs {
     /// The pointers of `l`, with those to its limits if `limits`.
-    fn new(p: &KernelProgram, l: &LoopNest, limits: bool) -> Ptrs {
+    fn new(p: &KernelProgram, l: &LoopNest, limits: bool, error: &'static str) -> Ptrs {
         let whole = (0..p.buffers.len())
             .map(|b| BufferId(b as u32))
             .filter(|&b| p.buffer(b).dtype.is_quantized())
@@ -185,6 +189,7 @@ impl Ptrs {
             whole,
             own: p.private(l),
             outer: l.outer.len(),
+            error,
         };
         for pass in &l.passes {
             if let Some(a) = limit(pass).filter(|_| limits) {
@@ -352,7 +357,12 @@ fn iteration(
         writeln!(w, "{pad}{} r{} = {rhs};", reg_ty(l.regs[r.index()]), r.0).unwrap();
     }
     for r in &pass.finite {
-        writeln!(w, "{pad}frugl_cuda_finite(status_, r{});", r.0).unwrap();
+        writeln!(
+            w,
+            "{pad}frugl_cuda_finite(status_, {}, r{});",
+            ptrs.error, r.0
+        )
+        .unwrap();
     }
     for red in &pass.reductions {
         let (a, v) = (red.acc.0, red.value.0);
@@ -372,7 +382,10 @@ fn iteration(
                 } else {
                     "status_"
                 };
-                format!("frugl_cuda_fit_f16({status}, r{})", st.value.0)
+                format!(
+                    "frugl_cuda_fit_f16({status}, {}, r{})",
+                    ptrs.error, st.value.0
+                )
             }
             false => store(p.buffer(st.access.buf).dtype, st.value),
         };

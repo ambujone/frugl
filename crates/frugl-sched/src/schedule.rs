@@ -2653,7 +2653,8 @@ impl Sched<'_> {
                 }
                 let b = self.compute(&f, ty, &src, label(), name());
                 // A value computed again was checked the first time.
-                if self.lora && ty.dtype == DType::F16 && n.origin.phase == Phase::Forward {
+                let first = matches!(n.origin.phase, Phase::Forward | Phase::Backward);
+                if self.lora && ty.dtype == DType::F16 && first {
                     check(self.p.kernels.last_mut().expect("just pushed"), b);
                 }
                 ew_view(b)

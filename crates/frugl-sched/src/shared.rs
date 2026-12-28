@@ -449,8 +449,10 @@ pub(crate) fn read_halves(p: &mut KernelProgram) {
 }
 
 /// Lets the GEMMs of a LoRA step store in f16 what a loop only casts to f16.
-/// Then the loops of the forward pass that read such a product fail the step
-/// if one of its values overflowed.
+/// Then the loops of that pass that read such a product fail the step if one
+/// of its values overflowed. A gradient that no loop of the backward pass reads
+/// keeps its cast, which checks it: an update that found the overflow would come
+/// after those of other params.
 ///
 /// The loop has to read the whole product, and each GEMM that adds to it has
 /// to take operands in f16: a stored A, frozen weights in f16, or two
@@ -468,6 +470,11 @@ pub(crate) fn store_halves(p: &mut KernelProgram) {
             }
         }
     }
+    let looped: HashSet<BufferId> = (p.kernels.iter())
+        .filter(|k| k.origin.phase == Phase::Backward && matches!(k.body, KernelBody::Loop(_)))
+        .flat_map(|k| k.reads())
+        .collect();
+    casts.retain(|_, (i, to)| p.kernels[*i].origin.phase != Phase::Backward || looped.contains(to));
     for i in 0..p.kernels.len() {
         let KernelBody::Gemm(m) = &p.kernels[i].body else {
             continue;
@@ -486,7 +493,7 @@ pub(crate) fn store_halves(p: &mut KernelProgram) {
     // NaN, so a product that only GEMMs read is checked where theirs is.
     let mut open: HashSet<BufferId> = HashSet::new();
     for i in 0..p.kernels.len() {
-        if p.kernels[i].origin.phase != Phase::Forward {
+        if !matches!(p.kernels[i].origin.phase, Phase::Forward | Phase::Backward) {
             continue;
         }
         match &p.kernels[i].body {
