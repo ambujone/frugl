@@ -143,6 +143,21 @@ struct CallArg<'e> {
     value: &'e Expr,
 }
 
+impl<'e> From<&'e Arg> for CallArg<'e> {
+    fn from(a: &'e Arg) -> CallArg<'e> {
+        CallArg {
+            name: a.name.as_ref(),
+            value: &a.value,
+        }
+    }
+}
+
+/// The arguments without a name.
+fn positional<'e>(args: &[CallArg<'e>]) -> Vec<&'e Expr> {
+    let args = args.iter().filter(|a| a.name.is_none());
+    args.map(|a| a.value).collect()
+}
+
 type R<T> = Result<T, Diagnostic>;
 
 /// The most levels that [`Lowerer::expr`] and [`Lowerer::block`] go down,
@@ -670,13 +685,7 @@ impl<'a> Lowerer<'a> {
                 }
             },
             ExprKind::Call(f, args) => {
-                let args: Vec<CallArg> = args
-                    .iter()
-                    .map(|a| CallArg {
-                        name: a.name.as_ref(),
-                        value: &a.value,
-                    })
-                    .collect();
+                let args: Vec<_> = args.iter().map(CallArg::from).collect();
                 self.call(f, &args, e.span)
             }
             ExprKind::Method(recv, f, args) => {
@@ -684,10 +693,7 @@ impl<'a> Lowerer<'a> {
                     name: None,
                     value: recv,
                 }];
-                all.extend(args.iter().map(|a| CallArg {
-                    name: a.name.as_ref(),
-                    value: &a.value,
-                }));
+                all.extend(args.iter().map(CallArg::from));
                 self.call(f, &all, e.span)
             }
             ExprKind::Field(recv, name) => {
@@ -1501,11 +1507,7 @@ impl<'a> Lowerer<'a> {
 
     fn builtin(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         let name = f.name.as_str();
-        let pos: Vec<&Expr> = args
-            .iter()
-            .filter(|a| a.name.is_none())
-            .map(|a| a.value)
-            .collect();
+        let pos = positional(args);
         if let Some(u) = math_fn(name) {
             self.arity(f, args, 1, 1, &[])?;
             return match self.expr(pos[0])? {
@@ -2034,9 +2036,7 @@ impl<'a> Lowerer<'a> {
     /// itself has none, and the bias is an add.
     fn conv2d(&mut self, f: &Ident, args: &[CallArg], span: Span) -> R<Val> {
         self.arity(f, args, 2, 3, &["stride", "padding"])?;
-        let pos: Vec<&Expr> = (args.iter().filter(|a| a.name.is_none()))
-            .map(|a| a.value)
-            .collect();
+        let pos = positional(args);
         let mut x = self.float_tensor(pos[0], "`conv2d`")?;
         let w = self.float_tensor(pos[1], "`conv2d`")?;
         let (xt, wt) = (self.ty(x).clone(), self.ty(w).clone());
@@ -2134,11 +2134,7 @@ impl<'a> Lowerer<'a> {
             );
         }
         self.arity(f, args, 1, usize::MAX, &["axis"])?;
-        let mut pos: Vec<&Expr> = args
-            .iter()
-            .filter(|a| a.name.is_none())
-            .map(|a| a.value)
-            .collect();
+        let mut pos = positional(args);
         let mut vals = Vec::new();
         for e in &pos {
             vals.push(self.expr(e)?);
@@ -2284,11 +2280,7 @@ impl<'a> Lowerer<'a> {
             );
         }
         self.arity(f, args, 1, 3, &["axis"])?;
-        let pos: Vec<&Expr> = args
-            .iter()
-            .filter(|a| a.name.is_none())
-            .map(|a| a.value)
-            .collect();
+        let pos = positional(args);
         let x = self.float_tensor(pos[0], &format!("`{name}`"))?;
         let ty = self.ty(x).clone();
         let mut rest = &pos[1..];
