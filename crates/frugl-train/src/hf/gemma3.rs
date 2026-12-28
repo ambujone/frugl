@@ -16,7 +16,7 @@
 //! is linear RoPE scaling. Other RoPE scaling, logit soft-capping and
 //! bidirectional attention are refused.
 
-use super::{HEAD_PARAM, multiple, pairs, table};
+use super::{HEAD_PARAM, head_term, heads_fit, lm_head, pairs, table};
 use super::{
     LORA_FN, Lora, NewOptions, WeightFiles, attention_fns, comment, grouped, linear, lora_consts,
     model_block, not_quantized, qk_norm_lines, refused, train_block, usage,
@@ -199,12 +199,7 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         count(j, "intermediate_size", 9216)?,
     );
     let kv_heads = count(j, "num_key_value_heads", 4)?;
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     let head = count(j, "head_dim", 256)?;
     pairs("`head_dim` is", head)?;
     only(j, "hidden_activation", "gelu_pytorch_tanh")?;
@@ -326,11 +321,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
             c.window
         ),
     };
-    let lm_head = if c.tied {
-        "an LM head tied to the embedding"
-    } else {
-        "a separate LM head"
-    };
+    let lm_head = lm_head(c.tied);
     let w = WeightFiles::new(o.sharded);
     let lora = o.lora.as_ref();
     let sizes = [c.hidden, c.heads * c.head, c.kv_heads * c.head, c.mlp];
@@ -547,11 +538,7 @@ fn forward(m: Gemma3, idx: i32[B, T]) -> f32[B, T, V] {{
         s += &format!("  for l in {range} {{ x = layer(m, x, l, {args}); }}\n");
         l = end;
     }
-    let head = if c.tied {
-        "m.wte.T;               // tied LM head"
-    } else {
-        "m.lm_head.T;"
-    };
+    let head = head_term(c.tied);
     s += &format!("  return rmsnorm(x, m.norm_w) @ {head}\n}}\n");
     s
 }

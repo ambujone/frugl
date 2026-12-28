@@ -14,8 +14,8 @@
 
 use super::gemma3::{count, fixed, flag, only, positive};
 use super::{
-    Adapted, HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, multiple,
-    on_layers, table,
+    Adapted, HEAD_PARAM, Param, SIGMOID_FN, SILU_FN, SOFTPLUS_FN, adapted_linear, heads_fit,
+    multiple, on_layers, table,
 };
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment, usage};
 use super::{grouped, list, lora_consts, not_quantized, refused, train_block};
@@ -191,12 +191,7 @@ fn read(j: &Json) -> Result<Config, String> {
         if fields.iter().any(|(k, v)| k == "num_key_value_heads" && *v == Json::Null));
     let kv_heads = count(j, "num_key_value_heads", if null { heads } else { 8 })?;
     multiple("mamba_num_heads", mamba[0], "n_groups", mamba[2])?;
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     let moe = match layers.contains(&Kind::Moe) {
         false => None,
         true => Some(Moe {

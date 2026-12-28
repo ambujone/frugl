@@ -25,7 +25,9 @@ use super::gemma3::{count, fixed, flag, only, positive};
 use super::list;
 use super::qwen3_5::delta_fns;
 use super::usage;
-use super::{Adapted, HEAD_PARAM, adapted_linear, multiple, on_layers, table};
+use super::{
+    Adapted, HEAD_PARAM, adapted_linear, head_term, heads_fit, lm_head, multiple, on_layers, table,
+};
 use super::{LORA_FN, Lora, NewOptions, WeightFiles, adapted_block, comment};
 use super::{grouped, lora_consts, not_quantized, refused, train_block};
 use crate::json::Json;
@@ -137,12 +139,7 @@ fn read(j: &Json) -> Result<Config, String> {
         count(j, "linear_num_value_heads", 96)?,
         count(j, "linear_value_head_dim", 32)?,
     ];
-    multiple(
-        "num_attention_heads",
-        heads,
-        "num_key_value_heads",
-        kv_heads,
-    )?;
+    heads_fit(heads, kv_heads)?;
     multiple(
         "linear_num_value_heads",
         value[0],
@@ -259,10 +256,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
     let sizes = adapted.iter().map(|a| a.1).sum();
     let w = WeightFiles::new(o.sharded);
     let n = |k| c.layers(k).len();
-    let lm_head = match c.tied {
-        true => "an LM head tied to the embedding",
-        false => "a separate LM head",
-    };
+    let lm_head = lm_head(c.tied);
     let mut s = comment(&format!(
         "A {ARCH} model, written by `frugl new` from the model's config.json: {layers} \
          layers, {} channels and {lm_head}. {} layers have a gated delta product with {} \
@@ -534,10 +528,7 @@ fn forward(m: Dory2, idx: i32[B, T]) -> f32[B, T, V] {{
         let j = l - c.first;
         s += &format!("  x = looped(m, x, {l}, {kind}, {i}, {j}, c);\n");
     }
-    let head = match c.tied {
-        true => "m.wte.T;               // tied LM head",
-        false => "m.lm_head.T;",
-    };
+    let head = head_term(c.tied);
     s += &format!("  return (unit(x) * m.normf_w) @ {head}\n}}\n");
     let frozen = lora.map(|l| {
         let head = if c.tied { "" } else { ", lm_head" };
