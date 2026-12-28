@@ -7,7 +7,7 @@ every input and 34 by running the compiler's own code on numbers that nobody
 knows, up to a size. Try the last:
 
 ```sh
-cargo test -p frugl-train --test rewrites
+cargo test -p frugl-rewrites
 ```
 
 That is part of the tests that run on every change. Where both sides end with
@@ -44,7 +44,7 @@ its code and what shows it:
 - **Every input tried.** One f32, or a code and a scale, decides the result, so
   a test runs them all.
 - **All shapes up to a size.**
-  [tests/rewrites](../crates/frugl-train/tests/rewrites/main.rs) runs the
+  [tests/rewrites](../crates/frugl-rewrites/tests/rewrites/main.rs) runs the
   interpreter and the kernels on symbols. The shapes have axes of 1 to 3, most
   rules with random larger ones after them. Rules about whole steps run on a
   family of small models and most on random larger ones too. A NaN counts as any
@@ -68,8 +68,8 @@ that too and needs no solver.
 
 1. Name the new function in `rules.txt`: under its rule or under `no-rewrite`.
 2. Check a new rule: write its proof in `prove.py`, with a `wrong` that plants a
-   mistake in it, or add programs on which it acts to `tests/rewrites`. If the
+   mistake in it, or add programs on which it acts to `frugl-rewrites`. If the
    code of an old rule changed, read its proof again.
-3. Run `python3 proofs/prove.py` and `cargo test -p frugl-train --test rewrites`.
+3. Run `python3 proofs/prove.py` and `cargo test -p frugl-rewrites`.
 4. Run `FRUGL_BLESS=1 cargo test -p frugl-ir --test proofs -- --ignored`, which
    writes `code.txt`.

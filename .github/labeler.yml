@@ -25,6 +25,7 @@ sched:
   - changed-files:
     - any-glob-to-any-file:
       - crates/frugl-sched/**
+      - crates/frugl-rewrites/**
 
 plan:
   - changed-files:

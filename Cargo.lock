@@ -121,6 +121,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "frugl-rewrites"
+version = "0.5.15"
+dependencies = [
+ "frugl-autodiff",
+ "frugl-codegen-cuda",
+ "frugl-codegen-metal",
+ "frugl-front",
+ "frugl-interp",
+ "frugl-ir",
+ "frugl-plan",
+ "frugl-sched",
+ "frugl-train",
+]
+
+[[package]]
 name = "frugl-sched"
 version = "0.5.15"
 dependencies = [

@@ -49,6 +49,7 @@ CRATES = {
     "frugl-ir": False,
     "frugl-kernels": False,
     "frugl-plan": False,
+    "frugl-rewrites": False,
     "frugl-sched": False,
     "frugl-train": False,  # but see METAL_FILES
     "frugl-web": False,

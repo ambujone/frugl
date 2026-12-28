@@ -40,12 +40,13 @@ opt-level = 0
 lto = "off"
 
 [profile.test.package]
-frugl-autodiff.opt-level = 1
-frugl-front.opt-level = 1
-frugl-interp.opt-level = 1
-frugl-ir.opt-level = 1
-frugl-plan.opt-level = 1
-frugl-sched.opt-level = 1
+frugl-autodiff.opt-level = 2
+frugl-front.opt-level = 2
+frugl-interp.opt-level = 2
+frugl-ir.opt-level = 2
+frugl-plan.opt-level = 2
+frugl-rewrites.opt-level = 2
+frugl-sched.opt-level = 2
 
 # The WebAssembly build for the web page: small and as fast as release.
 [profile.web]

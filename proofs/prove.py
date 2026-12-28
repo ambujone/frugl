@@ -176,7 +176,7 @@ def _(sums_start=True):
         ("a sum goes on", [s != NZERO], fpAdd(RM, s, x) != NZERO),
         ("a zero more", never + [fpIsZero(z)], fpAdd(RM, s, z) == s),
         ("0 before it", never, fpAdd(RM, ZERO, s) == s),
-        # The terms of tests/rewrites in frugl-train rely on these too.
+        # The terms of frugl-rewrites rely on these too.
         ("a zero of the other sign", never + zeros, fpAdd(RM, s, a) == fpAdd(RM, s, b)),
         ("one in a sum", zeros, like(fpAdd(RM, a, c), fpAdd(RM, b, c))),
         ("one in a product", zeros, like(fpMul(RM, a, c), fpMul(RM, b, c))),
