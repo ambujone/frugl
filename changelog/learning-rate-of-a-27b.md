@@ -1,0 +1,1 @@
+- Start a LoRA of a Qwen 3.5 or 3.8 with more than 10 billion params and no experts at a rate that suits it: `frugl new` writes 2e-4 in place of 1e-3. In 40 steps at that rate the held-out loss of Qwen3.8-27B fell from 1.28 to 0.91.

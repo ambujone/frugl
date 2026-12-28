@@ -1066,6 +1066,13 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
             let usual = format!("lr = {}", lora_rate(o.tune));
             train.replacen(&usual, "lr = 2e-4", 1)
         }
+        // At 1e-3 the held-out loss of Ternary-Bonsai-2.5-27B fell from 0.89 to
+        // 0.46 in 5 steps and was back at 0.71 after 10. At 2e-4 that of
+        // Qwen3.8-27B fell from 1.28 to 0.91 in 40.
+        None if adapts && c.moe.is_none() && c.params(None) > 10_000_000_000 => {
+            let usual = format!("lr = {}", lora_rate(o.tune));
+            train.replacen(&usual, "lr = 2e-4", 1)
+        }
         _ => train,
     };
     s
@@ -1188,6 +1195,22 @@ mod tests {
         assert_eq!(n, 752_393_024);
         let longest = hf_longest(config(QWEN3_5_0_8B).as_bytes());
         assert_eq!(longest, Ok(Some(262_144)));
+    }
+
+    /// A LoRA of a large model starts at a lower rate.
+    #[test]
+    fn a_lora_of_a_27b_starts_lower() {
+        let b27 = r#""hidden_size": 5120, "intermediate_size": 17408,
+            "num_hidden_layers": 64, "num_attention_heads": 24, "num_key_value_heads": 4,
+            "linear_num_value_heads": 48, "tie_word_embeddings": false"#;
+        let tuned = NewOptions {
+            lora: Some(Lora::new(16, Lora::targets("all").unwrap())),
+            ..opts()
+        };
+        for (text, lr) in [(QWEN3_5_9B, "1e-3"), (b27, "2e-4")] {
+            let src = hf_program(config(text).as_bytes(), &tuned).unwrap();
+            assert!(src.contains(&format!("AdamW(lr = {lr});")), "{src}");
+        }
     }
 
     /// The 9B has an LM head of its own and two value heads to a key head.
