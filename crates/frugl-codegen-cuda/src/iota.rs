@@ -70,7 +70,7 @@ pub fn fold(p: &KernelProgram) -> KernelProgram {
             let Some(other) = other.as_ref().filter(|_| j != at) else {
                 return true;
             };
-            let touches = other.reads().contains(&io.buf) || other.writes().contains(&io.buf);
+            let touches = other.reads_from(io.buf) || other.writes_to(io.buf);
             match &other.body {
                 _ if !touches => true,
                 KernelBody::Loop(l) => j > at && folds(&io, l),
@@ -85,7 +85,7 @@ pub fn fold(p: &KernelProgram) -> KernelProgram {
         }
         for other in kernels.iter_mut().skip(at + 1).flatten() {
             if let KernelBody::Loop(l) = &other.body
-                && other.reads().contains(&io.buf)
+                && other.reads_from(io.buf)
             {
                 let body = KernelBody::Loop(folded(&io, l));
                 Arc::make_mut(other).body = body;

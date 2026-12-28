@@ -200,13 +200,13 @@ fn fused(p: &KernelProgram, last: usize) -> Option<(Attention, Vec<usize>)> {
 
 /// The one kernel that writes `b`, if it runs before kernel `end`.
 fn only_writer(p: &KernelProgram, b: BufferId, end: usize) -> Option<usize> {
-    let mut all = (0..p.kernels.len()).filter(|&i| p.kernels[i].writes().contains(&b));
+    let mut all = (0..p.kernels.len()).filter(|&i| p.kernels[i].writes_to(b));
     all.next().filter(|&i| i < end && all.next().is_none())
 }
 
 /// True if only the kernels `by` use the temp `b`.
 fn dies(p: &KernelProgram, b: BufferId, by: &[usize]) -> bool {
-    let uses = |k: &Kernel| k.reads().contains(&b) || k.writes().contains(&b);
+    let uses = |k: &Kernel| k.reads_from(b) || k.writes_to(b);
     p.buffer(b).kind == BufKind::Temp
         && p.outputs.iter().all(|(_, o)| *o != b)
         && (p.kernels.iter().enumerate()).all(|(i, k)| by.contains(&i) || !uses(k))
@@ -323,7 +323,7 @@ impl Scores {
                     // The keys up to the position that the limit is of.
                     Some(Inst::Binary(BinaryOp::Le, i, at)) => {
                         let counts = |a: &Access| {
-                            let mut all = p.kernels.iter().filter(|k| k.writes().contains(&a.buf));
+                            let mut all = p.kernels.iter().filter(|k| k.writes_to(a.buf));
                             let one = all.next().filter(|_| all.next().is_none());
                             let iota = one.and_then(|k| Iota::of(p, k));
                             iota.is_some_and(|io| io.walks(a, ext) == Some(key))

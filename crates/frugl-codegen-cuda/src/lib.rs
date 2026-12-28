@@ -360,7 +360,7 @@ pub fn emit_sending(
     let mut sent: Vec<Vec<usize>> = vec![Vec::new(); p.kernels.len()];
     for (i, &s) in sums.iter().enumerate() {
         let b = p.persistent[s];
-        let uses = |k: &Arc<frugl_sched::Kernel>| k.reads().contains(&b) || k.writes().contains(&b);
+        let uses = |k: &Arc<frugl_sched::Kernel>| k.reads_from(b) || k.writes_to(b);
         let last = (p.kernels.iter().rposition(uses))
             .ok_or_else(|| CgError(format!("no kernel adds to {}", p.buffer(b).name)))?;
         sent[last].push(i);
@@ -885,7 +885,7 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
             });
             let others = p.kernels.iter().enumerate().all(|(j, k)| {
                 j == i
-                    || !k.reads().contains(&x)
+                    || !k.reads_from(x)
                     || match &k.body {
                         KernelBody::Gemm(g) => {
                             g.a.buf == x
@@ -1263,7 +1263,7 @@ fn held(p: &KernelProgram, widen: Widen) -> Vec<bool> {
                 last = a;
             }
         }
-        last = last.filter(|a| !k.writes().contains(&a.2));
+        last = last.filter(|a| !k.writes_to(a.2));
         known
     };
     p.kernels.iter().map(&mut of).collect()

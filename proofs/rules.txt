@@ -694,7 +694,8 @@ d-many-readers real shapes
 no-rewrite
   code: crates/frugl-sched/src/kir.rs accesses accesses_mut affine after buffer buffers bytes crossings
   code: crates/frugl-sched/src/kir.rs elems fmt index is_persistent limits mapped of overlap private
-  code: crates/frugl-sched/src/kir.rs reads rename renumbered room_elems work writes y
+  code: crates/frugl-sched/src/kir.rs reads reads_from rename renumbered room_elems work writes
+  code: crates/frugl-sched/src/kir.rs writes_to y
   code: crates/frugl-sched/src/layout.rs align check_size no_reuse of
   code: crates/frugl-sched/src/schedule.rs access accesses add_buffer bin cdt check_dtypes compute_dtype cuda
   code: crates/frugl-sched/src/schedule.rs cur declare def finish fmt fusing_readers gemm gpu in_one

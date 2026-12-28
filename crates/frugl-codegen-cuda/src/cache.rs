@@ -138,7 +138,7 @@ pub fn through_cache(p: &mut KernelProgram, addr: &mut Vec<u64>) -> Cache {
                 among: pick.among,
             });
         }
-        if now.is_some_and(|(pick, ..)| k.writes().contains(&pick.buf)) {
+        if now.is_some_and(|(pick, ..)| k.writes_to(pick.buf)) {
             now = None;
         }
     }

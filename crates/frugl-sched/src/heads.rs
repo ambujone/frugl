@@ -255,7 +255,7 @@ fn waits(p: &KernelProgram, g: &Graph, k: usize, softmaxes: &[BufferId]) -> Opti
         return None;
     };
     let (c, uses) = (m.c.buf, p.kernels[k].reads());
-    let mut readers = (k + 1..p.kernels.len()).filter(|&i| p.kernels[i].reads().contains(&c));
+    let mut readers = (k + 1..p.kernels.len()).filter(|&i| p.kernels[i].reads_from(c));
     let next = readers.next()?;
     let of = &p.kernels[next];
     let grad = of.nodes.iter().map(|n| g.node(*n)).any(|n| {
@@ -288,7 +288,7 @@ fn store(
         return (b, None, 0);
     }
     let writers: Vec<usize> = (0..p.kernels.len())
-        .filter(|&k| p.kernels[k].writes().contains(&b))
+        .filter(|&k| p.kernels[k].writes_to(b))
         .collect();
     let last = *writers.last().expect("a kernel makes the value");
     if let [w] = writers[..] {
@@ -303,7 +303,7 @@ fn store(
     // a softmax reads that in f16 too.
     let only = (p.kernels.iter().enumerate()).all(|(k, of)| {
         let reads = gemms.contains(&k) || softmax && matches!(of.body, KernelBody::Loop(_));
-        reads || !of.reads().contains(&b)
+        reads || !of.reads_from(b)
     });
     let maker_only = maker.filter(|_| only && p.outputs.iter().all(|(_, o)| *o != b));
     if softmax && maker_only.is_some() {
@@ -332,7 +332,7 @@ fn store(
 /// softmax is sure of one element, what is left there is as small as the
 /// difference.
 fn weigh(p: &mut KernelProgram, b: BufferId) {
-    let readers = (0..p.kernels.len()).filter(|&k| p.kernels[k].reads().contains(&b));
+    let readers = (0..p.kernels.len()).filter(|&k| p.kernels[k].reads_from(b));
     for k in readers.collect::<Vec<_>>() {
         let KernelBody::Loop(l) = &mut p.kernel_mut(k).body else {
             continue;
