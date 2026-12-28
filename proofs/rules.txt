@@ -709,7 +709,7 @@ no-rewrite
   code: crates/frugl-plan/src/fit.rs count count_first counting describe distinct each earliest
   code: crates/frugl-plan/src/fit.rs extra_flops finish first first_that_fits fit fit_as_allowed
   code: crates/frugl-plan/src/fit.rs fit_for fit_like fmt fmt_flops graph groups int8_bytes is_empty
-  code: crates/frugl-plan/src/fit.rs know known least leave line make new of on_gpu persistent_bytes
+  code: crates/frugl-plan/src/fit.rs know known least leave line make near new of on_gpu persistent_bytes
   code: crates/frugl-plan/src/fit.rs pick plan plan_text prepare prepare_by prepare_waiting reach
   code: crates/frugl-plan/src/fit.rs report search slower smallest started_early step stores threads
   code: crates/frugl-plan/src/fit.rs tier total total_bytes type_name update_bytes waiting warm
