@@ -2,8 +2,10 @@
 
     python3 t4.py FRUGL [--try]
 
-One T4 is enough. It downloads about 15 GB first, then takes 45 minutes at most and
+One T4 is enough. It takes 40 minutes at most, with the download of about 15 GB, and
 stops by itself. `--try` runs every command for 20 seconds each on the CPU, with no GPU.
+The callers send long prompts, tools, agents' conversations, large schemas and requests
+to /v1/responses, see load.py.
 
 Marks, written before the first run. For each model:
 - the most that the GPU has more than before the start is at most the plan and
@@ -15,7 +17,7 @@ Marks, written before the first run. For each model:
 import json, os, pathlib, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).parent
-LIMIT, MINUTES = 45 * 60, 9
+LIMIT, MINUTES = 40 * 60, 6
 # All created on Hugging Face in December 2026: on the 8th, 4th, 20th and 26th.
 MODELS = [
     ("vnillix/Chefir-1-Lite", "--rows", "4"),
@@ -28,9 +30,12 @@ MODELS = [
 def main():
     frugl, dry = os.path.abspath(sys.argv[1]), "--try" in sys.argv
     folder, missed = pathlib.Path(tempfile.mkdtemp()), 0
-    for model, *_ in MODELS:
-        subprocess.run([frugl, "download", model], check=True)
     start = time.time()
+    for model, *_ in MODELS:
+        try:
+            subprocess.run([frugl, "download", model], timeout=max(LIMIT - (time.time() - start), 1), check=True)
+        except (subprocess.SubprocessError, OSError) as e:
+            sys.exit(f"MISSED: the download of {model}: {type(e).__name__}")
     print("results in", folder, flush=True)
     for model, *options in MODELS:
         out = folder / (model.split("/")[1] + ".json")
@@ -48,11 +53,11 @@ def main():
         top = lambda a, b: max([m for t, m in rows if a <= t < b], default=0)
         peak, plan = top(0, 99), r["plan"]
         over, grown = (peak - plan) / 2**20, top(2 / 3, 1) / max(top(1 / 3, 2 / 3), 1) - 1
-        fine = over <= 512 and grown <= 0.01 and r["alive"] and r["after idle"] == 200
+        fine = over <= 512 and (dry or grown <= 0.01) and r["alive"] and all(r[f"after {k}"] == 200 for k in ["flood", "idle", "schemas"])
         missed += not fine
         print(
             f"{'ok' if fine else 'MISSED'} {model}: plan {plan / 2**20:.0f} MiB, peak {peak / 2**20:.0f} MiB, "
-            f"{over:+.0f} MiB, grown {grown:.2%}, answers after the floods {r['after flood']} {r['after idle']}",
+            f"{over:+.0f} MiB, grown {grown:.2%}, answers after the floods {r['after flood']} {r['after idle']} {r['after schemas']}",
             flush=True,
         )
     sys.exit(f"{missed} marks missed" if missed else "all marks hold")
