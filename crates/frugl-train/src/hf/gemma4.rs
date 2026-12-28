@@ -439,15 +439,15 @@ impl Config {
 /// those of an earlier layer. The files on the Hub still have them and
 /// transformers ignores them. `names` are the tensors that the program
 /// reads: the queries of such a layer but no keys. The tensors that pick the
-/// tokens which the sparse attention of Qwen 4 reads are not read either: a
-/// program of it has no context where that attention leaves one out.
+/// tokens which the sparse attention of Qwen 4 reads are not read either if
+/// the context of the program is so short that it reads every token.
 pub(crate) fn unread_key(name: &str, names: &HashSet<String>) -> bool {
     let Some((layer, name)) = name.split_once(".self_attn.") else {
         return false;
     };
     let named = |name: &str| names.contains(&format!("{layer}.self_attn.{name}"));
     if name.starts_with("indexer.") {
-        return named("q_proj.weight");
+        return named("q_proj.weight") && !named(name);
     }
     let keys = ["k_proj.weight", "v_proj.weight", "k_norm.weight"];
     keys.contains(&name) && named("q_proj.weight") && !keys.into_iter().any(named)

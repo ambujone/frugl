@@ -73,26 +73,50 @@ pub(super) fn has_experts(config: &Json) -> bool {
     arch(config) != Some(ARCH)
 }
 
-/// The longest context of `config` if it is a Qwen 4's.
-pub(super) fn longest(config: &Json) -> Result<Option<u64>, String> {
-    match arch(config) {
-        Some(QWEN4_ARCH) => Ok(Some(dense(config)?)),
-        _ => Ok(None),
-    }
+/// The sparse attention of a Qwen 4. Each query reads the blocks of tokens
+/// that it scores highest and the last tokens, which do not fill a block yet.
+#[derive(Debug)]
+struct Index {
+    /// The heads of the scores, `indexer_n_heads`, and their channels.
+    heads: u64,
+    head: u64,
+    /// The tokens of the blocks that a query reads, `indexer_budget`.
+    budget: u64,
+    /// The tokens of a block, `indexer_compress_ratio`.
+    block: u64,
 }
 
-/// The most tokens of which the sparse attention of a Qwen 4 reads every
-/// one. It reads the `indexer_budget` tokens of the blocks that it scores
-/// highest and the last ones, which do not fill a block yet.
-fn dense(j: &Json) -> Result<u64, String> {
-    let budget = count(j, "indexer_budget", 2048)?;
-    let block = count(j, "indexer_compress_ratio", 4)?;
-    if !budget.is_multiple_of(block) {
-        return Err(format!(
-            "`indexer_budget` {budget} is not a multiple of `indexer_compress_ratio` {block}"
-        ));
+impl Index {
+    fn read(j: &Json) -> Result<Index, String> {
+        let [heads, keys, head, budget, block] = [
+            ("indexer_n_heads", 4),
+            ("indexer_kv_heads", 1),
+            ("indexer_head_dim", 128),
+            ("indexer_budget", 2048),
+            ("indexer_compress_ratio", 4),
+        ]
+        .map(|(name, default)| count(j, name, default));
+        let (budget, block) = (budget?, block?);
+        if !budget.is_multiple_of(block) {
+            return Err(format!(
+                "`indexer_budget` {budget} is not a multiple of `indexer_compress_ratio` {block}"
+            ));
+        }
+        if keys? != 1 {
+            return Err(refused("indexer_kv_heads", "is not 1"));
+        }
+        Ok(Index {
+            heads: heads?,
+            head: head?,
+            budget,
+            block,
+        })
     }
-    Ok(budget + block - 1)
+
+    /// The most tokens of which every query reads every one.
+    fn dense(&self) -> u64 {
+        self.budget + self.block - 1
+    }
 }
 
 /// What a Qwen 4 has that a Qwen 3.5 has not.
@@ -111,8 +135,8 @@ struct Streams {
     conv: u64,
     /// The token that ends a text.
     eos: u64,
-    /// The longest context (see [`dense`]).
-    dense: u64,
+    /// What picks the tokens that its attention reads.
+    index: Index,
 }
 
 /// A linear layer with LoRA: its name, the program's number of them and its
@@ -169,16 +193,20 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
             c.arch
         ));
     }
-    if let Some(s) = &c.streams
-        && o.context as u64 > s.dense
+    if let Some(x) = sparse(&c, o.context)
+        && x.head <= c.rotary
     {
-        return Err(format!(
-            "`indexer_budget` makes the attention sparse after {0} tokens, which frugl does not \
-             have yet: use a context of at most {0} and not {1}",
-            s.dense, o.context
-        ));
+        let why = format!("is not more than the {} channels that RoPE turns", c.rotary);
+        return Err(refused("indexer_head_dim", &why));
     }
     Ok(write(&c, o))
+}
+
+/// What picks the tokens that the attention of `c` reads with a context of
+/// `t` tokens, or `None` if it reads them all.
+fn sparse(c: &Config, t: usize) -> Option<&Index> {
+    let index = &c.streams.as_ref()?.index;
+    (t as u64 > index.dense()).then_some(index)
 }
 
 /// The program of the text model `text` of `config` that reads pictures.
@@ -425,15 +453,16 @@ fn read_streams(j: &Json, hidden: u64, full: &[bool]) -> Result<Streams, String>
         channels: count(j, "ple_embed_dim", hidden)?,
         conv: count(j, "ple_conv_kernel_size", 4)?,
         eos: (eos.and_then(Json::as_u64)).ok_or("`eos_token_id` is not a token")?,
-        dense: dense(j)?,
+        index: Index::read(j)?,
     })
 }
 
 impl Config {
-    fn params(&self) -> u64 {
+    fn params(&self, index: Option<&Index>) -> u64 {
         let (v, c) = (self.vocab, self.hidden);
         let (qc, kc) = (self.heads * self.head, self.kv_heads * self.head);
-        let attention = 3 * qc * c + 2 * kc * c + 2 * self.head;
+        let index = index.map_or(0, |x| (x.heads + 1) * x.head * c + 2 * x.head);
+        let attention = 3 * qc * c + 2 * kc * c + 2 * self.head + index;
         let [k, hk] = self.key;
         let [n, hv] = self.value;
         let d = 2 * k * hk + n * hv;
@@ -667,6 +696,7 @@ fn write(c: &Config, o: &NewOptions) -> String {
         "Qwen3_5"
     };
     let ([k, hk], [n, hv]) = (c.key, c.value);
+    let index = sparse(c, o.context);
     let layers = c.full.len();
     let full = c.full.iter().filter(|&&f| f).count();
     let lm_head = match c.tied {
@@ -700,10 +730,23 @@ fn write(c: &Config, o: &NewOptions) -> String {
         c.streams.as_ref().map_or(String::new(), |s| format!(
             " A token has {} streams of channels between the layers. Layer {} adds the \
              embeddings of its n-grams, whose table stays in the model's files and is not \
-             among the params. The attention is that of the model up to {} tokens.",
-            s.count, s.layer, s.dense
+             among the params. {}",
+            s.count,
+            s.layer,
+            match index {
+                Some(x) => format!(
+                    "Its attention is sparse: each token reads the {} blocks of {} tokens that \
+                     it scores highest and the last tokens, which do not fill a block yet.",
+                    x.budget / x.block,
+                    x.block
+                ),
+                None => format!(
+                    "The attention is that of the model up to {} tokens.",
+                    s.index.dense()
+                ),
+            }
         )),
-        grouped(c.params()),
+        grouped(c.params(index)),
         lora.map_or(String::new(), |l| match c.streams {
             Some(_) => l.trains(sizes),
             None => l.adds(sizes),
@@ -761,10 +804,21 @@ fn write(c: &Config, o: &NewOptions) -> String {
         s += &format!(
             "const S = {};  const SR = {};   // streams and the channels inside their gates\n\
              const P = {};  const EOS = {};   // channels of the n-grams and the token that ends a text\n\
-             const PW = {};   // tokens that the convolution of the n-grams reads\n\
-             const LONGEST = {};   // the most tokens for T: after them the model's attention is sparse\n",
-            x.count, x.rank, x.channels, x.eos, x.conv, x.dense
+             const PW = {};   // tokens that the convolution of the n-grams reads\n",
+            x.count, x.rank, x.channels, x.eos, x.conv
         );
+        s += &match index {
+            Some(x) => format!(
+                "const IH = {};  const IC = {};   // heads that score blocks of tokens and their channels\n\
+                 const IG = {};  const IT = {};   // tokens of a block and of all blocks that a token reads\n\
+                 const N = floor(T / IG);   // full blocks\n",
+                x.heads, x.head, x.block, x.budget
+            ),
+            None => format!(
+                "const LONGEST = {};   // the most tokens for T: after them the model's attention is sparse\n",
+                x.index.dense()
+            ),
+        };
     }
     if let Some(lora) = lora {
         s += &lora_consts(lora);
@@ -848,6 +902,28 @@ fn write(c: &Config, o: &NewOptions) -> String {
         ("k_norm", "f32[LA, HS]", "zeros", attn("k_norm.weight")),
         ("o_w", "f32[LA, C, QC]", std, attn("o_proj.weight")),
     ]);
+    if index.is_some() {
+        params.extend([
+            (
+                "index_w",
+                "f32[LA, (IH + 1) * IC, C]",
+                std,
+                attn("indexer.index_qk_proj.weight"),
+            ),
+            (
+                "index_q_norm",
+                "f32[LA, IC]",
+                "zeros",
+                attn("indexer.q_layernorm.weight"),
+            ),
+            (
+                "index_k_norm",
+                "f32[LA, IC]",
+                "zeros",
+                attn("indexer.k_layernorm.weight"),
+            ),
+        ]);
+    }
     if c.streams.is_none() {
         params.push(("norm_w", "f32[C]", "zeros", "\"model.norm.weight\"".into()));
     }
@@ -888,6 +964,19 @@ fn write(c: &Config, o: &NewOptions) -> String {
             linear("up", "h", "l"),
             linear("down", "y", "l")
         ),
+    };
+
+    // With sparse attention, what the program computes for it, the angles of
+    // the blocks as arguments and as parameters, and the scores.
+    let scores = "rope(q, ct, st) @ rope(k, ct, st).T * (1.0 / sqrt(HS))";
+    let (index_fn, more, more_typed, scores) = match index {
+        Some(x) => (
+            index_fn(x.block),
+            ", cb, sb",
+            ", cb: f32[T, R], sb: f32[T, R]",
+            format!("where(read(m, x, i, ct, st, cb, sb).reshape(B, 1, 1, T, T), {scores}, -1e39)"),
+        ),
+        None => (String::new(), "", "", scores.to_string()),
     };
 
     // Text has one position for each token. With pictures each token has a
@@ -976,15 +1065,15 @@ fn rope[M](x: f32[B, NKV, M, T, HS], ct: {turn}, st: {turn}) -> f32[B, NKV, M, T
   return {rope};
 }}
 
-// Full attention. The first half of each query head is the query and the
+{index_fn}// Full attention. The first half of each query head is the query and the
 // second half the gate of the output. Query head h reads key/value head
 // h / G.
-fn attention(m: {model}, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}) -> f32[B, T, C] {{
+fn attention(m: {model}, x: f32[B, T, C], i: int, ct: {turn}, st: {turn}{more_typed}) -> f32[B, T, C] {{
   let qg = ({q}).reshape(B, T, NH, 2 * HS);
   let q = rmsnorm(qg[:, :, :, :HS], m.q_norm[i]).reshape(B, T, NKV, G, HS).permute(0, 2, 3, 1, 4);
   let k = rmsnorm(({k}).reshape(B, T, NKV, 1, HS), m.k_norm[i]).permute(0, 2, 3, 1, 4);
   let v = ({v}).reshape(B, T, NKV, 1, HS).permute(0, 2, 3, 1, 4);
-  let p = softmax(causal_mask(rope(q, ct, st) @ rope(k, ct, st).T * (1.0 / sqrt(HS))), -1);   // [B,NKV,G,T,T]
+  let p = softmax(causal_mask({scores}), -1);   // [B,NKV,G,T,T]
   let y = (p @ v).permute(0, 3, 1, 2, 4).reshape(B, T, QC);
   let y = y * sigmoid(qg[:, :, :, HS:].reshape(B, T, QC));
   return {o};
@@ -1000,18 +1089,30 @@ fn linear_layer(m: {model}, x: {state}, l: int, i: int) -> {state} {{
 }}
 
 // Layer l, whose full attention is number i.
-fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}) -> {state} {{
+fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{more_typed}) -> {state} {{
   {full_layer}
 }}
 
 {forward}
   let ct = cos(angle);
   let st = sin(angle);
-  var x = {wte};
+{block_angle}  var x = {wte};
 "#,
+        forward = match index {
+            Some(_) => forward.replace("arange(LONGEST)[:T]", "arange(T)"),
+            None => forward.to_string(),
+        },
+        block_angle = match index {
+            Some(_) => {
+                "  // A block turns by the angle of its first token.\n  \
+                 let start = (pos - (IG - 1)).reshape(T, 1) * exp(arange(R) * (-log(THETA) / R));\n  \
+                 let cb = cos(start);\n  let sb = sin(start);\n"
+            }
+            None => "",
+        },
         eps = c.eps,
         linear_layer = layer("delta_net(m, X, i);"),
-        full_layer = layer("attention(m, X, i, ct, st);"),
+        full_layer = layer(&format!("attention(m, X, i, ct, st{more});")),
         gate = c.gate,
         qkv = linear("qkv", "x", "i"),
         out = linear("out", "y", "i"),
@@ -1036,7 +1137,9 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}) ->
             n => format!("l - {n}"),
         };
         s += &match full {
-            true => format!("  for l in {a}..{b} {{ x = full_layer(m, x, l, {i}, ct, st); }}\n"),
+            true => {
+                format!("  for l in {a}..{b} {{ x = full_layer(m, x, l, {i}, ct, st{more}); }}\n")
+            }
             false => {
                 let run = |a: usize, b: usize| match a < b {
                     true => format!("  for l in {a}..{b} {{ x = linear_layer(m, x, l, {i}); }}\n"),
@@ -1085,6 +1188,59 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}) ->
         _ => train,
     };
     s
+}
+
+/// The functions that pick what sparse attention with blocks of `block`
+/// tokens reads.
+fn index_fn(block: u64) -> String {
+    let sum: String = (1..block)
+        .map(|k| format!(" + shift(k, {k}, axis = 1)"))
+        .collect();
+    format!(
+        r#"// RoPE for the queries and the blocks of the sparse attention.
+fn turned(x: f32[B, T, IC], ct: f32[T, R], st: f32[T, R]) -> f32[B, T, IC] {{
+  return concat(x[:, :, :R] * ct - x[:, :, R:2 * R] * st,
+                x[:, :, R:2 * R] * ct + x[:, :, :R] * st,
+                x[:, :, 2 * R:], axis = -1);
+}}
+
+// Which tokens each token reads: those of the blocks that it scores highest,
+// up to IT tokens, and those after the last full block. A block's score is
+// the sum over IH heads of the positive products of a query and the block's
+// key, which is made of the mean of its tokens. Of blocks with a score of 0
+// the first count more.
+fn read(m: Qwen4, x: f32[B, T, C], i: int, ct: f32[T, R], st: f32[T, R], cb: f32[T, R], sb: f32[T, R]) -> bool[B, T, T] {{
+  let qk = x @ m.index_w[i].T;
+  let k = qk[:, :, IH * IC:];
+  // Position t has the key of the block that ends there.
+  let k = (k{sum}) * (1.0 / IG);
+  let k = turned(rmsnorm(k, m.index_k_norm[i]), cb, sb);
+  var s = zeros(B, T, T);
+  for h in 0..IH {{
+    let q = turned(rmsnorm(qk[:, :, h * IC:(h + 1) * IC], m.index_q_norm[i]), ct, st);
+    s = s + max(q @ k.T, 0.0);
+  }}
+  let s = causal_mask(where(s > 0.0, s, arange(T) * (-1.0 / T)));
+  // The scores of the blocks, -1e9 for one that is not full yet.
+  let s = max(s.permute(2, 0, 1)[(arange(N) * IG + (IG - 1)) as i32].permute(1, 2, 0), -1e9);
+  // The lowest score that is read is between these. Each turn looks at 7
+  // places in between.
+  var low = zeros(B, T, 1) - 1.0;
+  var high = 2.0 * max(max(s, axis = -1, keep), 0.0) + 1.0;
+  for _ in 0..11 {{
+    let at = low + (high - low) * ((arange(7) + 1.0) * 0.125);   // [B,T,7]
+    let more = sum((s.reshape(B, T, 1, N) >= at.reshape(B, T, 7, 1)) as f32, -1) > IT / IG;
+    low = max(where(more, at, low), axis = -1, keep);
+    high = min(where(more, high, at), axis = -1, keep);
+  }}
+  let full = where(s < -1.0, 1e30, s) >= high;
+  let of = min((arange(T) + 0.5) * (1.0 / IG), N - 0.5) as i32;   // the block of each token
+  let full = (full as f32).permute(2, 0, 1)[of].permute(1, 2, 0);
+  return where(arange(T) < N * IG, full, 1.0) > 0.5;
+}}
+
+"#
+    )
 }
 
 #[cfg(test)]
@@ -1161,7 +1317,7 @@ mod tests {
         let n: usize = m.graph.params.iter().map(|p| p.ty.elems()).sum();
         let c = Json::parse(config(QWEN3_5_9B).as_bytes()).unwrap();
         let c = read(c.get("text_config").unwrap()).unwrap();
-        assert_eq!(n as u64, c.params());
+        assert_eq!(n as u64, c.params(None));
         assert!(src.contains("\"lm_head.weight\""));
     }
 
@@ -1301,7 +1457,7 @@ mod tests {
         let params = m.graph.params.iter().filter(|p| !p.name.contains("_lora_"));
         assert_eq!(params.map(|p| p.ty.elems()).sum::<usize>(), 35_024_497_280);
         assert_eq!(m.train.unwrap().eos, Some(248_044));
-        assert_eq!(hf_longest(QWEN4_35B_A3B.as_bytes()), Ok(Some(2051)));
+        assert_eq!(hf_longest(QWEN4_35B_A3B.as_bytes()), Ok(Some(1_048_576)));
         assert_eq!(
             hf_lora_targets(QWEN4_35B_A3B.as_bytes()),
             ["q", "k", "v", "o"]
@@ -1351,8 +1507,41 @@ mod tests {
             let e = from_text(from, to);
             assert!(e.contains(want), "{to}: {e}");
         }
+        // One key head of 128 channels is less than its RoPE turns with 256.
+        let long = NewOptions {
+            context: 2052,
+            ..opts()
+        };
+        let whole = QWEN4_35B_A3B.replace("0.25", "0.5");
+        assert!(hf_program(whole.as_bytes(), &o).is_ok());
+        let e = hf_program(whole.as_bytes(), &long).unwrap_err();
+        assert!(e.contains("`indexer_head_dim`"), "{e}");
         let e = hf_image_program(QWEN4_35B_A3B.as_bytes(), &opts()).unwrap_err();
         assert!(e.starts_with("frugl reads pictures only"), "{e}");
+    }
+
+    /// From 2052 tokens on, the first that the budget of 2048 and a block that
+    /// is not full do not hold, the program has the params that pick tokens: 5
+    /// heads of 128 channels and 2 norms in each of the 10 layers with sparse
+    /// attention.
+    #[test]
+    fn qwen4_reads_a_long_context_sparsely() {
+        let program = |context| {
+            let o = NewOptions { context, ..opts() };
+            hf_program(QWEN4_35B_A3B.as_bytes(), &o).unwrap()
+        };
+        assert!(!program(2051).contains("indexer"));
+        let src = program(2052);
+        let header = src.replace("\n// ", " ");
+        assert!(
+            header.contains("reads the 512 blocks of 4 tokens"),
+            "{header}"
+        );
+        assert!(header.contains("35,037,607,040 params"), "{header}");
+        let n: usize = (compile(&src).graph.params.iter())
+            .map(|p| p.ty.elems())
+            .sum();
+        assert_eq!(n, 35_024_497_280 + 10 * (5 * 128 * 2048 + 2 * 128));
     }
 
     /// With pictures the model has the same params and two more inputs.

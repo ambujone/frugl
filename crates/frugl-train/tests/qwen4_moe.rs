@@ -43,15 +43,23 @@ mod two;
 
 const CONFIG: &str = include_str!("qwen4_moe_config.json");
 const GOLDEN: &str = include_str!("qwen4_moe_golden.json");
+const LONG_GOLDEN: &str = include_str!("qwen4_moe_long_golden.json");
 
 /// The rows and the tokens of a row of the batch.
 const B: usize = 2;
 const T: usize = 11;
 
+/// The tokens of a row that the sparse attention does not read whole.
+const LONG: usize = 30;
+
 fn options(lora: Option<Lora>) -> NewOptions {
+    longer(T, lora)
+}
+
+fn longer(context: usize, lora: Option<Lora>) -> NewOptions {
     NewOptions {
         batch: B,
-        context: T,
+        context,
         file: "qwen4.frugl".into(),
         sharded: false,
         lora,
@@ -63,7 +71,11 @@ fn options(lora: Option<Lora>) -> NewOptions {
 /// they train too. With b1 = 0, AdamW's first moment after one step is the
 /// gradient.
 fn program(lora: Option<Lora>, frozen: bool) -> frugl_front::Module {
-    let mut src = hf_program(CONFIG.as_bytes(), &options(lora)).unwrap();
+    program_of(&options(lora), frozen)
+}
+
+fn program_of(o: &NewOptions, frozen: bool) -> frugl_front::Module {
+    let mut src = hf_program(CONFIG.as_bytes(), o).unwrap();
     src = src.replace("AdamW(lr = 1e-3)", "AdamW(lr = 1e-3, b1 = 0.0)");
     if !frozen {
         src = src.replace("  freeze    ", "  // not frozen: ");
@@ -76,7 +88,13 @@ fn program(lora: Option<Lora>, frozen: bool) -> frugl_front::Module {
 /// file also has what frugl skips: tensors of other parts, those that pick
 /// tokens for the sparse attention and the table of the draft head.
 fn model(golden: &Json, dir: &Path) -> (Trainer, Vec<Saved>) {
-    let m = program(None, true);
+    model_of(T, golden, dir)
+}
+
+/// As [`model`] for a context of `context` tokens. One of more than [`T`]
+/// reads the tensors that pick tokens too.
+fn model_of(context: usize, golden: &Json, dir: &Path) -> (Trainer, Vec<Saved>) {
+    let m = program_of(&longer(context, None), true);
     let mut file: Vec<Raw> = Vec::new();
     for (param, from) in &m.train.as_ref().unwrap().tensors {
         let p = m.graph.params.iter().find(|p| p.name == *param).unwrap();
@@ -91,14 +109,20 @@ fn model(golden: &Json, dir: &Path) -> (Trainer, Vec<Saved>) {
             file.push(f32s(&name, &shape, values));
         }
     }
-    for other in [
+    let mut others = vec![
         "model.visual.merger.norm.weight",
         "mtp.norm.weight",
         "mtp.layers.0.ple.ple_embedding.layer_multipliers",
+    ];
+    let picks = [
         "model.language_model.layers.2.self_attn.indexer.index_qk_proj.weight",
         "model.language_model.layers.2.self_attn.indexer.q_layernorm.weight",
         "model.language_model.layers.2.self_attn.indexer.k_layernorm.weight",
-    ] {
+    ];
+    if context <= T {
+        others.extend(picks);
+    }
+    for other in others {
         file.push(f32s(other, &[2], [0.0; 2]));
     }
     let at = "model.language_model.layers.1.ple.ple_embedding";
@@ -340,21 +364,67 @@ fn few_experts_on_the_gpu_give_the_logits_of_c() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The sparse attention of the model reads every token up to 11.
+/// In a longer context the attention leaves some tokens out, the same as in
+/// transformers.
 #[test]
-fn a_longer_context_is_refused() {
-    assert_eq!(hf_longest(CONFIG.as_bytes()), Ok(Some(T)));
-    let longer = NewOptions {
-        context: T + 1,
-        ..options(None)
+fn sparse_attention_matches_transformers() {
+    let whole = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let golden = Json::parse(LONG_GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-sparse");
+    let (t, params) = model_of(LONG, &whole, &dir);
+    let batch = Batch {
+        idx: numbers(golden.get("idx").unwrap()),
+        tgt: vec![1.0; B * LONG],
+        mask: None,
+        adv: None,
     };
-    let e = hf_program(CONFIG.as_bytes(), &longer).unwrap_err();
-    assert!(
-        e.contains("`indexer_budget`") && e.contains("at most 11"),
-        "{e}"
-    );
-    // The program itself holds the limit too.
+    logits_match(&t, params, &batch, &golden);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The same as CUDA code with room for 8 of the 32 experts, with a cache in
+/// f16 as `frugl serve` has it: prompts read 12 tokens at a time, whose
+/// attention is one kernel that computes only what the picks keep, and one
+/// token at a time. More than 8 tokens at once round what their matmuls
+/// multiply to f16. In row 0 that changes no pick. The random weights of
+/// this model leave the picks of row 1 so close that it changes one.
+#[test]
+fn sparse_attention_with_few_experts_gives_the_logits_of_c() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let golden = Json::parse(GOLDEN.as_bytes()).unwrap();
+    let long = Json::parse(LONG_GOLDEN.as_bytes()).unwrap();
+    let dir = dir("qwen4-sparse-cuda");
+    let (mut t, params) = model_of(LONG, &golden, &dir);
+    let m = program_of(&longer(LONG, None), true);
+    let rows: Vec<Vec<u32>> = numbers(long.get("idx").unwrap())
+        .chunks(LONG)
+        .take(1)
+        .map(|row| row.iter().map(|&k| k as u32).collect())
+        .collect();
+    t.set_kv(&m, 12, DType::F16).unwrap();
+    let [c, cuda] = [(Device::Cpu, 0), (Device::CudaEmulated, 8)].map(|(device, slots)| {
+        t.experts = slots;
+        let sampler = t
+            .build_sampler(&PORTABLE(), device, Weights::Q4, || {})
+            .unwrap();
+        let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| by_token(m, &rows));
+        got.unwrap().concat()
+    });
+    let diff = largest_diff(cuda, &c);
+    println!("largest difference to C {diff:.2e}");
+    assert!(diff < 1e-2, "{diff:e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The program for a context of which the sparse attention reads every token
+/// leaves out what picks them. It holds that limit.
+#[test]
+fn a_short_context_needs_no_picks() {
+    assert_eq!(hf_longest(CONFIG.as_bytes()), Ok(Some(64)));
     let src = hf_program(CONFIG.as_bytes(), &options(None)).unwrap();
+    assert!(!src.contains("indexer"));
     let src = src.replace("const T = 11;", "const T = 12;");
     let e = frugl_front::compile(&src).unwrap_err();
     let e = frugl_front::render_all(&e, "qwen4.frugl", &src);
