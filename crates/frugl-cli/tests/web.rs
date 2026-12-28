@@ -517,6 +517,117 @@ fn what_the_target_cannot_do_is_an_error() {
     assert!(frugl(&["--target", "web", "--emit-main"]).contains("does not go with --target web"));
 }
 
+/// A program that reads columns, one of them to pick rows of a table.
+/// Their names are words of the module's template.
+const COLUMNS: &str = "
+const B = 2; const K = 5; const C = 6;
+model Mix {
+  param kinds: f32[K, C] = normal(0.5);
+  param w: f32[C, 3] = normal(0.5);
+  param out: f32[2, C] = normal(0.5);
+}
+fn forward(m: Mix, x: f32[B, 3], kind: i32[B]) -> f32[B, 2] {
+  return softmax(tanh(x @ m.w.T + m.kinds[kind]) @ m.out.T, -1);
+}
+train mix {
+  model Mix;
+  data train = columns(\"rows.safetensors\");
+  batch SIZE: f32[B, 3], NAME: i32[B], y: f32[B, 2];
+  loss mean((forward(model, batch.SIZE, batch.NAME) - batch.y) ** 2);
+  optimizer AdamW(lr = 1e-2);
+  steps 3;
+}
+";
+
+/// A trained model that reads columns predicts in a page what `frugl predict`
+/// does.
+#[test]
+fn a_model_that_reads_columns_predicts() {
+    let dir = temp_dir();
+    let (x, kind) = ([0.5f32, -1.0, 2.0, 0.25, 3.0, -0.75], [4i32, 1]);
+    let y = [1.0f32, 0.0, 0.0, 1.0];
+    let head = "{\"SIZE\":{\"dtype\":\"F32\",\"shape\":[2,3],\"data_offsets\":[0,24]},\
+                \"NAME\":{\"dtype\":\"I32\",\"shape\":[2],\"data_offsets\":[24,32]},\
+                \"y\":{\"dtype\":\"F32\",\"shape\":[2,2],\"data_offsets\":[32,48]}}";
+    let mut file = (head.len() as u64).to_le_bytes().to_vec();
+    file.extend(head.as_bytes());
+    file.extend(x.iter().flat_map(|v| v.to_le_bytes()));
+    file.extend(kind.iter().flat_map(|v| v.to_le_bytes()));
+    file.extend(y.iter().flat_map(|v| v.to_le_bytes()));
+    std::fs::write(dir.0.join("rows.safetensors"), file).unwrap();
+    let p = dir.0.join("mix.frugl");
+    std::fs::write(&p, COLUMNS).unwrap();
+    let frugl = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        let out = c.current_dir(&dir.0).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    frugl(&[
+        "train",
+        "mix.frugl",
+        "--save",
+        "mix.ck",
+        "--backend",
+        "interp",
+    ]);
+    let predict =
+        "predict mix.frugl --load mix.ck rows.safetensors -o out.safetensors --backend interp";
+    frugl(&predict.split(' ').collect::<Vec<_>>());
+    let bytes = std::fs::read(dir.0.join("out.safetensors")).unwrap();
+    let (want, _) = bytes[bytes.len() - 16..].as_chunks::<4>();
+    let want: Vec<f32> = want.iter().map(|b| f32::from_le_bytes(*b)).collect();
+
+    let refused = |target: &str| {
+        let out = build_for(target, &p, &dir.0);
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let instead = "train it with `--save mix.ck` and write `model ... from \"mix.ck\";`\n";
+    let stderr = refused("web");
+    assert!(stderr.ends_with(instead), "{stderr}");
+    let stderr = refused("webgpu");
+    assert!(stderr.contains("write `--target web`"), "{stderr}");
+    let trained = COLUMNS.replace("model Mix;", "model Mix from \"mix.ck\";");
+    for (more, instead) in [
+        ("randn(B, 3)", "write it without `rand` and `randn`"),
+        ("batch.step", "write a number instead"),
+    ] {
+        let more = format!("batch.SIZE + {more}");
+        std::fs::write(&p, trained.replace("batch.SIZE", &more)).unwrap();
+        let stderr = refused("web");
+        assert!(stderr.contains(instead), "{stderr}");
+    }
+    std::fs::write(&p, &trained).unwrap();
+    if !built(&p, &dir.0) {
+        return;
+    }
+    let page = format!(
+        "const run = async () => {{
+           const model = await (await import({:?})).create();
+           model.batch.SIZE.set({x:?});
+           model.batch.NAME.set({kind:?});
+           console.log(Array.from(model.predict()).join(' '));
+           model.batch.NAME[1] = 5;
+           try {{ model.predict(); }} catch (e) {{ console.log(e.message); }}
+         }};",
+        format!("file://{}", dir.0.join("mix.js").display())
+    );
+    for before in ["", "WebAssembly.validate = () => false; "] {
+        let out = Command::new("node")
+            .args(["-e", &format!("{page} {before}run()")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let out = String::from_utf8(out.stdout).unwrap();
+        let (y, error) = out.trim_end().split_once('\n').unwrap();
+        let y: Vec<f32> = y.split(' ').map(|v| v.parse().unwrap()).collect();
+        assert_eq!(y.len(), want.len());
+        let close = y.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6);
+        assert!(close, "{y:?} is not {want:?}");
+        assert!(error.contains("too large or below 0"), "{error}");
+    }
+}
+
 /// A link at the name of a file gives way to it.
 #[cfg(unix)]
 #[test]

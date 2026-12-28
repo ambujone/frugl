@@ -9,16 +9,20 @@
 //! of the one that runs everywhere, so there is one file to copy. The params
 //! of a model that starts from a file are custom sections too.
 //!
+//! A program that reads `columns` gets a module that only predicts, made of
+//! `web/reader.c` and `web/reader.js`.
+//!
 //! With `--target webgpu` one more section holds the step as WGSL and the
 //! module gets `trainOnGpu`, which runs it on the graphics chip. Both steps
 //! keep the same tensors, so a model can go on with either.
 
+use crate::predicted::{predicted, prune};
 use crate::sha256::Sha256;
 use frugl_codegen_c::expr::literal;
 use frugl_codegen_c::{Options, c_ident, emit, new_temp_dir};
 use frugl_front::{Module, Step};
 use frugl_interp::{persistents, quantize, to_bf16, to_f16};
-use frugl_ir::{DType, Graph, Init, Op, Origin, ParamSource, dropout, text};
+use frugl_ir::{DType, Graph, Init, Op, Origin, Output as Value, ParamSource, dropout, text};
 use frugl_plan::{Fit, store_params};
 use frugl_sched::{BufferId, Target};
 use frugl_train::json::quote;
@@ -31,6 +35,11 @@ const LIBC: &str = include_str!("web/libc.h");
 const RELAXED: &str = include_str!("web/relaxed.h");
 const MODEL_C: &str = include_str!("web/model.c");
 const MODEL_JS: &str = include_str!("web/model.js");
+const READER_C: &str = include_str!("web/reader.c");
+const READER_JS: &str = include_str!("web/reader.js");
+const BLOCK: &str = include_str!("web/block.h");
+const SECTIONS_JS: &str = include_str!("web/sections.js");
+const OPEN_JS: &str = include_str!("web/open.js");
 const GPU_JS: &str = include_str!("web/gpu.js");
 const OPEN_GPU_JS: &str = include_str!("web/open_gpu.js");
 
@@ -78,27 +87,23 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     let name = c_ident(stem.unwrap_or("model"));
     let dir = crate::program::program_dir(path);
     crate::kinds::check_lines(m, dir, None, None)?;
-    let web = sources(m, dir, gpu.then_some(src)).map_err(|e| format!("{path}: {e}"))?;
+    let columns = m.train.as_ref().is_some_and(|t| !t.columns.is_empty());
+    let web = match (columns, gpu) {
+        (false, _) => sources(m, dir, gpu.then_some(src)),
+        (true, false) => reader(src, m, dir),
+        (true, true) => Err("--target webgpu does not support `columns`: \
+                             write `--target web`, which predicts from them"
+            .into()),
+    };
+    let web = web.map_err(|e| format!("{path}: {e}"))?;
     let mut wasm = compile(&web.files)?;
     for (name, bytes) in &web.sections {
         section(&mut wasm, name, bytes);
     }
-    let short = match web.masked {
-        true => " A shorter one is fine too.",
-        false => "",
-    };
-    let (train, open, state) = match gpu {
-        true => (GPU_JS, OPEN_GPU_JS, GPU_STATE),
-        false => ("", "", ""),
-    };
-    let js = (MODEL_JS.replace("GPU_TRAIN\n", &format!("{train}\n")))
-        .replace("GPU_OPEN\n", &format!("{open}\n"))
-        .replace("GPU_STATE", state);
-    // Only a module with trainOnGpu can be busy.
-    let js: String = (js.split_inclusive('\n'))
-        .filter(|line| gpu || !line.starts_with("      idle("))
-        .collect();
-    let js = js.replace("NAME", &name).replace("SHORT_ROWS", short);
+    let js = (web.js.replace("SECTIONS\n", SECTIONS_JS)).replace("OPEN_MODULE\n", OPEN_JS);
+    let mut names = web.names;
+    names.push(("NAME", name.clone()));
+    let js = fill(&js, &names);
     std::fs::create_dir_all(out).map_err(|e| crate::file_error(out, &e))?;
     for (file, bytes) in [
         (format!("{name}.wasm"), &wasm[..]),
@@ -121,9 +126,46 @@ struct Web {
     /// from, by name: `param2` for the piece of that number in `web/model.c`,
     /// or `frozen2` if it never changes, so that no saved model holds it.
     sections: Vec<(String, Vec<u8>)>,
-    /// Whether the loss reads `batch.mask`, so that rows can have different
-    /// lengths.
-    masked: bool,
+    /// The ES module, without the parts that all builds share and the name.
+    js: String,
+    /// What to write for words of the module, with names of the program.
+    names: Vec<(&'static str, String)>,
+}
+
+/// The text `js` with the value for each of the `words` in it. It does not look
+/// for words in the values, which can have any name of a program.
+fn fill(js: &str, words: &[(&str, String)]) -> String {
+    let (mut out, mut rest) = (String::new(), js);
+    while let Some((at, (word, value))) = (words.iter())
+        .filter_map(|w| Some((rest.find(w.0)?, w)))
+        .min_by_key(|(at, _)| *at)
+    {
+        out += &rest[..at];
+        out += value;
+        rest = &rest[at + word.len()..];
+    }
+    out + rest
+}
+
+/// The ES module of a model that learns, whose rows can have different lengths
+/// if it is `masked`.
+fn learns(masked: bool, gpu: bool) -> String {
+    let short = match masked {
+        true => " A shorter one is fine too.",
+        false => "",
+    };
+    let (train, open, state) = match gpu {
+        true => (GPU_JS, OPEN_GPU_JS, GPU_STATE),
+        false => ("", "", ""),
+    };
+    let js = (MODEL_JS.replace("GPU_TRAIN\n", &format!("{train}\n")))
+        .replace("GPU_OPEN\n", &format!("{open}\n"))
+        .replace("GPU_STATE", state);
+    // Only a module with trainOnGpu can be busy.
+    let js: String = (js.split_inclusive('\n'))
+        .filter(|line| gpu || !line.starts_with("      idle("))
+        .collect();
+    js.replace("SHORT_ROWS", short)
 }
 
 /// The number of pieces of a saved model before the params.
@@ -155,19 +197,12 @@ fn start(t: &mut Trainer, m: &Module, dir: &Path) -> Result<Vec<(String, Vec<u8>
             continue;
         }
         *init = Init::Zeros;
-        let x = &x.data;
-        let bytes = match ty.dtype {
-            DType::F32 => x.iter().flat_map(|v| v.to_le_bytes()).collect(),
-            DType::BF16 => x.iter().flat_map(|v| to_bf16(*v).to_le_bytes()).collect(),
-            DType::F16 => x.iter().flat_map(|v| to_f16(*v).to_le_bytes()).collect(),
-            DType::Q8 | DType::Q4 => quantize(ty.dtype, x),
-            d => return Err(format!("--target web has no params in {d}")),
-        };
         let kind = match train.frozen.contains(name) {
             true => "frozen",
             false => "param",
         };
-        sections.push((format!("{kind}{}", PIECES_BEFORE + i), bytes));
+        let name = format!("{kind}{}", PIECES_BEFORE + i);
+        sections.push((name, stored(ty.dtype, &x.data)?));
     }
     Ok(sections)
 }
@@ -203,12 +238,7 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
             (g, t.logits_stride()?)
         }
     };
-    // Both models store a frozen param in the same way.
-    let reader = store_params(&reader, |p| {
-        let name = &reader.params[p].name;
-        let same = t.step.params.iter().find(|q| q.name == *name);
-        same.map_or(DType::F32, |q| q.ty.dtype)
-    });
+    let reader = as_in_step(&t, &reader);
     let (mut allow, notes) = frugl_plan::Allow::of(&train.allow);
     for n in notes {
         println!("{n}");
@@ -233,11 +263,7 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
     let reader = frugl_plan::fit(&reader, None, Default::default()).map_err(|e| e.to_string())?;
     let bytes = step.total_bytes() + reader.total_bytes();
     if bytes > MOST_BYTES {
-        return Err(format!(
-            "this model needs {} and --target web has room for {}: use a smaller one",
-            frugl_plan::fmt_bytes(bytes),
-            frugl_plan::fmt_bytes(MOST_BYTES)
-        ));
+        return Err(too_large(bytes));
     }
 
     let params = persistents(&m.graph).count();
@@ -323,29 +349,177 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
         assert_eq!(all(&step), all(&fit), "both steps keep the same tensors");
         sections.push(("gpu".into(), gpu_step(&fit, opt).into_bytes()));
     }
+    let mut files = vec![("web.h".to_string(), h)];
+    files.extend(library("step", &step)?);
+    files.extend(library("predict", &reader)?);
+    files.push(("model.c".into(), MODEL_C.into()));
+    files.extend(shared());
+    Ok(Web {
+        files,
+        sections,
+        js: learns(masked, gpu.is_some()),
+        names: Vec::new(),
+    })
+}
+
+/// Prepares the model of `m`, a program with the text `src` that reads columns,
+/// to predict with the params of the file that it starts from. That file is
+/// relative to `dir`.
+fn reader(src: &str, m: &Module, dir: &Path) -> Result<Web, String> {
+    let train = m.train.as_ref().ok_or("no train block")?;
+    let name = &train.name;
+    let file = (train.checkpoint.as_ref()).ok_or_else(|| {
+        format!(
+            "--target web needs a trained model for a program that reads `columns`: \
+             train it with `--save {name}.ck` and write `model ... from \"{name}.ck\";`"
+        )
+    })?;
+    let t = Trainer::for_plan(m, Weights::of(m))?;
+    let mut g = m.graph.eval_mode();
+    let node = predicted(src, &g)?;
+    let ty = g.ty(node).clone();
+    if ty.dtype != DType::F32 {
+        return Err(format!(
+            "--target web predicts f32 and not {}: write `as f32` after what the loss compares",
+            ty.dtype
+        ));
+    }
+    let name = "predicted".into();
+    g.outputs = vec![Value { name, node }];
+    prune(&mut g);
+    if !g.scalars.is_empty() {
+        return Err(match g.scalars.iter().any(|s| s.name == dropout::SEED) {
+            true => {
+                "the model draws random numbers when it predicts, so a page would always \
+                     get the same: write it without `rand` and `randn`"
+            }
+            false => {
+                "the model reads `batch.step`, which a page does not have: \
+                      write a number instead"
+            }
+        }
+        .into());
+    }
+    let g = as_in_step(&t, &g);
+    let params = t.open_from(&dir.join(file))?;
+    let missing = t.missing_params(&params);
+    if let Some(p) = g.params.iter().find(|p| missing.contains(&p.name)) {
+        return Err(format!("{file} has no `{}`, which the model reads", p.name));
+    }
+    let env = t.start_env::<f32>(RunOptions {
+        from: Some(params.read()?),
+        ..Default::default()
+    })?;
+    let fit = frugl_plan::fit(&g, None, Default::default()).map_err(|e| e.to_string())?;
+    let p = &fit.program;
+    let mut sections = Vec::new();
+    for (i, &b) in p.persistent.iter().enumerate() {
+        let b = p.buffer(b);
+        let at = t.step.params.iter().position(|p| p.name == b.name);
+        let x = at.and_then(|at| env.params[at].as_ref());
+        let x = x.ok_or_else(|| format!("no weights for `{}`", b.name))?;
+        sections.push((format!("param{i}"), stored(b.dtype, &x.data)?));
+    }
+
+    let (mut memory, mut list, mut views) = (Vec::new(), Vec::new(), Vec::new());
+    let mut bytes = fit.total_bytes();
+    for (k, i) in g.inputs.iter().enumerate() {
+        let (c, js) = match i.ty.dtype {
+            DType::I32 => ("int32_t", "Int32Array"),
+            _ => ("float", "Float32Array"),
+        };
+        let (n, name) = (i.ty.elems(), i.name.trim_start_matches("batch."));
+        bytes += 4 * n as u64;
+        memory.push(format!("static {c} column{k}[{n}];"));
+        list.push(format!("//   {name}: {}", i.ty));
+        views.push(format!(
+            "      [{}]: new {js}(c.memory.buffer, c.column({k}), {n}),",
+            quote(name)
+        ));
+    }
+    if bytes > MOST_BYTES {
+        return Err(too_large(bytes));
+    }
+    let inputs: Vec<String> = (0..g.inputs.len()).map(|k| format!("column{k}")).collect();
     let mut files = vec![
-        ("web.h".to_string(), h),
-        ("libc.h".into(), LIBC.into()),
+        (
+            "web.h".to_string(),
+            format!("#define INPUTS {}\n", inputs.join(", ")),
+        ),
+        (
+            "model.c".into(),
+            READER_C.replace("COLUMNS", &memory.join("\n")),
+        ),
+    ];
+    files.extend(shared());
+    files.extend(library("predict", &fit)?);
+    let first = g.inputs[0].name.trim_start_matches("batch.").to_string();
+    Ok(Web {
+        files,
+        sections,
+        js: READER_JS.into(),
+        names: vec![
+            ("COLUMN", first),
+            ("LIST", list.join("\n")),
+            ("VIEWS", views.join("\n")),
+            ("SHAPE", format!("{:?}", ty.shape)),
+            ("SIZE", ty.elems().to_string()),
+        ],
+    })
+}
+
+/// `g`, a part of the model of `t`, with its frozen params stored as the step
+/// stores them.
+fn as_in_step(t: &Trainer, g: &Graph) -> Graph {
+    store_params(g, |p| {
+        let name = &g.params[p].name;
+        let same = t.step.params.iter().find(|q| q.name == *name);
+        same.map_or(DType::F32, |q| q.ty.dtype)
+    })
+}
+
+fn too_large(bytes: u64) -> String {
+    format!(
+        "this model needs {} and --target web has room for {}: use a smaller one",
+        frugl_plan::fmt_bytes(bytes),
+        frugl_plan::fmt_bytes(MOST_BYTES)
+    )
+}
+
+/// The headers of every build.
+fn shared() -> Vec<(String, String)> {
+    let mut files = vec![
+        ("libc.h".to_string(), LIBC.to_string()),
         ("relaxed.h".into(), RELAXED.into()),
-        ("model.c".into(), MODEL_C.into()),
+        ("block.h".into(), BLOCK.into()),
     ];
     for header in ["math.h", "stdio.h", "stdlib.h", "string.h"] {
         files.push((header.into(), "#include \"libc.h\"\n".into()));
     }
-    for (name, f) in [("step", &step), ("predict", &reader)] {
-        let opts = Options {
-            name: name.into(),
-            emit_main: false,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
-        let src = emit(&f.program, &f.plan.layout, &opts).map_err(|e| e.0)?;
-        files.extend(src.files);
-    }
-    Ok(Web {
-        files,
-        sections,
-        masked,
+    files
+}
+
+/// The C of the planned program `f` as `name`.c with its header.
+fn library(name: &str, f: &Fit) -> Result<Vec<(String, String)>, String> {
+    let opts = Options {
+        name: name.into(),
+        emit_main: false,
+        driver_scalars: Vec::new(),
+        split: None,
+    };
+    Ok(emit(&f.program, &f.plan.layout, &opts)
+        .map_err(|e| e.0)?
+        .files)
+}
+
+/// The values `x` of a param as its bytes in `dtype`.
+fn stored(dtype: DType, x: &[f32]) -> Result<Vec<u8>, String> {
+    Ok(match dtype {
+        DType::F32 => x.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        DType::BF16 => x.iter().flat_map(|v| to_bf16(*v).to_le_bytes()).collect(),
+        DType::F16 => x.iter().flat_map(|v| to_f16(*v).to_le_bytes()).collect(),
+        DType::Q8 | DType::Q4 => quantize(dtype, x),
+        d => return Err(format!("--target web has no params in {d}")),
     })
 }
 
@@ -444,7 +618,8 @@ fn compile(files: &[(String, String)]) -> Result<Vec<u8>, String> {
         std::fs::write(&p, text).map_err(|e| crate::file_error(&p, &e))?;
     }
     let cc = compiler(&dir.0).ok_or(MISSING)?;
-    let sources = ["step.c", "predict.c", "model.c"];
+    let sources = files.iter().map(|f| f.0.as_str());
+    let sources: Vec<&str> = sources.filter(|f| f.ends_with(".c")).collect();
     // Each compiler run takes a while and uses one core.
     let (plain, fast) = std::thread::scope(|s| {
         let fast = s.spawn(|| cc.run(&dir.0, &sources, "fast.wasm", true));

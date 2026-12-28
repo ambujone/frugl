@@ -122,6 +122,8 @@ usage:
                                NAME.js. Needs zig or clang with wasm-ld.
                                With --target webgpu it can also learn on the
                                graphics chip of whoever opens the page
+                               A trained program that reads columns predicts
+                               there
   frugl build FILE.frugl --target c -o DIR [--load FILE] [--budget SIZE]
                 [--weights q8|q4|f32]
                                write a trained model as one C file for a
