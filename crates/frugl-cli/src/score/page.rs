@@ -1260,6 +1260,7 @@ mod tests {
             "{html}"
         );
         assert_eq!(html.matches("<script").count(), 1);
+        assert!(html.contains("&lt;img src=x onerror=alert()&gt;"), "{html}");
         let object = format!("{{\"a\": {}}}", quote(bad));
         let rows = [row(1, "b", &object, &object), row(2, "b", &object, "{}")];
         let html = Page::new(&self::report(&rows, &["yes"]), &facts).html();
