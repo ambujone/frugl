@@ -8767,6 +8767,68 @@ fn serve_keeps_experts_that_do_not_fit_in_host_memory() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The commands of frugl 0.5.15 with `--budget` keep their meaning: it is the
+/// memory of the weights, the KV cache and the models, as `frugl plan` counts
+/// them, and one call runs at a time without `--rows`.
+#[test]
+fn serve_keeps_the_budget_of_0_5_15() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-budget-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    let model = dir.join("model");
+    let config = model.join("config.json");
+    let plain = std::fs::read_to_string(&config).unwrap();
+    let long = plain.replacen('{', r#"{"max_position_embeddings": 32768,"#, 1);
+    std::fs::write(&config, long).unwrap();
+    let args = |extra: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        c.args(["serve", model.to_str().unwrap(), "--port", "0"]);
+        c.args(extra);
+        c
+    };
+    // The lines before the server starts.
+    let start = |extra: &[&str]| {
+        let mut child = args(extra)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = std::io::BufReader::new(child.stderr.take().unwrap());
+        let mut lines: Vec<String> = Vec::new();
+        for line in std::io::BufRead::lines(log).map(Result::unwrap) {
+            let serves = line.starts_with("serving ");
+            lines.push(line);
+            if serves {
+                break;
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        lines.join("\n")
+    };
+    let interp = ["--backend", "interp"];
+    // As in docs/guide.md and docs/newest-models.md, less the GPU.
+    let out = start(&[&interp[..], &["--budget", "13GiB", "--context", "1024"]].concat());
+    assert!(out.contains("fits in 13.00 GiB"), "{out}");
+    assert!(out.contains("\nserving "), "{out}");
+    let out = start(&[&interp[..], &["--budget", "13GiB"]].concat());
+    assert!(out.starts_with("context: 8192 tokens, "), "{out}");
+    let out = start(&[&interp[..], &["--budget", "4MiB"]].concat());
+    assert!(out.starts_with("context: 768 tokens, "), "{out}");
+    assert!(out.contains("fits in 4.00 MiB"), "{out}");
+    if have_cc() {
+        // The model with one row takes 2.38 MiB and each more takes 2.33.
+        let small = ["--backend", "c", "--context", "512", "--budget", "8MiB"];
+        let out = start(&small);
+        assert!(!out.contains("calls at once"), "{out}");
+        let out = start(&[&small[..], &["--rows", "8"]].concat());
+        assert!(out.contains("2 calls at once "), "{out}");
+    }
+    let run = args(&["--budget", "4MiB", "--context", "4096"]).output();
+    let out = String::from_utf8(run.unwrap().stderr).unwrap();
+    assert!(out.contains("does not fit in 4.00 MiB: "), "{out}");
+    assert!(out.contains("\n  with --context 512 it fits\n"), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Without `--context`, `frugl serve` picks one that fits the model and the
 /// memory. A context that the user set is refused if it does not fit.
 #[test]
