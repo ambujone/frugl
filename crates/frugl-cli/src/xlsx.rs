@@ -59,13 +59,13 @@ pub fn read(bytes: &[u8]) -> Result<Sheet, String> {
     let links = zip
         .part("xl/_rels/workbook.xml.rels", LIST)?
         .ok_or(DAMAGED)?;
-    let files: HashMap<String, String> = (Tags::new(&links))
+    let files: HashMap<String, String> = (Tags(&links))
         .filter(|t| t.name == "Relationship")
         .filter_map(|t| Some((t.get("Id")?, t.get("Target")?)))
         .collect();
     let mut since_1904 = false;
     let mut sheets = Vec::new();
-    for t in Tags::new(&book) {
+    for t in Tags(&book) {
         match t.name {
             "workbookPr" => {
                 since_1904 = matches!(t.get("date1904").as_deref(), Some("1" | "true"));
@@ -215,12 +215,6 @@ impl Tag<'_> {
 
 struct Tags<'a>(&'a str);
 
-impl<'a> Tags<'a> {
-    fn new(xml: &'a str) -> Tags<'a> {
-        Tags(xml)
-    }
-}
-
 impl<'a> Iterator for Tags<'a> {
     type Item = Tag<'a>;
 
@@ -294,7 +288,7 @@ fn plain(xml: &str) -> String {
 /// parts, and Japanese may have a second one that says how to read it.
 fn shared(xml: &str) -> Result<Vec<String>, String> {
     let (mut all, mut one, mut aside) = (Vec::new(), String::new(), false);
-    for t in Tags::new(xml) {
+    for t in Tags(xml) {
         match (t.name, t.ends) {
             ("t", false) if !aside && !t.whole => one += &plain(t.text),
             ("rPh", ends) => aside = !ends,
@@ -326,7 +320,7 @@ enum Format {
 fn formats(xml: &str) -> Vec<Format> {
     let mut own: HashMap<String, Format> = HashMap::new();
     let (mut all, mut within) = (Vec::new(), false);
-    for t in Tags::new(xml) {
+    for t in Tags(xml) {
         match t.name {
             "numFmt" => {
                 if let (Some(id), Some(code)) = (t.get("numFmtId"), t.get("formatCode")) {
@@ -468,7 +462,7 @@ fn cells(
     // Where the cell is, its kind and its style.
     let (mut at, mut kind, mut style) = (0, String::new(), Format::Number);
     let (mut all, mut bytes) = (0, 0);
-    for t in Tags::new(xml) {
+    for t in Tags(xml) {
         match (t.name, t.ends) {
             ("row", false) => {
                 let named = t.get("r").and_then(|r| r.parse::<usize>().ok());

@@ -323,13 +323,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     for from in &starts {
-        let mut halves: Vec<Step> = (1..)
-            .map(|k| t >> k)
-            .take_while(|&c| c >= SHORTEST)
-            .map(|context| Step { context, ..*from })
-            .collect();
-        halves.reverse();
-        if let Some(line) = largest(halves)? {
+        let shorter = halves(t).into_iter().rev();
+        let steps = shorter.map(|context| Step { context, ..*from });
+        if let Some(line) = largest(steps.collect())? {
             s += &format!("\n  {line}, training on shorter rows");
             break;
         }

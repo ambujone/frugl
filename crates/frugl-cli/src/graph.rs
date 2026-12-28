@@ -205,37 +205,25 @@ pub fn grad(path: &str, args: &[String]) -> Result<(), String> {
 /// `frugl run`: runs a graph once in the interpreter.
 pub fn run(path: &str, args: &[String]) -> Result<(), String> {
     let g = program::load("run", path)?;
-    let mut opts = RunOpts {
-        f32: false,
-        seed: 0,
-        sets: Vec::new(),
-    };
+    let (mut single, mut seed, mut sets) = (false, 0, Vec::new());
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--f32" => opts.f32 = true,
-            "--f64" => opts.f32 = false,
+            "--f32" => single = true,
+            "--f64" => single = false,
             "--seed" => {
                 let v = rest.next().ok_or("--seed needs a value")?;
-                opts.seed = v.parse().map_err(|_| format!("bad seed `{v}`"))?;
+                seed = v.parse().map_err(|_| format!("bad seed `{v}`"))?;
             }
-            "--set" => opts
-                .sets
-                .push(parse_set(rest.next().ok_or("--set needs NAME=VALUES")?)?),
+            "--set" => sets.push(parse_set(rest.next().ok_or("--set needs NAME=VALUES")?)?),
             _ => return Err(unknown_option("run", a)),
         }
     }
-    if opts.f32 {
-        step::<f32>(&g, &opts)
+    if single {
+        step::<f32>(&g, seed, &sets)
     } else {
-        step::<f64>(&g, &opts)
+        step::<f64>(&g, seed, &sets)
     }
-}
-
-struct RunOpts {
-    f32: bool,
-    seed: u64,
-    sets: Vec<(String, Vec<f64>)>,
 }
 
 fn parse_set(s: &str) -> Result<(String, Vec<f64>), String> {
@@ -253,9 +241,9 @@ fn parse_set(s: &str) -> Result<(String, Vec<f64>), String> {
     Ok((name.to_string(), vals))
 }
 
-fn step<F: Float>(g: &Graph, opts: &RunOpts) -> Result<(), String> {
-    let mut env = Env::<F>::try_new(g, opts.seed).map_err(|e| e.0)?;
-    for (name, vals) in &opts.sets {
+fn step<F: Float>(g: &Graph, seed: u64, sets: &[(String, Vec<f64>)]) -> Result<(), String> {
+    let mut env = Env::<F>::try_new(g, seed).map_err(|e| e.0)?;
+    for (name, vals) in sets {
         let leaf = g
             .lookup(name)
             .ok_or_else(|| format!("no declaration named `{name}`"))?;
