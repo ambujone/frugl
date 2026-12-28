@@ -1,0 +1,283 @@
+// A small mixture-of-experts model with ideas from 2026 papers, trained on
+// Shakespeare one character at a time. Run ../shakespeare/fetch.sh first.
+//
+// - Sliding window and global attention layers, as in the Gemma 4 report
+//   (arXiv 2607.02770): two of every three layers see the last WIN tokens and
+//   rotate every channel. The third sees all tokens, rotates a quarter of its
+//   channels with a larger base and uses its keys as its values. Queries, keys
+//   and values are normalized and the scores are not scaled.
+// - A mixture of E experts of which each token takes TOPK, and a shared one.
+// - Attention residuals (arXiv 2603.15031): each sublayer reads a softmax over
+//   the outputs of earlier blocks of sublayers instead of their plain sum.
+// - A draft head that guesses the token after next from the last hidden state
+//   and the next token. It also reads the keys and values of the last layer.
+//
+// The sizes are those of NeonConfig.small() of Open-Neon at commit 4631a27,
+// with the characters of the text as the vocabulary. The `from` names are
+// those of its state dict, so the program reads its weights from safetensors.
+const V = 65;  const B = 12;  const T = 64;  const S = T - 1;
+const D = 256;  const L = 6;  const EVERY = 3;  const NG = L / EVERY;  const NL = L - NG;
+const NH = 8;  const KVL = 4;  const HDL = 32;  const WIN = 64;          // sliding window layers
+const KVG = 2;  const HDG = 64;  const RG = 16;                         // global layers, RG channels turn
+const E = 16;  const TOPK = 4;  const H = 128;  const HS = 256;         // experts
+const SPAN = 4;  const SLOTS = 1 + 2 * L / SPAN;                        // sublayers in a block of residuals
+const M = 128;  const ML = 4;  const MH = 4;  const MKV = 2;  const MHD = 32;  const MF = 256;  const MWIN = 32;
+const CAP = 30.0;  const AUX = 0.01;  const DRAFT = 0.3;  const EPS = 1e-6;
+const STEPS = 2000;  const WARMUP = 100;
+
+model Neon {
+  param wte:    f32[V, D]              = normal(0.02) from "embed_tokens.weight";
+  param ar_q:   f32[L, D]              = zeros        from "layers.{}.attn_res.query";
+  param ar_n:   f32[L, D]              = ones         from "layers.{}.attn_res.key_norm.weight";
+  param ln_a:   f32[L, D]              = ones         from "layers.{}.pre_attn_norm.weight";
+  param lq:     f32[NL, NH * HDL, D]   = normal(0.02) from "layers.{0,1,3,4}.attn.q_proj.weight";
+  param lk:     f32[NL, KVL * HDL, D]  = normal(0.02) from "layers.{0,1,3,4}.attn.k_proj.weight";
+  param lv:     f32[NL, KVL * HDL, D]  = normal(0.02) from "layers.{0,1,3,4}.attn.v_proj.weight";
+  param lo:     f32[NL, D, NH * HDL]   = normal(0.02) from "layers.{0,1,3,4}.attn.o_proj.weight";
+  param lqn:    f32[NL, HDL]           = ones         from "layers.{0,1,3,4}.attn.q_norm.weight";
+  param lkn:    f32[NL, HDL]           = ones         from "layers.{0,1,3,4}.attn.k_norm.weight";
+  param gq:     f32[NG, NH * HDG, D]   = normal(0.02) from "layers.{2,5}.attn.q_proj.weight";
+  param gk:     f32[NG, KVG * HDG, D]  = normal(0.02) from "layers.{2,5}.attn.k_proj.weight";
+  param go:     f32[NG, D, NH * HDG]   = normal(0.02) from "layers.{2,5}.attn.o_proj.weight";
+  param gqn:    f32[NG, HDG]           = ones         from "layers.{2,5}.attn.q_norm.weight";
+  param gkn:    f32[NG, HDG]           = ones         from "layers.{2,5}.attn.k_norm.weight";
+  param post_a: f32[L, D]              = ones         from "layers.{}.post_attn_norm.weight";
+  param mr_q:   f32[L, D]              = zeros        from "layers.{}.moe_res.query";
+  param mr_n:   f32[L, D]              = ones         from "layers.{}.moe_res.key_norm.weight";
+  param ln_m:   f32[L, D]              = ones         from "layers.{}.pre_moe_norm.weight";
+  param router: f32[L, E, D]           = normal(0.02) from "layers.{}.moe.router.weight";
+  param gate:   f32[L, E, H, D]        = normal(0.02) from "layers.{}.moe.experts.{}.gate_proj.weight";
+  param up:     f32[L, E, H, D]        = normal(0.02) from "layers.{}.moe.experts.{}.up_proj.weight";
+  param down:   f32[L, E, D, H]        = normal(0.02) from "layers.{}.moe.experts.{}.down_proj.weight";
+  param sg:     f32[L, HS, D]          = normal(0.02) from "layers.{}.moe.shared_expert.gate_proj.weight";
+  param su:     f32[L, HS, D]          = normal(0.02) from "layers.{}.moe.shared_expert.up_proj.weight";
+  param sd:     f32[L, D, HS]          = normal(0.02) from "layers.{}.moe.shared_expert.down_proj.weight";
+  param post_m: f32[L, D]              = ones         from "layers.{}.post_moe_norm.weight";
+  param fr_q:   f32[D]                 = zeros        from "final_attn_res.query";
+  param fr_n:   f32[D]                 = ones         from "final_attn_res.key_norm.weight";
+  param lnf:    f32[D]                 = ones         from "final_norm.weight";
+  // The draft head.
+  param d_wte:  f32[V, M]              = normal(0.02) from "mtp_drafter.embed_tokens.weight";
+  param d_hid:  f32[M, D]              = normal(0.02) from "mtp_drafter.hidden_proj.weight";
+  param d_en:   f32[M]                 = ones         from "mtp_drafter.embed_norm.weight";
+  param d_hn:   f32[M]                 = ones         from "mtp_drafter.hidden_norm.weight";
+  param d_fuse: f32[M, 2 * M]          = normal(0.02) from "mtp_drafter.fusion_proj.weight";
+  param d_ln1:  f32[ML, M]             = ones         from "mtp_drafter.layers.{}.pre_self_norm.weight";
+  param d_q:    f32[ML, MH * MHD, M]   = normal(0.02) from "mtp_drafter.layers.{}.q_proj.weight";
+  param d_k:    f32[ML, MKV * MHD, M]  = normal(0.02) from "mtp_drafter.layers.{}.k_proj.weight";
+  param d_v:    f32[ML, MKV * MHD, M]  = normal(0.02) from "mtp_drafter.layers.{}.v_proj.weight";
+  param d_o:    f32[ML, M, MH * MHD]   = normal(0.02) from "mtp_drafter.layers.{}.o_proj.weight";
+  param d_qn:   f32[ML, MHD]           = ones         from "mtp_drafter.layers.{}.q_norm.weight";
+  param d_kn:   f32[ML, MHD]           = ones         from "mtp_drafter.layers.{}.k_norm.weight";
+  param d_po1:  f32[ML, M]             = ones         from "mtp_drafter.layers.{}.post_self_norm.weight";
+  param d_ln2:  f32[ML, M]             = ones         from "mtp_drafter.layers.{}.pre_cross_norm.weight";
+  param d_cq:   f32[ML, MH * MHD, M]   = normal(0.02) from "mtp_drafter.layers.{}.cross_q_proj.weight";
+  param d_ck:   f32[ML, MKV * MHD, KVG * HDG] = normal(0.02) from "mtp_drafter.layers.{}.cross_k_proj.weight";
+  param d_cv:   f32[ML, MKV * MHD, KVG * HDG] = normal(0.02) from "mtp_drafter.layers.{}.cross_v_proj.weight";
+  param d_co:   f32[ML, M, MH * MHD]   = normal(0.02) from "mtp_drafter.layers.{}.cross_o_proj.weight";
+  param d_cqn:  f32[ML, MHD]           = ones         from "mtp_drafter.layers.{}.cross_q_norm.weight";
+  param d_ckn:  f32[ML, MHD]           = ones         from "mtp_drafter.layers.{}.cross_k_norm.weight";
+  param d_po2:  f32[ML, M]             = ones         from "mtp_drafter.layers.{}.post_cross_norm.weight";
+  param d_ln3:  f32[ML, M]             = ones         from "mtp_drafter.layers.{}.pre_ffn_norm.weight";
+  param d_fg:   f32[ML, MF, M]         = normal(0.02) from "mtp_drafter.layers.{}.ffn.gate_proj.weight";
+  param d_fu:   f32[ML, MF, M]         = normal(0.02) from "mtp_drafter.layers.{}.ffn.up_proj.weight";
+  param d_fd:   f32[ML, M, MF]         = normal(0.02) from "mtp_drafter.layers.{}.ffn.down_proj.weight";
+  param d_po3:  f32[ML, M]             = ones         from "mtp_drafter.layers.{}.post_ffn_norm.weight";
+  param d_lnf:  f32[M]                 = ones         from "mtp_drafter.final_norm.weight";
+  param d_head: f32[V, M]              = normal(0.02) from "mtp_drafter.lm_head.weight";
+}
+
+fn unit[..N, K](x: f32[..N, K]) -> f32[..N, K] { return x * rsqrt(mean(x * x, -1, keep) + EPS); }
+fn rms[..N, K](x: f32[..N, K], w: f32[K]) -> f32[..N, K] { return unit(x) * w; }
+
+// The heads of [B, N, n * k] as [B, n, N, k].
+fn heads[N, F](x: f32[B, N, F], n: int) -> f32[B, n, N, F / n] {
+  return x.reshape(B, N, n, F / n).permute(0, 2, 1, 3);
+}
+
+// The angles of rotary embeddings that turn 2 * R channels with this base.
+fn angles(n: int, r: int, base: f32) -> f32[n, r] {
+  return arange(n).reshape(n, 1) * exp(arange(r) * (-log(base) / r));
+}
+
+// Turns the first 2 * R channels of each head as halves, the rest stay.
+fn rope[N, P, K, R](x: f32[B, N, P, K], a: f32[P, R]) -> f32[B, N, P, K] {
+  let x1 = x[:, :, :, :R];
+  let x2 = x[:, :, :, R:2 * R];
+  var y = x;
+  if 2 * R < K {
+    y = concat(x1 * cos(a) - x2 * sin(a), x2 * cos(a) + x1 * sin(a), x[:, :, :, 2 * R:], axis = -1);
+  } else {
+    y = concat(x1 * cos(a) - x2 * sin(a), x2 * cos(a) + x1 * sin(a), axis = -1);
+  }
+  return y;
+}
+
+// Attention of N queries to N keys of G times fewer heads, without a scale.
+// Each query sees the last `win` keys up to its own, or all of them for 0.
+fn attend[KV, G, N, K](q: f32[B, KV, G, N, K], k: f32[B, KV, 1, N, K], v: f32[B, KV, 1, N, K], win: int) -> f32[B, N, KV * G * K] {
+  var s = q @ k.T;
+  if win > 0 { s = causal_mask(s, window = win); } else { s = causal_mask(s); }
+  return (softmax(s, -1) @ v).permute(0, 3, 1, 2, 4).reshape(B, N, KV * G * K);
+}
+
+// Normalized, turned keys and normalized values of a layer, by head.
+fn keys[N, F, K, R](x: f32[B, N, D], w: f32[F, D], n: f32[K], a: f32[N, R]) -> f32[B, F / K, N, K] {
+  return rope(rms(heads(x @ w.T, F / K), n), a);
+}
+fn values[N, F](x: f32[B, N, D], w: f32[F, D], k: int) -> f32[B, F / k, N, k] {
+  return unit(heads(x @ w.T, F / k));
+}
+
+// Self attention of a layer of the trunk. A global layer uses its keys as
+// values: the projection before the norm and the turn.
+fn attention(m: Neon, x: f32[B, T, D], l: int, al: f32[T, HDL / 2], ag: f32[T, RG / 2]) -> f32[B, T, D] {
+  var y = x;
+  if (l + 1) % EVERY == 0 {
+    let g = floor((l + 1) / EVERY) - 1;
+    let q = rope(rms(heads(x @ m.gq[g].T, NH), m.gqn[g]), ag).reshape(B, KVG, NH / KVG, T, HDG);
+    let k = keys(x, m.gk[g], m.gkn[g], ag).reshape(B, KVG, 1, T, HDG);
+    let v = values(x, m.gk[g], HDG).reshape(B, KVG, 1, T, HDG);
+    y = attend(q, k, v, 0) @ m.go[g].T;
+  } else {
+    let i = l - floor((l + 1) / EVERY);
+    let q = rope(rms(heads(x @ m.lq[i].T, NH), m.lqn[i]), al).reshape(B, KVL, NH / KVL, T, HDL);
+    let k = keys(x, m.lk[i], m.lkn[i], al).reshape(B, KVL, 1, T, HDL);
+    let v = values(x, m.lv[i], HDL).reshape(B, KVL, 1, T, HDL);
+    y = attend(q, k, v, WIN) @ m.lo[i].T;
+  }
+  return y;
+}
+
+// The experts: a softmax over E picks TOPK for each token, their weights add
+// up to 1 and a shared expert reads every token. Both are GeGLU.
+fn experts(m: Neon, h: f32[B, T, D], l: int) -> f32[B, T, D] {
+  let p = softmax(h @ m.router[l].T, -1);
+  let idx = topk(p, TOPK).indices;
+  let w = topk(p, TOPK).values;
+  let w = w / (sum(w, -1, keep) + 1e-9);
+  let x = h.reshape(B, T, 1, 1, D);
+  let g = gelu(x @ m.gate[l][idx].T) * (x @ m.up[l][idx].T);
+  let y = (g @ m.down[l][idx].T).reshape(B, T, TOPK, D);
+  let shared = (gelu(h @ m.sg[l].T) * (h @ m.su[l].T)) @ m.sd[l].T;
+  return sum(y * w.reshape(B, T, TOPK, 1), 2) + shared;
+}
+
+// The load balancing loss of Switch Transformers: E times the sum over the
+// experts of the share of picks and the mean probability.
+fn balance(m: Neon, h: f32[B, T, D], l: int) -> f32 {
+  let p = softmax(h @ m.router[l].T, -1);
+  let picked = (topk(p, TOPK).indices.reshape(B, T, TOPK, 1) == arange(E) as i32) as f32;
+  let share = mean(mean(sum(picked, 2), 0), 0);
+  return E * sum(share * mean(mean(p, 0), 0));
+}
+
+// An attention residual: a softmax over the candidates, each scored by the
+// sublayer's query against its own norm.
+fn depth[N](q: f32[D], n: f32[D], v: f32[N, B, T, D]) -> f32[B, T, D] {
+  let a = softmax(sum(rms(v, n) * q, -1).permute(1, 2, 0), -1);
+  return sum(a.permute(2, 0, 1).reshape(N, B, T, 1) * v, 0);
+}
+
+// The candidates before sublayer s: the embeddings, each finished block of
+// SPAN sublayers and the sum of the block that is open.
+fn seen(bank: f32[SLOTS, B, T, D], s: int) -> f32[1 + floor((s + SPAN - 1) / SPAN), B, T, D] {
+  return bank[:1 + floor((s + SPAN - 1) / SPAN)];
+}
+
+// Adds the output y of sublayer s to its block.
+fn add(bank: f32[SLOTS, B, T, D], s: int, y: f32[B, T, D]) -> f32[SLOTS, B, T, D] {
+  let j = 1 + floor(s / SPAN);
+  var sum = y;
+  if s % SPAN > 0 { sum = bank[j] + y; }
+  return where(arange(SLOTS).reshape(SLOTS, 1, 1, 1) == j, sum.reshape(1, B, T, D), bank);
+}
+
+// Logits capped softly at CAP.
+fn cap[..N](x: f32[..N]) -> f32[..N] { return tanh(x * (1.0 / CAP)) * CAP; }
+
+// One layer of the draft head: self attention, attention to the keys and
+// values of the trunk's last layer, and a GeGLU, each between two norms.
+fn draft_layer(m: Neon, x: f32[B, S, M], j: int, a: f32[S, MHD / 2], ag: f32[S, MHD / 8], mk: f32[B, S, KVG * HDG], mv: f32[B, S, KVG * HDG]) -> f32[B, S, M] {
+  let h = rms(x, m.d_ln1[j]);
+  var y = x;
+  if j == ML - 1 {
+    let q = rope(rms(heads(h @ m.d_q[j].T, MH), m.d_qn[j]), ag).reshape(B, MKV, MH / MKV, S, MHD);
+    let k = rope(rms(heads(h @ m.d_k[j].T, MKV), m.d_kn[j]), ag).reshape(B, MKV, 1, S, MHD);
+    y = attend(q, k, unit(heads(h @ m.d_v[j].T, MKV)).reshape(B, MKV, 1, S, MHD), 0);
+  } else {
+    let q = rope(rms(heads(h @ m.d_q[j].T, MH), m.d_qn[j]), a).reshape(B, MKV, MH / MKV, S, MHD);
+    let k = rope(rms(heads(h @ m.d_k[j].T, MKV), m.d_kn[j]), a).reshape(B, MKV, 1, S, MHD);
+    y = attend(q, k, unit(heads(h @ m.d_v[j].T, MKV)).reshape(B, MKV, 1, S, MHD), MWIN);
+  }
+  let x = x + rms(y @ m.d_o[j].T, m.d_po1[j]);
+  let h = rms(x, m.d_ln2[j]);
+  let q = rms(heads(h @ m.d_cq[j].T, MH), m.d_cqn[j]).reshape(B, MKV, MH / MKV, S, MHD);
+  let k = rms(heads(mk @ m.d_ck[j].T, MKV), m.d_ckn[j]).reshape(B, MKV, 1, S, MHD);
+  let v = heads(mv @ m.d_cv[j].T, MKV).reshape(B, MKV, 1, S, MHD);
+  let x = x + rms(attend(q, k, v, 0) @ m.d_co[j].T, m.d_po2[j]);
+  let h = rms(x, m.d_ln3[j]);
+  return x + rms((gelu(h @ m.d_fg[j].T) * (h @ m.d_fu[j].T)) @ m.d_fd[j].T, m.d_po3[j]);
+}
+
+// The draft head's logits of the token after next at each of the first S
+// places, from the trunk's last hidden state and the next token.
+fn draft(m: Neon, hid: f32[B, S, D], next: i32[B, S], mk: f32[B, S, KVG * HDG], mv: f32[B, S, KVG * HDG]) -> f32[B, S, V] {
+  let tok = rms(m.d_wte[next], m.d_en);
+  var x = concat(tok, rms(hid @ m.d_hid.T, m.d_hn), axis = -1) @ m.d_fuse.T;
+  let a = angles(S, MHD / 2, 10000.0);
+  let ag = angles(S, MHD / 8, 1000000.0);
+  for j in 0..ML { x = draft_layer(m, x, j, a, ag, mk, mv); }
+  return cap(rms(x, m.d_lnf) @ m.d_head.T);
+}
+
+// The loss: the next token, the token after next from the draft head and the
+// balance of the experts.
+fn neon(m: Neon, idx: i32[B, T], tgt: i32[B, T]) -> f32 {
+  let al = angles(T, HDL / 2, 10000.0);
+  let ag = angles(T, RG / 2, 1000000.0);
+  var bank = concat((m.wte[idx] * sqrt(D)).reshape(1, B, T, D), zeros(SLOTS - 1, B, T, D), axis = 0);
+  var aux = sum(zeros(1));
+  var last = zeros(B, T, D);
+  for l in 0..L {
+    let x = rms(depth(m.ar_q[l], m.ar_n[l], seen(bank, 2 * l)), m.ln_a[l]);
+    bank = add(bank, 2 * l, rms(attention(m, x, l, al, ag), m.post_a[l]));
+    let h = rms(depth(m.mr_q[l], m.mr_n[l], seen(bank, 2 * l + 1)), m.ln_m[l]);
+    bank = add(bank, 2 * l + 1, rms(experts(m, h, l), m.post_m[l]));
+    aux = aux + balance(m, h, l);
+    if l == L - 1 { last = x; }
+  }
+  let hid = rms(depth(m.fr_q, m.fr_n, seen(bank, 2 * L)), m.lnf);
+  let next = mean(cross_entropy(cap(hid @ m.wte.T), tgt));
+  // The keys and values of the last layer, a global one, at the first S places.
+  let mk = keys(last, m.gk[NG - 1], m.gkn[NG - 1], ag).permute(0, 2, 1, 3).reshape(B, T, KVG * HDG)[:, :S];
+  let mv = values(last, m.gk[NG - 1], HDG).permute(0, 2, 1, 3).reshape(B, T, KVG * HDG)[:, :S];
+  let after = mean(cross_entropy(draft(m, hid[:, :S], tgt[:, :S], mk, mv), tgt[:, 1:]));
+  return next + AUX * aux / L + DRAFT * after;
+}
+
+// AdamW with a linear warmup and then a cosine down to min_lr, as in nanoGPT.
+optimizer AdamW(lr: f32, min_lr: f32, wd: f32, b1: f32 = 0.9, b2: f32 = 0.99, eps: f32 = 1e-8) {
+  state m = zeros;
+  state v = zeros;
+  step(p, g, t) {
+    let cosine = 0.5 + 0.5 * cos(pi * (t - 1.0 - WARMUP) / (STEPS - WARMUP));
+    let rate = where(t <= WARMUP, lr * t / (WARMUP + 1), min_lr + cosine * (lr - min_lr));
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    p = p - rate * (mh / (sqrt(vh) + eps) + wd * p);
+  }
+}
+
+train neon {
+  model     Neon;
+  data      train = tokens("../shakespeare/shakespeare.txt", B, T),
+            val   = tokens("../shakespeare/shakespeare_val.txt", B, T);
+  loss      neon(model, batch.idx, batch.tgt);
+  optimizer AdamW(lr = 1e-3, min_lr = 1e-4, wd = 0.1) with wd = 0 for ar_q, mr_q, fr_q, *_n, *qn, *kn, ln*, post_*, d_ln*, d_po*, d_en, d_hn;
+  clip_grad_norm 1.0;
+  steps     STEPS;
+  eval      every 250 on val batches 200;
+}
