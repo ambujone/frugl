@@ -2485,19 +2485,15 @@ impl Call<'_> {
             (_, _, End::Length | End::Context) => "length",
         };
         if r.api == Api::Anthropic {
-            let stop = messages::Stop {
-                reason: match (finish, text.hit, end) {
-                    ("tool_calls", ..) => "tool_use",
-                    (_, Some(_), _) => "stop_sequence",
-                    (_, _, End::Stop) => "end_turn",
-                    (_, _, End::Length) => "max_tokens",
-                    (_, _, End::Context) => "model_context_window_exceeded",
-                },
-                sequence: match finish {
-                    "stop" => text.hit.map(|k| text.stops[k].clone()),
-                    _ => None,
-                },
+            let reason = match (finish, text.hit, end) {
+                ("tool_calls", ..) => "tool_use",
+                (_, Some(_), _) => "stop_sequence",
+                (_, _, End::Stop) => "end_turn",
+                (_, _, End::Length) => "max_tokens",
+                (_, _, End::Context) => "model_context_window_exceeded",
             };
+            let hit = text.hit.filter(|_| finish == "stop");
+            let stop = messages::stop(reason, hit.map(|k| &*text.stops[k]));
             let tokens = [prompt, cached, written];
             if r.stream {
                 if !rest.is_empty() {
