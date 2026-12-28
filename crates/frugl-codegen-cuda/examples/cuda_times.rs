@@ -236,7 +236,7 @@ fn row(label: &str, call: &str) -> (String, f64) {
         "frugl_cuda_gemm_narrow" => (6, Some(5)),
         "frugl_cuda_gemm_picked" => (5, Some(4)),
         "frugl_cuda_tiles" => (1, None),
-        "frugl_cuda_gemm_tiles" => (2, None),
+        "frugl_cuda_gemm_tiles" | "frugl_cuda_thin" | "frugl_cuda_gemm_thin" => (2, None),
         "frugl_cuda_gemm_stored_a" => (4, None),
         "frugl_cuda_gemm_stored_b" | "frugl_cuda_gemm_halves" => (3, None),
         _ => return (label.to_string(), 0.0),
