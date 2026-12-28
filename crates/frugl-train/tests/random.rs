@@ -69,6 +69,39 @@ fn the_loss_falls_and_the_seed_picks_the_numbers() {
     assert!(last < first - 0.1, "{first} then {last}");
 }
 
+/// A run that stops and goes on draws the numbers of one that never
+/// stopped: they follow the number of the step.
+#[test]
+fn a_resumed_run_draws_the_same_numbers() {
+    let t = trainer();
+    let whole = t.run::<f32>(RunOptions::new(30, 5), |_| {}).unwrap();
+    let first = t.run::<f32>(RunOptions::new(20, 5), |_| {}).unwrap();
+    let o = RunOptions {
+        resume: Some(t.checkpoint(first.env, 20).unwrap()),
+        ..RunOptions::new(10, 5)
+    };
+    let rest = t.run::<f32>(o, |_| {}).unwrap();
+    assert_eq!(rest.losses[..], whole.losses[20..]);
+    assert_eq!(rest.env.params, whole.env.params);
+    assert_eq!(rest.env.states, whole.env.states);
+}
+
+/// A loop over two layers draws the numbers of the two layers written out.
+#[test]
+fn a_loop_draws_what_the_layers_written_out_draw() {
+    let one = "  let lo, hi = halves(m.emb[idx] + 0.1 * randn(B, T, C));";
+    let looped = "  var e = m.emb[idx];\n  for l in 0..2 {\n    e = e + 0.1 * randn(B, T, C);\n  }\n  \
+                  let lo, hi = halves(e);";
+    let written = "  var e = m.emb[idx];\n  e = e + 0.1 * randn(B, T, C);\n  \
+                   e = e + 0.1 * randn(B, T, C);\n  let lo, hi = halves(e);";
+    assert!(SRC.contains(one));
+    let losses = |body: &str| {
+        let t = trainer_of(&SRC.replace(one, body));
+        t.run::<f32>(RunOptions::new(5, 1), |_| {}).unwrap().losses
+    };
+    assert_eq!(losses(looped), losses(written));
+}
+
 /// With the portable GEMM the C step computes exactly what the f32
 /// interpreter does, the evaluations included.
 #[test]

@@ -1,0 +1,28 @@
+// Uniform random numbers of rank 1 to 3: with two op seeds, read by a fused
+// value and a transposed view, and with a step and a run seed computed from
+// the scalars.
+scalar t
+scalar r
+
+%t = scalar(t) : f32[]
+%r = scalar(r) : f32[]
+%u = random(%t, %r, seed=1) : f32[6,8]
+%u2 = random(%t, %r, seed=2) : f32[6,8]
+%uv = random(%t, %r, seed=3) : f32[37]
+%uc = random(%t, %r, seed=4) : f32[2,3,4]
+%ut = permute(%u, perm=[1,0]) : f32[8,6]
+%ue = exp(%u) : f32[6,8]
+%one = const(1.0) : f32[]
+%t1 = add(%t, %one) : f32[]
+%un = random(%t1, %r, seed=1) : f32[6,8]
+%r1 = add(%r, %one) : f32[]
+%ur = random(%t, %r1, seed=1) : f32[6,8]
+
+output u = %u
+output u2 = %u2
+output uv = %uv
+output uc = %uc
+output ut = %ut
+output ue = %ue
+output un = %un
+output ur = %ur
