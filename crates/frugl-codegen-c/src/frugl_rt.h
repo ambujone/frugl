@@ -1271,12 +1271,12 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
             for (l = 0; l < kc; l++)
                 frugl_gemm_widen(g, at + (ptrdiff_t)l * g->ldb, nr, bp + l * FRUGL_NR);
         else
-            for (l = 0; l < kc; l += 16) {
-                float w[FRUGL_NR * 16];
-                int n = kc - l < 16 ? kc - l : 16;
+            for (l = 0; l < kc; l += FRUGL_QBLOCK) {
+                float w[FRUGL_NR * FRUGL_QBLOCK];
+                int n = kc - l < FRUGL_QBLOCK ? kc - l : FRUGL_QBLOCK;
                 for (jj = 0; jj < nr; jj++)
-                    frugl_gemm_widen(g, at + (ptrdiff_t)jj * g->ldb + l, n, w + jj * 16);
-                frugl_gemm_turn(w, 16, nr, n, FRUGL_NR, bp + l * FRUGL_NR);
+                    frugl_gemm_widen(g, at + (ptrdiff_t)jj * g->ldb + l, n, w + jj * FRUGL_QBLOCK);
+                frugl_gemm_turn(w, FRUGL_QBLOCK, nr, n, FRUGL_NR, bp + l * FRUGL_NR);
             }
 #else
         else if (nr == FRUGL_NR)
