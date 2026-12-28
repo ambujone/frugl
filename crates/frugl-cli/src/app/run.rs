@@ -306,8 +306,9 @@ fn stages(
     let path = |name: &str| dir.join(name).display().to_string();
     let (config, weights) = (path("config.json"), weights.dtype().to_string());
     // One program trains on rows that fit the examples. The other one talks,
-    // with room for a longer chat.
-    let program = path("train.frugl");
+    // with room for a longer chat. The first has the name that lets the commands
+    // take the folder, as in `frugl score run-1`.
+    let program = path(crate::folder::PROGRAM);
     for (file, rows, context) in [
         (&program, batch, context),
         (&path("model.frugl"), 1, BATCH_TOKENS),
