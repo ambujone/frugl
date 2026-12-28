@@ -49,6 +49,12 @@ const OF_REPLIES: (usize, f64) = (MOST, 0.01);
 /// model learns to end them and then get shorter by a factor.
 const REPLY_PARTS: [usize; 5] = [2, 3, 4, 6, 8];
 
+/// The steps of a run that those for short rows are picked for on a CPU if the
+/// plan stores activations in bf16. Such a step can store others than the
+/// program's own and give other bits, so it may not depend on how the steps
+/// of a run are split into parts.
+const RUN: u64 = 1000;
+
 /// What compiling one node of a step for `target` costs, as the
 /// floating-point operations that a step runs in that time. A step of
 /// Qwen3-0.6B, about 16,000 nodes that run 1 TFLOP a second, takes 10 s more
@@ -79,8 +85,9 @@ impl Trainer {
     /// The groups depend only on the program and its data. So a run that
     /// resumes draws the batches that one long run draws. Compiling a step
     /// takes time, so a length gets one only if it saves more in a run of
-    /// `steps` steps, which count those before a resume. A batch runs in the
-    /// shortest step that holds it.
+    /// `steps` steps, which count those before a resume, or of [`RUN`] steps
+    /// if the choice moves bits. A batch runs in the shortest step that holds
+    /// it.
     ///
     /// A step computes the logits only where the loss counts, if that is
     /// fewer (see [`replies`]): each step for short rows, and another step
@@ -143,6 +150,10 @@ impl Trainer {
         let (template, groups) = crate::templates(opt);
         let same = self.grpo.is_some() || fit.lowered.is_none();
         let compile = compile_flops(fit.target, same) * self.step.nodes.len() as f64;
+        let steps = match fit.target {
+            Target::Cpu if !same => RUN,
+            _ => steps,
+        };
         let runs = steps as f64 * self.accumulate as f64;
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
