@@ -528,10 +528,7 @@ impl Graph {
                 .leaf_type(leaf)
                 .ok_or_else(|| format!("{} index out of range", op.name()))?;
             if let Leaf::Param(p) = leaf
-                && self
-                    .params
-                    .iter()
-                    .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == p))
+                && self.has_slices(p)
             {
                 return Err(format!(
                     "param `{}` has split children and cannot be read",
@@ -690,10 +687,7 @@ impl Graph {
                 err(None, format!("`{name}` is {ty} and cannot be updated"));
             }
             if let Persistent::Param(p) = u.target
-                && self
-                    .params
-                    .iter()
-                    .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == p))
+                && self.has_slices(p)
             {
                 err(
                     None,

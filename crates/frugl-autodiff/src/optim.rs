@@ -143,7 +143,7 @@ pub(crate) fn differentiate(fwd: &Graph, loss: &str, frozen: &[String]) -> Resul
         .output(loss)
         .ok_or_else(|| error(None, format!("no output named `{loss}`")))?;
     let params: Vec<u32> = (0..g.params.len() as u32)
-        .filter(|&p| g.params[p as usize].ty.dtype.is_float() && !has_children(&g, p))
+        .filter(|&p| g.params[p as usize].ty.dtype.is_float() && !g.has_slices(p))
         .filter(|&p| !frozen.contains(&g.params[root(&g, p) as usize].name))
         .collect();
     for u in &g.updates {
@@ -171,12 +171,6 @@ pub(crate) fn root(g: &Graph, p: u32) -> u32 {
         ParamSource::Slice { parent, .. } => parent,
         ParamSource::Init(_) => p,
     }
-}
-
-fn has_children(g: &Graph, p: u32) -> bool {
-    g.params
-        .iter()
-        .any(|q| matches!(q.source, ParamSource::Slice { parent, .. } if parent == p))
 }
 
 pub(crate) fn update_origin(scope: &str) -> Origin {
