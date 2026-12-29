@@ -1,4 +1,4 @@
-import { CLEAN, after, fromText, isClean, joined, proves, toText } from "./puzzle.js";
+import { CLEAN, WAYS, after, fromText, isClean, joined, proves, toText } from "./puzzle.js";
 import { CALM, Picture } from "./picture.js";
 
 const $ = (id) => document.getElementById(id);
@@ -27,11 +27,11 @@ const SIZE = `${(layout.bytes / 1e6).toFixed(1)} MB`;
 
 // ---------------------------------------------------------------- a clock for everything that moves
 const pictures = new Set(), plays = new Set();
-let last = null;
+let last = null, paused = false;
 function frame(now) {
   const ms = last === null ? 0 : Math.min(now - last, film ? Infinity : 100); // a film keeps to the clock
   last = now;
-  for (const p of plays) p(ms);
+  for (const p of plays) p(paused ? 0 : ms);
   for (const p of pictures) p.draw(ms);
   requestAnimationFrame(frame);
 }
@@ -53,6 +53,16 @@ function play(picture, rows, moves, gaps, each) {
   });
   return { over, stop };
 }
+/** Waits on the same clock. It stands still while the visitor reads below. */
+function wait(ms) {
+  let stop;
+  const over = new Promise((ok) => {
+    const step = (gone) => { if (scrollY < 60 && !$("more").open && (ms -= gone) <= 0) { plays.delete(step); ok(true); } };
+    stop = () => { plays.delete(step); ok(false); };
+    plays.add(step);
+  });
+  return { over, stop };
+}
 // Slow to begin, quick in the middle and slow for the last pieces.
 function gapsFor(n) {
   const weight = Array.from({ length: n }, (_, i) => 1 + 1.6 * Math.exp(-i / 2) + 2.4 * Math.exp(-(n - 1 - i) / 1.4));
@@ -61,23 +71,23 @@ function gapsFor(n) {
 }
 
 // ---------------------------------------------------------------- the AI
-let worker = null, waiting = null;
+let worker = null, asked = 0;
+const waiting = new Map(); // the questions without an answer, by number
 function start() {
   worker = new Worker("worker.js", { type: "module" });
   // The next question starts it again after an error.
-  const fail = (why) => { worker.terminate(); worker = null; waiting?.no(new Error(why)); waiting = null; };
+  const fail = (why) => { worker.terminate(); worker = null; for (const w of waiting.values()) w.no(new Error(why)); waiting.clear(); };
   worker.onmessage = ({ data }) => {
     if (data.error) return fail(data.error);
-    if (!waiting) return;
-    if (data.depth) waiting.step(data.depth);
-    if (data.moves && data.id === waiting.id) { waiting.ok(data); waiting = null; }
+    const w = waiting.get(data.id);
+    if (data.depth) w?.step(data.depth);
+    if (data.moves) { waiting.delete(data.id); w?.ok(data); }
   };
   worker.onerror = () => fail("The AI did not load. Press Solve again.");
 }
-let asked = 0;
-function ask(rows, step) {
+function ask(rows, step = () => {}) {
   if (!worker) start();
-  return new Promise((ok, no) => { waiting = { id: ++asked, ok, no, step }; worker.postMessage({ id: asked, rows }); });
+  return new Promise((ok, no) => { waiting.set(++asked, { ok, no, step }); worker.postMessage({ id: asked, rows }); });
 }
 
 // ---------------------------------------------------------------- the visitor plays
@@ -91,14 +101,29 @@ let running = null;   // what plays now, or null
 let turn = 0;         // goes up when the visitor does something else, so that old work stops
 let shared = "";
 
-const buttons = ["solve", "send", "again", "tangle", "try", "undo", "watch", "back"];
-function say(line, why = "") { $("line").textContent = line; $("why").textContent = why; }
+const buttons = ["solve", "send", "again", "next", "tangle", "try", "undo", "watch", "models", "pause"];
+/** One big line, one line and a small one. */
+function say(line, why = "", big = "") {
+  $("line").textContent = line; $("why").textContent = why; $("said").textContent = `${big} ${line} ${why}`;
+  bigger(big);
+}
+function bigger(text, length = text.length) { $("big").textContent = text; $("big").style.setProperty("--n", length); }
 function offer(...names) { for (const name of buttons) $(name).hidden = !names.includes(name); }
 function number(n, unit = n === 1 ? "move" : "moves") { $("count").textContent = n ?? ""; $("unit").textContent = n === null ? "" : unit; }
-function halt() { turn++; running?.stop(); running = null; picture.chosen = null; return turn; }
+function halt() { turn++; running?.stop(); running = null; picture.chosen = null; pause(false); return turn; }
+function pause(on) { paused = on; $("pause").textContent = on ? "Go on" : "Pause"; }
+/** What the stage holds: "solo", "race" or "end". And which step of the story it is. */
+function scene(name, step) {
+  $("stage").className = name; $("solo").hidden = name === "race"; $("race").hidden = name !== "race"; $("goal").hidden = $("code").hidden = $("links").hidden = name !== "end";
+  if (name !== "race") { pictures.clear(); pictures.add(picture); }
+  $("more").open = false; $("aboutSolve").hidden = name === "race"; $("aboutRace").hidden = name !== "race";
+  $("chip").textContent = "A quantum chip with 8 qubits";
+  [...$("steps").children].forEach((b, i) => { if (i === step) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
+}
+const PLAY = 4; // the step where the visitor plays
 
 function clean(line = "Your turn. Tangle it.", why = HOW) {
-  halt(); rows = CLEAN; begin = target = null; path = [];
+  halt(); scene("solo", PLAY); rows = CLEAN; begin = target = null; path = [];
   picture.show(rows); picture.hands = true;
   number(null); say(line, why); offer("tangle", "watch");
   $("tangle").textContent = "Tangle it"; $("tangle").className = "main";
@@ -129,18 +154,23 @@ function undo() {
   moved();
 }
 
+function randomMoves(n, before) {
+  return Array.from({ length: n }, () => {
+    let m;
+    do m = layout.moves[Math.floor(Math.random() * layout.moves.length)]; while (m === before);
+    return before = m;
+  });
+}
+/** Takes the puzzle out of the address. */
+function forget() { history.replaceState(null, "", location.pathname + location.search); }
+
 async function tangle() {
   const mine = halt();
   if (begin || isClean(rows)) { rows = begin = target = null; rows = CLEAN; path = []; picture.show(rows); }
   picture.hands = false;
-  const moves = [];
-  for (let i = 0, before = path.at(-1); i < TANGLE; i++) {
-    let m;
-    do m = layout.moves[Math.floor(Math.random() * layout.moves.length)]; while (m === before);
-    moves.push(before = m);
-  }
+  const moves = randomMoves(TANGLE, path.at(-1));
   if (isClean(moves.reduce(after, rows))) return tangle();
-  history.replaceState(null, "", location.pathname + location.search);
+  scene("solo", PLAY); forget();
   say("Tangling.", ""); offer();
   running = play(picture, rows, moves, moves.map(() => 24), (_, now) => { rows = now; number(path.push(moves[_ - 1])); });
   if (!(await running.over) || mine !== turn) return;
@@ -189,7 +219,7 @@ async function solve() {
 
 /** The visitor starts from this puzzle and tries to need fewer than `to` moves. */
 function challenge(puzzle, to, fromAI = false) {
-  halt(); byAI = fromAI; begin = rows = puzzle; target = to; path = [];
+  halt(); scene("solo", PLAY); byAI = fromAI; begin = rows = puzzle; target = to; path = [];
   picture.show(rows); picture.hands = true;
   number(0); offer("solve", "undo"); $("undo").disabled = true;
   say(to ? `Can you beat ${to}?` : "Can you untangle it?", "Tap a dot and then one that a line joins to it. That is one move. The aim is eight perfect rings.");
@@ -231,6 +261,7 @@ $("qubits").append(...picture.qubits.map((q) => Object.assign(document.createEle
 // ---------------------------------------------------------------- the race
 const heats = puzzles.map((p) => [Math.random(), p]).sort(([a], [b]) => a - b).map(([, p]) => p);
 let heat = 0;
+const TRAINED = { "1.9 MB AI": "Trained with frugl on one processor core in about an hour", "IBM's Qiskit AI": "Trained by IBM on NVIDIA A100 GPUs" };
 function lanes(puzzle) {
   return puzzle.sides.map(({ name, gates }) => {
     const board = document.createElement("div"), title = document.createElement("h2"), canvas = document.createElement("canvas");
@@ -238,6 +269,7 @@ function lanes(puzzle) {
     board.className = "board"; count.className = "count"; title.textContent = name; unit.textContent = "moves"; n.textContent = 0;
     canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", `The chip that ${name} untangles`);
     count.append(n, unit); board.append(title, canvas, count);
+    if (TRAINED[name]) title.append(Object.assign(document.createElement("small"), { textContent: TRAINED[name] }));
     $("race").append(board);
     const p = new Picture(canvas, puzzle.pairs);
     p.hands = true; pictures.add(p);
@@ -245,17 +277,18 @@ function lanes(puzzle) {
     return { p, n, unit, name, moves: [...gates].reverse() };
   });
 }
-async function race() {
-  const mine = halt(), puzzle = film ? puzzles[(film - 1) % puzzles.length] : heats[heat++ % heats.length];
+async function race(mine) {
+  const puzzle = film ? puzzles[(film - 1) % puzzles.length] : heats[heat++ % heats.length];
   pictures.clear(); $("race").replaceChildren();
-  $("solo").hidden = true; $("race").hidden = false; about(true);
   $("chip").textContent = `Qubits joined as in IBM layout ${puzzle.layout}, puzzle ${puzzle.index + 1}`;
   puzzle.start = puzzle.matrix.map((r) => parseInt(r, 2));
   const sides = lanes(puzzle), wrong = sides.find((s) => !proves(puzzle.start, s.moves, puzzle.pairs));
-  offer("back");
+  offer("next", "pause");
   if (wrong) return say(`The answer of ${wrong.name} is wrong, so this race is not shown.`);
-  say(`The same tangle. The same speed.\nWho needs fewer moves?${film ? "\nBoth answers were made before." : ""}`, "Both answers were made before. Chance picked this race out of 40. Press Solve on your own tangle and the AI runs in your browser.");
-  const shorter = Math.min(...sides.map((s) => s.moves.length));
+  const made = "Both answers were made before. Chance picked this race out of 40.";
+  if (film) say("The same tangle. The same speed.\nWho needs fewer moves?\nBoth answers were made before.");
+  else say("The same tangle for two AIs. The same speed.", made, "Who needs fewer moves?");
+  const [ours, theirs] = sides.map((s) => s.moves.length), shorter = Math.min(ours, theirs);
   let clean = 1500;
   const tangled = (ms) => {
     if ((clean -= ms) > 0) return;
@@ -272,45 +305,144 @@ async function race() {
   await Promise.all(runs.map((r) => r.over));
   if (mine !== turn) return;
   running = null;
-  const [a, b] = [...sides].sort((x, y) => x.moves.length - y.moves.length), few = a.moves.length, many = b.moves.length;
-  say((few === many ? `A tie. Both need ${plural(few)}.` : `Winner: ${a.name}. ${few} moves against ${many}.`) + (film ? "\nFewer moves mean fewer errors." : ""), WHY);
-  offer("again", "back");
-}
-function about(race) { $("more").open = false; $("aboutSolve").hidden = race; $("aboutRace").hidden = !race; }
-/** From a race back to the chip of the visitor. */
-function leave() {
-  halt(); pictures.clear(); pictures.add(picture);
-  $("race").hidden = true; $("solo").hidden = false; about(false);
-  $("chip").textContent = "A quantum chip with 8 qubits";
+  if (film) {
+    const [a, b] = [...sides].sort((x, y) => x.moves.length - y.moves.length);
+    say((ours === theirs ? `A tie. Both need ${plural(ours)}.` : `Winner: ${a.name}. ${shorter} moves against ${b.moves.length}.`) + "\nFewer moves mean fewer errors.");
+    return;
+  }
+  const lead = puzzles.map(({ sides: [a, b] }) => Math.sign(b.gates.length - a.gates.length)), count = (x) => lead.filter((l) => l === x).length;
+  const how = ours < theirs ? "" : ours === theirs ? "A tie this time. " : "IBM's AI wins this one. ";
+  say(`${how}The AI trained with frugl needs fewer moves in ${count(1)} of ${lead.length} races on four of IBM's 8-qubit layouts. The same in ${count(0)}, more in ${count(-1)}.`, made, `${ours} moves against ${theirs}`);
+  $("next").textContent = "See how it is made"; offer("next", "again", "models");
+  return 8000;
 }
 
+// ---------------------------------------------------------------- the story
+// Each part shows one thing, plays it and gives the ms until the next part. The visitor can go on at any time.
+const STEP = [0, 0, 0, 1, 2, 3]; // the button at the top that belongs to each part
+const STORY = [
+  async () => {
+    say("ways to tangle the 8 qubits of a quantum chip", "Each strand of light is a qubit, the bit of a quantum computer.", WAYS.toLocaleString("en"));
+    if (CALM) return picture.show(tale.first);
+    picture.show(CLEAN);
+    const text = $("big").textContent, show = (n) => bigger(n, text.length); // the size stays while the number grows
+    show("1");
+    running = play(picture, CLEAN, tale.tangle, tale.tangle.map((_, i) => (i ? 24 : 350)), (i) =>
+      show(i === TANGLE ? text : BigInt(Math.round(Number(WAYS) ** (i / TANGLE))).toLocaleString("en")));
+    await running.over;
+    return 1900;
+  },
+  async () => {
+    say("to look at them all, a million every second", "", "170,000 years");
+    if (CALM) return picture.show(tale.first);
+    running = play(picture, tale.first, tale.look, tale.look.map(() => 60), () => {});
+    await running.over;
+    return 1200;
+  },
+  async () => {
+    say("Each move is a gate on the chip. Untangle it in few moves and you get fewer errors.", "Quantum programs contain many tangles like this.", "Every move adds errors");
+    if (CALM) return picture.show(tale.rows);
+    $("count").className = "hot";
+    running = play(picture, tale.second, tale.lost, tale.lost.map(() => 420), (i) => number(i));
+    await running.over;
+    return 900;
+  },
+  async (mine) => {
+    picture.show(tale.rows);
+    say("It looks for a short way out.", "", "The AI is thinking");
+    let answer;
+    try { answer = await (tale.answer ??= ask(tale.rows)); } catch (e) {
+      if (mine !== turn) return;
+      tale.answer = null; clean("The AI did not answer.", e.message);
+      return;
+    }
+    if (mine !== turn) return;
+    const { moves, scored, seconds } = answer;
+    if (!proves(tale.rows, moves, layout.pairs)) return say("This answer was wrong, so it is not shown.");
+    number(0);
+    say(`An AI looked at ${scored.toLocaleString("en")} of them and found a short way out. Live in your browser.`, "", `${Math.max(0.1, seconds).toFixed(1)} seconds`);
+    running = play(picture, tale.rows, moves, gapsFor(moves.length).map((ms, i) => ms * 0.62 + (i ? 0 : 1300)), (i) => number(i));
+    if (!(await running.over)) return;
+    picture.win();
+    say(`The AI is ${SIZE}, about as big as one photo. It learned from random tangles alone.`, "", `Untangled in ${plural(moves.length)}`);
+    $("next").textContent = "Race IBM's Qiskit AI"; $("tangle").textContent = "Tangle it yourself"; $("tangle").className = ""; offer("next", "tangle");
+    return 5000;
+  },
+  race,
+  async () => {
+    picture.show(CLEAN); picture.win();
+    if (document.activeElement === $("next")) $("links").firstElementChild.focus({ preventScroll: true }); // the keyboard goes on from here
+    offer();
+    const lines = $("program").children;
+    say(`If it has a goal and moves, train an AI that looks for a way. This one is ${lines.length || 42} lines of frugl.`, "", "Got a hard problem?");
+    if (CALM) return;
+    // The program lights up line by line and the panel follows, until the visitor scrolls it.
+    let at = 0, follow = true;
+    const box = $("program");
+    box.scrollTop = 0;
+    for (const l of lines) l.className = "off";
+    box.onwheel = box.ontouchstart = box.onpointerdown = box.onkeydown = () => { follow = false; };
+    const step = (ms) => {
+      for (const to = Math.min(lines.length, (at += ms / 90)), l = lines; step.lit < to; step.lit++) l[step.lit].className = "";
+      if (follow && step.lit) box.scrollTop = lines[step.lit - 1].offsetTop + 60 - box.clientHeight;
+      if (step.lit >= lines.length) plays.delete(step);
+    };
+    step.lit = 0; plays.add(step);
+    running = { stop() { plays.delete(step); for (const l of lines) l.className = ""; } };
+  },
+];
+let part = 0, auto = true; // auto: the story goes on to the next step by itself
+let tale = null;           // the tangle of the story and the answer of the AI
+function newTale() {
+  const [tangle, look, lost] = [TANGLE, 40, 6].map((n) => randomMoves(n));
+  const first = tangle.reduce(after, CLEAN), second = look.reduce(after, first), rows = lost.reduce(after, second);
+  tale = { tangle, look, lost, first, second, rows, answer: null };
+  if (isClean(rows)) newTale();
+}
+async function tell(i) {
+  const mine = halt();
+  part = i; forget();
+  if (!tale || i === 0) newTale();
+  scene(i === 4 ? "race" : i === 5 ? "end" : "solo", STEP[i]);
+  rows = CLEAN; begin = target = null; path = []; picture.hands = false; number(null); $("count").className = "";
+  $("next").textContent = "Next"; offer("next", ...(CALM ? [] : ["pause"]));
+  const hold = await STORY[i](mine);
+  if (mine !== turn || !hold || CALM || (!auto && STEP[i] !== STEP[i + 1])) return;
+  running = wait(hold);
+  if (await running.over && mine === turn) tell(i + 1);
+}
+/** The visitor chose this part, so the story does not run away from it. */
+function visit(i) { auto = false; tell(i); }
+
 // ---------------------------------------------------------------- the start
-async function intro() {
-  const { start, gates, pairs } = layout, moves = [...gates].reverse();
-  clean();
-  if (CALM || !proves(start, moves, pairs)) return;
-  const mine = turn;
-  picture.show(start); picture.hands = false;
-  say("This quantum chip is in a tangle. Watch.", "Every strand of light is a qubit, the bit of a quantum computer.");
-  offer("tangle"); $("tangle").className = "main";
-  running = play(picture, start, moves, gapsFor(moves.length).map((ms) => ms * 0.55), () => {});
-  if (!(await running.over) || mine !== turn) return;
-  running = null; picture.win(); picture.hands = true;
-  say("Eight clean rings. Now you tangle it.", HOW);
-  offer("tangle", "watch");
+async function program() {
+  const reply = await fetch("model/circuits.frugl");
+  if (!reply.ok) return;
+  $("program").replaceChildren(...(await reply.text()).trimEnd().split("\n").map((text) => {
+    const line = document.createElement("span"), at = text.indexOf("//"), code = at < 0 ? text : text.slice(0, at);
+    for (const word of code.split(/\b(const|model|param|fn|let|return|train|data|batch|loss|optimizer|steps)\b(?=\s+[^\s=])/)) line.append(/^[a-z]+$/.test(word) ? Object.assign(document.createElement("b"), { textContent: word }) : word);
+    if (at >= 0) line.append(Object.assign(document.createElement("i"), { textContent: text.slice(at) }));
+    line.append("\n");
+    return line;
+  }));
 }
 function open() {
-  leave();
   const [, puzzle, to] = /^#([0-9a-f]{16})(?:-([1-9]\d?))?$/.exec(location.hash) ?? [], rows = puzzle && fromText(puzzle);
-  if (rows && !isClean(rows)) challenge(rows, Number(to) || null); else intro();
+  if (rows && !isClean(rows)) challenge(rows, Number(to) || null); else if (location.hash === "#play") clean(); else tell(0);
 }
 
 $("tangle").onclick = tangle; $("solve").onclick = solve; $("undo").onclick = undo; $("send").onclick = send;
 $("try").onclick = () => challenge(begin, target, byAI);
-$("watch").onclick = $("again").onclick = race; $("back").onclick = () => { leave(); clean(); };
+$("next").onclick = () => tell(part + 1); $("pause").onclick = () => pause(!paused);
+$("watch").onclick = $("again").onclick = () => visit(4);
+[...$("steps").children].forEach((b, i) => { b.onclick = () => (i === PLAY ? clean() : visit(STEP.indexOf(i))); });
 $("copy").onclick = () => copy($("gates").textContent, $("copy"), "Copy the gates");
 addEventListener("hashchange", open);
 
-if (film) { document.body.classList.add("film"); race(); }
-else { open(); setTimeout(() => worker ?? start(), 1500); } // the picture moves before the AI loads
+if (film) { document.body.classList.add("film"); scene("race"); race(halt()); }
+else {
+  open(); program();
+  // The picture moves before the AI loads. The story has its answer ready when it needs it.
+  setTimeout(() => { if (tale) (tale.answer ??= ask(tale.rows)).catch(() => {}); else if (!worker) start(); }, 700);
+}
 requestAnimationFrame(frame);

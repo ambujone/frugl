@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Untangle a quantum chip | frugl</title>
 <meta name="robots" content="noindex">
-<meta name="description" content="Tangle a quantum chip. Then a 1.9 MB AI untangles it in your browser. Can you beat it?">
+<meta name="description" content="A quantum chip with 8 qubits has 5 billion billion tangles. Watch a 1.9 MB AI find a short way out in your browser. Then train your own.">
 <meta property="og:title" content="Can you beat a 1.9 MB AI at untangling a quantum chip?">
 <meta property="og:description" content="Tangle the chip and watch the AI untangle it in your browser.">
 <meta name="theme-color" content="#07080d">
@@ -22,54 +22,112 @@
   a { color: inherit; text-underline-offset: 3px; }
   [hidden] { display: none !important; }
   :focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-  button { min-height: 48px; padding: 10px 24px; border: 1px solid var(--edge); border-radius: 24px; background: none; color: var(--fg);
-    font: inherit; font-weight: 550; cursor: pointer; touch-action: manipulation; }
-  button:hover { border-color: #fff; }
+  button, .button { min-height: 48px; padding: 10px 24px; border: 1px solid var(--edge); border-radius: 24px; background: none; color: var(--fg);
+    font: inherit; font-weight: 550; cursor: pointer; touch-action: manipulation; text-decoration: none; }
+  button:hover, .button:hover { border-color: #fff; }
   .main { background: var(--fg); border-color: var(--fg); color: #12131a; }
 
-  #stage { min-height: calc(100vh - 56px); min-height: calc(100svh - 56px); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; justify-items: center;
-    gap: 8px; padding: 18px 16px 10px; text-align: center; }
-  h1 { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0.01em; }
+  #stage { min-height: calc(100vh - 56px); min-height: calc(100svh - 56px); display: grid; grid-template-rows: auto auto auto minmax(0, 1fr) auto; justify-items: center;
+    gap: 6px; padding: 4px 16px 8px; text-align: center; }
+  h1 { font-size: 14px; font-weight: 500; color: var(--muted); letter-spacing: 0.01em; }
+  #steps { display: flex; justify-content: center; gap: clamp(2px, 1.5vw, 14px); }
+  #steps button { min-height: 44px; padding: 0 clamp(6px, 2vw, 14px); border: 0; border-radius: 0; color: var(--muted); font-size: 14px; white-space: nowrap; }
+  #steps button:hover, #steps [aria-current] { color: #fff; }
+  #steps [aria-current] { box-shadow: inset 0 -2px #fff; }
+  .words { display: grid; justify-items: center; align-content: center; gap: 6px; }
+  /* --n is the number of letters, so one line always fits. */
+  #big { font-size: min(calc(158vw / var(--n, 20)), 11.5vw, 60px, 10.5svh); line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #big:empty { display: none; }
+  #said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #line { min-height: 2.6em; max-width: 34em; font-size: 21px; line-height: 1.3; font-weight: 500; display: grid; align-items: center; text-wrap: balance; }
-  .boards { --side: min(calc(100vw - 16px), calc(100svh - 300px), 860px); align-self: center; }
+  .boards { --side: min(calc(100vw - 16px), calc(100svh - 372px), 860px); align-self: center; }
   .board { position: relative; width: var(--side); }
   canvas { display: block; width: 100%; aspect-ratio: 1; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .count { font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
   .count small { display: block; margin-top: 0.3em; font-size: max(11px, 0.24em); font-weight: 450; color: var(--muted); }
   #solo .count { position: absolute; inset: 0; display: grid; place-content: center; font-size: calc(var(--side) * 0.095); pointer-events: none; }
-  #race { --side: min(calc(50vw - 16px), calc(100svh - 450px), 620px); display: flex; gap: 12px; }
+  #race { --side: min(calc(50vw - 16px), calc(100svh - 450px), 620px); display: flex; align-items: flex-end; gap: 12px; }
   #race .count { margin-top: 10px; font-size: clamp(52px, 9vmin, 104px); }
   #race .count small { font-size: 14px; }
+  #race h2 small { display: block; font-size: 13px; font-weight: 450; color: var(--muted); text-wrap: balance; }
+  .hot { color: #ff8f80; }
   #race h2 { margin: 0 0 6px; min-height: 2.6em; display: grid; place-content: center; font-size: 16px; line-height: 1.3; font-weight: 550; }
-  .under { width: 100%; min-height: 132px; display: grid; align-content: start; justify-items: center; gap: 12px; }
+  .under { width: 100%; min-height: 84px; display: grid; align-content: start; justify-items: center; gap: 12px; }
   .buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
   #why { font-size: 15px; color: var(--muted); max-width: 36em; text-wrap: balance; }
   #qubits { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  /* On a wide screen the names and counters stand beside the pictures, which leaves these more room. */
+  @media (min-width: 900px) {
+    body:not(.film) #race { --side: min(calc(50vw - 230px), calc(100svh - 372px), 560px); gap: 28px; }
+    body:not(.film) #race .board { width: auto; display: grid; grid-template: "name picture" 1fr "count picture" 1fr / 170px var(--side); column-gap: 20px; text-align: right; }
+    body:not(.film) #race .board:last-child { grid-template: "picture name" 1fr "picture count" 1fr / var(--side) 170px; text-align: left; }
+    body:not(.film) #race canvas { grid-area: picture; }
+    body:not(.film) #race h2 { grid-area: name; align-self: end; display: block; min-height: 0; font-size: 19px; }
+    #race h2 small { margin-top: 4px; }
+    #race .count { grid-area: count; }
+  }
+  @media (max-height: 700px) {
+    #chip { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .boards { --side: min(calc(100vw - 16px), calc(100svh - 346px)); }
+  }
+  @media (max-height: 700px) and (max-width: 899px) { #race { --side: min(calc(50vw - 16px), calc(100svh - 510px)); } #race .board { width: calc(50vw - 22px); } #race canvas { width: var(--side); margin: 0 auto; } #race .count { font-size: 40px; } }
+  @media (max-height: 700px) and (min-width: 900px) { body:not(.film) #race { --side: min(calc(50vw - 230px), calc(100svh - 346px)); } }
+
+  /* The last screen: the finished rings, what a problem needs and the program. */
+  .end .boards { width: 100%; max-width: 1020px; display: grid; grid-template: "rings code" auto "goal code" auto / minmax(0, 1fr) minmax(0, 1.25fr); gap: 10px 36px; align-items: center; justify-items: center; }
+  .end #solo { grid-area: rings; --side: min(38vw, 25svh, 260px); }
+  .end .under { min-height: 0; }
+  #goal { grid-area: goal; width: 100%; font-size: 15px; text-align: left; }
+  #goal table { width: 100%; border-collapse: collapse; }
+  #goal th, #goal td { padding: 6px 10px 6px 0; border-top: 1px solid var(--line); font-weight: 400; vertical-align: top; }
+  #goal thead th { border: 0; color: var(--muted); font-size: 13px; }
+  #goal tr:last-child > * { font-weight: 650; }
+  #goal p { margin-top: 6px; font-size: 13px; color: var(--muted); }
+  #code { grid-area: code; width: 100%; min-width: 0; text-align: left; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #0b0d15; }
+  #code p { padding: 7px 14px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  #program { position: relative; height: calc(100svh - 330px); min-height: 150px; max-height: 560px; overflow: auto; padding: 10px 14px; font: 12.5px/1.55 ui-monospace, Menlo, Consolas, monospace; color: #d8dbe6; }
+  #program span { transition: opacity 0.3s; }
+  #program .off { opacity: 0.12; }
+  #program b { font-weight: 600; color: #7cc4ff; }
+  #program i { font-style: normal; color: #969cb0; }
+  @media (max-width: 700px) {
+    .end .boards { grid-template: "rings" auto "goal" auto "code" auto / minmax(0, 1fr); gap: 8px; }
+    .end #solo { --side: min(26vw, 14svh); }
+    #goal { font-size: 14px; } #goal th, #goal td { padding-block: 4px; }
+    #program { height: calc(100svh - 610px); font-size: 11.5px; }
+  }
+  @media (max-width: 700px) and (max-height: 700px) { .end #solo { display: none; } #program { height: calc(100svh - 480px); min-height: 84px; } }
+  @media (max-width: 420px) and (max-height: 600px) { #stage #line { font-size: 16px; } .end #goal p { font-size: 12px; } #code p { display: none; } #program { height: 84px; } #race { --side: 90px; } }
 
   details { max-width: 660px; margin: 0 auto; padding: 0 16px 32px; font-size: 16px; color: #c9ccd6; }
   summary { min-height: 48px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 15px; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
   details p { margin-bottom: 12px; }
   #gates { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-  @media (max-width: 420px) { .buttons button { padding: 10px 18px; } #line { font-size: 19px; } }
-  @media (max-width: 360px) { .buttons { gap: 8px; } .buttons button { padding: 10px 13px; font-size: 15px; } .boards { --side: calc(100svh - 320px); } }
-  @media (max-height: 500px) { .boards { --side: 200px; } #race { --side: 130px; } }
+  @media (max-width: 420px) { .buttons > * { padding: 10px 18px; } #line { font-size: 19px; } }
+  @media (max-width: 360px) { .buttons { gap: 8px; } .buttons > * { padding: 10px 13px; font-size: 15px; } .boards { --side: calc(100svh - 370px); } }
+  @media (max-height: 500px) { .boards { --side: 150px; } #race { --side: 110px; } .race, .end { grid-template-rows: none; } .race .boards, .end .boards { order: 1; } }
 
   /* ?film=1 leaves the pictures, the counters and one line. */
   .film { overflow: hidden; }
-  .film h1, .film .under, .film details { display: none; }
+  .film h1, .film #steps, .film .under, .film details { display: none; }
   .film #stage { min-height: 100vh; grid-template-rows: auto auto; align-content: center; gap: 4vh; }
   .film #line { font-size: clamp(22px, 4.4vmin, 48px); max-width: 24em; min-height: 3.9em; white-space: pre-line; }
   .film #race { --side: min(47vw, 46vh); gap: 2vw; }
   .film #race h2 { font-size: clamp(16px, 2.9vmin, 34px); }
+  .film #race h2 small { font-size: clamp(13px, 2vmin, 24px); }
   .film #race .count { font-size: clamp(60px, 13vmin, 150px); }
   .film #race .count small { font-size: clamp(14px, 2.4vmin, 28px); }
 </style>
 </head>
 <body>
 <main id="stage">
+  <nav id="steps" aria-label="The story">
+    <button type="button">Problem</button><button type="button">AI</button><button type="button">Race</button><button type="button">Train yours</button><button type="button">Play</button>
+  </nav>
   <h1 id="chip">A quantum chip with 8 qubits</h1>
-  <p id="line" role="status"></p>
+  <div class="words"><p id="big"></p><p id="line"></p><p id="said" role="status"></p></div>
   <div class="boards">
     <div class="board" id="solo">
       <canvas aria-label="The chip. Eight strands of light, one for each qubit."></canvas>
@@ -77,17 +135,38 @@
       <div id="qubits" role="group" aria-label="Qubits"></div>
     </div>
     <div id="race" hidden></div>
+    <div id="goal" hidden>
+      <table>
+        <thead><tr><th>A hard problem</th><th>Its goal</th><th>Its moves</th></tr></thead>
+        <tbody>
+          <tr><th>Quantum chip</th><td>8 clean rings</td><td>gates</td></tr>
+          <tr><th>Rubik's cube</th><td>6 plain sides</td><td>turns</td></tr>
+          <tr><th>Yours</th><td>your goal</td><td>your moves</td></tr>
+        </tbody>
+      </table>
+      <p>The method and both examples are from <a href="https://arxiv.org/abs/2612.07292">FrugalCube</a>.</p>
+    </div>
+    <div id="code" hidden>
+      <p>The AI and its training in frugl, a free language for making your own AI</p>
+      <pre id="program" tabindex="0" aria-label="The program"></pre>
+    </div>
   </div>
   <div class="under">
+    <div class="buttons" id="links" hidden>
+      <a class="button main" href="https://github.com/ambujone/frugl/tree/main/examples/circuits">Train your own</a>
+      <a class="button" href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">Get the model</a>
+    </div>
     <div class="buttons">
       <button type="button" class="main" id="solve" hidden>Solve</button>
       <button type="button" class="main" id="send" hidden>Send it to a friend</button>
-      <button type="button" class="main" id="again" hidden>Next race</button>
-      <button type="button" id="tangle">Tangle it</button>
+      <button type="button" class="main" id="next" hidden>Next</button>
+      <button type="button" id="again" hidden>Next race</button>
+      <button type="button" id="tangle" hidden>Tangle it</button>
       <button type="button" id="try" hidden></button>
       <button type="button" id="undo" hidden>Undo</button>
       <button type="button" id="watch" hidden>Watch a race</button>
-      <button type="button" id="back" hidden>Play yourself</button>
+      <a class="button" id="models" href="https://huggingface.co/ambuj1/cnot-circuits-ibm-layouts-frugl" hidden>Get the race models</a>
+      <button type="button" id="pause" hidden>Pause</button>
     </div>
     <p id="why"></p>
   </div>
@@ -95,8 +174,8 @@
 <details id="more">
   <summary>How it works</summary>
   <div id="aboutSolve">
-  <p>Quantum programs contain many tangles like this. Each strand of light is a qubit. A move is a CNOT gate. It mixes one qubit into another that is joined to it on the chip. Eight qubits have 5.3 x 10<sup>18</sup> positions.</p>
-  <p><a href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">Get this AI on Hugging Face</a>. It learned from random tangles alone, in about an hour on one processor core. Here it guides a search that keeps up to 1,024 positions at each step. The page replays every answer gate by gate before it shows it.</p>
+  <p>Quantum programs contain many tangles like this. Each strand of light is a qubit. A move is a CNOT gate. It mixes one qubit into another that is joined to it on the chip. Eight qubits have 5.3 x 10<sup>18</sup> tangles. The AI looks for a short way out, which is not always the shortest.</p>
+  <p><a href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">Get this AI on Hugging Face</a>. It learned from random tangles alone, in about an hour on one processor core. Here it guides a search that keeps up to 1,024 tangles at each step. A search without AI can do well on 8 qubits too. The page replays every answer gate by gate before it shows it.</p>
   <p>The method is from FrugalCube, <a href="https://arxiv.org/abs/2612.07292">arXiv 2612.07292</a>. <a href="https://github.com/ambujone/frugl/tree/main/examples/circuits">Train your own AI for this</a> with frugl.</p>
   <div id="list" hidden>
     <p>The circuit of this tangle, in the order the gates run:</p>
@@ -106,7 +185,7 @@
   </div>
   <div id="aboutRace" hidden>
     <p>The 40 races use four of IBM's 8-qubit layouts. The tangles are matrices 1 to 10 of the 200 test matrices of FrugalCube for each layout. None was picked by its result.</p>
-    <p>Both answers of a race are circuits made before. IBM's side is the shortest of 10,000 tries of the <a href="https://huggingface.co/Qiskit/ai-transpiler_linear-functions">Qiskit AI transpiler models for linear functions</a>. IBM put them on Hugging Face in December 2025 and trained them on NVIDIA A100 GPUs. They ran in qiskit-ibm-transpiler 0.18.0. The other side comes from four models trained with frugl, one for each layout, on one processor core. They searched wider than Solve does and Solve runs <a href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">another model</a>.</p>
+    <p>Both answers of a race are circuits made before. IBM's side is the shortest of 10,000 tries of the <a href="https://huggingface.co/Qiskit/ai-transpiler_linear-functions">Qiskit AI transpiler models for linear functions</a>. IBM put them on Hugging Face in December 2025 and trained them on NVIDIA A100 GPUs. They ran in qiskit-ibm-transpiler 0.18.0. The other side comes from <a href="https://huggingface.co/ambuj1/cnot-circuits-ibm-layouts-frugl">four models trained with frugl</a>, one for each layout, on one processor core. They searched wider than Solve does and Solve runs <a href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">another model</a>.</p>
     <p>The 1.9 MB AI needs fewer moves in 33 races, the same in 5 and more in 2. The race in the film was chosen. The method is from FrugalCube, <a href="https://arxiv.org/abs/2612.07292">arXiv 2612.07292</a>.</p>
   </div>
 </details>
