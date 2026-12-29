@@ -218,8 +218,8 @@ usage:
   frugl encode FILE.txt --tokenizer FILE -o OUT.bin
                                write the tokens of a text to a token file
                                that a program's `tokens` reads
-  frugl new CONFIG.json -o FILE.frugl [--batch B] [--context T]
-            [--lora RANK [--lora-targets LIST] [--lora-alpha A]]
+  frugl new CONFIG.json -o FILE.frugl [--batch B [--rows N]]
+            [--context T] [--lora RANK [--lora-targets LIST] [--lora-alpha A]]
             [--weights W] [--chat [--images] | --grpo]
                                write a program that fine-tunes a Hugging
                                Face Llama, Mistral, Qwen2, Qwen3,
@@ -785,6 +785,11 @@ options for new:
   -o FILE                      the program to write (required)
   --batch B                    rows in a batch, the program's B (default: 4,
                                or 8 with --grpo)
+  --rows N                     run each layer on N rows of the batch at a
+                               time, all of them before the next layer. A
+                               step then takes little more memory than one
+                               of N rows and reads each weight as often. For
+                               the text models of Qwen 3.5
   --context T                  tokens in a row, the program's T
                                (default: 128)
   --lora RANK                  add LoRA of rank RANK and train only its
