@@ -1,0 +1,42 @@
+// Scores the gates of a search for short CNOT circuits on a line of 8 qubits.
+// It reads the 8 rows of a matrix over GF(2), row r as 256 * r + its bits,
+// and gives a score for each of the 14 gates and a guess of the distance
+// to the identity. `python3 circuits.py data` writes the rows from random walks.
+const B = 256;                 // rows of a batch
+const R = 8;                   // rows of the matrix, one token each
+const C = 32;                  // numbers for a token
+const H = 384;
+const E = 14;                  // gates between neighbours
+const STEPS = 100000;
+
+model Guide {
+  param emb:  f32[R*256, C]  = normal(0.5);    // row r of the matrix reads entries 256*r to 256*r + 255
+  param w1:   f32[H, R*C]    = normal(0.0625);
+  param b1:   f32[H]         = zeros;
+  param w2:   f32[H, H]      = normal(0.05);
+  param b2:   f32[H]         = zeros;
+  param w3:   f32[H, H]      = zeros;
+  param b3:   f32[H]         = zeros;
+  param out:  f32[E + 1, H]  = zeros;
+  param outb: f32[E + 1]     = zeros;
+}
+
+fn forward(m: Guide, rows: i32[B, R]) -> f32[B, E + 1] {
+  let h = max(linear(reshape(m.emb[rows], B, R*C), m.w1) + m.b1, 0.0);
+  let h = h + linear(max(linear(h, m.w2) + m.b2, 0.0), m.w3) + m.b3;
+  return linear(h, m.out) + m.outb;
+}
+
+fn rate(t: f32) -> f32 {
+  return 0.5 + 0.5 * cos(pi * min(t / STEPS, 1.0));
+}
+
+train guide {
+  model     Guide;
+  data      train = columns("train.safetensors");
+  batch     rows: i32[B, R], move: i32[B], dist: f32[B];
+  loss      mean(cross_entropy(forward(model, batch.rows)[:, 0:E], batch.move))
+          + mean((forward(model, batch.rows)[:, E] - batch.dist) ** 2);
+  optimizer AdamW(lr = 2e-3 * rate(batch.step));
+  steps     STEPS;
+}
