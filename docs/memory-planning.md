@@ -324,6 +324,24 @@ state for each param keeps what bf16 rounds off, and the next update starts from
 the sum of both. So updates of two millionths of a param still add up, or of
 6e-8 for a param below 0.03.
 
+## Texts of 80 pages
+
+Plan a LoRA step of Qwen3.5-4B on 32,768 tokens within 13 GiB of a 16 GB GPU,
+where it needed more than 70 GiB. This needs a release after 0.5.16:
+
+```
+frugl new Qwen/Qwen3.5-4B --lora 16 --weights q4 --batch 1 --context 32768 -o long.frugl
+frugl plan long.frugl --backend cuda --budget 13GiB
+```
+
+frugl does this when no other plan fits. `rows.rs` computes attention for 64 or
+more rows of queries at a time, forward and backward, and skips the keys that a
+causal mask hides. The gradients of the keys and values go on with the sums of
+the piece before (`matmul_add`), in the order of one GEMM. The forward values
+that the backward pass reads much later wait in the computer's memory, up to 1.5
+times the budget, and come back just before they are read. The planner recomputes
+a quarter more of the layers at a time until the step fits.
+
 ## Examples with `frugl plan`
 
 `frugl plan` builds a program's training step with its optimizer, plans its

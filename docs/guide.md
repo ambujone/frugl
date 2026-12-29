@@ -9,6 +9,7 @@
 | see what your model will learn from a chat | [See what it learns](see-what-it-learns.md) |
 | train on a spreadsheet, CSV or sorted texts | [Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) |
 | know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
+| plan a fine-tune on texts of 80 pages in 16 GB | [Texts of 80 pages](memory-planning.md#texts-of-80-pages) |
 | run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
 | ask about long texts | [Long texts](#long-texts) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
