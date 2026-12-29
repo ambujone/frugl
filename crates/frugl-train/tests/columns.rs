@@ -254,6 +254,101 @@ fn ten_tasks_train_alike_on_every_backend() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Attentions with projections of their own share a mask in two shapes and
+/// keys in two widths. Each skips the pairs of its own tiles.
+#[test]
+fn attentions_of_two_shapes_share_a_mask() {
+    if !have_cc() {
+        return;
+    }
+    let dir = dir("shapes");
+    let src = r#"
+const T = 128;  const E = 2 * T;  const H = 2;  const D = 32;
+
+model M {
+  param a: f32[H*D, D] = normal(0.2);
+  param b: f32[H*D, D] = normal(0.2);
+  param c: f32[H*D, D] = normal(0.2);
+  param d: f32[H*D, D] = normal(0.2);
+  param e: f32[H*D, D] = normal(0.2);
+  param f: f32[H*D, D] = normal(0.2);
+}
+
+fn heads[N](x: f32[2, N, D], w: f32[H*D, D]) -> f32[2, H, N, D] {
+  return (x @ w.T).reshape(2, N, H, D).permute(0, 2, 1, 3);
+}
+
+fn look[N, L, K](q: f32[2, H, N, K], k: f32[2, H, L, K], v: f32[2, H, L, D], see: bool[2, 1, N, L]) -> f32 {
+  let y = softmax(where(see, q @ k.T * 0.2, -1e39)) @ v;
+  return mean(y * y);
+}
+
+fn losses(m: M, x: f32[2, T, D], y: f32[2, E, D], id: i32[2, T, E]) -> f32 {
+  let see = where(id > 0, id < 9, id > 20);
+  let q = heads(x, m.a);
+  let k = heads(y, m.b);
+  let v = heads(y, m.c);
+  let wide = look(q, k, v, see.reshape(2, 1, T, E));
+  let slim = look(q[:, :, :, 0:16], k[:, :, :, 0:16], v, see.reshape(2, 1, T, E));
+  let back = look(heads(y, m.d), heads(x, m.e), heads(x, m.f), see.reshape(2, 1, E, T));
+  return wide + slim + back;
+}
+
+optimizer Sgd(lr: f32) { step(p, g, t) { p = p - lr * g; } }
+
+train shapes {
+  model M;
+  data train = columns("shapes.safetensors");
+  batch x: f32[2, T, D], y: f32[2, E, D], id: i32[2, T, E];
+  loss losses(model, batch.x, batch.y, batch.id);
+  optimizer Sgd(lr = 0.5);
+  steps 4;
+}
+"#;
+    let (rows, t, d) = (8, 128, 32);
+    let wave = |n: usize| (0..n).map(|i| (i as f32 * 0.7).sin()).collect::<Vec<_>>();
+    let id = (0..rows * t * 2 * t).map(|i| {
+        let (r, q, k) = (i / (2 * t * t), i / (2 * t) % t, i % (2 * t));
+        let shown = (r + q / 64) % 4 != k / 64 && (7 * q + 3 * k) % 5 != 0;
+        if shown { 5 } else { 0 }
+    });
+    let columns = [
+        ("x", "F32", vec![rows, t, d], f32s(wave(rows * t * d))),
+        (
+            "y",
+            "F32",
+            vec![rows, 2 * t, d],
+            f32s(wave(rows * 2 * t * d)),
+        ),
+        ("id", "I64", vec![rows, t, 2 * t], i64s(id)),
+    ];
+    write(&dir.join("shapes.safetensors"), &columns);
+    let run = |tiles: bool| {
+        let mut t = trainer(src, &dir);
+        t.f16_matmuls = tiles;
+        let c = if tiles {
+            let device = Device::CudaEmulated;
+            let (p, _, _) = frugl_plan::prepare(&t.step, device.step_target(true)).unwrap();
+            let scores = |b: &frugl_sched::Buffer| b.elems == 2 * 2 * 128 * 256;
+            assert!(!p.buffers.iter().any(scores), "a buffer holds scores");
+            t.build_native(&COptions::default(), device, || {})
+        } else {
+            t.build_c(&COptions::default())
+        };
+        let mut losses = Vec::new();
+        let o = RunOptions::new(4, 3);
+        t.run_c(&c.unwrap(), o, |l| losses.push(l.loss)).unwrap();
+        losses
+    };
+    let (got, want) = (run(true), run(false));
+    assert_eq!(got.len(), 4);
+    assert!(want[3] < 0.9 * want[0], "{want:?}");
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g - w).abs() < 2e-4 * w, "{got:?} {want:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `idx` names the tokens of a program that reads text. In one that reads
 /// columns it may be a param, and the program still writes no text.
 #[test]
