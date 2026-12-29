@@ -438,7 +438,7 @@ fn fold(g: &mut Graph, tables: &mut Vec<(String, Vec<f32>)>) -> Result<(), Strin
             name,
             ty,
             source: ParamSource::Init(Init::Zeros),
-            exact: true,
+            stored: Some(DType::BF16),
         });
         g.nodes[a.index()].op = Op::Param(g.params.len() as u32 - 1);
         g.nodes[a.index()].args.clear();

@@ -1115,8 +1115,9 @@ fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<Strin
     if d.is_quantized() {
         for g in graphs {
             for (p, q) in g.params.iter().zip(quantizable(g, true)) {
-                if let (false, Some(d)) = (q, dtypes.get_mut(&p.name)) {
-                    *d = DType::BF16;
+                let mine = if q { p.stored } else { Some(DType::BF16) };
+                if let (Some(mine), Some(d)) = (mine, dtypes.get_mut(&p.name)) {
+                    *d = mine;
                 }
             }
         }

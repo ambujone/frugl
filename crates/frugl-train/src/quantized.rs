@@ -36,6 +36,7 @@
 use crate::json::Json;
 use crate::rounded;
 use crate::safetensors::{Metadata, SafeTensors, TensorInfo, bf16_to_f32, check_readable};
+use frugl_front::LOW;
 use frugl_interp::{round_values, to_bf16};
 use frugl_ir::{DType, QBLOCK};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -80,6 +81,10 @@ pub(crate) enum Packed {
     Stack(Vec<TensorInfo>),
     /// Blocks of q8 or q4 as [`crate::rounded`] writes them.
     Blocks(DType),
+    /// A matrix without the [`low`] value of each block.
+    Codes(TensorInfo),
+    /// The [`low`] value of each block of a matrix.
+    Low(TensorInfo),
 }
 
 /// The factor of a whole NVFP4 tensor.
@@ -488,6 +493,43 @@ fn undo_qwen3_5(tensors: &mut [TensorInfo]) {
     }
 }
 
+/// What to take away from the values of a block so that q4 holds the rest. If
+/// they are on a grid of at most 16 levels, as those of a K block of 4 bits
+/// are, their smallest becomes code -8 of that grid, and q4 holds each as it
+/// is but for rounding its two numbers to bf16. If not, the grid has 16 levels.
+pub(crate) fn low(x: &[f32; QBLOCK]) -> f32 {
+    let (min, max) = (x.iter()).fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+    let size = max - min;
+    let on = |n: &u8| {
+        let step = size / f32::from(*n);
+        // The values may have come through bf16.
+        let off = |x: &f32| ((x - min) / step - ((x - min) / step).round()).abs();
+        x.iter().all(|x| off(x) < 0.05)
+    };
+    let n = if size > 0.0 {
+        (1..15).find(on).unwrap_or(15)
+    } else {
+        15
+    };
+    bf16_to_f32(to_bf16(min + 8.0 * (size / f32::from(n))))
+}
+
+/// The two tensors that stand for `t`: the matrix without its low values and
+/// the low values, one for each block of a row.
+pub(crate) fn split(t: &TensorInfo) -> (TensorInfo, TensorInfo) {
+    let mut low = t.clone();
+    low.name.push_str(LOW);
+    low.dtype = "F32".into();
+    if let Some(cols) = low.shape.last_mut() {
+        *cols /= QBLOCK;
+    }
+    low.packed = Some(Box::new(Packed::Low(t.clone())));
+    let mut codes = t.clone();
+    codes.dtype = "F32".into();
+    codes.packed = Some(Box::new(Packed::Codes(t.clone())));
+    (codes, low)
+}
+
 /// The values of the rows `rows` of `t`, whose bytes are `packed`. A tensor
 /// of one dimension is one row.
 pub(crate) fn rows<R: Read + Seek>(
@@ -498,6 +540,19 @@ pub(crate) fn rows<R: Read + Seek>(
 ) -> Result<Vec<f32>, String> {
     let cols = *t.shape.last().unwrap_or(&1);
     match packed {
+        Packed::Codes(t) => {
+            let mut x = st.read_range(t, rows.start * cols..rows.end * cols)?;
+            for block in x.as_chunks_mut::<QBLOCK>().0 {
+                let low = low(block);
+                block.iter_mut().for_each(|x| *x -= low);
+            }
+            Ok(x)
+        }
+        Packed::Low(t) => {
+            let cols = cols * QBLOCK;
+            let x = st.read_range(t, rows.start * cols..rows.end * cols)?;
+            Ok(x.as_chunks::<QBLOCK>().0.iter().map(low).collect())
+        }
         Packed::PlusOne(dtype) => {
             let mut stored = t.clone();
             stored.dtype.clone_from(dtype);

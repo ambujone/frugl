@@ -548,9 +548,9 @@ pub struct ParamInfo {
     pub name: String,
     pub ty: TensorType,
     pub source: ParamSource,
-    /// Whether the param is never quantized: `store q4 for frozen` keeps it
-    /// in bf16 (`except`).
-    pub exact: bool,
+    /// What the param is stored in where others are quantized, if the program
+    /// says it: bf16 for one that `store q4 for frozen except` names, or q8.
+    pub stored: Option<DType>,
 }
 
 /// Optimizer state, one tensor per (state variable, parameter) pair.

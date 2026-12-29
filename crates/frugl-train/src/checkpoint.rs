@@ -87,12 +87,14 @@ use crate::hf::{Rounded, Small, other_part};
 use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
 use crate::lora::{ReadParam, Update, merged};
 use crate::native::{Fnv, in_parallel};
+use crate::quantized;
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
 use crate::sample::stored_dtypes;
 use crate::{FIRST_SCALE, Trainer, Vocab, Weights, io_message, write_file};
 use frugl_autodiff::is_sum;
+use frugl_front::LOW;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_values, to_bf16,
 };
@@ -715,10 +717,17 @@ fn round_parts(dtype: DType, x: &mut [f32]) {
 /// of each, or else its own.
 fn file_tensors(from: &[(String, String)], p: &ParamInfo) -> (Vec<String>, Vec<usize>) {
     let shape = &p.ty.shape;
-    let Some((_, from)) = from.iter().find(|t| t.0 == p.name) else {
+    let (name, low) = match p.name.strip_suffix(LOW) {
+        Some(name) => (name, LOW),
+        None => (&p.name[..], ""),
+    };
+    let Some((_, from)) = from.iter().find(|t| t.0 == name) else {
         return (vec![p.name.clone()], shape.clone());
     };
-    frugl_front::tensor_names(from, shape).expect("the compiler checks tensor names")
+    let (mut names, shape) =
+        frugl_front::tensor_names(from, shape).expect("the compiler checks tensor names");
+    names.iter_mut().for_each(|n| n.push_str(low));
+    (names, shape)
 }
 
 /// Param `p` in the tensors `names` of `st`, each of shape `want`, or `None`
@@ -779,6 +788,11 @@ fn check_shape(kind: &str, name: &str, saved: &[usize], shape: &[usize]) -> Resu
         ));
     }
     Ok(())
+}
+
+/// Whether `p` holds the low values of another param (see [`LOW`]).
+pub(crate) fn is_low(p: &ParamInfo) -> bool {
+    p.name.ends_with(LOW)
 }
 
 const MAGIC: &str = "frugl checkpoint 1";
@@ -1786,6 +1800,55 @@ impl Trainer {
         params.map(|p| self.file_tensors(p)).collect()
     }
 
+    /// Makes two tensors of each that a param and its low values are, as `store
+    /// k4 for frozen` keeps them (see [`quantized::low`]).
+    fn split_lows<R: Read + std::io::Seek>(
+        &self,
+        st: &mut SafeTensors<R>,
+        tensors: &[(Vec<String>, Vec<usize>)],
+    ) {
+        for (_, (names, _)) in (self.fwd.params.iter().zip(tensors)).filter(|(p, _)| is_low(p)) {
+            for low in names {
+                let name = low.strip_suffix(LOW).unwrap_or(low);
+                if let Some(t) = st.tensors.iter_mut().find(|t| t.name == name) {
+                    let (codes, low) = quantized::split(t);
+                    *t = codes;
+                    st.tensors.push(low);
+                }
+            }
+        }
+    }
+
+    /// The param with the low values of param `p`, if it has one.
+    fn low_of(&self, p: usize) -> Option<usize> {
+        let own = |q: &ParamInfo| q.name.strip_suffix(LOW) == Some(&self.fwd.params[p].name);
+        self.fwd.params.iter().position(own)
+    }
+
+    /// The values `range` of param `p`, which `read` gives, with the low values
+    /// of its blocks.
+    fn whole<'a>(
+        &self,
+        read: &ReadParam<'a>,
+        p: usize,
+        range: Range<usize>,
+        mut data: Cow<'a, [f32]>,
+    ) -> std::io::Result<Cow<'a, [f32]>> {
+        if let Some(low) = self.low_of(p) {
+            let low = read(low, range.start / QBLOCK..range.end / QBLOCK)?;
+            for (x, low) in data
+                .to_mut()
+                .as_chunks_mut::<QBLOCK>()
+                .0
+                .iter_mut()
+                .zip(&*low)
+            {
+                x.iter_mut().for_each(|x| *x += low);
+            }
+        }
+        Ok(data)
+    }
+
     /// The params of a model file whose tensors have the names that
     /// `tensors` gives each of the program's params, such as those that
     /// `from` gives for a Hugging Face Llama model. The file must hold
@@ -1800,6 +1863,7 @@ impl Trainer {
         st: &mut SafeTensors<R>,
         tensors: &[(Vec<String>, Vec<usize>)],
     ) -> Result<Vec<FileParam>, String> {
+        self.split_lows(st, tensors);
         let mut used = 0;
         let mut out = Vec::with_capacity(self.fwd.params.len());
         for (p, (names, want)) in self.fwd.params.iter().zip(tensors) {
@@ -2109,7 +2173,8 @@ impl Trainer {
             let rounded = |name: &String| gguf.rounded.iter().find(|r| r.name == *name);
             let all = 0..info.ty.elems();
             // The others are in the file as they are here.
-            let mut data = match updates.iter().any(|u| u.b.param == p)
+            let mut data = match is_low(info)
+                || updates.iter().any(|u| u.b.param == p)
                 || names.iter().all(|n| rounded(n).is_some())
             {
                 true => vec![0.0; all.len()],
@@ -2119,6 +2184,7 @@ impl Trainer {
                         part.map(Cow::Owned).map_err(std::io::Error::other)
                     };
                     let data = read(p, all.clone()).map_err(io)?;
+                    let data = self.whole(&read, p, all.clone(), data).map_err(io)?;
                     let data = merged(&self.fwd, &read, &updates, p, all, data);
                     data.map_err(io)?.into_owned()
                 }
@@ -2238,7 +2304,7 @@ impl Trainer {
     ) -> Vec<Out<'a>> {
         let mut tensors = Vec::new();
         for (p, info) in self.fwd.params.iter().enumerate() {
-            if updates.iter().any(|u| u.a.param == p || u.b.param == p) {
+            if is_low(info) || updates.iter().any(|u| u.a.param == p || u.b.param == p) {
                 continue;
             }
             let (names, shape) = self.file_tensors(info);
@@ -2251,6 +2317,7 @@ impl Trainer {
                     if let Some(d) = stored.map(|s| s[p]).filter(|d| d.is_quantized()) {
                         round_parts(d, data.to_mut());
                     }
+                    let data = self.whole(read, p, range.clone(), data)?;
                     merged(&self.fwd, read, merge, p, range.clone(), data)
                 };
                 tensors.push(Out {

@@ -142,7 +142,12 @@ fn q4_leaves_the_router_alone() {
     };
     assert!(!q4("router_1_w") && !q4("mix_w") && q4("expert_gate_up_w"));
     for p in &program(None, true).graph.params {
-        assert_eq!(p.exact, p.name.starts_with("router_"), "{}", p.name);
+        assert_eq!(
+            p.stored.is_some(),
+            p.name.starts_with("router_"),
+            "{}",
+            p.name
+        );
     }
 }
 

@@ -63,6 +63,7 @@ mod inkling2;
 mod int8;
 mod jinja;
 mod joins;
+mod k4;
 mod keep;
 mod learned;
 mod llama;

@@ -1293,11 +1293,28 @@ impl<'a> Parser<'a> {
                     dtype,
                     class: self.ident()?,
                 };
-                let exact = match self.eat_kw("except") {
-                    true => self.commas(Self::pattern)?,
-                    false => Vec::new(),
-                };
-                ClauseKind::Store(item, exact)
+                let (mut exact, mut wide) = (Vec::new(), Vec::new());
+                let mut more = self.eat_kw("except");
+                if more {
+                    exact.push(self.pattern()?);
+                }
+                while self.eat(",") {
+                    let name = self.pattern()?;
+                    if wide.is_empty() && name.name == "q8" && self.eat_kw("for") {
+                        more = false;
+                        wide.push(self.pattern()?);
+                    } else if more {
+                        exact.push(name);
+                    } else if !wide.is_empty() {
+                        wide.push(name);
+                    } else {
+                        return Err(Diagnostic::new(
+                            name.span,
+                            "expected `q8 for` and params, as in `store k4 for frozen, q8 for wte`",
+                        ));
+                    }
+                }
+                ClauseKind::Store(item, exact, wide)
             }
             _ => {
                 self.pos -= 1;

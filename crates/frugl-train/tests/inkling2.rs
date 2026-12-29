@@ -186,7 +186,7 @@ fn q4_leaves_the_message_gates_alone() {
         assert!(rounded.contains(&name), "{name}: {rounded:?}");
     }
     for p in &program(T, None, true).graph.params {
-        assert_eq!(p.exact, kept(&p.name), "{}", p.name);
+        assert_eq!(p.stored.is_some(), kept(&p.name), "{}", p.name);
     }
 }
 

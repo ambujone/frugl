@@ -81,7 +81,10 @@ fn write_graph(s: &mut String, g: &Graph) -> fmt::Result {
                 write!(s, "{}[{index}]", g.params[*parent as usize].name)?
             }
         }
-        s.push_str(if p.exact { " exact\n" } else { "\n" });
+        match p.stored {
+            Some(d) => writeln!(s, " in {d}")?,
+            None => s.push('\n'),
+        }
     }
     for st in &g.states {
         write!(s, "state {}: {} = ", st.name, st.ty)?;
@@ -608,13 +611,21 @@ pub fn parse(src: &str) -> Result<Graph, ParseError> {
                         }
                         _ => ParamSource::Init(p.init()?),
                     };
-                    let exact = matches!(p.peek(), Tok::Ident(s) if s == "exact");
-                    p.pos += usize::from(exact);
+                    let mut stored = None;
+                    if matches!(p.peek(), Tok::Ident(s) if s == "in") {
+                        p.pos += 1;
+                        let name = p.ident()?;
+                        let Some(d) = DType::from_name(&name) else {
+                            p.pos -= 1;
+                            return p.error(format!("unknown dtype `{name}`"));
+                        };
+                        stored = Some(d);
+                    }
                     g.params.push(crate::graph::ParamInfo {
                         name,
                         ty,
                         source,
-                        exact,
+                        stored,
                     });
                 }
                 "state" => {
