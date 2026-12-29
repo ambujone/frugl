@@ -560,6 +560,11 @@ fn a_model_that_reads_columns_predicts() {
            model.batch.SIZE.set({x:?});
            model.batch.NAME.set({kind:?});
            console.log(Array.from(model.predict()).join(' '));
+           const was = model.params.out.slice();
+           model.params.out.fill(0);
+           console.log(Array.from(model.predict()).join(' '));
+           model.params.out.set(was);
+           console.log(Array.from(model.predict()).join(' '));
            model.batch.NAME[1] = 5;
            try {{ model.predict(); }} catch (e) {{ console.log(e.message); }}
          }};",
@@ -572,7 +577,11 @@ fn a_model_that_reads_columns_predicts() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let out = String::from_utf8(out.stdout).unwrap();
-        let (y, error) = out.trim_end().split_once('\n').unwrap();
+        let [y, none, again, error] = out.trim_end().split('\n').collect::<Vec<_>>()[..] else {
+            panic!("{out}");
+        };
+        // With zeros in `out` both answers get the same share. The old numbers bring the old answer.
+        assert_eq!((none, again), ("0.5 0.5 0.5 0.5", y));
         let y: Vec<f32> = y.split(' ').map(|v| v.parse().unwrap()).collect();
         assert_eq!(y.len(), want.len());
         let close = y.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6);

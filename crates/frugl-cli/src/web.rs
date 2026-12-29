@@ -425,9 +425,16 @@ fn reader(src: &str, m: &Module, dir: &Path) -> Result<Web, String> {
     })?;
     let fit = frugl_plan::fit(&g, None, Default::default()).map_err(|e| e.to_string())?;
     let p = &fit.program;
-    let mut sections = Vec::new();
+    let (mut sections, mut params) = (Vec::new(), Vec::new());
     for (i, &b) in p.persistent.iter().enumerate() {
         let b = p.buffer(b);
+        if b.dtype == DType::F32 {
+            params.push(format!(
+                "      [{}]: new Float32Array(c.memory.buffer, c.param({i}), {}),",
+                quote(&b.name),
+                b.elems
+            ));
+        }
         let at = t.step.params.iter().position(|p| p.name == b.name);
         let x = at.and_then(|at| env.params[at].as_ref());
         let x = x.ok_or_else(|| format!("no weights for `{}`", b.name))?;
@@ -475,6 +482,7 @@ fn reader(src: &str, m: &Module, dir: &Path) -> Result<Web, String> {
             ("COLUMN", first),
             ("LIST", list.join("\n")),
             ("VIEWS", views.join("\n")),
+            ("PARAMS", params.join("\n")),
             ("SHAPE", format!("{:?}", ty.shape)),
             ("SIZE", ty.elems().to_string()),
         ],
