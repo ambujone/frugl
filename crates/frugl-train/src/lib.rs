@@ -101,7 +101,7 @@ pub use generate::{Context, Draw, Read};
 pub use grpo::GrpoLog;
 pub use guide::{Guide, Pieces};
 pub use hf::{
-    Kept, Lora, NewOptions, Tune, Vision, grouped, hf_config_of, hf_config_of_floats,
+    Kept, Lora, NewOptions, Tune, Vision, beside_gguf, grouped, hf_config_of, hf_config_of_floats,
     hf_image_program, hf_is_mixture, hf_knows, hf_longest, hf_lora_targets, hf_program,
     hf_text_config, hf_unseen, import_gguf, kept, store_as_gguf,
 };
