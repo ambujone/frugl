@@ -1,13 +1,17 @@
 name: pages
 
-# The links and the commands of the pages. test.yml runs these tests for a
-# change of code and ignores a change of only text.
+# The links and the commands of the pages, for a change of the files that test.yml
+# ignores. test.yml runs these tests for every other change.
 on:
   push:
     branches: [main]
-    paths: &pages ["**.md", ".github/workflows/pages.yml"]
+    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", ".github/workflows/pages.yml"]
   pull_request:
     paths: *pages
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
