@@ -102,6 +102,13 @@ const WORDS: &[Words] = &[
         bos: false,
     },
     Words {
+        pre: "smaug-bpe",
+        normalizer: "null",
+        patterns: &[LLAMA3_PATTERN],
+        whole: false,
+        bos: false,
+    },
+    Words {
         pre: "refact",
         normalizer: "null",
         patterns: &[],
