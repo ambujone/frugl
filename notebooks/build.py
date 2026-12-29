@@ -1,20 +1,33 @@
-"""Writes the notebooks in this folder. Run with: python3 build.py
+"""Writes the notebooks. Edit this file and not the .ipynb files.
 
-Edit this file and not the .ipynb files. The notebooks take the scripts of
-each job from examples/ at the commit in EXAMPLES, so a later change there
-cannot break them.
+    python3 notebooks/build.py           # writes them
+    python3 notebooks/build.py --check   # what CI runs
+
+Every notebook gets the newest release of frugl with the lines in GET and takes
+the scripts from the examples in it, so both always fit together. --check fails
+if a notebook differs from this file or if a page, a notebook or an example
+names one release of frugl to download.
 """
-import json, os
+import json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EXAMPLES = "16faa49d4ed934c804654dc352c6619b032de970"
+ROOT = os.path.dirname(HERE)
+
+# The one way in which a notebook gets frugl.
+GET = """
+ldconfig -p | grep libopenblas > /dev/null || (apt-get -qq update && apt-get -qq install -y libopenblas-dev) > /dev/null 2>&1
+new=https://github.com/ambujone/frugl/releases/latest/download
+curl -fsSLO --retry 5 $new/frugl-linux-x86_64.tar.gz
+curl -fsSLO --retry 5 $new/SHA256SUMS
+sha256sum -c --ignore-missing --quiet SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz
+""".strip()
 
 SETUP = '''
 #@title Run this cell. There is nothing to change in it.
 import csv, json, os, random, shutil, subprocess, sys, time, urllib.request
 
 START = time.time()
-FRUGL = "frugl-v0.5.7-x86_64-unknown-linux-gnu"
 WORK = "/content/frugl"
 
 
@@ -31,21 +44,17 @@ if not shutil.which("nvidia-smi"):
     raise RuntimeError("This machine has no GPU. Open Runtime > Change runtime type, pick T4 GPU and click Runtime > Run all again.")
 os.makedirs(WORK, exist_ok=True)
 os.chdir(WORK)
-os.environ["PATH"] = f"{WORK}/{FRUGL}:/usr/local/cuda/bin:" + os.environ["PATH"]
-sh(f"""
+os.environ["PATH"] = f"{WORK}/frugl-linux-x86_64:/usr/local/cuda/bin:" + os.environ["PATH"]
+sh("""
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-ldconfig -p | grep libopenblas > /dev/null || (apt-get -qq update && apt-get -qq install -y libopenblas-dev) > /dev/null 2>&1
-curl -fsSLO --retry 5 https://github.com/ambujone/frugl/releases/download/v0.5.7/{FRUGL}.tar.gz
-curl -fsSLO --retry 5 https://github.com/ambujone/frugl/releases/download/v0.5.7/SHA256SUMS
-sha256sum -c --ignore-missing --quiet SHA256SUMS
-tar -xzf {FRUGL}.tar.gz
-curl -fsSL --retry 5 https://github.com/ambujone/frugl/archive/@EXAMPLES@.tar.gz | tar -xz --strip-components 1 --wildcards '*/examples/*'
+@GET@
 frugl --version
 """)
-sys.path.insert(0, f"{WORK}/examples/jobs")
+EXAMPLES = f"{WORK}/frugl-linux-x86_64/examples"
+sys.path.insert(0, f"{EXAMPLES}/jobs")
 from run import PORT, serve
 
-os.chdir(f"{WORK}/examples/@FOLDER@")
+os.chdir(f"{EXAMPLES}/@FOLDER@")
 running = None
 
 
@@ -95,8 +104,8 @@ sed -e 's/lr = 1e-3/lr = 2e-4/' -e 's/every 50 on val batches 10/every 200 on va
 frugl train base/job.frugl --backend cuda @BUDGET@--tokenizer base/tokenizer.json --steps {steps} --seed 0 --save job.ck
 mkdir -p tuned
 frugl export base/job.frugl --load job.ck --merge-lora -o tuned/model.safetensors > export.log
-rm job.ck
 """)
+    os.remove("job.ck")
 
 
 teach("data", STEPS)
@@ -185,7 +194,7 @@ frugl chat tuned
 
 
 def fill(text, values):
-    for name, value in {"EXAMPLES": EXAMPLES, **values}.items():
+    for name, value in {"GET": GET, **values}.items():
         text = text.replace(f"@{name}@", str(value))
     return text
 
@@ -200,16 +209,24 @@ def code(text, hidden=False, **values):
             "outputs": [], "source": text.strip("\n").splitlines(True)}
 
 
-def write(name, cells):
+BOOKS = {}  # the text of each notebook by its path
+
+
+def write(name, cells, gpu=True, folder="notebooks"):
+    path = f"{folder}/{name}.ipynb"
+    recorded = {}
+    if os.path.exists(os.path.join(ROOT, path)):
+        with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+            recorded = {cell.get("id"): cell for cell in json.load(f)["cells"]}
     for i, cell in enumerate(cells):
         cell["id"] = f"{name}-{i}"
+        if cell["cell_type"] == "code" and cell["id"] in recorded:  # what a run on Colab or Kaggle printed
+            cell.update({key: recorded[cell["id"]][key] for key in ("execution_count", "outputs")})
     book = {"cells": cells, "metadata": {
-        "accelerator": "GPU", "colab": {"gpuType": "T4", "provenance": []},
+        **({"accelerator": "GPU", "colab": {"gpuType": "T4", "provenance": []}} if gpu else {}),
         "kernelspec": {"display_name": "Python 3", "name": "python3"}, "language_info": {"name": "python"}},
         "nbformat": 4, "nbformat_minor": 5}
-    with open(os.path.join(HERE, f"{name}.ipynb"), "w", encoding="utf-8") as f:
-        json.dump(book, f, indent=1, ensure_ascii=False)
-        f.write("\n")
+    BOOKS[path] = json.dumps(book, indent=1, ensure_ascii=False) + "\n"
 
 
 def own_limits(batch, context):
@@ -227,7 +244,7 @@ The model learns to read a support chat and write the next step for the agent, s
 **To start:** click **Runtime > Run all** and keep this tab open. You need a Google account and nothing else. If Colab says that there is no GPU, open **Runtime > Change runtime type** and pick **T4 GPU**.
 
 It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
-In our own run on free Colab it took 24 minutes. The model got every detail right in 42 of 400 test chats before training and in 274 after.
+In our own run on free Colab in December 2026 it took 24 minutes. The model got every detail right in 42 of 400 test chats before training and in 274 after.
 
 The shop is made up. The chats are from [ABCD](https://github.com/asappresearch/abcd), a public dataset by ASAPP Research under the MIT licence.
 """),
@@ -456,7 +473,7 @@ Oslo | Norway | 700000
 Bergen | Norway | 290000
 Lyon | France | 520000
 Question: How many cities in Norway have more than 300000 people?""",
-        result="In our own run on free Colab it took 27 minutes. The model got 271 of 400 test questions right before training and 317 after.", case=2)
+        result="In our own run on free Colab in December 2026 it took 27 minutes. The model got 271 of 400 test questions right before training and 317 after.", case=2)
 
 
 def assistant():
@@ -468,7 +485,7 @@ def assistant():
         limits="It still gets some requests wrong. The data follows the habits of the people who made it. Another answer is not always a bad one.",
         talk="Change the request and run this cell as often as you like.",
         question="remind me to call the dentist tomorrow at nine am",
-        result="In our own run on free Colab it took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
+        result="In our own run on free Colab in December 2026 it took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
 
 
 def receipt():
@@ -486,11 +503,123 @@ Tax 10% 5,800
 Total 63,800
 Cash 100,000
 Change 36,200""",
-        result="In our own run on free Colab it took 25 minutes. The model got 2 of 187 test receipts fully right before training and 131 after.")
+        result="In our own run on free Colab in December 2026 it took 25 minutes. The model got 2 of 187 test receipts fully right before training and 131 after.")
+
+
+def quickstart():
+    write("frugl-quickstart", [
+        md('''
+# Sort requests with an AI that you own
+
+**275 of 300 new requests right and 0 before the training.** You teach a small AI to sort requests such as "add toothpaste to my shopping list". Then you teach it your own mail or tickets.
+
+Click **Run all**. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right first.
+'''),
+        md('''
+## 1. Get frugl
+
+This takes the newest release and the examples.
+'''),
+        code('''
+%%bash
+set -euo pipefail
+@GET@
+ln -sf "$PWD/frugl-linux-x86_64/frugl" /usr/local/bin/frugl
+ln -sfn frugl-linux-x86_64 frugl
+frugl --version
+'''),
+        md('''
+## 2. Teach it
+
+Your AI learns from 254 sorted requests. Then it sorts 300 that it never saw. The last lines show how many it got right.
+'''),
+        code('''
+%%bash
+python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" requests-ai
+frugl/examples/requests/run.sh
+'''),
+        md('''
+## 3. Ask it
+
+Write your own request in the first line and run the cell again.
+'''),
+        code(r'''
+%%bash
+request="wake me up at seven tomorrow"
+echo "$request" | frugl chat requests-ai --temperature 0
+'''),
+        md('''
+## 4. Teach it your own mail, tickets or requests
+
+Save a table as `mail.csv` with a text and its label in each row and the names of the two columns in the first line:
+
+```
+text,label
+"The invoice from May is missing. Can you send it again?",billing
+"The app closes when I open a photo.",bug
+```
+
+Take 20 rows or more for each label. Upload the file, write its name in the first line of the next cell and run the cell. frugl keeps some of your rows out of the training and scores your AI on them. The file goes to Google or Kaggle, so run [the same example on your own computer](https://github.com/ambujone/frugl/tree/main/examples/requests) if it is private.
+'''),
+        code('''
+%%bash
+file=""   # for example mail.csv
+if [ -z "$file" ]; then echo "Write the name of your file in the first line."; exit; fi
+python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$(basename "${file%.*}")-ai"
+frugl/examples/requests/run.sh "$file"
+'''),
+        md('''
+## Next
+
+- [Run it on your own computer](https://github.com/ambujone/frugl/tree/main/examples/requests) and [call it from your app](https://github.com/ambujone/frugl/blob/main/docs/own-your-ai.md#use-it).
+- [Read receipts, answer support chats or hide private data](https://github.com/ambujone/frugl/tree/main/examples) with an AI of your own.
+- [See if a larger model fits](https://ambujone.github.io/frugl/) your computer.
+'''),
+    ], gpu=False, folder="examples/quickstart")
+
+
+# A page may name an old release as the place of other files, such as the weights
+# that a guide loads. It may not tell a reader to get an old frugl.
+OLD = re.compile(r"releases/download/v[\d.]+/(?:\S*frugl[-\w.]*\.(?:tar\.gz|zip)|SHA256SUMS|\$|\{)|frugl-v\d+\.\d+|frugl(?:\[\w+\])?==\s*\d"
+                 r"|(?:--branch|-b|--tag|checkout)[ =]v\d+\.\d+\.\d+")
+
+
+def old_releases():
+    """The lines of README.md, docs, examples, notebooks and spaces that download one release of frugl."""
+    where = ["README.md", "docs", "examples", "notebooks", "spaces"]
+    names = subprocess.run(["git", "-C", ROOT, "ls-files", "-z", "--", *where], stdout=subprocess.PIPE, check=True).stdout.decode()
+    for name in names.split("\0"):
+        if name.endswith((".md", ".ipynb", ".sh", ".py", ".html")) and name != "notebooks/build.py":
+            with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+                for n, line in enumerate(f, 1):
+                    if found := OLD.search(line):
+                        yield f"{name}:{n}: {found[0]} is one release of frugl. Write releases/latest/download/frugl-linux-x86_64.tar.gz as in docs/guide.md"
+
+
+def check():
+    for bad in ("releases/download/v0.5.7/frugl-v0.5.7-x86_64-unknown-linux-gnu.tar.gz", "releases/download/v0.5.7/$F.tar.gz",
+                "releases/download/v0.5.7/SHA256SUMS", "releases/download/v0.6.0/frugl-linux-x86_64.tar.gz",
+                "pip install frugl==0.5.7", "F=frugl-v0.5.7-x86_64", "git clone --branch v0.5.7 https"):
+        assert OLD.search(bad), bad
+    for good in ("releases/latest/download/frugl-linux-x86_64.tar.gz", "releases/download/v0.1.1/stories.ck", "measured with frugl 0.5.7",
+                 "releases/tag/v0.5.15", "frugl 0.5.15 or newer"):
+        assert not OLD.search(good), good
+    problems = list(old_releases())
+    for path, text in BOOKS.items():
+        with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+            if f.read() != text:
+                problems.append(f"{path} is not what notebooks/build.py writes. Edit build.py and run: python3 notebooks/build.py")
+    sys.exit("\n".join(problems) or None)
 
 
 if __name__ == "__main__":
+    quickstart()
     support()
     receipt()
     sql()
     assistant()
+    if sys.argv[1:] == ["--check"]:
+        check()
+    for path, text in BOOKS.items():
+        with open(os.path.join(ROOT, path), "w", encoding="utf-8") as f:
+            f.write(text)
