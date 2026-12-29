@@ -172,8 +172,9 @@ pub fn tanh_f32(x: f32) -> f32 {
 /// works.
 #[inline]
 pub fn exp_f32(x: f32) -> f32 {
-    // As written in C: a NaN compares false, so it leaves as -104.
-    let z = if x > -104.0 { x } else { -104.0 };
+    // As written in C: from -104 down the result is 0 without a product that
+    // underflows, which is slow. A NaN compares false too.
+    let z = if x > -104.0 { x } else { 0.0 };
     let z = if z < 89.0 { z } else { 89.0 };
     // The f32 nearest to 1 / ln 2, which C writes as 1.442695f.
     let t = z * std::f32::consts::LOG2_E;
@@ -188,6 +189,7 @@ pub fn exp_f32(x: f32) -> f32 {
     let q = 1.0 + (r + r * r * q);
     let pow2 = |k: i32| f32::from_bits(((k + 127) as u32) << 23);
     let q = q * pow2(k / 2) * pow2(k - k / 2);
+    let q = if x > -104.0 { q } else { 0.0 };
     q + if x.is_nan() { x } else { 0.0 }
 }
 

@@ -360,14 +360,16 @@ FRUGL_FN float frugl_float(uint32_t u)
  * product with its upper 16 bits is exact. exp(r) is the Taylor series up to
  * r^7. Two factors make 2^k, so that neither overflows where the result is
  * finite and a subnormal result is rounded once. The clamp keeps k in
- * range: below -104 the result is 0 and above 89 it is infinity. It also
- * takes a NaN out of the arithmetic, which the last line puts back. */
+ * range: above 89 the result is infinity. From -104 down it is 0, such as for
+ * what a mask left out. A product that underflows can take three times as long,
+ * so those compute e^0 and then take the 0. So does a NaN, which the last line
+ * puts back. */
 FRUGL_FN float frugl_expf(float x)
 {
 #if defined(__CUDA_ARCH__)
     return expf(x);
 #else
-    float z = x > -104.0f ? x : -104.0f;
+    float z = x > -104.0f ? x : 0.0f;
     float t, r, q, kf;
     int32_t k;
     z = z < 89.0f ? z : 89.0f;
@@ -386,6 +388,7 @@ FRUGL_FN float frugl_expf(float x)
     q = 1.0f + (r + r * r * q);
     q = q * frugl_float((uint32_t)(k / 2 + 127) << 23);
     q = q * frugl_float((uint32_t)(k - k / 2 + 127) << 23);
+    q = x > -104.0f ? q : 0.0f;
     return q + (x == x ? 0.0f : x);
 #endif
 }

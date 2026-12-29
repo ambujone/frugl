@@ -3105,6 +3105,45 @@ int main(void)
 }
 "#;
 
+/// What a mask left out has a score far below the others. Its `exp` is 0
+/// without a product that underflows, which can take three times as long.
+#[test]
+fn exp_of_a_masked_score_does_not_underflow() {
+    if !have_cc() {
+        eprintln!("masked exp: skipped, no `cc` found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-masked", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("masked.c"), MASKED_C).unwrap();
+    build_model(&dir, &[], &["masked.c"], "masked", &GemmLib::Portable);
+    run(&mut Command::new(dir.join("masked")));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Fails unless the exp of each score is 0 and nothing underflowed, and unless
+/// a result that has to underflow shows that the test can see it.
+const MASKED_C: &str = r#"
+#include "frugl_rt.h"
+#include <fenv.h>
+
+int main(void)
+{
+    volatile float x[5] = {-104.0f, -104.5f, -1e9f, -3e38f, -INFINITY}, y;
+    int i;
+    feclearexcept(FE_ALL_EXCEPT);
+    for (i = 0; i < 5; i++) {
+        y = frugl_expf(x[i]);
+        if (y != 0.0f || fetestexcept(FE_UNDERFLOW))
+            return 1 + i;
+    }
+    x[0] = -100.0f;
+    y = frugl_expf(x[0]);
+    return y > 0.0f && fetestexcept(FE_UNDERFLOW) ? 0 : 9;
+}
+"#;
+
 /// `exp` gives the interpreter's bits with the flags of a step: on NaN,
 /// infinities, zeros, the ends of its range, where the result overflows or
 /// becomes subnormal, on random bit patterns and on values spread over the
