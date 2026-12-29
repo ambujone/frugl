@@ -18,6 +18,7 @@
 | train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
 | start training on one computer and finish on another | [Train on your laptop, finish on a server](train-here-finish-there.md) |
 | train a model that came out today | [Add a model in an evening](add-a-model.md) |
+| train on a new chip, in its simulator | [Add a backend for a new chip](add-a-backend.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](#teach-a-model-facts-from-your-own-text) |
 | go on with a training that stopped | [Checkpoints](#checkpoints-and-sampling) |

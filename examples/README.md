@@ -238,6 +238,9 @@ one.
 - [new-model](new-model): Spark-X2.6-4B and olmicro-2.7b from December 2026 in 99 and 123 lines and the
   script that compares a program with the PyTorch code. `frugl plan examples/new-model/spark-x2.6-4b.frugl --weights q4 --budget 8GiB`
   ([page](https://github.com/ambujone/frugl/blob/main/docs/add-a-model.md))
+- [new-chip](new-chip): your coding agent reads the manual of a chip and you train a GPT on it in its simulator.
+  With an invented chip to try it on, a backend for Google's Coral NPU and a template for yours
+  ([page](https://github.com/ambujone/frugl/blob/main/docs/add-a-backend.md))
 - [autoresearch](autoresearch): the GPT of Karpathy's autoresearch.
   `frugl train examples/autoresearch/autoresearch.frugl --save autoresearch.ck`
 - [muon](muon/muon.frugl): an optimizer of your own in the program. `frugl train examples/muon/muon.frugl`.
