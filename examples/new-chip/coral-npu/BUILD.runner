@@ -1,0 +1,12 @@
+
+cc_binary(
+    name = "runner",
+    srcs = ["runner.cc"],
+    copts = ["-O3"],
+    deps = [
+        ":coralnpu_simulator",
+        ":coralnpu_v2_state",
+        "@abseil-cpp//absl/log:initialize",
+        "@abseil-cpp//absl/status",
+    ],
+)
