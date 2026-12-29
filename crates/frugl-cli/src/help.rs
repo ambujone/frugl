@@ -246,7 +246,8 @@ usage:
                                PyTorch saved with `torch.export.save`
   frugl new DATA --job labels|fields|answers|tiny -o FOLDER
             [--text COLUMN] [--label COLUMN] [--model MODEL]
-            [--context T] [--steps N] [--skip-bad] [--last FOLDER]
+            [--context T] [--steps N] [--weights W] [--budget SIZE]
+            [--skip-bad] [--last FOLDER]
                                write all that a common job needs to a new
                                folder: the program, the rows to train on,
                                rows kept back for a score and the model's
@@ -821,6 +822,10 @@ options for new:
                                tiny (default: as many as the rows need)
   --steps N                    training steps (default: from the number of
                                rows)
+  --weights bf16|f16|f32|q8|q4 how the program stores the open model's
+                               weights, as above
+  --budget SIZE                the memory that the job has to fit in, such
+                               as 6GiB. The program keeps it
   --skip-bad                   leave out rows with a problem and say how
                                many, in place of an error
   --last FOLDER                the folder of the last version, if DATA is its
