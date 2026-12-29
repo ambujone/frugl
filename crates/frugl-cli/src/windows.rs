@@ -86,6 +86,15 @@ pub fn lock(file: &File, shared: bool, wait: bool) -> Option<bool> {
 
 /// The bytes of memory of this computer.
 pub fn memory_bytes() -> Option<u64> {
+    memory().map(|m| m.total)
+}
+
+/// Those that no program holds now.
+pub fn free_memory() -> Option<u64> {
+    memory().map(|m| m.other[0])
+}
+
+fn memory() -> Option<MemoryStatus> {
     let mut status = MemoryStatus {
         length: size_of::<MemoryStatus>() as u32,
         load: 0,
@@ -93,7 +102,7 @@ pub fn memory_bytes() -> Option<u64> {
         other: [0; 6],
     };
     // SAFETY: `length` is the size of the struct.
-    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.total)
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status)
 }
 
 /// Fills `bytes` with random ones that nobody can guess.

@@ -206,6 +206,10 @@ fn command(args: &[String]) -> Result<(), String> {
         "fmt" => return fmt::command(rest),
         "lsp" => return lsp::command(rest),
         "skill" => return skill::command(rest),
+        // Without a model it says which one this computer can teach.
+        "fit" if rest.first().is_none_or(|a| a.starts_with('-')) => {
+            return fit::biggest::command(rest);
+        }
         _ => {}
     }
     let (cmd, path) = match args {
@@ -214,7 +218,6 @@ fn command(args: &[String]) -> Result<(), String> {
             let c = &args[0];
             let what = match c.as_str() {
                 "chat" | "serve" => "a Hugging Face model's id or directory, or a .frugl program",
-                "fit" => "a Hugging Face model's id or directory, or its config.json",
                 "download" => "a Hugging Face model's id",
                 _ => "a file",
             };
