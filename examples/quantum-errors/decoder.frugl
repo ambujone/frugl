@@ -1,0 +1,100 @@
+// Finds the errors of a quantum chip from its own measurements, for the code of
+// distance 5. A run is up to 26 looks at 24 sensors. A small network reads seven
+// looks at a time and says how likely each kind of error is at that moment. Then
+// an exact sum over all ways to combine errors says if the stored bit was flipped.
+const B = 64;                  // runs in a batch
+const T = 26;                  // looks at the sensors, aligned at the end
+const N = 24;                  // sensors
+const O = 12;                  // sensors that see a flip
+const S = 2 ** O;              // what those can show
+const R = 2 ** (O / 2);
+const K = 67;                  // kinds of error that they see
+const W = 7;                   // looks that the network reads at a time
+const H = 256;
+const L = 2;                   // layers
+
+model Decoder {
+  param odd:    f32[S, O]     = zeros;              // the sensors in a pattern
+  param stay:   f32[K, 2 * S] = zeros;              // errors within a look
+  param come:   f32[K, 2 * S] = zeros;              // errors that only the next look sees
+  param pair:   f32[K, O * O] = zeros;              // errors between a sensor and the next look
+  param base:   f32[5, K]     = zeros;              // how often each happens, from the noise model
+  param rate:   f32[5, K]     = zeros;              // what training changes for all runs
+  param in_w:   f32[W, H, N]  = zeros;
+  param know_w: f32[H, N + 1] = zeros;
+  param when:   f32[5, H]     = normal(0.5);
+  param mid_n:  f32[L, H]     = ones;
+  param mid_w:  f32[L, H, H]  = normal(1.0 / sqrt(H));
+  param mid_b:  f32[L, H]     = zeros;
+  param mid_o:  f32[L, H, H]  = normal(0.3 / sqrt(H));
+  param out_w:  f32[K, H]     = zeros;              // and for this moment of this run
+}
+
+// How often each kind of error happens at each moment of each run.
+fn rates(m: Decoder, look: f32[B, T + W - 1, N], kind: i32[B, T]) -> f32[B, T, K] {
+  let gone = sum(reshape((kind == 0) as f32, B, T, 1), 1, keep);     // looks before the run began
+  let age  = max(reshape(arange(T), T, 1) - gone, 0.0) / 25.0;
+  let much = 4.0 * sum(look, 1, keep) / max(T - gone, 1.0) * ones(B, T, N);
+  var h    = linear(concat(age, much, axis = -1), m.know_w) + m.when[kind];
+  for w in 0..W { h = h + linear(look[:, w:w + T], m.in_w[w]); }
+  h = gelu(h);
+  for l in 0..L { h = h + gelu(linear(norm(h, m.mid_n[l]), m.mid_w[l]) + m.mid_b[l]) @ m.mid_o[l].T; }
+  return exp(m.base[kind] + 4.0 * tanh((m.rate[kind] + linear(h, m.out_w)) / 4.0));
+}
+
+// The sign of each pattern of half the sensors: -1 if it meets an odd number of
+// the ones that see something new.
+fn signs(own: f32[B, O / 2], odd: f32[S, O]) -> f32[R, B] {
+  return cos(pi * (odd[0:R, 0:O / 2] @ own.T));
+}
+
+// Sums over what sensor i had left, for each pattern of the others. The sum runs
+// over signs of patterns, where two errors in a row are one product.
+fn gate(h: f32[2, S, B], pair: f32[O, B], odd: f32[S, O], i: int) -> f32[2, S, B] {
+  let hi     = 2 ** (O - 1 - i);
+  let lo     = 2 ** i;
+  let h      = reshape(h, 2, hi, 2, lo, B);
+  let others = reshape(reshape(odd, hi, 2, lo, O)[:, 0], hi * lo, O);
+  let part   = exp(-reshape(others @ pair, 1, hi, 1, lo, B));
+  let all    = exp(pair[i] - sum(pair, 0));
+  let same   = exp(-pair[i]);
+  let a      = h[:, :, 0:1] * part;
+  let b      = h[:, :, 1:2] * (all / part);
+  return 0.5 * reshape(concat(a + b * same, a * same + b, axis = 2), 2, S, B);
+}
+
+// How sure it is that the bit was flipped: above 0 means flipped.
+fn forward(m: Decoder, look: f32[B, T + W - 1, N], own: f32[B, T, O], kind: i32[B, T]) -> f32[B] {
+  let rate = rates(m, look, kind);
+  var now  = ones(2, S, B);
+  for t in 0..T {
+    let often = rate[:, t].T;
+    let pair  = reshape(m.pair.T @ often, O, O, B);
+    let seen  = reshape(signs(own[:, t, O / 2:O], m.odd), R, 1, B) * signs(own[:, t, 0:O / 2], m.odd);
+    var h     = now * reshape(seen, S, B) * reshape(exp(-(m.stay.T @ often)), 2, S, B);
+    for i in 0..O { h = gate(h, pair[i], m.odd, i); }
+    let h = h * reshape(exp(-(m.come.T @ often)), 2, S, B);
+    now = h / where(h[0:1, 0:1] > 3e-8, h[0:1, 0:1], 1.0);     // what rounding ate has no say
+  }
+  let lean = now[1, 0];                                       // 1: not flipped, -1: flipped
+  return log(max(1.0 - lean, 1e-4)) - log(max(1.0 + lean, 1e-4));
+}
+
+// The loss for a yes or no question.
+fn surprise(z: f32[B], y: f32[B]) -> f32 {
+  return mean(max(z, 0.0) - z * y + log(1.0 + exp(-abs(z))));
+}
+
+const STEPS = 4687;            // one pass over 300,000 real runs. A second one learns them by heart
+
+train decoder {
+  model     Decoder from "errors.safetensors";
+  data      train = columns("real.safetensors");
+  batch     look: f32[B, T + W - 1, N], own: f32[B, T, O], kind: i32[B, T], y: f32[B];
+  loss      surprise(forward(model, batch.look, batch.own, batch.kind), batch.y);
+  optimizer AdamW(lr = 3e-4 * min(batch.step / 50.0, 1.0) * (1.0 - batch.step / STEPS), eps = 1e-6, wd = 0.01);
+  freeze    odd, stay, come, pair, base;
+  store     f32 for frozen;
+  clip_grad_norm 1.0;
+  steps     STEPS;
+}

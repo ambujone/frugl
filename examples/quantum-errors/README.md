@@ -1,0 +1,69 @@
+# The errors of a real quantum computer
+
+**Teach your computer to catch the errors of Google's quantum chip: 2.88% wrong per round, against 4.01%
+of the usual decoder.** It learns from Google's own published measurements, on your CPU.
+
+```sh
+pip install numpy safetensors
+python3 examples/quantum-errors/quantum.py fetch      # Google's measurements, 300 MB
+python3 examples/quantum-errors/quantum.py train 3    # the smaller code, on a CPU
+python3 examples/quantum-errors/quantum.py score 3    # against four other decoders
+```
+
+## What it does
+
+A quantum computer makes many small errors, so it checks itself all the time. A second program, the
+decoder, reads those checks and says if the stored bit is still right. The better the decoder, the
+longer the computer keeps its data.
+
+## The result
+
+Error per round in percent, on real runs that no training saw. All rows are for the same runs. Lower
+is better.
+
+| | 17 qubits (distance 3) | 49 qubits (distance 5) |
+|---|---|---|
+| Matching (PyMatching), the usual baseline | 4.01 |  |
+| Correlated matching | 3.49 |  |
+| Belief matching | 3.12 |  |
+| Google's tensor network | 3.03 |  |
+| **frugl** | **2.88** |  |
+
+Per place on the chip and basis there are 300,000 runs for the training and 300,000 for the test. The
+95% range of the difference to matching is 1.11 to 1.15 points and to the tensor network 0.13 to 0.16.
+The answers of the other four came with the data.
+
+[dMLE](https://arxiv.org/abs/2602.19722) learned the error rates from the same data before and decodes
+exactly too. It reports 2.904% with an unweighted fit, where frugl gives 2.892% on the odd runs.
+
+## Train the larger code
+
+```sh
+python3 examples/quantum-errors/quantum.py train 5 --backend cuda
+python3 examples/quantum-errors/quantum.py score 5
+```
+
+What stands after the 5 goes to `frugl train`. A training that was cut off goes on from its last save
+when you give the same command again.
+
+## How it works
+
+- [rates.frugl](rates.frugl) is for the smaller code. It sums exactly over all ways to combine
+  errors and learns about 330 numbers: how often each kind of error happens on this chip and how that
+  changes while a run goes on.
+- [decoder.frugl](decoder.frugl) is for the larger one. A network looks at seven rounds at a time and
+  says how likely each kind of error is at that moment. Then the same kind of sum gives the answer.
+- [errors.frugl](errors.frugl) is the first lesson of that network: which errors happened in
+  simulated runs.
+- [quantum.py](quantum.py) reads Google's files, starts the trainings and counts the errors.
+
+Runs with an even number train and runs with an odd number are the test. The noise model that the
+training starts from is Google's own and knows only the even runs.
+
+## The data
+
+The measurements and the answers of the other decoders are from Google Quantum AI, [Data for
+"Suppressing quantum errors by scaling a surface code logical
+qubit"](https://doi.org/10.5281/zenodo.6804040), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The [paper](https://doi.org/10.1038/s41586-022-05434-1) describes the chip. The error per round is a
+line through log(1 - 2 E) for 3 to 25 rounds, as there. frugl is not a Google project.
