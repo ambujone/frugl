@@ -59,16 +59,16 @@ export function solver(model, moves) {
     return path;
   };
 
-  /** The moves that take these 8 rows to the end. `step` hears the depth of the search. */
+  /** The moves that take these 8 rows to the end. `step` hears the depth of the search and how many states the model has scored. */
   return function solve(rows, step = () => {}) {
     let hi = Uint32Array.of(pack(rows, 0)), lo = Uint32Array.of(pack(rows, 4)), n = 1;
     if (end.get(hi[0], lo[0]) >= 0) return finish(hi[0], lo[0]).map((m) => moves[m]);
     const known = new Keys(WIDTH * DEEP), history = [];
     known.add(hi[0], lo[0], 0);
-    let best = null;
+    let best = null, scored = 0;
     const order = new Float64Array(WIDTH * E);
     for (let depth = 1; (!best || best.length > depth) && depth < DEEP; depth++) {
-      step(depth);
+      step(depth, scored += n);
       let count = 0;
       for (let first = 0; first < n; first += B) {
         const part = Math.min(B, n - first), read = model.batch.rows;

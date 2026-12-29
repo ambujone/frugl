@@ -11,7 +11,8 @@ loading.then(() => postMessage({ ready: true }), (e) => postMessage({ error: `Th
 onmessage = async ({ data: { id, rows } }) => {
   try {
     const solve = await loading, began = performance.now();
-    const moves = solve(rows, (depth) => postMessage({ id, depth }));
-    postMessage({ id, moves, seconds: (performance.now() - began) / 1000 });
+    let scored = 0;
+    const moves = solve(rows, (depth, all) => { scored = all; postMessage({ id, depth }); });
+    postMessage({ id, moves, scored, seconds: (performance.now() - began) / 1000 });
   } catch (e) { postMessage({ id, error: String(e.message ?? e) }); }
 };

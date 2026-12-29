@@ -1,5 +1,7 @@
 // The rules. A state is 8 rows of 8 bits. The highest bit of a row belongs to qubit 0.
 export const CLEAN = [128, 64, 32, 16, 8, 4, 2, 1];
+/** How many tangles there are: row i can be anything but the 2^i sums of the rows before it. */
+export const WAYS = CLEAN.reduce((all, _, i) => all * BigInt(256 - 2 ** i), 1n);
 export const isClean = (rows) => rows.every((x, r) => x === CLEAN[r]);
 export const joined = (pairs, a, b) => pairs.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
 
