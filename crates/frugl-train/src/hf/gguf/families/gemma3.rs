@@ -4,7 +4,15 @@ use super::*;
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
+    f.whole_rope()?;
     let mut c = f.common("Gemma3ForCausalLM", "gemma3_text")?;
+    // What all Gemma 3 models have and llama.cpp's files need not say.
+    if f.has("attention.sliding_window_pattern") {
+        f.must("attention.sliding_window_pattern", 6)?;
+    }
+    if f.has("rope.freq_base_swa") {
+        f.must("rope.freq_base_swa", 10000)?;
+    }
     let head = f.n("attention.key_length")?;
     // llama.cpp knows the scale of the scores of the 27B model by its layers.
     let scalar = match f.layers()? {

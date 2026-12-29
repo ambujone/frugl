@@ -235,6 +235,8 @@ fn block(f: &Fields, full: &[bool]) -> Result<u64, String> {
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
+    // The token in the place of a picture, which a text has not.
+    f.knows(&["ple.image_token_id"]);
     let full = qwen35::full_layers(&f)?;
     let (m, x) = (Mixture::read(&f)?, Extra::read(&f, &full)?);
     let mut c = qwen35::config(&f, "Qwen4MoeForCausalLM", "qwen4_moe_text")?;
@@ -262,7 +264,7 @@ pub(in super::super) fn hash(h: &Head) -> Vec<(String, String)> {
     ]
     .into_iter()
     .filter_map(|(hf, gguf)| {
-        let list = h.meta.get(&format!("{}.ple.{gguf}", h.arch()))?;
+        let list = h.get(&format!("{}.ple.{gguf}", h.arch())).ok()?;
         Some((format!("ple_embedding.{hf}"), list.tojson()))
     })
     .collect()
@@ -375,6 +377,7 @@ mod tests {
                 meta: meta.map(|(k, v)| (k.to_string(), v)).into(),
                 tensors: HashMap::new(),
                 floats: HashMap::new(),
+                asked: Default::default(),
             };
             let got = block(&Fields::new(&h), &[false, true, true]);
             assert_eq!(got.clone().ok(), want);

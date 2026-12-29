@@ -29,7 +29,7 @@ const KEYS: [&str; 21] = [
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
-    f.only(&KEYS)?;
+    f.knows(&KEYS);
     f.plain_rope()?;
     let mut c = f.common("MiniCPM5MoEForCausalLM", "minicpm5_moe")?;
     let head = f.n("attention.key_length")?;

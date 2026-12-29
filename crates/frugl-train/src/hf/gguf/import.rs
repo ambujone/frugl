@@ -9,6 +9,7 @@ use crate::json::quote;
 use crate::quantized::Packed;
 use crate::safetensors::{SafeTensors, TensorInfo};
 use frugl_plan::quantizable;
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::ops::Range;
@@ -403,6 +404,9 @@ pub(super) struct Head {
     pub tensors: HashMap<String, Info>,
     /// The values of the few tensors that say what a config does.
     pub floats: HashMap<String, Vec<f32>>,
+    /// The metadata that a reader asked for. What is left says something that the
+    /// model would do and the program would not (see [`families::read`]).
+    pub asked: RefCell<HashSet<String>>,
 }
 
 /// Where a tensor is and how it is stored.
@@ -458,8 +462,8 @@ impl Head {
         for _ in 0..tensors {
             let name = r.string()?;
             let axes = r.u32()?;
-            if axes > 4 {
-                return Err(format!("`{name}` has {axes} axes, and ggml has at most 4"));
+            if !(1..=4).contains(&axes) {
+                return Err(format!("`{name}` has {axes} axes, and ggml has 1 to 4"));
             }
             let mut shape = (0..axes)
                 .map(|_| {
@@ -516,6 +520,7 @@ impl Head {
             meta,
             tensors,
             floats,
+            asked: RefCell::default(),
         })
     }
 
@@ -524,6 +529,7 @@ impl Head {
     }
 
     pub fn get(&self, key: &str) -> Result<&Json, String> {
+        self.asked.borrow_mut().insert(key.into());
         (self.meta.get(key)).ok_or_else(|| format!("the file has no `{key}`"))
     }
 
