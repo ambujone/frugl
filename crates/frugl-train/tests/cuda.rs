@@ -1414,14 +1414,8 @@ fn experts_and_recurrent_layers_read_host_memory() {
     assert!(want == got, "{:?} {:?}", want.0, got.0);
 }
 
-/// A LoRA step of a dense Qwen3 whose layers come from host memory one after
-/// another gives the losses and the bits of the step with all weights on the GPU.
-#[test]
-fn a_dense_model_reads_its_layers_from_host_memory() {
-    if !have_cc() {
-        eprintln!("skipped, no `cc` found");
-        return;
-    }
+/// A LoRA of a small dense Qwen3.
+fn dense_lora(layers: &str, weights: Weights) -> Trainer {
     let config = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 64,
         "intermediate_size": 320, "num_attention_heads": 8, "num_key_value_heads": 1,
         "head_dim": 16, "num_hidden_layers": 2, "rms_norm_eps": 1e-06,
@@ -1435,11 +1429,24 @@ fn a_dense_model_reads_its_layers_from_host_memory() {
         lora: Some(Lora::new(4, Lora::targets("q,k,v,o,gate,up,down").unwrap())),
         tune: frugl_train::Tune::Text,
     };
+    let layers = format!("\"num_hidden_layers\": {layers}");
+    let config = config.replace("\"num_hidden_layers\": 2", &layers);
     let src = hf_program(config.as_bytes(), &o).unwrap();
     let src = src.replace("train.bin", "rhymes.txt");
     let m = frugl_front::compile(&src.replace("val.bin", "rhymes_val.txt")).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let new = || Trainer::with_weights(&m, &dir, None, Weights::Q4).unwrap();
+    Trainer::with_weights(&m, &dir, None, weights).unwrap()
+}
+
+/// A LoRA step of a dense Qwen3 whose layers come from host memory one after
+/// another gives the losses and the bits of the step with all weights on the GPU.
+#[test]
+fn a_dense_model_reads_its_layers_from_host_memory() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let new = || dense_lora("2", Weights::Q4);
     let least = smallest(&mut new(), Target::Cuda);
     let (mut waits, mut same_step, all_there) = (new(), new(), new());
     let f = waits.fit_for(Some(least), Target::Cuda).unwrap();
@@ -1454,6 +1461,65 @@ fn a_dense_model_reads_its_layers_from_host_memory() {
     });
     same(&got, &want);
     close("streamed", &got.0, &plain.0, 1e-4);
+}
+
+/// Four steps of `t` with an evaluation and a text at the end.
+fn cuda_with_text(t: &Trainer) -> (Vec<Log>, Run<f32>) {
+    let s = Sampling {
+        prompt: "mary ".into(),
+        tokens: 6,
+        temperature: 0.0,
+        seed: 5,
+    };
+    let o = RunOptions {
+        sample: Some(&s),
+        ..RunOptions::new(4, 3)
+    };
+    cuda(t, &o)
+}
+
+/// A LoRA step of a dense Qwen3 whose layers have no room in host memory reads
+/// them from the disk and gives the bits of the step with all weights on the GPU,
+/// in training, in evaluation and in a text.
+#[test]
+fn a_dense_model_reads_its_layers_from_the_disk() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let new = || dense_lora("4", Weights::Q4);
+    let least = smallest(&mut new(), Target::Cuda);
+    let mut in_memory = new();
+    let all = in_memory.fit_for(Some(least), Target::Cuda).unwrap();
+    let all = all.hosted.expect("no weights wait");
+    assert!(all.disk == 0 && all.read == 0 && all.in_memory() == all.bytes);
+    let mut few = new();
+    few.host_memory = Some(1024);
+    let e = few.plan_for(&few.step, Some(least), Target::Cuda);
+    let e = e.expect_err("the step runs in 1 KiB").to_string();
+    assert!(e.contains("Write --host-memory 1MiB or more"), "{e}");
+    let budget = Some(least + least / 8);
+    let fits = |room: &u64| {
+        let mut t = new();
+        t.host_memory = Some(*room);
+        t.plan_for(&t.step, budget, Target::Cuda).is_ok()
+    };
+    // The least host memory that the step runs in.
+    let room = (1..64).map(|i| i * all.bytes / 64).find(fits).unwrap();
+    let (mut t, mut same_step) = (new(), new());
+    t.host_memory = Some(room);
+    let f = t.fit_for(budget, Target::Cuda).unwrap();
+    let h = f.hosted.as_ref().expect("no weights wait");
+    assert!(h.in_memory() <= room && h.disk > 0, "{room}: {h}");
+    assert!(h.to_string().contains("on the disk"), "{h}");
+    assert!(h.read > h.disk, "forward and backward read it: {h}");
+    same_step.step = f.graph.clone();
+    let runs = [&t, &same_step];
+    let [got, want] = std::thread::scope(|scope| {
+        let runs = runs.map(|t| scope.spawn(|| cuda_with_text(t)));
+        runs.map(|r| r.join().unwrap())
+    });
+    same(&got, &want);
 }
 
 /// The caches of a text can need more than a step with weights in host

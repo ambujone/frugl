@@ -81,6 +81,15 @@ pub fn map(bytes: usize, _sparse: bool) -> *mut u8 {
     unsafe { VirtualAlloc(std::ptr::null_mut(), bytes, kind, PAGE_READWRITE) }.cast()
 }
 
+/// Windows has no mapping of a file in the middle of another one.
+///
+/// # Safety
+///
+/// It does nothing.
+pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("frugl does that only on Linux"))
+}
+
 /// Only Linux has this advice.
 pub fn prefer_huge_pages(_ptr: *mut u8, _bytes: usize) {}
 

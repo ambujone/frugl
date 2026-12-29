@@ -4,8 +4,8 @@ use crate::datafile::shared_system;
 use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, MATMUL_NEEDS_CUDA, check_output, num, parse_budget, parse_image_tokens,
-    parse_matmul, positive, step_name,
+    Backend, Common, MATMUL_NEEDS_CUDA, check_output, host_memory, num, parse_budget,
+    parse_image_tokens, parse_matmul, positive, step_name,
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
@@ -46,7 +46,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let mut steps = m.train.as_ref().and_then(|t| t.steps);
     let (mut warmup, mut sample, mut every_eval, mut save) = (0, None, false, None);
     let (mut budget, mut log, mut matmul) = (None, None, None);
-    let mut devices = 1;
+    let (mut devices, mut memory) = (1, None);
     let (mut hosts, mut joins, mut parts) = (false, None, None);
     let mut save_every = None;
     let (mut f32, mut f64, mut detach) = (false, false, false);
@@ -76,6 +76,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--save-every" => save_every = Some(minutes(rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
+            "--host-memory" => memory = parse_budget(a, rest.next())?,
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--devices" => match num("--devices", rest.next())? {
                 0 => return Err("--devices needs at least 1".into()),
@@ -177,6 +178,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if o.profile && o.backend != Some(Backend::C) {
         return Err("--profile times the step of the C backend, write --backend c".into());
     }
+    let memory = host_memory(memory, o.backend == Some(Backend::Cuda), devices)?;
     let paired = hosts || joins.is_some();
     let in_parts = paired || parts.is_some();
     if in_parts {
@@ -269,6 +271,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     t.check_devices(o.device())?;
     let no_text = t.check_logits().err();
     // Text that nobody asked for is left out where it does not fit.
+    t.host_memory = memory;
     let asked_text =
         sample.is_some_and(|n| n > 0) || o.prompt.is_some() || (every_eval && sample.is_none());
     // A model trained on conversations answers messages, not prompts.
@@ -504,7 +507,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         // Each GPU that runs the whole step has its own in this computer.
         let copies = if t.split_at().is_some() { 1 } else { devices };
         if let (Some(h), Some(memory)) = (&fit.hosted, serve::memory_bytes())
-            && let Some(e) = too_much_waits(h.bytes, fit.loaded_bytes(), copies, memory)
+            && let Some(e) = too_much_waits(h.in_memory(), fit.loaded_bytes(), copies, memory)
         {
             return Err(e);
         }
@@ -991,8 +994,12 @@ fn too_large(planned: u64, memory: u64) -> Option<String> {
 fn too_much_waits(waits: u64, weights: u64, devices: usize, memory: u64) -> Option<String> {
     let [waits, weights] = [waits, weights].map(|b| b * devices as u64);
     let fewer = match devices {
-        1 => "",
-        _ => ", or --devices 1 for the memory of one GPU",
+        // What the system and the run itself take stays free.
+        1 => format!(
+            ", or --host-memory {}MiB, which reads what has no room from the disk",
+            (memory / 4 * 3) >> 20
+        ),
+        _ => ", or --devices 1 for the memory of one GPU".into(),
     };
     (waits + weights >= memory).then(|| {
         format!(
@@ -3294,7 +3301,8 @@ train m {
             too_much_waits(20 * gib, 8 * gib, 1, 24 * gib).unwrap(),
             "the step does not fit: it keeps 20.00 GiB in the computer's memory, next to 8.00 GiB \
              of weights until the GPU has them, and the computer has 24.00 GiB. Write a larger \
-             --budget, which keeps more on the GPU"
+             --budget, which keeps more on the GPU, or --host-memory 18432MiB, which reads what \
+             has no room from the disk"
         );
         let two = too_much_waits(20 * gib, 8 * gib, 2, 30 * gib).unwrap();
         assert!(two.contains("keeps 40.00 GiB"), "{two}");

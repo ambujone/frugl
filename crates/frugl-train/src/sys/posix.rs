@@ -12,7 +12,7 @@ const RTLD_NOW: c_int = 2;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
-#[cfg(not(target_os = "linux"))]
+#[cfg(unix)]
 const MAP_FIXED: c_int = 0x10;
 #[cfg(target_os = "macos")]
 const MAP_ANON: c_int = 0x1000;
@@ -94,6 +94,63 @@ pub fn map(bytes: usize, sparse: bool) -> *mut u8 {
     } else {
         ptr.cast()
     }
+}
+
+/// Lets a new file without a name in the folder `dir` hold `bytes` of a mapping
+/// that [`map`] made, from `ptr` on. They read as zeros. The system writes them
+/// to the disk and takes their memory when it needs it.
+///
+/// # Safety
+///
+/// These must be whole pages of the mapping and nothing may refer to them.
+#[cfg(unix)]
+pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, dir: &Path) -> std::io::Result<()> {
+    use std::io::Error;
+    use std::os::fd::AsRawFd;
+    const MAP_SHARED: c_int = 1;
+    let path = dir.join(format!("weights-{}-{ptr:p}", std::process::id()));
+    let mut new = std::fs::OpenOptions::new();
+    let file = new.read(true).write(true).create_new(true).open(&path)?;
+    std::fs::remove_file(&path)?;
+    file.set_len(bytes as u64)?;
+    // A full disk would end the process at a write to the mapping.
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn posix_fallocate(fd: c_int, off: i64, len: i64) -> c_int;
+        }
+        // SAFETY: the file is open.
+        match unsafe { posix_fallocate(file.as_raw_fd(), 0, bytes as i64) } {
+            0 => {}
+            e => return Err(Error::from_raw_os_error(e)),
+        }
+    }
+    // SAFETY: the caller gives pages that nothing refers to, so the file
+    // replaces no other memory. The mapping keeps the file open.
+    let at = unsafe {
+        mmap(
+            ptr.cast(),
+            bytes,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED | MAP_FIXED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    match at as isize {
+        -1 => Err(Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// A web page has no disk.
+///
+/// # Safety
+///
+/// It does nothing.
+#[cfg(not(unix))]
+pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("a web page has no disk"))
 }
 
 /// Asks Linux to back a mapping that [`map`] made with huge pages where
