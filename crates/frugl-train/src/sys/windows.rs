@@ -87,7 +87,9 @@ pub fn map(bytes: usize, _sparse: bool) -> *mut u8 {
 ///
 /// It does nothing.
 pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::other("frugl does that only on Linux"))
+    Err(std::io::Error::other(
+        "frugl does that only on Linux and macOS",
+    ))
 }
 
 /// Without a file there is nothing to write.
@@ -96,7 +98,9 @@ pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io:
 ///
 /// It does nothing.
 pub unsafe fn write_out(_ptr: *mut u8, _bytes: usize) -> std::io::Result<()> {
-    Err(std::io::Error::other("frugl does that only on Linux"))
+    Err(std::io::Error::other(
+        "frugl does that only on Linux and macOS",
+    ))
 }
 
 /// Only Linux has this advice.

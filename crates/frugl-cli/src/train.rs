@@ -4,8 +4,9 @@ use crate::datafile::shared_system;
 use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
-    Backend, Common, MATMUL_NEEDS_CUDA, check_output, host_memory, num, parse_budget,
-    parse_image_tokens, parse_matmul, passes_through, positive, step_name,
+    Backend, Common, HOST_MEMORY_NEEDS, MATMUL_NEEDS_CUDA, check_output, host_memory, num,
+    parse_budget, parse_host_memory, parse_image_tokens, parse_matmul, passes_through, positive,
+    step_name,
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
@@ -76,7 +77,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--save-every" => save_every = Some(minutes(rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
-            "--host-memory" => memory = parse_budget(a, rest.next())?,
+            "--host-memory" => memory = Some(parse_host_memory(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--devices" => match num("--devices", rest.next())? {
                 0 => return Err("--devices needs at least 1".into()),
@@ -178,7 +179,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     if o.profile && o.backend != Some(Backend::C) {
         return Err("--profile times the step of the C backend, write --backend c".into());
     }
-    let memory = host_memory(memory, o.backend == Some(Backend::Cuda), devices)?;
+    if memory.is_some() && o.backend == Some(Backend::Interp) {
+        return Err(HOST_MEMORY_NEEDS.into());
+    }
+    let memory = host_memory(memory, o.device(), devices, &mut budget)?;
     let paired = hosts || joins.is_some();
     let in_parts = paired || parts.is_some();
     if in_parts {

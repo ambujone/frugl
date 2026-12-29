@@ -4,8 +4,8 @@ use crate::c_ident;
 use crate::expr::{element, inst, literal, reg_ty, storage_ty, store};
 use frugl_ir::{BinaryOp, DType, Init, Origin, QBLOCK, ReduceOp, UnaryOp};
 use frugl_sched::{
-    ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, Gemm, Inst, Kernel, KernelBody,
-    KernelProgram, Layout, LoopNest, Pass, Reduction, Store,
+    ALIGN, Access, Arena, BufKind, BufferId, Conv, ConvOf, DISK_ALIGN, Gemm, Inst, Kernel,
+    KernelBody, KernelProgram, Layout, LoopNest, Pass, Reduction, Store, moves, parts_on_disk,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -1680,6 +1680,76 @@ impl<'a> Model<'a> {
         .unwrap();
     }
 
+    /// The table of what comes from the disk into memory and what leaves it
+    /// before which kernel, and the function that does it. Gives these kernels,
+    /// or none if no params lie on the disk.
+    fn disk_table(&self, w: &mut String) -> Vec<usize> {
+        let parts = parts_on_disk(self.p);
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let moves = moves(&parts);
+        let mut rows = String::new();
+        for m in &moves {
+            let x = &parts[m.part];
+            let b = self.p.buffer(x.buf);
+            let mut row = |start: u64, end: u64| {
+                let at = self.addr(x.buf);
+                let (from, end) = (at + start, at + end);
+                writeln!(rows, "    {{{}, {}, {from}, {end}}},", m.at, m.comes as u8).unwrap();
+            };
+            let (start, end) = (x.elems.start, x.elems.end);
+            if b.dtype.is_quantized() {
+                // The codes and then the scales.
+                row(b.dtype.code_bytes(start), b.dtype.code_bytes(end));
+                let scales = |n: usize| b.dtype.code_bytes(b.elems) + 2 * (n / QBLOCK) as u64;
+                row(scales(start), scales(end));
+            } else {
+                row(b.dtype.bytes(start), b.dtype.bytes(end));
+            }
+        }
+        let n = self.name;
+        writeln!(
+            w,
+            r#"/* The params on the disk lie in a file that is mapped at the end of the arena.
+ * Before kernel `at` the bytes [from, end) come into memory, a little before a
+ * kernel reads them, or leave it after the last one that did. */
+int madvise(void *at, size_t bytes, int advice);
+static const struct {{
+    int at, comes;
+    ptrdiff_t from, end;
+}} disk_[] = {{
+{rows}    {{-1, 0, 0, 0}}}};
+
+/* Does what the table says for kernel `at`. Row i of it is the next one. */
+static int {n}_fetch(uint8_t *A_, int i, int at)
+{{
+    enum {{ WILLNEED = 3, DONTNEED = 4, PAGEOUT = 21 }};
+    for (; disk_[i].at == at; i++) {{
+        uintptr_t page = {DISK_ALIGN} - 1, a = (uintptr_t)A_ + disk_[i].from, b = (uintptr_t)A_ + disk_[i].end;
+        if (disk_[i].comes) {{
+            a &= ~page;
+            madvise((void *)a, ((b + page) & ~page) - a, WILLNEED);
+            continue;
+        }}
+        /* The pages at the ends may hold parts of others. */
+        a = (a + page) & ~page;
+        b &= ~page;
+        if (a < b) {{
+            /* Without PAGEOUT, which only Linux has, the pages stay in the
+             * system's cache and push out some that are still to be read. */
+            madvise((void *)a, b - a, PAGEOUT);
+            madvise((void *)a, b - a, DONTNEED);
+        }}
+    }}
+    return i;
+}}
+"#
+        )
+        .unwrap();
+        moves.iter().map(|m| m.at).collect()
+    }
+
     /// `<name>_step_v`, which runs the kernels in order. `calls` has the
     /// function of each kernel and where its offsets start in `at_`. With
     /// `parts`, the kernels are split over several files. With `table`, a
@@ -1697,6 +1767,10 @@ impl<'a> Model<'a> {
         if self.external.contains(&true) && !parts {
             self.external_decl(w);
         }
+        let read = self.disk_table(w);
+        let fetch = |w: &mut String, i: &str| {
+            writeln!(w, "        r_ = {n}_fetch(A_, r_, {i});").unwrap();
+        };
         if self.watched {
             writeln!(
                 w,
@@ -1717,6 +1791,9 @@ impl<'a> Model<'a> {
             writeln!(w, "    (void)scalars;").unwrap();
         }
         writeln!(w, "    *(int *)A_ = FRUGL_OK;").unwrap();
+        if !read.is_empty() {
+            writeln!(w, "    int r_ = 0;").unwrap();
+        }
         let crossings = self.p.crossings();
         let mut next = crossings.iter().peekable();
         if !crossings.is_empty() {
@@ -1760,7 +1837,11 @@ impl<'a> Model<'a> {
         if table {
             // This stops where the calls below do, or before.
             i = calls.len();
-            writeln!(w, "    for (int i = 0; i < {i}; i++) {{\n        step_[i].run(A_, at_ + step_[i].at);\n        if (*(int *)A_ != FRUGL_OK)\n            return NAN;\n    }}").unwrap();
+            writeln!(w, "    for (int i = 0; i < {i}; i++) {{").unwrap();
+            if !read.is_empty() {
+                fetch(w, "i");
+            }
+            writeln!(w, "        step_[i].run(A_, at_ + step_[i].at);\n        if (*(int *)A_ != FRUGL_OK)\n            return NAN;\n    }}").unwrap();
         }
         while i < self.p.kernels.len() {
             cross(w, i);
@@ -1771,6 +1852,9 @@ impl<'a> Model<'a> {
                 writeln!(w, "    {n}_external(A_, {i}, {end});").unwrap();
                 i = end;
                 continue;
+            }
+            if read.contains(&i) {
+                fetch(w, &i.to_string());
             }
             let (f, at) = &calls[i];
             match f.ends_with(&format!("k{i}")) {
@@ -1788,6 +1872,9 @@ impl<'a> Model<'a> {
             i += 1;
         }
         cross(w, i);
+        if read.contains(&i) {
+            fetch(w, &i.to_string());
+        }
         writeln!(w, "    if (*(int *)A_ != FRUGL_OK)\n        return NAN;").unwrap();
         match self.loss() {
             Some(b) => writeln!(w, "    return *(const float *)(A_ + {});", self.addr(b)),

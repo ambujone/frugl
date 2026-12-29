@@ -1,6 +1,8 @@
 //! The elements that a kernel uses of each buffer.
 
 use crate::{Access, BufferId, Kernel, KernelBody, KernelProgram, Limit, Matrix};
+use frugl_ir::QBLOCK;
+use std::ops::Range;
 
 /// Every buffer a kernel reads or writes, with the element range touched.
 pub fn spans(p: &KernelProgram, k: &Kernel) -> Vec<(BufferId, (isize, isize))> {
@@ -83,4 +85,144 @@ fn matrix_span(m: &Matrix, rows: usize, cols: usize, batch: usize) -> (isize, is
     }
     let last = (batch - 1) * m.batch_stride + (rows - 1) * m.ld + cols;
     (m.offset as isize, (m.offset + last) as isize)
+}
+
+/// A part of a param on the disk that kernels read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DiskPart {
+    /// The first and the last kernel that read it.
+    pub at: usize,
+    pub last: usize,
+    pub buf: BufferId,
+    /// Its elements, up to whole blocks of quantized values.
+    pub elems: Range<usize>,
+}
+
+/// The parts of the params on the disk that the kernels of `p` read
+/// themselves, such as one layer of a stack, in the order in which they are
+/// read first.
+pub fn parts_on_disk(p: &KernelProgram) -> Vec<DiskPart> {
+    let disk = &p.host[p.host.len() - p.disk..];
+    // The newest part of each param.
+    let mut now: Vec<Option<usize>> = vec![None; disk.len()];
+    let mut parts: Vec<DiskPart> = Vec::new();
+    for (at, k) in p.kernels.iter().enumerate() {
+        if !disk.iter().any(|&b| k.reads_from(b)) {
+            continue;
+        }
+        let all = spans(p, k);
+        for (&buf, now) in disk.iter().zip(&mut now) {
+            let mine = || all.iter().filter(|s| s.0 == buf && s.1.0 < s.1.1);
+            let (Some(first), Some(end)) = (
+                mine().map(|s| s.1.0 as usize).min(),
+                mine().map(|s| s.1.1 as usize).max(),
+            ) else {
+                continue;
+            };
+            let end = end.next_multiple_of(QBLOCK).min(p.buffer(buf).elems);
+            let elems = first / QBLOCK * QBLOCK..end;
+            match now.map(|i| &mut parts[i]) {
+                Some(x) if x.elems.start <= elems.start && elems.end <= x.elems.end => x.last = at,
+                _ => {
+                    *now = Some(parts.len());
+                    let last = at;
+                    parts.push(DiskPart {
+                        at,
+                        last,
+                        buf,
+                        elems,
+                    });
+                }
+            }
+        }
+    }
+    parts
+}
+
+/// A part that comes into memory before kernel `at` or leaves it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Move {
+    pub at: usize,
+    /// Its place in the list of the parts.
+    pub part: usize,
+    pub comes: bool,
+}
+
+/// When `parts` come into memory and leave it, in order. A part comes when the
+/// one before it is read first, so the disk works while the kernels between
+/// them run. It leaves after the last kernel that reads it, which makes room
+/// for others first.
+pub fn moves(parts: &[DiskPart]) -> Vec<Move> {
+    let mut moves = Vec::new();
+    for (part, x) in parts.iter().enumerate() {
+        let at = parts[part.saturating_sub(1)].at;
+        moves.extend([
+            Move {
+                at,
+                part,
+                comes: true,
+            },
+            Move {
+                at: x.last + 1,
+                part,
+                comes: false,
+            },
+        ]);
+    }
+    moves.sort_by_key(|m| (m.at, m.comes));
+    moves
+}
+
+/// The most that `parts` take in memory at a time if one takes `bytes`.
+pub fn most_in_memory(parts: &[DiskPart], bytes: impl Fn(&DiskPart) -> u64) -> u64 {
+    let (mut now, mut most) = (0, 0);
+    for m in moves(parts) {
+        let b = bytes(&parts[m.part]);
+        now = if m.comes { now + b } else { now - b };
+        most = most.max(now);
+    }
+    most
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two layers of a weight that a step reads forward and backward, between
+    /// an embedding and a head: only what is in use and the next part take
+    /// memory.
+    #[test]
+    fn a_part_leaves_memory_after_its_last_kernel() {
+        let part = |at, last, buf, n: usize| DiskPart {
+            at,
+            last,
+            buf: BufferId(buf),
+            elems: n * 100..(n + 1) * 100,
+        };
+        let parts = [
+            part(1, 1, 0, 0),
+            part(2, 4, 1, 0),
+            part(5, 9, 1, 1),
+            part(7, 8, 2, 0),
+            part(10, 12, 1, 0),
+        ];
+        let seen: Vec<_> = (moves(&parts).iter())
+            .map(|m| (m.at, m.part, m.comes))
+            .collect();
+        let want = [
+            (1, 0, true),
+            (1, 1, true),
+            (2, 0, false),
+            (2, 2, true),
+            (5, 1, false),
+            (5, 3, true),
+            (7, 4, true),
+            (9, 3, false),
+            (10, 2, false),
+            (13, 4, false),
+        ];
+        assert_eq!(seen, want);
+        assert_eq!(most_in_memory(&parts, |x| x.elems.len() as u64), 300);
+        assert_eq!(most_in_memory(&[], |_| 1), 0);
+    }
 }

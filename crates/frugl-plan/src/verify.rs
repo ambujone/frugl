@@ -37,7 +37,8 @@ impl std::error::Error for VerifyError {}
 ///   it stores there.
 /// - only copies from and to the GPU use the host arena, each within its
 ///   buffer, or if the GPU caches matrices of it, only GEMMs that pick those,
-///   and the cache holds all that one of them picks.
+///   and the cache holds all that one of them picks. Without any copy, as on
+///   a CPU, kernels may read there what lies on the disk.
 /// - until a copy to the host has landed no kernel writes what it reads and no
 ///   copy reads what it writes, and every one lands before the step ends. None
 ///   writes what a copy to the GPU may still read.
@@ -68,6 +69,11 @@ pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<
         state: vec![State::Unwritten; p.buffers.len()],
         to_host: Vec::new(),
         to_gpu: Vec::new(),
+        in_place: p.disk == p.host.len()
+            && !p
+                .kernels
+                .iter()
+                .any(|k| matches!(k.body, KernelBody::Fetch(_))),
     };
     let mut persistent = Vec::new();
     for (b, buf) in p.buffers.iter().enumerate() {
@@ -158,6 +164,8 @@ struct Step<'p> {
     to_host: Vec<(BufferId, BufferId)>,
     /// The copies to the GPU that no kernel has waited for.
     to_gpu: Vec<(BufferId, BufferId)>,
+    /// Whether kernels read the host arena where it is.
+    in_place: bool,
 }
 
 impl Step<'_> {
@@ -251,7 +259,11 @@ impl Step<'_> {
                 let b = self.name(f.from.index());
                 return Err(VerifyError(format!("{by} copies what {b} does not hold")));
             }
-        } else if let Some(b) = reads.iter().chain(&writes).find(waits)
+        } else if let Some(b) = reads
+            .iter()
+            .find(waits)
+            .filter(|_| !self.in_place)
+            .or(writes.iter().find(waits))
             && self.p.cache == 0
         {
             let b = self.name(b.index());

@@ -330,6 +330,26 @@ impl Fit {
         self
     }
 
+    /// This plan for the CPU with every frozen weight that may lie on the disk
+    /// there. The parts of them in memory count as memory outside the plan.
+    fn read_in_place(mut self) -> Result<Fit, FitError> {
+        let names: Vec<String> = (host::may_wait(&self.program).iter())
+            .map(|&b| self.program.buffer(b).name.clone())
+            .collect();
+        self.plan = after(&mut self.program, self.target, |p| {
+            host::read_in_place(p, &names)
+        })?;
+        let hosted = Hosted::read_in_place(&self.program);
+        self.outside += hosted.staged;
+        for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
+            .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
+        {
+            *bytes = bytes.saturating_sub(hosted.disk - hosted.staged);
+        }
+        self.hosted = Some(hosted);
+        Ok(self)
+    }
+
     /// This plan with what `most` bytes of host memory have no room for on the
     /// disk.
     fn within_host(mut self, most: u64) -> Result<Fit, FitError> {
@@ -1074,7 +1094,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Keeps at most `most` bytes of host memory in use. The frozen weights
-    /// that it has no room for lie on the disk.
+    /// that it has no room for lie on the disk. For the CPU the budget says how
+    /// much memory there is, so there this only allows that.
     pub fn host_memory(mut self, most: Option<u64>) -> Self {
         self.host_memory = most;
         self
@@ -1315,6 +1336,9 @@ impl<'a> Planner<'a> {
         let Some(most) = self.host_memory else {
             return self.with_few_on_host(budget, allow, best);
         };
+        if self.target == Target::Cpu {
+            return self.with_all_on_disk(budget, allow, best);
+        }
         let few = match self.with_few_on_host(budget, allow, best.clone())? {
             Ok(fit) => fit.within_host(most)?,
             Err(best) => return Ok(Err(best)),
@@ -1342,6 +1366,35 @@ impl<'a> Planner<'a> {
             room = room.saturating_sub(over);
         }
         Ok(Ok(few))
+    }
+
+    /// Fits the step for the CPU in `budget` bytes, which `best`, the smallest
+    /// plan, is over, with its frozen weights on the disk. Returns the smallest
+    /// plan with them there if none fits.
+    fn with_all_on_disk(
+        &mut self,
+        budget: u64,
+        allow: Allow,
+        best: Fit,
+    ) -> Result<Result<Fit, Fit>, FitError> {
+        let before = best.total_bytes();
+        let best = best.read_in_place()?;
+        if best.total_bytes() > budget {
+            return Ok(Err(best));
+        }
+        let mut room = budget + before - best.total_bytes();
+        for _ in 0..40 {
+            let Ok(fit) = self.search(Some(room), allow)? else {
+                break;
+            };
+            let fit = fit.read_in_place()?;
+            let over = fit.total_bytes().saturating_sub(budget);
+            if over == 0 {
+                return Ok(Ok(fit));
+            }
+            room = room.saturating_sub(over);
+        }
+        Ok(Ok(best))
     }
 
     /// Fits `best`, the smallest plan, in `budget` bytes, which it is over,
@@ -2459,7 +2512,11 @@ pub fn prepare_waiting(
     room: u64,
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let (mut program, in_place, mut plan) = prepare(g, target)?;
-    if !waiting.names.is_empty() {
+    if target == Target::Cpu && !waiting.disk.is_empty() {
+        plan = after(&mut program, target, |p| {
+            host::read_in_place(p, &waiting.disk)
+        })?;
+    } else if !waiting.names.is_empty() {
         plan = after(&mut program, target, |p| {
             host::wait_on_host(p, &waiting.names)
         })?;

@@ -731,9 +731,9 @@ no-rewrite
   code: crates/frugl-plan/src/fit.rs fit_for fit_like fmt fmt_flops graph groups host_memory int8_bytes is_empty
   code: crates/frugl-plan/src/fit.rs know known least leave line make near new of on_gpu persistent_bytes
   code: crates/frugl-plan/src/fit.rs pick plan plan_text prepare prepare_by prepare_waiting reach
-  code: crates/frugl-plan/src/fit.rs report search seconds slower smallest started_early step stores threads
+  code: crates/frugl-plan/src/fit.rs read_in_place report search seconds slower smallest started_early step stores threads
   code: crates/frugl-plan/src/fit.rs tier total total_bytes type_name update_bytes waiting warm
-  code: crates/frugl-plan/src/fit.rs with_few_on_host with_host within_host work
+  code: crates/frugl-plan/src/fit.rs with_all_on_disk with_few_on_host with_host within_host work
   code: crates/frugl-plan/src/inplace.rs contiguous fmt
   code: crates/frugl-plan/src/live.rs aligned beside_updates bytes cover in_row inner_access liveness
   code: crates/frugl-plan/src/live.rs most overlaps peak takes_over time_name
@@ -757,7 +757,7 @@ no-rewrite
   code: crates/frugl-autodiff/src/template.rs push shared uniform value
   code: crates/frugl-autodiff/src/emit.rs konst_like push ty typed
   code: crates/frugl-codegen-c/src/emit.rs access accessors addr arena_bytes arg_names buffer_map
-  code: crates/frugl-codegen-c/src/emit.rs comment_safe create create_uninit cross_decl describe
+  code: crates/frugl-codegen-c/src/emit.rs comment_safe create create_uninit cross_decl describe disk_table
   code: crates/frugl-codegen-c/src/emit.rs dtype_enum external_decl files gemm header host_base
   code: crates/frugl-codegen-c/src/emit.rs host_source indexed init_tables
   code: crates/frugl-codegen-c/src/emit.rs kernel kernel_comment local loop_nest loss new
@@ -791,7 +791,7 @@ no-rewrite
   code: crates/frugl-codegen-cuda/src/lib.rs free_slot hash
   code: crates/frugl-plan/src/bound.rs close of
   code: crates/frugl-plan/src/fit.rs drop fit_with learn loaded_bytes look no_larger transient up_to
-  code: crates/frugl-plan/src/host.rs beyond from_disk in_memory on_disk put_on_disk waiting
+  code: crates/frugl-plan/src/host.rs beyond from_disk in_memory on_disk put_on_disk read_in_place waiting
   code: crates/frugl-plan/src/pack.rs add best layout least new of root smallest_gap
   code: crates/frugl-plan/src/remat.rs without_scope
   code: crates/frugl-sched/src/kir.rs each_read each_write kernel_mut
@@ -808,6 +808,7 @@ no-rewrite
   code: crates/frugl-plan/src/fit.rs stops_of try_waiting verify whole
   code: crates/frugl-sched/src/schedule.rs nodes
   code: crates/frugl-sched/src/shared.rs stores_once
+  code: crates/frugl-sched/src/spans.rs most_in_memory moves parts_on_disk
   code: crates/frugl-train/src/short.rs unit
   code: crates/frugl-plan/src/fit.rs copies_early fit_long for_long last_resort layers
   code: crates/frugl-plan/src/host.rs weights

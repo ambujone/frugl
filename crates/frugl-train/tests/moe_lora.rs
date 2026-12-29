@@ -19,6 +19,8 @@ use crate::tools;
 use crate::tools::largest;
 use frugl_interp::Env;
 use frugl_ir::Leaf;
+#[cfg(unix)]
+use frugl_plan::FitError;
 use frugl_sched::Target;
 use frugl_train::{
     Batch, Device, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune, Weights,
@@ -212,6 +214,52 @@ fn qwen3_expert_gradients_match_central_differences() {
 #[test]
 fn qwen2_expert_gradients_match_central_differences() {
     gradients_match("qwen2-experts");
+}
+
+/// A step in less memory than its smallest plan reads the frozen weights from the
+/// disk, an expert layer at a time, and gives the bits of the interpreter and of
+/// the step with all of them in memory.
+#[cfg(unix)]
+#[test]
+fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
+    let dir = data("disk");
+    let configs = configs();
+    let (_, config, targets) = configs.iter().find(|c| c.0 == "qwen3_5").unwrap();
+    let m = program(config, targets, &[]);
+    let batch = batch();
+    for weights in [Weights::Bf16, Weights::Q4] {
+        let new = || Trainer::with_weights(&m, &dir, None, weights).unwrap();
+        let e = new().plan_for(&new().step, Some(1024), Target::Cpu);
+        let Err(FitError::TooBig { best, .. }) = &e else {
+            panic!("the step runs in 1 KiB");
+        };
+        let budget = best.total_bytes() - 1;
+        let mut t = new();
+        t.host_memory = Some(budget);
+        let f = t.fit(Some(budget)).unwrap();
+        let h = f.hosted.as_ref().expect("no weights lie on the disk");
+        assert!(h.disk == h.bytes && h.read >= h.disk, "{h}");
+        assert!(f.outside < h.disk && f.total_bytes() <= budget, "{h}");
+        assert!(h.names.iter().any(|n| n == "gate_up_w"), "{h}");
+        assert!(f.describe().unwrap().contains(&h.to_string()));
+        let mut in_memory = new();
+        in_memory.step = f.graph.clone();
+        let start = || RunOptions {
+            from: Some(params(&m, true)),
+            batch: Some(&batch),
+            ..RunOptions::new(5, 3)
+        };
+        let c = |t: &Trainer| {
+            let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
+            t.run_c(&c, start(), |_| {}).unwrap()
+        };
+        let want = t.run::<f32>(start(), |_| {}).unwrap();
+        for run in [c(&t), c(&in_memory)] {
+            assert_eq!(run.losses, want.losses);
+            assert!(run.env.params == want.env.params && run.env.states == want.env.states);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Training moves only the LoRA params and learns the batch, the same in

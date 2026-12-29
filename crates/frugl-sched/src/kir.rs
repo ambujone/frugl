@@ -690,7 +690,9 @@ pub struct KernelProgram {
     /// The params, the optimizer states and, as temps, the gradients that
     /// wait in host memory and have no place on the GPU. Only a [`Fetch`]
     /// reads or writes them, or with a `cache` only GEMMs that pick matrices
-    /// of them. None in steps for other backends than CUDA.
+    /// of them. In a step for the CPU all of them lie on the disk and its
+    /// kernels read them there (see [`parts_on_disk`](crate::parts_on_disk)).
+    /// None in steps for other backends than those two.
     pub host: Vec<BufferId>,
     /// How many of `host`, the last of them, lie on the disk of the computer.
     /// They are params that the step does not write. A copy of a part of one

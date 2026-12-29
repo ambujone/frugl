@@ -171,6 +171,7 @@ crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info is there 2 times
 crates/frugl-plan/src/pieces.rs pieces is there 2 times
 crates/frugl-plan/src/order.rs of is there 2 times
 crates/frugl-plan/src/host.rs in_memory is there 2 times
+crates/frugl-plan/src/host.rs read_in_place is there 2 times
 crates/frugl-plan/src/fit.rs fit is there 2 times
 crates/frugl-plan/src/fit.rs fmt is there 2 times
 crates/frugl-plan/src/fit.rs make is there 2 times

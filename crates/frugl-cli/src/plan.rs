@@ -2,8 +2,8 @@
 
 use crate::help::unknown_option;
 use crate::options::{
-    MATMUL_NEEDS_CUDA, count, host_memory, parse_budget, parse_matmul, parse_weights,
-    passes_through,
+    MATMUL_NEEDS_CUDA, count, host_memory, parse_budget, parse_host_memory, parse_matmul,
+    parse_weights, passes_through,
 };
 use crate::program::{program_dir, step_weights, training_step};
 use crate::{kinds, program, train};
@@ -23,7 +23,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
-            "--host-memory" => memory = parse_budget(a, rest.next())?,
+            "--host-memory" => memory = Some(parse_host_memory(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--sample" => sample = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
@@ -67,7 +67,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     if matmul.is_some() && device != Device::Cuda {
         return Err(MATMUL_NEEDS_CUDA.into());
     }
-    let memory = host_memory(memory, device == Device::Cuda, devices.unwrap_or(1))?;
+    let memory = host_memory(memory, device, devices.unwrap_or(1), &mut budget)?;
     if rows.is_some() && device == Device::Cuda {
         return Err("--rows does not go with --backend cuda yet".into());
     }
