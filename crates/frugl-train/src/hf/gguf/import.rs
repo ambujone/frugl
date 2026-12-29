@@ -212,6 +212,7 @@ pub(crate) fn open_gguf(path: &Path) -> Result<SafeTensors<File>, String> {
     let part = (whole.parts.iter()).position(|p| p == path).unwrap_or(0);
     let mut st = SafeTensors::raw(File::open(path).map_err(|e| io_message(&e))?);
     st.tensors = tensors(&whole.head, &model.wants, part)?;
+    st.metadata = families::qwen4exp::hash(&whole.head);
     Ok(st)
 }
 
@@ -222,7 +223,17 @@ pub(crate) struct Kept {
     change: Change,
 }
 
-impl Kept {}
+impl Kept {
+    /// The bytes of a row of `n` values.
+    pub(crate) fn bytes(&self, n: usize) -> usize {
+        self.kind.bytes(n)
+    }
+
+    /// The values of the bytes `b` of a row that llama.cpp did not change.
+    pub(crate) fn values(&self, b: &[u8]) -> Vec<f32> {
+        self.kind.values(b)
+    }
+}
 
 /// The rows `rows` of `t`, which is in a GGUF file as `kept` says. A tensor of
 /// one axis is one row.
