@@ -1382,6 +1382,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
         persistent: Vec::new(),
         refresh: Vec::new(),
         host: Vec::new(),
+        disk: 0,
         cache: 0,
     };
     let mats: Vec<[Matrix; 3]> = cases
@@ -1581,6 +1582,7 @@ fn gemv_matches_an_f64_gemm() {
         persistent: Vec::new(),
         refresh: Vec::new(),
         host: Vec::new(),
+        disk: 0,
         cache: 0,
     };
     let mats: Vec<[Matrix; 3]> = cases

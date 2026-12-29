@@ -56,7 +56,7 @@ use frugl_codegen_metal::GemmKernel;
 use frugl_interp::{Env, Tensor, dequantize, persistents, quantize_into, to_bf16, to_f16};
 use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, SCALE, dropout};
 use frugl_kernels::Step;
-use frugl_plan::{Plan, cache_tables, prepare};
+use frugl_plan::{Plan, Waiting, cache_tables, prepare};
 use frugl_sched::{
     ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
 };
@@ -3613,25 +3613,21 @@ fn sources<'a>(
 /// `g` scheduled for `target` and its memory plan, with the weights and states
 /// that wait in host memory and the transient bytes that copies of them may
 /// take (see [`frugl_plan::prepare_waiting`]).
-fn planned(
-    g: &Graph,
-    target: Target,
-    (names, room): &(Vec<String>, u64),
-) -> Result<Planned, String> {
+fn planned(g: &Graph, target: Target, (waiting, room): &(Waiting, u64)) -> Result<Planned, String> {
     let (p, _, plan) =
-        frugl_plan::prepare_waiting(g, target, names, *room).map_err(|e| e.to_string())?;
+        frugl_plan::prepare_waiting(g, target, waiting, *room).map_err(|e| e.to_string())?;
     Ok((p, plan))
 }
 
 /// What waits in host memory in the training step `step`, which `at` lays out,
 /// and its transient bytes.
-fn waiting_in(step: &KernelProgram, at: &Layout) -> (Vec<String>, u64) {
+fn waiting_in(step: &KernelProgram, at: &Layout) -> (Waiting, u64) {
     (frugl_plan::waiting(step), at.transient_bytes)
 }
 
 /// As [`waiting_in`] for a model with a KV cache. The cache takes part of the
 /// step's transient bytes, so copies take no more than the model needs anyway.
-fn beside_cache(step: &KernelProgram) -> (Vec<String>, u64) {
+fn beside_cache(step: &KernelProgram) -> (Waiting, u64) {
     (frugl_plan::waiting(step), 0)
 }
 

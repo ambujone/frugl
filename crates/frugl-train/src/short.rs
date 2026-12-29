@@ -195,7 +195,7 @@ impl Trainer {
                 false => u64::MAX,
             };
             let arena = fit.total_bytes() - fit.outside;
-            let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
+            let waiting = &frugl_plan::waiting(&fit.program);
             let room = fit.plan.layout.transient_bytes;
             let freed = fit.hosted.as_ref().map_or(0, |h| h.bytes - h.values);
             let mut planner = Planner::new(Cow::Owned(step), fit.target).counting(more);
@@ -321,7 +321,7 @@ impl Trainer {
             true => Target::Cuda,
             false => fit.target,
         };
-        let waiting = fit.hosted.as_ref().map_or(&[][..], |h| &h.names);
+        let waiting = &frugl_plan::waiting(&fit.program);
         let room = fit.plan.layout.transient_bytes;
         let fits = prepare_waiting(&g, target, waiting, room).is_ok_and(|(p, _, plan)| {
             plan.layout.transient_bytes <= room && outside(&p) <= fit.outside

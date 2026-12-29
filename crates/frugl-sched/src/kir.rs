@@ -681,6 +681,10 @@ pub struct KernelProgram {
     /// reads or writes them, or with a `cache` only GEMMs that pick matrices
     /// of them. None in steps for other backends than CUDA.
     pub host: Vec<BufferId>,
+    /// How many of `host`, the last of them, lie on the disk of the computer.
+    /// They are params that the step does not write. A copy of a part of one
+    /// to the GPU reads it from the disk first.
+    pub disk: usize,
     /// How many matrices of each table in `host` the GPU holds, those used
     /// last. Matrix `i` of every table comes and goes together, as the
     /// weights of one expert do. 0 if no GEMM reads `host`.

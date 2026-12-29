@@ -466,6 +466,15 @@ pub fn emit_sending(
     // The copies on their way, oldest first, with their slots.
     let mut on_way: Vec<(frugl_sched::BufferId, usize)> = Vec::new();
     let mut to_host = on_way.clone();
+    // The most bytes that a step reads from the disk at once.
+    let on_disk = &p.host[p.host.len() - p.disk..];
+    let read = p.kernels.iter().filter_map(|k| match &k.body {
+        KernelBody::Fetch(f) if f.rows.is_none() && on_disk.contains(&f.from) => {
+            Some(p.buffer(f.to).bytes())
+        }
+        _ => None,
+    });
+    let stage = read.max().unwrap_or(0);
     for (i, k) in p.kernels.iter().enumerate() {
         cross(&mut body, i);
         let uses = if on_way.is_empty() {
@@ -554,13 +563,26 @@ pub fn emit_sending(
                     writeln!(body, "    {}", rows(p, &addr, f, r)).unwrap();
                     continue;
                 }
-                for (to, from, n) in fetch(p, &addr, f) {
+                let parts = fetch(p, &addr, f);
+                let from_disk = on_disk.contains(&f.from);
+                // A part from the disk goes to the GPU in one copy.
+                let copies = if from_disk { 1 } else { parts.len() };
+                for (to, from, n) in &parts[..copies] {
                     if on_way.len() == COPIES {
                         let (_, slot) = on_way.remove(0);
                         writeln!(body, "    frugl_cuda_arrive(m_, {slot});").unwrap();
                     }
                     let slot = free_slot(&on_way);
                     on_way.push((f.to, slot));
+                    if from_disk {
+                        let (scales, more) = parts.get(1).map_or((*from, 0), |s| (s.1, s.2));
+                        writeln!(
+                            body,
+                            "    frugl_cuda_read(m_, {slot}, {to}, H_ + {from}, {n}, H_ + {scales}, {more}, {stage});"
+                        )
+                        .unwrap();
+                        continue;
+                    }
                     writeln!(
                         body,
                         "    frugl_cuda_start(m_, {slot}, {to}, H_ + {from}, {n});"
@@ -727,7 +749,14 @@ pub fn emit_sending(
         writeln!(w, "    frugl_cuda_wide(m_, {});", wide / 4).unwrap();
     }
     if let Some(at) = host_at.filter(|_| !p.host.is_empty()) {
-        writeln!(w, "    frugl_cuda_pin(m_, H_ + {at}, {});", arena - at).unwrap();
+        // The GPU copies nothing straight from the disk.
+        let end = on_disk.first().map_or(arena, |b| addr[b.index()]);
+        if at < end {
+            writeln!(w, "    frugl_cuda_pin(m_, H_ + {at}, {});", end - at).unwrap();
+        }
+        if end < arena {
+            writeln!(w, "    frugl_cuda_unmap(H_ + {end}, {});", arena - end).unwrap();
+        }
     }
     if !crossings.is_empty() {
         writeln!(w, "{}", frugl_codegen_c::cross_decl(p)).unwrap();
@@ -839,7 +868,7 @@ pub fn emit_sending(
 
     let mut files = host.files;
     for (name, text) in [("frugl_cuda.h", HOST), ("frugl_driver.h", DRIVER)] {
-        let text = header(text, host_at.is_some(), p.cache > 0);
+        let text = header(text, host_at.is_some(), p.disk > 0, p.cache > 0);
         files.push((name.into(), text));
     }
     files.push((format!("{n}.cu"), s));
@@ -1006,14 +1035,15 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
 }
 
 /// The header `text` for a step. Only one with weights in host memory gets
-/// the lines about them, and only one that caches experts on the GPU those
-/// about that. So the code of any other step is as it was before these came,
-/// and what it compiled to stays in the cache.
-fn header(text: &str, waiting: bool, caching: bool) -> String {
+/// the lines about them, and only one with weights on the disk or that caches
+/// experts on the GPU those about that. So the code of any other step is as it
+/// was before these came, and what it compiled to stays in the cache.
+fn header(text: &str, waiting: bool, disk: bool, caching: bool) -> String {
     let mut kept = true;
     let lines = text.split_inclusive('\n').filter(|line| {
         let mark = match line.trim_end_matches(['\\', '\n', ' ']).trim_start() {
             "/* Only with weights in host memory: */" => Some(waiting),
+            "/* Only with weights on the disk: */" => Some(disk),
             "/* Only with a cache of experts: */" => Some(caching),
             "/* Always: */" => Some(true),
             _ => None,

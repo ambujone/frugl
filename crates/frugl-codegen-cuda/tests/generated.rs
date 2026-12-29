@@ -12,7 +12,7 @@ mod prompt;
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::emit;
 use frugl_ir::text;
-use frugl_plan::{plan_for, prepare_waiting, update_in_place};
+use frugl_plan::{Waiting, plan_for, prepare_waiting, update_in_place};
 use frugl_sched::{KernelProgram, Layout, Target, schedule_for};
 use std::path::Path;
 
@@ -108,6 +108,15 @@ fn short_state_source_is_unchanged() {
 /// A step that reads two layers of a frozen weight in host memory and trains
 /// another param.
 fn waiting() -> (KernelProgram, Layout) {
+    waiting_with(&[])
+}
+
+/// The same with the weight on the disk.
+fn on_disk() -> (KernelProgram, Layout) {
+    waiting_with(&["w"])
+}
+
+fn waiting_with(disk: &[&str]) -> (KernelProgram, Layout) {
     let src = "param w: bf16[2,64,64] = zeros\nparam t: f32[64] = zeros\ninput x: f32[32,64]\n\
                %w = param(w) : bf16[2,64,64]\n%t = param(t) : f32[64]\n%x = input(x) : f32[32,64]\n\
                %a = slice(%w, start=[0,0,0], end=[1,64,64]) : bf16[1,64,64]\n\
@@ -119,8 +128,12 @@ fn waiting() -> (KernelProgram, Layout) {
                %s = add(%t, %t) : f32[64]\n\
                output v = %v\nupdate t = %s\n";
     let g = text::parse(src).unwrap();
-    let names = ["w", "t"].map(String::from);
-    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 0).unwrap();
+    let names = |of: &[&str]| of.iter().map(|n| n.to_string()).collect();
+    let waiting = Waiting {
+        names: names(&["w", "t"]),
+        disk: names(disk),
+    };
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &waiting, 0).unwrap();
     (p, plan.layout)
 }
 
@@ -165,7 +178,8 @@ fn host_code_compiles_without_the_cuda_toolkit() {
     let small = files("small", include_str!("graphs/small_kernels.fgir"));
     let (p, layout) = waiting();
     let prompt = text::parse(&prompt::attention(64, 2, 256, 256, 0)).unwrap();
-    let (attention, _, plan) = prepare_waiting(&prompt, Target::Cuda, &[], 0).unwrap();
+    let (attention, _, plan) =
+        prepare_waiting(&prompt, Target::Cuda, &Waiting::default(), 0).unwrap();
     let prompt = emitted("prompt", &attention, &plan.layout);
     let masked = text::parse(&prompt::masked(128, 24, 16)).unwrap();
     let (masked, _, plan) = frugl_plan::prepare(&masked, Target::CudaF16 { least: 0 }).unwrap();
@@ -187,17 +201,22 @@ fn host_code_compiles_without_the_cuda_toolkit() {
     let waiting_headers = headers(&emitted("host", &p, &layout));
     assert!(waiting_headers.contains("frugl_cuda_pin("));
     assert!(!waiting_headers.contains("frugl_cuda_cache"));
+    assert!(!waiting_headers.contains("frugl_cuda_read("));
     let mut errors = String::new();
     let host = emitted("host", &p, &layout);
     let (p, layout) = caching();
     let cache = emitted("cache", &p, &layout);
     assert!(headers(&cache).contains("frugl_cuda_cache"));
+    let (p, layout) = on_disk();
+    let disk = emitted("disk", &p, &layout);
+    assert!(headers(&disk).contains("frugl_cuda_read("));
     let all = [
         ("small", small),
         ("host", host),
         ("prompt", prompt),
         ("masked", masked),
         ("cache", cache),
+        ("disk", disk),
     ];
     for (name, files) in all {
         for (file, text) in files {
@@ -270,6 +289,24 @@ fn weights_in_host_memory_come_one_layer_at_a_time() {
         let copy = format!("H_ + {at}, {layer});");
         assert_eq!(step.matches(&copy).count(), 1, "{step}");
     }
+}
+
+/// A frozen weight on the disk: the step reads each layer into a buffer and
+/// locks nothing of the weight in memory.
+#[test]
+fn weights_on_the_disk_come_through_buffers() {
+    let (p, layout) = on_disk();
+    let layer = 2 * 64 * 64;
+    let files = emitted("disk", &p, &layout);
+    let source = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
+    let at = frugl_codegen_c::arena_bytes(&p, &layout) - 2 * layer;
+    assert!(!source.contains("frugl_cuda_pin(m_"), "{source}");
+    assert!(source.contains(&format!("frugl_cuda_unmap(H_ + {at}, {});", 2 * layer)));
+    for from in [at, at + layer] {
+        let read = format!("H_ + {from}, {layer}, H_ + {from}, 0, {layer});");
+        assert_eq!(source.matches(&read).count(), 1, "{source}");
+    }
+    assert!(!source.contains("frugl_cuda_start(m_"), "{source}");
 }
 
 /// NVRTC gets the options that nvcc compiles kernels with, so a model trains

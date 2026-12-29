@@ -115,6 +115,9 @@ enum { FRUGL_ERR_GPU = 2, FRUGL_ERR_F16 = 3, FRUGL_ERR_GRAD = 5 };
 /* The most copies from host memory that are on their way at once, and as many
  * back. */
 #define FRUGL_CUDA_COPIES 16
+/* Only with weights on the disk: */
+/* The buffers in host memory that what comes from the disk passes through. */
+#define FRUGL_CUDA_STAGES 8
 /* Always: */
 
 #if defined(FRUGL_CUDA_EMULATE)
@@ -563,6 +566,15 @@ typedef struct {
      * pinned. */
     uint8_t *pinned;
     int tried_pin;
+    /* Only with weights on the disk: */
+    /* FRUGL_CUDA_STAGES buffers of `stage_bytes` one after another, and how
+     * many parts came from the disk so far. */
+    uint8_t *stages;
+    size_t stage_bytes, reads;
+#if !defined(FRUGL_CUDA_EMULATE)
+    /* Reached when the GPU has what a buffer held. */
+    cudaEvent_t sent[FRUGL_CUDA_STAGES];
+#endif
     /* Only with a cache of experts: */
     /* Which matrices of the tables in host memory the device holds, or NULL
      * if none. */
@@ -821,6 +833,44 @@ static inline void frugl_cuda_landed(frugl_cuda_model *m, int slot)
     m->back[slot].bytes = 0;
 }
 
+/* Only with weights on the disk: */
+static inline void frugl_cuda_unmap(const uint8_t *p, size_t bytes)
+{
+    (void)p;
+    (void)bytes;
+}
+
+static inline void frugl_cuda_will_need(const uint8_t *p, size_t bytes)
+{
+    (void)p;
+    (void)bytes;
+}
+
+static inline uint8_t *frugl_cuda_stages(size_t bytes)
+{
+    return (uint8_t *)malloc(bytes);
+}
+
+static inline void frugl_cuda_free_stages(frugl_cuda_model *m)
+{
+    free(m->stages);
+}
+
+/* Ends the copy from buffer k, which gets other bytes next. */
+static inline void frugl_cuda_drain(frugl_cuda_model *m, int k)
+{
+    int i;
+    for (i = 0; i < FRUGL_CUDA_COPIES; i++)
+        if (m->copy[i].bytes && m->copy[i].src == m->stages + k * m->stage_bytes)
+            frugl_cuda_arrive(m, i);
+}
+
+static inline void frugl_cuda_sent(frugl_cuda_model *m, int k)
+{
+    (void)m;
+    (void)k;
+}
+
 /* Always: */
 /* Clears `bytes` of device memory at p. */
 static inline void frugl_cuda_clear(frugl_cuda_model *m, void *p, size_t bytes)
@@ -1015,6 +1065,68 @@ static inline void frugl_cuda_landed(frugl_cuda_model *m, int slot)
     frugl_cuda_await(m, m->landed[slot]);
 }
 
+/* Only with weights on the disk: */
+/* Advises the system about the pages of the file that hold the `bytes` at p. */
+static inline void frugl_cuda_advise(const uint8_t *p, size_t bytes, int advice)
+{
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), before = (size_t)p % page;
+    if (bytes)
+        madvise((void *)(p - before), before + bytes, advice);
+}
+
+/* Takes the pages of the file that hold the `bytes` at p out of the memory of
+ * this process. The file keeps them, so this is not for memory without one. */
+static inline void frugl_cuda_unmap(const uint8_t *p, size_t bytes)
+{
+    frugl_cuda_advise(p, bytes, MADV_DONTNEED);
+}
+
+/* Starts to read the `bytes` at p. Linux reads only the first few MB of a
+ * large request, so this makes small ones. */
+static inline void frugl_cuda_will_need(const uint8_t *p, size_t bytes)
+{
+    size_t i, n = 128 << 10;
+    for (i = 0; i < bytes; i += n)
+        frugl_cuda_advise(p + i, bytes - i < n ? bytes - i : n, MADV_WILLNEED);
+}
+
+/* Memory of `bytes` that the GPU copies from itself. */
+static inline uint8_t *frugl_cuda_stages(size_t bytes)
+{
+    void *p = NULL;
+    return cudaMallocHost(&p, bytes) == cudaSuccess ? (uint8_t *)p : NULL;
+}
+
+static inline void frugl_cuda_free_stages(frugl_cuda_model *m)
+{
+    int i;
+    if (m->stages)
+        cudaFreeHost(m->stages);
+    for (i = 0; i < FRUGL_CUDA_STAGES; i++) {
+        if (m->sent[i])
+            cudaEventDestroy(m->sent[i]);
+        m->sent[i] = NULL;
+    }
+}
+
+/* Waits until the GPU has what buffer k held. */
+static inline void frugl_cuda_drain(frugl_cuda_model *m, int k)
+{
+    if (m->sent[k] && cudaEventSynchronize(m->sent[k]) != cudaSuccess)
+        frugl_cuda_fail(m, "cannot wait for a copy", "the GPU stopped");
+}
+
+static inline void frugl_cuda_sent(frugl_cuda_model *m, int k)
+{
+    cudaError_t e = cudaSuccess;
+    if (!m->sent[k])
+        e = cudaEventCreateWithFlags(&m->sent[k], cudaEventDisableTiming);
+    if (e == cudaSuccess)
+        e = cudaEventRecord(m->sent[k], m->copies);
+    if (e != cudaSuccess)
+        frugl_cuda_fail(m, "cannot wait for a copy", cudaGetErrorString(e));
+}
+
 /* Always: */
 static inline void frugl_cuda_clear(frugl_cuda_model *m, void *p, size_t bytes)
 {
@@ -1076,6 +1188,42 @@ static inline void frugl_cuda_upload(frugl_cuda_model *m, size_t at, const void 
                                      size_t bytes)
 {
     frugl_cuda_put(m, m->dev + at, src, bytes);
+}
+
+/* Only with weights on the disk: */
+/* As frugl_cuda_start() for `n` bytes at src and the `more` bytes at `by`,
+ * which go right after them. A file holds both. They are read into the buffer
+ * that was used longest ago, of at least `most` bytes, while the GPU runs the
+ * kernels launched so far. */
+static inline void frugl_cuda_read(frugl_cuda_model *m, int slot, size_t at, const uint8_t *src,
+                                   size_t n, const uint8_t *by, size_t more, size_t most)
+{
+    int k;
+    uint8_t *stage;
+    if (m->err != FRUGL_OK)
+        return;
+    if (m->stage_bytes < most) {
+        for (k = 0; k < FRUGL_CUDA_STAGES; k++)
+            frugl_cuda_drain(m, k);
+        frugl_cuda_free_stages(m);
+        m->stages = frugl_cuda_stages(FRUGL_CUDA_STAGES * most);
+        m->stage_bytes = m->stages ? most : 0;
+        if (!m->stages) {
+            frugl_cuda_fail(m, "cannot read the weights on the disk", "out of memory");
+            return;
+        }
+    }
+    k = (int)(m->reads++ % FRUGL_CUDA_STAGES);
+    stage = m->stages + k * m->stage_bytes;
+    frugl_cuda_drain(m, k);
+    frugl_cuda_will_need(src, n);
+    frugl_cuda_will_need(by, more);
+    memcpy(stage, src, n);
+    memcpy(stage + n, by, more);
+    frugl_cuda_unmap(src, n);
+    frugl_cuda_unmap(by, more);
+    frugl_cuda_start(m, slot, at, stage, n + more);
+    frugl_cuda_sent(m, k);
 }
 
 /* Only with weights in host memory: */
@@ -2783,6 +2931,8 @@ static inline void frugl_cuda_release(uint8_t *H)
     }
 #endif
     frugl_cuda_unshare(m);
+    /* Only with weights on the disk: */
+    frugl_cuda_free_stages(m);
     /* Only with a cache of experts: */
     free(m->cache);
     /* Always: */

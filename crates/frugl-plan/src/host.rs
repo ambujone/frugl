@@ -20,6 +20,10 @@
 //! The values of the forward pass that the backward pass reads much later, such
 //! as the input of each layer, can wait in the same way (see [`VALUES`]). A step
 //! on a long text keeps more of them than a GPU holds.
+//!
+//! Weights that are more than the host has memory for lie on its disk. A step
+//! reads the part that a copy takes into one of [`STAGES`] buffers in host
+//! memory, ahead of the GPU, and copies it from there.
 
 use crate::fit::Fit;
 use crate::inplace::{span, spans};
@@ -45,6 +49,14 @@ pub struct Hosted {
     pub frozen: u64,
     /// The part of `bytes` that is values of the forward pass.
     pub values: u64,
+    /// The names of those of `names` that lie on the disk.
+    pub on_disk: Vec<String>,
+    /// The part of `bytes` that lies on the disk.
+    pub disk: u64,
+    /// The bytes that a step reads from the disk.
+    pub read: u64,
+    /// The bytes of host memory that the parts pass through.
+    pub staged: u64,
     /// The bytes that a step copies to the GPU.
     pub copied: u64,
     /// The bytes that a step copies back.
@@ -59,9 +71,17 @@ pub struct Hosted {
 /// or PCIe 4 x8.
 const BUS: f64 = 12e9;
 
+/// Bytes a second that a computer reads from its disk in order. Many disks are
+/// faster.
+const DISK: f64 = 1e9;
+
+/// The buffers that the parts of weights on the disk pass through,
+/// `FRUGL_CUDA_STAGES` in the host.
+pub const STAGES: usize = 8;
+
 /// Operations a second of the matmuls. A Tesla T4 runs a whole LoRA step at
 /// about this rate.
-const GPU: f64 = 8e12;
+pub(crate) const GPU: f64 = 8e12;
 
 /// What stands in the names of what waits for all values that the step does not
 /// use for [`LONG`] kernels. No param or state has a name with a space.
@@ -96,11 +116,18 @@ impl Hosted {
             let host = p.host.iter().map(|&b| p.buffer(b));
             host.filter(|b| of(b)).map(Buffer::bytes).sum()
         };
+        let on_disk = on_disk(p);
+        let read = |k: &Arc<Kernel>| from_disk(p, k).map(|b| p.buffer(b).bytes());
+        let read: Vec<u64> = p.kernels.iter().filter_map(read).collect();
         Hosted {
-            names: waiting(p),
+            names: waiting(p).names,
             bytes: bytes(&|_| true),
             frozen: bytes(&|b| b.kind == BufKind::Param),
             values: bytes(&is_value),
+            on_disk: on_disk.iter().map(|&b| p.buffer(b).name.clone()).collect(),
+            disk: on_disk.iter().map(|&b| p.buffer(b).bytes()).sum(),
+            read: read.iter().sum(),
+            staged: read.iter().max().map_or(0, |b| b * STAGES as u64),
             copied: sum(Way::ToGpu),
             back: sum(Way::ToHost),
             whole: whole.sum(),
@@ -112,6 +139,11 @@ impl Hosted {
     fn weights(&self) -> String {
         let names = self.names.iter().filter(|n| *n != VALUES);
         names.map(String::as_str).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The bytes of host memory that a step keeps in use.
+    pub fn in_memory(&self) -> u64 {
+        self.bytes - self.disk + self.staged
     }
 
     /// The seconds that the copies would take one after another with each
@@ -169,25 +201,147 @@ impl fmt::Display for Hosted {
             " per step. At 12 GB/s that takes {:.0} ms and the GPU waits for {:.1} ms of it",
             self.copied.max(self.back) as f64 / BUS * 1e3,
             self.waits * 1e3
-        )
+        )?;
+        if self.disk > 0 {
+            write!(
+                f,
+                "\n  {} of them on the disk: {}\n  {} read from it per step. At 1 GB/s that takes \
+                 {:.1} s\n  {} of the computer's memory in use, {} of it for what comes from the disk",
+                fmt_bytes(self.disk),
+                self.on_disk.join(", "),
+                fmt_bytes(self.read),
+                self.read as f64 / DISK,
+                fmt_bytes(self.in_memory()),
+                fmt_bytes(self.staged)
+            )?;
+        }
+        Ok(())
     }
 }
 
-/// The names of the params and states of `p` that wait in host memory, and
-/// one for all values of the forward pass if they do.
-pub fn waiting(p: &KernelProgram) -> Vec<String> {
+/// The params and states that wait in host memory.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Waiting {
+    pub names: Vec<String>,
+    /// Those of `names` that lie on the disk.
+    pub disk: Vec<String>,
+}
+
+impl Waiting {
+    /// `names` in host memory and nothing on the disk.
+    pub fn in_memory(names: Vec<String>) -> Waiting {
+        let disk = Vec::new();
+        Waiting { names, disk }
+    }
+}
+
+/// The params and states of `p` that wait in host memory, and one name for all
+/// values of the forward pass if they do.
+pub fn waiting(p: &KernelProgram) -> Waiting {
     let host = p.host.iter().map(|&b| p.buffer(b));
     let values = host.clone().any(is_value).then(|| VALUES.to_string());
     let kept = host.filter(|b| b.kind.is_persistent());
-    values
-        .into_iter()
-        .chain(kept.map(|b| b.name.clone()))
-        .collect()
+    let on_disk = on_disk(p).iter().map(|&b| p.buffer(b).name.clone());
+    let names = kept.map(|b| b.name.clone());
+    Waiting {
+        names: values.into_iter().chain(names).collect(),
+        disk: on_disk.collect(),
+    }
 }
 
 /// Whether `b` holds a value of the forward pass or a copy of one.
 fn is_value(b: &Buffer) -> bool {
     b.kind == BufKind::Temp && b.origin.phase == Phase::Forward
+}
+
+/// The params of `p` on the disk.
+fn on_disk(p: &KernelProgram) -> &[BufferId] {
+    &p.host[p.host.len() - p.disk..]
+}
+
+/// Where `k` copies a part of a weight to that lies on the disk, if it does.
+/// The rows that a batch picks are few and come straight from there.
+fn from_disk(p: &KernelProgram, k: &Kernel) -> Option<BufferId> {
+    match &k.body {
+        KernelBody::Fetch(f)
+            if f.way == Way::ToGpu && f.rows.is_none() && on_disk(p).contains(&f.from) =>
+        {
+            Some(f.to)
+        }
+        _ => None,
+    }
+}
+
+/// Lets the params `names` of those in host memory lie on the disk.
+pub(crate) fn put_on_disk(p: &mut KernelProgram, names: &[String]) {
+    let lies = |b: &BufferId| names.contains(&p.buffer(*b).name);
+    let (disk, memory): (Vec<_>, Vec<_>) = p.host.iter().partition(|b| lies(b));
+    p.disk = disk.len();
+    p.host = [memory, disk].concat();
+}
+
+/// The frozen weights of `p` that have to lie on the disk so that the step
+/// keeps at most `most` bytes of host memory in use, or the bytes that it
+/// needs at the least. A weight that a kernel reads whole can take more memory
+/// in the buffers for the disk than it does itself, so those with the largest
+/// parts stay in memory if that needs less. Of the others the largest ones do
+/// first, as they leave the least room unused, after those of which a batch
+/// picks rows.
+pub(crate) fn beyond(p: &KernelProgram, most: u64) -> Result<Vec<String>, u64> {
+    let params: HashSet<BufferId> = may_wait(p).into_iter().collect();
+    let mut q = p.clone();
+    let mut names: Vec<(u64, String)> = (p.host.iter())
+        .filter(|b| params.contains(b))
+        .map(|&b| {
+            let picks = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.from == b && f.rows.is_some());
+            let first = p.kernels.iter().any(picks);
+            let size = if first { u64::MAX } else { p.buffer(b).bytes() };
+            (size, p.buffer(b).name.clone())
+        })
+        .collect();
+    names.sort_by(|a, b| b.cmp(a));
+    let names: Vec<String> = names.into_iter().map(|n| n.1).collect();
+    let mut needs = |names: &[String]| {
+        put_on_disk(&mut q, names);
+        let sum = |of: &[BufferId]| -> u64 { of.iter().map(|&b| q.buffer(b).bytes()).sum() };
+        let read = q.kernels.iter().filter_map(|k| from_disk(&q, k));
+        let staged = read.map(|b| q.buffer(b).bytes()).max().unwrap_or(0);
+        sum(&q.host) - sum(on_disk(&q)) + staged * STAGES as u64
+    };
+    if needs(&[]) <= most {
+        return Ok(Vec::new());
+    }
+    // The largest part of each weight that comes from the disk.
+    let mut parts: HashMap<&str, u64> = HashMap::new();
+    for k in &p.kernels {
+        if let KernelBody::Fetch(f) = &k.body
+            && f.rows.is_none()
+        {
+            let part = parts.entry(&p.buffer(f.from).name).or_default();
+            *part = p.buffer(f.to).bytes().max(*part);
+        }
+    }
+    let part = |n: &String| parts.get(&n[..]).copied().unwrap_or(0);
+    let up_to = |size: u64| -> Vec<String> {
+        let small = names.iter().filter(|n| part(n) <= size);
+        small.cloned().collect()
+    };
+    let choices = names.iter().map(|n| up_to(part(n)));
+    let choices: Vec<_> = choices.chain([Vec::new()]).collect();
+    let choices = choices.into_iter().map(|n| (needs(&n), n));
+    let (least, mut names) = choices.min().expect("there is one");
+    if least > most {
+        return Err(least);
+    }
+    let mut i = 0;
+    while i < names.len() {
+        let name = names.remove(i);
+        if needs(&names) > most {
+            names.insert(i, name);
+            i += 1;
+        }
+    }
+    Ok(names)
 }
 
 /// The way of the copy that `k` starts, if it does, and its buffer on the GPU.
@@ -201,17 +355,31 @@ fn copied(k: &Kernel) -> Option<(Way, BufferId)> {
 
 /// The seconds that the kernels of `p` wait for copies from and to host memory
 /// at `bus` bytes a second. The copies of each way run one after another and
-/// next to those of the other way. A matmul takes its
-/// operations at `gpu` a second. Any other kernel counts as no time, so a real
-/// step gives the copies more time than this.
+/// next to those of the other way. A copy of a weight on the disk starts once
+/// that is read at [`DISK`] into a buffer that an earlier copy left. A matmul
+/// takes its operations at `gpu` a second. Any other kernel counts as no time,
+/// so a real step gives the copies more time than this.
 pub fn waits(p: &KernelProgram, bus: f64, gpu: f64) -> f64 {
     let (mut now, mut waited) = (0.0f64, 0.0);
     let mut free = [0.0f64; 2];
     let mut arrives: HashMap<BufferId, f64> = HashMap::new();
+    // When the disk is done and when each buffer for it is free again.
+    let mut disk = 0.0f64;
+    let mut stages = VecDeque::from([0.0f64; STAGES]);
     for k in &p.kernels {
         if let Some((way, b)) = copied(k) {
             let free = &mut free[(way == Way::ToHost) as usize];
-            *free = free.max(now) + p.buffer(b).bytes() as f64 / bus;
+            let bytes = p.buffer(b).bytes() as f64;
+            let read = from_disk(p, k).is_some();
+            if read {
+                let stage = stages.pop_front().expect("it holds `STAGES`");
+                disk = disk.max(stage) + bytes / DISK;
+                *free = free.max(disk);
+            }
+            *free = free.max(now) + bytes / bus;
+            if read {
+                stages.push_back(*free);
+            }
             arrives.insert(b, *free);
             continue;
         }
@@ -708,5 +876,42 @@ fn shift(k: &mut Kernel, b: BufferId, by: usize) {
         | KernelBody::Fetch(_)
         | KernelBody::Attention(_)
         | KernelBody::Masked(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prepare_waiting;
+    use frugl_sched::Target;
+
+    /// A head that a kernel reads whole would need eight buffers of its size
+    /// on the disk, so it stays in memory and the layers go.
+    #[test]
+    fn a_large_head_stays_in_memory() {
+        let mut src = String::from(
+            "param w: bf16[32,64,64] = normal(0.1)\nparam h: bf16[256,64] = normal(0.1)\n\
+             input x: f32[1,64]\n%x0 = input(x) : f32[1,64]\n\
+             %w = param(w) : bf16[32,64,64]\n%w1 = cast(%w) : f32[32,64,64]\n\
+             %h = param(h) : bf16[256,64]\n%h1 = cast(%h) : f32[256,64]\n",
+        );
+        for i in 0..32 {
+            src += &format!(
+                "%a{i} = slice(%w1, start=[{i},0,0], end=[{},64,64]) : f32[1,64,64]\n\
+                 %b{i} = reshape(%a{i}) : f32[64,64]\n\
+                 %x{} = matmul(%x{i}, %b{i}) : f32[1,64]\n",
+                i + 1,
+                i + 1
+            );
+        }
+        src += "%y = matmul(%x32, %h1, tb) : f32[1,256]\noutput y = %y\n";
+        let g = frugl_ir::text::parse(&src).unwrap();
+        let names = ["w", "h"].map(String::from).to_vec();
+        let (p, ..) = prepare_waiting(&g, Target::Cuda, &Waiting::in_memory(names), 0).unwrap();
+        let (layer, head) = (64 * 64 * 2, 256 * 64 * 2);
+        let least = head + STAGES as u64 * layer;
+        assert_eq!(beyond(&p, least), Ok(vec!["w".into()]));
+        assert_eq!(beyond(&p, least - 1), Err(least));
+        assert_eq!(beyond(&p, head + 32 * layer), Ok(vec![]));
     }
 }
