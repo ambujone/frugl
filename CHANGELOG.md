@@ -32,7 +32,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Draw 32 replies and train on them in 67.4 s a step with a 4B model in q4 on one T4: a run with a reward keeps the weights unpacked while it draws, as far as they fit in the memory of the training step. This is the time of a short check with replies of 140 tokens.
 - Give Qwen4-35B long documents on one 16 GB NVIDIA GPU: `frugl serve` now takes a context of 32,768 tokens, where 2,051 was the most. On a T4 it took 13.31 GiB. The answer to a first prompt of 13,563 tokens began after 95 s and that to the next request after 3.7 s.
 - Your model keeps a minus zero that `decay_solve` gives on a GPU. It became a plain zero there.
-- Put a model of your own table in a web page: `frugl build --target web` now takes programs that read columns and `predict()` in the page gives what `frugl predict` writes. The wine example is one file of 29 KB. [How to](docs/guide.md#a-model-that-learns-in-your-web-page).
+- Put a model of your own table in a web page: `frugl build --target web` now takes programs that read columns and `predict()` in the page gives what `frugl predict` writes. The wine example takes about 30 KB. [How to](docs/guide.md#a-model-that-learns-in-your-web-page).
 
 ## 0.5.15 (2026-12-28)
 

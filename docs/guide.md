@@ -562,8 +562,7 @@ trained on `.txt` files, token 0 is the first character of the sorted set of
 characters in all the files of its `data` clause.
 
 **Predict from columns.** A model of [your own columns](#your-own-columns) answers
-in a page too, from one file: 29 KB for the grades of the wine example. Train it
-first:
+in a page too. The one that grades wines takes about 30 KB. Train it first:
 
 ```
 python3 examples/wine/wine.py
