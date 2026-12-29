@@ -39,6 +39,10 @@ A script plays the agent. It tries three honest changes and three cheats.
 
 [examples/overnight](../examples/overnight/README.md) shows the whole run.
 
+In [examples/fewer-steps](../examples/fewer-steps/README.md) real agents worked
+under such rules. Their GPT reaches the loss of the baseline with 35% fewer
+tokens.
+
 ## Write the rules
 
 A rules file has one rule on each line. File names are relative to it, and
