@@ -233,8 +233,8 @@ usage:
                                the same for the model in a GGUF file. frugl
                                trains it where it is. The tokenizer and the
                                chat template go next to the program. LoRA
-                               keeps the weights in 4 or 8 bits, as the file
-                               has them. ollama:NAME in place of the file
+                               keeps blocks of 4 bits in 4 bits and others in
+                               8. ollama:NAME in place of the file
                                takes the model that Ollama runs as NAME
   frugl new OWNER/NAME -o FILE.frugl [--batch B] [--context T]
                                write a program and the weights next to it

@@ -320,8 +320,12 @@ fn download_hint(cmd: &str, path: &str) -> String {
     if !model {
         return String::new();
     }
+    let ollama = match cmd == "new" && path.contains(':') {
+        true => format!("\nFor the model that Ollama has under this name, write ollama:{path}"),
+        false => String::new(),
+    };
     format!(
-        "\nfrugl {cmd} takes a Hugging Face model's id, such as \
+        "{ollama}\nfrugl {cmd} takes a Hugging Face model's id, such as \
          HuggingFaceTB/SmolLM2-135M-Instruct, which it downloads, or a directory with the \
          model's files"
     )

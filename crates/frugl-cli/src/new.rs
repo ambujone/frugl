@@ -225,7 +225,7 @@ fn from_gguf(path: &Path, out: &Path) -> Result<String, String> {
     let dir = dir_of(out);
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
     println!(
-        "reading {}. Its tokenizer and a link to it go to {}",
+        "reading {}. A link to it and its tokenizer go to {}",
         path.display(),
         dir.display()
     );
