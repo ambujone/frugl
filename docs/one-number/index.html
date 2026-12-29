@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Change one number in an AI | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/one-number/">
+<meta name="description" content="Open a tiny AI, drag one of its 1,746 numbers and watch its answers change. Then repair one that forgot how to carry. It runs in your browser.">
+<meta property="og:title" content="Open an AI. Change one number. Watch it change its mind.">
+<meta property="og:description" content="This AI adds two numbers. Drag one glowing number and it says that 2 + 2 is 6. Can you repair it?">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/one-number/">
+<meta property="og:image" content="https://ambujone.github.io/frugl/one-number/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="628">
+<meta property="og:image:alt" content="A sum on squared paper in the dark: 2 + 2 = 6. Below it a line of digits where a glowing 2 stands under the 3.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b0a0d">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="modulepreload" href="adder.js">
+<link rel="modulepreload" href="model/add.js">
+<link rel="preload" href="model/add.wasm" as="fetch" crossorigin>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<main>
+<section id="stage" aria-labelledby="title">
+  <h1 id="title">Change one number in this AI.</h1>
+  <p id="lead">It learned to add. Drag the glowing 2 to the 3.</p>
+
+  <div id="sheet">
+    <div class="row carries" id="carries" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="row" id="first"><i></i><i></i><i></i><i></i><i></i><input inputmode="numeric" maxlength="3" autocomplete="off" aria-label="First number, 0 to 999"></div>
+    <div class="row" id="second"><i>+</i><i></i><i></i><i></i><i></i><input inputmode="numeric" maxlength="3" autocomplete="off" aria-label="Second number, 0 to 999"></div>
+    <div class="row" id="answer" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+  <p id="verdict">Tap a number to type your own sum.</p>
+
+  <div id="knob">
+    <div id="sixteen" role="radiogroup" aria-label="16 numbers. One of them was changed." hidden></div>
+    <div id="track">
+      <div id="digits" aria-hidden="true"></div>
+      <div id="bead" aria-hidden="true"></div>
+      <input id="slide" type="range" step="0.01" aria-label="A number of the AI">
+    </div>
+    <p id="value"></p>
+  </div>
+
+  <p id="story"></p>
+  <div id="score"><div id="dots" aria-hidden="true"></div><p id="right"></p></div>
+  <div class="buttons">
+    <button id="undo" type="button" hidden>Undo</button>
+    <button id="hint" type="button" hidden>Give me a hint</button>
+    <button id="next" class="main" type="button" hidden></button>
+  </div>
+  <p id="status" class="unseen" role="status"></p>
+  <noscript><p>This page needs JavaScript because the AI runs in your browser.</p></noscript>
+</section>
+
+<section id="inside" aria-labelledby="inside-title">
+  <h2 id="inside-title">This is the whole AI</h2>
+  <p>It is 1,746 numbers and one short program. Every light is one number. Pick any of them and move it with the slider.</p>
+  <div class="two">
+    <div id="map">
+      <p id="told">Pick a light and move it.</p>
+      <div id="free"><input id="any" type="range" min="-4" max="4" step="0.01" aria-label="The number that you picked"></div>
+      <p id="picked"></p>
+      <div class="buttons">
+        <button id="odd" type="button">Show me a strange one</button>
+        <button id="back" type="button" disabled>Undo</button>
+      </div>
+      <canvas id="cells" tabindex="0" role="application" aria-label="The 1,746 numbers of the AI. The arrow keys move to another number."></canvas>
+      <p class="small">The names are those of the program. Bright is far from 0. <span id="zeros"></span></p>
+    </div>
+    <div id="code">
+      <div id="run"><output id="writes" aria-hidden="true"></output><button id="play" type="button">Pause</button></div>
+      <pre id="program" tabindex="0" aria-label="The program"></pre>
+    </div>
+  </div>
+</section>
+
+<section id="own" aria-labelledby="own-title">
+  <h2 id="own-title">Build your own</h2>
+  <p>These lines teach an AI like this one on your computer. The last one asks it a sum. <span id="phone">Open this page on your computer to try it.</span></p>
+  <pre id="commands" tabindex="0" aria-label="The commands">brew install ambujone/tap/frugl
+git clone https://github.com/ambujone/frugl
+cd frugl/examples/add
+python3 add.py
+frugl train add.frugl --seed 20 --portable-gemm --save add.ck
+python3 add.py 347 586</pre>
+  <div class="buttons"><button id="copy" class="main" type="button">Copy the commands</button><a class="button" href="https://github.com/ambujone/frugl">frugl on GitHub</a></div>
+  <p class="small">frugl is a free programming language for training AI models on the computer that you have. <a href="../guide.md#install">Install it on Linux or Windows</a></p>
+</section>
+
+<section id="real" aria-labelledby="real-title">
+  <h2 id="real-title">What is real here?</h2>
+  <p>Every answer comes from the AI at that moment. Your browser runs all 100 sums again each time you move a number.</p>
+  <p>The AI got all 1,000,000 sums right that you can type here. It had practiced on 180,947 of them. Those showed the small carry too, as you write it on paper.</p>
+  <p>A sentence such as "It takes every 2 for a 3." only appears if it predicts at least 90 of the 100 answers. It also has to be true for 9 of 10 sums that it changes.</p>
+  <p>Nobody told the AI that 3 is more than 2. It only saw signs. But make the glowing number larger and it reads 1, 2, 3 and 4 in this order.</p>
+  <p>Training starts from random numbers and each start gives another AI. This one was picked from 27 because it is easy to read.</p>
+</section>
+</main>
+<script type="module" src="page.js"></script>
+</body>
+</html>
