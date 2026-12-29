@@ -144,6 +144,6 @@ and not
 It names the first element that is wrong and the place where the two formulas part.
 
 This check compares the kernels, before frugl writes them as C or CUDA. It covers the shapes above
-and no larger ones. 127 of the 144 shortcuts on frugl's list have a check of this or another kind
+and no larger ones. 128 of the 145 shortcuts on frugl's list have a check of this or another kind
 and 17 have tests on examples. [The list](../proofs/README.md) says what each check covers. [What
 frugl checks, tests and trusts](trust.md) has the rest.
