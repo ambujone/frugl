@@ -52,7 +52,7 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
     let tokenizer_config = tokenizer::config(&whole.head).map_err(err)?;
     let mut map = Vec::new();
     for (part, file) in whole.parts.iter().enumerate() {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let name = name(file);
         for t in tensors(&whole.head, &model.wants, part).map_err(err)? {
             map.push(format!("{}: {}", quote(&t.name), quote(&name)));
         }
@@ -70,7 +70,7 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
     let mut made = Vec::new();
     let write = |made: &mut Vec<PathBuf>| {
         for file in &whole.parts {
-            let to = dir.join(file.file_name().unwrap_or_default());
+            let to = dir.join(name(file));
             if to.exists() {
                 if same_file(file, &to) {
                     continue;
@@ -161,6 +161,17 @@ pub fn store_as_gguf(src: &str, dir: &Path) -> Result<Option<String>, String> {
         format!("  store     {store};")
     );
     Ok(Some(src.replacen(line, &new, 1)))
+}
+
+/// The name that `file` gets next to the program. Those of Ollama are named by
+/// their hash.
+fn name(file: &Path) -> String {
+    match file.extension() {
+        Some(e) if e.eq_ignore_ascii_case("gguf") => {
+            (file.file_name().unwrap_or_default().to_string_lossy()).into_owned()
+        }
+        _ => "model.gguf".into(),
+    }
 }
 
 /// How the values of `t` are in a GGUF file, or of each matrix that it is made of.

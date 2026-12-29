@@ -4,6 +4,7 @@ use crate::help::unknown_option;
 use crate::options::{base_model, count, parse_weights};
 use crate::train::unused;
 use crate::{dir_of, file_error, hub, job, list, shell_arg, tune};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -114,7 +115,7 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     program_name(out)?;
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
     let id = path;
-    let unpacked = match kind.eq_ignore_ascii_case("gguf") {
+    let unpacked = match kind.eq_ignore_ascii_case("gguf") || is_gguf(folder) {
         true => Some(from_gguf(folder, out)?),
         false => None,
     };
@@ -174,6 +175,9 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         }
         false => write(None)?,
     };
+    if unpacked.is_some() {
+        src = frugl_train::beside_gguf(&src);
+    }
     if whole {
         train_in_bf16(&mut src).map_err(|e| format!("{path}: {e}"))?;
     }
@@ -204,13 +208,21 @@ fn train_in_bf16(src: &mut String) -> Result<(), String> {
     tune::swap(src, "the program", SMALL, &lines)
 }
 
-/// Writes the model in the GGUF file `path` next to the program `out`, as the
-/// files that it trains from. Gives the path of its `config.json`.
+/// Whether the file `path` starts as a GGUF file does. Those of Ollama have no
+/// name that says so.
+fn is_gguf(path: &Path) -> bool {
+    let mut first = [0; 4];
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut first));
+    read.is_ok() && &first == b"GGUF"
+}
+
+/// Puts what the program `out` needs from the GGUF file `path` next to it, with
+/// a link to the file. Gives the path of the model's `config.json`.
 fn from_gguf(path: &Path, out: &Path) -> Result<String, String> {
     let dir = dir_of(out);
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, &e))?;
     println!(
-        "writing the model in {} to {}",
+        "reading {}. Its tokenizer and a link to it go to {}",
         path.display(),
         dir.display()
     );

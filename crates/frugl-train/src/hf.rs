@@ -1398,6 +1398,34 @@ fn comment(text: &str) -> String {
     out
 }
 
+/// The program `src` for a model that is a GGUF file in the program's directory:
+/// its header asks for no download.
+pub fn beside_gguf(src: &str) -> String {
+    let at = src
+        .find("// To fine-tune, download ")
+        .or_else(|| src.find("// To train with GRPO, download "));
+    let Some((head, rest)) = at.map(|at| src.split_at(at)) else {
+        return src.to_string();
+    };
+    let end = rest.find("\n//\n").map_or(rest.len(), |i| i + 1);
+    let (text, after) = rest.split_at(end);
+    let text = text.lines().map(|l| l.trim_start_matches("//").trim());
+    let text = text.collect::<Vec<_>>().join(" ");
+    let (what, _) = text.split_once(", download ").unwrap_or((&text, ""));
+    let todo = text
+        .split_once("to this directory")
+        .map_or("", |(_, todo)| todo);
+    let todo = todo
+        .trim_start_matches([' ', '.'])
+        .trim_start_matches("and ");
+    let todo = todo.replacen("Write ", "write ", 1);
+    let todo = todo.replace(
+        "the safetensors files of an index",
+        "the GGUF file in this directory",
+    );
+    format!("{head}{}{after}", comment(&format!("{what}, {todo}")))
+}
+
 fn program(c: &Config, o: &NewOptions) -> String {
     let heads = if c.kv_heads == c.heads {
         format!("{} heads", c.heads)

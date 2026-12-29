@@ -224,6 +224,11 @@ fn command(args: &[String]) -> Result<(), String> {
             return Err(format!("`{c}` needs {what}, see `frugl help {c}`"));
         }
     };
+    let found = match path.strip_prefix("ollama:") {
+        Some(name) if cmd == "new" => Some(export::ollama::file(name)?.display().to_string()),
+        _ => None,
+    };
+    let path = found.as_deref().unwrap_or(path);
     // A score of choices reads a model's directory or id too.
     let choices = cmd == "score" && args[2..].iter().any(|a| a == "--choices");
     let learns = cmd == "check" && learns::asked(&args[2..]);
