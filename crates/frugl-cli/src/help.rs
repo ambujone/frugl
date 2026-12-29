@@ -464,12 +464,14 @@ options for train:
                                With --backend cuda and no budget in either
                                place, a step that takes more than is free on
                                the GPU gets one, which the run prints
-  --host-memory SIZE           with --backend cuda, keep the frozen weights
-                               that wait for the GPU in SIZE of this
-                               computer's memory and read the others from
-                               its disk in each step. They take room in
-                               ~/.cache/frugl or $XDG_CACHE_HOME/frugl while
-                               it trains
+  --host-memory SIZE           read frozen weights from the disk in each
+                               step. With --backend c the whole run takes
+                               SIZE of memory, one part of each weight at a
+                               time. With --backend cuda the weights that
+                               wait for the GPU take SIZE of this computer's
+                               memory and the others stay on the disk. They
+                               take room in ~/.cache/frugl or
+                               $XDG_CACHE_HOME/frugl while it trains
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step.
                                Without it, training starts from the params

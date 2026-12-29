@@ -1681,9 +1681,26 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
             "--matmul needs --backend cuda".into(),
         ),
         (
-            &[tiny, "--host-memory", "8GiB"],
-            "--host-memory is for the weights that wait beside an NVIDIA GPU, so it needs \
+            &[tiny, "--backend", "c", "--host-memory", "none"],
+            "--host-memory needs a size such as 12GiB".into(),
+        ),
+        (
+            &[tiny, "--backend", "metal", "--host-memory", "8GiB"],
+            "--host-memory reads frozen weights from the disk, which needs --backend c or \
              --backend cuda"
+                .into(),
+        ),
+        (
+            &[
+                tiny,
+                "--backend",
+                "c",
+                "--host-memory",
+                "8GiB",
+                "--budget",
+                "1GiB",
+            ],
+            "with --backend c, --host-memory is the budget of the whole run, leave out --budget"
                 .into(),
         ),
         (
@@ -1696,7 +1713,7 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
                 "--host-memory",
                 "8GiB",
             ],
-            "--host-memory is for a run on one GPU, leave out --devices".into(),
+            "--host-memory is for a run on one device, leave out --devices".into(),
         ),
     ] {
         let out = frugl(&[&["plan"][..], args].concat());

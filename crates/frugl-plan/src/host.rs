@@ -30,8 +30,8 @@ use crate::live::{aligned, liveness};
 use crate::report::fmt_bytes;
 use frugl_ir::{CROSS, DType, Graph, Origin, Phase, QBLOCK};
 use frugl_sched::{
-    Access, BufKind, Buffer, BufferId, Fetch, Inst, Kernel, KernelBody, KernelProgram, LoopNest,
-    Pass, Rows, Table, Way, span, spans,
+    Access, BufKind, Buffer, BufferId, DiskPart, Fetch, Inst, Kernel, KernelBody, KernelProgram,
+    LoopNest, Pass, Rows, Table, Way, most_in_memory, parts_on_disk, span, spans,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -87,6 +87,28 @@ pub(crate) const GPU: f64 = 8e12;
 pub(crate) const VALUES: &str = "kept values";
 
 impl Hosted {
+    /// What lies on the disk in the step `p` for the CPU, whose kernels read
+    /// it there.
+    pub(crate) fn read_in_place(p: &KernelProgram) -> Hosted {
+        let bytes = |x: &DiskPart| p.buffer(x.buf).dtype.bytes(x.elems.len());
+        let parts = parts_on_disk(p);
+        let disk = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
+        Hosted {
+            names: waiting(p).names,
+            bytes: disk,
+            frozen: disk,
+            values: 0,
+            on_disk: waiting(p).disk,
+            disk,
+            read: parts.iter().map(bytes).sum(),
+            staged: most_in_memory(&parts, bytes),
+            copied: 0,
+            back: 0,
+            whole: 0,
+            waits: 0.0,
+        }
+    }
+
     pub(crate) fn of(p: &KernelProgram) -> Hosted {
         let sum = |way: Way| -> u64 {
             let copies = p.kernels.iter().filter_map(|k| copied(k));
@@ -155,6 +177,18 @@ impl Hosted {
 
 impl fmt::Display for Hosted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.copied == 0 && self.disk == self.bytes {
+            return write!(
+                f,
+                "frozen weights on the disk: {} of {}\n  {} read from it per step. At 1 GB/s that \
+                 takes {:.1} s\n  {} of the computer's memory for the parts in use",
+                fmt_bytes(self.disk),
+                self.names.join(", "),
+                fmt_bytes(self.read),
+                self.read as f64 / DISK,
+                fmt_bytes(self.staged)
+            );
+        }
         let rest = self.bytes - self.frozen - self.values;
         if self.values > 0 {
             writeln!(
@@ -271,6 +305,15 @@ fn from_disk(p: &KernelProgram, k: &Kernel) -> Option<BufferId> {
         }
         _ => None,
     }
+}
+
+/// Lets the params `names` of the step `p` for the CPU lie on the disk, where
+/// its kernels read them.
+pub(crate) fn read_in_place(p: &mut KernelProgram, names: &[String]) {
+    p.host = may_wait(p);
+    p.host
+        .retain(|&b| names.contains(&p.buffers[b.index()].name));
+    p.disk = p.host.len();
 }
 
 /// Lets the params `names` of those in host memory lie on the disk.

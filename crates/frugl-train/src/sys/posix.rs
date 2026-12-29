@@ -32,7 +32,7 @@ unsafe extern "C" {
         off: i64,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
@@ -111,7 +111,6 @@ pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, dir: &Path) -> std::io::Re
     let mut new = std::fs::OpenOptions::new();
     let file = new.read(true).write(true).create_new(true).open(&path)?;
     std::fs::remove_file(&path)?;
-    file.set_len(bytes as u64)?;
     // A full disk would end the process at a write to the mapping.
     #[cfg(target_os = "linux")]
     {
@@ -124,6 +123,37 @@ pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, dir: &Path) -> std::io::Re
             e => return Err(Error::from_raw_os_error(e)),
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        /// `fstore_t` of fcntl.h.
+        #[repr(C)]
+        struct Store {
+            flags: u32,
+            from: c_int,
+            offset: i64,
+            length: i64,
+            allocated: i64,
+        }
+        const F_PREALLOCATE: c_int = 42;
+        // All of it or nothing, after the end of the file.
+        const F_ALLOCATEALL: u32 = 4;
+        const F_PEOFPOSMODE: c_int = 3;
+        unsafe extern "C" {
+            fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        }
+        let mut all = Store {
+            flags: F_ALLOCATEALL,
+            from: F_PEOFPOSMODE,
+            offset: 0,
+            length: bytes as i64,
+            allocated: 0,
+        };
+        // SAFETY: the file is open and `all` lives through the call.
+        if unsafe { fcntl(file.as_raw_fd(), F_PREALLOCATE, &raw mut all) } == -1 {
+            return Err(Error::last_os_error());
+        }
+    }
+    file.set_len(bytes as u64)?;
     // SAFETY: the caller gives pages that nothing refers to, so the file
     // replaces no other memory. The mapping keeps the file open.
     let at = unsafe {
@@ -158,7 +188,7 @@ pub unsafe fn write_out(ptr: *mut u8, bytes: usize) -> std::io::Result<()> {
     if unsafe { msync(ptr.cast(), bytes, MS_SYNC) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         const MADV_DONTNEED: c_int = 4;
         // SAFETY: the file has the values of these pages.

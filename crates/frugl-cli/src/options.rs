@@ -700,16 +700,26 @@ pub fn count(name: &str, v: Option<&String>) -> Result<usize, String> {
         .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
 }
 
-/// The value of `--host-memory`, for a run on `devices` GPUs, if `cuda`.
-pub fn host_memory(size: Option<u64>, cuda: bool, devices: usize) -> Result<Option<u64>, String> {
+/// The value of `--host-memory`, for a run on `devices` GPUs with `device`. On a
+/// CPU it is the `budget` too.
+pub fn host_memory(
+    size: Option<u64>,
+    device: Device,
+    devices: usize,
+    budget: &mut Option<Option<u64>>,
+) -> Result<Option<u64>, String> {
     match size {
-        Some(_) if !cuda => Err(
-            "--host-memory is for the weights that wait beside an NVIDIA \
-                                 GPU, so it needs --backend cuda"
+        Some(_) if !matches!(device, Device::Cpu | Device::Cuda) => Err(HOST_MEMORY_NEEDS.into()),
+        Some(_) if devices > 1 => {
+            Err("--host-memory is for a run on one device, leave out --devices".into())
+        }
+        Some(_) if device == Device::Cpu && budget.is_some() => Err(
+            "with --backend c, --host-memory is the budget of the whole run, leave out --budget"
                 .into(),
         ),
-        Some(_) if devices > 1 => {
-            Err("--host-memory is for a run on one GPU, leave out --devices".into())
+        Some(_) if device == Device::Cpu => {
+            *budget = Some(size);
+            Ok(size)
         }
         size => Ok(size),
     }
@@ -728,6 +738,11 @@ pub fn passes_through(most: Option<u64>, fit: &frugl_plan::Fit) -> Option<String
     })
 }
 
+/// The size after `--host-memory`.
+pub fn parse_host_memory(name: &str, v: Option<&String>) -> Result<u64, String> {
+    parse_budget(name, v)?.ok_or_else(|| format!("{name} needs a size such as 12GiB"))
+}
+
 /// Reads the value of option `name`: a size such as `1.5GiB`, `800 MiB` or `2GB`,
 /// a byte count such as `594304` or `none`.
 pub fn parse_budget(name: &str, v: Option<&String>) -> Result<Option<u64>, String> {
@@ -741,6 +756,9 @@ pub fn parse_budget(name: &str, v: Option<&String>) -> Result<Option<u64>, Strin
     }
     Ok(budget)
 }
+
+pub const HOST_MEMORY_NEEDS: &str =
+    "--host-memory reads frozen weights from the disk, which needs --backend c or --backend cuda";
 
 pub const MATMUL_NEEDS_CUDA: &str = "--matmul needs --backend cuda";
 

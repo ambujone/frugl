@@ -6008,13 +6008,18 @@ impl<'a> Model<'a> {
     /// keeps little of the model in host memory: to the GPU or to the disk.
     /// `None` if the arena keeps it.
     fn leaves(&self, i: usize) -> Option<Leaves> {
-        let take = self.take?;
+        if self.take.is_none() && self.arena.disk_at.is_none() {
+            return None;
+        }
         let at = self.bytes(i).as_ptr() as usize - self.arena.ptr as usize;
-        let to_disk = self.arena.disk_at.is_some_and(|disk| at >= disk);
+        let to_gpu = match self.arena.disk_at {
+            Some(disk) if at >= disk => None,
+            _ => Some((self.take?, i as c_int)),
+        };
         Some(Leaves {
             arena: Rc::clone(&self.arena),
             at,
-            to_gpu: (!to_disk).then_some((take, i as c_int)),
+            to_gpu,
         })
     }
 
@@ -6572,6 +6577,13 @@ impl Arena {
         p: &KernelProgram,
         disk_at: Option<usize>,
     ) -> Result<Arena, String> {
+        if device == Device::Cpu
+            && let Some(at) = disk_at
+        {
+            let mut arena = Arena::mapped(bytes, true)?;
+            arena.lay_on_disk(at)?;
+            return Ok(arena);
+        }
         if !matches!(device, Device::Cuda | Device::CudaEmulated) || p.host.is_empty() {
             return Arena::new(bytes);
         }
