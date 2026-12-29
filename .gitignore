@@ -29,3 +29,4 @@ __pycache__
 /examples/europe/*.safetensors
 /chess-ai
 /examples/circuits/*.safetensors
+/examples/circuits/.*.lock
