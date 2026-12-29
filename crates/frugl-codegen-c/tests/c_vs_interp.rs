@@ -3048,6 +3048,63 @@ fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `nvcc` reads `frugl_rt.h` once for the host and once for the GPU, both with
+/// `__CUDACC__`. The host code draws the same weights and has the same `exp`,
+/// `log`, `sin`, `cos` and `pow` as a build without CUDA. This needs no `nvcc`.
+#[test]
+fn the_host_code_of_nvcc_has_the_same_functions() {
+    if !have_cc() {
+        eprintln!("nvcc host code: skipped, no `cc` found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-nvcc", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("draws.c"), DRAWS_C).unwrap();
+    let missing = "-Werror=implicit-function-declaration";
+    run(Command::new(frugl_codegen_c::CC)
+        .current_dir(&dir)
+        .args(["-std=c99", "-fsyntax-only", missing, "-DFRUGL_NO_THREADS"])
+        .args(["-DFRUGL_GEMM_PORTABLE", "-D__CUDACC__"])
+        .args(["-D__CUDA_ARCH__=800", "draws.c"]));
+    let draws = |more: &[&str], exe: &str| {
+        let flags = [
+            &[missing, "-ffp-contract=off", "-DFRUGL_NO_THREADS"][..],
+            more,
+        ]
+        .concat();
+        build_model(&dir, &flags, &["draws.c"], exe, &GemmLib::Portable);
+        let out = Command::new(dir.join(exe)).output().unwrap();
+        assert!(out.status.success(), "{exe}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let plain = draws(&[], "plain");
+    assert_eq!(plain.lines().count(), 1000);
+    assert_eq!(draws(&["-D__CUDACC__"], "nvcc"), plain);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Prints the bits of 1000 normal random numbers and of each function there.
+const DRAWS_C: &str = r#"
+#include "frugl_rt.h"
+
+int main(void)
+{
+    frugl_rng r = frugl_rng_seed(7);
+    int i;
+    for (i = 0; i < 1000; i++) {
+        double d = frugl_rng_normal(&r);
+        float x = (float)d * 20.0f;
+        uint64_t u;
+        memcpy(&u, &d, 8);
+        printf("%llx %x %x %x %x %x\n", (unsigned long long)u, (unsigned)frugl_bits(frugl_expf(x)),
+               (unsigned)frugl_bits(frugl_logf(fabsf(x))), (unsigned)frugl_bits(frugl_sinf(x)),
+               (unsigned)frugl_bits(frugl_cosf(x)), (unsigned)frugl_bits(frugl_powf(fabsf(x), 0.3f)));
+    }
+    return 0;
+}
+"#;
+
 /// `exp` gives the interpreter's bits with the flags of a step: on NaN,
 /// infinities, zeros, the ends of its range, where the result overflows or
 /// becomes subnormal, on random bit patterns and on values spread over the

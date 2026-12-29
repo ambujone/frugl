@@ -346,14 +346,11 @@ FRUGL_FN float frugl_float(uint32_t u)
  * every processor and system: those of the C library differ in the last bit
  * from one to the next. They use only sums, products and quotients, which
  * round the same everywhere. The interpreter runs the same operations in the
- * same order. Code compiled for CUDA keeps the functions of its library and is
- * compared within a tolerance. */
-#if defined(__CUDACC__)
-#define frugl_expf expf
-#define frugl_logf logf
-#define frugl_sinf sinf
-#define frugl_cosf cosf
-#else
+ * same order. A kernel on an NVIDIA GPU calls the functions of CUDA and is
+ * compared within a tolerance. For it the compiler sets __CUDA_ARCH__. The
+ * host code that nvcc compiles from the same file, such as the draws of the
+ * first weights, has the functions below. */
+
 /* exp(x). Every result is within 1.03 ulp of the true value. That was
  * measured over all 2^32 inputs. There is no call in it and nothing that a
  * compiler has to turn into a branch, so a loop of it becomes vector code,
@@ -367,6 +364,9 @@ FRUGL_FN float frugl_float(uint32_t u)
  * takes a NaN out of the arithmetic, which the last line puts back. */
 FRUGL_FN float frugl_expf(float x)
 {
+#if defined(__CUDA_ARCH__)
+    return expf(x);
+#else
     float z = x > -104.0f ? x : -104.0f;
     float t, r, q, kf;
     int32_t k;
@@ -387,9 +387,11 @@ FRUGL_FN float frugl_expf(float x)
     q = q * frugl_float((uint32_t)(k / 2 + 127) << 23);
     q = q * frugl_float((uint32_t)(k - k / 2 + 127) << 23);
     return q + (x == x ? 0.0f : x);
+#endif
 }
 
 #if !defined(FRUGL_CHIP) /* frugl build refuses these for a chip */
+#if !defined(FRUGL_KERNELS_ONLY)
 /* The next ones compute in double precision and round once, so nearly every
  * result is the float closest to the true value. The polynomials are Taylor
  * series cut where the next term is below the rounding. frugl_ir::math has
@@ -484,26 +486,42 @@ FRUGL_FN double frugl_sin(double x, int q)
     s = n & 1 ? c : s;
     return n & 2 ? -s : s;
 }
+#endif
 
 FRUGL_FN float frugl_logf(float x)
 {
+#if defined(__CUDA_ARCH__)
+    return logf(x);
+#else
     return (float)frugl_log(x);
+#endif
 }
 
 FRUGL_FN float frugl_sinf(float x)
 {
+#if defined(__CUDA_ARCH__)
+    return sinf(x);
+#else
     return (float)frugl_sin(x, 0);
+#endif
 }
 
 FRUGL_FN float frugl_cosf(float x)
 {
+#if defined(__CUDA_ARCH__)
+    return cosf(x);
+#else
     return (float)frugl_sin(x, 1);
+#endif
 }
 
 /* x to the power y with the special cases of powf: e^(y * ln(|x|)), which is
  * s + s * p where s is a power of 2 and p is e^r - 1 with |r| <= 0.35. */
 FRUGL_FN float frugl_power(float x, float y)
 {
+#if defined(__CUDA_ARCH__)
+    return powf(x, y);
+#else
     int whole = truncf(y) == y, odd = whole && truncf(y * 0.5f) != y * 0.5f;
     double z = (double)y * frugl_log(fabsf(x)), t, r, s, p = 1.0 / 39916800.0;
     z = z < -104.0 ? -104.0 : z > 89.0 ? 89.0 : z;
@@ -524,8 +542,8 @@ FRUGL_FN float frugl_power(float x, float y)
     p = signbit(x) && odd ? -p : p;
     p = x < 0.0f && x != -INFINITY && !whole ? (double)NAN : p;
     return x == 1.0f || y == 0.0f ? 1.0f : x != x || y != y ? NAN : (float)p;
-}
 #endif
+}
 #endif
 
 /* The IR's pow, with the bits of the interpreter: x * x for an exponent of 2,
@@ -542,8 +560,6 @@ FRUGL_FN float frugl_powf(float x, float y)
         return 1.0f / x;
 #if defined(FRUGL_CHIP)
     return NAN; /* frugl build refuses every other power */
-#elif defined(__CUDACC__)
-    return powf(x, y);
 #else
     return frugl_power(x, y);
 #endif
