@@ -1,7 +1,9 @@
 name: numbers
 
 # Pages repeat the same measured numbers. This checks them against
-# bench/numbers.json. A change of only code cannot break it.
+# bench/numbers.json. It also checks that the notebooks are what
+# notebooks/build.py writes and that no page, example or notebook tells a reader
+# to download one old release of frugl. A change of only code cannot break it.
 on:
   push:
     branches: [main]
@@ -9,6 +11,9 @@ on:
       - "assets/**"
       - "bench/numbers.json"
       - "docs/**"
+      - "examples/**"
+      - "notebooks/**"
+      - "spaces/**"
       - "**.md"
       - "scripts/numbers.py"
       - ".github/workflows/numbers.yml"
@@ -24,3 +29,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 scripts/numbers.py --check
+      - run: python3 notebooks/build.py --check

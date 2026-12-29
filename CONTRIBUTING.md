@@ -166,6 +166,10 @@ Measured speed and memory numbers that several pages repeat are in
 the pages and the file agree. If you change the words around such a number,
 change them in the entry too.
 
+The notebooks come from `notebooks/build.py`. Edit that file and run
+`python3 notebooks/build.py`. They get the newest release of frugl. CI fails if a
+page, an example or a notebook downloads one fixed release.
+
 ## Where things live
 
 | Crate | What it does |
