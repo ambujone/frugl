@@ -45,6 +45,7 @@ Give a model of 35 billion parameters long documents on one 16 GB NVIDIA GPU, te
 - Your model keeps a minus zero that `decay_solve` gives on a GPU. It became a plain zero there.
 - Put a model of your own table in a web page: `frugl build --target web` now takes programs that read columns and `predict()` in the page gives what `frugl predict` writes. The wine example takes about 30 KB. [How to](docs/guide.md#a-model-that-learns-in-your-web-page).
 - Write quantum circuits with 22% fewer CNOT gates than Steiner-Gauss of PyZX on a line of 8 qubits: train a model of 1.9 MB on one processor core and it guides the search. [Try it on your own matrix](examples/circuits/README.md).
+- Open a [free notebook](README.md#free-notebooks) and you train with the newest frugl: each one now takes the newest release and its examples in place of 0.5.7.
 
 ## 0.5.15 (2026-12-28)
 
