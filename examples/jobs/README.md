@@ -88,12 +88,11 @@ Get frugl and these examples:
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl
-F=frugl-v0.5.7-x86_64-unknown-linux-gnu
-curl -fsSLO https://github.com/ambujone/frugl/releases/download/v0.5.7/$F.tar.gz
-curl -fsSLO https://github.com/ambujone/frugl/releases/download/v0.5.7/SHA256SUMS
+curl -fsSLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fsSLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf $F.tar.gz
-export PATH=$PWD/$F:$PATH
+tar -xzf frugl-linux-x86_64.tar.gz
+export PATH=$PWD/frugl-linux-x86_64:$PATH
 python3 -m venv env
 . env/bin/activate
 pip install duckdb==1.4.2 tokenizers==0.22.1
@@ -129,7 +128,7 @@ the model, asks it again and prints the scores. There `instructions` is the
 task in words, `notes` or `examples` is the best prompt and `taught` is after
 training. The settings of each job are in [jobs.json](jobs.json).
 
-The run above used CUDA 13.0. It also saved the model every 300 steps and went
+The run above used frugl 0.5.7 and CUDA 13.0. It also saved the model every 300 steps and went
 on from the save while `run.py` trains in one go. So a few answers may differ
 and more of them on another GPU or another CUDA version.
 

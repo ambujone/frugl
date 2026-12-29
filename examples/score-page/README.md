@@ -7,7 +7,7 @@ The page is one small file that opens on a phone. It loads nothing and sends not
 Add `--page report.html` when you score an AI that you made with `frugl new --job`:
 
 ```sh
-frugl score tickets/job.frugl --load tickets/learned.safetensors --tokenizer tickets/tokenizer.json --page report.html
+frugl score tickets --page report.html
 ```
 
 ## Try it with three jobs

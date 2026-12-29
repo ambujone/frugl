@@ -45,7 +45,7 @@ total.
 
 ## Run it yourself
 
-You need Python 3 and a frugl newer than 0.5.13. A C compiler makes it faster. From this directory:
+You need Python 3 and frugl. A C compiler makes it faster. From this directory:
 
 ```sh
 pip install pyarrow tokenizers==0.22.1 scikit-learn
@@ -58,11 +58,8 @@ The other tables are in `data/`. This teaches the model and scores it:
 
 ```sh
 frugl new data/messages-300-1.csv --job labels --steps 400 -o runs/messages
-frugl train runs/messages/job.frugl --tokenizer runs/messages/tokenizer.json \
-  --save runs/messages/learned.safetensors --seed 1
-frugl score runs/messages/job.frugl --load runs/messages/learned.safetensors \
-  --tokenizer runs/messages/tokenizer.json --test data/messages-300-1.test.jsonl \
-  -o runs/messages/answers.jsonl
+frugl train runs/messages --seed 1
+frugl score runs/messages --test data/messages-300-1.test.jsonl -o runs/messages/answers.jsonl
 python3 rules.py messages-300-1 runs/messages/answers.jsonl
 ```
 

@@ -71,7 +71,7 @@ Write this in place of the `loss` line and train:
 ```
 
 ```
-frugl train my-loss/job.frugl --tokenizer my-loss/tokenizer.json --save my-loss/learned.safetensors
+frugl train my-loss
 ```
 
 ## Losses to start from

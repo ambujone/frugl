@@ -6822,10 +6822,7 @@ fn the_examples_take_any_name_and_leave_bad_files_to_frugl() {
     assert!(!out.status.success() && e.contains("is in UTF-16"), "{e}");
     assert!(!e.contains("Traceback"), "{e}");
     for (script, want) in [
-        (
-            "requests",
-            "frugl chat my\\ mail-ai/job.frugl --load my\\ mail-ai/",
-        ),
+        ("requests", "frugl chat my\\ mail-ai --temperature 0\n"),
         ("redact", "--ai my\\ mail-ai letter.txt\n"),
     ] {
         let text = String::from_utf8(run(script, &dir.join("bin/frugl")).stdout).unwrap();
