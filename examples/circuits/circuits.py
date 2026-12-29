@@ -333,7 +333,9 @@ def steiner(A):
     y = CNOT_tracker(N)
     steiner_gauss(Mat2([[bits[q[i]][q[j]] for j in range(N)] for i in range(N)]), arch, full_reduce=True, y=y)
     gates = [(q[g.control], q[g.target]) for g in y.gates]
-    gates = next(g for g in (gates, gates[::-1]) if np.array_equal(simulate(g), A))
+    if not np.array_equal(simulate(gates), A):
+        gates = gates[::-1]
+    assert np.array_equal(simulate(gates), A), "PyZX gave a wrong circuit"
     return gates
 
 

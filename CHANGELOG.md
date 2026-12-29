@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Open a [free notebook](README.md#free-notebooks) and you train with the newest frugl: each one now takes the newest release and its examples in place of 0.5.7.
+- Write quantum circuits with 4 to 5% fewer gates than IBM's Qiskit AI at its best of 10,000 tries on four of IBM's 8-qubit layouts: `python3 examples/circuits/circuits.py 8qJ` and three more. [Compare them yourself](examples/circuits/README.md) or [get the four models](https://huggingface.co/ambuj1/cnot-circuits-ibm-layouts-frugl).
 
 ## 0.5.16 (2026-12-29)
 
