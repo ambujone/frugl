@@ -122,8 +122,8 @@ jobs:
       - id: plan
         run: python3 scripts/ci-plan.py | tee -a "$GITHUB_OUTPUT"
 
-  # After a merge: did the pull request pass all tests of Linux on exactly these
-  # files?
+  # After a merge: did the pull request pass the tests of Linux that reach its change
+  # on exactly these files? linux-arm and Windows run the others now.
   tested:
     if: github.event_name == 'push' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
