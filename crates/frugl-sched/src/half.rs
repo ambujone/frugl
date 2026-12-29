@@ -88,7 +88,8 @@ pub(crate) fn halve(p: &mut KernelProgram, least: usize) {
             KernelBody::Loop(_)
             | KernelBody::Conv(_)
             | KernelBody::Fetch(_)
-            | KernelBody::Attention(_) => None,
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => None,
         })
         .collect();
     let mut made: Vec<(Place, Half)> = Vec::new();
@@ -203,7 +204,8 @@ impl Halver {
                 KernelBody::Loop(_)
                 | KernelBody::Conv(_)
                 | KernelBody::Fetch(_)
-                | KernelBody::Attention(_) => false,
+                | KernelBody::Attention(_)
+                | KernelBody::Masked(_) => false,
             });
         }
         // Whether a GEMM can read a param depends on the GEMMs before it
@@ -370,7 +372,8 @@ impl Halver {
             KernelBody::Gemm(_)
             | KernelBody::Conv(_)
             | KernelBody::Fetch(_)
-            | KernelBody::Attention(_) => false,
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => false,
         });
         let Buffer { name, elems, .. } = p.buffer(b).clone();
         let halves = |r: &usize| self.large[*r] && self.operands[b.index()].contains(r);
@@ -555,7 +558,8 @@ fn stores(p: &mut KernelProgram, k: usize) -> impl Iterator<Item = &mut Store> {
         KernelBody::Gemm(_)
         | KernelBody::Conv(_)
         | KernelBody::Fetch(_)
-        | KernelBody::Attention(_) => &mut [],
+        | KernelBody::Attention(_)
+        | KernelBody::Masked(_) => &mut [],
     };
     passes.iter_mut().flat_map(|pass| &mut pass.stores)
 }

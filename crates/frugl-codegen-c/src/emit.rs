@@ -305,7 +305,10 @@ impl<'a> Model<'a> {
                 (g.batch > 1 && enough).then_some(g.batch)
             }
             // It splits its own work.
-            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => None,
+            KernelBody::Conv(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => None,
         }
     }
 
@@ -841,7 +844,7 @@ impl<'a> Model<'a> {
                 self.gemm(w, &mut at, g, rows.is_some(), pool);
                 writeln!(w, "}}\n").unwrap();
             }
-            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
                 unreachable!("only a step for CUDA has these")
             }
             KernelBody::Conv(c) => {

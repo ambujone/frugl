@@ -352,7 +352,7 @@ impl Ready {
                 };
                 Ready::Conv(Box::new(c.clone()), [a, b, room], at(c.out))
             }
-            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
                 unreachable!("only a step for CUDA has these")
             }
         }

@@ -264,6 +264,10 @@ pub fn binary(b: BinaryOp, x: Sym, y: Sym) -> Sym {
     if matches!(b, Eq | Ne) && x > y {
         return binary(b, y, x);
     }
+    // Nothing is below it, in any order of the numbers.
+    if real() && b == Max && x == konst(f64::NEG_INFINITY) {
+        return y;
+    }
     if finite() {
         let infinite = |s: Sym| value(s).is_some_and(f64::is_infinite);
         let low = konst(f64::NEG_INFINITY);
@@ -287,7 +291,9 @@ pub fn binary(b: BinaryOp, x: Sym, y: Sym) -> Sym {
 
 pub fn unary(u: UnaryOp, x: Sym) -> Sym {
     use UnaryOp::*;
-    let folded = fold1(x, |x| unary_f32(u, x));
+    // A sign rounds nothing.
+    let sign = value(x).filter(|_| u == Neg).map(|v| konst(-v));
+    let folded = sign.or_else(|| fold1(x, |x| unary_f32(u, x)));
     if let Some(s) = folded {
         return s;
     }

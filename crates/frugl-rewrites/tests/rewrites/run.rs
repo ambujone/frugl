@@ -11,7 +11,7 @@ use frugl_interp::{Float, Tensor, compute};
 use frugl_ir::{DType, Graph, Leaf, Op, ParamSource, Persistent, ReduceOp, TensorType};
 use frugl_sched::{
     Access, Arena, Attention, BufKind, BufferId, Conv, ConvOf, Fetch, Gemm, Inst, Kernel,
-    KernelBody, KernelProgram, Layout, Limit, LoopNest, Matrix, Pass, Way,
+    KernelBody, KernelProgram, Layout, Limit, LoopNest, Masked, Matrix, Part, Pass, SIDE, Way,
 };
 use std::collections::HashMap;
 
@@ -355,6 +355,7 @@ impl<'a> Machine<'a> {
             KernelBody::Conv(c) => self.conv(c),
             KernelBody::Fetch(f) => self.fetch(f),
             KernelBody::Attention(a) => self.attention(a),
+            KernelBody::Masked(a) => self.masked(a),
         }
     }
 
@@ -654,6 +655,112 @@ impl<'a> Machine<'a> {
                 let e = a.c.offset + p * a.c.batch_stride + i * a.c.ld + j;
                 self.write(a.c.buf, e as isize, sum)?;
             }
+        }
+        Ok(())
+    }
+
+    /// One of the kernels of an attention by tiles. A formula has no `exp`
+    /// of a difference, so a kernel that computes the weights again from the
+    /// logs takes the softmax and checks that the logs are of its scores.
+    fn masked(&mut self, a: &Masked) -> Result<(), String> {
+        let all = |n: usize, f: &mut dyn FnMut(usize) -> Result<Sym, String>| {
+            (0..n).map(f).collect::<Result<Vec<Sym>, String>>()
+        };
+        let dot =
+            |x: &[Sym], y: &[Sym]| (x.iter().zip(y)).fold(Sym::ZERO, |sum, (&x, &y)| sum + x * y);
+        let loops: Vec<usize> = a.batches.iter().map(|b| b.0).collect();
+        for (p, at) in each(&loops).enumerate() {
+            let which = at.iter().zip(&a.batches).map(|(i, b)| i * b.1).sum();
+            let r = &a.reads;
+            let mut k = Vec::new();
+            let mut v = Vec::new();
+            for key in 0..a.keys {
+                k.push(all(a.k, &mut |j| self.matrix(&r[3], p, key, j))?);
+                v.push(all(a.n, &mut |j| self.matrix(&r[4], p, key, j))?);
+            }
+            let mut keys = vec![vec![Sym::ZERO; a.k]; a.keys];
+            let mut values = vec![vec![Sym::ZERO; a.n]; a.keys];
+            for i in 0..a.m {
+                let q = all(a.k, &mut |j| self.matrix(&r[2], p, i, j))?;
+                let scores = all(a.keys, &mut |key| {
+                    let tile = self.matrix(&r[1], which, i / SIDE, key / SIDE)?;
+                    if value(tile).ok_or("a tile that nobody knows")? == 0.0 {
+                        return Ok(-Sym::INFINITY);
+                    }
+                    let e = r[0].offset + which * r[0].batch_stride + i * r[0].ld + key;
+                    let score = dot(&q, &k[key]) * konst(a.scale as f64);
+                    Ok(select(
+                        self.read(r[0].buf, e as isize)?,
+                        score,
+                        -Sym::INFINITY,
+                    ))
+                })?;
+                let log = (scores.iter())
+                    .fold(Sym::ZERO, |sum, &s| sum + Float::exp(s))
+                    .ln();
+                let ty = TensorType::new(DType::F32, [a.keys]);
+                let weights = compute(&Op::Softmax, &[&Tensor::new([a.keys], scores)], &ty)?.data;
+                let column = |of: &[Vec<Sym>], j| of.iter().map(|x| x[j]).collect::<Vec<_>>();
+                if a.part == Part::Values {
+                    let o = (0..a.n).map(|j| dot(&weights, &column(&v, j))).collect();
+                    self.put(&a.writes[0], p, i, o)?;
+                    self.put(&a.writes[1], p, i, vec![log])?;
+                    continue;
+                }
+                if self.matrix(&r[5], p, i, 0)? != log {
+                    return Err("the logs are of other scores".into());
+                }
+                let g = all(a.n, &mut |j| self.matrix(&r[7], p, i, j))?;
+                let mean = match a.part {
+                    Part::Queries => {
+                        let o = all(a.n, &mut |j| self.matrix(&r[6], p, i, j))?;
+                        dot(&g, &o)
+                    }
+                    _ => self.matrix(&r[6], p, i, 0)?,
+                };
+                let slopes: Vec<Sym> = (weights.iter().zip(&v))
+                    .map(|(&w, v)| w * (dot(&g, v) - mean) * konst(a.scale as f64))
+                    .collect();
+                if a.part == Part::Queries {
+                    let dq = (0..a.k).map(|j| dot(&slopes, &column(&k, j))).collect();
+                    self.put(&a.writes[0], p, i, dq)?;
+                    // The scale of the gradient in f16.
+                    self.put(&a.writes[1], p, i, vec![mean, konst(1.0)])?;
+                    continue;
+                }
+                for key in 0..a.keys {
+                    for (sum, &q) in keys[key].iter_mut().zip(&q) {
+                        *sum = *sum + slopes[key] * q;
+                    }
+                    for (sum, &g) in values[key].iter_mut().zip(&g) {
+                        *sum = *sum + weights[key] * g;
+                    }
+                }
+            }
+            if a.part == Part::Keys {
+                for (key, (dk, dv)) in keys.into_iter().zip(values).enumerate() {
+                    self.put(&a.writes[0], p, key, dk)?;
+                    self.put(&a.writes[1], p, key, dv)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes a row of a matrix or adds it to what is there.
+    fn put(
+        &mut self,
+        (m, adds): &(Matrix, bool),
+        p: usize,
+        row: usize,
+        of: Vec<Sym>,
+    ) -> Result<(), String> {
+        for (j, mut x) in of.into_iter().enumerate() {
+            if *adds {
+                x = self.matrix(m, p, row, j)? + x;
+            }
+            let e = m.offset + p * m.batch_stride + row * m.ld + j;
+            self.write(m.buf, e as isize, x)?;
         }
         Ok(())
     }

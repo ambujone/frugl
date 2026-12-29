@@ -128,7 +128,10 @@ fn large(p: &KernelProgram) -> (Lives, Vec<(usize, bool)>) {
         let one = match &k.body {
             KernelBody::Gemm(g) => g.batch == 1,
             KernelBody::Loop(l) => !l.parallel,
-            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => true,
+            KernelBody::Conv(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => true,
         };
         // An update writes its param in place, which its parts would not.
         let one = one || k.origin.phase == Phase::Update;
@@ -247,7 +250,10 @@ impl<'p> Between<'p> {
                         .all(|a| apart(a.buf, Reach::of(a, &own, &dims)))
                 })
             }),
-            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => false,
+            KernelBody::Conv(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => false,
         })
     }
 }
@@ -257,7 +263,10 @@ fn iterations(k: &Kernel) -> Option<usize> {
     match &k.body {
         KernelBody::Gemm(g) => Some(g.batch),
         KernelBody::Loop(l) => Some(extents(l).iter().product()),
-        KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => None,
+        KernelBody::Conv(_)
+        | KernelBody::Fetch(_)
+        | KernelBody::Attention(_)
+        | KernelBody::Masked(_) => None,
     }
 }
 
@@ -300,7 +309,10 @@ impl Run {
                     }
                 }
             }
-            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+            KernelBody::Conv(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => {
                 unreachable!("neither is split")
             }
         }

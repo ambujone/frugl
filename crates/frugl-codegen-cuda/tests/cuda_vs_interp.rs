@@ -35,7 +35,7 @@ use frugl_ir::{DType, Graph, Phase, text};
 use frugl_plan::{cache_tables, prepare, prepare_waiting};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
-    Limit, LoopNest, Matrix, Pass, Reg, Store, Target, Way, schedule_for,
+    Limit, LoopNest, Matrix, Part, Pass, Reg, Store, Target, Way, schedule_for,
 };
 use run::{compare, interpret, scalar, sums_are_exact};
 use std::collections::HashSet;
@@ -1673,6 +1673,74 @@ fn a_prompt_runs_its_attention_as_one_kernel() {
         let gemm = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Gemm(_));
         assert!(!p.kernels.iter().any(gemm), "{name}");
         check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
+    }
+}
+
+/// A step that trains two attentions with masks of their own, which share
+/// keys and values, runs each as one kernel forward and two backward. Its
+/// loss and its new weights are those of the interpreter, which computes
+/// every pair, up to what f16 rounds.
+#[test]
+fn masked_attention_learns_by_tiles() {
+    let case = |(name, t, k, n)| {
+        let g = text::parse(&prompt::masked(t, k, n)).unwrap();
+        g.validate().unwrap();
+        let step = build_step(&g, "loss", Optimizer::Sgd).unwrap();
+        let (p, _, plan) = prepare(&step.graph, Target::CudaF16 { least: 0 }).unwrap();
+        let parts: Vec<Part> = (p.kernels.iter())
+            .filter_map(|k| match &k.body {
+                KernelBody::Masked(a) => Some(a.part),
+                _ => None,
+            })
+            .collect();
+        let count = |part| parts.iter().filter(|&&x| x == part).count();
+        assert_eq!([Part::Values, Part::Queries, Part::Keys].map(count), [2; 3]);
+        // No buffer holds an f32 for each pair of a head.
+        let pairs = 2 * 2 * t * t;
+        assert!((p.buffers.iter()).all(|b| b.dtype != DType::F32 || b.elems != pairs));
+        let case = Case {
+            name,
+            src: "",
+            steps: 1,
+            seed: 23,
+            int_bounds: &[("tile", 2), ("id", 9)],
+            // The new weights are mostly the gradient.
+            scalars: &[("lr", 1.0)],
+        };
+        check_program(case, &step.graph, &p, &plan.layout, 1e-3, Widen::F16From(0));
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| case(("masked", 192, 24, 16)));
+        s.spawn(|| case(("masked_keys", 128, 64, 8)));
+        s.spawn(|| case(("masked_values", 128, 8, 64)));
+    });
+}
+
+/// Another matmul adds its product to the output of an attention, which the
+/// kernels of the gradients read. The step has the interpreter's new weights.
+#[test]
+fn masked_attention_learns_where_a_matmul_adds_to_it() {
+    let own = prompt::masked(128, 24, 16).replace("mul(%o, %o0)", "mul(%o, %o)");
+    let plain = own
+        .replace("input x:", "param u: f32[2,2,24,16] = normal(0.2)\ninput x:")
+        .replace(
+            "%o = add(%o0, %o1)",
+            "%u = param(u) : f32[2,2,24,16]\n%e = matmul(%q, %u) : f32[2,2,128,16]\n%o = add(%o0, %e)",
+        );
+    for (name, src) in [("masked_sum", own), ("masked_and_plain", plain)] {
+        let g = text::parse(&src).unwrap();
+        g.validate().unwrap();
+        let step = build_step(&g, "loss", Optimizer::Sgd).unwrap();
+        let (p, _, plan) = prepare(&step.graph, Target::CudaF16 { least: 0 }).unwrap();
+        let case = Case {
+            name,
+            src: "",
+            steps: 1,
+            seed: 23,
+            int_bounds: &[("tile", 2), ("id", 9)],
+            scalars: &[("lr", 1.0)],
+        };
+        check_program(case, &step.graph, &p, &plan.layout, 1e-3, Widen::F16From(0));
     }
 }
 
