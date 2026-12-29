@@ -3,11 +3,12 @@
 use crate::ast::*;
 use crate::check::{init, names_in};
 use crate::diag::{Diagnostic, Span};
+use crate::k4;
 use crate::lower::{Binding, Ctx, Lowerer, Model, Val};
 use crate::near::did_you_mean;
 use crate::num::Num;
 use crate::parse::example;
-use frugl_ir::{DType, Graph, Init, NodeId, Op, Persistent, Phase, TensorType};
+use frugl_ir::{DType, Graph, Init, NodeId, Op, ParamInfo, Persistent, Phase, TensorType};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -727,7 +728,7 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
             }
         }
     }
-    let frozen: Vec<String> = (declared.iter().zip(frozen))
+    let mut frozen: Vec<String> = (declared.iter().zip(frozen))
         .filter(|x| x.1)
         .map(|x| x.0.name.clone())
         .collect();
@@ -910,15 +911,29 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         _ => Vec::new(),
     };
     let stored = match find("store").map(|c| &c.kind) {
-        Some(ClauseKind::Store(a, exact)) => {
-            for pat in exact {
+        Some(ClauseKind::Store(a, exact, wide)) => {
+            let all = [(exact, DType::BF16), (wide, DType::Q8)];
+            for (pat, d) in all.iter().flat_map(|(p, d)| p.iter().map(move |p| (p, *d))) {
                 for i in matching(pat)? {
                     let mut params = lw.g.params.iter_mut();
                     let param = params.find(|p| p.name == declared[i].name);
-                    param.expect("a declared param").exact = true;
+                    param.expect("a declared param").stored = Some(d);
                 }
             }
             let dtype = storage_of(a)?;
+            if let (Some(first), false) = (wide.first(), dtype == DType::Q4) {
+                return err(
+                    first.span,
+                    "`q8 for` takes params out of 4 bits, write it after `store k4 for frozen` or \
+                     `store q4 for frozen`",
+                );
+            }
+            if a.dtype.name == K4 {
+                let keeps = |p: &ParamInfo| p.stored.is_none() && frozen.contains(&p.name);
+                let known = lw.g.params.len();
+                lw.g = k4::split(std::mem::take(&mut lw.g), keeps);
+                frozen.extend(lw.g.params[known..].iter().map(|p| p.name.clone()));
+            }
             let src = lw.cx.src;
             let told = |last: &Ident| {
                 let rest = src.get(last.span.hi as usize..).unwrap_or("");
@@ -947,6 +962,8 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         _ => None,
     };
     let mut warnings = std::mem::take(&mut lw.warnings);
+    // `store k4` may have made new nodes.
+    let loss = lw.g.output("loss").expect("it was added");
     warnings.extend(unused(&lw.g, loss, &declared, &frozen));
     for args in std::iter::once(args).chain(groups.iter().map(|g| &g.args)) {
         warnings.extend(given_twice(args));
@@ -1151,6 +1168,10 @@ fn params_matching(declared: &[&Ident], pat: &Ident, model: &str) -> R<Vec<usize
 /// what the names are for, so such a line gets no warning.
 pub const EXCEPT_NOTE: &str = "// q8 and q4 round";
 
+/// The dtype q4 with the lowest value of each block next to it, which a
+/// `store` clause names.
+const K4: &str = "k4";
+
 /// The buffers that `allow store` can name.
 const CLASSES: [&str; 4] = ["activations", "optimizer", "params", "grads"];
 
@@ -1203,12 +1224,15 @@ fn storage_of(a: &AllowItem) -> R<DType> {
             },
         );
     }
+    if a.dtype.name == K4 {
+        return Ok(DType::Q4);
+    }
     match DType::from_name(&a.dtype.name) {
         Some(d @ (DType::BF16 | DType::F16 | DType::F32 | DType::Q8 | DType::Q4)) => Ok(d),
         _ => err(
             a.dtype.span,
             format!(
-                "cannot store frozen params in `{}`, use bf16, f16, f32, q8 or q4",
+                "cannot store frozen params in `{}`, use bf16, f16, f32, q8, q4 or k4",
                 a.dtype.name
             ),
         ),

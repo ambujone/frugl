@@ -245,8 +245,9 @@ pub enum ClauseKind {
     /// `allow store bf16 for activations, store int8 for optimizer;`
     Allow(Vec<AllowItem>),
     /// `store q4 for frozen except router_w, *_gate;`: the params after
-    /// `except`, as patterns of [`OptGroup::params`], are never quantized.
-    Store(AllowItem, Vec<Ident>),
+    /// `except`, as patterns of [`OptGroup::params`], are never quantized. The
+    /// last are those of `, q8 for wte`, which 4 bits do not hold.
+    Store(AllowItem, Vec<Ident>, Vec<Ident>),
     /// `reward "python3 -I reward.py --serve";`: the command that scores
     /// GRPO's replies.
     Reward(String),

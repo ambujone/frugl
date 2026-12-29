@@ -1320,7 +1320,7 @@ fn halves(t: usize, c: usize) -> Vec<Graph> {
                 parent: 0,
                 index: 1,
             },
-            exact: false,
+            stored: None,
         });
         let row = 1;
         let one = b.op(Op::Param(row), &[]);

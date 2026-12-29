@@ -1190,7 +1190,7 @@ gradients and optimizer state. [LoRA](guide.md#lora) freezes every param of
 the model it loads.
 
 **`store DTYPE for frozen;`** stores the frozen params in `bf16` (the
-default), `f16`, `f32`, `q8` or `q4`. f16 rounds every weight to nearest
+default), `f16`, `f32`, `q8`, `q4` or `k4`. f16 rounds every weight to nearest
 even and holds magnitudes from 2^-24 to 65504. A CUDA training step
 multiplies by f16 weights as they are stored. That is why `frugl train
 --backend cuda` stores them in f16 when the program has no such clause. The C
@@ -1203,7 +1203,16 @@ pass read the same quantized values, and the params that train stay f32.
 `store q4 for frozen except router_w, *_gate;` never quantizes the params that it
 names, also with `--weights q8` or `q4`, and stores them in bf16 then. With
 f16 or f32 in the clause it stores them like the others and `frugl check`
-warns. `*` matches any run of characters, as in `freeze`.
+warns. `*` matches any run of characters, as in `freeze`. With
+`store q4 for frozen, q8 for wte, *_v;` the params after `q8 for` are in 8 bits and the
+others in 4.
+
+`store k4 for frozen;` keeps the 16 levels that each block of a weight in Q4_K, Q4_0 or Q4_1
+has in a GGUF file, in 5 bits per value. It is q4 with one more number for each block of 32
+values, the low value in bf16, that q4 does not have to hold. `x @ m.w.T` then computes
+`x @ w.T + blocks(x) @ low.T`, where `blocks` adds up each 32 values of `x`.
+`frugl new model.gguf --lora 16` writes the line that fits the file. Other weights get the 16
+levels between the lowest and the highest value of each block.
 
 **`store bf16 for params;`** trains params that are stored in bf16, which
 takes half the memory of f32. Every op reads them as f32. Each param `p` gets a

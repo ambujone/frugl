@@ -95,8 +95,14 @@ impl Weights {
                 *ok &= q;
             }
         }
-        ok.into_iter()
-            .map(|q| if q { d } else { DType::BF16 })
+        (ok.into_iter().zip(&graphs[0].params))
+            .map(|(q, p)| {
+                if q {
+                    p.stored.unwrap_or(d)
+                } else {
+                    DType::BF16
+                }
+            })
             .collect()
     }
 }

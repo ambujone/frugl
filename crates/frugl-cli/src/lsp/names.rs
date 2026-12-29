@@ -200,7 +200,11 @@ impl<'a> Finder<'a> {
                     }
                 }
                 ClauseKind::Batch(columns) => columns.iter().for_each(|(_, t)| self.ty(t)),
-                ClauseKind::Freeze(names) | ClauseKind::Store(_, names) => params(self, names),
+                ClauseKind::Freeze(names) => params(self, names),
+                ClauseKind::Store(_, exact, wide) => {
+                    params(self, exact);
+                    params(self, wide);
+                }
                 ClauseKind::Sample(settings) => settings.iter().for_each(|(_, e)| self.expr(e)),
                 ClauseKind::Model { .. }
                 | ClauseKind::Data(_)

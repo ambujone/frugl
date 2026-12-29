@@ -13,7 +13,7 @@ impl Graph {
             name: name.into(),
             ty,
             source: ParamSource::Init(init),
-            exact: false,
+            stored: None,
         });
         self.params.len() as u32 - 1
     }

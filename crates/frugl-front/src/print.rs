@@ -140,10 +140,13 @@ fn clause(c: &ClauseKind) -> String {
             let one = |a: &AllowItem| format!("store {} for {}", a.dtype.name, a.class.name);
             format!("allow {}", commas(items, one))
         }
-        ClauseKind::Store(a, exact) => {
-            let except = if exact.is_empty() { "" } else { " except " };
-            let (dtype, class) = (&a.dtype.name, &a.class.name);
-            format!("store {dtype} for {class}{except}{}", names(exact))
+        ClauseKind::Store(a, exact, wide) => {
+            let list = |word: &str, p: &[Ident]| match p {
+                [] => String::new(),
+                p => format!("{word}{}", names(p)),
+            };
+            let (except, q8) = (list(" except ", exact), list(", q8 for ", wide));
+            format!("store {} for {}{except}{q8}", a.dtype.name, a.class.name)
         }
         ClauseKind::Reward(command) => format!("reward {}", string(command)),
         ClauseKind::Agent(command) => format!("agent {}", string(command)),

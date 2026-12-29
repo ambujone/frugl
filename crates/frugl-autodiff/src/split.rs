@@ -35,7 +35,7 @@ pub fn split_params(g: &Graph) -> Graph {
                         parent: p as u32,
                         index: l,
                     },
-                    exact: info.exact,
+                    stored: info.stored,
                 });
             }
         }

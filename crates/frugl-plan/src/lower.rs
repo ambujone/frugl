@@ -410,8 +410,8 @@ pub fn store_params(g: &Graph, dtype: impl Fn(usize) -> DType) -> Graph {
 /// node that reads it, through views that keep its last dim whole, is a
 /// matmul that reads it as `B` and sums over its last dim, or a gather
 /// that reads it as the table, such as a token embedding. A GEMM then
-/// reads it as it is stored, with each row as stored a run of blocks. An
-/// `exact` param cannot.
+/// reads it as it is stored, with each row as stored a run of blocks. A
+/// param that the program keeps in bf16 cannot.
 ///
 /// With `columns`, a matmul may also read it with its last dim as the
 /// columns of `op(B)`, as the backward pass reads a weight to compute the
@@ -424,7 +424,7 @@ pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
                 && n >= 2
                 && p.ty.shape[n - 1].is_multiple_of(QBLOCK)
                 && matches!(p.source, ParamSource::Init(_))
-                && !p.exact
+                && p.stored != Some(DType::BF16)
         })
         .collect();
     // For each node that is a view of a root param: the param and where
@@ -483,7 +483,7 @@ mod tests {
     use frugl_autodiff::{StepOptions, Template, build_template_step_with};
 
     #[test]
-    fn a_scalar_or_exact_param_is_not_quantized() {
+    fn a_scalar_or_a_param_kept_in_bf16_is_not_quantized() {
         let mut g = frugl_ir::text::parse(
             "param w: f32[2,32] = zeros\n\
              param b: f32[] = zeros\n\
@@ -498,7 +498,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(quantizable(&g, false), [true, false]);
-        g.params[0].exact = true;
+        g.params[0].stored = Some(DType::BF16);
         assert_eq!(quantizable(&g, false), [false, false]);
     }
 
