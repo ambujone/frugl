@@ -7,8 +7,7 @@
 WEIGHTS is circuits.ck or a safetensors file of it. --pairs are the qubits that are joined on the chip and
 default to the row of circuits.py. For another chip the model has to be trained with the gates of those pairs
 in the order of circuits.py: by control, then by target.
-It also solves 20 random puzzles with the search of circuits.py, for scripts/untangle.mjs to compare. The page
-opens with one of them.
+It also solves 20 random puzzles with the search of circuits.py, for scripts/untangle.mjs to compare.
 
 FRUGL names the frugl to run. Without it the one on the PATH runs.
 """
@@ -64,10 +63,10 @@ def model(weights, pairs):
         page = Path(folder) / "guide.frugl"
         page.write_text(program().replace("model     Guide;", f'model     Guide from "{Path(weights).resolve()}";'))
         subprocess.run([FRUGL, "build", str(page), "--target", "web", "-o", str(OUT / "model")], check=True)
+    (OUT / "model/circuits.frugl").write_text(program())  # the last screen shows it
     problems = random_puzzles(20, 1)
     solved = solve(problems, weights)
-    layout = {"pairs": pairs, "moves": circuits.MOVES, "bytes": (OUT / "model/guide.wasm").stat().st_size,
-              "start": [int(x) for x in problems[0]], "gates": [[int(q) for q in g] for g in solved[0]]}
+    layout = {"pairs": pairs, "moves": circuits.MOVES, "bytes": (OUT / "model/guide.wasm").stat().st_size}
     (OUT / "model/layout.json").write_text(json.dumps(layout) + "\n")
     tests = [{"rows": [int(x) for x in p], "gates": len(s)} for p, s in zip(problems, solved)]
     (OUT / "model/test.json").write_text(json.dumps(tests) + "\n")
