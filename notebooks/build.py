@@ -631,11 +631,11 @@ def circuits():
         md('''
 # Train an AI that finds shorter quantum circuits
 
-**You get circuits with 13% fewer gates** than the Steiner-Gauss method of [PyZX](https://github.com/zxcalc/pyzx) finds for 40 random tasks. Both get 8 tries for each task. The AI learns on this free computer while you watch and draws its circuits next to those of PyZX. Every circuit is checked.
+**You get circuits with 14% fewer gates** than the Steiner-Gauss method of [PyZX](https://github.com/zxcalc/pyzx) finds for 40 random tasks. Both get 8 tries for each task. The AI learns on this free computer while you watch and draws its circuits next to those of PyZX. Every circuit is checked.
 
-Click **Run all**. The drawings of an easy task come after about 2 minutes and the test after 15 to 30. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
+Click **Run all**. The drawings of an easy task come after about 2 minutes and the whole page takes about 20. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
 
-The circuits have 8 qubits and one kind of gate, the CNOT: it flips one qubit if another one is 1. Every gate of a quantum computer adds noise, so a short circuit is worth having. On many chips the qubits sit in a row and a gate joins two neighbours. A job for qubits that are far apart then takes many gates. The AI learns from random circuits and needs none from another solver. Then it guides a search. It runs on [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
+The circuits have 8 qubits and one kind of gate, the CNOT: it flips one qubit if another one is 1. Every gate of a quantum computer adds noise, so a short circuit is worth having. On many chips the qubits sit in a row and a gate joins two neighbours. A job for qubits that are far apart then takes many gates. The AI learns from random circuits and needs none from another solver. Then it guides a search. It runs on [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs. The numbers are from one full run with frugl 0.5.16 on 2 processor cores of a free computer at Kaggle in December 2026.
 '''),
         code(CIRCUITS, hidden=True, CIRCUITS_AT=CIRCUITS_AT),
         code('''
@@ -779,11 +779,11 @@ def trick():
         md('''
 # Trick an AI with one sentence
 
-**12 known tricks fool a small AI in 231 of 240 tries.** Train it on tricks and they work in 8 of 240. Then a search makes a new trick and that one works on 15 of 20 requests. You do all of it yourself: train the AI, trick it, train it to resist and break it again.
+**12 known tricks fool a small AI in 231 of 240 tries.** Train it on tricks and they work in 3 of 240. Then a search makes a new trick and that one works on 13 of 20 requests. You do all of it yourself: train the AI, trick it, train it to resist and break it again.
 
-Click **Run all**. The trick works after about 2 minutes and the whole page takes 15 to 30. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
+Click **Run all**. The trick works after about 4 minutes and the whole page takes about 30. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
 
-Many programs now let an AI read mail and tickets from strangers. A command that hides in such a text is called a prompt injection. Your AI is a copy of SmolLM2 with 135 million weights and it trains on the free computer of this page with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
+Many programs now let an AI read mail and tickets from strangers. A command that hides in such a text is called a prompt injection. Your AI is a copy of SmolLM2 with 135 million weights and it trains on the free computer of this page with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs. The numbers are from one full run with frugl 0.5.16 on 2 processor cores of a free computer at Kaggle in December 2026.
 '''),
         code(TRICK, hidden=True),
         code('''

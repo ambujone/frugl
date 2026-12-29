@@ -233,19 +233,19 @@ to install:
 |---|---|---|---|---|
 | Read receipts: each item with its count and price and the total | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb) | 8 minutes | 2 of 187 right | **154 of 187 right** |
 | Write the next step in a support chat with every detail | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb) | 24 minutes | 42 of 400 right | **274 of 400 right** |
-| Sort mail, tickets and requests, no graphics card needed | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/examples/quickstart/frugl-quickstart.ipynb) | 5 to 15 minutes | 0 of 300 right | **275 of 300 right** |
+| Sort mail, tickets and requests, no graphics card needed | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/examples/quickstart/frugl-quickstart.ipynb) | 8 minutes | 0 of 300 right | **275 of 300 right** |
 | Turn a request to a home assistant into an action with every detail | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/assistant.ipynb) | 21 minutes | 17 of 400 right | **239 of 400 right** |
-| Write shorter quantum circuits, no graphics card needed | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/circuits.ipynb) | 15 to 30 minutes | 56.5 gates with PyZX | **48.9 gates** |
-| Resist 12 known tricks, no graphics card needed | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/trick.ipynb) | 15 to 30 minutes | fooled in 231 of 240 tries | **fooled in 8 of 240** |
+| Write shorter quantum circuits, no graphics card needed | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/circuits.ipynb) | 20 minutes | 56.5 gates with PyZX | **48.5 gates** |
+| Resist 12 known tricks, no graphics card needed | [Start on Colab](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/trick.ipynb) | 30 minutes | fooled in 231 of 240 tries | **fooled in 3 of 240** |
 
 **Bring your own table.** The first four have a cell for it. The [jobs
 page](https://ambujone.github.io/frugl/jobs.html) has every answer for receipts and the home assistant.
 
 <sub>Right means that every detail is right on test questions that are never in the training. Before is
-the same model with the task in its prompt and for circuits it is the Steiner-Gauss method of PyZX. The receipts
+the same model without the training and for circuits it is the Steiner-Gauss method of PyZX. The receipts
 ran on a free T4 at Kaggle with frugl 0.5.15. The support chats and the home assistant ran on free Colab with
-frugl 0.5.7. The sorter ran on a Linux server with 4 processor cores and frugl 0.5.14, the circuits
-and the tricks on one with 2 and the frugl of December 29, 2026.</sub>
+frugl 0.5.7. The three that need no graphics card ran on 2 processor cores of
+a free computer at Kaggle with frugl 0.5.16.</sub>
 
 ## For teams
 
