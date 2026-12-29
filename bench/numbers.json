@@ -367,7 +367,7 @@
   "how": "One run of notebooks/receipt.ipynb.",
   "values": {"run": "25 minutes"},
   "pages": {
-    "README.md": ["and 131 after {run} minutes", "receipt.ipynb) ({run} minutes)"],
+    "README.md": ["and 131 after {run} minutes", "receipt.ipynb) | {run} minutes"],
     "docs/receipts.html": ["practises on the receipts for about {run} minutes"]
   }
 },
