@@ -110,6 +110,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "frugl-kit"
+version = "0.5.16"
+dependencies = [
+ "frugl-autodiff",
+ "frugl-front",
+ "frugl-interp",
+ "frugl-ir",
+ "frugl-kernels",
+ "frugl-plan",
+ "frugl-sched",
+]
+
+[[package]]
 name = "frugl-plan"
 version = "0.5.16"
 dependencies = [

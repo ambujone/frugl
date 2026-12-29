@@ -1,0 +1,13 @@
+[package]
+name = "backend"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+frugl-ir = { path = "../../../crates/frugl-ir" }
+frugl-plan = { path = "../../../crates/frugl-plan" }
+frugl-sched = { path = "../../../crates/frugl-sched" }
+
+# A crate of its own, which the build of frugl leaves out.
+[workspace]

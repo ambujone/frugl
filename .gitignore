@@ -36,3 +36,7 @@ __pycache__
 /examples/fewer-steps/val.txt
 /examples/fewer-steps/test.txt
 /examples/fewer-steps/*.part
+/kit-out
+/coralnpu-mpact
+/examples/new-chip/*/target
+/examples/new-chip/*/Cargo.lock

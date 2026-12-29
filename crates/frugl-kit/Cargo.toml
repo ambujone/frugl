@@ -1,0 +1,29 @@
+[package]
+name = "frugl-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+# The other program, host, is for the tests.
+default-run = "frugl-kit"
+
+[dependencies]
+frugl-autodiff.workspace = true
+frugl-front.workspace = true
+frugl-interp.workspace = true
+frugl-ir.workspace = true
+frugl-kernels.workspace = true
+frugl-plan.workspace = true
+frugl-sched.workspace = true
+
+[lints]
+workspace = true
+
+# The backends in examples/new-chip, so that a change of frugl cannot break them
+# without notice.
+[[example]]
+name = "template"
+path = "../../examples/new-chip/template/src/main.rs"
