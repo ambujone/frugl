@@ -665,8 +665,8 @@ fn rows_end(l: &Layout) -> u64 {
 
 /// Lets the step model `p` on rows keep the weights that its GEMMs unpack in
 /// f16 while it draws replies, with their LoRA updates added and as many as fit
-/// before `room` with the memory of `p`. Only the training step uses that memory, so a model makes its copies
-/// again after another one ran.
+/// before `room` with the memory of `p`. Only the training step uses that
+/// memory, so a model makes its copies again after another one ran.
 fn unpack(p: &mut KernelProgram, layout: &mut Layout, room: u64) -> Result<(), String> {
     let (first, free) = (p.buffers.len(), room.saturating_sub(rows_end(layout)));
     if frugl_sched::unpack(p, free, ALIGN) == 0 {
