@@ -47,11 +47,25 @@ fn file_in(homes: &[PathBuf], name: &str) -> Result<PathBuf, String> {
     };
     let there = |home: &&PathBuf| home.join("manifests").join(&full).join(tag).is_file();
     let home = homes.iter().find(there).ok_or_else(|| {
-        format!(
-            "Ollama has no model {name} in {}. `ollama list` shows the names. If the models are in \
-             another folder, set OLLAMA_MODELS to it",
-            homes[0].display()
-        )
+        let tags = (homes.iter())
+            .filter_map(|h| std::fs::read_dir(h.join("manifests").join(&full)).ok())
+            .flat_map(|dir| dir.flatten());
+        let mut own: Vec<String> = tags
+            .map(|tag| format!("ollama:{model}:{}", tag.file_name().to_string_lossy()))
+            .collect();
+        own.sort_unstable();
+        match own.is_empty() {
+            true => format!(
+                "Ollama has no model {name} in {}. Get it with `ollama pull {name}`, or take a \
+                 name that `ollama list` shows. If the models are in another folder, set \
+                 OLLAMA_MODELS to it",
+                homes[0].display()
+            ),
+            false => format!(
+                "Ollama has no model {name}. Write one that it has: {}",
+                own.join(" or ")
+            ),
+        }
     })?;
     let path = home.join("manifests").join(&full).join(tag);
     let text = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
@@ -140,7 +154,8 @@ mod tests {
             assert_eq!(got.unwrap(), home.join("blobs/sha256-2"), "{name}");
         }
         for (name, want) in [
-            ("qwen3", "has no model qwen3 in"),
+            ("qwen3", "Write one that it has: ollama:qwen3:0.6b"),
+            ("qwen4", "Get it with `ollama pull qwen4`"),
             ("me/other", "with an adapter"),
             ("cloud", "is no GGUF file"),
         ] {

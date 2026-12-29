@@ -3890,8 +3890,22 @@ frugl plan my-ai/chat.frugl
 ```
 
 `frugl new` writes the training as a program that you can read. `frugl plan` says how much memory
-it takes before anything runs. Put your `train.jsonl` and `val.jsonl` into `my-ai` and train as with
-any other model. The original file stays as it is.
+it takes before anything runs. Put your `train.jsonl` and `val.jsonl` into `my-ai`, one conversation
+in each line:
+
+```
+{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "On its way!"}]}
+```
+
+Then train and talk to it. The last command writes the trained model for Ollama:
+
+```
+frugl train my-ai/chat.frugl --tokenizer my-ai/tokenizer.json --save my-ai/chat.ck
+frugl chat my-ai/chat.frugl --load my-ai/chat.ck --tokenizer my-ai/tokenizer.json
+frugl export my-ai/chat.frugl --load my-ai/chat.ck --merge-lora --ollama -o my-ai.gguf
+```
+
+The original file stays as it is.
 
 Any GGUF file works the same way:
 

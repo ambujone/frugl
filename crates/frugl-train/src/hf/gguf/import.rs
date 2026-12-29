@@ -25,8 +25,7 @@ const FILES: [&str; 4] = [
 /// Makes the folder `dir` one that frugl trains from: a `config.json`, a
 /// `tokenizer.json` and a `tokenizer_config.json` with the chat template, made
 /// from the header of the GGUF file `path`, and an index that names the file.
-/// The file gets a second name in the folder, which takes no space, or is copied
-/// if it is on another disk. Fails if one of the files is there with another
+/// The file gets a second name in the folder, which takes no space. Fails if one of the files is there with another
 /// content or one that would say otherwise. The layers that only guess further
 /// tokens are left out, as they are for a model of Hugging Face.
 pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
@@ -72,7 +71,7 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
         for file in &whole.parts {
             let to = dir.join(name(file));
             if to.exists() {
-                if same_file(file, &to) {
+                if same_file(file, &to) || same_start(file, &to).map_err(err)? {
                     continue;
                 }
                 return Err(format!(
@@ -81,10 +80,7 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
                 ));
             }
             let own = std::fs::canonicalize(file).map_err(|e| err(io_message(&e)))?;
-            if std::fs::hard_link(&own, &to).is_err() {
-                std::fs::copy(&own, &to)
-                    .map_err(|e| format!("{}: {}", to.display(), io_message(&e)))?;
-            }
+            link(&own, &to).map_err(|e| format!("{}: {}", to.display(), io_message(&e)))?;
             made.push(to);
         }
         for (name, text) in files().filter(|f| !dir.join(f.0).exists()) {
@@ -99,6 +95,34 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
             let _ = std::fs::remove_file(f);
         }
     })
+}
+
+/// Gives the file `own` the name `to` too. Linux allows no second name for a
+/// file of another user, as those of the Ollama service are, nor one on another
+/// disk, so it is a symbolic link then, and a copy where there are none.
+fn link(own: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::hard_link(own, to).is_ok() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(own, to);
+    #[cfg(not(unix))]
+    std::fs::copy(own, to).map(|_| ())
+}
+
+/// Whether the file `b` is a copy of `a`, as far as its size and its first MiB
+/// say, which have the header or most of it.
+fn same_start(a: &Path, b: &Path) -> Result<bool, String> {
+    let start = |p: &Path| {
+        let file = File::open(p)?;
+        let len = file.metadata()?.len();
+        let mut bytes = Vec::new();
+        file.take(1 << 20).read_to_end(&mut bytes)?;
+        Ok((len, bytes))
+    };
+    let (a, b): (std::io::Result<_>, std::io::Result<_>) = (start(a), start(b));
+    let err = |e: std::io::Error| io_message(&e);
+    Ok(a.map_err(err)? == b.map_err(err)?)
 }
 
 /// Makes the program `src`, which stores its frozen params in q4, keep them as
