@@ -1,7 +1,8 @@
 # Shorter quantum circuits from a model that you train
 
-**On IBM's four 8-qubit layouts your model writes CNOT circuits with 4 to 5% fewer gates than IBM's
-AI synthesis at its best of 10,000 rollouts, in less time on one processor core.** You train it
+**On four of IBM's 8-qubit layouts, 8qJ, 8qT2, 8qF and 8qT1, your model writes CNOT circuits with 4
+to 5% fewer gates than IBM's AI synthesis at its best of 10,000 rollouts, in less time on one
+processor core.** You train it
 yourself on one core in under an hour, from the 44 lines of `circuits.frugl`. Every circuit is
 checked before you get it.
 
@@ -66,8 +67,7 @@ another length.
 random starts, and two beam searches with the same table of endings as the model. One of them uses a
 score written by hand and the other uses Steiner-Gauss as the score. The three searches were written
 for this test and had 9.6 core-seconds a matrix, the time of the model search. The hour of training
-is not counted. The training with seed 2 stopped at step 99,502 of 100,000. IBM has no model for this
-line, so its AI synthesis is not in this table.</sub>
+is not counted. The training with seed 2 stopped at step 99,502 of 100,000.</sub>
 
 ## What it solves
 
@@ -84,7 +84,7 @@ gates it made. The data needs no circuits from another solver.
 
 `circuits.py solve` searches back from your matrix to the identity. On the line, at each depth the
 model scores the 1,024 states of the search and the 14 gates of each, and the search keeps the 1,024
-best new states. On IBM's layouts it keeps 2,048 for each of the four forms of the matrix. A table of all 19,562 states within 5 gates of the identity finishes the circuit exactly.
+best new states. On the four IBM layouts it keeps 2,048 for each of the four forms of the matrix. A table of all 19,562 states within 5 gates of the identity finishes the circuit exactly.
 The circuit is simulated on each of the 8 input bits before it is printed.
 
 ## Test it
