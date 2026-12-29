@@ -119,6 +119,9 @@ fn weights_on_a_grid_train_as_they_are() {
         let learned = dir.join("learned.safetensors");
         let what = t.learned(&learned, Some(&mut from)).unwrap();
         t.write_learned(&ck.params, &what, &learned, 6).unwrap();
+        // The base has the same values for a program that keeps it otherwise.
+        let other = stored("q8 for frozen", Weights::Q8);
+        assert!(other.open_from(&learned).is_ok(), "{name}");
         let logits = |file: &Path| {
             let s = t.build_sampler(&opts(&dir), Device::Cpu, Weights::Q4, || {});
             let params = t.open_from(file).unwrap();

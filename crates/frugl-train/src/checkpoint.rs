@@ -534,6 +534,11 @@ impl Params {
                     // those of a safetensors file one after another.
                     let parts = (tensors / p.tensors.len()).max(1);
                     for t in &p.tensors {
+                        // A file means the same values however a program keeps them.
+                        let t = match t.packed.as_deref() {
+                            Some(quantized::Packed::Codes(whole)) => whole,
+                            _ => t,
+                        };
                         let size = t.shape.iter().product::<usize>() / parts;
                         for at in (0..parts).map(|i| i * size) {
                             for r in places(size) {
