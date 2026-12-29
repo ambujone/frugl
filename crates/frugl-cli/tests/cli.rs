@@ -10416,10 +10416,11 @@ fn export_checks_a_qwen3_5_in_llama_cpp() {
     assert!(run.status.success(), "{run:?}");
     let weights = path("back/model.safetensors");
     assert!(export(&back, &weights, &path("again.gguf")) == first);
+    std::fs::write(path("back/config.json"), "{}").unwrap();
     let run = frugl(&["new", &file, "--chat", "-o", &back]);
     let err = String::from_utf8(run.stderr).unwrap();
     assert!(
-        err.contains("is there already. Give -o a new folder"),
+        err.contains("is there already and is of another model"),
         "{err}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -14508,7 +14509,7 @@ fn new_job_copies_no_weights_from_elsewhere() {
     let out = new_job(&dir, "rows.csv", rows.as_bytes(), &args);
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(!out.status.success());
-    let want = format!("`{part}` is not a .safetensors file next to it");
+    let want = format!("`{part}` is not a .safetensors or .gguf file next to it");
     assert!(err.contains(&want), "{err}");
     assert!(!dir.join("runs/kept/w.safetensors").exists());
     assert!(!dir.join("runs/job").exists());

@@ -81,6 +81,8 @@ pub(crate) enum Packed {
     Stack(Vec<TensorInfo>),
     /// Blocks of q8 or q4 as [`crate::rounded`] writes them.
     Blocks(DType),
+    /// A tensor of a GGUF file.
+    Gguf(crate::hf::InGguf),
     /// A matrix without the [`low`] value of each block.
     Codes(TensorInfo),
     /// The [`low`] value of each block of a matrix.
@@ -187,12 +189,14 @@ pub(crate) fn join(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(),
         own_blocks(name, tensors)?;
     }
     join_weights(meta, tensors)?;
+    join_parts(tensors);
     let stacks = [".linear_attn.", ".router.per_expert_scale"];
     if tensors
         .iter()
         .any(|t| stacks.iter().any(|s| t.name.contains(s)))
     {
         stack_experts(tensors);
+        stack_index(tensors);
     }
     Ok(())
 }
@@ -221,6 +225,51 @@ fn own_blocks(name: &str, tensors: &mut [TensorInfo]) -> Result<(), String> {
         t.packed = Some(Box::new(Packed::Blocks(dtype)));
     }
     Ok(())
+}
+
+/// The ends of the names of matrices of a GGUF file that are one tensor of
+/// Hugging Face's, before the number of each: its rows from the first on, or
+/// what it has along its first axis.
+pub(crate) const ROWS: &str = ".rows.";
+pub(crate) const EACH: &str = ".each.";
+
+/// Puts the matrices whose names end as [`ROWS`] and [`EACH`] say into one
+/// tensor each. One that lacks a matrix stays.
+fn join_parts(tensors: &mut Vec<TensorInfo>) {
+    let mut whole: BTreeMap<(String, &str), BTreeMap<usize, TensorInfo>> = BTreeMap::new();
+    for t in tensors.iter() {
+        for end in [ROWS, EACH] {
+            if matches!(t.packed.as_deref(), Some(Packed::Gguf(_)))
+                && let Some((name, part)) = t.name.rsplit_once(end)
+                && let Ok(part) = part.parse()
+            {
+                let parts = whole.entry((name.to_string(), end)).or_default();
+                parts.insert(part, t.clone());
+            }
+        }
+    }
+    let mut used = HashSet::new();
+    for ((name, end), parts) in whole {
+        let n = parts.len();
+        let shape = parts[parts.keys().next().expect("each has one")]
+            .shape
+            .clone();
+        if !parts.keys().copied().eq(0..n) || parts.values().any(|p| p.shape != shape) {
+            continue;
+        }
+        let [rows, cols] = shape[..] else { continue };
+        used.extend(parts.values().map(|p| p.name.clone()));
+        let parts: Vec<TensorInfo> = parts.into_values().collect();
+        let mut t = parts[0].clone();
+        t.name = name;
+        t.shape = match end {
+            ROWS => vec![n * rows, cols],
+            _ => vec![n, rows, cols],
+        };
+        t.packed = Some(Box::new(Packed::Stack(parts)));
+        tensors.push(t);
+    }
+    tensors.retain(|t| !used.contains(&t.name));
 }
 
 /// Puts the matrices of the experts of each layer into the two tensors that
@@ -493,6 +542,31 @@ fn undo_qwen3_5(tensors: &mut [TensorInfo]) {
     }
 }
 
+/// Puts the matrices of the sparse attention of a Qwen 4 into the one that it has
+/// for them. A GGUF file has the queries and the keys apart, so frugl reads it as
+/// one matrix for each head of the queries and one for the keys.
+fn stack_index(tensors: &mut Vec<TensorInfo>) {
+    const NAME: &str = ".indexer.index_qk_proj.";
+    let mut layers: BTreeMap<String, BTreeMap<usize, TensorInfo>> = BTreeMap::new();
+    tensors.retain(|t| {
+        let part = (t.name.split_once(NAME))
+            .and_then(|(l, rest)| Some((l, rest.strip_suffix(".weight")?.parse().ok()?)));
+        if let Some((layer, k)) = part {
+            let parts = layers.entry(layer.to_string()).or_default();
+            parts.insert(k, t.clone());
+        }
+        part.is_none()
+    });
+    for (layer, parts) in layers {
+        let parts: Vec<TensorInfo> = parts.into_values().collect();
+        let mut t = parts[0].clone();
+        t.name = format!("{layer}{NAME}weight");
+        t.shape[0] *= parts.len();
+        t.packed = Some(Box::new(Packed::Stack(parts)));
+        tensors.push(t);
+    }
+}
+
 /// What to take away from the values of a block so that q4 holds the rest. If
 /// they are on a grid of at most 16 levels, as those of a K block of 4 bits
 /// are, their smallest becomes code -8 of that grid, and q4 holds each as it
@@ -553,6 +627,7 @@ pub(crate) fn rows<R: Read + Seek>(
             let x = st.read_range(t, rows.start * cols..rows.end * cols)?;
             Ok(x.as_chunks::<QBLOCK>().0.iter().map(low).collect())
         }
+        Packed::Gguf(kept) => crate::hf::gguf_rows(st, t, kept, rows),
         Packed::PlusOne(dtype) => {
             let mut stored = t.clone();
             stored.dtype.clone_from(dtype);
