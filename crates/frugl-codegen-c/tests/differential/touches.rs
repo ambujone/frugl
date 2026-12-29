@@ -155,7 +155,9 @@ impl Bytes<'_> {
                     self.loops(room, 0, &[(1, c.room_elems())], MAY_STORE);
                 }
             }
-            KernelBody::Fetch(_) | KernelBody::Attention(_) => unreachable!("only for CUDA"),
+            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
+                unreachable!("only for CUDA")
+            }
         }
     }
 }

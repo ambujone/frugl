@@ -415,6 +415,11 @@ fn touched(k: &Kernel) -> (Vec<BufferId>, Vec<BufferId>) {
             reads.extend([a.v.buf, a.limit.buf]);
             writes.push(a.c.buf);
         }
+        KernelBody::Masked(a) => {
+            reads.extend(a.reads.iter().map(|m| m.buf));
+            reads.extend(a.writes.iter().filter(|w| w.1).map(|w| w.0.buf));
+            writes.extend(a.writes.iter().map(|w| w.0.buf));
+        }
     }
     for v in [&mut reads, &mut writes] {
         v.sort_unstable();

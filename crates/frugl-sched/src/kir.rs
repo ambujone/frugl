@@ -18,7 +18,7 @@
 //! scatter are expressed. Nothing here refers to C, so another backend can
 //! consume the same program.
 
-use crate::Attention;
+use crate::{Attention, Masked};
 use frugl_ir::{BinaryOp, CROSS, DType, Init, NodeId, Origin, ReduceOp, UnaryOp};
 use std::fmt;
 use std::sync::Arc;
@@ -515,6 +515,8 @@ pub enum KernelBody {
     Fetch(Fetch),
     /// Only after [`crate::fuse_attention`], which runs for CUDA.
     Attention(Attention),
+    /// Only for [`crate::Target::CudaF16`].
+    Masked(Masked),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -554,6 +556,10 @@ impl Kernel {
             KernelBody::Conv(c) => c.buffers().for_each(set),
             KernelBody::Fetch(f) => [&mut f.from, &mut f.to].into_iter().for_each(set),
             KernelBody::Attention(a) => a.buffers().for_each(set),
+            KernelBody::Masked(a) => {
+                let writes = a.writes.iter_mut().map(|(m, _)| m);
+                (a.reads.iter_mut().chain(writes)).for_each(|m| set(&mut m.buf));
+            }
         }
     }
 
@@ -590,6 +596,10 @@ impl Kernel {
                 let masks = a.masks.iter().map(|m| m.buf);
                 (parts.chain(masks).chain([a.v.buf, a.limit.buf])).for_each(f);
             }
+            KernelBody::Masked(a) => {
+                let added = a.writes.iter().filter(|(_, adds)| *adds);
+                (a.reads.iter().chain(added.map(|(m, _)| m))).for_each(|m| f(m.buf));
+            }
         }
     }
 
@@ -605,6 +615,7 @@ impl Kernel {
             KernelBody::Fetch(x) if x.way == Way::Landed => {}
             KernelBody::Fetch(x) => f(x.to),
             KernelBody::Attention(a) => f(a.c.buf),
+            KernelBody::Masked(a) => a.writes.iter().for_each(|(m, _)| f(m.buf)),
         }
     }
 
@@ -815,9 +826,10 @@ impl KernelProgram {
                 KernelBody::Loop(o) if o == l => false,
                 KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
                 KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
-                KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {
-                    k.reads_from(b) || k.writes_to(b)
-                }
+                KernelBody::Conv(_)
+                | KernelBody::Fetch(_)
+                | KernelBody::Attention(_)
+                | KernelBody::Masked(_) => k.reads_from(b) || k.writes_to(b),
             })
         };
         own.retain(|(a, n)| *n > 0 && !others(a.buf));

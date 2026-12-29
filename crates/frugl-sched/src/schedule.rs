@@ -8,6 +8,7 @@ use crate::kir::{
     Access, BufKind, Buffer, BufferId, Conv, ConvOf, Gemm, Indexed, Inst, Kernel, KernelBody,
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
+use crate::masked::fuse_masked;
 use crate::shared::{by_frozen, losses, may_be_f16, read_halves, share, store_halves};
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
@@ -781,6 +782,7 @@ pub fn schedule(g: &Graph) -> Result<KernelProgram, SchedError> {
 pub fn schedule_for(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
     let mut p = in_one(g, target)?;
     if let Target::CudaF16 { least } = target {
+        fuse_masked(&mut p);
         halve(&mut p, least);
     }
     p.check_size().map_err(SchedError)?;

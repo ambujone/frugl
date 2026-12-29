@@ -928,7 +928,10 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
                     limits += pass.limit.take().iter().count();
                 }
             }
-            KernelBody::Conv(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => {}
+            KernelBody::Conv(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => {}
         }
     }
     assert!(limits >= 5, "{name}: {limits} limits");

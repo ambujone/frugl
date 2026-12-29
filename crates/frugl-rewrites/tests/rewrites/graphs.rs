@@ -15,7 +15,9 @@ use frugl_plan::{
     Allow, Fit, FitError, fit_for, plan_for, prepare, prepare_waiting, rewrite, rows_of,
     store_params, update_in_place,
 };
-use frugl_sched::{Iota, KernelBody, KernelProgram, Layout, Target, fuse_attention, schedule_for};
+use frugl_sched::{
+    Iota, KernelBody, KernelProgram, Layout, Part, SIDE, Target, fuse_attention, schedule_for,
+};
 use frugl_train::{Kv, Replies, Weights, step_options};
 use std::sync::Arc;
 
@@ -1381,6 +1383,62 @@ fn attention_in_one_kernel() {
             }
         }
     }
+    rule.end();
+}
+
+/// An attention that learns with a mask of its own runs by tiles and passes
+/// the ones that the mask empties. Its scale is a power of two, by which a GEMM
+/// multiplies.
+// Slow: runs an attention of 128 tokens on symbols, each pair of them.
+#[test]
+fn masked_attention_by_tiles() {
+    let mut rule = Rule::new("masked-attention-by-tiles");
+    let (t, target) = (2 * SIDE, Target::CudaF16 { least: 0 });
+    let src = format!(
+        "model M {{
+           param q: f32[{t}, 16] = normal(0.5); param k: f32[{t}, 16] = normal(0.5);
+           param v: f32[{t}, 16] = normal(0.5);
+         }}
+         fn forward(m: M, seq: i32[{t}], id: i32[{t}]) -> f32 {{
+           let see = where(seq.reshape({t}, 1) == seq.reshape(1, {t}), 1.0, 0.0);
+           let see = where(id.reshape({t}, 1) == id.reshape(1, {t}), 0.0, see) > 0.0;
+           let q = (m.q + 1.0).reshape({t}, 2, 8).permute(1, 0, 2);
+           let k = (m.k + 1.0).reshape({t}, 2, 8).permute(1, 0, 2);
+           let v = (m.v + 1.0).reshape({t}, 2, 8).permute(1, 0, 2);
+           let o = softmax(where(see, q @ k.T * 0.25, -1e39), -1) @ v;
+           return sum(o * o * o);
+         }}
+         optimizer Sgd(lr: f32) {{ step(p, g, t) {{ p = p - lr * g; }} }}
+         train t {{
+           model M;
+           data train = columns(\"train.safetensors\");
+           batch seq: i32[{t}], id: i32[{t}];
+           loss forward(model, batch.seq, batch.id);
+           optimizer Sgd(lr = 1e-2);
+           steps 4;
+         }}",
+    );
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "", &src)));
+    let (update, o) = (m.step.as_ref(), step_options(m.train.as_ref().unwrap()));
+    let g = frugl_train::build_step(&m.graph, "loss", update.unwrap(), &o, Weights::F32);
+    let g = g.unwrap();
+    let mut how = How::new(Rules::Real);
+    // The sequence of each tile.
+    let seq = (0..t).map(|i| (i / SIDE) as f64).collect();
+    how.known.push(("batch.seq".into(), seq));
+    let id = (0..t).map(|i| (i * i % 11) as f64).collect();
+    how.known.push(("batch.id".into(), id));
+    let masked = |k: &Arc<frugl_sched::Kernel>| matches!(k.body, KernelBody::Masked(_));
+    let acts = move |_: &Graph, p: &KernelProgram| p.kernels.iter().any(masked);
+    rule.kernels(&g, target, how, acts, |p| {
+        let mut all = p.kernels.iter_mut();
+        let found = all.find_map(|k| match &mut Arc::make_mut(k).body {
+            KernelBody::Masked(a) if a.part == Part::Keys => Some(a),
+            _ => None,
+        });
+        found.map(|a| a.scale *= 2.0).is_some()
+    });
     rule.end();
 }
 

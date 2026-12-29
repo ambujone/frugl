@@ -194,7 +194,7 @@ pub fn emit(p: &KernelProgram, layout: &Layout) -> Wgsl {
             }
             KernelBody::Gemm(g) => (gemm::kernel(&p, &addr, g), g.work()),
             KernelBody::Conv(_) => unreachable!("only the CPU target has them"),
-            KernelBody::Fetch(_) | KernelBody::Attention(_) => {
+            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => {
                 unreachable!("only a step for CUDA has these")
             }
         };

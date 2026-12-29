@@ -12,7 +12,7 @@ mod prompt;
 use frugl_codegen_c::Options;
 use frugl_codegen_cuda::emit;
 use frugl_ir::text;
-use frugl_plan::{plan_for, prepare_waiting, update_in_place};
+use frugl_plan::{plan_for, prepare, prepare_waiting, update_in_place};
 use frugl_sched::{KernelProgram, Layout, Target, schedule_for};
 use std::path::Path;
 
@@ -167,6 +167,9 @@ fn host_code_compiles_without_the_cuda_toolkit() {
     let prompt = text::parse(&prompt::attention(64, 2, 256, 256, 0)).unwrap();
     let (attention, _, plan) = prepare_waiting(&prompt, Target::Cuda, &[], 0).unwrap();
     let prompt = emitted("prompt", &attention, &plan.layout);
+    let masked = text::parse(&prompt::masked(128, 24, 16)).unwrap();
+    let (masked, _, plan) = prepare(&masked, Target::CudaF16 { least: 0 }).unwrap();
+    let masked = emitted("masked", &masked, &plan.layout);
     // Only the step with weights in host memory has code about them.
     let headers = |files: &[(String, String)]| -> String {
         let headers = files.iter().filter(|f| f.0.ends_with(".h"));
@@ -193,6 +196,7 @@ fn host_code_compiles_without_the_cuda_toolkit() {
         ("small", small),
         ("host", host),
         ("prompt", prompt),
+        ("masked", masked),
         ("cache", cache),
     ];
     for (name, files) in all {

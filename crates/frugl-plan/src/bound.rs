@@ -44,6 +44,9 @@ pub(crate) struct Bound {
     /// Whether a value may be made only right before its last reader: the
     /// gradient of a softmax in f16, whose GEMM waits for its reader.
     waits: Vec<bool>,
+    /// The first node of the kernel that may compute a node together with
+    /// others, or the node itself (see [`by_tiles`]).
+    with: Vec<usize>,
     /// Whether the kernels that make and read a value may run in parts, which
     /// takes only a part of its memory. A value that the backward pass reads
     /// from the forward pass is whole. So is one that lives across a kernel
@@ -148,6 +151,15 @@ impl Bound {
         for (own, n) in own.iter_mut().zip(&g.nodes) {
             *own &= n.origin.phase != Phase::Update;
         }
+        let mut with: Vec<usize> = (0..g.nodes.len()).collect();
+        if matches!(target, Target::CudaF16 { .. }) {
+            for (none, first) in by_tiles(&g) {
+                for i in none {
+                    own[i] = false;
+                    with[i] = first.min(i);
+                }
+            }
+        }
         let copied = (g.nodes.iter().zip(&own))
             .map(|(n, &own)| {
                 let by_gemm = matches!(n.op, Op::MatMul { .. } | Op::Binary(_));
@@ -221,6 +233,7 @@ impl Bound {
             moves: target.cuda(),
             half,
             waits,
+            with,
             parts,
             whole,
             never,
@@ -336,7 +349,7 @@ impl Bound {
             let sum = matches!(node.op, Op::MatMulAdd { .. }).then(|| node.args[2]);
             let reads = match node.origin.phase {
                 Phase::Update => time,
-                _ => sooner(&node.op, time),
+                _ => sooner(&node.op, time.min(2 * self.with[i] + 1)),
             };
             for n in &node.args {
                 let view = view || sum == Some(*n);
@@ -374,6 +387,54 @@ impl Bound {
         }
         u64::try_from(most).unwrap_or(u64::MAX)
     }
+}
+
+/// The attentions that may run by tiles, which store no scores and compute
+/// their gradients together (see [`frugl_sched::Masked`]). For each the nodes
+/// that may then have no buffer or a later one, and the first of its backward
+/// pass, where its kernels may run.
+fn by_tiles(g: &Graph) -> Vec<(Vec<usize>, usize)> {
+    let is_matmul = |i: usize| matches!(g.nodes[i].op, Op::MatMul { .. } | Op::MatMulAdd { .. });
+    // The matmul that `i` is made of by ops on each element.
+    let made_by = |mut i: usize| {
+        while !is_matmul(i) {
+            let n = &g.nodes[i];
+            i = match n.op {
+                Op::Where => n.args[1].index(),
+                Op::Binary(_) | Op::Cast => n.args[0].index(),
+                _ if is_view(&n.op) => n.args[0].index(),
+                _ => return None,
+            };
+        }
+        Some(i)
+    };
+    let masked = |n: &frugl_ir::Node| n.op == Op::Softmax && g.node(n.args[0]).op == Op::Where;
+    let softmaxes = (0..g.nodes.len()).filter(|&i| masked(&g.nodes[i]));
+    softmaxes
+        .map(|p| {
+            // The weights and what comes of them up to the next matmuls.
+            let mut of = vec![false; g.nodes.len()];
+            of[p] = true;
+            let mut none = vec![p];
+            none.extend(made_by(g.nodes[p].args[0].index()));
+            let mut first = usize::MAX;
+            for (i, n) in g.nodes.iter().enumerate().skip(p + 1) {
+                if n.origin.phase == Phase::Forward || !n.args.iter().any(|a| of[a.index()]) {
+                    continue;
+                }
+                of[i] = !is_matmul(i);
+                none.push(i);
+                first = first.min(i);
+                if n.op == Op::SoftmaxBwd
+                    && let Some(slope) = made_by(n.args[1].index())
+                {
+                    none.push(slope);
+                    first = first.min(slope);
+                }
+            }
+            (none, first)
+        })
+        .collect()
 }
 
 /// Whether a kernel may compute `op` where it reads its value, on any

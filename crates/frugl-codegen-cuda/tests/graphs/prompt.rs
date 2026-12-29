@@ -1,4 +1,5 @@
-//! The graph of an attention that reads a prompt.
+//! The graphs of an attention that reads a prompt and of attentions that
+//! learn with masks of their own.
 
 /// A prompt of `t` new tokens over an f16 cache of `keys`, in 2 batches of
 /// `heads` heads that share the keys, whose queries and keys come in two
@@ -59,5 +60,68 @@ pub fn attention(t: usize, heads: usize, keys: usize, window: usize, ahead: usiz
         inputs.join("\n"),
         nodes.join("\n"),
         t - 1
+    )
+}
+
+/// Two attentions of `t` tokens in 2 batches of 2 heads, whose loss trains
+/// their weights. They share the keys, of `k` values, and the values, of `n`.
+/// A token of the first sees those whose tiles of 64 have the same `tile` as
+/// its own, and one of the second itself and those with the same `id`.
+pub fn masked(t: usize, k: usize, n: usize) -> String {
+    let all = format!("2,2,{t},{t}");
+    let one = format!("2,1,{t},{t}");
+    let c = 2 * (2 * k + k + n);
+    let heads = |name: &str, first: usize, k: usize| {
+        let to = first + 2 * k;
+        format!(
+            "%{name}0 = slice(%y, start=[0,0,{first}], end=[2,{t},{to}]) : f32[2,{t},{}]\n\
+             %{name}1 = reshape(%{name}0) : f32[2,{t},2,{k}]\n\
+             %{name} = permute(%{name}1, perm=[0,2,1,3]) : f32[2,2,{t},{k}]\n",
+            2 * k
+        )
+    };
+    let look = |i: usize, q: &str, mask: &str| {
+        format!(
+            "%s{i} = matmul(%{q}, %k, tb) : f32[{all}]\n\
+             %z{i} = mul(%s{i}, %by) : f32[{all}]\n\
+             %w{i} = where({mask}, %z{i}, %low) : f32[{all}]\n\
+             %p{i} = softmax(%w{i}) : f32[{all}]\n\
+             %o{i} = matmul(%p{i}, %v) : f32[2,2,{t},{n}]\n"
+        )
+    };
+    let same = |name: &str, len: usize| {
+        format!(
+            "%{name} = input({name}) : i32[2,{len}]\n\
+             %{name}q = reshape(%{name}) : i32[2,1,{len},1]\n\
+             %{name}k = reshape(%{name}) : i32[2,1,1,{len}]\n\
+             %{name}r = broadcast(%{name}q) : i32[2,1,{len},{len}]\n\
+             %{name}c = broadcast(%{name}k) : i32[2,1,{len},{len}]\n\
+             %{name}s = eq(%{name}r, %{name}c) : bool[2,1,{len},{len}]\n"
+        )
+    };
+    let tiles = t / 64;
+    format!(
+        "param w: f32[{c},32] = normal(0.2)\ninput x: f32[2,{t},32]\n\
+         input tile: i32[2,{tiles}]\ninput id: i32[2,{t}]\n\
+         %x = input(x) : f32[2,{t},32]\n%w = param(w) : f32[{c},32]\n\
+         %y = matmul(%x, %w, tb) : f32[2,{t},{c}]\n{}{}{}{}{}{}\
+         %tile5 = reshape(%tiles) : bool[2,1,{tiles},1,{tiles},1]\n\
+         %tile6 = broadcast(%tile5) : bool[2,1,{tiles},64,{tiles},64]\n\
+         %one = reshape(%tile6) : bool[{one}]\n\
+         %row = iota(axis=2) : i32[{one}]\n%col = iota(axis=3) : i32[{one}]\n\
+         %self = eq(%row, %col) : bool[{one}]\n%yes = const(1) : bool[{one}]\n\
+         %two = where(%self, %yes, %ids) : bool[{one}]\n\
+         %ones = broadcast(%one) : bool[{all}]\n%twos = broadcast(%two) : bool[{all}]\n\
+         %by = const(0.2) : f32[{all}]\n%low = const(-inf) : f32[{all}]\n{}{}\
+         %o = add(%o0, %o1) : f32[2,2,{t},{n}]\n%sq = mul(%o, %o0) : f32[2,2,{t},{n}]\n\
+         %loss = reduce_sum(%sq, axes=[0,1,2,3]) : f32[]\noutput loss = %loss\n",
+        heads("q", 0, k),
+        heads("r", 2 * k, k),
+        heads("k", 4 * k, k),
+        heads("v", 6 * k, n),
+        same("tile", tiles),
+        same("id", t),
+        look(0, "q", "%ones"),
+        look(1, "r", "%twos"),
     )
 }

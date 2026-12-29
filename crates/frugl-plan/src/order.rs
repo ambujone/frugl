@@ -6,7 +6,7 @@ use crate::VerifyError;
 use crate::each;
 use frugl_sched::{
     Access, Attention, BufKind, BufferId, Conv, Fetch, Gemm, Indexed, Inst, Kernel, KernelBody,
-    KernelProgram, Limit, LoopNest, Matrix, Pass, Reduction, Rows, Store, Way, one_to_one,
+    KernelProgram, Limit, LoopNest, Masked, Matrix, Pass, Reduction, Rows, Store, Way, one_to_one,
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -382,6 +382,7 @@ impl Touched {
             // [`copy`] takes these.
             KernelBody::Fetch(_) => {}
             KernelBody::Attention(a) => t.attention(a),
+            KernelBody::Masked(a) => t.masked(a),
         }
         t
     }
@@ -551,6 +552,33 @@ impl Touched {
         self.reads.extend([v, at(limit)]);
         let c = self.matrix(c, *batch, (*m, *n));
         self.writes.push(c);
+    }
+
+    fn masked(&mut self, a: &Masked) {
+        let Masked {
+            part,
+            batch,
+            m,
+            keys,
+            k,
+            n,
+            scale,
+            batches,
+            reads,
+            writes,
+        } = a;
+        (part, batch, m, keys, k, n, scale.to_bits(), batches).hash(&mut self.code);
+        let (of_reads, of_writes) = a.shapes();
+        for (m, [n, rows, cols]) in reads.iter().zip(of_reads) {
+            let read = self.matrix(m, n, (rows, cols));
+            self.reads.push(read);
+        }
+        for ((m, adds), [n, rows, cols]) in writes.iter().zip(of_writes) {
+            adds.hash(&mut self.code);
+            let written = self.matrix(m, n, (rows, cols));
+            self.reads.extend(adds.then(|| written.clone()));
+            self.writes.push(written);
+        }
     }
 
     fn matrix(&mut self, m: &Matrix, batch: usize, (rows, cols): (usize, usize)) -> Range {

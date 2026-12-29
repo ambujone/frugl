@@ -64,6 +64,7 @@ mod gemv;
 mod group;
 mod iota;
 mod kernel;
+mod masked;
 mod passes;
 mod rows;
 mod together;
@@ -295,7 +296,10 @@ pub fn launches(p: &KernelProgram, layout: &Layout) -> Vec<Option<Launch>> {
         .iter()
         .map(|k| match &k.body {
             KernelBody::Loop(l) => Some(launch(p, &addr, l)),
-            KernelBody::Gemm(_) | KernelBody::Fetch(_) | KernelBody::Attention(_) => None,
+            KernelBody::Gemm(_)
+            | KernelBody::Fetch(_)
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => None,
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         })
         .collect()
@@ -493,7 +497,7 @@ pub fn emit_sending(
                 !(rows && kernel::reports(p, l))
             }
             KernelBody::Gemm(g) => gemv::fits(g),
-            KernelBody::Fetch(_) | KernelBody::Attention(_) => false,
+            KernelBody::Fetch(_) | KernelBody::Attention(_) | KernelBody::Masked(_) => false,
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         };
         written |= writes;
@@ -610,6 +614,7 @@ pub fn emit_sending(
                 gemv::kernel(p, &addr, g, guard)?
             }
             KernelBody::Attention(a) => attention::kernel(&addr, a)?,
+            KernelBody::Masked(a) => masked::kernel(&addr, a)?,
         };
         parts.push(Part {
             lines: std::mem::take(&mut body),
@@ -915,7 +920,8 @@ fn unread(p: &KernelProgram, i: usize, l: &LoopNest) -> Vec<frugl_sched::BufferI
                         KernelBody::Loop(_)
                         | KernelBody::Conv(_)
                         | KernelBody::Fetch(_)
-                        | KernelBody::Attention(_) => false,
+                        | KernelBody::Attention(_)
+                        | KernelBody::Masked(_) => false,
                     }
             });
             if temp && filled && own && others && !out.contains(&x) {
@@ -965,6 +971,7 @@ fn stores(k: &KernelBody) -> Vec<Elems> {
         KernelBody::Fetch(f) if f.way == Way::Landed => return Vec::new(),
         KernelBody::Fetch(f) => return vec![whole(f.to)],
         KernelBody::Attention(a) => return vec![whole(a.c.buf)],
+        KernelBody::Masked(a) => return a.writes.iter().map(|w| whole(w.0.buf)).collect(),
         KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
         KernelBody::Loop(l) => l,
     };
@@ -1557,7 +1564,8 @@ fn joined(p: &KernelProgram, addr: &[u64]) -> KernelProgram {
         KernelBody::Gemm(_)
         | KernelBody::Conv(_)
         | KernelBody::Fetch(_)
-        | KernelBody::Attention(_) => false,
+        | KernelBody::Attention(_)
+        | KernelBody::Masked(_) => false,
     });
     let mut p = group::group(&rows::rows(&merged, addr), addr);
     for i in 0..p.kernels.len() {

@@ -24,6 +24,7 @@ mod iota;
 mod join;
 mod kir;
 mod layout;
+mod masked;
 mod merge;
 mod near;
 mod parts;
@@ -41,6 +42,7 @@ pub use kir::{
     Table, Touch, Way, one_to_one,
 };
 pub use layout::{ALIGN, Arena, Layout};
+pub use masked::{Masked, Part, SIDE};
 pub use merge::merge;
 pub use near::{REACH, gather};
 pub use parts::{PART, in_parts, never_in_parts, scores, split};

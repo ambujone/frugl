@@ -90,7 +90,8 @@ pub fn fold(p: &KernelProgram) -> KernelProgram {
             KernelBody::Gemm(_)
             | KernelBody::Conv(_)
             | KernelBody::Fetch(_)
-            | KernelBody::Attention(_) => false,
+            | KernelBody::Attention(_)
+            | KernelBody::Masked(_) => false,
         });
         if !ok {
             continue;
