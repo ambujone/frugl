@@ -4453,6 +4453,9 @@ reference](language.md#recurrences-with-decay_mul-and-decay_solve) shows how to 
 
 **Use bf16 or q8 for the 0.8B.** With q4 weights it made up the weather in a test where it should have called a tool.
 
+On a Tesla T4 a LoRA of the 0.8B on the chats of the [support](../examples/support) example took the
+validation loss from 2.44 to 1.33 in 300 steps of 2 x 512 tokens. The most GPU memory in use was 9,799 MiB.
+
 LoRA of rank 16 on databricks-dolly-15k, 40 steps of 1 x 1,024 tokens on a Tesla T4 with 16 GB. The 9B ran on
 an NVIDIA A10G with 24 GB:
 
