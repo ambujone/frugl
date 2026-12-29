@@ -15,7 +15,7 @@ ROOT = os.path.dirname(HERE)
 
 # The commit with examples/circuits. Change it to the commit on main once pull request 630 is merged.
 # Take the examples of the release once it is in one.
-CIRCUITS_AT = "c241e24173b726632adc2c335c9427eb6daa8ec0"
+CIRCUITS_AT = "dbebc9991fed0d4ff809b60e7f012636b7abef77"
 
 # The one way in which a notebook gets frugl.
 GET = """
