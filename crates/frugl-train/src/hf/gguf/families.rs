@@ -9,6 +9,7 @@ mod gemma4;
 mod lfm3;
 mod llama;
 mod nanbeige;
+mod nemotron_h_moe;
 mod qwen2;
 mod qwen3;
 mod qwen35;
@@ -27,12 +28,13 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 11] = [
+const FAMILIES: [(&str, Reader); 12] = [
     ("gemma3", gemma3::read),
     ("gemma4", gemma4::read),
     ("lfm3", lfm3::read),
     ("llama", llama::read),
     ("nanbeige", nanbeige::read),
+    ("nemotron_h_moe", nemotron_h_moe::read),
     ("qwen2", qwen2::read),
     ("qwen3", qwen3::read),
     ("qwen35", qwen35::read),
@@ -124,6 +126,49 @@ fn changed(h: &Head, gguf: String, hf: String, change: Change) -> Result<Want, S
     })
 }
 
+/// The tensor `gguf`, which Hugging Face's file has as `hf`, of `shape` in both.
+fn want(gguf: String, hf: String, shape: &[usize]) -> Want {
+    Want {
+        gguf,
+        f32: false,
+        parts: vec![Piece {
+            hf,
+            shape: shape.to_vec(),
+            change: Change::default(),
+        }],
+        shape: shape.to_vec(),
+    }
+}
+
+/// Fails unless the file has the tensor `gguf` of `shape`. For a check before
+/// memory for each of its rows is taken.
+fn fits(h: &Head, gguf: &str, shape: &[usize]) -> Result<(), String> {
+    match &h.tensor(gguf)?.shape {
+        own if own == shape => Ok(()),
+        own => Err(format!(
+            "`{gguf}` is {own:?}, and the metadata gives it {shape:?}"
+        )),
+    }
+}
+
+/// The matrices of `n` experts, which the file has as the one tensor `gguf` and
+/// Hugging Face as `hf` with the number of the expert for `{}`.
+fn experts(h: &Head, gguf: String, hf: &str, n: usize, shape: &[usize]) -> Result<Want, String> {
+    let whole = [&[n], shape].concat();
+    fits(h, &gguf, &whole)?;
+    let parts = (0..n).map(|e| Piece {
+        hf: hf.replace("{}", &e.to_string()),
+        shape: shape.to_vec(),
+        change: Change::default(),
+    });
+    Ok(Want {
+        gguf,
+        f32: false,
+        parts: parts.collect(),
+        shape: whole,
+    })
+}
+
 /// The metadata of the architecture of a file.
 struct Fields<'a> {
     h: &'a Head,
@@ -170,6 +215,28 @@ impl<'a> Fields<'a> {
             .ok_or_else(|| format!("`{}` is not a finite number", self.key(key)))
     }
 
+    fn flag(&self, key: &str) -> Result<bool, String> {
+        match self.h.get(&self.key(key))? {
+            Json::Bool(b) => Ok(*b),
+            _ => Err(format!("`{}` is not true or false", self.key(key))),
+        }
+    }
+
+    /// Fails if the file has a key of the architecture that is not in `known`,
+    /// since it could change what the model computes.
+    fn only(&self, known: &[&str]) -> Result<(), String> {
+        let start = self.key("");
+        let own = self.h.meta.keys().filter_map(|k| k.strip_prefix(&start));
+        match own.filter(|k| !known.contains(k)).min() {
+            None => Ok(()),
+            Some(key) => Err(format!(
+                "frugl does not know `{}` and what it changes. Give frugl new the model's id on \
+                 Hugging Face in place of the file",
+                self.key(key)
+            )),
+        }
+    }
+
     /// The number of each of the first `layers` layers, which the file has as a
     /// list or as one number for all.
     fn each(&self, key: &str, layers: usize) -> Result<Vec<u64>, String> {
@@ -184,6 +251,31 @@ impl<'a> Fields<'a> {
             }
             Json::Arr(list) => list[..layers].iter().map(whole).collect(),
             one => Ok(vec![whole(one)?; layers]),
+        }
+    }
+
+    /// The product of sizes of the metadata.
+    fn size(&self, sizes: &[u64]) -> Result<usize, String> {
+        let n = sizes.iter().try_fold(1u64, |n, &m| n.checked_mul(m));
+        // So that sums of them fit too.
+        (n.filter(|&n| n < 1 << 31))
+            .map(|n| n as usize)
+            .ok_or_else(|| {
+                format!(
+                    "the metadata of `{}` give a matrix that is too large",
+                    self.arch
+                )
+            })
+    }
+
+    /// Fails unless `key` is `want`, the only value that frugl trains.
+    fn must(&self, key: &str, want: u64) -> Result<(), String> {
+        match self.h.count(&self.key(key))? {
+            n if n == want => Ok(()),
+            n => Err(format!(
+                "`{}` is {n}, and frugl trains this model only with {want}",
+                self.key(key)
+            )),
         }
     }
 
