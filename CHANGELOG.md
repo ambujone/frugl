@@ -16,6 +16,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Start fewer kernels while your model writes replies to learn from: on an NVIDIA GPU a run with a reward adds your LoRA into the unpacked weights, so a token of a 4B model takes 1,307 kernels in place of 1,811. Weights that do not all fit are now unpacked one layer at a time.
 - Copy less from an NVIDIA GPU in a run with a reward: the GPU now draws the tokens itself, so 32 replies of a 4B model send 128 bytes a token to the processor in place of 19 MB. A seed draws other replies there than it did in 0.5.16.
 - See where the time of a run with a reward goes: `frugl train` ends with the seconds that it wrote replies and scored them, next to those that it trained, and `--log` has them for each step.
+- Plan a fine-tune on [texts of about 80 pages](docs/memory-planning.md#texts-of-80-pages) for a 16 GB NVIDIA GPU: a LoRA step of Qwen3.5-4B in q4 on 32,768 tokens now plans within 13 GiB, where it needed more than 70 GiB. When nothing else fits, frugl computes attention for some words at a time and keeps the values for the backward pass in the computer's memory, up to 1.5 times the budget.
 
 ## 0.5.16 (2026-12-29)
 
