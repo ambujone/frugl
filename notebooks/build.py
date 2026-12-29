@@ -13,7 +13,8 @@ import json, os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-# The commit with examples/circuits. Take the examples of the release once it is in one.
+# The commit with examples/circuits. Change it to the commit on main once pull request 630 is merged.
+# Take the examples of the release once it is in one.
 CIRCUITS_AT = "c241e24173b726632adc2c335c9427eb6daa8ec0"
 
 # The one way in which a notebook gets frugl.
@@ -613,11 +614,11 @@ def circuits():
         md('''
 # Train an AI that finds shorter quantum circuits
 
-**You get circuits with 13% fewer gates** than the Steiner-Gauss method of [PyZX](https://github.com/zxcalc/pyzx) finds for 40 random tasks. The AI learns on this free computer while you watch and draws its circuits next to those of PyZX. PyZX answers at once and the search of the AI takes seconds for a task.
+**You get circuits with 13% fewer gates** than the Steiner-Gauss method of [PyZX](https://github.com/zxcalc/pyzx) finds for 40 random tasks. Both get 8 tries for each task. The AI learns on this free computer while you watch and draws its circuits next to those of PyZX. PyZX answers at once and the search of the AI takes seconds for a task.
 
 Click **Run all**. The drawings of an easy task come after about 2 minutes and the test after 15 to 30. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
 
-The circuits have 8 qubits and one kind of gate, the CNOT: it flips one qubit if another one is 1. Every gate of a quantum computer adds noise, so a short circuit is worth having. On many chips the qubits sit in a row and a gate joins two neighbours. A job for qubits that are far apart then takes many gates. The AI learns from random circuits and never sees a good one. Then it guides a search. It runs on [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
+The circuits have 8 qubits and one kind of gate, the CNOT: it flips one qubit if another one is 1. Every gate of a quantum computer adds noise, so a short circuit is worth having. On many chips the qubits sit in a row and a gate joins two neighbours. A job for qubits that are far apart then takes many gates. The AI learns from random circuits and needs none from another solver. Then it guides a search. It runs on [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
 '''),
         code(CIRCUITS, hidden=True, CIRCUITS_AT=CIRCUITS_AT),
         code('''
@@ -662,7 +663,7 @@ draw("Your AI with gates between neighbours", ours([simulate(gates)], model)[0],
         md('''
 ## Next
 
-- [How the search works](https://github.com/ambujone/frugl/pull/630). The method comes from [FrugalCube](https://arxiv.org/abs/2612.07292).
+- [How the search works](https://github.com/ambujone/frugl/tree/main/examples/circuits). The method comes from [FrugalCube](https://arxiv.org/abs/2612.07292).
 - [More notebooks](https://github.com/ambujone/frugl#free-notebooks) and [frugl on GitHub](https://github.com/ambujone/frugl). A star helps other people find it.
 '''),
     ], gpu=False)
