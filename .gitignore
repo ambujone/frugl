@@ -30,3 +30,4 @@ __pycache__
 /chess-ai
 /examples/circuits/*.safetensors
 /examples/circuits/.*.lock
+/examples/queries/data

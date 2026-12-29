@@ -181,6 +181,9 @@ one.
   with LoRA and 4-bit weights on one T4 of a free Kaggle machine. A step of 512 tokens takes 5.5 s
   and 13.45 GiB of the GPU. `python3 -u examples/qwen4/one_t4.py`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b))
+- [qwen4 on a CPU](qwen4/one_cpu.py): Qwen4-35B-A3B learns a [query language](queries/queries.py) from
+  500 examples without a graphics card, in a plan of 24 GiB. `python3 -u examples/qwen4/one_cpu.py`
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b))
 - [dpo](dpo/dpo.frugl): it learns from pairs of a better and a worse reply.
   `frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --save dpo.ck`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-on-preferences-dpo))

@@ -4565,6 +4565,18 @@ frugl plan tune.frugl --backend cuda --budget 13GiB
 downloads the model, trains it and scores it on requests that it has not seen. A step of 512 tokens takes
 5.5 seconds there and 13.45 GiB of the GPU.
 
+You also train it on a computer without a graphics card. The plan for 512 tokens a step is 23.80 GiB, so a
+computer with 32 GB of memory holds it:
+
+```
+frugl new Qwen/Qwen4-35B-A3B-FP8 --lora 16 --chat --weights q4 --batch 1 --context 512 -o tune.frugl
+frugl plan tune.frugl --budget 24GiB
+```
+
+[examples/qwen4/one_cpu.py](../examples/qwen4/one_cpu.py) teaches it a query language from 500 examples on a free Kaggle
+machine without a graphics card. With `--save tune.ck` Ctrl-C saves the training and `--load tune.ck` goes on with
+the same losses.
+
 ### Inkling-2-Mini
 
 **You fine-tune 26 billion params in 10.25 GiB of GPU memory**, by the plan for 512 tokens. The `inkling2` directory holds the

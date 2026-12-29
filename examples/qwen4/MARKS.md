@@ -112,6 +112,53 @@ files take 60.2 GB. These marks come on top of those above:
 The marks of the check and of the job stay as they are above. "Each GPU" is the
 one GPU there.
 
+## On a CPU
+
+Written on 2026-12-29 before any run of the whole model on a CPU.
+`one_cpu.py` teaches the model on the free Kaggle machine without a
+graphics card: 2 cores of a Xeon at 2.2 GHz with AVX2, 30 GiB of memory, 20 GB
+of disk that stays and 12 hours a session. The job is to write a question as a
+program of the query language KoPL, as in
+[../queries](../queries/queries.py).
+
+- The rows are from [KQA Pro](https://arxiv.org/abs/2007.03875), in
+  [this copy](https://huggingface.co/datasets/drt/kqa_pro) at revision
+  0b26da66. The copy says MIT and
+  [the authors](https://github.com/shijx12/KQAPro_Baselines) say
+  [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), which is the
+  stricter one and counts. 500 rows are to learn from, 100 to try things on and
+  200 are sealed. None to learn from shares 80% of its words with one of the
+  others. All three ways to answer get the same 500.
+- An answer is right if it is the same program. The two sides of And and Or have
+  no order. A code block around it, a separator at an end and a last full stop
+  do not matter.
+- Before the download: 26 GiB of free memory. The plan of the whole model is at
+  most 24 GiB, so that 6 GiB of the 30 are left for the system and the rows of
+  the n-gram table that it keeps in memory.
+- The model is Qwen/Qwen4-35B-A3B-FP8 and on a disk with less than 66 GB free
+  nvidia/Qwen4-35B-A3B-NVFP4. Both train in 4 bits.
+- Training: LoRA of rank 16, two rows of 168 tokens a step, learning rate 2e-4,
+  500 steps with seed 0. That reads each row twice. The longest one has 168
+  tokens.
+- The first five steps are timed with a thread for each core and with all
+  threads and the faster way trains. If 500 of its steps would take more than 10
+  hours the script stops.
+- It also stops if the untrained model gets more than 60% of the first 40
+  practice rows right, with a description of the whole language and the 8 nearest
+  of the 500 rows. Then it is not weak at this job. In 2 bits it got 16 of them
+  and in 4 bits it may get some more.
+- The training may stop at the end of a session and go on in the next one. It
+  gives the same losses as in one go. The mark of 10 hours counts all sessions.
+- The 200 sealed rows are asked three ways: the trained model, the untrained
+  one as above and a method without an AI, which fills the names and numbers of a
+  question into the program of the nearest one. That one gets 4 of the 100
+  practice rows right.
+- It passes if the trained model has more right answers than each of the other
+  two and the 95% range of its lead over new draws of the rows is above 0. That
+  takes about 10 points more than the better one.
+
+A run that misses a mark is not tried again with other settings.
+
 ## Result
 
 The check on one T4 with the code of this folder, on 2026-12-26:
