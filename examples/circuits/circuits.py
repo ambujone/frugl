@@ -257,6 +257,8 @@ def main():
         for A, s in zip(probs, sols):
             assert np.array_equal(simulate(circuit(s)), A)
         print(f"{n} random matrices: {np.mean(ours):.1f} CNOT gates on average, each circuit checked")
+        if MOVES != [(c, t) for c in range(N) for t in range(N) if abs(c - t) == 1]:
+            return  # the comparison below is for the line
         try:
             from pyzx.routing.cnot_mapper import steiner_gauss
             from pyzx.routing.architecture import create_architecture, LINE
