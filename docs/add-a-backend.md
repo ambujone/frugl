@@ -97,7 +97,7 @@ Read `crates/frugl-sched/src/kir.rs` first. It defines `KernelProgram`, `LoopNes
 - Every byte that the kernel does not store stays as it was.
 - The first loss of the tiny GPT is within 1e-5 of the interpreter's and each gradient within 1e-4 of its
   largest element. Later losses are within 1e-3. The first step changes every weight and every state by the right
-  amount, within 1% of the largest change. It skips weights whose gradient is only noise around 0.
+  amount, within 1% of the largest change. It skips weights with a gradient below 1% of the largest.
 
 `kit-out/7` has the files of test 7: the step, the kernel and its buffers as text in `kernel`, your code, the
 memory before, your result and the right one in `right`. `--seed 2` runs everything with other weights and batches.
