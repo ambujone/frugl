@@ -46,12 +46,13 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     };
     let (mut out, mut lora, mut targets, mut alpha) = (None, None, None, None);
     let (mut weights, mut batch, mut chat, mut grpo) = (None, None, false, false);
-    let mut images = false;
+    let (mut images, mut rows) = (false, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "-o" => out = Some(Path::new(rest.next().ok_or("-o needs a file")?)),
             "--batch" => batch = Some(count(a, rest.next())?),
+            "--rows" => rows = Some(count(a, rest.next())?),
             "--context" => o.context = count(a, rest.next())?,
             "--lora" => lora = Some(count(a, rest.next())?),
             "--chat" => chat = true,
@@ -111,6 +112,17 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         (false, true) => (frugl_train::Tune::Grpo, batch.unwrap_or(8)),
         (false, false) => (frugl_train::Tune::Text, batch.unwrap_or(4)),
     };
+    if let Some(rows) = rows {
+        if grpo || images {
+            return Err("--rows goes with neither --grpo nor --images".into());
+        }
+        if !o.batch.is_multiple_of(rows) || o.batch == rows {
+            return Err(format!(
+                "--rows {rows} has to divide the {} rows of --batch into two parts or more",
+                o.batch
+            ));
+        }
+    }
     let out = out.ok_or("new needs -o FILE.frugl")?;
     program_name(out)?;
     o.file = out.file_name().unwrap().to_string_lossy().into_owned();
@@ -170,6 +182,9 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     if whole {
         train_in_bf16(&mut src).map_err(|e| format!("{path}: {e}"))?;
     }
+    if let Some(rows) = rows {
+        in_rows(&mut src, o.batch, rows).map_err(|e| format!("{path}: {e}"))?;
+    }
     let further = (adapter.as_ref())
         .map(|a| train_further(&mut src, a, model, out, o.sharded))
         .transpose()?;
@@ -224,6 +239,64 @@ fn is_gguf(path: &Path) -> bool {
     let mut first = [0; 4];
     let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut first));
     read.is_ok() && &first == b"GGUF"
+}
+
+/// Makes each layer of the program `src` run on `rows` rows of its `batch` at a
+/// time. What a layer holds between its first and last value then takes the
+/// memory of so many rows. All parts run before the next layer, so the weights of
+/// a layer are read once for all of them.
+fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
+    let layer = |kind: &str, more: &str| {
+        format!(
+            "fn {kind}_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int{more}) -> f32[B, T, C] {{"
+        )
+    };
+    let kinds = [
+        ("linear", "", ""),
+        ("full", ", ct: f32[T, R], st: f32[T, R]", ", ct, st"),
+    ];
+    let forward = "fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {";
+    if !src.contains(forward)
+        || kinds
+            .iter()
+            .any(|(k, more, _)| !src.contains(&layer(k, more)))
+    {
+        return Err("--rows is for the text models of Qwen 3.5 for now, leave it out".into());
+    }
+    let mut each = String::new();
+    for (kind, more, given) in kinds {
+        let parts = (0..batch / rows)
+            .map(|p| format!("{kind}_layer(m, x[{p} * B:{} * B], l, i{given})", p + 1));
+        each += &format!(
+            "// {kind}_layer on B rows at a time.\n{}\n  return concat({},\n                axis = 0);\n}}\n\n",
+            layer(kind, more)
+                .replacen("fn ", "fn each_", 1)
+                .replace("[B, T, C]", "[ALL, T, C]"),
+            parts.collect::<Vec<_>>().join(",\n                "),
+        );
+        *src = src.replace(
+            &format!("{{ x = {kind}_layer("),
+            &format!("{{ x = each_{kind}_layer("),
+        );
+    }
+    tune::swap(
+        src,
+        "the program",
+        forward,
+        &(each + &forward.replace("[B, T", "[ALL, T")),
+    )?;
+    let rows = format!("const ALL = {batch};  const B = {rows};");
+    tune::swap(src, "the program", &format!("const B = {batch};"), &rows)?;
+    // The batches that the train block reads.
+    *src = src.replace("\", B, T)", "\", ALL, T)");
+    if !src.contains(SMALL) {
+        return Err("--rows trains a LoRA or in f32 for now, add --lora 16".into());
+    }
+    // What waits for the backward pass is then mostly the inputs of the layers.
+    let allow = "  // To fit a small budget, the planner may store activations in bf16. This
+  // changes the results a little.
+  allow     store bf16 for activations;";
+    tune::swap(src, "the program", SMALL, allow)
 }
 
 /// Puts what the program `out` needs from the GGUF file `path` next to it, with

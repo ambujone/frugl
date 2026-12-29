@@ -5195,6 +5195,94 @@ fn new_warns_of_a_class_that_no_test_ran() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With `--rows` each layer runs on some rows of the batch at a time. The step
+/// takes less memory, gives the loss of the whole batch and trains in less memory
+/// than its frozen weights take, with the bits of a run that holds them all.
+#[cfg(unix)]
+#[test]
+fn a_layer_runs_on_some_rows_at_a_time() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let config = path("config.json");
+    std::fs::write(
+        &config,
+        include_str!("../../frugl-train/tests/qwen3_5_moe_config.json"),
+    )
+    .unwrap();
+    let new = |out: &str, more: &[&str]| {
+        let args = ["new", &config, "-o", out, "--batch", "8", "--context", "16"];
+        frugl(&[&args[..], &["--lora", "2", "--weights", "q4"], more].concat())
+    };
+    for (more, why) in [
+        (
+            &["--rows", "3"][..],
+            "--rows 3 has to divide the 8 rows of --batch",
+        ),
+        (&["--rows", "8"], "into two parts or more"),
+        (
+            &["--rows", "2", "--grpo"],
+            "--rows goes with neither --grpo nor --images",
+        ),
+    ] {
+        let run = new(&path("bad.frugl"), more);
+        let e = String::from_utf8(run.stderr).unwrap();
+        assert!(!run.status.success() && e.contains(why), "{e}");
+    }
+    let ids: Vec<u32> = (0..2000).map(|i| i * 7 % 32).collect();
+    for file in ["train.bin", "val.bin"] {
+        frugl_train::write_tokens(&dir.join(file), &ids, 32).unwrap();
+    }
+    let program = |name: &str, more: &[&str]| {
+        let out = path(name);
+        assert!(new(&out, more).status.success());
+        let src = std::fs::read_to_string(&out).unwrap();
+        // Random weights in place of a file.
+        let src = src.replace(" from \"model.safetensors\";", ";");
+        std::fs::write(&out, src).unwrap();
+        out
+    };
+    let train = |program: &str, save: &str, more: &[&str]| {
+        let args = [
+            "train",
+            program,
+            "--backend",
+            "c",
+            "--portable-gemm",
+            "--steps",
+            "3",
+        ];
+        let run = frugl(
+            &[
+                &args[..],
+                &["--sample", "0", "--no-check", "--save", save],
+                more,
+            ]
+            .concat(),
+        );
+        assert!(run.status.success(), "{run:?}");
+        let text = String::from_utf8(run.stdout).unwrap();
+        let losses = text.lines().filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let step = words.next()?.parse::<u32>().ok()?;
+            Some((step, words.next()?.parse::<f64>().ok()?))
+        });
+        losses.collect::<Vec<_>>()
+    };
+    let (whole, parts) = (
+        program("whole.frugl", &[]),
+        program("parts.frugl", &["--rows", "2"]),
+    );
+    let want = train(&whole, &path("whole.ck"), &[]);
+    let got = train(&parts, &path("parts.ck"), &[]);
+    assert!(got.len() == 3 && got[0] == want[0], "{got:?} {want:?}");
+    let from_disk = train(&parts, &path("disk.ck"), &["--host-memory", "1MiB"]);
+    assert_eq!(from_disk, got);
+    let [a, b] = ["parts.ck", "disk.ck"].map(|f| std::fs::read(path(f)).unwrap());
+    assert!(a == b, "the runs save other params");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A message shows the control characters of a file and does not send them.
 #[test]
 fn a_message_writes_out_control_characters() {
