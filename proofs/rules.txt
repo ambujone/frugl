@@ -227,7 +227,8 @@ store-in-the-order-of-a-copy bits proved
 
 update-in-place bits proved
   if: nothing reads the old value later, and the kernel reads a place only on the iteration that stores it and in no pass after one that stores
-  code: crates/frugl-plan/src/inplace.rs update_in_place copy_of writer safe retarget drop_buffers range spans limit_span span matrix_span
+  code: crates/frugl-plan/src/inplace.rs update_in_place copy_of writer safe retarget drop_buffers range
+  code: crates/frugl-sched/src/spans.rs spans limit_span span matrix_span
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs updates_in_place_and_copied
 
 compute-again bits shapes

@@ -26,13 +26,12 @@
 //! memory, ahead of the GPU, and copies it from there.
 
 use crate::fit::Fit;
-use crate::inplace::{span, spans};
 use crate::live::{aligned, liveness};
 use crate::report::fmt_bytes;
 use frugl_ir::{CROSS, DType, Graph, Origin, Phase, QBLOCK};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Fetch, Inst, Kernel, KernelBody, KernelProgram, LoopNest,
-    Pass, Rows, Table, Way,
+    Pass, Rows, Table, Way, span, spans,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
