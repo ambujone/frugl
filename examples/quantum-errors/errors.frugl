@@ -1,0 +1,62 @@
+// The first lesson of the network in decoder.frugl: from simulated runs it learns
+// which errors really happened. It sees only the 12 sensors that do not see a
+// flip, since the exact sum reads the others.
+const B = 128;                 // runs in a batch
+const T = 26;                  // looks at the sensors, aligned at the end
+const N = 24;                  // sensors
+const O = 12;                  // sensors that see a flip
+const S = 2 ** O;              // what those can show
+const K = 67;                  // kinds of error that they see
+const W = 7;                   // looks that the network reads at a time
+const H = 256;
+const L = 2;                   // layers
+
+model Decoder {
+  param odd:    f32[S, O]     = zeros;              // the sensors in a pattern
+  param stay:   f32[K, 2 * S] = zeros;              // errors within a look
+  param come:   f32[K, 2 * S] = zeros;              // errors that only the next look sees
+  param pair:   f32[K, O * O] = zeros;              // errors between a sensor and the next look
+  param base:   f32[5, K]     = zeros;              // how often each happens, from the noise model
+  param rate:   f32[5, K]     = zeros;              // what training changes for all runs
+  param in_w:   f32[W, H, N]  = zeros;
+  param know_w: f32[H, N + 1] = zeros;
+  param when:   f32[5, H]     = normal(0.5);
+  param mid_n:  f32[L, H]     = ones;
+  param mid_w:  f32[L, H, H]  = normal(1.0 / sqrt(H));
+  param mid_b:  f32[L, H]     = zeros;
+  param mid_o:  f32[L, H, H]  = normal(0.3 / sqrt(H));
+  param out_w:  f32[K, H]     = zeros;              // and for this moment of this run
+}
+
+// How often each kind of error happens at each moment of each run.
+fn rates(m: Decoder, look: f32[B, T + W - 1, N], kind: i32[B, T]) -> f32[B, T, K] {
+  let gone = sum(reshape((kind == 0) as f32, B, T, 1), 1, keep);     // looks before the run began
+  let age  = max(reshape(arange(T), T, 1) - gone, 0.0) / 25.0;
+  let much = 4.0 * sum(look, 1, keep) / max(T - gone, 1.0) * ones(B, T, N);
+  var h    = linear(concat(age, much, axis = -1), m.know_w) + m.when[kind];
+  for w in 0..W { h = h + linear(look[:, w:w + T], m.in_w[w]); }
+  h = gelu(h);
+  for l in 0..L { h = h + gelu(linear(norm(h, m.mid_n[l]), m.mid_w[l]) + m.mid_b[l]) @ m.mid_o[l].T; }
+  return exp(m.base[kind] + 4.0 * tanh((m.rate[kind] + linear(h, m.out_w)) / 4.0));
+}
+
+// How far it is from the errors that happened. Some kinds never happen at some looks.
+fn forward(m: Decoder, look: f32[B, T + W - 1, N], kind: i32[B, T], hit: f32[B, T, K]) -> f32 {
+  let p   = 0.5 - 0.5 * exp(-rates(m, look, kind));
+  let can = (m.base[kind] > -20.0) as f32;
+  return -sum(can * (hit * log(max(p, 1e-7)) + (1.0 - hit) * log(1.0 - p))) / (B * T);
+}
+
+const STEPS = 6000;
+
+train errors {
+  model     Decoder from "start.safetensors";
+  data      train = columns("simulated.safetensors");
+  batch     look: f32[B, T + W - 1, N], kind: i32[B, T], hit: f32[B, T, K];
+  loss      forward(model, batch.look, batch.kind, batch.hit);
+  optimizer AdamW(lr = 2e-3 * min(batch.step / 50.0, 1.0) * (1.0 - batch.step / STEPS), eps = 1e-6, wd = 0.01);
+  freeze    odd, stay, come, pair, base;
+  store     f32 for frozen;
+  clip_grad_norm 1.0;
+  steps     STEPS;
+}

@@ -41,3 +41,5 @@ __pycache__
 /coralnpu-mpact
 /examples/new-chip/*/target
 /examples/new-chip/*/Cargo.lock
+/examples/quantum-errors/data
+/examples/quantum-errors/models
