@@ -1,14 +1,14 @@
 # Shorter quantum circuits from a model that you train
 
-**Your own model of 1.9 MB guides a search that writes CNOT circuits with 22% fewer gates than
-Steiner-Gauss of PyZX on a line of 8 qubits, and 7% fewer than three stronger searches built on it.**
-With the same time to solve, it is shorter than all of them on 86 to 96 of 100 random matrices. You
-train it on one processor core and every circuit is checked before you get it.
+**You get CNOT circuits with 22% fewer gates than Steiner-Gauss of PyZX on a line of 8 qubits.** Your
+own model of 1.9 MB guides the search. Against the best of four other methods for each matrix, with
+the same time to solve, you save 7% and get a shorter circuit on 86 to 96 of 100 random matrices.
+You train it on one processor core and every circuit is checked before you get it.
 
 ```sh
 pip install numpy safetensors
-python3 examples/circuits/circuits.py data
-frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck
+python3 examples/circuits/circuits.py data    # 1 GB of training rows
+frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck    # about an hour
 python3 examples/circuits/circuits.py solve 10011100 01101100 11010111 10100001 01010110 10100101 00001100 00000010
 ```
 
@@ -22,15 +22,17 @@ Steiner-Gauss of PyZX needs 48 gates for this matrix.
 | 100 random matrices, never seen in training | CNOT gates on average |
 |---|---|
 | Steiner-Gauss of PyZX | 64.9 |
-| Best for each matrix of Steiner-Gauss and three searches built on it, same solve time as the model | 54.6 |
+| Best of four other methods for each matrix, same solve time as the model | 54.6 |
 | This model, 3 trainings with seeds 0, 1 and 2 | 50.8, 49.4, 50.0 |
 
-<sub>The three searches: the best of 8 variants of the matrix and of random starts for Steiner-Gauss,
-and two beam searches with the same endgame table, one with a hand score and one with Steiner-Gauss
-as the score. Each had 9.6 core-seconds a matrix, the time of the model search; the hour of training
-is not counted. "Shorter" means strictly fewer gates. IBM's AI synthesis pass, AlphaCNOT and exact
-SAT synthesis were not run. The method, a model trained on random walks that guides a beam search,
-comes from FrugalCube ([arXiv 2612.07292](https://arxiv.org/abs/2612.07292)).</sub>
+<sub>The four other methods are Steiner-Gauss, its best result over 8 variants of the matrix and many
+random starts, and two beam searches with the same table of endings as the model. One of them uses a
+score written by hand and the other uses Steiner-Gauss as the score. The three searches were written
+for this test and had 9.6 core-seconds a matrix, the time of the model search. The hour of training
+is not counted. The training with seed 2 stopped at step 99,502 of 100,000. IBM's AI synthesis pass,
+AlphaCNOT and exact SAT synthesis were not run. The method comes from FrugalCube
+([arXiv 2612.07292](https://arxiv.org/abs/2612.07292)): a model trained on random walks guides a beam
+search.</sub>
 
 ## What it solves
 
@@ -64,6 +66,6 @@ Steiner-Gauss of PyZX: 64.4 on average, ours shorter on 19 of 20
 
 ## Make it your own
 
-- Another chip: change `N` and `MOVES` in `circuits.py` and `R` and `E` in `circuits.frugl`. Each
-  row of the matrix is one token of the model.
-- A wider search finds shorter circuits: `WIDTH` in `circuits.py`.
+- 8 qubits joined in another way: change `MOVES` in `circuits.py` and set `E` in `circuits.frugl` to
+  the number of gates. Then make the data and train again.
+- A wider search can find shorter circuits: `WIDTH` in `circuits.py`.
