@@ -41,7 +41,7 @@ pub use kir::{
     KernelBody, KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Rows, Store,
     Table, Touch, Way, one_to_one,
 };
-pub use layout::{ALIGN, Arena, Layout};
+pub use layout::{ALIGN, Arena, DISK_ALIGN, Layout};
 pub use masked::{Masked, Part, SIDE};
 pub use merge::merge;
 pub use near::{REACH, gather};

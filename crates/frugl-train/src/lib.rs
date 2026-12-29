@@ -144,7 +144,7 @@ use frugl_autodiff::{
 use frugl_front::{Eval, Module, Step, Train};
 use frugl_interp::{Env, Float, Tensor, eval_graph};
 use frugl_ir::{DType, Graph, Leaf, NodeId, Op, Output, SCALE, ScalarInfo, TensorType, dropout};
-use frugl_plan::{Planner, quantizable, store_params};
+use frugl_plan::{Planner, Waiting, quantizable, store_params};
 use frugl_sched::{SchedError, Target, schedule_for};
 use pictures::Shown;
 use std::borrow::Cow;
@@ -280,7 +280,7 @@ pub struct Trainer {
     planned: Option<(Graph, frugl_sched::KernelProgram, frugl_plan::Plan)>,
     /// The frozen weights that wait in host memory for the budget and the
     /// transient bytes of that plan.
-    waiting: (Vec<String>, u64),
+    waiting: (Waiting, u64),
     /// How GRPO trains, if the train block has a `reward` clause.
     pub grpo: Option<frugl_front::Grpo>,
     /// The tokens that end a reply: the line break of `lines` data, or
@@ -1054,9 +1054,9 @@ pub const OLD: &str = ".old";
 
 /// The frozen weights that wait in host memory in the plan `fit` and its
 /// transient bytes.
-fn waiting(fit: &frugl_plan::Fit) -> (Vec<String>, u64) {
-    let names = (fit.hosted.iter()).flat_map(|h| h.names.clone());
-    (names.collect(), fit.plan.layout.transient_bytes)
+fn waiting(fit: &frugl_plan::Fit) -> (Waiting, u64) {
+    let waiting = frugl_plan::waiting(&fit.program);
+    (waiting, fit.plan.layout.transient_bytes)
 }
 
 /// How the gradients of `train` reach its optimizer step.
@@ -1619,7 +1619,7 @@ impl Trainer {
             optimizer_at: module.optimizer_at,
             fitted: None,
             planned: None,
-            waiting: (Vec::new(), 0),
+            waiting: (Waiting::default(), 0),
             grpo: train.grpo.clone(),
             stops,
             answer_after: train.answer_after.clone(),

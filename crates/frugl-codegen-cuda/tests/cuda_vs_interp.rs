@@ -32,7 +32,7 @@ use frugl_codegen_cuda::{
     wide_bytes,
 };
 use frugl_ir::{DType, Graph, Phase, text};
-use frugl_plan::{cache_tables, prepare, prepare_waiting};
+use frugl_plan::{Waiting, cache_tables, prepare, prepare_waiting};
 use frugl_sched::{
     Access, BufKind, Buffer, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, Layout,
     Limit, LoopNest, Matrix, Part, Pass, Reg, Store, Target, Way, schedule_for,
@@ -1667,7 +1667,7 @@ fn a_prompt_runs_its_attention_as_one_kernel() {
         };
         let g = text::parse(case.src).unwrap();
         g.validate().unwrap();
-        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &Waiting::default(), 0).unwrap();
         let fused = |k: &Kernel| matches!(k.body, KernelBody::Attention(_));
         assert_eq!(p.kernels.iter().filter(|k| fused(k)).count(), 1, "{name}");
         let gemm = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Gemm(_));
@@ -1812,7 +1812,7 @@ fn a_sparse_prompt_runs_its_attention_in_parts() {
         };
         let g = text::parse(case.src).unwrap();
         g.validate().unwrap();
-        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &Waiting::default(), 0).unwrap();
         let mut all = p.kernels.iter().filter_map(|k| match &k.body {
             KernelBody::Attention(a) => Some((a.masks.len(), a.n / a.part())),
             _ => None,
@@ -1872,7 +1872,7 @@ fn a_prompt_keeps_the_small_weights_beside_a_large_one() {
         };
         let g = text::parse(case.src).unwrap();
         g.validate().unwrap();
-        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &Waiting::default(), 0).unwrap();
         let fused = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Attention(_));
         assert!(p.kernels.iter().any(fused), "{name}");
         check_program(case, &g, &p, &plan.layout, 1e-3, Widen::F16);
@@ -1893,7 +1893,8 @@ fn a_prompt_over_a_param_keeps_its_kernels() {
     let g = text::parse(&src).unwrap();
     g.validate().unwrap();
     for wait in [&[][..], &["v".to_string()]] {
-        let (p, ..) = prepare_waiting(&g, Target::Cuda, wait, 0).unwrap();
+        let (p, ..) =
+            prepare_waiting(&g, Target::Cuda, &Waiting::in_memory(wait.to_vec()), 0).unwrap();
         let fused = |k: &Arc<Kernel>| matches!(k.body, KernelBody::Attention(_));
         assert!(!p.kernels.iter().any(fused));
     }
@@ -2738,26 +2739,49 @@ fn frozen_step(d: &str) -> String {
 #[test]
 fn copies_from_host_memory_arrive_in_time() {
     for (d, name) in [("bf16", "wait_bf16"), ("q8", "wait_q8"), ("q4", "wait_q4")] {
-        let src: &'static str = Box::leak(frozen_step(d).into_boxed_str());
-        let g = text::parse(src).unwrap();
-        let names = ["e", "w"].map(String::from);
-        let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 1 << 20).unwrap();
-        let rows = |k: &Arc<Kernel>| match &k.body {
-            KernelBody::Fetch(f) => f.rows.map(|r| (r.bound, p.buffer(f.to).elems)),
-            _ => None,
-        };
-        let rows: Vec<_> = p.kernels.iter().filter_map(rows).collect();
-        assert_eq!(rows, [(40, 15 * 64)]);
-        let case = Case {
-            name,
-            src,
-            steps: 3,
-            seed: 5,
-            int_bounds: &[("idx", 40)],
-            scalars: &[("lr", 0.01)],
-        };
-        check_program(case, &g, &p, &plan.layout, tol(), Widen::F32);
+        waits_in_time(d, name, &[]);
     }
+}
+
+/// The same with the stack on the disk. A run has more reads than there are
+/// buffers for them, so a later one takes the buffer of an earlier one.
+#[test]
+fn copies_from_the_disk_arrive_in_time() {
+    for (d, name) in [("bf16", "disk_bf16"), ("q8", "disk_q8"), ("q4", "disk_q4")] {
+        waits_in_time(d, name, &["w"]);
+    }
+}
+
+/// Checks the step of [`frozen_step`] in `d` with its table and its stack in
+/// host memory, `disk` of them on the disk.
+fn waits_in_time(d: &str, name: &'static str, disk: &[&str]) {
+    let src: &'static str = Box::leak(frozen_step(d).into_boxed_str());
+    let g = text::parse(src).unwrap();
+    let waiting = Waiting {
+        names: ["e", "w"].map(String::from).to_vec(),
+        disk: disk.iter().map(|n| n.to_string()).collect(),
+    };
+    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &waiting, 1 << 20).unwrap();
+    assert_eq!(frugl_plan::waiting(&p), waiting);
+    let rows = |k: &Arc<Kernel>| match &k.body {
+        KernelBody::Fetch(f) => f.rows.map(|r| (r.bound, p.buffer(f.to).elems)),
+        _ => None,
+    };
+    let rows: Vec<_> = p.kernels.iter().filter_map(rows).collect();
+    assert_eq!(rows, [(40, 15 * 64)]);
+    let files = emit(&p, &plan.layout, &options(name)).unwrap().files;
+    let source = &files.iter().find(|f| f.0.ends_with(".cu")).unwrap().1;
+    let reads = source.matches("frugl_cuda_read(m_").count();
+    assert_eq!(reads, 2 * disk.len(), "{source}");
+    let case = Case {
+        name,
+        src,
+        steps: if disk.is_empty() { 3 } else { 6 },
+        seed: 5,
+        int_bounds: &[("idx", 40)],
+        scalars: &[("lr", 0.01)],
+    };
+    check_program(case, &g, &p, &plan.layout, tol(), Widen::F32);
 }
 
 /// Optimizer states and gradients that go to host memory and come back, in a
@@ -2805,7 +2829,7 @@ fn back_in_time(
     ];
     let t = frugl_train::Trainer::from_texts(&frugl_front::compile(&tiny).unwrap(), &texts);
     let g = t.unwrap().step;
-    let names = names(&g);
+    let names = Waiting::in_memory(names(&g));
     let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, room).unwrap();
     let temps = p.host.iter().map(|&b| p.buffer(b));
     let temps = temps.filter(|b| !b.kind.is_persistent());
@@ -2836,7 +2860,7 @@ fn back_in_time(
         .collect();
     let dir = scratch(case.name);
     std::fs::write(dir.join("feed.bin"), feed_bytes(&g, &case, &feeds)).unwrap();
-    let (plain, _, on_gpu) = prepare_waiting(&g, Target::Cuda, &[], 0).unwrap();
+    let (plain, _, on_gpu) = prepare_waiting(&g, Target::Cuda, &Waiting::default(), 0).unwrap();
     let [want, got] = [("plain", &plain, &on_gpu), ("host", &p, &plan)].map(|(n, p, plan)| {
         let files = emit(p, &plan.layout, &options(n)).unwrap().files;
         build_and_dump(&dir, n, &files, case.steps, case.seed, case.scalars)
@@ -2856,7 +2880,8 @@ fn a_bad_row_of_a_table_in_host_memory_fails_the_step() {
     let n = "bad_row";
     let g = text::parse(&frozen_step("q4")).unwrap();
     let names = ["e", "w"].map(String::from);
-    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &names, 0).unwrap();
+    let (p, _, plan) =
+        prepare_waiting(&g, Target::Cuda, &Waiting::in_memory(names.to_vec()), 0).unwrap();
     let mut files = emit(&p, &plan.layout, &options(n)).unwrap().files;
     let main = files.iter_mut().find(|f| f.0.ends_with("_main.c")).unwrap();
     main.1 = format!(

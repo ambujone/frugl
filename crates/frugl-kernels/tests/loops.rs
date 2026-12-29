@@ -78,6 +78,7 @@ fn run(nest: LoopNest, threads: usize, data: &[Vec<f32>]) -> Vec<Vec<f32>> {
         persistent: Vec::new(),
         refresh: Vec::new(),
         host: vec![],
+        disk: 0,
         cache: 0,
     };
     let addr: Vec<u64> = (0..data.len()).map(|k| (4 * size * k) as u64).collect();

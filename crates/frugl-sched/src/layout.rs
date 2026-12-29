@@ -6,6 +6,10 @@ use frugl_ir::sum_bytes;
 /// Alignment of every buffer offset, in bytes.
 pub const ALIGN: u64 = 64;
 
+/// Alignment of the part of host memory that a file holds: a multiple of the
+/// page of every system.
+pub const DISK_ALIGN: u64 = 1 << 16;
+
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Arena {
     /// Params and optimizer state. Survives across steps and is saved.
@@ -80,7 +84,7 @@ impl Layout {
     /// Panics if the buffers do not pass [`KernelProgram::check_size`].
     pub fn no_reuse(p: &KernelProgram) -> Layout {
         let (mut pers, mut trans, mut host) = (0, 0, 0);
-        let place = p
+        let mut place: Vec<(Arena, u64)> = p
             .buffers
             .iter()
             .enumerate()
@@ -99,6 +103,17 @@ impl Layout {
                 (arena, off)
             })
             .collect();
+        // What lies on the disk comes last, so that a file can hold it.
+        if p.disk > 0 {
+            host = 0;
+            for (i, b) in p.host.iter().enumerate() {
+                if i == p.host.len() - p.disk {
+                    host = host.next_multiple_of(DISK_ALIGN);
+                }
+                place[b.index()].1 = host;
+                host += align(p.buffer(*b).bytes());
+            }
+        }
         Layout {
             place,
             persistent_bytes: pers,

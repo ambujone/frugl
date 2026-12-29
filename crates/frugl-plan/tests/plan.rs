@@ -4,7 +4,7 @@
 use frugl_autodiff::{Optimizer, build_step, build_template_step};
 use frugl_ir::text;
 use frugl_plan::{
-    GPU_GAP, GPU_SMALL, InPlace, Report, cache_tables, liveness, plan, plan_for, prepare,
+    GPU_GAP, GPU_SMALL, InPlace, Report, Waiting, cache_tables, liveness, plan, plan_for, prepare,
     prepare_waiting, update_in_place, verify, verify_order,
 };
 use frugl_sched::{
@@ -849,7 +849,8 @@ fn only_copies_read_host_memory() {
                %b = reshape(%a) : bf16[64,64]\n%c = cast(%b) : f32[64,64]\n\
                %y = matmul(%x, %c) : f32[32,64]\noutput y = %y\n";
     let g = text::parse(src).unwrap();
-    let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &["w".into()], 0).unwrap();
+    let (p, _, plan) =
+        prepare_waiting(&g, Target::Cuda, &Waiting::in_memory(vec!["w".into()]), 0).unwrap();
     let copy = (p.kernels.iter())
         .position(|k| matches!(k.body, KernelBody::Fetch(_)))
         .unwrap();
@@ -998,7 +999,8 @@ fn rows_copied_from_host_memory_are_those_of_the_schedule() {
                output x = %x\noutput o = %o1\n";
     let g = text::parse(src).unwrap();
     let (from, ..) = prepare(&g, Target::Cuda).unwrap();
-    let (p, ..) = prepare_waiting(&g, Target::Cuda, &["e".into()], 0).unwrap();
+    let (p, ..) =
+        prepare_waiting(&g, Target::Cuda, &Waiting::in_memory(vec!["e".into()]), 0).unwrap();
     verify_order(&p, &from).unwrap();
     let copy = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.rows.is_some());
     let at = p.kernels.iter().position(copy).unwrap();

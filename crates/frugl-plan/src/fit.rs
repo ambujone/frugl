@@ -2,7 +2,7 @@
 
 use crate::bound::Bound;
 use crate::cut::{Cuts, Tier, stops, tiers};
-use crate::host::{self, Hosted};
+use crate::host::{self, Hosted, Waiting};
 use crate::inline::inline;
 use crate::live::aligned;
 use crate::lower::lower;
@@ -328,6 +328,31 @@ impl Fit {
         }
         self.hosted = Some(Hosted::of(&self.program));
         self
+    }
+
+    /// This plan with what `most` bytes of host memory have no room for on the
+    /// disk.
+    fn within_host(mut self, most: u64) -> Result<Fit, FitError> {
+        let names = host::beyond(&self.program, most).map_err(|least| {
+            FitError::Schedule(format!(
+                "the step keeps at least {} in the computer's memory. Write --host-memory {}MiB \
+                 or more, or a larger --budget, which keeps more on the GPU",
+                fmt_bytes(least),
+                least.div_ceil(1 << 20)
+            ))
+        })?;
+        self.plan = after(&mut self.program, self.target, |p| {
+            host::put_on_disk(p, &names)
+        })?;
+        self.hosted = Some(Hosted::of(&self.program));
+        Ok(self)
+    }
+
+    /// The seconds that a step takes at the least, by the operations that
+    /// [`frugl_plan::waits`](crate::waits) counts with.
+    fn seconds(&self) -> f64 {
+        let waits = self.hosted.as_ref().map_or(0.0, |h| h.waits);
+        self.flops as f64 / host::GPU + waits
     }
 
     /// This plan with its copies from host memory moved up, within `budget`,
@@ -830,6 +855,8 @@ pub struct Planner<'a> {
     others_waiting: u64,
     /// See [`Planner::on_gpu`].
     on_gpu: bool,
+    /// See [`Planner::host_memory`].
+    host_memory: Option<u64>,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -986,6 +1013,7 @@ impl<'a> Planner<'a> {
             others: 0,
             others_waiting: 0,
             on_gpu: false,
+            host_memory: None,
             ahead: std::array::from_fn(|_| VecDeque::new()),
             next: std::array::from_fn(|_| None),
             plans: Vec::new(),
@@ -1041,6 +1069,13 @@ impl<'a> Planner<'a> {
     /// Keeps every weight on the GPU, so no plan lets one wait in host memory.
     pub fn on_gpu(mut self) -> Self {
         self.on_gpu = true;
+        self
+    }
+
+    /// Keeps at most `most` bytes of host memory in use. The frozen weights
+    /// that it has no room for lie on the disk.
+    pub fn host_memory(mut self, most: Option<u64>) -> Self {
+        self.host_memory = most;
         self
     }
 
@@ -1261,12 +1296,54 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// As [`Planner::with_few_on_host`], within [`Planner::host_memory`] if
+    /// that is given. Then the plan with every frozen weight in host memory or
+    /// on the disk is tried too, as the GPU can have more room for less
+    /// recomputation than the copies cost. The faster one is taken.
+    fn with_host(
+        &mut self,
+        budget: u64,
+        allow: Allow,
+        best: Fit,
+    ) -> Result<Result<Fit, Fit>, FitError> {
+        let Some(most) = self.host_memory else {
+            return self.with_few_on_host(budget, allow, best);
+        };
+        let few = match self.with_few_on_host(budget, allow, best.clone())? {
+            Ok(fit) => fit.within_host(most)?,
+            Err(best) => return Ok(Err(best)),
+        };
+        let mut names = host::names(&best.program, &best.graph);
+        let frozen = |n: &String| best.graph.params.iter().any(|p| p.name == *n);
+        let given = few.hosted.as_ref().map_or(&[][..], |h| &h.names);
+        names.retain(|n| frozen(n) || given.contains(n));
+        let every = best.clone().waiting(&names, self.others_waiting)?;
+        let mut room = budget + best.total_bytes().saturating_sub(every.total_bytes());
+        for _ in 0..40 {
+            let Ok(less) = self.search(Some(room), allow)? else {
+                break;
+            };
+            let less = less.waiting(&names, self.others_waiting)?;
+            let over = less.total_bytes().saturating_sub(budget);
+            if over == 0 {
+                // More weights off the GPU can need more host memory.
+                let less = less.started_early(budget)?.within_host(most);
+                return Ok(Ok(match less {
+                    Ok(less) if less.seconds() < few.seconds() => less,
+                    _ => few,
+                }));
+            }
+            room = room.saturating_sub(over);
+        }
+        Ok(Ok(few))
+    }
+
     /// Fits `best`, the smallest plan, in `budget` bytes, which it is over,
     /// with frozen weights that wait in host memory. A copy to the GPU takes
     /// about as long as the recomputation that frees as many bytes, or
     /// longer on a fast GPU, so weights wait only if no other plan fits and
     /// then as few as it takes. Returns the smallest plan if none fits.
-    fn with_host(
+    fn with_few_on_host(
         &mut self,
         budget: u64,
         allow: Allow,
@@ -2365,20 +2442,27 @@ impl Way {
     }
 }
 
-/// As [`prepare`], with the frozen weights `names` in host memory, as
-/// [`Fit::hosted`] gives them. Copies that start early may bring the transient
-/// memory up to `room` bytes. With that of a [`Fit`] and its graph this gives
-/// the program of the fit.
+/// As [`prepare`], with the frozen weights that are `waiting` in host memory,
+/// as [`waiting`](crate::waiting) gives them for the program of a [`Fit`].
+/// Copies that start early may bring the transient memory up to `room` bytes.
+/// With that of a [`Fit`] and its graph this gives the program of the fit.
 pub fn prepare_waiting(
     g: &Graph,
     target: Target,
-    names: &[String],
+    waiting: &Waiting,
     room: u64,
 ) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let (mut program, in_place, mut plan) = prepare(g, target)?;
-    if !names.is_empty() {
-        plan = after(&mut program, target, |p| host::wait_on_host(p, names))?;
+    if !waiting.names.is_empty() {
+        plan = after(&mut program, target, |p| {
+            host::wait_on_host(p, &waiting.names)
+        })?;
         (program, plan) = started_early(program, plan, target, room)?;
+        if !waiting.disk.is_empty() {
+            plan = after(&mut program, target, |p| {
+                host::put_on_disk(p, &waiting.disk)
+            })?;
+        }
     }
     Ok((program, in_place, plan))
 }
