@@ -8,6 +8,7 @@ mod llama;
 mod qwen2;
 mod qwen3;
 mod qwen35;
+mod qwen3moe;
 
 /// A model as Hugging Face has it, from the header of its GGUF file.
 pub(super) struct Family {
@@ -20,11 +21,12 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 4] = [
+const FAMILIES: [(&str, Reader); 5] = [
     ("llama", llama::read),
     ("qwen2", qwen2::read),
     ("qwen3", qwen3::read),
     ("qwen35", qwen35::read),
+    ("qwen3moe", qwen3moe::read),
 ];
 
 /// The model of the file with the head `h`.
