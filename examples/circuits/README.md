@@ -1,15 +1,49 @@
 # Shorter quantum circuits from a model that you train
 
-**You get CNOT circuits with 22% fewer gates than Steiner-Gauss of PyZX on a line of 8 qubits.** Your
-own model of 1.9 MB guides the search. Against the best of four other methods for each matrix, with
-the same time to solve, you save 7% and get a shorter circuit on 86 to 96 of 100 random matrices.
-You train it on one processor core and every circuit is checked before you get it.
+**On IBM's four 8-qubit layouts your model writes CNOT circuits with 4 to 5% fewer gates than IBM's
+AI synthesis at its best of 10,000 rollouts, in less time on one processor core.** You train it
+yourself on one core in under an hour, from the 44 lines of `circuits.frugl`. Every circuit is
+checked before you get it.
+
+| 200 matrices of each layout, one core | 8qJ | 8qT2 | 8qF | 8qT1 |
+|---|---|---|---|---|
+| IBM's AI synthesis, best of 10,000 rollouts | 38.88 | 39.49 | 43.12 | 45.40 |
+| Seconds per matrix | 11.1 | 10.0 | 11.6 | 12.3 |
+| This model | **37.25** | **37.94** | **40.89** | **42.98** |
+| Seconds per matrix | 5.4 | 5.5 | 6.3 | 6.5 |
+| Shorter / equal / longer than IBM | 149 / 39 / 12 | 145 / 42 / 13 | 165 / 30 / 5 | 176 / 18 / 6 |
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
 pip install numpy safetensors
-python3 examples/circuits/circuits.py data    # 1 GB of training rows
-frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck    # about an hour
+python3 examples/circuits/circuits.py 8qJ data      # 1 GB of training rows
+frugl train examples/circuits/8qJ.frugl --threads 1 --save examples/circuits/8qJ.ck    # under an hour
+python3 examples/circuits/circuits.py 8qJ solve 00101111 11000010 11001000 01000000 10011010 10100010 11101100 10100101
+```
+
+```
+38 CNOT gates, in the order they run (control -> target):
+6->7 4->6 6->4 2->3 3->4 3->2 4->3 5->4 2->0 3->2 7->6 6->4 4->3 6->4 2->0 0->2 3->2 7->6 2->3 3->4 4->5 4->6 6->4 2->0 4->6 0->2 2->1 1->2 6->7 3->4 2->3 3->4 4->6 3->4 4->3 3->2 2->3 1->2
+```
+
+IBM's AI synthesis needs 39 gates for this matrix with 10,000 rollouts. Pick your chip with the first
+word: `line8`, `8qJ`, `8qT2`, `8qF` or `8qT1`. You need Python 3, a C compiler and
+[Rust](https://rustup.rs) and no graphics card. With a release after 0.5.15 you
+[install frugl](../../docs/guide.md#install) without Rust.
+
+<sub>The 200 matrices of each layout are the test matrices that FrugalCube published. IBM's numbers
+come from its local models for linear functions (qiskit-ibm-transpiler 0.18.0), run here with
+`ibm.py`. The search tries the matrix, its inverse, its transpose and the transpose of its inverse
+and keeps the shortest circuit. Times are for 200 matrices solved together. Solved one at a time, the
+first 10 matrices of each layout took 8.5 to 10.7 seconds each against 10.6 to 15.6 for IBM. The
+method comes from FrugalCube ([arXiv 2612.07292](https://arxiv.org/abs/2612.07292)): a model trained
+on random walks guides a beam search. Its released models do as well with less time.</sub>
+
+## On a line of 8 qubits
+
+```sh
+python3 examples/circuits/circuits.py data
+frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck
 python3 examples/circuits/circuits.py solve 10011100 01101100 11010111 10100001 01010110 10100101 00001100 00000010
 ```
 
@@ -50,9 +84,9 @@ invertible 8x8 matrices, too many to search them all for the shortest circuit.
 they pass: 25.6 million rows. The model learns from each row the last gate of the walk and how many
 gates it made. The data needs no circuits from another solver.
 
-`circuits.py solve` searches back from your matrix to the identity. At each depth the model scores
-the 1,024 states of the search and the 14 gates of each, and the search keeps the 1,024 best new
-states. A table of all 19,562 states within 5 gates of the identity finishes the circuit exactly.
+`circuits.py solve` searches back from your matrix to the identity. On the line, at each depth the
+model scores the 1,024 states of the search and the 14 gates of each, and the search keeps the 1,024
+best new states. On IBM's layouts it keeps 2,048 for each of the four forms of the matrix. A table of all 19,562 states within 5 gates of the identity finishes the circuit exactly.
 The circuit is simulated on each of the 8 input bits before it is printed.
 
 ## Test it
@@ -60,18 +94,21 @@ The circuit is simulated on each of the 8 input bits before it is printed.
 ```sh
 pip install pyzx
 python3 examples/circuits/circuits.py test 100
+python3 examples/circuits/circuits.py 8qJ test 100
 ```
 
 ```
-100 random matrices: 48.7 CNOT gates on average, each circuit checked
+100 random matrices on line8: 48.7 CNOT gates on average, each circuit checked
 Steiner-Gauss of PyZX: 63.6 on average, ours shorter on 100 of 100
 ```
 
-These are 100 other matrices than in the table. This output and the circuit at the top come from a fourth
-training with the commands of this page. `test 20` is done sooner.
+These are 100 other matrices than in the table. This output and the circuit of the line come from a
+fourth training with the commands of this page. `test 20` is done sooner. To run IBM's AI synthesis on
+the same 200 matrices: `pip install qiskit==2.1.2 qiskit-ibm-transpiler==0.18.0 qiskit-gym==0.4.2`
+and `python3 examples/circuits/ibm.py 8qJ`.
 
 ## Make it your own
 
-- 8 qubits joined in another way: change `MOVES` in `circuits.py` and set `E` in `circuits.frugl` to
-  the number of gates. Then make the data and train again.
+- Your own chip: add its qubits and connected pairs to `LAYOUTS` in `circuits.py`. Then make the data
+  and train again.
 - A wider search can find shorter circuits: `WIDTH` in `circuits.py`.
