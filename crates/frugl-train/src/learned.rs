@@ -18,7 +18,7 @@
 //! after a run that started from a multimodal model the names are those of
 //! its text model in the whole model. Either names load with either model.
 
-use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, write_values};
+use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, is_low, write_values};
 use crate::hf::{text_name, whole_name};
 use crate::json::quote;
 use crate::lora::{Part, Update, updates};
@@ -229,7 +229,8 @@ impl Trainer {
     ) -> Result<String, String> {
         let mut hash = Fnv::default();
         for p in &self.fwd.params {
-            if learned(&p.name) {
+            // The matrix has its low values in the file.
+            if learned(&p.name) || is_low(p) {
                 continue;
             }
             let tensors = self.file_tensors(p).0.len();
