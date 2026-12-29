@@ -1,0 +1,15 @@
+# What a change to baseline.frugl may not change.
+# frugl train PROGRAM --sealed examples/fewer-steps/rules.txt
+train    train.txt a9e24e23a1ec77744dad26844bfd5a09b6e041954e1eef0000e7f24cba6db735
+val      val.txt c64e90c160750d91a9d2d9b1ace5eab1a440f5a1701d32a8e97a179b7839f1c8
+test     test.txt 8b5a8c8af45905547ad03b7aae6980a277a5dd78924a6e6ac64b75d63d7d40bd
+# At most 3.3M params and 4.35e13 FLOPs, 2% over the baseline's.
+# The score is the mean cross entropy over the 65 letters on 16 batches of
+# 16 rows of 128 letters of val.txt.
+classes  65
+batch    16 128
+eval_batches 16
+steps    1000
+params   3_300_000
+flops    4.35e13
+seed     0
