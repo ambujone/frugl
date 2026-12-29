@@ -6,7 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "crates/frugl-rewrites/**", "crates/frugl-web/**", ".github/workflows/pages.yml"]
+    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "crates/frugl-kit/**", "crates/frugl-rewrites/**", "crates/frugl-web/**", ".github/workflows/pages.yml"]
   pull_request:
     paths: *pages
 

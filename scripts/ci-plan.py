@@ -52,6 +52,7 @@ CRATES = {
     "frugl-interp": False,
     "frugl-ir": False,
     "frugl-kernels": False,
+    "frugl-kit": False,
     "frugl-plan": False,
     "frugl-rewrites": False,
     "frugl-sched": False,
