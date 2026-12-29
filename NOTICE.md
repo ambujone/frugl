@@ -67,6 +67,35 @@ libjpeg is copyright (C) 1991-2020, Thomas G. Lane, Guido Vollbeding. Its
 license is in
 [`README.ijg`](https://github.com/ambujone/frugl/blob/main/crates/frugl-image/README.ijg).
 
+## llama.cpp
+
+`crates/frugl-train/src/hf/gguf/iq.bin` holds the lists of values that the blocks
+IQ1, IQ2 and IQ3 of a GGUF file pick from. `scripts/iq-grids.py` took them from
+`ggml/src/ggml-quants.c` of [llama.cpp](https://github.com/ggml-org/llama.cpp) at
+`e7cf044795a4`. It is under this license:
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Pillow
 
 `crates/frugl-image/src/resize.rs` computes the weights of its bicubic filter as

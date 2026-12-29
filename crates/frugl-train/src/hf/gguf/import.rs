@@ -132,7 +132,12 @@ pub fn store_as_gguf(src: &str, dir: &Path) -> Result<Option<String>, String> {
         let float = |k: &Stored| matches!(k, Stored::F32 | Stored::F16 | Stored::Bf16);
         if kinds.iter().all(float) {
             floats.push(&p.name[..]);
-        } else if (kinds.iter()).all(|k| matches!(k, Stored::Q4_0 | Stored::Q4_1 | Stored::Q4K)) {
+        } else if (kinds.iter()).all(|k| {
+            matches!(
+                k,
+                Stored::Q4_0 | Stored::Q4_1 | Stored::Q4K | Stored::Q1_0 | Stored::Q2_0
+            )
+        }) {
             four = true;
         } else {
             eight.push(&p.name[..]);

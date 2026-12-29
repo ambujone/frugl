@@ -61,6 +61,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 mod blocks;
 mod families;
 mod import;
+mod iq;
 mod kept;
 mod tokenizer;
 pub(crate) use import::{Kept as InGguf, open_gguf, rows as gguf_rows};
@@ -1358,9 +1359,18 @@ enum Stored {
     Q4K = 12,
     Q5K = 13,
     Q6K = 14,
+    Iq2Xxs = 16,
+    Iq2Xs = 17,
+    Iq3Xxs = 18,
+    Iq1S = 19,
     Iq4Nl = 20,
+    Iq3S = 21,
+    Iq2S = 22,
     Iq4Xs = 23,
+    Iq1M = 29,
     Bf16 = 30,
+    Q1_0 = 41,
+    Q2_0 = 42,
 }
 
 impl Stored {
@@ -1368,7 +1378,8 @@ impl Stored {
     fn of(n: u32) -> Option<Stored> {
         use Stored::*;
         [
-            F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq4Nl, Iq4Xs, Bf16,
+            F32, F16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2K, Q3K, Q4K, Q5K, Q6K, Iq2Xxs, Iq2Xs, Iq3Xxs,
+            Iq1S, Iq4Nl, Iq3S, Iq2S, Iq4Xs, Iq1M, Bf16, Q1_0, Q2_0,
         ]
         .into_iter()
         .find(|k| *k as u32 == n)
@@ -1408,6 +1419,14 @@ impl Stored {
                 Stored::Q5K => 176,
                 Stored::Q6K => 210,
                 Stored::Iq4Xs => 136,
+                Stored::Q1_0 | Stored::Q2_0 => 18,
+                Stored::Iq1S => 50,
+                Stored::Iq1M => 56,
+                Stored::Iq2Xxs => 66,
+                Stored::Iq2Xs => 74,
+                Stored::Iq2S => 82,
+                Stored::Iq3Xxs => 98,
+                Stored::Iq3S => 110,
             }
     }
 
@@ -1417,7 +1436,9 @@ impl Stored {
         match self {
             F32 | F16 | Bf16 => 1,
             Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Iq4Nl => QBLOCK,
-            Q2K | Q3K | Q4K | Q5K | Q6K | Iq4Xs => blocks::LARGE,
+            Q1_0 => 128,
+            Q2_0 => 64,
+            _ => blocks::LARGE,
         }
     }
 
@@ -1437,9 +1458,18 @@ impl Stored {
             Q4K => "Q4_K",
             Q5K => "Q5_K",
             Q6K => "Q6_K",
+            Iq1S => "IQ1_S",
+            Iq1M => "IQ1_M",
+            Iq2Xxs => "IQ2_XXS",
+            Iq2Xs => "IQ2_XS",
+            Iq2S => "IQ2_S",
+            Iq3Xxs => "IQ3_XXS",
+            Iq3S => "IQ3_S",
             Iq4Nl => "IQ4_NL",
             Iq4Xs => "IQ4_XS",
             Bf16 => "BF16",
+            Q1_0 => "Q1_0",
+            Q2_0 => "Q2_0",
         }
     }
 
@@ -2773,8 +2803,8 @@ pub(super) mod tests {
         let rows = set("qwen35.ssm.group_count", 200);
         let head = set("qwen35.attention.key_length", 0);
         let mut other = bytes.clone();
-        // IQ2_XXS.
-        other[kind.unwrap() + 11 + 4 + 8] = 16;
+        // TQ1_0.
+        other[kind.unwrap() + 11 + 4 + 8] = 34;
         let mut empty = bytes.clone();
         empty[kind.unwrap() + 11 + 4] = 0;
         for (bytes, want) in [
