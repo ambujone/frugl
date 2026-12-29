@@ -13,8 +13,8 @@ import json, os, re, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-# The commit with examples/circuits. Change it to the commit on main once pull request 630 is merged.
-# Take the examples of the release once it is in one.
+# The commit on main with the examples/circuits that the notebook calls. `solve` takes other arguments in
+# later ones, so run the notebook before you change this.
 CIRCUITS_AT = "dbebc9991fed0d4ff809b60e7f012636b7abef77"
 
 # The one way in which a notebook gets frugl.
@@ -239,19 +239,20 @@ def own_limits(batch, context):
 
 
 def support():
+    first, where = result("support", 400, "chats")
     write("support", [
         md("""
 # Teach a small AI the rules of a support desk
 
-The model learns to read a support chat and write the next step for the agent, such as `Verify Identity: Jane Doe, AB12CD34EF`.
+@FIRST@The model learns to read a support chat and write the next step for the agent, such as `Verify Identity: Jane Doe, AB12CD34EF`.
 
 **To start:** click **Runtime > Run all** and keep this tab open. You need a Google account and nothing else. If Colab says that there is no GPU, open **Runtime > Change runtime type** and pick **T4 GPU**.
 
 It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
-A run with frugl 0.5.7 on free Colab in December 2026 took 24 minutes. The model got every detail right in 42 of 400 test chats before training and in 274 after.
+@WHERE@
 
 The shop is made up. The chats are from [ABCD](https://github.com/asappresearch/abcd), a public dataset by ASAPP Research under the MIT licence.
-"""),
+""", FIRST=first, WHERE=where),
         md("## 1. Get frugl"),
         code(SETUP, hidden=True, FOLDER="support"),
         md("""
@@ -295,8 +296,8 @@ show(CHAT)
         md("""
 ## 4. Train it
 
-This is the long part. It takes about 17 minutes. `val` is the error on 80 chats that it does not train on. Lower is better.
-"""),
+This is the long part. It takes about @MINUTES@ minutes. `val` is the error on 80 chats that it does not train on. Lower is better.
+""", MINUTES=RUNS["support"][3]),
         code('STEPS = 400  # each step reads 4 chats\n' + TEACH, BATCH=4, CONTEXT=512, BUDGET=""),
         md("""
 ## 5. Ask it again
@@ -336,6 +337,23 @@ print(ask([test[0]["messages"][0], {"role": "user", "content": chat}]))
         code(KEEP),
         md(KEEP_USE),
     ])
+
+
+# One full run of each notebook: right before the training, right after it, whole minutes, minutes of the training and where.
+KAGGLE = "on a free T4 at Kaggle with frugl 0.5.15"
+COLAB = "on free Colab with frugl 0.5.7"
+RUNS = {
+    "receipt": (2, 154, 8, 4, KAGGLE),
+    "support": (42, 274, 24, 17, COLAB),
+    "assistant": (17, 239, 21, 18, COLAB),
+}
+
+
+def result(name, tests, noun):
+    """The first line of a notebook and the line that says where its numbers are from."""
+    before, after, minutes, _, where = RUNS[name]
+    return (f"**{after} of {tests} new {noun} fully right after {minutes} minutes, up from {before}.** ",
+            f"The numbers are from one full run {where} in December 2026.")
 
 
 START_TEXT = """
@@ -408,14 +426,15 @@ print(ask([{"role": "system", "content": prompts["taught_system"]}, {"role": "us
 '''
 
 
-def job(name, title, learns, data, noun, counts, right, limits, talk, question, steps, minutes, result, case=1):
+def job(name, title, learns, data, noun, counts, right, limits, talk, question, steps, case=1):
     """A notebook for a job of examples/jobs. Its settings are the ones in jobs.json but with fewer steps."""
     with open(os.path.join(HERE, "..", "examples", "jobs", "jobs.json")) as f:
         set_ = json.load(f)[name]
     batch, context = set_["batch"], set_["context"]
     train, tests = counts
+    first, where = result(name, tests, noun)
     write(name, [
-        md(f"# {title}\n\n{learns}\n{START_TEXT}{result}\n\n{data}"),
+        md(f"# {title}\n\n{first}{learns}\n{START_TEXT}{where}\n\n{data}"),
         md("## 1. Get frugl"),
         code(SETUP, hidden=True, FOLDER=f"jobs/{name}"),
         md(f"""
@@ -436,7 +455,7 @@ The model gets the {tests} test {noun} and a prompt that explains the task in wo
         md(f"""
 ## 4. Train it
 
-This is the long part. It takes about {minutes} minutes. `val` is the error on a few {noun} that it does not train on. Lower is better.
+This is the long part. It takes about {RUNS[name][3]} minutes. `val` is the error on a few {noun} that it does not train on. Lower is better.
 """),
         code(f"STEPS = {steps}  # each step reads {batch} {noun}\n" + TEACH, BATCH=batch, CONTEXT=context, BUDGET="--budget 13GiB "),
         md("""
@@ -467,19 +486,18 @@ def assistant():
     job("assistant", "Teach a small AI to understand a home assistant",
         "The model learns to turn a request such as `wake me up at five am` into an action with its details.",
         "The requests are the US English part of [MASSIVE 1.0](https://github.com/alexa/massive) by Amazon under [CC BY 4.0](https://github.com/alexa/massive/blob/main/NOTICE.md). Their text is from [SLURP](https://github.com/pswietojanski/slurp).",
-        noun="requests", counts=(11376, 400), steps=500, minutes=18,
+        noun="requests", counts=(11376, 400), steps=500,
         right="A request counts as right when the action and every detail are the same as in the data.",
         limits="It still gets some requests wrong. The data follows the habits of the people who made it. Another answer is not always a bad one.",
         talk="Change the request and run this cell as often as you like.",
-        question="remind me to call the dentist tomorrow at nine am",
-        result="A run with frugl 0.5.7 on free Colab in December 2026 took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
+        question="remind me to call the dentist tomorrow at nine am")
 
 
 def receipt():
     job("receipt", "Teach a small AI to read receipts",
         "The model learns to turn the words on a receipt into a clean list: each item with its count and price and the total.",
         "The receipts are from shops and restaurants in Indonesia. The data is [CORD v2](https://github.com/clovaai/cord) by Clova AI under [CC BY 4.0](https://github.com/clovaai/cord/blob/master/LICENSE-CC-BY).",
-        noun="receipts", counts=(600, 187), steps=500, minutes=19,
+        noun="receipts", counts=(600, 187), steps=500,
         right="A receipt counts as right when every item, count and price and the total are right. One wrong price makes the whole receipt wrong.",
         limits="It still gets some receipts wrong. Check the sum before you use the numbers. It reads the words of a receipt and not a photo.",
         talk="Type in the words of your own receipt and run this cell as often as you like.",
@@ -489,8 +507,7 @@ Subtotal 58,000
 Tax 10% 5,800
 Total 63,800
 Cash 100,000
-Change 36,200""",
-        result="A run with frugl 0.5.7 on free Colab in December 2026 took 25 minutes. The model got 2 of 187 test receipts fully right before training and 131 after.")
+Change 36,200""")
 
 
 CIRCUITS = '''
@@ -614,7 +631,7 @@ def circuits():
         md('''
 # Train an AI that finds shorter quantum circuits
 
-**You get circuits with 13% fewer gates** than the Steiner-Gauss method of [PyZX](https://github.com/zxcalc/pyzx) finds for 40 random tasks. Both get 8 tries for each task. The AI learns on this free computer while you watch and draws its circuits next to those of PyZX. PyZX answers at once and the search of the AI takes seconds for a task.
+**You get circuits with 13% fewer gates** than the Steiner-Gauss method of [PyZX](https://github.com/zxcalc/pyzx) finds for 40 random tasks. Both get 8 tries for each task. The AI learns on this free computer while you watch and draws its circuits next to those of PyZX. Every circuit is checked.
 
 Click **Run all**. The drawings of an easy task come after about 2 minutes and the test after 15 to 30. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
 
@@ -652,7 +669,7 @@ print(f"{(time.time() - START) / 60:.0f} minutes since the start")
 '''),
         code('''
 # Your own circuit. Write gates as control>target with qubits 0 to 7 and run this cell again.
-# On a task of a few gates PyZX can win. Your AI learned from long circuits.
+# Write a long one because your AI learned from long circuits.
 MINE = "0>7 7>3 3>5 5>0 2>6 6>1 1>4 4>2 0>4 7>2"
 
 gates = [tuple(int(q) for q in g.split(">")) for g in MINE.split()]
@@ -829,7 +846,7 @@ def quickstart():
 
 **275 of 300 new requests right and 0 before the training.** You teach a small AI to sort requests such as "add toothpaste to my shopping list". Then you teach it your own mail or tickets.
 
-Click **Run all**. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right before you start.
+Click **Run all**. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right first.
 '''),
         md('''
 ## 1. Get frugl
@@ -857,7 +874,7 @@ frugl/examples/requests/run.sh
         md('''
 ## 3. Ask it
 
-Write your own request in the top line and run the cell again.
+Write your own request in the first line and run the cell again.
 '''),
         code(r'''
 %%bash
@@ -867,7 +884,7 @@ echo "$request" | frugl chat requests-ai --temperature 0
         md('''
 ## 4. Teach it your own mail, tickets or requests
 
-Save a table as `mail.csv` with a text and its label in each row and the names of the two columns in the top line:
+Save a table as `mail.csv` with a text and its label in each row and the names of the two columns in the first line:
 
 ```
 text,label
@@ -875,12 +892,12 @@ text,label
 "The app closes when I open a photo.",bug
 ```
 
-Take 20 rows or more for each label. Upload the file, write its name in the top line of the next cell and run the cell. frugl keeps some of your rows out of the training and scores your AI on them. The file goes to Google or Kaggle, so run [the same example on your own computer](https://github.com/ambujone/frugl/tree/main/examples/requests) if it is private.
+Take 20 rows or more for each label. Upload the file, write its name in the first line of the next cell and run the cell. frugl keeps some of your rows out of the training and scores your AI on them. The file goes to Google or Kaggle, so run [the same example on your own computer](https://github.com/ambujone/frugl/tree/main/examples/requests) if it is private.
 '''),
         code('''
 %%bash
 file=""   # for example mail.csv
-if [ -z "$file" ]; then echo "Write the name of your file in the top line."; exit; fi
+if [ -z "$file" ]; then echo "Write the name of your file in the first line."; exit; fi
 python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$(basename "${file%.*}")-ai"
 frugl/examples/requests/run.sh "$file"
 '''),
