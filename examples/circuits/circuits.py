@@ -240,7 +240,10 @@ def main():
         A = np.array([int(r, 2) for r in rows], np.uint8)
         if not invertible(A):
             sys.exit("This matrix is not invertible over GF(2), so no CNOT circuit computes it")
-        gates = circuit(solve(A[None, :], model())[0])
+        moves = solve(A[None, :], model())[0]
+        if moves is None:
+            sys.exit("The search found no circuit for this matrix. A larger WIDTH in circuits.py can find one")
+        gates = circuit(moves)
         assert np.array_equal(simulate(gates), A)
         print(f"{len(gates)} CNOT gates, in the order they run (control -> target):")
         print(" ".join(f"{c}->{t}" for c, t in gates))
@@ -253,6 +256,8 @@ def main():
             if invertible(m):
                 probs.append(m)
         sols = solve(np.array(probs), model())
+        if None in sols:
+            sys.exit(f"The search found no circuit for {sols.count(None)} of {n} matrices. A larger WIDTH in circuits.py can find them")
         ours = [len(s) for s in sols]
         for A, s in zip(probs, sols):
             assert np.array_equal(simulate(circuit(s)), A)
