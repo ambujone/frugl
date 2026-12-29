@@ -1,0 +1,66 @@
+# Shorter quantum circuits from a model that you train
+
+**Your own model of 1.9 MB writes CNOT circuits with 22% fewer gates than Steiner-Gauss of PyZX, on a
+line of 8 qubits.** It also beats the best of four classic methods, given the same time, on 86 to 96
+of 100 random matrices. You train it on one processor core and every circuit is checked before you
+get it.
+
+```sh
+pip install numpy safetensors
+python3 examples/circuits/circuits.py data
+frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck
+python3 examples/circuits/circuits.py solve 10011100 01101100 11010111 10100001 01010110 10100101 00001100 00000010
+```
+
+```
+41 CNOT gates, in the order they run (control -> target):
+1->2 2->3 1->2 1->0 0->1 1->2 2->1 3->2 2->3 2->1 5->4 4->3 6->5 5->4 6->5 7->6 6->5 5->4 6->7 5->6 ...
+```
+
+Steiner-Gauss of PyZX needs 48 gates for this matrix.
+
+| 100 random matrices, never seen in training | CNOT gates on average |
+|---|---|
+| Steiner-Gauss of PyZX | 64.9 |
+| Best of 4 classic methods for each matrix, same time as the model | 54.6 |
+| This model, 3 trainings with seeds 0, 1 and 2 | 50.8, 49.4, 50.0 |
+
+<sub>The four classic methods: Steiner-Gauss, its best of 8 variants and of random starts, and two beam
+searches with a hand score and with Steiner-Gauss as the score. The test, the marks set before it
+and every result are in the report of the session that made this example.</sub>
+
+## What it solves
+
+A circuit of CNOT gates turns 8 bits into 8 new bits, each the XOR of some of the old ones. A matrix
+of 0 and 1 says which. On many chips the qubits sit in a row and a gate joins only two neighbours.
+Every gate adds noise, so a short circuit for a matrix is worth having. There are 5.3 x 10^18
+invertible 8x8 matrices and for most of them nobody knows the shortest circuit.
+
+## How it works
+
+`circuits.py data` makes 85,334 random walks of 300 gates from the identity and writes every state
+they pass: 25.6 million rows. The model learns from each row the last gate of the walk and how many
+gates it made. It never sees a solved matrix.
+
+`circuits.py solve` searches back from your matrix to the identity. At each depth the model scores
+the 1,024 states of the search and the 14 gates of each, and the search keeps the 1,024 best new
+states. A table of all 19,562 states within 5 gates of the identity finishes the circuit exactly.
+The circuit is simulated on all 8 inputs before it is printed.
+
+## Test it
+
+```sh
+pip install pyzx
+python3 examples/circuits/circuits.py test 20
+```
+
+```
+20 random matrices: 50.1 CNOT gates on average, each circuit checked
+Steiner-Gauss of PyZX: 64.4 on average, ours shorter on 19 of 20
+```
+
+## Make it your own
+
+- Another chip: change `N` and `MOVES` in `circuits.py` and `R` and `E` in `circuits.frugl`. Each
+  row of the matrix is one token of the model.
+- A wider search finds shorter circuits: `WIDTH` in `circuits.py`.
