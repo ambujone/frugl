@@ -111,4 +111,20 @@ impl Layout {
     pub fn of(&self, b: BufferId) -> (Arena, u64) {
         self.place[b.index()]
     }
+
+    /// The byte address of every buffer, in buffer order, and the bytes of
+    /// all of them, for a chip whose memory holds the persistent tensors from
+    /// address 0 on and the transient ones after them.
+    pub fn flat(&self) -> (Vec<u64>, u64) {
+        let after = align(self.persistent_bytes);
+        let at = |&(arena, at): &(Arena, u64)| match arena {
+            Arena::Persistent => at,
+            Arena::Transient => after + at,
+            Arena::Host => unreachable!("only CUDA keeps buffers in host memory"),
+        };
+        (
+            self.place.iter().map(at).collect(),
+            after + align(self.transient_bytes),
+        )
+    }
 }
