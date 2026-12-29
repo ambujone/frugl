@@ -1,7 +1,7 @@
 // A practice opponent of simple rules. It tries each rule on the examples and answers with the rules that fit.
 import { same } from "./grids.js";
 
-export const opponent = { name: "Practice opponent", note: "You play a practice opponent, the AI is still learning. The practice opponent is no AI. It follows a few simple rules and guesses if none fits." };
+export const opponent = { name: "Practice opponent", note: "You play a practice opponent. It is no AI. It follows a few simple rules and guesses if none fits." };
 
 const flip = (g) => g.map((row) => [...row].reverse()), over = (g) => [...g].reverse(), turn = (g) => g[0].map((_, c) => g.map((row) => row[c]));
 const beside = (...all) => all[0].map((_, r) => all.flatMap((g) => g[r])), below = (...all) => all.flat();
