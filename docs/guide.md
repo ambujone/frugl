@@ -605,6 +605,13 @@ The arrays keep their numbers between calls, so a page writes only what changed.
 after the next call. The comment at the top of `wine.js` lists the columns with
 their shapes.
 
+**Change a number of the model.** `model.params` has a typed array for each param
+that is stored in f32 and not frozen. Write into it and the next `predict` answers with it:
+
+```js
+model.params.out_b[0] += 1;          // every grade is now one higher
+```
+
 **What it cannot do yet.** A model that learns in the page takes no `accumulate`,
 `lines` data, `reward` or pictures and gets an error.
 

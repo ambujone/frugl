@@ -23,6 +23,11 @@ OPEN_MODULE
     batch: {
 VIEWS
     },
+    /** A Float32Array for each param that is stored in f32 and not frozen. Change
+     * a number in it and the next call predicts with it. */
+    params: {
+PARAMS
+    },
     /** What the model predicts for these columns: a Float32Array of the shape
      * SHAPE. It is the memory of the model, so copy it with `slice()` if
      * you need it after the next call. */
