@@ -34,7 +34,7 @@ def use(pairs):
 def random_puzzles(n, seed):
     rng, out = np.random.default_rng(seed), []
     while len(out) < n:
-        m = rng.integers(0, 256, size=8, dtype=np.uint8)
+        m = rng.integers(0, 256, size=8, dtype=np.uint8).astype(np.uint16)
         if circuits.invertible(m):
             out.append(m)
     return np.array(out)
