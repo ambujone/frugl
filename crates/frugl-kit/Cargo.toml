@@ -27,3 +27,7 @@ workspace = true
 [[example]]
 name = "template"
 path = "../../examples/new-chip/template/src/main.rs"
+
+[[example]]
+name = "coral-npu"
+path = "../../examples/new-chip/coral-npu/src/main.rs"
