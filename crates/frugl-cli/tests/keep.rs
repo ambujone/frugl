@@ -111,7 +111,8 @@ fn command_after<'a>(out: &'a str, label: &str) -> Vec<&'a str> {
 }
 
 /// Starts a run and waits until it prints a line with `sign`. The rest of
-/// what it prints comes from the reader.
+/// what it prints comes from the reader. Keep that while the run has to go on.
+/// Without it nobody reads the run, which saves and ends at its next line.
 fn start(dir: &Path, args: &[&str], sign: &str) -> (Child, BufReader<ChildStdout>) {
     start_command(command(dir, args), sign)
 }
@@ -375,7 +376,7 @@ fn a_killed_run_goes_on_from_its_last_save() {
     // Two of the runs are killed while they write the next save.
     for (wait, half) in [(0, false), (7, true), (19, false), (0, true)] {
         let args = [&whole("a.ck")[..], &OFTEN].concat();
-        let (mut child, _) = start(&dir, &args, "saved step");
+        let (mut child, _lines) = start(&dir, &args, "saved step");
         std::thread::sleep(Duration::from_millis(wait));
         let tmp = dir.join(format!("a.ck.tmp-{}", child.id()));
         while half && !tmp.exists() && child.try_wait().unwrap().is_none() {}
@@ -537,7 +538,7 @@ fn an_older_model_is_put_aside() {
     // Killed before its first save. The model in the file is not its own.
     // With another seed, since at step 4 the older run had the same model.
     let long = |file| train("tiny.frugl", "1000000", &["--save", file, "--seed", "1"]);
-    let (mut child, _) = start(&dir, &long("a.ck"), "   1  ");
+    let (mut child, _lines) = start(&dir, &long("a.ck"), "   1  ");
     send(&child, SIGKILL);
     child.wait().unwrap();
     let out = status(&dir, "a.ck");
@@ -545,8 +546,8 @@ fn an_older_model_is_put_aside() {
     assert!(out.contains("\nrun it again: frugl train "), "{out}");
 
     // Another run has the name `a-2.ck` and did not save yet.
-    let (mut other, _) = start(&dir, &long("a-2.ck"), "   1  ");
-    let (mut child, _) = start(&dir, &[&long("a.ck")[..], &OFTEN].concat(), "saved step");
+    let (mut other, _lines) = start(&dir, &long("a-2.ck"), "   1  ");
+    let (mut child, _lines) = start(&dir, &[&long("a.ck")[..], &OFTEN].concat(), "saved step");
     for child in [&mut child, &mut other] {
         send(child, SIGKILL);
         child.wait().unwrap();
@@ -588,7 +589,7 @@ fn the_status_of_an_older_run_does_not_stay() {
     // A folder has the name of the temporary file, so that cannot be written.
     std::fs::create_dir(dir.join("a.ck.status.part")).unwrap();
     let args = train("tiny.frugl", "1000000", &["--save", "a.ck"]);
-    let (mut child, _) = start(&dir, &args, "   1  ");
+    let (mut child, _lines) = start(&dir, &args, "   1  ");
     let out = status(&dir, "a.ck");
     send(&child, SIGKILL);
     child.wait().unwrap();
@@ -727,7 +728,7 @@ fn an_older_model_behind_a_link_is_put_aside() {
     // With another seed, since at step 4 the older run had the same model.
     let args = ["--save", "a.ck", "--seed", "1"];
     let args = train("tiny.frugl", "1000000", &args);
-    let (mut child, _) = start(&dir, &[&args[..], &OFTEN].concat(), "saved step");
+    let (mut child, _lines) = start(&dir, &[&args[..], &OFTEN].concat(), "saved step");
     send(&child, SIGKILL);
     child.wait().unwrap();
     assert!(read("disk/m-2.ck") == old && read("disk/m.ck") != old);
