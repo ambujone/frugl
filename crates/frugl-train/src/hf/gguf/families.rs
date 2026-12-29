@@ -10,6 +10,7 @@ mod inkling2_loop;
 mod lfm3;
 mod llama;
 mod minicpm5_moe;
+mod muse_glimmer;
 mod nanbeige;
 mod nemotron_h_moe;
 mod qwen2;
@@ -30,13 +31,14 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 14] = [
+const FAMILIES: [(&str, Reader); 15] = [
     ("gemma3", gemma3::read),
     ("gemma4", gemma4::read),
     ("inkling2_loop", inkling2_loop::read),
     ("lfm3", lfm3::read),
     ("llama", llama::read),
     ("minicpm5_moe", minicpm5_moe::read),
+    ("muse-glimmer", muse_glimmer::read),
     ("nanbeige", nanbeige::read),
     ("nemotron_h_moe", nemotron_h_moe::read),
     ("qwen2", qwen2::read),
@@ -74,12 +76,14 @@ pub(super) fn is_unused(h: &Head, name: &str) -> bool {
         .unwrap_or(0);
     let layers = h.count(&format!("{arch}.block_count")).unwrap_or(0);
     let ahead = layers.saturating_sub(ahead)..layers;
-    name == ROPE_FREQS || layer(name).is_some_and(|l: u64| ahead.contains(&l))
+    name == ROPE_FREQS
+        || layer(name).is_some_and(|l: u64| ahead.contains(&l))
+        || arch == "muse-glimmer" && muse_glimmer::NORMS.iter().any(|n| name.ends_with(n))
 }
 
 /// Whether the values of the tensor `name` say what a config does.
 pub(super) fn says(name: &str) -> bool {
-    name == ROPE_FREQS
+    name == ROPE_FREQS || muse_glimmer::NORMS.iter().any(|n| name.ends_with(n))
 }
 
 /// The tensor with what llama.cpp divides the frequencies of RoPE by.
