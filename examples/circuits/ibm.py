@@ -2,7 +2,7 @@
 
   pip install qiskit==2.1.2 qiskit-ibm-transpiler==0.18.0 qiskit-gym==0.4.2 requests
   python3 ibm.py LAYOUT [K] [ROLLOUTS]       the first K of the 200 test matrices (default all), best of
-                                             ROLLOUTS rollouts (default 10,000), into LAYOUT-ibm.json
+                                             ROLLOUTS rollouts (default 10,000), into LAYOUT-ibm.json next to this file
 
 The models are IBM's local ones (qiskit/ai-transpiler_linear-functions on Hugging Face, at revision MODELS), called as the
 transpiler's local mode calls them. No IBM account is needed. The 200 test matrices of each layout are
@@ -11,6 +11,10 @@ circuit is checked with Qiskit against its matrix and the connected pairs. A swa
 """
 import json, os, sys, time, urllib.request
 import numpy as np
+
+for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "RAYON_NUM_THREADS"):
+    os.environ.setdefault(name, "1")  # one core, as in the table
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 MODELS = "2156b3488c5add527aaf553c8c480c9c020e3d75"  # revision of IBM's models
 FRUGALCUBE = "https://raw.githubusercontent.com/Kiyogen24/FrugalCube/999e4e3887eb7cbcb9a8d74d7d7c41995939668b"
@@ -67,7 +71,7 @@ def main():
         assert np.array_equal(np.asarray(LinearFunction(qc).linear, dtype=int), np.asarray(m, dtype=int))
         rows.append({"index": i, "gates": gates, "length": len(gates), "seconds": round(dt, 3)})
         print(f"{layout} {i}: {len(gates)} CNOTs in {dt:.2f} s", flush=True)
-    json.dump({"layout": layout, "rollouts": rollouts, "pairs": pairs, "matrices": rows}, open(f"{layout}-ibm.json", "w"))
+    json.dump({"layout": layout, "rollouts": rollouts, "pairs": pairs, "matrices": rows}, open(os.path.join(HERE, f"{layout}-ibm.json"), "w"))
     print(f"IBM best of {rollouts} on {layout}: {np.mean([r['length'] for r in rows]):.2f} CNOTs on average, "
           f"{np.mean([r['seconds'] for r in rows]):.2f} s per matrix, every circuit checked")
 
