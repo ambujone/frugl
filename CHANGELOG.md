@@ -13,6 +13,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Stop and go on with chats or lines and activations in bf16: on a processor the run now ends with the same model as one that never stopped, also if the first part had a smaller `--steps`.
 - On Windows `frugl train` now also checks its C code on a small copy of your program before the first step, as on Linux and macOS.
 - Your LoRA fits in less memory on one NVIDIA GPU: a rank-16 LoRA on Qwen3-0.6B at batch 2x2048 plans 24.09 GiB in place of 27.40 GiB. Rows of a file are padded to up to eight lengths in place of four, so a step works on less padding. `--matmul f32` keeps the large values in f32.
+- Your LoRA fits in less memory on one NVIDIA GPU: a rank-16 LoRA on Qwen3-0.6B at batch 2x2048 plans 24.09 GiB in place of 27.40 GiB. Rows of a file are padded to up to nine lengths in place of four, so a step works on less padding. A LoRA on several GPUs now differs from one GPU in the last digits of its losses. `--matmul f32` keeps the large values in f32 and gives the same bits on both.
 - Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
 - Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
 - Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.
