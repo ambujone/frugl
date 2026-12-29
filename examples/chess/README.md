@@ -43,8 +43,7 @@ python3 examples/chess/chess.py play
 It read 13.5 million games as text and nobody told it the rules. Its first choice is a legal move in
 98.5% of positions. Against Stockfish 16 at its weakest level it won 62 games, drew 10 and lost 128.
 The page only allows legal moves and helps it to finish games: it plays a
-checkmate when there is one and avoids a stalemate and a third repeat when the AI is ahead. You can also
-[play it with nothing installed](https://ambujone.github.io/frugl-chess/).
+checkmate when there is one and avoids a stalemate and a third repeat when the AI is ahead.
 
 ## Watch one learn the rules from nothing
 
@@ -52,7 +51,7 @@ checkmate when there is one and avoids a stalemate and a third repeat when the A
 python3 examples/chess/chess.py learn
 ```
 
-It reads 119,000 games that people played on Lichess in January 2013. Nobody tells it how a knight moves. After
+It reads 115,000 games that people played on Lichess in January 2013. Nobody tells it how a knight moves. After
 each part you see how many of its first choices are legal moves in 200 games that it did not read:
 
 ```
@@ -69,7 +68,7 @@ words of games in five pieces on one Tesla T4.
 ## How much it learns of one player
 
 Ten players from one month of Lichess, drawn by a script, rated 1500 to 1950. The test is the newest 100
-games of each, 35,402 moves in all. The marks were written down before the first run.
+games of each, 35,402 moves in all.
 
 | | Moves guessed |
 |---|---|
