@@ -18,8 +18,8 @@ model Decoder {
   param pair:   f32[K, O * O] = zeros;              // errors between a sensor and the next look
   param base:   f32[5, K]     = zeros;              // how often each happens, from the noise model
   param rate:   f32[5, K]     = zeros;              // what training changes for all runs
-  param in_w:   f32[W, H, N]  = zeros;
-  param know_w: f32[H, N + 1] = zeros;
+  param in_w:   f32[W, H, N]  = normal(0.1);
+  param know_w: f32[H, N + 1] = normal(0.1);
   param when:   f32[5, H]     = normal(0.5);
   param mid_n:  f32[L, H]     = ones;
   param mid_w:  f32[L, H, H]  = normal(1.0 / sqrt(H));

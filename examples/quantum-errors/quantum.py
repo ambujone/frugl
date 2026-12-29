@@ -2,11 +2,12 @@
 """Real measurements of Google's quantum chip for decoder.frugl.
 
   python3 quantum.py fetch           download the measurements (300 MB, 528 MB on the disk)
-  python3 quantum.py train 3         learn the error rates of the chip (or 5: the network, with a GPU)
+  python3 quantum.py train 3         learn the error rates of the chip (or 5: the network, for the larger code)
   python3 quantum.py score 3         count the errors on the runs that no training saw
 
-`train 5 --backend cuda` hands its options to frugl. Runs with an even number train. Runs with an odd number are the test. The noise model
-that the training starts from was measured by Google on the even runs only.
+Options after the 3 or 5 go to `frugl train`. Runs with an even number train. Runs with an odd
+number are the test. The noise model that the training starts from was measured by Google on the
+even runs only.
 """
 import hashlib
 import os
@@ -246,13 +247,28 @@ def learn(where, program, *options):
     model, going = where / f"{program}.ck", where / f"{program}.part.ck"
     if model.exists():
         return
-    (where / f"{program}.frugl").write_text((HERE / f"{program}.frugl").read_text())
-    load = ["--load", going.name] if going.exists() else []
-    frugl(where, "train", f"{program}.frugl", "--save", going.name, "--save-every", 200, *load, *options)
+    text = (HERE / f"{program}.frugl").read_text()
+    (where / f"{program}.frugl").write_text(text)
+    steps, done = int(re.search(r"const STEPS = (\d+);", text)[1]), saved_step(going)
+    if done < steps:
+        load = ["--load", going.name] if done else []
+        frugl(where, "train", f"{program}.frugl", "--save", going.name, "--steps", steps - done, *load, *options)
+    if saved_step(going) < steps:
+        sys.exit("stopped before the last step. The same command goes on from the last save")
     going.rename(model)
 
 
+def saved_step(file):
+    """The step in the first lines of a checkpoint."""
+    if not file.exists():
+        return 0
+    with open(file, "rb") as f:
+        return int(re.search(rb"\nstep (\d+)\n", f.read(200))[1])
+
+
 def train(d, options):
+    at = options.index("--backend") if "--backend" in options else len(options)
+    backend = options[at:at + 2]                 # the only option that frugl predict needs too
     for basis, place in boards(d):
         where = HERE / "models" / f"{d}_{basis}_{place}"
         where.mkdir(parents=True, exist_ok=True)
@@ -266,11 +282,15 @@ def train(d, options):
                 join(where / "simulated.safetensors", board.simulated(60_000, 1))
                 learn(where, "errors", *options)
                 frugl(where, "export", "errors.frugl", "--load", "errors.ck", "-o", "errors.safetensors")
+                net = load_file(where / "errors.safetensors")
+                net["in_w"][:, :, board.own] = 0         # weights of the sensors that this lesson left out
+                net["know_w"][:, 1 + np.array(board.own)] = 0
+                save(where / "errors.safetensors", **net)
             learn(where, program, *options)
         if not (where / "answers.safetensors").exists():
             join(where / "test.safetensors", [{k: v for k, v in p.items() if k != "y"} for p in Board(d, basis, place).runs(1)])
             frugl(where, "predict", f"{program}.frugl", "--load", f"{program}.ck", "test.safetensors",
-                  "-o", "answers.safetensors", *options)
+                  "-o", "answers.safetensors", *backend)
 
 
 def per_round(wrong):
