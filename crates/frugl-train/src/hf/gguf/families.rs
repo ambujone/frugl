@@ -5,6 +5,7 @@ use super::import::Head;
 use super::*;
 
 mod gemma3;
+mod gemma4;
 mod llama;
 mod qwen2;
 mod qwen3;
@@ -22,8 +23,9 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 6] = [
+const FAMILIES: [(&str, Reader); 7] = [
     ("gemma3", gemma3::read),
+    ("gemma4", gemma4::read),
     ("llama", llama::read),
     ("qwen2", qwen2::read),
     ("qwen3", qwen3::read),
@@ -69,6 +71,21 @@ pub(super) fn says(name: &str) -> bool {
 /// The tensor with what llama.cpp divides the frequencies of RoPE by.
 pub(super) const ROPE_FREQS: &str = "rope_freqs.weight";
 
+/// The part of the `head` channels of a head that RoPE turns with full attention.
+/// The file divides the frequencies of the others by 1e30.
+fn turned_part(h: &Head, head: u64) -> Result<f64, String> {
+    let freqs = h.floats.get(ROPE_FREQS);
+    let freqs = freqs.ok_or_else(|| format!("the file has no `{ROPE_FREQS}`"))?;
+    let turned = freqs.iter().take_while(|&&f| f == 1.0).count();
+    let rest = freqs[turned..].iter().all(|&f| f == 1e30);
+    match rest && turned > 0 && freqs.len() as u64 * 2 == head {
+        true => Ok(2.0 * turned as f64 / head as f64),
+        false => Err(format!(
+            "`{ROPE_FREQS}` scales RoPE in a way that frugl does not read"
+        )),
+    }
+}
+
 /// The family of a model that frugl writes to a GGUF file too, whose config is
 /// `text`.
 fn of_config(text: String) -> Result<Family, String> {
@@ -76,6 +93,26 @@ fn of_config(text: String) -> Result<Family, String> {
     Ok(Family {
         config: text,
         wants,
+    })
+}
+
+/// The tensor `gguf` of the file, which Hugging Face's file has as `hf`.
+fn same(h: &Head, gguf: String, hf: String) -> Result<Want, String> {
+    changed(h, gguf, hf, Change::default())
+}
+
+/// As [`same`], with what `change` says that the file has otherwise.
+fn changed(h: &Head, gguf: String, hf: String, change: Change) -> Result<Want, String> {
+    let shape = h.tensor(&gguf)?.shape.clone();
+    Ok(Want {
+        gguf,
+        f32: false,
+        parts: vec![Piece {
+            hf,
+            shape: shape.clone(),
+            change,
+        }],
+        shape,
     })
 }
 
@@ -104,6 +141,18 @@ impl<'a> Fields<'a> {
             0 => Err(format!("`{}` is 0", self.key(key))),
             n => Ok(n),
         }
+    }
+
+    /// Whether each of `layers` layers has a sliding window.
+    fn windows(&self, layers: u64) -> Result<Vec<bool>, String> {
+        let key = self.key("attention.sliding_window_pattern");
+        let list = self.h.list(&key)?.iter().map(|b| match b {
+            Json::Bool(b) => Some(*b),
+            _ => None,
+        });
+        (list.collect::<Option<Vec<bool>>>())
+            .filter(|l| l.len() as u64 == layers)
+            .ok_or_else(|| format!("`{key}` does not say true or false for each layer"))
     }
 
     fn number(&self, key: &str) -> Result<f64, String> {
@@ -304,7 +353,7 @@ pub(super) mod tests {
 
     /// Makes a folder from a GGUF file of the architecture `arch` with the
     /// metadata `meta`, whose names go without `arch`, a tokenizer that splits
-    /// text as `pre`, and the tensors `tensors` of zeros in
+    /// text as `pre`, or that of a Gemma 4, and the tensors `tensors` of zeros in
     /// f16. RoPE turns a fourth of the channels if they have its frequencies.
     /// Gives its program and its config.
     pub fn reads(
@@ -334,7 +383,7 @@ pub(super) mod tests {
         let mut all = vec![("general.architecture".to_string(), str(arch))];
         all.extend(meta.into_iter().map(|(k, v)| (format!("{arch}.{k}"), v)));
         for (key, value) in [
-            ("model", str("gpt2")),
+            ("model", str(if pre == "gemma4" { pre } else { "gpt2" })),
             ("pre", str(pre)),
             ("tokens", strs(&["a", "b", "ab", "<|endoftext|>"])),
             ("token_type", Value::I32s(vec![1, 1, 1, 3])),
