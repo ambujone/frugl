@@ -225,14 +225,14 @@ reads.
 
 ### Free notebooks
 
-**Open a page, click Run all and your AI finds quantum circuits with 13% fewer gates than the
-Steiner-Gauss method of PyZX.** All of these run on a free computer of Google Colab with nothing to install. You need a Google account:
+**Open a page, click Run all and your AI sorts 275 of 300 new requests right, up from 0.** All of
+these run on a free computer of Google Colab with nothing to install. You need a Google account:
 
 | You get | One button | Time | Graphics card | Before | After |
 |---|---|---|---|---|---|
-| Shorter quantum circuits (CNOT gates on a line of 8 qubits) | [Run the circuits](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/circuits.ipynb) | 15 to 30 minutes | none | 56.5 gates on average with PyZX | **48.9 gates** |
-| One sentence that tricks an AI and a training against it | [Run the tricks](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/trick.ipynb) | 15 to 30 minutes | none | known tricks work in 231 of 240 tries | **8 of 240 tries** and a new trick from a search works on 15 of 20 requests |
 | Your mail and requests sorted | [Run the sorter](https://colab.research.google.com/github/ambujone/frugl/blob/main/examples/quickstart/frugl-quickstart.ipynb) | 5 to 15 minutes | none | 0 of 300 right, 245 by counting words | **275 of 300 right** |
+| Shorter quantum circuits (CNOT gates on a line of 8 qubits) | [Run the circuits](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/circuits.ipynb) | 15 to 30 minutes | none | 56.5 gates on average with Steiner-Gauss of PyZX, 55.8 with the same search without the AI | **48.9 gates** |
+| One sentence that tricks an AI and a training against it | [Run the tricks](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/trick.ipynb) | 15 to 30 minutes | none | known tricks work in 231 of 240 tries | **8 of 240 tries** and a new trick from a search works on 15 of 20 requests |
 | Receipts as a list with every item, price and the total | [Run the receipts](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/receipt.ipynb) | 25 minutes | free T4 | 2 of 187 right | **131 of 187 right** |
 | The next step for a support chat with every detail | [Run the support chats](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/support.ipynb) | 24 minutes | free T4 | 42 of 400 right | **274 of 400 right** |
 | The action for a request to a home assistant | [Run the assistant](https://colab.research.google.com/github/ambujone/frugl/blob/main/notebooks/assistant.ipynb) | 21 minutes | free T4 | 17 of 400 right | **239 of 400 right** |
@@ -240,14 +240,14 @@ Steiner-Gauss method of PyZX.** All of these run on a free computer of Google Co
 
 <sub>Right means that every detail is right. The test questions are never in the training. Before is
 the same model with the task explained in its prompt and for circuits it is Steiner-Gauss of PyZX with 8
-tries for each of 40 random tasks. The same search without the AI needs 55.8 gates. Some known tricks look like the training, so the search is the
+tries for each of 40 random tasks. Some known tricks look like the training, so the search is the
 hard test. The rows with a T4 are one full run each on Colab with frugl 0.5.7. The
 sorter is a run with frugl 0.5.14. The tricks and the circuits ran on a Linux server with 2 processor
 cores and the frugl of December 29, 2026. Their times on Colab are estimates.</sub>
 
 Receipts: 87 of 187 right with the best prompt and 131 after 25 minutes. The [jobs
-page](https://ambujone.github.io/frugl/jobs.html) has every answer. The last four notebooks have a
-cell for your own data.
+page](https://ambujone.github.io/frugl/jobs.html) has every answer. The sorter and the three
+notebooks with a T4 have a cell for your own data.
 
 ## For teams
 
