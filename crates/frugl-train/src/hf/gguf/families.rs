@@ -5,6 +5,7 @@ use super::import::Head;
 use super::*;
 
 mod llama;
+mod qwen2;
 mod qwen35;
 
 /// A model as Hugging Face has it, from the header of its GGUF file.
@@ -18,7 +19,11 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 2] = [("llama", llama::read), ("qwen35", qwen35::read)];
+const FAMILIES: [(&str, Reader); 3] = [
+    ("llama", llama::read),
+    ("qwen2", qwen2::read),
+    ("qwen35", qwen35::read),
+];
 
 /// The model of the file with the head `h`.
 pub(super) fn read(h: &Head) -> Result<Family, String> {
