@@ -201,9 +201,9 @@ impl<'a> Finder<'a> {
                 }
                 ClauseKind::Batch(columns) => columns.iter().for_each(|(_, t)| self.ty(t)),
                 ClauseKind::Freeze(names) => params(self, names),
-                ClauseKind::Store(_, exact, wide) => {
+                ClauseKind::Store(_, exact, own) => {
                     params(self, exact);
-                    params(self, wide);
+                    own.iter().for_each(|(_, names)| params(self, names));
                 }
                 ClauseKind::Sample(settings) => settings.iter().for_each(|(_, e)| self.expr(e)),
                 ClauseKind::Model { .. }

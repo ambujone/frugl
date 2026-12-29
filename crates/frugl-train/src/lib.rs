@@ -103,7 +103,7 @@ pub use guide::{Guide, Pieces};
 pub use hf::{
     Kept, Lora, NewOptions, Tune, Vision, beside_gguf, grouped, hf_config_of, hf_config_of_floats,
     hf_image_program, hf_is_mixture, hf_knows, hf_longest, hf_lora_targets, hf_program,
-    hf_text_config, hf_unseen, import_gguf, kept, store_as_gguf,
+    hf_text_config, hf_unseen, import_gguf, keep_norms, kept, store_as_gguf,
 };
 pub use kv::{Kv, prefill_chunk};
 pub use learned::{Base, Learned, PEFT_CONFIG, PEFT_FILE, same_file};
@@ -1112,6 +1112,9 @@ fn dtypes(graphs: &[&Graph], o: &StepOptions, weights: Weights) -> HashMap<Strin
         false => HashMap::new(),
     };
     dtypes.extend(o.frozen.iter().map(|n| (n.clone(), d)));
+    for p in (graphs[0].params.iter()).filter(|p| p.stored == Some(DType::F32)) {
+        dtypes.remove(&p.name);
+    }
     if d.is_quantized() {
         for g in graphs {
             for (p, q) in g.params.iter().zip(quantizable(g, true)) {

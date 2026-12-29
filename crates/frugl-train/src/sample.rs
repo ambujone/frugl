@@ -86,9 +86,6 @@ impl Weights {
     pub(crate) fn dtypes(self, graphs: &[&Graph]) -> Vec<DType> {
         let d = self.dtype();
         let n = graphs[0].params.len();
-        if !d.is_quantized() {
-            return vec![d; n];
-        }
         let mut ok = vec![true; n];
         for g in graphs {
             for (ok, q) in ok.iter_mut().zip(quantizable(g, false)) {
@@ -96,12 +93,11 @@ impl Weights {
             }
         }
         (ok.into_iter().zip(&graphs[0].params))
-            .map(|(q, p)| {
-                if q {
-                    p.stored.unwrap_or(d)
-                } else {
-                    DType::BF16
-                }
+            .map(|(q, p)| match p.stored {
+                Some(DType::F32) => DType::F32,
+                _ if !d.is_quantized() => d,
+                own if q => own.unwrap_or(d),
+                _ => DType::BF16,
             })
             .collect()
     }

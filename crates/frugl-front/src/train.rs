@@ -911,8 +911,13 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
         _ => Vec::new(),
     };
     let stored = match find("store").map(|c| &c.kind) {
-        Some(ClauseKind::Store(a, exact, wide)) => {
-            let all = [(exact, DType::BF16), (wide, DType::Q8)];
+        Some(ClauseKind::Store(a, exact, own)) => {
+            let kind = |d: &Ident| match &*d.name {
+                "f32" => DType::F32,
+                _ => DType::Q8,
+            };
+            let own = own.iter().map(|(d, p)| (p, kind(d)));
+            let all: Vec<_> = std::iter::once((exact, DType::BF16)).chain(own).collect();
             for (pat, d) in all.iter().flat_map(|(p, d)| p.iter().map(move |p| (p, *d))) {
                 for i in matching(pat)? {
                     let mut params = lw.g.params.iter_mut();
@@ -921,11 +926,21 @@ pub(crate) fn lower_train(cx: &Ctx, t: &TrainDecl) -> R<Module> {
                 }
             }
             let dtype = storage_of(a)?;
-            if let (Some(first), false) = (wide.first(), dtype == DType::Q4) {
+            let wide = all.iter().find(|(_, d)| *d == DType::Q8);
+            if let (Some((names, _)), false) = (wide, dtype == DType::Q4) {
                 return err(
-                    first.span,
+                    names[0].span,
                     "`q8 for` takes params out of 4 bits, write it after `store k4 for frozen` or \
                      `store q4 for frozen`",
+                );
+            }
+            if let (Some((names, _)), "params") =
+                (all.iter().find(|(_, d)| *d == DType::F32), &*a.class.name)
+            {
+                return err(
+                    names[0].span,
+                    "`f32 for` takes frozen params out of the others, write it after `store bf16 for \
+                     frozen`",
                 );
             }
             if a.dtype.name == K4 {

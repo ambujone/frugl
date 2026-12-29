@@ -424,7 +424,7 @@ pub fn quantizable(g: &Graph, columns: bool) -> Vec<bool> {
                 && n >= 2
                 && p.ty.shape[n - 1].is_multiple_of(QBLOCK)
                 && matches!(p.source, ParamSource::Init(_))
-                && p.stored != Some(DType::BF16)
+                && p.stored.is_none_or(DType::is_quantized)
         })
         .collect();
     // For each node that is a view of a root param: the param and where

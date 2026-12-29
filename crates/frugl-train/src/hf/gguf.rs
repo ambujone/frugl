@@ -65,7 +65,7 @@ mod iq;
 mod kept;
 mod tokenizer;
 pub(crate) use import::{Kept as InGguf, open_gguf, rows as gguf_rows};
-pub use import::{import_gguf, store_as_gguf};
+pub use import::{import_gguf, keep_norms, store_as_gguf};
 pub use kept::{Kept, kept};
 
 /// The names and values at the start of a file.

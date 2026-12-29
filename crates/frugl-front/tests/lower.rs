@@ -608,10 +608,14 @@ fn store_except_marks_the_params_that_are_not_quantized() {
         [format!("{first} bf16")]
     );
     assert_eq!(exact(&format!(", q8 for {first}")), [format!("{first} q8")]);
+    assert_eq!(
+        exact(&format!(", f32 for {first}")),
+        [format!("{first} f32")]
+    );
     for (names, want) in [
         (" except nothing_*", "nothing_*"),
         (", q8 for nothing_*", "nothing_*"),
-        (&format!(", {first}"), "expected `q8 for`"),
+        (&format!(", {first}"), "expected `q8 for` or `f32 for`"),
     ] {
         let e = with(names).unwrap_err();
         assert!(e[0].message.contains(want), "{}", e[0].message);
