@@ -5520,6 +5520,52 @@ fn new_writes_a_program_for_a_hugging_face_config() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// `frugl fit` without a model names the largest that this computer can teach
+/// and the commands that start it. It needs no network.
+#[test]
+fn fit_without_a_model_names_the_largest() {
+    let fit = |args: &[&str]| frugl(&[&["fit"], args].concat());
+    let said = stdout(fit(&["--budget", "1000MiB"]));
+    assert!(said.starts_with("This computer has "), "{said}");
+    let best = "The biggest AI that it can teach is Qwen/Qwen3-0.6B with 0.60 billion parameters.";
+    assert!(said.contains(best), "{said}");
+    let start = "--job labels --model Qwen/Qwen3-0.6B --weights q4 --budget 1000MiB -o my-ai";
+    assert!(said.contains(start), "{said}");
+    let e = String::from_utf8(fit(&["--task", "lora"]).stderr).unwrap();
+    let want = "--task is for one model, so name it: frugl fit Qwen/Qwen3-0.6B --task lora";
+    assert!(e.contains(want), "{e}");
+}
+
+/// With an NVIDIA card it plans for what is free there and starts on it.
+#[cfg(target_os = "linux")]
+#[test]
+fn fit_without_a_model_reads_the_card() {
+    let (dir, vars) = fake_gpus("fit-card");
+    let fit = |free: u64, args: &[&str]| {
+        let mut fit = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        fit.arg("fit").args(args).envs(vars.clone());
+        stdout(fit.env("FAKE_FREE", free.to_string()).output().unwrap())
+    };
+    // A budget above what is free would fail.
+    let said = fit(3 << 30, &["--budget", "32GiB"]);
+    assert!(
+        said.contains("an NVIDIA card with 64.00 GiB of memory with 3.00 GiB free"),
+        "{said}"
+    );
+    let small = "SmolLM2-135M-Instruct  0.13B  bf16       from 1013.76 MiB  up to 801.76 MiB";
+    assert!(said.contains(small), "{said}");
+    // On a full card it says what the processor can teach.
+    let full = fit(700 << 20, &["--budget", "1000MiB"]);
+    assert!(full.contains("so this is for the processor.\n"), "{full}");
+    assert!(full.ends_with(&said[said.len() - 60..]), "{full}");
+    assert!(!full.contains("--backend cuda"), "{full}");
+    assert!(
+        said.contains(" --budget 2472MiB -o my-ai\n  frugl train my-ai --backend cuda\n"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl fit` plans what `frugl new` writes for a config and says whether
 /// it fits, and what would make it fit if not.
 #[test]

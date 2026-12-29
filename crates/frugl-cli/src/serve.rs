@@ -3197,20 +3197,90 @@ pub fn memory_bytes() -> Option<u64> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let line = info.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
-        let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
-        let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-        let limit = cgroup_limit(std::path::Path::new("/sys/fs/cgroup"), &own);
-        Some(limit.map_or(kib * 1024, |n| n.min(kib * 1024)))
+        let limit = cgroup_least(Path::new("/sys/fs/cgroup"), &own_groups(), cgroup_limit);
+        let all = meminfo("MemTotal:")?;
+        Some(limit.map_or(all, |n| n.min(all)))
     }
 }
 
-/// The least memory that the cgroups of this process may use, of version 2 or
+/// The bytes of memory that no program holds now on this computer or in this
+/// container, with what the system can take back from the files that it keeps.
+/// macOS does not say it in a number that a plan can go by.
+pub fn free_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        None
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::free_memory()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let free = cgroup_least(Path::new("/sys/fs/cgroup"), &own_groups(), cgroup_free);
+        let all = meminfo("MemAvailable:")?;
+        Some(free.map_or(all, |n| n.min(all)))
+    }
+}
+
+/// The bytes that `/proc/meminfo` says for `name`.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn meminfo(name: &str) -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = info.lines().find_map(|l| l.strip_prefix(name))?;
+    let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+    Some(kib * 1024)
+}
+
+/// The text that names the cgroups of this process.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn own_groups() -> String {
+    std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default()
+}
+
+/// The number in the file `name` of the cgroup `dir`.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn cgroup_number(dir: &Path, name: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(dir.join(name)).ok()?;
+    text.trim().parse().ok()
+}
+
+/// The memory that the cgroup `dir`, of version 1 if `v1`, may use.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn cgroup_limit(dir: &Path, v1: bool) -> Option<u64> {
+    let name = if v1 {
+        "memory.limit_in_bytes"
+    } else {
+        "memory.max"
+    };
+    cgroup_number(dir, name).filter(|&n| n > 0)
+}
+
+/// What the programs in the cgroup `dir` leave of that. The pages of files
+/// count as free, since the system drops them for a program that needs room.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn cgroup_free(dir: &Path, v1: bool) -> Option<u64> {
+    let (used, all) = match v1 {
+        true => ("memory.usage_in_bytes", "total_"),
+        false => ("memory.current", ""),
+    };
+    let stat = std::fs::read_to_string(dir.join("memory.stat")).unwrap_or_default();
+    let files = stat.lines().filter_map(|l| {
+        let (name, n) = l.strip_prefix(all)?.split_once(' ')?;
+        let n: u64 = n.parse().ok()?;
+        ["active_file", "inactive_file"]
+            .contains(&name)
+            .then_some(n)
+    });
+    let held = cgroup_number(dir, used)?.saturating_sub(files.sum());
+    Some(cgroup_limit(dir, v1)?.saturating_sub(held))
+}
+
+/// The least that `of` gives for the cgroups of this process, of version 2 or
 /// 1, whose files are in `root`. `own` is the text of `/proc/self/cgroup`. A
 /// limit also counts for the groups below its own.
 #[cfg(not(any(target_os = "macos", windows)))]
-fn cgroup_limit(root: &std::path::Path, own: &str) -> Option<u64> {
+fn cgroup_least(root: &Path, own: &str, of: impl Fn(&Path, bool) -> Option<u64>) -> Option<u64> {
     // A container may see its own group at the root and not under its name.
     let mut groups = vec![(false, ""), (true, "")];
     groups.extend(own.lines().filter_map(|line| {
@@ -3220,16 +3290,12 @@ fn cgroup_limit(root: &std::path::Path, own: &str) -> Option<u64> {
         let inside = !group.split('/').any(|p| p == "..");
         ((v1 || kinds.is_empty()) && inside).then(|| (v1, group.trim_start_matches('/')))
     }));
-    let files = groups.iter().flat_map(|&(v1, group)| {
-        let (dir, file) = match v1 {
-            true => (root.join("memory"), "memory.limit_in_bytes"),
-            false => (root.to_path_buf(), "memory.max"),
-        };
-        let above = std::path::Path::new(group).ancestors();
-        above.map(move |g| dir.join(g).join(file))
+    let all = groups.iter().flat_map(|&(v1, group)| {
+        let dir = if v1 { root.join("memory") } else { root.into() };
+        let above = Path::new(group).ancestors();
+        above.map(move |g| (dir.join(g), v1))
     });
-    let limits = files.filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse().ok());
-    limits.filter(|&n| n > 0).min()
+    all.filter_map(|(dir, v1)| of(&dir, v1)).min()
 }
 
 #[cfg(test)]
@@ -3278,12 +3344,27 @@ mod tests {
             "5:cpu:/x\n4:memory:/job/step\n0::/\n",
             "0::/\n",
         ]
-        .map(|own| cgroup_limit(&root, own));
+        .map(|own| cgroup_least(&root, own, cgroup_limit));
         write("memory.max", "1000\n");
-        let container = cgroup_limit(&root, "0::/not/seen/here\n");
+        let container = cgroup_least(&root, "0::/not/seen/here\n", cgroup_limit);
+        // 500 of the 3000 are held, 100 of them by files. In the other version the
+        // files of the groups below count too.
+        write("a.slice/c.scope/memory.current", "500\n");
+        write(
+            "a.slice/c.scope/memory.stat",
+            "anon 400\ninactive_file 70\nactive_file 30\n",
+        );
+        write("memory/job/memory.usage_in_bytes", "900\n");
+        write(
+            "memory/job/memory.stat",
+            "inactive_file 1\ntotal_inactive_file 300\ntotal_active_file 0\n",
+        );
+        let free = ["0::/a.slice/c.scope\n", "4:memory:/job/step\n"]
+            .map(|own| cgroup_least(&root, own, cgroup_free));
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(limits, [Some(4000), Some(3000), Some(2000), None]);
         assert_eq!(container, Some(1000));
+        assert_eq!(free, [Some(2600), Some(1400)]);
     }
 
     /// Experts that take more than the memory of the computer are refused

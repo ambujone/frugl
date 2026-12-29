@@ -15,8 +15,8 @@ Try one of these:
       teach a small model from your spreadsheet, in the browser
   $ frugl chat HuggingFaceTB/SmolLM2-135M-Instruct
       talk to a small model. The first time it downloads 269 MB
-  $ frugl fit Qwen/Qwen3-0.6B --task lora
-      see how much memory it takes to teach this model your work
+  $ frugl fit
+      see the biggest AI that this computer can teach and how to start it
 
 usage:
   frugl help, frugl --help     print this help
@@ -261,6 +261,11 @@ usage:
                                chat. Those, and serve, sample, export,
                                status, check and plan, take FOLDER in
                                place of the files in it
+  frugl fit [--budget SIZE]    show the biggest AI that this computer can
+                               teach and the commands that start it. Reads
+                               the free memory, the NVIDIA card and the
+                               free disk, plans a LoRA job for each model
+                               of a short list and downloads nothing
   frugl fit MODEL [--budget SIZE]
                 [--task finetune|lora|grpo|train|infer]
                                say whether a model fits in memory, and
@@ -836,7 +841,9 @@ options for new:
                                new rows is kept back
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
-                               computer's memory, as frugl serve takes)
+                               computer's memory, as frugl serve takes.
+                               Without MODEL nine tenths of what is
+                               free, which SIZE can only lower)
   --task finetune|lora|grpo|train|infer
                                plan a full fine-tune (default), a rank-16
                                LoRA fine-tune on every linear layer, a
