@@ -69,7 +69,10 @@ fn weights_on_a_grid_train_as_they_are() {
                 .map(|(a, b)| (a - b).abs())
                 .sum::<f64>()
         };
-        let t = stored("k4 for frozen, q8 for down_w", Weights::Q4);
+        let t = stored(
+            "k4 for frozen, q8 for down_w, f32 for attn_norm",
+            Weights::Q4,
+        );
         let got = run(&t);
         let q4 = far(&run(&stored("q4 for frozen", Weights::Q4)).losses);
         println!(
@@ -88,6 +91,7 @@ fn weights_on_a_grid_train_as_they_are() {
             ("wte.low", DType::BF16),
             ("down_w", DType::Q8),
             ("mlp_norm", DType::BF16),
+            ("attn_norm", DType::F32),
         ] {
             assert_eq!(dtype(param), d, "{name}: {param}");
         }

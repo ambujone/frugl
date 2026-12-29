@@ -232,4 +232,32 @@ pub(super) mod tests {
         }
         reads("qwen35moe", "qwen35", meta(), &all);
     }
+
+    /// The program scales by 1 + w, and bf16 has no w for a sum of 0.0157.
+    #[test]
+    fn norms_near_0_stay_in_f32() {
+        let mut all = tensors();
+        all.push(tensor("output_norm.weight", &[32]));
+        for l in 0..2 {
+            for name in ["attn_norm", "post_attention_norm"] {
+                all.push(tensor(&format!("blk.{l}.{name}.weight"), &[32]));
+            }
+        }
+        let with = |small: f32| {
+            let of = |name: &str| match name {
+                "output_norm.weight" => small,
+                _ if name.contains("norm") => 1.5,
+                _ => 0.0,
+            };
+            let all: Vec<_> = (all.iter())
+                .map(|(name, shape)| (name.clone(), shape.clone(), of(name)))
+                .collect();
+            super::super::tests::reads_with("qwen35moe", "qwen35", meta(), &all)
+                .unwrap()
+                .0
+        };
+        let src = with(0.0157);
+        assert!(src.contains(", f32 for norm_w;"), "{src}");
+        assert!(!with(0.5).contains("f32 for"));
+    }
 }

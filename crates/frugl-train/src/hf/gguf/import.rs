@@ -168,6 +168,52 @@ pub fn store_as_gguf(src: &str, dir: &Path) -> Result<Option<String>, String> {
     Ok(Some(src.replacen(line, &new, 1)))
 }
 
+/// Makes the program `src` keep the frozen norms in f32 that bf16 does not hold.
+/// Some models scale by `1 + w` and the GGUF file has the sum, so a sum near 0
+/// needs more digits of `w` than bf16 has.
+pub fn keep_norms(src: &str, dir: &Path) -> Result<String, String> {
+    let inner = |e: &str| format!("internal error: {e}");
+    let m = frugl_front::compile(src).map_err(|_| inner("the program does not compile"))?;
+    let train = m.train.as_ref().ok_or_else(|| inner("it does not train"))?;
+    let mut st = SafeTensors::open_index(&dir.join(FILES[0]))?;
+    let mut exact = Vec::new();
+    for p in (m.graph.params.iter()).filter(|p| train.frozen.contains(&p.name)) {
+        let from = train.tensors.iter().find(|t| t.0 == p.name);
+        let from = from.map_or(&p.name, |t| &t.1);
+        for name in frugl_front::tensor_names(from, &p.ty.shape)?.0 {
+            let Some(t) = st.get(&name).cloned() else {
+                continue;
+            };
+            let Some(Packed::Gguf(kept)) = t.packed.as_deref() else {
+                continue;
+            };
+            let Some(value) = kept.change.value else {
+                continue;
+            };
+            // Rounding a value itself to bf16 is off by a 512th at most.
+            let lost = |&w: &f32| {
+                let (was, now) = (value.there(w), value.there(bf16_to_f32(to_bf16(w))));
+                (was - now).abs() > was.abs() / 256.0
+            };
+            if st.read(&t)?.iter().any(lost) {
+                exact.push(&p.name[..]);
+                break;
+            }
+        }
+    }
+    let line = src.lines().find(|l| l.starts_with("  store "));
+    let (Some(line), false) = (line, exact.is_empty()) else {
+        return Ok(src.into());
+    };
+    let (clause, rest) = line.split_once(';').unwrap_or((line, ""));
+    let new = format!(
+        "{clause}, f32 for {}; {}",
+        exact.join(", "),
+        rest.trim_start()
+    );
+    Ok(src.replacen(line, &new, 1))
+}
+
 /// The name that `file` gets next to the program. Those of Ollama are named by
 /// their hash.
 fn name(file: &Path) -> String {

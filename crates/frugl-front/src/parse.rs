@@ -1293,28 +1293,30 @@ impl<'a> Parser<'a> {
                     dtype,
                     class: self.ident()?,
                 };
-                let (mut exact, mut wide) = (Vec::new(), Vec::new());
+                let mut exact = Vec::new();
+                let mut own: Vec<(Ident, Vec<Ident>)> = Vec::new();
                 let mut more = self.eat_kw("except");
                 if more {
                     exact.push(self.pattern()?);
                 }
                 while self.eat(",") {
                     let name = self.pattern()?;
-                    if wide.is_empty() && name.name == "q8" && self.eat_kw("for") {
+                    if matches!(&*name.name, "q8" | "f32") && self.eat_kw("for") {
                         more = false;
-                        wide.push(self.pattern()?);
+                        own.push((name, vec![self.pattern()?]));
                     } else if more {
                         exact.push(name);
-                    } else if !wide.is_empty() {
-                        wide.push(name);
+                    } else if let Some((_, names)) = own.last_mut() {
+                        names.push(name);
                     } else {
                         return Err(Diagnostic::new(
                             name.span,
-                            "expected `q8 for` and params, as in `store k4 for frozen, q8 for wte`",
+                            "expected `q8 for` or `f32 for` and params, as in `store k4 for frozen, \
+                             q8 for wte`",
                         ));
                     }
                 }
-                ClauseKind::Store(item, exact, wide)
+                ClauseKind::Store(item, exact, own)
             }
             _ => {
                 self.pos -= 1;

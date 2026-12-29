@@ -419,10 +419,11 @@ fn object(fields: &[(&str, String)]) -> String {
 pub(super) mod tests {
     use super::super::tests::{hf_tensors, model_dir};
     use super::*;
-    use crate::hf::store_as_gguf;
     use crate::hf::{Lora, NewOptions, Tune, hf_lora_targets, hf_program};
+    use crate::hf::{keep_norms, store_as_gguf};
     use crate::safetensors::SafeTensors;
     use crate::{Trainer, Weights};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Puts the model of `config` into a GGUF file, whose tokenizer splits text
     /// by `pattern`, and reads it back: the same values under the same names, in a
@@ -483,6 +484,7 @@ pub(super) mod tests {
         };
         let src = hf_program(&config, &o).unwrap();
         let src = store_as_gguf(&src, dir).unwrap().unwrap_or(src);
+        let src = keep_norms(&src, dir).unwrap();
         let m = frugl_front::compile(&src)
             .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "model.frugl", &src)));
         let t = Trainer::for_model(&m, dir, None).unwrap();
@@ -520,7 +522,9 @@ pub(super) mod tests {
         tensors: &[(String, Vec<usize>, f32)],
     ) -> Result<(String, Json), String> {
         // The tests run at the same time, each in a folder of its own.
-        let dir = model_dir(&format!("reads-{arch}-{}", tensors.len()), "{}");
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = model_dir(&format!("reads-{arch}-{next}"), "{}");
         let str = |s: &str| Value::Str(s.into());
         let strs = |s: &[&str]| Value::Strs(s.iter().map(|s| s.to_string()).collect());
         let mut all = vec![("general.architecture".to_string(), str(arch))];

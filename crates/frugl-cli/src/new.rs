@@ -176,6 +176,9 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         false => write(None)?,
     };
     if unpacked.is_some() {
+        if lora.is_some() {
+            src = frugl_train::keep_norms(&src, dir)?;
+        }
         src = frugl_train::beside_gguf(&src);
     }
     if whole {
