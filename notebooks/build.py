@@ -244,7 +244,7 @@ The model learns to read a support chat and write the next step for the agent, s
 **To start:** click **Runtime > Run all** and keep this tab open. You need a Google account and nothing else. If Colab says that there is no GPU, open **Runtime > Change runtime type** and pick **T4 GPU**.
 
 It trains Qwen3-0.6B on a free GPU with [frugl](https://github.com/ambujone/frugl), a programming language and compiler for training LLMs.
-In our own run on free Colab in December 2026 it took 24 minutes. The model got every detail right in 42 of 400 test chats before training and in 274 after.
+A run with frugl 0.5.7 on free Colab in December 2026 took 24 minutes. The model got every detail right in 42 of 400 test chats before training and in 274 after.
 
 The shop is made up. The chats are from [ABCD](https://github.com/asappresearch/abcd), a public dataset by ASAPP Research under the MIT licence.
 """),
@@ -473,7 +473,7 @@ Oslo | Norway | 700000
 Bergen | Norway | 290000
 Lyon | France | 520000
 Question: How many cities in Norway have more than 300000 people?""",
-        result="In our own run on free Colab in December 2026 it took 27 minutes. The model got 271 of 400 test questions right before training and 317 after.", case=2)
+        result="A run with frugl 0.5.7 on free Colab in December 2026 took 27 minutes. The model got 271 of 400 test questions right before training and 317 after.", case=2)
 
 
 def assistant():
@@ -485,7 +485,7 @@ def assistant():
         limits="It still gets some requests wrong. The data follows the habits of the people who made it. Another answer is not always a bad one.",
         talk="Change the request and run this cell as often as you like.",
         question="remind me to call the dentist tomorrow at nine am",
-        result="In our own run on free Colab in December 2026 it took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
+        result="A run with frugl 0.5.7 on free Colab in December 2026 took 21 minutes. The model got 17 of 400 test requests fully right before training and 239 after.")
 
 
 def receipt():
@@ -503,7 +503,7 @@ Tax 10% 5,800
 Total 63,800
 Cash 100,000
 Change 36,200""",
-        result="In our own run on free Colab in December 2026 it took 25 minutes. The model got 2 of 187 test receipts fully right before training and 131 after.")
+        result="A run with frugl 0.5.7 on free Colab in December 2026 took 25 minutes. The model got 2 of 187 test receipts fully right before training and 131 after.")
 
 
 def quickstart():
