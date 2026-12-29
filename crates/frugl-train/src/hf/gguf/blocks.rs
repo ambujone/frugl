@@ -4,7 +4,7 @@
 //! The layouts are those of `ggml-quants.c` in llama.cpp, which has the MIT
 //! license. The code is frugl's own.
 
-use super::Stored;
+use super::{Stored, iq};
 use crate::safetensors::f16_to_f32;
 use frugl_ir::QBLOCK;
 
@@ -24,20 +24,26 @@ pub(super) fn values(kind: Stored, b: &[u8]) -> Vec<f32> {
     let mut out = Vec::with_capacity(b.len() / size * kind.block());
     let one = match kind {
         Stored::Q4_1 | Stored::Q5_1 => with_lowest,
+        Stored::Q1_0 => q1_0,
+        Stored::Q2_0 => q2_0,
         Stored::Q2K => q2_k,
         Stored::Q3K => q3_k,
         Stored::Q4K | Stored::Q5K => q4_k,
         Stored::Q6K => q6_k,
         Stored::Iq4Nl => iq4_nl,
         Stored::Iq4Xs => iq4_xs,
-        _ => unreachable!("`block_values` reads it"),
+        _ => {
+            b.chunks_exact(size)
+                .for_each(|b| iq::values(kind, b, &mut out));
+            return out;
+        }
     };
     b.chunks_exact(size).for_each(|b| one(b, &mut out));
     out
 }
 
 /// The f16 value at byte `at` of `b`.
-fn half(b: &[u8], at: usize) -> f32 {
+pub(super) fn half(b: &[u8], at: usize) -> f32 {
     f16_to_f32(u16::from_le_bytes([b[at], b[at + 1]]))
 }
 
@@ -83,6 +89,20 @@ fn q3_k(b: &[u8], out: &mut Vec<f32>) {
         let code = quarter(&b[32..], i) | (b[i % 32] >> (i / 32) & 1) << 2;
         scale * (f32::from(low | high << 4) - 32.0) * (f32::from(code) - 4.0)
     }));
+}
+
+/// Q1_0: a scale and a bit for each value, 1 for a plus.
+fn q1_0(b: &[u8], out: &mut Vec<f32>) {
+    let scale = half(b, 0);
+    let bit = |i: usize| b[2 + i / 8] >> (i % 8) & 1;
+    out.extend((0..128).map(|i| if bit(i) == 1 { scale } else { -scale }));
+}
+
+/// Q2_0: a scale and the codes from -1 to 2.
+fn q2_0(b: &[u8], out: &mut Vec<f32>) {
+    let scale = half(b, 0);
+    let code = |i: usize| b[2 + i / 4] >> (i % 4 * 2) & 3;
+    out.extend((0..64).map(|i| scale * (f32::from(code(i)) - 1.0)));
 }
 
 /// Q4_K and Q5_K: the scale of the scales, that of the offsets, for each 32 values
@@ -139,7 +159,7 @@ mod tests {
     /// reads in the same blocks.
     #[test]
     fn reads_blocks_as_llama_cpp() {
-        let cases: [(Stored, &[usize], f64); 9] = [
+        let cases: [(Stored, &[usize], f64); 18] = [
             (Stored::Q4_1, &[0, 2], 1340.5),
             (Stored::Q5_1, &[0, 2], 2597.25),
             (Stored::Q2K, &[80, 82], -16933.25),
@@ -149,6 +169,16 @@ mod tests {
             (Stored::Q6K, &[208], -307497.5),
             (Stored::Iq4Nl, &[0], 1259.0),
             (Stored::Iq4Xs, &[0], 1088955.0),
+            // These are from `ggml-quants.c`.
+            (Stored::Q1_0, &[0], 227.0),
+            (Stored::Q2_0, &[0], 336.5),
+            (Stored::Iq1S, &[0], 3815.0),
+            (Stored::Iq1M, &[], 801.103_210_449_218_8),
+            (Stored::Iq2Xxs, &[0], -24417.65625),
+            (Stored::Iq2Xs, &[0], -86865.09375),
+            (Stored::Iq2S, &[0], -20470.375),
+            (Stored::Iq3Xxs, &[0], 113130.25),
+            (Stored::Iq3S, &[0], 252259.5),
         ];
         for (kind, halves, want) in cases {
             let mut b: Vec<u8> = (0..kind.bytes(kind.block()))
