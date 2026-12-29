@@ -12,6 +12,10 @@ User-visible changes in each release. A pull request that changes what users see
 - Keep a large model on a small disk: `frugl download MODEL --weights q4` rounds each file as soon as it is there and deletes the original. A model with 32 billion parameters needs 24 GB in place of 66 GB, and training and chats with `--weights q4` give the same bits as from the original files. The [guide](docs/guide.md#chat) has the command.
 - Train a small GPT to the same loss with 35% fewer tokens: AI agents changed its program and [examples/fewer-steps](examples/fewer-steps/README.md) runs it against the baseline on three seeds that they never saw. The rules in it let your own agent try.
 - Give your coding agent the manual of a chip and train a GPT on that chip in its simulator: `frugl-kit` names every kernel that the new backend gets wrong. Try it on an invented chip whose manual and simulator are in the repo, where an agent passed all 40 tests after ten minutes, or read the backend for Google's Coral NPU. [Add a backend](docs/add-a-backend.md) has the steps and a line for your agent.
+- Draw more or longer replies in the same GPU memory: on an NVIDIA GPU a run with a reward now keeps its cache in f16, which takes half as much. The cache for 32 replies of a 4B model with 512 tokens of context plans 2.25 GiB in place of 4.5 GiB.
+- Start fewer kernels while your model writes replies to learn from: on an NVIDIA GPU a run with a reward adds your LoRA into the unpacked weights, so a token of a 4B model takes 1,307 kernels in place of 1,811. Weights that do not all fit are now unpacked one layer at a time.
+- Copy less from an NVIDIA GPU in a run with a reward: the GPU now draws the tokens itself, so 32 replies of a 4B model send 128 bytes a token to the processor in place of 19 MB. A seed draws other replies there than it did in 0.5.16.
+- See where the time of a run with a reward goes: `frugl train` ends with the seconds that it wrote replies and scored them, next to those that it trained, and `--log` has them for each step.
 
 ## 0.5.16 (2026-12-29)
 
