@@ -39,6 +39,32 @@ LoRA plans 5.47 GiB in all with `--budget 5GiB`.
 Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.
 
+## Frozen weights on the disk
+
+A rank-16 LoRA of a dense 32B model plans 6.48 GiB of the GPU and keeps 6.22 GiB of its waiting weights in the memory of the
+computer. The rest stays on the disk:
+
+```
+frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 1024 -o lora.frugl
+frugl plan lora.frugl --backend cuda --budget 6GiB --host-memory 8GiB
+...
+frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
+  30.00 GiB copied to the GPU per step. At 12 GB/s that takes 2684 ms and the GPU waits for 2040.4 ms of it
+  9.49 GiB of them on the disk: gate_w, down_w
+  18.84 GiB read from it per step. At 1 GB/s that takes 20.2 s
+  6.22 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
+```
+
+- **`--host-memory`** says how much of the memory of this computer the weights that wait may take. `frugl train` takes the same
+  option.
+- **Where they lie.** The weights that have no room there lie in `~/.cache/frugl` or `$XDG_CACHE_HOME/frugl` while it trains.
+  Give the variable a folder on your fastest disk.
+- **The time.** frugl reads each layer ahead of the GPU, so most of the reading happens while the GPU computes. The planner also
+  tries to keep all frozen weights off the GPU and to spend that memory on less recomputation. It takes the
+  faster of the two.
+
+Tests check that a step that reads from the disk gives the same bits.
+
 ## Experts in host memory
 
 A model with a mixture of experts reads few of its weights for a token. Qwen4-35B-A3B reads 8 of the 256 experts of each
