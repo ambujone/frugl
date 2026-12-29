@@ -395,9 +395,12 @@ store-in-q8-and-q4 bits open
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs quantized_weights
 
 loops-side-by-side bits open
-  if: on threads, or several rows or loops in one
+  if: on threads, or several rows, loops or products with the same matrix in one
   code: crates/frugl-codegen-c/src/emit.rs abreast adds_rows few_rows joinable joined joined_outer parallel_conv parallel_rows parallel_tiles split_loop conv
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_picked frugl_picked_each frugl_picked_joined
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_picked_run frugl_picks frugl_sgemm_picked
   test: crates/frugl-codegen-c/tests/c_vs_interp.rs large_gemm_and_parallel_loops
+  test: crates/frugl-codegen-c/tests/c_vs_interp.rs products_that_pick_the_same_matrix_run_as_one
 
 own-kernels bits open
   code: crates/frugl-kernels/src/loops.rs of args

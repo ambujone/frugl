@@ -906,13 +906,14 @@ static inline unsigned long long frugl_publish(frugl_pool *p, unsigned long long
     return job;
 }
 
-/* Runs fn on [0, count) in up to `each` blocks per thread. */
+/* Runs fn on [0, count) in up to `each` blocks per thread, or on this thread
+ * without a pool or while the pool is busy. */
 static inline void frugl_parallel_in(frugl_pool *p, frugl_rows_fn fn, uint8_t *A, ptrdiff_t count,
                                      int each)
 {
     unsigned long long job;
     int spin;
-    if (pthread_mutex_trylock(&p->busy) != 0) {
+    if (!p || pthread_mutex_trylock(&p->busy) != 0) {
         fn(A, 0, count, (int *)A);
         return;
     }
@@ -3049,8 +3050,9 @@ FRUGL_GEMM_FN void frugl_sgemm_picked(frugl_pool *pool, int *status, const int32
     x.next_a = next_a, x.next_b = next_b, x.next_c = next_c;
     x.ix = ix, x.next_ix = next_ix, x.bound = bound, x.order = x.start = NULL;
     if (!ta && beta == 0.0f && m > 0 && batch > 1 && batch <= INT32_MAX / m)
-        start = (int *)calloc((size_t)bound + 2 + (size_t)batch, sizeof(int));
+        start = (int *)malloc(sizeof(int) * ((size_t)bound + 2 + (size_t)batch));
     if (start) {
+        memset(start, 0, sizeof(int) * ((size_t)bound + 2));
         /* A counting sort: start[i + 1] becomes the place of the next batch
          * that picks matrix i. */
         order = start + bound + 2;
@@ -3066,10 +3068,7 @@ FRUGL_GEMM_FN void frugl_sgemm_picked(frugl_pool *pool, int *status, const int32
                 start[++count] = start[t];
         x.order = order, x.start = start, fn = frugl_picked_joined;
     }
-    if (pool && count > 1)
-        frugl_parallel_in(pool, fn, (uint8_t *)&x, count, FRUGL_TILES_PER_THREAD);
-    else
-        fn((uint8_t *)&x, 0, count, &x.status);
+    frugl_parallel_in(pool, fn, (uint8_t *)&x, count, FRUGL_TILES_PER_THREAD);
     if (x.status != FRUGL_OK)
         *status = x.status;
     free(start);
