@@ -17,8 +17,7 @@ each sublayer reads a softmax over the outputs of earlier blocks in place of
 their sum. A second head guesses the character after the next one.
 
 The idea came from [Open-Neon](https://github.com/kyegomez/Open-Neon), a PyTorch
-file of 1,077 lines without blank and comment lines that nobody had trained. At
-the size of its small config [new_design.rs](../../crates/frugl-train/tests/new_design.rs)
+file of 1,077 lines without blank and comment lines. At the size of its small config [new_design.rs](../../crates/frugl-train/tests/new_design.rs)
 checks that moe.frugl gives its loss and every gradient.
 
 ## Is it better than a plain GPT?
