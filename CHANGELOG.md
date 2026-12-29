@@ -11,6 +11,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Teach a model with 32 billion parameters on one 16 GB NVIDIA GPU: a LoRA step of CodeV-T1-32B in 4 bits on 512 tokens takes 10.4 seconds on a Tesla T4 with 14 GiB of its memory. [The script and its numbers](bench/dense-32b/MARKS.md).
 - Keep a large model on a small disk: `frugl download MODEL --weights q4` rounds each file as soon as it is there and deletes the original. A model with 32 billion parameters needs 24 GB in place of 66 GB, and training and chats with `--weights q4` give the same bits as from the original files. The [guide](docs/guide.md#chat) has the command.
 - Train a small GPT to the same loss with 35% fewer tokens: AI agents changed its program and [examples/fewer-steps](examples/fewer-steps/README.md) runs it against the baseline on three seeds that they never saw. The rules in it let your own agent try.
+- Give your coding agent the manual of a chip and train a GPT on that chip in its simulator: `frugl-kit` names every kernel that the new backend gets wrong. Try it on an invented chip whose manual and simulator are in the repo, where an agent passed all 40 tests after ten minutes, or read the backend for Google's Coral NPU. [Add a backend](docs/add-a-backend.md) has the steps and a line for your agent.
 
 ## 0.5.16 (2026-12-29)
 

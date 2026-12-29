@@ -16,6 +16,8 @@ explains what makes a change easy to review and merge.
 - **Add an example.** A model or dataset that frugl cannot handle yet is a
   good issue and one it can handle is a good example.
   [Add a model in an evening](docs/add-a-model.md) shows how.
+- **Add a chip.** The kit in `crates/frugl-kit` names every kernel that a new
+  backend gets wrong. [Add a backend](docs/add-a-backend.md) shows how.
 - **Fix something.** Issues labeled `good first issue` are small and
   self-contained. Leave a comment on the issue before you start so two
   people don't do the same work.

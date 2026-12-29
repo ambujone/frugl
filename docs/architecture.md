@@ -66,6 +66,10 @@ is one, plus Accelerate on macOS. Every stage prints its output (`frugl lower`, 
   llm.c's GPT-2 tokenizer file or a Hugging Face `tokenizer.json` with a
   byte-level or SentencePiece BPE model. A safetensors file loads by the
   tensor names that the program's params give with `from`.
+- `frugl-kit`: the test of a new backend. It takes the kernels of the
+  training steps of seven programs, runs the backend's code on the chip or its
+  simulator and compares every byte of the memory
+  ([Add a backend](add-a-backend.md)).
 - `frugl-sched` and `frugl-codegen-c`: a Kernel IR, a scheduler that turns
   views into strides instead of copies and a C99 emitter. The generated step
   runs in one caller-supplied arena (a single block of memory that holds
