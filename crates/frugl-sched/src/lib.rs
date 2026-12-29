@@ -31,6 +31,7 @@ mod parts;
 mod rows;
 mod schedule;
 mod shared;
+mod spans;
 
 pub use attention::{Attention, fuse_attention};
 pub use half::{F16_PRODUCTS, unpack};
@@ -52,3 +53,4 @@ pub use schedule::{
     values,
 };
 pub use shared::{by_frozen, in_f16, may_be_f16};
+pub use spans::{span, spans};

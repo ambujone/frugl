@@ -1,7 +1,8 @@
 //! Live intervals of transient buffers and the peak of live bytes.
 
-use crate::inplace::{contiguous, span};
+use crate::inplace::contiguous;
 use frugl_ir::Phase;
+use frugl_sched::span;
 use frugl_sched::{ALIGN, Access, BufKind, BufferId, Inst, KernelBody, KernelProgram, Pass};
 use std::cmp::Ordering;
 
