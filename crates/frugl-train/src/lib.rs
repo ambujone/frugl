@@ -1636,21 +1636,24 @@ impl Trainer {
         budget: Option<u64>,
         target: Target,
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
-        if self.grpo.is_some() && target.cuda() {
-            let halved = self.halve_cache();
-            halved.map_err(frugl_plan::FitError::Schedule)?;
-        }
+        let halved = self.halve_cache(target);
+        halved.map_err(frugl_plan::FitError::Schedule)?;
         let fit = self.plan_for(&self.step, budget, target)?;
         self.use_plan(&fit, target);
         Ok(fit)
     }
 
-    /// Stores the KV cache in f16, as a server does on a GPU (see
-    /// [`Device::kv_cache`]). The caches of the replies that a GRPO step draws
-    /// at once are most of what drawing takes, and with half of them there is
-    /// room for more weights in f16 (see `unpack` in `native.rs`).
-    fn halve_cache(&mut self) -> Result<(), String> {
-        if let (Ok(kv), Some(logits)) = (&self.kv, self.fwd.output(LOGITS)) {
+    /// Stores the KV cache of a run with a reward in f16 on CUDA, as a server
+    /// does on a GPU (see [`Device::kv_cache`]). The caches of the replies that
+    /// a GRPO step draws at once are most of what drawing takes, and with half
+    /// of them there is room for more weights in f16 (see `unpack` in
+    /// `native.rs`). [`Trainer::fit_for`] does it too. Call it before
+    /// [`Trainer::plan_for`] on a trainer that no fit has seen.
+    pub fn halve_cache(&mut self, target: Target) -> Result<(), String> {
+        if self.grpo.is_some()
+            && target.cuda()
+            && let (Ok(kv), Some(logits)) = (&self.kv, self.fwd.output(LOGITS))
+        {
             self.kv = Ok(Kv::new(&self.fwd, logits, kv.chunk, DType::F16)?);
         }
         Ok(())

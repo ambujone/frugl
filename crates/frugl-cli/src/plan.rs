@@ -119,6 +119,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                     t.f16_matmuls = f16;
                     t.f32_values = f32;
                     leave_out_text(&mut t, &m);
+                    t.halve_cache(target).map_err(|e| format!("{path}: {e}"))?;
                     Some(t)
                 }
                 Err(e) if device == Device::Cuda || rows.is_some() => {
