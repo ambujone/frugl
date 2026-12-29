@@ -4,7 +4,7 @@
   python3 ibm.py LAYOUT [K] [ROLLOUTS]       the first K of the 200 test matrices (default all), best of
                                              ROLLOUTS rollouts (default 10,000), into LAYOUT-ibm.json
 
-The models are IBM's local ones (qiskit/ai-transpiler_linear-functions on Hugging Face), called as the
+The models are IBM's local ones (qiskit/ai-transpiler_linear-functions on Hugging Face, at revision MODELS), called as the
 transpiler's local mode calls them. No IBM account is needed. The 200 test matrices of each layout are
 those that FrugalCube published (github.com/Kiyogen24/FrugalCube, MIT, experiments/cnot/inst). Every
 circuit is checked with Qiskit against its matrix and the connected pairs. A swap counts as 3 CNOTs.
@@ -12,6 +12,7 @@ circuit is checked with Qiskit against its matrix and the connected pairs. A swa
 import json, os, sys, time, urllib.request
 import numpy as np
 
+MODELS = "2156b3488c5add527aaf553c8c480c9c020e3d75"  # revision of IBM's models
 FRUGALCUBE = "https://raw.githubusercontent.com/Kiyogen24/FrugalCube/999e4e3887eb7cbcb9a8d74d7d7c41995939668b"
 
 
@@ -32,7 +33,7 @@ def main():
     K = int(sys.argv[2]) if len(sys.argv) > 2 else len(spec["instances"])
     rollouts = int(sys.argv[3]) if len(sys.argv) > 3 else 10000
     cfg = TYPE_CONFIGS["linear_function"]
-    snap = HFInterface().download_models(repo_id=cfg.default_repo_id, revision=cfg.default_revision)
+    snap = HFInterface().download_models(repo_id=cfg.default_repo_id, revision=MODELS)
     config = os.path.join(snap, f"linear_function_{layout}.json")
     pairs = sorted({tuple(sorted(q)) for _, q in json.load(open(config))["env"]["gateset"]})
     assert pairs == [tuple(e) for e in spec["edges"]], "the matrices are for another layout"
