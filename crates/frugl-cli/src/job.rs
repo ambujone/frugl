@@ -1479,6 +1479,16 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             let line = format!("\n  budget    {};", size(b));
             tune::swap(&mut src, "the program", "\n  budget    none;", &line)?;
         }
+        // At the rate of whole weights the first steps on rounded ones broke the
+        // model: Qwen3-0.6B in q8 sorted 106 of 200 reviews right and 180 at this.
+        if o.weights.is_some_and(|w| w.dtype().is_quantized()) {
+            tune::swap(
+                &mut src,
+                "the program",
+                "AdamW(lr = 1e-3)",
+                "AdamW(lr = 3e-4)",
+            )?;
+        }
         crate::warn_unseen(&config);
         write_file(&o.out, "job.frugl", &src)?;
         let program = o.out.join("job.frugl").display().to_string();
