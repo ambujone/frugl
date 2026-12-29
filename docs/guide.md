@@ -4054,7 +4054,7 @@ llama-server -m Ternary-Bonsai-2.5-27B-Q2_0.gguf --lora adapter.gguf
 The adapter needs llama.cpp b11900 or later. A 16 GB card takes `--budget 13GiB`, which keeps every
 weight on the card. The files in Q2_0, PQ2_0 and PTQ1_0 all work and give the same weights. All
 26,869,760,000 ternary weights that frugl reads from the Q2_0 and the PTQ1_0 file are those in the
-file, bit for bit. On 40 tokens the logits of the 27B are within 3.7e-5 of llama.cpp's with inputs
+file, bit for bit. On 40 tokens the logits of the 27B are within 3.6e-5 of llama.cpp's with inputs
 in f32, relative to their norm. As shipped llama.cpp rounds these inputs to 8 bits on a CPU.
 
 No graphics card? The 2B learns on a CPU: 30 steps on 30 rows took the loss on 40 new rows from
