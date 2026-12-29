@@ -435,6 +435,7 @@ fast-matmuls close open
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_sgemm_few frugl_sgemm_few_split frugl_sgemm_q
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_sgemm_q_split frugl_sgemm_split
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_amx frugl_amx_each frugl_amx_ready frugl_amx_run
+  code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_add_rows
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_blocks frugl_bf16_dot frugl_bf16_dot4
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_bf16_dot_cols frugl_cblas_cols
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_cblas_one_thread frugl_cblas_rows frugl_f32_dot4
