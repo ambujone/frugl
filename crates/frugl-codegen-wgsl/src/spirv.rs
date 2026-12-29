@@ -1033,18 +1033,36 @@ impl<'a> Compiler<'a> {
         self.names.truncate(scope);
     }
 
-    /// An expression of operators that bind tighter than `least`.
+    /// An expression of operators that bind tighter than `least`. A browser takes a
+    /// shift only of operands without operators outside parentheses, and `&`, `|` and
+    /// `^` only with themselves, so anything else fails here too.
     fn expr(&mut self, least: u8) -> Expr {
         let mut a = self.unary();
+        let mut last = "";
         loop {
-            let Some(&Token::Sign(s)) = self.t.get(self.at) else {
+            let next = match self.t.get(self.at) {
+                Some(&Token::Sign(s)) => operator(s).map(|o| (s, o.1)),
+                _ => None,
+            };
+            let bits = |s| matches!(s, "&" | "|" | "^");
+            let shift = |s| matches!(s, "<<" | ">>");
+            let mixed = match next {
+                Some((s, _)) if bits(last) || bits(s) => s != last && !last.is_empty(),
+                Some((s, binds)) if shift(last) || shift(s) => !last.is_empty() && binds > 7,
+                _ => false,
+            };
+            if mixed || bits(last) && least > 0 {
+                self.fail("operators that need parentheses");
+            }
+            let Some((s, binds)) = next.filter(|o| o.1 > least) else {
                 return a;
             };
-            let Some((_, binds)) = operator(s).filter(|o| o.1 > least) else {
-                return a;
-            };
+            last = s;
             self.at += 1;
-            let b = self.expr(binds);
+            let b = match bits(s) || shift(s) {
+                true => self.unary(),
+                false => self.expr(binds),
+            };
             a = match (a, b, s) {
                 (Expr::Int(x), Expr::Int(y), "+") => Expr::Int(x + y),
                 (Expr::Int(x), Expr::Int(y), "-") => Expr::Int(x - y),
