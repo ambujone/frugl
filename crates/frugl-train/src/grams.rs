@@ -6,10 +6,13 @@
 //! input [`INPUT`], for each token its rows one after the other. The table
 //! is no param: it stays in the file of `model M from "file"` and the host
 //! reads the rows that a batch needs. The file also holds the numbers of
-//! the hash.
+//! the hash. A GGUF file has these in its metadata and the table in one tensor,
+//! mostly in blocks.
 
+use crate::hf::InGguf;
+use crate::json::Json;
 use crate::native::in_parallel;
-use crate::quantized::fp8_to_f32;
+use crate::quantized::{Packed, fp8_to_f32};
 use crate::safetensors::{SafeTensors, bf16_to_f32, f16_to_f32};
 use frugl_ir::Graph;
 use std::fs::File;
@@ -52,6 +55,8 @@ pub(crate) struct Table {
     /// The values of a row and the dtype they are stored in.
     dim: usize,
     dtype: String,
+    /// How a GGUF file has them.
+    kept: Option<InGguf>,
     /// What each value is multiplied with: 1 unless they are in FP8, where
     /// `weight_scale` holds one number for the whole table.
     scale: f32,
@@ -84,6 +89,13 @@ impl Table {
         let own = |name: &str| in_table(name) && !name.starts_with("mtp.");
         let mut ints = |last: &str| -> Result<Vec<u64>, String> {
             let ends = format!("{PART}{last}");
+            if let Some(list) = st.meta(&ends[1..]) {
+                let list = match Json::parse(list.as_bytes()) {
+                    Ok(Json::Arr(list)) => list.iter().map(Json::as_u64).collect(),
+                    _ => None,
+                };
+                return list.ok_or_else(|| format!("`{}` is not whole numbers", &ends[1..]));
+            }
             let t = (st.tensors.iter()).find(|t| own(&t.name) && t.name.ends_with(&ends));
             let t = t.cloned().ok_or_else(|| {
                 format!(
@@ -128,6 +140,12 @@ impl Table {
             first.shape.last().copied().unwrap_or(0),
             first.dtype.clone(),
         );
+        let packed = first.packed.clone();
+        let kept = match packed.as_deref() {
+            None => None,
+            Some(Packed::Gguf(kept)) => Some(kept.clone()),
+            Some(_) => return Err(format!("`{}` is in blocks", first.name)),
+        };
         if dim * heads.len() != channels {
             return Err(format!(
                 "`batch.grams` has {channels} values for each token and the table gives {} x \
@@ -158,7 +176,12 @@ impl Table {
         };
         let (mut shards, mut rows) = (Vec::new(), 0);
         for (k, (number, t)) in parts.iter().enumerate() {
-            if *number != k || t.shape.len() != 2 || t.shape[1] != dim || t.dtype != dtype {
+            if *number != k
+                || t.shape.len() != 2
+                || t.shape[1] != dim
+                || t.dtype != dtype
+                || t.packed != packed
+            {
                 return Err(format!(
                     "`{}` is {} {:?}, expected shard {k} of {dtype} rows of {dim}",
                     t.name, t.dtype, t.shape
@@ -184,6 +207,7 @@ impl Table {
             shards,
             dim,
             dtype,
+            kept,
             scale,
             multipliers,
             heads,
@@ -235,12 +259,13 @@ impl Table {
     fn row(&self, row: u64, bytes: &mut Vec<u8>, out: &mut [f32]) -> Result<(), String> {
         let k = self.shards.partition_point(|s| s.first + s.rows <= row);
         let s = &self.shards[k];
-        let size = match self.dtype.as_str() {
-            "F32" => 4,
-            "F8_E4M3" => 1,
-            _ => 2,
+        let size = match (&self.kept, self.dtype.as_str()) {
+            (Some(kept), _) => kept.bytes(self.dim),
+            (None, "F32") => 4 * self.dim,
+            (None, "F8_E4M3") => self.dim,
+            _ => 2 * self.dim,
         };
-        bytes.resize(self.dim * size, 0);
+        bytes.resize(size, 0);
         let at = s.at + (row - s.first) * bytes.len() as u64;
         crate::sys::read_exact_at(&self.files[s.file], bytes, at).map_err(|e| {
             format!(
@@ -248,6 +273,10 @@ impl Table {
                 crate::io_message(&e)
             )
         })?;
+        if let Some(kept) = &self.kept {
+            out.copy_from_slice(&kept.values(bytes));
+            return Ok(());
+        }
         match self.dtype.as_str() {
             "F32" => (out.iter_mut().zip(bytes.as_chunks().0))
                 .for_each(|(x, &b)| *x = f32::from_le_bytes(b)),
