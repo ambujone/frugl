@@ -360,6 +360,43 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// The `rope_scaling` of a config, if the file scales RoPE with YaRN.
+    fn yarn(&self) -> Result<Option<String>, String> {
+        let kind = self.h.meta.get(&self.key("rope.scaling.type"));
+        if kind.and_then(Json::as_str) != Some("yarn") {
+            return self.plain_rope().map(|()| None);
+        }
+        let factor = self.number("rope.scaling.factor")?;
+        let mut y = vec![
+            ("rope_type", quote("yarn")),
+            ("factor", factor.to_string()),
+            (
+                "original_max_position_embeddings",
+                self.n("rope.scaling.original_context_length")?.to_string(),
+            ),
+        ];
+        // llama.cpp multiplies the scale that it computes by that of the file.
+        if self.has("rope.scaling.attn_factor") {
+            let own = self.number("rope.scaling.attn_factor")? * (0.1 * factor.ln() + 1.0);
+            y.push(("attention_factor", own.to_string()));
+        }
+        for (field, key) in [
+            ("beta_fast", "rope.scaling.yarn_beta_fast"),
+            ("beta_slow", "rope.scaling.yarn_beta_slow"),
+        ] {
+            if self.has(key) {
+                y.push((field, self.number(key)?.to_string()));
+            }
+        }
+        if self.has("rope.scaling.yarn_log_multiplier") {
+            return Err(format!(
+                "`{}` changes YaRN in a way that frugl does not read",
+                self.key("rope.scaling.yarn_log_multiplier")
+            ));
+        }
+        Ok(Some(object(&y)))
+    }
+
     /// The fields of `config.json` that most models have.
     fn common(&self, arch: &str, kind: &str) -> Result<Vec<(&'static str, String)>, String> {
         let all: Vec<usize> = (0..self.layers()? as usize).collect();
