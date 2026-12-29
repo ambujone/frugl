@@ -31,3 +31,4 @@ __pycache__
 /examples/circuits/*.safetensors
 /examples/circuits/.*.lock
 /examples/circuits/8q*.frugl
+/examples/circuits/*-ibm.json
