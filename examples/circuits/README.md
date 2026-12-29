@@ -7,7 +7,6 @@ You train it on one processor core and every circuit is checked before you get i
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
-cargo install --path crates/frugl-cli     # until a release after 0.5.15 is out
 pip install numpy safetensors
 python3 examples/circuits/circuits.py data    # 1 GB of training rows
 frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck    # about an hour
@@ -20,8 +19,8 @@ python3 examples/circuits/circuits.py solve 10011100 01101100 11010111 10100001 
 ```
 
 Steiner-Gauss of PyZX needs 48 gates for this matrix. Your training can give a circuit of
-another length. You need Python 3, a C compiler and [Rust](https://rustup.rs) and no graphics card.
-With a release after 0.5.15 you [install frugl](../../docs/guide.md#install) without Rust.
+another length. You need Python 3, a C compiler and
+[frugl](../../docs/guide.md#install) 0.5.16 or newer and no graphics card.
 
 | 100 random matrices, never seen in training | CNOT gates on average |
 |---|---|
