@@ -400,6 +400,13 @@ fn reader(src: &str, m: &Module, dir: &Path) -> Result<Web, String> {
         }
         .into());
     }
+    if g.inputs.is_empty() {
+        return Err(
+            "the model predicts without reading a column: let it read one, as in \
+             `forward(model, batch.x)`"
+                .into(),
+        );
+    }
     let g = as_in_step(&t, &g);
     let params = t.open_from(&dir.join(file))?;
     let missing = t.missing_params(&params);
