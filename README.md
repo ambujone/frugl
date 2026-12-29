@@ -238,7 +238,7 @@ Google account.
 <!-- Add a row only after a full pass on Colab with the scores of that pass. Next: report. The 8B notebook goes last. -->
 
 The test questions are not in the training. Before means the same model with the task
-explained in its prompt. The [jobs page](https://ambujone.github.io/frugl/jobs.html) has every
+explained in its prompt. Each row is one full run on Colab with frugl 0.5.7. The [jobs page](https://ambujone.github.io/frugl/jobs.html) has every
 answer. Each notebook has a cell for your own data.
 
 ## For teams
