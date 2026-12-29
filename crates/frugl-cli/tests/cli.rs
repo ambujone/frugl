@@ -1718,6 +1718,24 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
             &[tiny, "--matmul", "f16"],
             "--matmul needs --backend cuda".into(),
         ),
+        (
+            &[tiny, "--host-memory", "8GiB"],
+            "--host-memory is for the weights that wait beside an NVIDIA GPU, so it needs \
+             --backend cuda"
+                .into(),
+        ),
+        (
+            &[
+                tiny,
+                "--backend",
+                "cuda",
+                "--devices",
+                "2",
+                "--host-memory",
+                "8GiB",
+            ],
+            "--host-memory is for a run on one GPU, leave out --devices".into(),
+        ),
     ] {
         let out = frugl(&[&["plan"][..], args].concat());
         assert_eq!(out.status.code(), Some(1), "{args:?}");

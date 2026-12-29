@@ -700,6 +700,21 @@ pub fn count(name: &str, v: Option<&String>) -> Result<usize, String> {
         .ok_or_else(|| format!("bad {name} `{v}`: expected a whole number above 0"))
 }
 
+/// The value of `--host-memory`, for a run on `devices` GPUs, if `cuda`.
+pub fn host_memory(size: Option<u64>, cuda: bool, devices: usize) -> Result<Option<u64>, String> {
+    match size {
+        Some(_) if !cuda => Err(
+            "--host-memory is for the weights that wait beside an NVIDIA \
+                                 GPU, so it needs --backend cuda"
+                .into(),
+        ),
+        Some(_) if devices > 1 => {
+            Err("--host-memory is for a run on one GPU, leave out --devices".into())
+        }
+        size => Ok(size),
+    }
+}
+
 /// Reads the value of option `name`: a size such as `1.5GiB`, `800 MiB` or `2GB`,
 /// a byte count such as `594304` or `none`.
 pub fn parse_budget(name: &str, v: Option<&String>) -> Result<Option<u64>, String> {

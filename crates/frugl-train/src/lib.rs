@@ -281,6 +281,10 @@ pub struct Trainer {
     /// The frozen weights that wait in host memory for the budget and the
     /// transient bytes of that plan.
     waiting: (Waiting, u64),
+    /// The most bytes of this computer's memory that a CUDA step keeps in use,
+    /// if it may lay frozen weights on the disk for that (see
+    /// [`Planner::host_memory`]).
+    pub host_memory: Option<u64>,
     /// How GRPO trains, if the train block has a `reward` clause.
     pub grpo: Option<frugl_front::Grpo>,
     /// The tokens that end a reply: the line break of `lines` data, or
@@ -1620,6 +1624,7 @@ impl Trainer {
             fitted: None,
             planned: None,
             waiting: (Waiting::default(), 0),
+            host_memory: None,
             grpo: train.grpo.clone(),
             stops,
             answer_after: train.answer_after.clone(),
@@ -1781,7 +1786,9 @@ impl Trainer {
             false => Ok(0),
         };
         let plan = || {
-            let mut planner = Planner::new(Cow::Borrowed(step), target).counting(outside);
+            let mut planner = Planner::new(Cow::Borrowed(step), target)
+                .counting(outside)
+                .host_memory(self.host_memory);
             let fit = planner.fit(None, self.allow)?;
             Ok((planner, fit))
         };

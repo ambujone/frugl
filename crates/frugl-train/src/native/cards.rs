@@ -297,6 +297,7 @@ impl Trainer {
             step_arena_bytes,
             arena_bytes: first.2,
             host_bytes: 0,
+            disk_at: None,
             cached,
             gemm,
             device,

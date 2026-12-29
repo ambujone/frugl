@@ -58,7 +58,8 @@ use frugl_ir::{CROSS, DType, Graph, Init, ParamSource, Persistent, QBLOCK, SCALE
 use frugl_kernels::Step;
 use frugl_plan::{Plan, Waiting, cache_tables, prepare};
 use frugl_sched::{
-    ALIGN, Arena as Region, BufKind, BufferId, KernelProgram, Layout, SchedError, Target,
+    ALIGN, Arena as Region, BufKind, BufferId, DISK_ALIGN, KernelProgram, Layout, SchedError,
+    Target,
 };
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
@@ -506,6 +507,9 @@ pub struct Compiled {
     /// Bytes at the end of that arena that the GPU has no copy of: the
     /// frozen weights that wait in host memory.
     pub host_bytes: usize,
+    /// Where the part of `host_bytes` starts that lies on the disk, up to the
+    /// end of the arena.
+    disk_at: Option<usize>,
     /// True if the library came from the cache.
     pub cached: bool,
     /// The GEMM of the C in the library. A step of [`Device::Cuda`] calls
@@ -979,11 +983,17 @@ impl Trainer {
             });
             let ends: Vec<u64> = ends.collect();
             step_end = ends[0];
-            let at = ends.into_iter().max().unwrap_or(0);
+            let mut at = ends.into_iter().max().unwrap_or(0);
+            if step.disk > 0 {
+                at = at.next_multiple_of(DISK_ALIGN);
+            }
             for (_, plan) in all {
                 plan.layout.host_at = at;
             }
         }
+        let on_disk = step.host[step.host.len() - step.disk..].first();
+        let addresses = on_disk.map(|_| frugl_codegen_c::addresses(&step, &step_plan.layout));
+        let disk_at = addresses.zip(on_disk).map(|(at, b)| at[b.index()] as usize);
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
@@ -1083,6 +1093,7 @@ impl Trainer {
             step_arena_bytes,
             arena_bytes,
             host_bytes,
+            disk_at,
             cached,
             gemm,
             device,
@@ -2072,7 +2083,12 @@ impl Trainer {
     /// unset, and the forward model, which runs in the same arena on its
     /// params.
     fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
-        let arena = Rc::new(Arena::to_train(c.arena_bytes, c.device, &c.step)?);
+        let arena = Rc::new(Arena::to_train(
+            c.arena_bytes,
+            c.device,
+            &c.step,
+            c.disk_at,
+        )?);
         let inputs: Vec<&str> = match self.columns.is_empty() {
             true => BATCH.to_vec(),
             false => self.columns.iter().map(|c| c.0.as_str()).collect(),
@@ -3675,6 +3691,11 @@ fn share(
     if !all {
         layout.persistent_bytes = end;
     }
+    if p.disk > 0 {
+        // What lies on the disk comes after all that waits in memory for the
+        // step.
+        layout.host_bytes = at.host_bytes;
+    }
     frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))?;
     Ok(all)
 }
@@ -4673,7 +4694,7 @@ impl<'a> Replica<'a> {
             _ => None,
         };
         select(gpu)?;
-        let arena = Rc::new(Arena::to_train(p.bytes, p.device, p.step.1)?);
+        let arena = Rc::new(Arena::to_train(p.bytes, p.device, p.step.1, None)?);
         Ok(Replica {
             step: Model::new(lib, p.device, p.step.0, p.step.1, &arena, inputs)?,
             short: (CUTS.iter().zip(p.short))
@@ -6300,12 +6321,18 @@ impl Arena {
 
     /// The arena for training with the step `p` on `device`. On a CUDA GPU
     /// this computer holds only what waits in its memory, so the arena may be
-    /// larger than that memory.
-    fn to_train(bytes: usize, device: Device, p: &KernelProgram) -> Result<Arena, String> {
+    /// larger than that memory. What it holds from `disk_at` on lies in a file.
+    fn to_train(
+        bytes: usize,
+        device: Device,
+        p: &KernelProgram,
+        disk_at: Option<usize>,
+    ) -> Result<Arena, String> {
         if !matches!(device, Device::Cuda | Device::CudaEmulated) || p.host.is_empty() {
             return Arena::new(bytes);
         }
-        let host: u64 = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
+        let in_memory = &p.host[..p.host.len() - p.disk];
+        let host: u64 = in_memory.iter().map(|&b| p.buffer(b).bytes()).sum();
         Arena::new(host as usize).map_err(|_| {
             format!(
                 "this computer has no room for the {} that wait in its memory. A larger \
@@ -6313,7 +6340,36 @@ impl Arena {
                 frugl_plan::fmt_bytes(host)
             )
         })?;
-        Arena::mapped(bytes, true)
+        let arena = Arena::mapped(bytes, true)?;
+        if let Some(at) = disk_at {
+            arena.lay_on_disk(at)?;
+        }
+        Ok(arena)
+    }
+
+    /// Lets a new file in the cache folder hold the arena from byte `at` on.
+    /// It has no name, so nothing is left of it after the run.
+    fn lay_on_disk(&self, at: usize) -> Result<(), String> {
+        let bytes = self.bytes - at;
+        let needs = format!(
+            "{} of the weights lie on the disk",
+            frugl_plan::fmt_bytes(bytes as u64)
+        );
+        let dir = default_cache()
+            .ok_or_else(|| format!("{needs}. Set {HOME} or XDG_CACHE_HOME to a folder for them"))?;
+        let failed = |e: std::io::Error| {
+            format!(
+                "{needs}, but {} cannot hold them: {}. Set XDG_CACHE_HOME to a folder on another \
+                 disk or give a larger --host-memory",
+                dir.display(),
+                crate::io_message(&e)
+            )
+        };
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        assert!(at.is_multiple_of(PAGE));
+        // SAFETY: these are whole pages at the end of the arena's mapping. It
+        // is new, so nothing refers to them.
+        unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &dir) }.map_err(failed)
     }
 
     fn mapped(bytes: usize, sparse: bool) -> Result<Arena, String> {
