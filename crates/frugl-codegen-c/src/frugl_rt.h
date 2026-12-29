@@ -2198,6 +2198,46 @@ static inline void frugl_q_dot4(const frugl_gemm *g, int i, int j, float *d)
     }
 }
 
+/* Columns [lo, hi) of C for a B that is not transposed. A column of C reads a
+ * value of each row of B, far apart in memory, so this reads B row by row and
+ * keeps the partial sums of up to FRUGL_ADD_COLS columns. They are those of
+ * frugl_bf16_dot and frugl_q_dot in the same order, so the bits are the same. */
+#define FRUGL_ADD_COLS 256
+static inline void frugl_bf16_add_rows(const frugl_gemm *g, ptrdiff_t lo, ptrdiff_t hi)
+{
+    ptrdiff_t l;
+    int i, j, r;
+    for (; lo < hi; lo += FRUGL_ADD_COLS) {
+        int n = hi - lo < FRUGL_ADD_COLS ? (int)(hi - lo) : FRUGL_ADD_COLS;
+        for (i = 0; i < g->m; i++) {
+            const float *a = g->ta ? g->a + i : g->a + (ptrdiff_t)i * g->lda;
+            float acc[FRUGL_BF16_LANES][FRUGL_ADD_COLS], w[FRUGL_ADD_COLS];
+            float *c = g->c + (ptrdiff_t)i * g->ldc + lo;
+            for (r = 0; r < FRUGL_BF16_LANES; r++)
+                for (j = 0; j < n; j++)
+                    acc[r][j] = 0.0f;
+            for (l = 0; l < g->k; l++) {
+                float x = a[g->ta ? l * g->lda : l], *s = acc[l % FRUGL_BF16_LANES];
+#if defined(FRUGL_GEMM_VECTORS)
+                frugl_gemm_widen(g, l * g->ldb + lo, n, w);
+#else
+                for (j = 0; j < n; j++)
+                    w[j] = frugl_gemm_b(g, l * g->ldb + lo + j);
+#endif
+                for (j = 0; j < n; j++)
+                    s[j] = s[j] + x * w[j];
+            }
+            for (j = 0; j < n; j++) {
+                float d = 0.0f, v;
+                for (r = 0; r < FRUGL_BF16_LANES; r++)
+                    d = d + acc[r][j];
+                v = g->alpha * d;
+                c[j] = g->beta != 0.0f ? v + g->beta * c[j] : v;
+            }
+        }
+    }
+}
+
 /* Columns [lo, hi) of C, as dot products. */
 static inline void frugl_bf16_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
 {
@@ -2210,10 +2250,13 @@ static inline void frugl_bf16_dot_cols(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi
     ptrdiff_t ahead = FRUGL_ROWS_AHEAD(row), j;
     int i;
     (void)status;
+    if (!g->tb) {
+        frugl_bf16_add_rows(g, lo, hi);
+        return;
+    }
     for (j = lo; j < hi; j++) {
-        if (g->tb)
-            FRUGL_PREFETCH((uintptr_t)b + (uintptr_t)((j + ahead) * row), used);
-        for (i = 0; !g->ta && g->tb && i + 4 <= g->m; i += 4) {
+        FRUGL_PREFETCH((uintptr_t)b + (uintptr_t)((j + ahead) * row), used);
+        for (i = 0; !g->ta && i + 4 <= g->m; i += 4) {
             float d[4];
             int r;
             if (g->bq)
