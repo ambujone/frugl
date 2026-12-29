@@ -465,6 +465,9 @@ yet](docs/guide.md#limits).
 - [Benchmarks](docs/benchmarks.md): the speed and memory tests with the method for each
 - [What frugl checks, tests and trusts](docs/trust.md): how far you can rely on it, with [one
   shortcut and its check](docs/checked-shortcuts.md)
+- [Loss Zero, Wrong Model](https://www.alphaxiv.org/abs/2612.loss-zero-wrong-model): do you build
+  a compiler too? This paper gives you five steps to find the bugs that your tests miss, with
+  [77 bugs to try them on](https://github.com/ambujone/compiler-bug-checks)
 
 Bug reports, examples and fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
