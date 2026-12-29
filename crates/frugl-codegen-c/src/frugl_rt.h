@@ -1099,6 +1099,12 @@ FRUGL_HIDDEN void frugl_sgemm_q_split(frugl_pool *pool, int q4, int ta, int tb, 
                                       int k, float alpha, const float *a, int lda,
                                       const uint8_t *b, const uint16_t *s, int ldb, float beta,
                                       float *c, int ldc);
+FRUGL_HIDDEN void frugl_sgemm_picked(frugl_pool *pool, int *status, const int32_t *ix,
+                                     ptrdiff_t next_ix, ptrdiff_t bound, ptrdiff_t batch,
+                                     int kind, int ta, int tb, int m, int n, int k, float alpha,
+                                     const float *a, ptrdiff_t next_a, int lda, const void *b,
+                                     const uint16_t *s, ptrdiff_t next_b, int ldb, float beta,
+                                     float *c, ptrdiff_t next_c, int ldc);
 #else
 /* The GEMMs that kernels call are functions of each file that includes
  * this header, or with FRUGL_GEMM_DEFINE those of the whole program, which
@@ -1383,12 +1389,13 @@ static inline void frugl_pack_b(const frugl_gemm *g, int j0, int nc, int k0, int
             for (l = 0; l < kc; l++)
                 frugl_gemm_widen(g, at + (ptrdiff_t)l * g->ldb, nr, bp + l * FRUGL_NR);
         else
-            for (l = 0; l < kc; l += 16) {
-                float w[FRUGL_NR * 16];
-                int n = kc - l < 16 ? kc - l : 16;
+            /* Whole blocks of q8 and q4, which frugl_gemm_widen takes at once. */
+            for (l = 0; l < kc; l += FRUGL_QBLOCK) {
+                float w[FRUGL_NR * FRUGL_QBLOCK];
+                int n = kc - l < FRUGL_QBLOCK ? kc - l : FRUGL_QBLOCK;
                 for (jj = 0; jj < nr; jj++)
-                    frugl_gemm_widen(g, at + (ptrdiff_t)jj * g->ldb + l, n, w + jj * 16);
-                frugl_gemm_turn(w, 16, nr, n, FRUGL_NR, bp + l * FRUGL_NR);
+                    frugl_gemm_widen(g, at + (ptrdiff_t)jj * g->ldb + l, n, w + jj * FRUGL_QBLOCK);
+                frugl_gemm_turn(w, FRUGL_QBLOCK, nr, n, FRUGL_NR, bp + l * FRUGL_NR);
             }
 #else
         else if (nr == FRUGL_NR)
@@ -1921,10 +1928,11 @@ FRUGL_GEMM_FN void frugl_sgemm_few_split(frugl_pool *pool, int ta, int tb, int m
  * The portable GEMM reads B through frugl_gemm_b and adds the products in
  * the same order as frugl_sgemm, so the result has the same bits as
  * frugl_sgemm on the widened B. With a library, a GEMM of at most
- * FRUGL_BF16_DOT_ROWS rows of C, such as the next token of a sampler,
- * computes each element of C as a dot product with FRUGL_BF16_LANES
- * partial sums, which compilers vectorize, and the pool splits the
- * columns of C. A larger GEMM, such as one of a training step that reads
+ * FRUGL_BF16_DOT_ROWS rows of C and a transposed B, such as the next token
+ * of a sampler, computes each element of C as a dot product with
+ * FRUGL_BF16_LANES partial sums, which compilers vectorize, and the pool
+ * splits the columns of C. Those of a B that is not transposed would read
+ * it across its rows. Another GEMM, such as one of a training step that reads
  * a frozen param, widens blocks of columns of op(B) into a buffer of its
  * own and multiplies each block with the library. A block has
  * FRUGL_BF16_FLOATS values. Another library gets blocks of 256 KiB, which
@@ -2850,7 +2858,7 @@ static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
         return;
 #if defined(FRUGL_GEMM_VECTORS)
     /* A training step that reads frozen weights. */
-    if (g->m > FRUGL_BF16_DOT_ROWS) {
+    if (g->m > FRUGL_BF16_DOT_ROWS || !g->tb) {
         frugl_gemm_run(pool, g);
         return;
     }
@@ -2859,7 +2867,7 @@ static inline void frugl_narrow_run(frugl_pool *pool, frugl_gemm *g)
     if (pool && frugl_narrow_runs(pool, g))
         return;
 #endif
-    if (g->m > FRUGL_BF16_DOT_ROWS) {
+    if (g->m > FRUGL_BF16_DOT_ROWS || !g->tb) {
         ptrdiff_t cols = FRUGL_BF16_FLOATS / (g->k > 0 ? g->k : 1);
 #if defined(FRUGL_BF16_COLS)
         if (cols < FRUGL_BF16_COLS) {
@@ -2922,6 +2930,149 @@ FRUGL_GEMM_FN void frugl_sgemm_q(int q4, int ta, int tb, int m, int n, int k, fl
                                  int ldb, float beta, float *c, int ldc)
 {
     frugl_sgemm_q_split(NULL, q4, ta, tb, m, n, k, alpha, a, lda, b, s, ldb, beta, c, ldc);
+}
+
+/* GEMMs that each pick their B from a table of matrices, as the tokens of a
+ * mixture of experts do. */
+typedef struct {
+    int status; /* first, as in frugl_gemm */
+    const frugl_gemm *g; /* the GEMM of the first batch with the first matrix */
+    int kind;
+    ptrdiff_t next_a, next_b, next_c;
+    const int32_t *ix;
+    ptrdiff_t next_ix, bound;
+    /* The batches, those with the same matrix next to each other, and where
+     * those of each matrix start. */
+    const int *order, *start;
+} frugl_picks;
+
+/* g with the matrix that batch p picks. */
+static inline frugl_gemm frugl_picked(const frugl_picks *x, ptrdiff_t p, int *status)
+{
+    frugl_gemm g = *x->g;
+    ptrdiff_t at = x->next_b * frugl_index(status, x->ix[p * x->next_ix], x->bound);
+    if (x->kind == 0)
+        g.b += at;
+    else if (x->kind == 1)
+        g.bh += at;
+    else
+        g.bq += g.q4 ? at / 2 : at, g.bs += at / FRUGL_QBLOCK;
+    return g;
+}
+
+/* Runs g on this thread. */
+static inline void frugl_picked_run(frugl_gemm *g)
+{
+    if (!g->b)
+        frugl_narrow_run(NULL, g);
+    else if (g->m <= 8 && !g->ta && g->tb)
+        frugl_sgemm_few(0, 1, g->m, g->n, g->k, g->alpha, g->a, g->lda, g->b, g->ldb, g->beta,
+                        g->c, g->ldc);
+    else
+        frugl_sgemm(g->ta, g->tb, g->m, g->n, g->k, g->alpha, g->a, g->lda, g->b, g->ldb, g->beta,
+                    g->c, g->ldc);
+}
+
+/* Batches [lo, hi), one after another. */
+static inline void frugl_picked_each(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_picks *x = (const frugl_picks *)args;
+    ptrdiff_t p;
+    for (p = lo; p < hi; p++) {
+        frugl_gemm g = frugl_picked(x, p, status);
+        g.a += p * x->next_a, g.c += p * x->next_c;
+        frugl_picked_run(&g);
+    }
+}
+
+/* The batches of matrices [lo, hi) of x->start. Those of a matrix are one
+ * GEMM with all of their rows, which are copied next to each other. */
+static inline void frugl_picked_joined(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi, int *status)
+{
+    const frugl_picks *x = (const frugl_picks *)args;
+    int m = x->g->m, n = x->g->n, k = x->g->k, r;
+    ptrdiff_t t, i;
+    for (t = lo; t < hi; t++) {
+        const int *p = x->order + x->start[t];
+        ptrdiff_t count = x->start[t + 1] - x->start[t], rows = count * m;
+        float *a = count > 1 ? (float *)malloc(sizeof(float) * (size_t)rows * ((size_t)k + n)) : NULL;
+        float *c = a + (a ? rows * k : 0);
+        frugl_gemm g = frugl_picked(x, *p, status);
+        if (!a) {
+            for (i = 0; i < count; i++)
+                frugl_picked_each(args, p[i], p[i] + 1, status);
+            continue;
+        }
+        for (i = 0; i < count; i++)
+            for (r = 0; r < m; r++)
+                memcpy(a + (i * m + r) * k, g.a + p[i] * x->next_a + (ptrdiff_t)r * g.lda,
+                       sizeof(float) * (size_t)k);
+        g.a = a, g.lda = k, g.c = c, g.ldc = n, g.m = (int)rows;
+        frugl_picked_run(&g);
+        for (i = 0; i < count; i++)
+            for (r = 0; r < m; r++)
+                memcpy(x->g->c + p[i] * x->next_c + (ptrdiff_t)r * x->g->ldc, c + (i * m + r) * n,
+                       sizeof(float) * (size_t)n);
+        free(a);
+    }
+}
+
+/* For each batch p: C = alpha * op(A) * op(B) + beta * C, where B is matrix
+ * ix[p * next_ix] of the `bound` ones at b. A, B and C of the next batch or
+ * matrix start next_a, next_b and next_c values later. The kind of B is 0 for
+ * f32, 1 for bf16, 2 for q8 and 3 for q4, with the scales s for the last two.
+ *
+ * Each batch has few rows, often the one of a token, and reading B takes
+ * longer than multiplying it. So all batches that pick a matrix run as one GEMM
+ * where they can, and the pool takes several matrices at once. The portable
+ * GEMM gives each row the same bits alone or with others. */
+FRUGL_GEMM_FN void frugl_sgemm_picked(frugl_pool *pool, int *status, const int32_t *ix,
+                                      ptrdiff_t next_ix, ptrdiff_t bound, ptrdiff_t batch,
+                                      int kind, int ta, int tb, int m, int n, int k, float alpha,
+                                      const float *a, ptrdiff_t next_a, int lda, const void *b,
+                                      const uint16_t *s, ptrdiff_t next_b, int ldb, float beta,
+                                      float *c, ptrdiff_t next_c, int ldc)
+{
+    frugl_gemm g;
+    frugl_picks x;
+    frugl_rows_fn fn = frugl_picked_each;
+    ptrdiff_t count = batch, p, t;
+    int *start = NULL, *order;
+    frugl_gemm_init(&g, ta, tb, m, n, k, alpha, a, lda, NULL, ldb, beta, c, ldc);
+    if (kind == 0)
+        g.b = (const float *)b;
+    else if (kind == 1)
+        g.bh = (const uint16_t *)b;
+    else
+        g.bq = (const uint8_t *)b, g.bs = s, g.q4 = kind == 3;
+    x.status = FRUGL_OK, x.g = &g, x.kind = kind;
+    x.next_a = next_a, x.next_b = next_b, x.next_c = next_c;
+    x.ix = ix, x.next_ix = next_ix, x.bound = bound, x.order = x.start = NULL;
+    if (!ta && beta == 0.0f && m > 0 && batch > 1 && batch <= INT32_MAX / m)
+        start = (int *)calloc((size_t)bound + 2 + (size_t)batch, sizeof(int));
+    if (start) {
+        /* A counting sort: start[i + 1] becomes the place of the next batch
+         * that picks matrix i. */
+        order = start + bound + 2;
+        for (p = 0; p < batch; p++)
+            start[frugl_index(&x.status, ix[p * next_ix], bound) + 2]++;
+        for (t = 2; t < bound + 2; t++)
+            start[t] += start[t - 1];
+        for (p = 0; p < batch; p++)
+            order[start[frugl_index(&x.status, ix[p * next_ix], bound) + 1]++] = (int)p;
+        /* Only the matrices that a batch picks. */
+        for (count = 0, t = 1; t <= bound; t++)
+            if (start[t] > start[count])
+                start[++count] = start[t];
+        x.order = order, x.start = start, fn = frugl_picked_joined;
+    }
+    if (pool && count > 1)
+        frugl_parallel_in(pool, fn, (uint8_t *)&x, count, FRUGL_TILES_PER_THREAD);
+    else
+        fn((uint8_t *)&x, 0, count, &x.status);
+    if (x.status != FRUGL_OK)
+        *status = x.status;
+    free(start);
 }
 #endif
 
