@@ -1,32 +1,59 @@
-"""Short CNOT circuits for a line of 8 qubits, found by a search that a trained frugl model guides.
+"""Short CNOT circuits for a chip of 8 or 9 qubits, found by a search that a trained frugl model guides.
 
-  python3 circuits.py data                       write train.safetensors: 25.6 million rows
-  python3 circuits.py solve ROW ROW ... ROW      the circuit of your matrix: 8 rows of 8 bits
-  python3 circuits.py test [N]                   N random matrices, against Steiner-Gauss of PyZX
-                                                 if it is installed (pip install pyzx)
+  python3 circuits.py LAYOUT data                  write LAYOUT.frugl and its data: 25.6 million rows
+  frugl train LAYOUT.frugl --save LAYOUT.ck        train the model (circuits.frugl and circuits.ck for line8)
+  python3 circuits.py LAYOUT solve ROW ... ROW     the circuit of your matrix: one row of bits per qubit
+  python3 circuits.py LAYOUT test [N]              N random matrices, against Steiner-Gauss of PyZX
+                                                   if it is installed (pip install pyzx)
 
-A circuit of CNOT gates computes x -> A x over GF(2) for an invertible 8x8 matrix A.
-On the line, a gate acts on two neighbouring qubits. The model reads the matrix and
-scores the 14 gates and the distance to the identity, and a beam search takes the
-best states at each depth.
+LAYOUT is line8 (the default) or one of IBM's layouts 8qJ, 8qT2, 8qF, 8qT1 and 9qL.
+A circuit of CNOT gates computes x -> A x over GF(2) for an invertible matrix A. A gate
+acts on two qubits that the chip connects. The model reads the matrix and scores each
+gate and the distance to the identity, and a beam search takes the best states at each depth.
 """
-import os, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 import numpy as np
 from safetensors.numpy import load_file, save_file
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-N = 8
-MOVES = [(c, t) for c in range(N) for t in range(N) if abs(c - t) == 1]
-E = len(MOVES)
-IDENT = np.array([1 << (N - 1 - i) for i in range(N)], dtype=np.uint8)
-OFFSET = (np.arange(N, dtype=np.int32) * 256)[None, :]  # row r of a matrix is token 256 * r + its bits
-WIDTH, LAMBDA, TABLE_DEPTH, SCALE = 1024, 16.0, 5, 50.0
+# The qubits and the connected pairs. IBM's layouts are those of its models for linear functions
+# (qiskit/ai-transpiler_linear-functions), with the numbering of FrugalCube's test matrices.
+LAYOUTS = {
+    "line8": (8, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)]),
+    "8qJ": (8, [(0, 2), (1, 2), (2, 3), (3, 4), (4, 5), (4, 6), (6, 7)]),
+    "8qT2": (8, [(0, 1), (1, 2), (2, 3), (3, 4), (3, 6), (4, 5), (6, 7)]),
+    "8qF": (8, [(0, 1), (1, 3), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)]),
+    "8qT1": (8, [(0, 2), (1, 2), (2, 3), (3, 5), (4, 7), (5, 6), (6, 7)]),
+    "9qL": (9, [(0, 1), (1, 4), (2, 3), (2, 5), (4, 6), (5, 8), (6, 7), (7, 8)]),
+}
+TABLE_DEPTH, SCALE = 5, 50.0
+
+
+def use(layout):
+    """Set the qubits and the gates of a layout."""
+    global LAYOUT, N, MOVES, E, IDENT, OFFSET, WIDTH, LAMBDA, FORMS, TABLE
+    LAYOUT, (N, pairs) = layout, LAYOUTS[layout]
+    # The search: states kept at each depth, weight of the gate scores, and how many forms of the
+    # matrix are searched (1: the matrix, 4: also its inverse, its transpose and their transpose).
+    WIDTH, LAMBDA, FORMS = (1024, 16.0, 1) if layout == "line8" else (2048, 32.0, 4)
+    TABLE = None
+    MOVES = sorted([(a, b) for a, b in pairs] + [(b, a) for a, b in pairs])
+    E = len(MOVES)
+    IDENT = np.array([1 << (N - 1 - i) for i in range(N)], dtype=np.uint16)
+    OFFSET = (np.arange(N, dtype=np.int32) << N)[None, :]  # row r of a matrix is token 2**N * r + its bits
+
+
+use("line8")
 
 
 def key(rows):
+    """One number for a matrix: its bits, or a hash of them when they are more than 64."""
     k = np.zeros(rows.shape[:-1], dtype=np.uint64)
     for i in range(N):
-        k = (k << np.uint64(8)) | rows[..., i].astype(np.uint64)
+        if N * N <= 64:
+            k = (k << np.uint64(N)) | rows[..., i].astype(np.uint64)
+        else:
+            k = (k * np.uint64(0x9E3779B97F4A7C15)) ^ rows[..., i].astype(np.uint64)
     return k
 
 
@@ -55,15 +82,16 @@ def is_ident(rows):
 
 
 # ---------------------------------------------------------------- the data
-def data(out=os.path.join(HERE, "train.safetensors"), walks=85334, length=300, seed=100):
+def data(out=None, walks=85334, length=300, seed=100):
     """Every state of random walks of 300 gates from the identity, with the gate just
     made (making it again goes one step back) and the steps so far / 50."""
+    out = out or os.path.join(HERE, "train.safetensors" if LAYOUT == "line8" else f"{LAYOUT}.safetensors")
     rng = np.random.default_rng(seed)
     s = np.repeat(IDENT[None, :], walks, axis=0)
     last = np.full(walks, -1)
     C = np.array([c for c, _ in MOVES])
     T = np.array([t for _, t in MOVES])
-    rows = np.empty((length, walks, N), np.uint8)
+    rows = np.empty((length, walks, N), np.uint16)
     moves = np.empty((length, walks), np.int32)
     ar = np.arange(walks)
     for i in range(length):
@@ -97,7 +125,7 @@ class Model:
         z = load_file(out)["predicted"].astype(np.float64)
         logits = z[:, :E] - z[:, :E].max(1, keepdims=True)
         logp = logits - np.log(np.exp(logits).sum(1, keepdims=True))
-        return z[:, E] * SCALE, logp
+        return np.maximum(z[:, E], 0.0) * SCALE, logp  # no state is closer than the identity
 
 
 def table():
@@ -118,7 +146,6 @@ def table():
     return keys[o], np.concatenate(dist)[o], np.concatenate(back)[o]
 
 
-TABLE = None
 
 
 def lookup(k):
@@ -132,13 +159,14 @@ def finish(rows):
     keys, _, back = TABLE
     path, s = [], rows.copy()
     while not is_ident(s):
+        assert len(path) <= TABLE_DEPTH, "two matrices with the same key"
         m = int(back[np.searchsorted(keys, key(s))])
         path.append(m)
         s = apply(s, m)
     return path
 
 
-def solve(problems, model, width=WIDTH, max_depth=250):
+def search(problems, model, width, max_depth=250):
     """Gates that take each matrix to the identity, all matrices one depth at a time."""
     global TABLE
     TABLE = TABLE or table()
@@ -194,6 +222,46 @@ def solve(problems, model, width=WIDTH, max_depth=250):
     return out
 
 
+def transpose(rows):
+    return np.array([sum(((int(rows[j]) >> (N - 1 - i)) & 1) << (N - 1 - j) for j in range(N)) for i in range(N)], np.uint16)
+
+
+def inverse(rows):
+    a, b = [int(x) for x in rows], [int(x) for x in IDENT]
+    for col in range(N):
+        bit = 1 << (N - 1 - col)
+        piv = next(i for i in range(col, N) if a[i] & bit)
+        a[col], a[piv], b[col], b[piv] = a[piv], a[col], b[piv], b[col]
+        for i in range(N):
+            if i != col and a[i] & bit:
+                a[i] ^= a[col]
+                b[i] ^= b[col]
+    return np.array(b, np.uint16)
+
+
+def solve(problems, model):
+    """The shortest of the circuits found for the FORMS forms of each matrix, as moves that take it
+    to the identity. A circuit of the inverse runs backwards, and one of the transpose runs backwards
+    with control and target swapped."""
+    forms = []
+    for A in problems:
+        forms += [A, inverse(A), transpose(A), transpose(inverse(A))][:FORMS]
+    found = search(np.array(forms), model, WIDTH)
+    flip = [MOVES.index((t, c)) for c, t in MOVES]
+    out = []
+    for k, A in enumerate(problems):
+        best = None
+        for f, s in enumerate(found[FORMS * k:FORMS * (k + 1)]):
+            if s is None:
+                continue
+            m = [s, s[::-1], [flip[x] for x in s][::-1], [flip[x] for x in s]][f]
+            assert is_ident(undo(A, m))
+            if best is None or len(m) < len(best):
+                best = m
+        out.append(best)
+    return out
+
+
 def circuit(moves):
     """The gates in the order they run: the moves that undo the matrix, read backwards."""
     return [MOVES[m] for m in reversed(moves)]
@@ -207,7 +275,7 @@ def simulate(gates):
         for c, t in gates:
             x[t] ^= x[c]
         cols.append(x)
-    return np.array([sum(cols[j][i] << (N - 1 - j) for j in range(N)) for i in range(N)], np.uint8)
+    return np.array([sum(cols[j][i] << (N - 1 - j) for j in range(N)) for i in range(N)], np.uint16)
 
 
 def invertible(rows):
@@ -224,20 +292,66 @@ def invertible(rows):
     return True
 
 
+def program():
+    """circuits.frugl for the line, else a copy with the rows, values and gates of the layout."""
+    if LAYOUT == "line8":
+        return os.path.join(HERE, "circuits.frugl")
+    src = open(os.path.join(HERE, "circuits.frugl")).read()
+    for name, value in (("R", N), ("V", 1 << N), ("E", E)):
+        src = re.sub(rf"const {name} = \d+;", f"const {name} = {value};", src)
+    src = src.replace('"train.safetensors"', f'"{LAYOUT}.safetensors"')
+    path = os.path.join(HERE, f"{LAYOUT}.frugl")
+    open(path, "w").write(src)
+    return path
+
+
 def model():
-    return Model(os.path.join(HERE, "circuits.frugl"), os.path.join(HERE, "circuits.ck"))
+    return Model(program(), os.path.join(HERE, "circuits.ck" if LAYOUT == "line8" else f"{LAYOUT}.ck"))
+
+
+def random_matrices(n, seed):
+    rng = np.random.default_rng(seed)
+    probs = []
+    while len(probs) < n:
+        m = rng.integers(0, 1 << N, size=N, dtype=np.uint8 if N <= 8 else np.uint16).astype(np.uint16)
+        if invertible(m):
+            probs.append(m)
+    return np.array(probs)
+
+
+def steiner(A):
+    """Steiner-Gauss of PyZX on the layout, as gates in the order they run."""
+    from pyzx.routing.cnot_mapper import steiner_gauss
+    from pyzx.routing.architecture import Architecture
+    from pyzx.linalg import Mat2
+    from pyzx.routing.parity_maps import CNOT_tracker
+    adj = np.zeros((N, N), int)
+    for a, b in LAYOUTS[LAYOUT][1]:
+        adj[a, b] = adj[b, a] = 1
+    arch = Architecture(LAYOUT, coupling_matrix=adj)
+    q = arch.qubit_map  # PyZX's qubit i is qubit q[i] of the chip
+    bits = [[(int(r) >> (N - 1 - j)) & 1 for j in range(N)] for r in A]
+    y = CNOT_tracker(N)
+    steiner_gauss(Mat2([[bits[q[i]][q[j]] for j in range(N)] for i in range(N)]), arch, full_reduce=True, y=y)
+    gates = [(q[g.control], q[g.target]) for g in y.gates]
+    gates = next(g for g in (gates, gates[::-1]) if np.array_equal(simulate(g), A))
+    return gates
 
 
 def main():
-    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[1:]
+    use(args.pop(0) if args and args[0] in LAYOUTS else "line8")
+    cmd = args[0] if args else ""
     if cmd == "data":
+        program()
         data()
     elif cmd == "solve":
-        rows = sys.argv[2:]
+        rows = args[1:]
         if len(rows) != N or any(len(r) != N or set(r) - set("01") for r in rows):
-            sys.exit("Write the 8 rows of your matrix as 8 words of 8 bits, such as\n"
-                     "  python3 circuits.py solve 10000000 11000000 00100000 00010000 00001000 00000100 00000010 00000001")
-        A = np.array([int(r, 2) for r in rows], np.uint8)
+            eye = " ".join(format(int(x), f"0{N}b") for x in IDENT)
+            sys.exit(f"Write the {N} rows of your matrix as {N} words of {N} bits, such as\n"
+                     f"  python3 circuits.py {LAYOUT} solve {eye}")
+        A = np.array([int(r, 2) for r in rows], np.uint16)
         if not invertible(A):
             sys.exit("This matrix is not invertible over GF(2), so no CNOT circuit computes it")
         moves = solve(A[None, :], model())[0]
@@ -248,37 +362,19 @@ def main():
         print(f"{len(gates)} CNOT gates, in the order they run (control -> target):")
         print(" ".join(f"{c}->{t}" for c, t in gates))
     elif cmd == "test":
-        n = int(sys.argv[2]) if len(sys.argv) > 2 else 20
-        rng = np.random.default_rng(int(os.environ.get("SEED", "1")))
-        probs = []
-        while len(probs) < n:
-            m = rng.integers(0, 256, size=N, dtype=np.uint8)
-            if invertible(m):
-                probs.append(m)
-        sols = solve(np.array(probs), model())
+        n = int(args[1]) if len(args) > 1 else 20
+        probs = random_matrices(n, int(os.environ.get("SEED", "1")))
+        sols = solve(probs, model())
         if None in sols:
             sys.exit(f"The search found no circuit for {sols.count(None)} of {n} matrices. A larger WIDTH in circuits.py can find them")
         ours = [len(s) for s in sols]
         for A, s in zip(probs, sols):
             assert np.array_equal(simulate(circuit(s)), A)
-        print(f"{n} random matrices: {np.mean(ours):.1f} CNOT gates on average, each circuit checked")
-        if MOVES != [(c, t) for c in range(N) for t in range(N) if abs(c - t) == 1]:
-            return  # the comparison below is for the line
+        print(f"{n} random matrices on {LAYOUT}: {np.mean(ours):.1f} CNOT gates on average, each circuit checked")
         try:
-            from pyzx.routing.cnot_mapper import steiner_gauss
-            from pyzx.routing.architecture import create_architecture, LINE
-            from pyzx.linalg import Mat2
-            from pyzx.routing.parity_maps import CNOT_tracker
+            theirs = [len(steiner(A)) for A in probs]
         except ImportError:
             return
-        arch = create_architecture(LINE, n_qubits=N)
-        theirs = []
-        for A in probs:
-            y = CNOT_tracker(N)
-            steiner_gauss(Mat2([[(int(r) >> (N - 1 - j)) & 1 for j in range(N)] for r in A]), arch, full_reduce=True, y=y)
-            moves = [MOVES.index((g.control, g.target)) for g in y.gates]
-            assert any(is_ident(undo(A, seq)) for seq in (moves, moves[::-1])), "PyZX gave a wrong circuit"
-            theirs.append(len(moves))
         print(f"Steiner-Gauss of PyZX: {np.mean(theirs):.1f} on average, ours shorter on "
               f"{sum(a < b for a, b in zip(ours, theirs))} of {n}")
     else:
