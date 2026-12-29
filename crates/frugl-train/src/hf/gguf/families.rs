@@ -4,6 +4,7 @@
 use super::import::Head;
 use super::*;
 
+mod gemma3;
 mod llama;
 mod qwen2;
 mod qwen3;
@@ -21,7 +22,8 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 5] = [
+const FAMILIES: [(&str, Reader); 6] = [
+    ("gemma3", gemma3::read),
     ("llama", llama::read),
     ("qwen2", qwen2::read),
     ("qwen3", qwen3::read),
@@ -298,5 +300,86 @@ pub(super) mod tests {
         let missing = t.missing_params(&params);
         assert!(missing.iter().all(|p| p.contains("_lora_")), "{missing:?}");
         src
+    }
+
+    /// Makes a folder from a GGUF file of the architecture `arch` with the
+    /// metadata `meta`, whose names go without `arch`, a tokenizer that splits
+    /// text as `pre`, and the tensors `tensors` of zeros in
+    /// f16. RoPE turns a fourth of the channels if they have its frequencies.
+    /// Gives its program and its config.
+    pub fn reads(
+        arch: &str,
+        pre: &str,
+        meta: Vec<(&str, Value)>,
+        tensors: &[(String, Vec<usize>)],
+    ) -> (String, Json) {
+        let zeros: Vec<_> = (tensors.iter())
+            .map(|(name, shape)| (name.clone(), shape.clone(), 0.0))
+            .collect();
+        reads_with(arch, pre, meta, &zeros).unwrap()
+    }
+
+    /// As [`reads`] with a number for all values of each tensor. Gives the error if
+    /// the file is refused.
+    pub fn reads_with(
+        arch: &str,
+        pre: &str,
+        meta: Vec<(&str, Value)>,
+        tensors: &[(String, Vec<usize>, f32)],
+    ) -> Result<(String, Json), String> {
+        // The tests run at the same time, each in a folder of its own.
+        let dir = model_dir(&format!("reads-{arch}-{}", tensors.len()), "{}");
+        let str = |s: &str| Value::Str(s.into());
+        let strs = |s: &[&str]| Value::Strs(s.iter().map(|s| s.to_string()).collect());
+        let mut all = vec![("general.architecture".to_string(), str(arch))];
+        all.extend(meta.into_iter().map(|(k, v)| (format!("{arch}.{k}"), v)));
+        for (key, value) in [
+            ("model", str("gpt2")),
+            ("pre", str(pre)),
+            ("tokens", strs(&["a", "b", "ab", "<|endoftext|>"])),
+            ("token_type", Value::I32s(vec![1, 1, 1, 3])),
+            ("merges", strs(&["a b"])),
+            ("bos_token_id", Value::U32(3)),
+            ("eos_token_id", Value::U32(3)),
+            ("unknown_token_id", Value::U32(3)),
+            ("add_bos_token", Value::Bool(true)),
+        ] {
+            all.push((format!("tokenizer.ggml.{key}"), value));
+        }
+        let tensors: Vec<Tensor> = (tensors.iter())
+            .map(|(name, shape, x)| {
+                let (n, x): (usize, f32) = (shape.iter().product(), *x);
+                let value = |i| match name == ROPE_FREQS {
+                    true if 4 * i < n => 1.0,
+                    true => 1e30,
+                    false => x,
+                };
+                let values: Vec<f32> = (0..n).map(value).collect();
+                Tensor {
+                    name: name.clone(),
+                    shape: shape.clone(),
+                    finest: Stored::F16,
+                    parts: vec![Part {
+                        from: String::new(),
+                        rows: shape[0],
+                        change: Change::default(),
+                        values: Box::new(move || Ok(values.clone().into())),
+                        learned: None,
+                    }],
+                }
+            })
+            .collect();
+        let file = dir.join("model.gguf");
+        write(&mut std::fs::File::create(&file).unwrap(), &all, &tensors).unwrap();
+        let back = dir.join("back");
+        std::fs::create_dir(&back).unwrap();
+        if let Err(e) = import_gguf(&file, &back) {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return Err(e);
+        }
+        let src = starts(&back);
+        let config = std::fs::read(back.join("config.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Ok((src, Json::parse(&config).unwrap()))
     }
 }
