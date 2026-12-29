@@ -13650,7 +13650,11 @@ fn a_job_keeps_the_weights_and_the_budget() {
     let text = format!("text,label\n{rows}");
     stdout(new_job(&dir, "a.csv", text.as_bytes(), &args("40MiB")));
     let program = std::fs::read_to_string(dir.join("ai/job.frugl")).unwrap();
-    for line in ["\n  store     q4 for frozen; ", "\n  budget    40MiB;\n"] {
+    for line in [
+        "\n  store     q4 for frozen; ",
+        "\n  budget    40MiB;\n",
+        "AdamW(lr = 3e-4)",
+    ] {
         assert!(program.contains(line), "{program}");
     }
     let mut train = Command::new(env!("CARGO_BIN_EXE_frugl"));
