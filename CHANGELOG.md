@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Open a [free notebook](README.md#free-notebooks) and you train with the newest frugl: each one now takes the newest release and its examples in place of 0.5.7.
+- Train an AI in your browser without a graphics card: one [notebook](README.md#free-notebooks) writes shorter quantum circuits and one lets you trick your own AI with a sentence and train it to resist.
 - Write quantum circuits with 4 to 5% fewer gates than IBM's Qiskit AI at its best of 10,000 tries on four of IBM's 8-qubit layouts: `python3 examples/circuits/circuits.py 8qJ` and three more. [Compare them yourself](examples/circuits/README.md) or [get the four models](https://huggingface.co/ambuj1/cnot-circuits-ibm-layouts-frugl).
 - Watch a 1.9 MB AI untangle a quantum chip in your browser and race it against IBM's Qiskit AI. Then [train your own](https://ambujone.github.io/frugl/untangle/) for a hard problem with a goal and moves.
 - Teach a model with 32 billion parameters on one 16 GB NVIDIA GPU: a LoRA step of CodeV-T1-32B in 4 bits on 512 tokens takes 10.4 seconds on a Tesla T4 with 14 GiB of its memory. [The script and its numbers](bench/dense-32b/MARKS.md).
