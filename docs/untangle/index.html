@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Untangle a quantum chip | frugl</title>
+<meta name="robots" content="noindex">
+<meta name="description" content="Tangle a quantum chip. Then a 1.9 MB AI untangles it in your browser. Can you beat it?">
+<meta property="og:title" content="Can you beat a 1.9 MB AI at untangling a quantum chip?">
+<meta property="og:description" content="Tangle the chip and watch the AI untangle it in your browser.">
+<meta name="theme-color" content="#07080d">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="modulepreload" href="puzzle.js">
+<link rel="modulepreload" href="picture.js">
+<style>
+  :root { --bg: #07080d; --fg: #f3f2ee; --muted: #a4a9b8; --line: #2b2f3d; --edge: #6a7084; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: radial-gradient(90vmax 90vmax at 50% 42vh, #11131f, var(--bg) 70%) no-repeat var(--bg); color: var(--fg);
+    font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  h1, p, pre { margin: 0; }
+  a { color: inherit; text-underline-offset: 3px; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  button { min-height: 48px; padding: 10px 24px; border: 1px solid var(--edge); border-radius: 24px; background: none; color: var(--fg);
+    font: inherit; font-weight: 550; cursor: pointer; touch-action: manipulation; }
+  button:hover { border-color: #fff; }
+  .main { background: var(--fg); border-color: var(--fg); color: #12131a; }
+
+  #stage { min-height: calc(100vh - 56px); min-height: calc(100svh - 56px); display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; justify-items: center;
+    gap: 8px; padding: 18px 16px 10px; text-align: center; }
+  h1 { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0.01em; }
+  #line { min-height: 2.6em; max-width: 34em; font-size: 21px; line-height: 1.3; font-weight: 500; display: grid; align-items: center; text-wrap: balance; }
+  .boards { --side: min(calc(100vw - 16px), calc(100svh - 300px), 860px); align-self: center; }
+  .board { position: relative; width: var(--side); }
+  canvas { display: block; width: 100%; aspect-ratio: 1; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .count { font-weight: 300; line-height: 1; font-variant-numeric: tabular-nums; }
+  .count small { display: block; margin-top: 0.3em; font-size: max(11px, 0.24em); font-weight: 450; color: var(--muted); }
+  #solo .count { position: absolute; inset: 0; display: grid; place-content: center; font-size: calc(var(--side) * 0.095); pointer-events: none; }
+  #race { --side: min(calc(50vw - 16px), calc(100svh - 450px), 620px); display: flex; gap: 12px; }
+  #race .count { margin-top: 10px; font-size: clamp(52px, 9vmin, 104px); }
+  #race .count small { font-size: 14px; }
+  #race h2 { margin: 0 0 6px; min-height: 2.6em; display: grid; place-content: center; font-size: 16px; line-height: 1.3; font-weight: 550; }
+  .under { width: 100%; min-height: 132px; display: grid; align-content: start; justify-items: center; gap: 12px; }
+  .buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+  #why { font-size: 15px; color: var(--muted); max-width: 36em; text-wrap: balance; }
+  #qubits { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+  details { max-width: 660px; margin: 0 auto; padding: 0 16px 32px; font-size: 16px; color: #c9ccd6; }
+  summary { min-height: 48px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 15px; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
+  details p { margin-bottom: 12px; }
+  #gates { margin: 12px 0; padding: 14px; border: 1px solid var(--line); border-radius: 12px; font: 14px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  @media (max-width: 420px) { .buttons button { padding: 10px 18px; } #line { font-size: 19px; } }
+  @media (max-width: 360px) { .buttons { gap: 8px; } .buttons button { padding: 10px 13px; font-size: 15px; } .boards { --side: calc(100svh - 320px); } }
+  @media (max-height: 500px) { .boards { --side: 200px; } #race { --side: 130px; } }
+
+  /* ?film=1 leaves the pictures, the counters and one line. */
+  .film { overflow: hidden; }
+  .film h1, .film .under, .film details { display: none; }
+  .film #stage { min-height: 100vh; grid-template-rows: auto auto; align-content: center; gap: 4vh; }
+  .film #line { font-size: clamp(22px, 4.4vmin, 48px); max-width: 24em; min-height: 3.9em; white-space: pre-line; }
+  .film #race { --side: min(47vw, 46vh); gap: 2vw; }
+  .film #race h2 { font-size: clamp(16px, 2.9vmin, 34px); }
+  .film #race .count { font-size: clamp(60px, 13vmin, 150px); }
+  .film #race .count small { font-size: clamp(14px, 2.4vmin, 28px); }
+</style>
+</head>
+<body>
+<main id="stage">
+  <h1 id="chip">A quantum chip with 8 qubits</h1>
+  <p id="line" role="status"></p>
+  <div class="boards">
+    <div class="board" id="solo">
+      <canvas aria-label="The chip. Eight strands of light, one for each qubit."></canvas>
+      <div class="count"><span id="count"></span><small id="unit"></small></div>
+      <div id="qubits" role="group" aria-label="Qubits"></div>
+    </div>
+    <div id="race" hidden></div>
+  </div>
+  <div class="under">
+    <div class="buttons">
+      <button type="button" class="main" id="solve" hidden>Solve</button>
+      <button type="button" class="main" id="send" hidden>Send it to a friend</button>
+      <button type="button" class="main" id="again" hidden>Next race</button>
+      <button type="button" id="tangle">Tangle it</button>
+      <button type="button" id="try" hidden></button>
+      <button type="button" id="undo" hidden>Undo</button>
+      <button type="button" id="watch" hidden>Watch a race</button>
+      <button type="button" id="back" hidden>Play yourself</button>
+    </div>
+    <p id="why"></p>
+  </div>
+</main>
+<details id="more">
+  <summary>How it works</summary>
+  <div id="aboutSolve">
+  <p>Quantum programs contain many tangles like this. Each strand of light is a qubit. A move is a CNOT gate. It mixes one qubit into another that is joined to it on the chip. Eight qubits have 5.3 x 10<sup>18</sup> positions.</p>
+  <p>The AI learned from random tangles alone. Here it guides a search that keeps up to 1,024 positions at each step. The page replays every answer gate by gate before it shows it.</p>
+  <p>The method is from FrugalCube, <a href="https://arxiv.org/abs/2612.07292">arXiv 2612.07292</a>. <a href="https://github.com/ambujone/frugl/tree/main/examples/circuits">Train your own AI for this</a> with frugl.</p>
+  <div id="list" hidden>
+    <p>The circuit of this tangle, in the order the gates run:</p>
+    <pre id="gates" tabindex="0"></pre>
+    <button type="button" id="copy">Copy the gates</button>
+  </div>
+  </div>
+  <div id="aboutRace" hidden>
+    <p>The 40 races use four of IBM's 8-qubit layouts. The tangles are matrices 1 to 10 of the 200 test matrices of FrugalCube for each layout. None was picked by its result.</p>
+    <p>Both answers of a race are circuits made before. IBM's side is the shortest of 10,000 tries of IBM's own AI models in qiskit-ibm-transpiler 0.18.0. The other side comes from four models trained with frugl, one for each layout. They searched wider than Solve does and Solve runs another model.</p>
+    <p>The 1.9 MB AI needs fewer moves in 33 races, the same in 5 and more in 2. The race in the film was chosen. The method is from FrugalCube, <a href="https://arxiv.org/abs/2612.07292">arXiv 2612.07292</a>.</p>
+  </div>
+</details>
+<script type="module" src="game.js"></script>
+</body>
+</html>
