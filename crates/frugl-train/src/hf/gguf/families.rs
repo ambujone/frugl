@@ -14,6 +14,7 @@ mod minicpm5_moe;
 mod muse_glimmer;
 mod nanbeige;
 mod nemotron_h_moe;
+mod olmo2;
 mod qwen2;
 mod qwen3;
 mod qwen35;
@@ -33,7 +34,7 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 17] = [
+const FAMILIES: [(&str, Reader); 18] = [
     ("gemma3", gemma3::read),
     ("gemma4", gemma4::read),
     ("granite", granite::read),
@@ -44,6 +45,7 @@ const FAMILIES: [(&str, Reader); 17] = [
     ("muse-glimmer", muse_glimmer::read),
     ("nanbeige", nanbeige::read),
     ("nemotron_h_moe", nemotron_h_moe::read),
+    ("olmo2", olmo2::read),
     ("qwen2", qwen2::read),
     ("qwen3", qwen3::read),
     ("qwen35", qwen35::read),
