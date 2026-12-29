@@ -9,6 +9,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Watch a 1.9 MB AI untangle a quantum chip in your browser and race it against IBM's Qiskit AI. Then [train your own](https://ambujone.github.io/frugl/untangle/) for a hard problem with a goal and moves.
 - Teach a model with 32 billion parameters on one 16 GB NVIDIA GPU: a LoRA step of CodeV-T1-32B in 4 bits on 512 tokens takes 10.4 seconds on a Tesla T4 with 14 GiB of its memory. [The script and its numbers](bench/dense-32b/MARKS.md).
 - Keep a large model on a small disk: `frugl download MODEL --weights q4` rounds each file as soon as it is there and deletes the original. A model with 32 billion parameters needs 24 GB in place of 66 GB, and training and chats with `--weights q4` give the same bits as from the original files. The [guide](docs/guide.md#chat) has the command.
+- Train a small GPT to the same loss with 35% fewer tokens: AI agents changed its program and [examples/fewer-steps](examples/fewer-steps/README.md) runs it against the baseline on three seeds that they never saw. The rules in it let your own agent try.
 
 ## 0.5.16 (2026-12-29)
 

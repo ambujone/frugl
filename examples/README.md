@@ -249,3 +249,5 @@ one.
   `examples/overnight/overnight.sh`
 - [research](research): let an AI improve your model overnight and keep it honest.
   `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
+- [fewer-steps](fewer-steps): a small GPT that reaches the same loss with 35% fewer tokens, on three
+  seeds that the AI agents behind it never saw. `examples/fewer-steps/endtest.sh`
