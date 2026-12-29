@@ -39,8 +39,15 @@ Krill-0.8B (2026-12-25) is a Qwen 3.5.
 Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md), which your apps can call in the
 same way.
 
-A Qwen 3.5 that you have only as a GGUF file can learn too: `frugl new model.gguf --chat --lora 16 -o
-my-model/chat.frugl` ([more](guide.md#train-a-gguf-file-further)).
+## Teach a model that Ollama has already
+
+Name it as `ollama list` does. frugl trains the file that Ollama runs and needs no other download:
+
+```
+frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-ai/chat.frugl
+```
+
+[Which models and files work](guide.md#train-a-gguf-file-further)
 
 ## Compare the file with your adapter
 

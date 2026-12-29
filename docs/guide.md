@@ -3882,16 +3882,41 @@ python3 scripts/check-gguf.py same smol smollm2-135m.gguf
 
 ### Train a GGUF file further
 
-Have a Qwen 3.5 only as a GGUF file? Give the file to `frugl new`:
+**Teach the model that you already run in Ollama.** Name it as `ollama list` does:
 
 ```
-frugl new krill.gguf --chat --lora 16 -o krill/chat.frugl
+frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-ai/chat.frugl
+frugl plan my-ai/chat.frugl
 ```
 
-`krill` then has the program, the weights, the tokenizer and the chat template. Put your
-`train.jsonl` and `val.jsonl` there and train as with any other model. For Krill-0.8B, whose bf16
-file `convert_hf_to_gguf.py` made, all 320 tensors are those of the model on Hugging Face, bit for
-bit. The file can be in f32, bf16, f16, Q8_0 or the blocks of a name such as Q4_K_M, Q6_K or IQ4_XS.
+`frugl new` writes the training as a program that you can read. `frugl plan` says how much memory
+it takes before anything runs. Put your `train.jsonl` and `val.jsonl` into `my-ai` and train as with
+any other model. The original file stays as it is.
+
+Any GGUF file works the same way:
+
+```
+frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-ai/chat.frugl
+```
+
+- **Models:** Qwen2.5, Qwen3, Qwen 3.5, Qwen 3.8 and Qwen 4, also those with experts, Llama, Gemma 3,
+  Gemma 4, LFM3, Nanbeige, Nemotron 3, MiniCPM5, Inkling-2 and Muse Glimmer.
+- **Files:** f32, bf16, f16, Q8_0, Q4_0 and the blocks of names from IQ1_S and Q2_K to Q6_K. A model
+  in several files works too. Name the first one.
+- **No second download:** frugl reads the weights out of the GGUF file. The folder gets the
+  tokenizer, the chat template and a link to the file.
+- **The same model:** LoRA trains on the weights that you run. The program keeps blocks of 4 bits in
+  [k4](language.md), which has the same 16 steps for each 32 values, and others in q8. Before the
+  first step, the loss of Qwen3-0.6B in Q4_K_M is 3.0779 on a text for which llama.cpp gives 3.0860.
+
+To use less memory, give `--weights q4`. For your own mix, change the line `store` of the program.
+
+`bench/gguf-models/models.py` tries the files of the most downloaded models on Hugging Face and prints
+yes or no for each. It reads only the headers:
+
+```
+python3 bench/gguf-models/models.py target/release/frugl models
+```
 
 ### Compare a GGUF file with your adapter
 
