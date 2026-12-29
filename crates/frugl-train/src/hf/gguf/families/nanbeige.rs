@@ -34,16 +34,12 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
         ("num_loops", loops.to_string()),
         ("skip_loop_final_norm", false.to_string()),
     ]);
-    // Its tensors are those of a Llama of these sizes, with the same rows.
-    let config = object(&c);
-    let llama = config.replace("NanbeigeForCausalLM", "LlamaForCausalLM");
-    let wants = of_config(llama)?.wants;
-    Ok(Family { config, wants })
+    as_llama(object(&c), "NanbeigeForCausalLM")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::reads;
+    use super::super::tests::{LLAMA_LAYER, reads};
     use super::*;
 
     #[test]
@@ -64,23 +60,7 @@ mod tests {
                 ("skip_loop_final_norm", Value::Bool(false)),
             ]
         };
-        let tensors: Vec<_> = [
-            ("token_embd", vec![4, 32]),
-            ("output_norm", vec![32]),
-            ("output", vec![4, 32]),
-            ("blk.0.attn_norm", vec![32]),
-            ("blk.0.attn_q", vec![32, 32]),
-            ("blk.0.attn_k", vec![16, 32]),
-            ("blk.0.attn_v", vec![16, 32]),
-            ("blk.0.attn_output", vec![32, 32]),
-            ("blk.0.ffn_norm", vec![32]),
-            ("blk.0.ffn_gate", vec![64, 32]),
-            ("blk.0.ffn_up", vec![64, 32]),
-            ("blk.0.ffn_down", vec![32, 64]),
-        ]
-        .into_iter()
-        .map(|(name, shape)| (format!("{name}.weight"), shape))
-        .collect();
+        let tensors = LLAMA_LAYER.map(|(name, shape)| (format!("{name}.weight"), shape.to_vec()));
         let (src, config) = reads("nanbeige", "qwen2", meta(), &tensors);
         assert!(src.contains("const LOOPS = 2;"), "{src}");
         assert_eq!(config.get("num_loops").and_then(Json::as_u64), Some(2));

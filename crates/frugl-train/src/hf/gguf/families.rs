@@ -6,6 +6,7 @@ use super::*;
 
 mod gemma3;
 mod gemma4;
+mod granite;
 mod inkling2_loop;
 mod lfm3;
 mod llama;
@@ -31,9 +32,10 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 15] = [
+const FAMILIES: [(&str, Reader); 16] = [
     ("gemma3", gemma3::read),
     ("gemma4", gemma4::read),
+    ("granite", granite::read),
     ("inkling2_loop", inkling2_loop::read),
     ("lfm3", lfm3::read),
     ("llama", llama::read),
@@ -112,6 +114,13 @@ fn of_config(text: String) -> Result<Family, String> {
         config: text,
         wants,
     })
+}
+
+/// The family of the model `class` with the config `config`, whose tensors are
+/// those of a Llama of these sizes, with the same rows.
+fn as_llama(config: String, class: &str) -> Result<Family, String> {
+    let wants = of_config(config.replace(class, "LlamaForCausalLM"))?.wants;
+    Ok(Family { config, wants })
 }
 
 /// The tensor `gguf` of the file, which Hugging Face's file has as `hf`.
@@ -424,6 +433,22 @@ pub(super) mod tests {
     use crate::safetensors::SafeTensors;
     use crate::{Trainer, Weights};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The tensors of a Llama with one layer, of 32 channels and 2 heads.
+    pub const LLAMA_LAYER: [(&str, &[usize]); 12] = [
+        ("token_embd", &[4, 32]),
+        ("output_norm", &[32]),
+        ("output", &[4, 32]),
+        ("blk.0.attn_norm", &[32]),
+        ("blk.0.attn_q", &[32, 32]),
+        ("blk.0.attn_k", &[16, 32]),
+        ("blk.0.attn_v", &[16, 32]),
+        ("blk.0.attn_output", &[32, 32]),
+        ("blk.0.ffn_norm", &[32]),
+        ("blk.0.ffn_gate", &[64, 32]),
+        ("blk.0.ffn_up", &[64, 32]),
+        ("blk.0.ffn_down", &[32, 64]),
+    ];
 
     /// Puts the model of `config` into a GGUF file, whose tokenizer splits text
     /// by `pattern`, and reads it back: the same values under the same names, in a

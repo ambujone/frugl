@@ -94,6 +94,20 @@ const WORDS: &[Words] = &[
         whole: true,
         bos: false,
     },
+    Words {
+        pre: "dbrx",
+        normalizer: "null",
+        patterns: &[LLAMA3_PATTERN],
+        whole: false,
+        bos: false,
+    },
+    Words {
+        pre: "refact",
+        normalizer: "null",
+        patterns: &[],
+        whole: false,
+        bos: false,
+    },
 ];
 
 /// Tokens that llama.cpp takes as special by their names, whatever type the
