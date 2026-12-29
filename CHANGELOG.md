@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Plan the training of Qwen4-35B-A3B on a computer without a graphics card in 24 GiB of memory, for 512 tokens a step. Tokens that pick the same expert now share one product, your 4-bit weights are read faster and the results keep the same bits. [How to do it](docs/guide.md#qwen4-35b-a3b).
+
 ## 0.5.16 (2026-12-29)
 
 Give a model of 35 billion parameters long documents on one 16 GB NVIDIA GPU, teach a 4B model on 20 pages at a time and turn your spreadsheet into an AI that you own.
