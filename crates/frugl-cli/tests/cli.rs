@@ -1315,6 +1315,30 @@ fn the_budget_that_a_refusal_names_fits_the_run() {
     named_budget_fits("grpo", &src, "freed in layer 0");
 }
 
+/// The plan of a run with a reward counts the caches of its replies in f16 on
+/// CUDA, as the run stores them. In f32 only 208 of the 256 replies fit.
+#[test]
+fn plan_counts_the_caches_of_replies_as_the_run_stores_them() {
+    let src = include_str!("../../../examples/grpo/grpo.frugl");
+    assert!(src.contains("accumulate 4;"), "{src}");
+    let src = src.replace("accumulate 4;", "accumulate 32;");
+    let name = format!("frugl-cli-replies-{}.frugl", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, src).unwrap();
+    let plan = |budget: &str| {
+        let path = path.to_str().unwrap();
+        frugl(&["plan", path, "--backend", "cuda", "--budget", budget])
+    };
+    let [all, few] = ["1.6GiB", "1GiB"].map(plan);
+    std::fs::remove_file(&path).unwrap();
+    for (run, fewer) in [(all, false), (few, true)] {
+        assert!(run.status.success(), "{run:?}");
+        let text = String::from_utf8(run.stdout).unwrap();
+        let note = "sampling 256 rows at once does not fit in the budget";
+        assert_eq!(text.contains(note), fewer, "{text}");
+    }
+}
+
 /// examples/tiny with rows of 2048 tokens and `changes` made to it.
 fn tiny_on_long_rows(changes: &[[&str; 2]]) -> String {
     let mut src = include_str!("../../../examples/tiny/tiny.frugl").to_string();
