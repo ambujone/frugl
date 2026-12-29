@@ -1,9 +1,9 @@
 # Shorter quantum circuits from a model that you train
 
-**Your own model of 1.9 MB writes CNOT circuits with 22% fewer gates than Steiner-Gauss of PyZX, on a
-line of 8 qubits.** It also beats the best of four classic methods, given the same time, on 86 to 96
-of 100 random matrices. You train it on one processor core and every circuit is checked before you
-get it.
+**Your own model of 1.9 MB guides a search that writes CNOT circuits with 22% fewer gates than
+Steiner-Gauss of PyZX on a line of 8 qubits, and 7% fewer than three stronger searches built on it.**
+With the same time to solve, it is shorter than all of them on 86 to 96 of 100 random matrices. You
+train it on one processor core and every circuit is checked before you get it.
 
 ```sh
 pip install numpy safetensors
@@ -22,19 +22,22 @@ Steiner-Gauss of PyZX needs 48 gates for this matrix.
 | 100 random matrices, never seen in training | CNOT gates on average |
 |---|---|
 | Steiner-Gauss of PyZX | 64.9 |
-| Best of 4 classic methods for each matrix, same time as the model | 54.6 |
+| Best for each matrix of Steiner-Gauss and three searches built on it, same solve time as the model | 54.6 |
 | This model, 3 trainings with seeds 0, 1 and 2 | 50.8, 49.4, 50.0 |
 
-<sub>The four classic methods: Steiner-Gauss, its best of 8 variants and of random starts, and two beam
-searches with a hand score and with Steiner-Gauss as the score. The test, the marks set before it
-and every result are in the report of the session that made this example.</sub>
+<sub>The three searches: the best of 8 variants of the matrix and of random starts for Steiner-Gauss,
+and two beam searches with the same endgame table, one with a hand score and one with Steiner-Gauss
+as the score. Each had 9.6 core-seconds a matrix, the time of the model search; the hour of training
+is not counted. "Shorter" means strictly fewer gates. IBM's AI synthesis pass, AlphaCNOT and exact
+SAT synthesis were not run. The method, a model trained on random walks that guides a beam search,
+comes from FrugalCube ([arXiv 2612.07292](https://arxiv.org/abs/2612.07292)).</sub>
 
 ## What it solves
 
 A circuit of CNOT gates turns 8 bits into 8 new bits, each the XOR of some of the old ones. A matrix
 of 0 and 1 says which. On many chips the qubits sit in a row and a gate joins only two neighbours.
 Every gate adds noise, so a short circuit for a matrix is worth having. There are 5.3 x 10^18
-invertible 8x8 matrices and for most of them nobody knows the shortest circuit.
+invertible 8x8 matrices, too many to search them all for the shortest circuit.
 
 ## How it works
 

@@ -44,6 +44,12 @@ def apply(rows, m):
     return out
 
 
+def undo(rows, moves):
+    for m in moves:
+        rows = apply(rows, m)
+    return rows
+
+
 def is_ident(rows):
     return np.all(rows == IDENT, axis=-1)
 
@@ -263,7 +269,9 @@ def main():
         for A in probs:
             y = CNOT_tracker(N)
             steiner_gauss(Mat2([[(int(r) >> (N - 1 - j)) & 1 for j in range(N)] for r in A]), arch, full_reduce=True, y=y)
-            theirs.append(len(y.gates))
+            moves = [MOVES.index((g.control, g.target)) for g in y.gates]
+            assert any(is_ident(undo(A, seq)) for seq in (moves, moves[::-1])), "PyZX gave a wrong circuit"
+            theirs.append(len(moves))
         print(f"Steiner-Gauss of PyZX: {np.mean(theirs):.1f} on average, ours shorter on "
               f"{sum(a < b for a, b in zip(ours, theirs))} of {n}")
     else:
