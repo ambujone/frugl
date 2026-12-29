@@ -7,11 +7,12 @@ mod rows;
 mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
+use crate::options::{parse_budget, parse_weights};
 use crate::score::asks;
 use crate::table::{self, Bad, Over};
 use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
-use frugl_train::{Conversation, Rng, Role};
+use frugl_train::{Conversation, Rng, Role, Weights};
 use rows::{Found, Row, Source};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -100,6 +101,10 @@ pub struct Options {
     model: Option<String>,
     context: Option<usize>,
     steps: Option<u64>,
+    /// How the program stores the weights of the open model, and the memory
+    /// that it trains in.
+    weights: Option<Weights>,
+    budget: Option<u64>,
     skip: bool,
     /// The folder of the version before this one.
     last: Option<PathBuf>,
@@ -109,7 +114,7 @@ impl Options {
     fn parse(data: &str, args: &[String]) -> Result<Options, String> {
         let (mut job, mut out, mut text, mut label) = (None, None, None, Vec::new());
         let (mut model, mut context, mut steps, mut skip) = (None, None, None, false);
-        let mut last = None;
+        let (mut weights, mut budget, mut last) = (None, None, None);
         let mut rest = args.iter();
         while let Some(a) = rest.next() {
             let mut value = |what: &str| {
@@ -136,10 +141,11 @@ impl Options {
                 "--model" => model = Some(value("a model's id or directory")?),
                 "--context" => context = Some(crate::options::count(a, rest.next())?),
                 "--steps" => steps = Some(crate::options::count(a, rest.next())? as u64),
+                "--weights" => weights = Some(parse_weights(rest.next())?),
+                "--budget" => budget = parse_budget(a, rest.next())?,
                 "--skip-bad" => skip = true,
                 "--last" => last = Some(PathBuf::from(value("the folder of the last version")?)),
-                "--batch" | "--lora" | "--lora-targets" | "--lora-alpha" | "--weights"
-                | "--chat" | "--grpo" => {
+                "--batch" | "--lora" | "--lora-targets" | "--lora-alpha" | "--chat" | "--grpo" => {
                     return Err(format!(
                         "{a} does not go with --job, which sets it. To choose it write the program \
                          with `frugl new CONFIG.json`"
@@ -161,6 +167,12 @@ impl Options {
         if job == Job::Tiny && model.is_some() {
             return Err("--job tiny trains a new model from nothing and takes no --model".into());
         }
+        if job == Job::Tiny && (weights.is_some() || budget.is_some()) {
+            return Err(
+                "--job tiny trains a new model that is small and takes no --weights or --budget"
+                    .into(),
+            );
+        }
         if job == Job::Tiny && last.is_some() {
             return Err(
                 "--job tiny learns every row, so there is no test for --last to keep".into(),
@@ -178,6 +190,8 @@ impl Options {
             model,
             context,
             steps,
+            weights,
+            budget,
             skip,
             last,
         })
@@ -237,6 +251,12 @@ impl Options {
         if let Some(n) = self.steps {
             add("--steps", &n.to_string());
         }
+        if let Some(w) = self.weights {
+            add("--weights", w.dtype().name());
+        }
+        if let Some(b) = self.budget {
+            add("--budget", &size(b));
+        }
         if let Some(dir) = &self.last {
             add("--last", &dir.display().to_string());
         }
@@ -245,6 +265,14 @@ impl Options {
             c += " --skip-bad";
         }
         c
+    }
+}
+
+/// `b` bytes as an option and a program take them, in whole MiB if it is.
+pub fn size(b: u64) -> String {
+    match b % (1 << 20) {
+        0 => format!("{}MiB", b >> 20),
+        _ => b.to_string(),
     }
 }
 
@@ -1436,14 +1464,21 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             context,
             file: "job.frugl".into(),
             sharded: !o.out.join("model.safetensors").exists(),
-            lora: Some(frugl_train::Lora::new(16, targets)),
+            lora: Some(frugl_train::Lora {
+                weights: o.weights,
+                ..frugl_train::Lora::new(16, targets)
+            }),
             tune: frugl_train::Tune::Chat,
         };
         let program = match found.pictures {
             true => frugl_train::hf_image_program,
             false => frugl_train::hf_program,
         };
-        let src = program(&config, &new).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut src = program(&config, &new).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(b) = o.budget {
+            let line = format!("\n  budget    {};", size(b));
+            tune::swap(&mut src, "the program", "\n  budget    none;", &line)?;
+        }
         crate::warn_unseen(&config);
         write_file(&o.out, "job.frugl", &src)?;
         let program = o.out.join("job.frugl").display().to_string();

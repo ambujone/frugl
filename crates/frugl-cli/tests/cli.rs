@@ -13578,6 +13578,52 @@ fn untrained_model(dir: &Path) {
     tiny_chat_model_of(dir, config);
 }
 
+/// `--weights` and `--budget` of a job, which `frugl fit` prints, go in its
+/// program, so that the commands after it need neither.
+#[test]
+fn a_job_keeps_the_weights_and_the_budget() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-budget-{}", std::process::id()));
+    untrained_model(&dir);
+    let args = |budget| {
+        [
+            "--job",
+            "labels",
+            "--model",
+            "model",
+            "--weights",
+            "q4",
+            "--budget",
+            budget,
+            "-o",
+            "ai",
+            "--steps",
+            "2",
+        ]
+    };
+    let rows = two_labels(24);
+    let text = format!("text,label\n{rows}");
+    stdout(new_job(&dir, "a.csv", text.as_bytes(), &args("40MiB")));
+    let program = std::fs::read_to_string(dir.join("ai/job.frugl")).unwrap();
+    for line in ["\n  store     q4 for frozen; ", "\n  budget    40MiB;\n"] {
+        assert!(program.contains(line), "{program}");
+    }
+    let mut train = Command::new(env!("CARGO_BIN_EXE_frugl"));
+    let said = stdout(
+        train
+            .current_dir(&dir)
+            .args(["train", "ai"])
+            .output()
+            .unwrap(),
+    );
+    assert!(said.contains("budget 40.00 MiB: planned "), "{said}");
+    // The command that an error names keeps both.
+    let e = new_job(&dir, "a.csv", text.as_bytes(), &args("40MiB"));
+    let e = String::from_utf8(e.stderr).unwrap();
+    let again = "--steps 2 --weights q4 --budget 40MiB -o ai-2\n";
+    assert!(e.contains(again), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A row that the model cannot read whole gives neither a command that does
 /// not help nor its label to the task. System messages that differ are not
 /// dropped without a word.
