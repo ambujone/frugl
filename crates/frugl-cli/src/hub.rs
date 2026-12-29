@@ -1541,9 +1541,15 @@ mod tests {
         let index = format!(r#"{{"weight_map": {{"x": "{a}", "y": "{b}", "z": "{a}"}}}}"#);
         assert_eq!(shards("o/m", index.as_bytes(), &repo).unwrap(), [a, b]);
         for (bad, why) in [
-            ("../../.bashrc", "is not a .safetensors file next to it"),
-            ("onnx/model.onnx", "is not a .safetensors file next to it"),
-            (drive, "is not a .safetensors file next to it"),
+            (
+                "../../.bashrc",
+                "is not a .safetensors or .gguf file next to it",
+            ),
+            (
+                "onnx/model.onnx",
+                "is not a .safetensors or .gguf file next to it",
+            ),
+            (drive, "is not a .safetensors or .gguf file next to it"),
             ("other.safetensors", "is not a file of the model"),
         ] {
             let index = format!(r#"{{"weight_map": {{"x": "{bad}"}}}}"#);

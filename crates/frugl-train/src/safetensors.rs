@@ -72,6 +72,25 @@ impl TensorInfo {
         }
     }
 
+    /// A tensor of f32 values whose bytes `place` of a file that
+    /// [`SafeTensors::raw`] opens stand for them as `packed` says.
+    pub(crate) fn packed(
+        name: String,
+        shape: Vec<usize>,
+        place: std::ops::Range<u64>,
+        packed: Packed,
+    ) -> TensorInfo {
+        TensorInfo {
+            name,
+            dtype: "F32".into(),
+            shape,
+            file: 0,
+            start: place.start,
+            end: place.end,
+            packed: Some(Box::new(packed)),
+        }
+    }
+
     /// An f32 tensor whose values start at byte `at` of a file that
     /// [`SafeTensors::raw`] opens. Moves `at` to the byte after them, or
     /// gives `None` if no file is that large.
@@ -115,8 +134,12 @@ impl SafeTensors<std::fs::File> {
         SafeTensors::stored(path)?.joined()
     }
 
-    /// The file at `path` with the tensors as its header lists them.
+    /// The file at `path` with the tensors as its header lists them, or as Hugging
+    /// Face names those of a GGUF file.
     pub(crate) fn stored(path: &std::path::Path) -> Result<Self, String> {
+        if path.extension().is_some_and(|e| e == "gguf") {
+            return crate::hf::open_gguf(path);
+        }
         let file = std::fs::File::open(path).map_err(|e| crate::io_message(&e))?;
         let len = file.metadata().map_err(|e| crate::io_message(&e))?.len();
         SafeTensors::header(file, len)
@@ -292,9 +315,11 @@ fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
             Json::Str(f)
                 if f.starts_with('.')
                     || f.contains(['/', '\\', ':'])
-                    || !f.ends_with(".safetensors") =>
+                    || !(f.ends_with(".safetensors") || f.ends_with(".gguf")) =>
             {
-                Err(bad(format!("`{f}` is not a .safetensors file next to it")))
+                Err(bad(format!(
+                    "`{f}` is not a .safetensors or .gguf file next to it"
+                )))
             }
             Json::Str(f) => Ok((name.clone(), f.clone())),
             _ => Err(bad(format!("the file of `{name}` is not a string"))),
@@ -1113,7 +1138,10 @@ mod tests {
             let f = format!("{f}.safetensors");
             let index = format!(r#"{{"weight_map": {{"a": "{f}"}}}}"#);
             let e = index_files(index.as_bytes()).unwrap_err();
-            assert!(e.ends_with("is not a .safetensors file next to it"), "{e}");
+            assert!(
+                e.ends_with("is not a .safetensors or .gguf file next to it"),
+                "{e}"
+            );
         }
         for f in ["", "config.json", "reward.py"] {
             let index = format!(r#"{{"weight_map": {{"a": "{f}"}}}}"#);

@@ -45,7 +45,7 @@
 //! calls `llama`. That one has a score for each token in place of merges.
 
 use super::{Arch, Llama3Rope, gemma3, hf_longest, qwen3_5, read, text_config};
-use crate::json::Json;
+use crate::json::{Json, quote};
 use crate::native::in_parallel;
 use crate::safetensors::{Out, Values, bf16_to_f32, f16_to_f32};
 use crate::tokenizer::{ByteLevel, Pieces, Split, Tokenizer};
@@ -59,9 +59,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 mod blocks;
+mod families;
 mod import;
 mod kept;
-pub use import::import_gguf;
+mod tokenizer;
+pub(crate) use import::{Kept as InGguf, open_gguf, rows as gguf_rows};
+pub use import::{import_gguf, store_as_gguf};
 pub use kept::{Kept, kept};
 
 /// The names and values at the start of a file.
@@ -641,6 +644,7 @@ fn tokenizer_meta(
 // llama.cpp's types of tokens. An unused one is a token that the tokenizer
 // does not have.
 const NORMAL: i32 = 1;
+const UNKNOWN: i32 = 2;
 const CONTROL: i32 = 3;
 const USER: i32 = 4;
 const UNUSED: i32 = 5;
@@ -839,6 +843,7 @@ const DELTA: [(&str, &str); 5] = [
 ];
 
 /// A tensor of the GGUF file and what it is made of.
+#[derive(Clone)]
 struct Want {
     gguf: String,
     shape: Vec<usize>,
@@ -849,6 +854,7 @@ struct Want {
 }
 
 /// A tensor in Hugging Face's file: its name, its shape and what becomes of it.
+#[derive(Clone)]
 struct Piece {
     hf: String,
     shape: Vec<usize>,
@@ -856,18 +862,47 @@ struct Piece {
 }
 
 /// What a tensor has here that it does not have in Hugging Face's file.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 struct Change {
     /// Its rows in another order.
     rows: Option<Order>,
     /// Its columns in another order.
     cols: Option<Order>,
-    /// Another value for each value, and the way back.
-    value: Option<Both>,
+    /// Another value for each value.
+    value: Option<Other>,
+    /// Its rows are the columns here. The number is that of its columns.
+    turned: Option<usize>,
 }
 
-/// A function and its inverse.
-type Both = [fn(f32) -> f32; 2];
+/// Another value for a value, with the way back.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Other {
+    /// `1 + w`, by which some RMSNorms scale.
+    PlusOne,
+    /// `-exp(x)`, computed in f64, whose rounding to f32 is the nearest value.
+    MinusExp,
+}
+
+impl Other {
+    fn there(self, x: f32) -> f32 {
+        match self {
+            Other::PlusOne => x + 1.0,
+            Other::MinusExp => -f64::from(x).exp() as f32,
+        }
+    }
+
+    fn back(self, x: f32) -> f32 {
+        match self {
+            Other::PlusOne => x - 1.0,
+            Other::MinusExp => {
+                let y = (-f64::from(x)).ln() as f32;
+                // Most models are in bf16, so a value of it that gives `x` is the one.
+                let short = bf16_to_f32(to_bf16(y));
+                if self.there(short) == x { short } else { y }
+            }
+        }
+    }
+}
 
 impl Change {
     fn rows(rows: Option<Order>) -> Change {
@@ -877,9 +912,9 @@ impl Change {
         }
     }
 
-    fn value(there: fn(f32) -> f32, back: fn(f32) -> f32) -> Change {
+    fn value(value: Other) -> Change {
         Change {
-            value: Some([there, back]),
+            value: Some(value),
             ..Change::default()
         }
     }
@@ -891,30 +926,42 @@ impl Change {
         if let Some(order) = &self.cols {
             x = order.apply_cols(&x).into();
         }
-        if let Some([f, _]) = self.value {
-            x.to_mut().iter_mut().for_each(|x| *x = f(*x));
+        if let Some(value) = self.value {
+            x.to_mut().iter_mut().for_each(|x| *x = value.there(*x));
+        }
+        if let Some(cols) = self.turned {
+            x = turn(&x, cols).into();
         }
         x
     }
 
     /// The tensor `x` as it is in Hugging Face's file.
     fn undo(&self, mut x: Vec<f32>) -> Vec<f32> {
+        if let Some(cols) = self.turned {
+            x = turn(&x, x.len() / cols);
+        }
         if let Some(order) = &self.rows {
             x = order.inverse().apply(&x);
         }
         if let Some(order) = &self.cols {
             x = order.inverse().apply_cols(&x);
         }
-        if let Some([_, back]) = self.value {
-            x.iter_mut().for_each(|x| *x = back(*x));
+        if let Some(value) = self.value {
+            x.iter_mut().for_each(|x| *x = value.back(*x));
         }
         x
     }
 }
 
+/// The columns of `x`, `cols` in all, one after another.
+fn turn(x: &[f32], cols: usize) -> Vec<f32> {
+    let columns = 0..cols;
+    (columns.flat_map(|c| x.iter().skip(c).step_by(cols).copied())).collect()
+}
+
 /// The rows of a matrix in another order than in Hugging Face's file: for
 /// each one here, which one it is there.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 struct Order(Vec<usize>);
 
 impl Order {
@@ -1105,7 +1152,7 @@ fn wants(c: &Model) -> Vec<Want> {
     };
     let plain = |hf: String, gguf: String, shape: Vec<usize>, heads: Option<usize>| {
         let change = match shape.len() == 1 && plus_one {
-            true => Change::value(|w| w + 1.0, |w| w - 1.0),
+            true => Change::value(Other::PlusOne),
             false => Change::rows(heads.map(|heads| Order::rope(shape[0], heads))),
         };
         one(hf, gguf, shape, change)
@@ -1202,12 +1249,8 @@ fn delta_wants(
             let (shape, change) = match gguf {
                 "ssm_a" => (
                     vec![nv],
-                    // In f64, whose rounding to f32 is the nearest value.
                     Change {
-                        value: Some([
-                            |x| -f64::from(x).exp() as f32,
-                            |x| (-f64::from(x)).ln() as f32,
-                        ]),
+                        value: Some(Other::MinusExp),
                         ..Change::rows(heads(0, 1))
                     },
                 ),
@@ -1773,7 +1816,7 @@ fn padded(n: usize) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::safetensors::SafeTensors;
 
@@ -2542,14 +2585,8 @@ mod tests {
         );
         list.pop();
         write_gguf(&path, &dir, &hf_tensors(&list), Weights::Bf16, None).unwrap();
-        // The tokenizer here splits text as SmolLM's does.
         let back = dir.join("back");
         std::fs::create_dir(&back).unwrap();
-        let e = import_gguf(&path, &back).unwrap_err();
-        assert!(
-            e.ends_with("splits text as `smollm`, and frugl reads that of `qwen35`"),
-            "{e}"
-        );
         let split = format!(
             r#"{{"type": "Split", "pattern": {{"Regex": {}}}, "behavior": "Isolated"}}"#,
             crate::json::quote(crate::tokenizer::QWEN35_PATTERN)
@@ -2667,29 +2704,33 @@ mod tests {
         write(&mut file, &f.meta, &old).unwrap();
         for from in [&old_path, &path] {
             import_gguf(from, &back).unwrap();
-            let mut st = SafeTensors::open(&back.join("model.safetensors")).unwrap();
+            let mut st =
+                SafeTensors::open_index(&back.join("model.safetensors.index.json")).unwrap();
             for (name, shape, x) in &list {
                 let t = st.get(name).unwrap().clone();
-                assert_eq!((&t.shape, &t.dtype[..]), (shape, "BF16"), "{name}");
+                assert_eq!(&t.shape, shape, "{name}");
                 assert_eq!(&st.read(&t).unwrap(), x, "{name}");
             }
             let again = dir.join("again.gguf");
             write_gguf(&again, &back, &hf_tensors(&list), Weights::Bf16, None).unwrap();
             assert!(std::fs::read(&again).unwrap() == bytes);
+            // The same file again changes nothing, and a folder of another model stays.
+            import_gguf(from, &back).unwrap();
+            std::fs::write(back.join("config.json"), "{}").unwrap();
             let e = import_gguf(from, &back).unwrap_err();
-            assert!(e.contains("model.safetensors is there already"), "{e}");
+            assert!(e.contains("config.json is there already"), "{e}");
+            assert_eq!(std::fs::read(back.join("config.json")).unwrap(), b"{}");
             std::fs::remove_dir_all(&back).unwrap();
             std::fs::create_dir(&back).unwrap();
         }
-        // What bf16 does not hold stays f32, also in a small value.
+        // A file in f16 gives the values that f16 holds.
         let mut fine = list.clone();
         fine[4].2[5] = 4e-4 + 1e-7;
         let of_f16 = dir.join("f16.gguf");
         write_gguf(&of_f16, &dir, &hf_tensors(&fine), Weights::F16, None).unwrap();
         import_gguf(&of_f16, &back).unwrap();
-        let mut st = SafeTensors::open(&back.join("model.safetensors")).unwrap();
+        let mut st = SafeTensors::open_index(&back.join("model.safetensors.index.json")).unwrap();
         let t = st.get(&fine[4].0).unwrap().clone();
-        assert_eq!(t.dtype, "F32");
         let want = f16_to_f32(to_f16(fine[4].2[5]));
         assert_eq!(st.read(&t).unwrap()[5], want);
         std::fs::remove_dir_all(&back).unwrap();

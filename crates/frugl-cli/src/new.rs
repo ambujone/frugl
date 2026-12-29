@@ -158,7 +158,22 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         true => frugl_train::hf_image_program,
         false => frugl_train::hf_program,
     };
-    let mut src = write(&config, &o).map_err(|e| format!("{path}: {e}"))?;
+    let mut write = |weights: Option<_>| {
+        if let (Some(l), Some(w)) = (&mut o.lora, weights) {
+            l.weights = w;
+        }
+        write(&config, &o).map_err(|e| format!("{path}: {e}"))
+    };
+    let mut src = match unpacked.is_some() && lora.is_some() && weights.is_none() {
+        true => {
+            let q4 = write(Some(Some(frugl_train::Weights::Q4)))?;
+            match frugl_train::store_as_gguf(&q4, dir)? {
+                Some(src) => src,
+                None => write(Some(None))?,
+            }
+        }
+        false => write(None)?,
+    };
     if whole {
         train_in_bf16(&mut src).map_err(|e| format!("{path}: {e}"))?;
     }
