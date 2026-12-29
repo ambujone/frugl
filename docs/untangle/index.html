@@ -96,7 +96,7 @@
   <summary>How it works</summary>
   <div id="aboutSolve">
   <p>Quantum programs contain many tangles like this. Each strand of light is a qubit. A move is a CNOT gate. It mixes one qubit into another that is joined to it on the chip. Eight qubits have 5.3 x 10<sup>18</sup> positions.</p>
-  <p>The AI learned from random tangles alone. Here it guides a search that keeps up to 1,024 positions at each step. The page replays every answer gate by gate before it shows it.</p>
+  <p><a href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">Get this AI on Hugging Face</a>. It learned from random tangles alone, in about an hour on one processor core. Here it guides a search that keeps up to 1,024 positions at each step. The page replays every answer gate by gate before it shows it.</p>
   <p>The method is from FrugalCube, <a href="https://arxiv.org/abs/2612.07292">arXiv 2612.07292</a>. <a href="https://github.com/ambujone/frugl/tree/main/examples/circuits">Train your own AI for this</a> with frugl.</p>
   <div id="list" hidden>
     <p>The circuit of this tangle, in the order the gates run:</p>
@@ -106,7 +106,7 @@
   </div>
   <div id="aboutRace" hidden>
     <p>The 40 races use four of IBM's 8-qubit layouts. The tangles are matrices 1 to 10 of the 200 test matrices of FrugalCube for each layout. None was picked by its result.</p>
-    <p>Both answers of a race are circuits made before. IBM's side is the shortest of 10,000 tries of IBM's own AI models in qiskit-ibm-transpiler 0.18.0. The other side comes from four models trained with frugl, one for each layout. They searched wider than Solve does and Solve runs another model.</p>
+    <p>Both answers of a race are circuits made before. IBM's side is the shortest of 10,000 tries of the <a href="https://huggingface.co/Qiskit/ai-transpiler_linear-functions">Qiskit AI transpiler models for linear functions</a>. IBM put them on Hugging Face in December 2025 and trained them on NVIDIA A100 GPUs. They ran in qiskit-ibm-transpiler 0.18.0. The other side comes from four models trained with frugl, one for each layout, on one processor core. They searched wider than Solve does and Solve runs <a href="https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl">another model</a>.</p>
     <p>The 1.9 MB AI needs fewer moves in 33 races, the same in 5 and more in 2. The race in the film was chosen. The method is from FrugalCube, <a href="https://arxiv.org/abs/2612.07292">arXiv 2612.07292</a>.</p>
   </div>
 </details>
