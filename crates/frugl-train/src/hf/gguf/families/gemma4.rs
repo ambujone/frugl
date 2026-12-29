@@ -1,5 +1,5 @@
-//! Gemma 4 without experts: 12B and 31B, and E2B and E4B, whose layers have an
-//! input of their own.
+//! Gemma 4: 12B and 31B, 26B, which has experts next to its MLP, and E2B and E4B,
+//! whose layers have an input of their own.
 
 use super::*;
 
@@ -17,14 +17,6 @@ fn one_of(key: &str, list: &[u64], of: impl Fn(usize) -> bool) -> Result<u64, St
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
-    if f.has("expert_count") && h.count("gemma4.expert_count")? > 0 {
-        return Err(
-            "`gemma4.expert_count` is above 0, and frugl does not read a Gemma 4 with experts \
-             from a GGUF file yet. Give frugl new the model's id on Hugging Face in place of the \
-             file"
-                .into(),
-        );
-    }
     f.plain_rope()?;
     let layers = f.layers()?;
     let window = f.windows(layers)?;
@@ -95,6 +87,10 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
         true => h.count("gemma4.embedding_length_per_layer_input")?,
         false => 0,
     };
+    let experts = match f.has("expert_count") {
+        true => h.count("gemma4.expert_count")?,
+        false => 0,
+    };
     let types: Vec<String> = (window.iter())
         .map(|w| match w {
             true => quote("sliding_attention"),
@@ -137,12 +133,21 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
             ),
         ),
     ]);
+    if experts > 0 {
+        let inside = f.n("expert_feed_forward_length")?;
+        c.extend([
+            ("enable_moe_block", true.to_string()),
+            ("num_experts", experts.to_string()),
+            ("top_k_experts", f.n("expert_used_count")?.to_string()),
+            ("moe_intermediate_size", inside.to_string()),
+        ]);
+    }
     if joined {
         c.push(("num_global_key_value_heads", full_kv.to_string()));
     }
     Ok(Family {
         config: object(&c),
-        wants: wants(h, layers, own, side > 0)?,
+        wants: wants(h, layers, own, side > 0, experts > 0)?,
     })
 }
 
@@ -175,7 +180,34 @@ const SIDE: [(&str, &str); 3] = [
     ("post_norm.weight", "post_per_layer_input_norm.weight"),
 ];
 
-fn wants(h: &Head, layers: u64, own: usize, side: bool) -> Result<Vec<Want>, String> {
+/// Those of the experts and of their router.
+const EXPERTS: [(&str, &str); 8] = [
+    (
+        "post_ffw_norm_1.weight",
+        "post_feedforward_layernorm_1.weight",
+    ),
+    (
+        "pre_ffw_norm_2.weight",
+        "pre_feedforward_layernorm_2.weight",
+    ),
+    (
+        "post_ffw_norm_2.weight",
+        "post_feedforward_layernorm_2.weight",
+    ),
+    ("ffn_gate_inp.scale", "router.scale"),
+    ("ffn_gate_inp.weight", "router.proj.weight"),
+    ("ffn_down_exps.scale", "router.per_expert_scale"),
+    ("ffn_gate_up_exps.weight", "experts.gate_up_proj"),
+    ("ffn_down_exps.weight", "experts.down_proj"),
+];
+
+fn wants(
+    h: &Head,
+    layers: u64,
+    own: usize,
+    side: bool,
+    experts: bool,
+) -> Result<Vec<Want>, String> {
     let mut all: Vec<(String, String)> = Vec::new();
     let mut whole = |gguf: &str, hf: &str| all.push((gguf.into(), hf.into()));
     whole("token_embd.weight", "model.embed_tokens.weight");
@@ -193,8 +225,9 @@ fn wants(h: &Head, layers: u64, own: usize, side: bool) -> Result<Vec<Want>, Str
         whole("output.weight", "lm_head.weight");
     }
     let side = if side { &SIDE[..] } else { &[] };
+    let experts = if experts { &EXPERTS[..] } else { &[] };
     for l in 0..layers as usize {
-        for (gguf, hf) in LAYER.iter().chain(side) {
+        for (gguf, hf) in LAYER.iter().chain(side).chain(experts) {
             let name = format!("blk.{l}.{gguf}");
             let may_miss = *gguf == "attn_v.weight" || (l >= own && gguf.starts_with("attn_k"));
             if !may_miss || h.tensors.contains_key(&name) {
@@ -215,13 +248,13 @@ mod tests {
     /// The program and the config of a small Gemma 4 with layers of the kinds
     /// `window`, of which the last `shared` read the keys of earlier ones. With
     /// `side` they have an input of their own, else the keys are the values with
-    /// full attention.
-    fn small(window: &[bool], shared: usize, side: usize) -> (String, Json) {
+    /// full attention. With `experts` there are 4 of them next to each MLP.
+    fn small(window: &[bool], shared: usize, side: usize, experts: bool) -> (String, Json) {
         let layers = window.len();
         let kv = |w: bool| if w || side > 0 { 2 } else { 1 };
         let n = |n: usize| Value::U32(n as u32);
         let f = Value::F32;
-        let meta = vec![
+        let mut meta = vec![
             ("block_count", n(layers)),
             ("context_length", n(64)),
             ("embedding_length", n(32)),
@@ -247,6 +280,13 @@ mod tests {
                 Value::Bools(window.to_vec()),
             ),
         ];
+        if experts {
+            meta.extend([
+                ("expert_count", n(4)),
+                ("expert_used_count", n(2)),
+                ("expert_feed_forward_length", n(16)),
+            ]);
+        }
         let mut all = vec![
             ("token_embd.weight".to_string(), vec![4, 32]),
             ("output_norm.weight".into(), vec![32]),
@@ -288,6 +328,16 @@ mod tests {
                 own.push(("proj", vec![32, side]));
                 own.push(("post_norm", vec![32]));
             }
+            if experts {
+                own.push(("post_ffw_norm_1", vec![32]));
+                own.push(("pre_ffw_norm_2", vec![32]));
+                own.push(("post_ffw_norm_2", vec![32]));
+                own.push(("ffn_gate_inp", vec![4, 32]));
+                own.push(("ffn_gate_up_exps", vec![4, 32, 32]));
+                own.push(("ffn_down_exps", vec![4, 32, 16]));
+                all.push((format!("blk.{l}.ffn_gate_inp.scale"), vec![32]));
+                all.push((format!("blk.{l}.ffn_down_exps.scale"), vec![4]));
+            }
             all.extend((own.into_iter()).map(|(n, s)| (format!("blk.{l}.{n}.weight"), s)));
         }
         reads("gemma4", "gemma4", meta, &all)
@@ -295,7 +345,7 @@ mod tests {
 
     #[test]
     fn an_e4b_keeps_its_shared_keys_and_the_input_of_each_layer() {
-        let (src, config) = small(&[true, false, true, false], 2, 32);
+        let (src, config) = small(&[true, false, true, false], 2, 32, false);
         assert!(src.contains("ple_w"), "{src}");
         let n = |key: &str| config.get(key).and_then(Json::as_f64);
         assert_eq!(n("num_kv_shared_layers"), Some(2.0));
@@ -308,7 +358,7 @@ mod tests {
 
     #[test]
     fn a_31b_keeps_the_heads_of_each_kind_of_layer() {
-        let (_, config) = small(&[true, true, false], 0, 0);
+        let (_, config) = small(&[true, true, false], 0, 0, false);
         let n = |key: &str| config.get(key).and_then(Json::as_f64);
         assert_eq!(n("num_key_value_heads"), Some(2.0));
         assert_eq!(n("num_global_key_value_heads"), Some(1.0));
@@ -317,5 +367,12 @@ mod tests {
         let full = rope.get("full_attention").unwrap();
         let part = full.get("partial_rotary_factor").and_then(Json::as_f64);
         assert_eq!(part, Some(0.25));
+    }
+
+    #[test]
+    fn a_26b_keeps_its_experts() {
+        let (src, config) = small(&[true, false], 0, 0, true);
+        assert!(src.contains("const E = 4;"), "{src}");
+        assert_eq!(config.get("top_k_experts").and_then(Json::as_u64), Some(2));
     }
 }
