@@ -6,6 +6,7 @@ use super::*;
 
 mod gemma3;
 mod gemma4;
+mod inkling2_loop;
 mod lfm3;
 mod llama;
 mod minicpm5_moe;
@@ -29,9 +30,10 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 13] = [
+const FAMILIES: [(&str, Reader); 14] = [
     ("gemma3", gemma3::read),
     ("gemma4", gemma4::read),
+    ("inkling2_loop", inkling2_loop::read),
     ("lfm3", lfm3::read),
     ("llama", llama::read),
     ("minicpm5_moe", minicpm5_moe::read),
@@ -256,6 +258,24 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// As [`Fields::each`] for true and false. The file has to have the list.
+    fn flags(&self, key: &str, layers: usize) -> Result<Vec<bool>, String> {
+        let list = self.h.list(&self.key(key))?;
+        (list.iter().take(layers))
+            .map(|b| match b {
+                Json::Bool(b) => Some(*b),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|l| l.len() == layers)
+            .ok_or_else(|| {
+                format!(
+                    "`{}` does not have true or false for each layer",
+                    self.key(key)
+                )
+            })
+    }
+
     /// The product of sizes of the metadata.
     fn size(&self, sizes: &[u64]) -> Result<usize, String> {
         let n = sizes.iter().try_fold(1u64, |n, &m| n.checked_mul(m));
@@ -364,6 +384,23 @@ impl<'a> Fields<'a> {
         }
         Ok(fields)
     }
+}
+
+/// The `config.json` of the model `arch` of the kind `kind`, whose text model
+/// `text` describes.
+fn around(arch: &str, kind: &str, mut text: Vec<(&str, String)>) -> String {
+    text.retain(|f| f.0 != "architectures");
+    object(&[
+        ("architectures", format!("[{}]", quote(arch))),
+        ("model_type", quote(kind)),
+        ("text_config", object(&text)),
+    ])
+}
+
+/// `list` as JSON.
+fn array<T: ToString>(list: impl IntoIterator<Item = T>) -> String {
+    let list: Vec<String> = list.into_iter().map(|x| x.to_string()).collect();
+    format!("[{}]", list.join(", "))
 }
 
 /// The JSON object with `fields`.
