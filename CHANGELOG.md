@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Write your own mixture-of-experts model and train it on your laptop: [examples/new-design](examples/new-design/README.md) is one file of 221 lines with sliding window and global attention, 16 experts, attention residuals and a head that guesses the character after next. On Shakespeare it reached a held-out loss of 1.588 after 2,000 steps, where a GPT of the same size reached 1.761 to 1.771.
+- Teach a chess AI your own games and play against it in your browser: `python3 examples/chess/chess.py me games.pgn YOUR_NAME`. For ten Lichess players it learned 500 games of each and then guessed 77% of their first five moves in newer games, up from 55%. The [example](examples/chess/README.md) also teaches a small one from nothing.
 - Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
 - Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
 - Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.
