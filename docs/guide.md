@@ -5299,6 +5299,20 @@ and 0.3% higher. The plan and `--budget` count the extra memory. A weight or a
 forward value above 65504 stops the step with an error before the model
 changes.
 
+With `--matmul f16` on a CUDA GPU attention also skips what a mask hides, such as
+the tokens of another text in the same row:
+
+```frugl
+let y = softmax(where(may_see, q @ k.T * (1.0 / sqrt(D)), -1e39)) @ v;
+```
+
+frugl cuts the scores in tiles of 64 by 64, computes the tiles where the mask leaves a
+pair and stores none of them. It does so for attention without dropout on its weights
+that has several heads of at most 64 values each, where the numbers of queries and of
+keys are multiples of 64. `frugl plan` with the same options shows the memory. A model with
+4 heads that trains on rows of 11,264 tokens, whose masks leave 7% of the tiles, peaked at
+3,309 MiB on a Tesla T4. The scores of one of its blocks alone would take 3.8 GiB.
+
 ### Several GPUs
 
 [Train an LLM on two GPUs](train-on-two-gpus.md) has the commands. This is every detail.
