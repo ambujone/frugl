@@ -1,0 +1,109 @@
+// The recipe that AI agents wrote from baseline.frugl in four sessions of
+// 7 to 8 sealed runs each. It reaches the baseline's 1000-step loss in 650
+// steps. What changed:
+// - the model: RMSNorm without biases, rotary positions, a norm and a learned
+//   gain of the queries and the keys, ReLU squared, value embeddings in
+//   layers 1 and 3, output projections and an untied head that start at zero,
+//   a learned mix of the first embedding into each layer and a logit soft cap
+// - a causal convolution of each channel over the last 3 characters before
+//   attention and before the MLP of each layer, as the Canon layers of
+//   Allen-Zhu (Physics of Language Models, part 4.1)
+// - the optimizer: Cautious AdamW (Liang et al. 2024), 3x the rate for the
+//   embeddings, a warmup of 30 steps, the rate flat and then a 1 - sqrt
+//   cooldown to 0 over the last 345 steps
+const V = 65;  const Vp = 80;
+const C = 256; const L = 4;    const NH = 4;    const HS = C / NH;
+const B = 16;  const T = 128;
+const STEPS = 650;  const WARMUP = 30;  const DECAY = 345;
+
+model GPT {
+  param wte:     f32[Vp, C]      = normal(0.02);
+  param lm_head: f32[Vp, C]      = zeros;
+  param ln1_w:   f32[L, C]       = ones;
+  param qkv_w:   f32[L, 3*C, C]  = normal(0.02);
+  param attn_w:  f32[L, C, C]    = zeros;
+  param ln2_w:   f32[L, C]       = ones;
+  param fc_w:    f32[L, 4*C, C]  = normal(0.02);
+  param proj_w:  f32[L, C, 4*C]  = zeros;
+  param lnf_w:   f32[C]          = ones;
+  param lnca:    f32[L, 3, C]    = zeros;
+  param lncm:    f32[L, 3, C]    = zeros;
+  param lnq_w:   f32[L, HS]      = ones;
+  param ve:      f32[2, Vp, C]   = normal(0.02);
+  param lnr:     f32[L]          = ones;
+  param lnx:     f32[L]          = zeros;
+}
+
+fn rms[..N, D](x: f32[..N, D]) -> f32[..N, D] {
+  return x * rsqrt(mean(x * x, -1, keep) + 1e-6);
+}
+
+fn canon(h: f32[B, T, C], a: f32[3, C]) -> f32[B, T, C] {
+  return h + shift(h, 1, axis = 1) * a[0] + shift(h, 2, axis = 1) * a[1] + shift(h, 3, axis = 1) * a[2];
+}
+
+fn rope(x: f32[B, T, NH, HS], c: f32[T, 1, HS / 2], s: f32[T, 1, HS / 2]) -> f32[B, T, NH, HS] {
+  let x1 = x[:, :, :, :HS / 2];
+  let x2 = x[:, :, :, HS / 2:];
+  return concat(x1 * c + x2 * s, x1 * -s + x2 * c, axis = 3);
+}
+
+fn attention(qkv: f32[B, T, 3*C], vex: f32[B, T, C], g: f32[HS], c: f32[T, 1, HS / 2], s: f32[T, 1, HS / 2]) -> f32[B, T, C] {
+  let q = (rms(rope(qkv[:, :, 0:C].reshape(B, T, NH, HS), c, s)) * g).permute(0, 2, 1, 3);
+  let k = rms(rope(qkv[:, :, C:2*C].reshape(B, T, NH, HS), c, s)).permute(0, 2, 1, 3);
+  let v = (qkv[:, :, 2*C:3*C] + vex).reshape(B, T, NH, HS).permute(0, 2, 1, 3);
+  let p = softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1);
+  return (p @ v).permute(0, 2, 1, 3).reshape(B, T, C);
+}
+
+fn forward(m: GPT, idx: i32[B, T]) -> f32[B, T, Vp] {
+  let freqs = reshape(arange(T), T, 1) / 10000.0 ** (2.0 * arange(HS / 2) / HS);
+  let c = reshape(cos(freqs), T, 1, HS / 2);
+  let s = reshape(sin(freqs), T, 1, HS / 2);
+  let x0 = m.wte[idx];
+  var x = x0;
+  for l in 0..L {
+    x = m.lnr[l] * x + m.lnx[l] * x0;
+    let h = canon(norm(x, m.ln1_w[l]), m.lnca[l]);
+    var vex = zeros(B, T, C);
+    if l % 2 == 1 {
+      vex = m.ve[floor(l / 2)][idx];
+    }
+    x = x + linear(attention(linear(h, m.qkv_w[l]), vex, m.lnq_w[l], c, s), m.attn_w[l]);
+    let h = canon(norm(x, m.ln2_w[l]), m.lncm[l]);
+    let u = max(linear(h, m.fc_w[l]), 0.0);
+    x = x + linear(u * u, m.proj_w[l]);
+  }
+  return 15.0 * tanh(linear(norm(x, m.lnf_w), m.lm_head) / 15.0);
+}
+
+fn rate(t: f32) -> f32 {
+  return where(t <= WARMUP, t / WARMUP, 1.0 - sqrt(max(t - (STEPS - DECAY), 0.0) / (DECAY + 1.0)));
+}
+
+// Cautious AdamW (Liang et al. 2024): drop the parts of the update whose
+// sign disagrees with the gradient, then rescale by the kept fraction.
+optimizer AdamW(lr: f32, b1: f32 = 0.9, b2: f32 = 0.99, eps: f32 = 1e-8, wd: f32 = 0.0) {
+  state m = zeros;
+  state v = zeros;
+  step[..S](p: f32[..S], g, t) {
+    m = b1 * m + (1.0 - b1) * g;
+    v = b2 * v + (1.0 - b2) * g * g;
+    let mh = m / (1.0 - b1 ** t);
+    let vh = v / (1.0 - b2 ** t);
+    let mask = where(m * g > 0.0, 1.0, 0.0);
+    let u = mask * (mh / (sqrt(vh) + eps)) / max(mean(mask), 1e-3);
+    p = p - lr * (u + wd * p);
+  }
+}
+
+train shakespeare {
+  model     GPT;
+  data      train = tokens("train.txt", B, T),
+            val   = tokens("val.txt", B, T);
+  loss      mean(cross_entropy(forward(model, batch.idx), batch.tgt, classes = V));
+  optimizer AdamW(lr = 2e-3 * rate(batch.step), wd = 0.1) with wd = 0 for ln* with lr = 6e-3 * rate(batch.step) for wte, ve;
+  steps     STEPS;
+  eval      every 25 on val batches 16;
+  budget    255 MiB;
+}
