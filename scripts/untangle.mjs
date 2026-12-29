@@ -1,7 +1,7 @@
 // Plays docs/untangle in headless Chromium and fails on what a visitor must never see.
 //
 //   python3 scripts/untangle.py WEIGHTS           # makes the model of the page
-//   node scripts/untangle.mjs                     # needs Playwright
+//   node scripts/untangle.mjs                     # needs Playwright. CHANNEL=chrome takes the Chrome you have
 //
 // The marks, written down before the page had a look:
 export const MARKS = {
@@ -11,6 +11,7 @@ export const MARKS = {
 };
 // The page at phone and laptop size has to tangle, solve and replay the gates. A wrong answer, text
 // that runs out of the screen, an error in the console or a request to another server fails.
+// The story of the page runs by itself from the size of the problem to the two buttons at its end.
 // Two of three people who know nothing of it say after one minute what the AI did and why fewer moves matter.
 
 import { readFileSync, existsSync, statSync, readdirSync } from "node:fs";
@@ -29,8 +30,8 @@ const server = createServer((request, reply) => {
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const home = `http://127.0.0.1:${server.address().port}`, url = `${home}/untangle/`;
-const browser = await chromium.launch();
-const failed = [];
+const browser = await chromium.launch({ channel: process.env.CHANNEL });
+const failed = [], CLEAN = [128, 64, 32, 16, 8, 4, 2, 1];
 const must = (ok, what) => { console.log(`${ok ? "ok    " : "FAILED"} ${what}`); if (!ok) failed.push(what); };
 
 // The search alone, in the worker of the page.
@@ -67,22 +68,7 @@ async function visit(name, viewport, phone) {
   const seen = (id) => page.waitForSelector(`#${id}:not([hidden])`, { timeout: 30000 });
   const text = (id) => page.textContent(`#${id}`);
   const { moves, pairs } = JSON.parse(readFileSync(join(docs, "untangle/model/layout.json")));
-  const inside = async (when) => {
-    const out = await page.evaluate(() => {
-      const bad = [];
-      if (document.documentElement.scrollWidth > innerWidth) bad.push("the page is wider than the screen");
-      for (const e of document.querySelectorAll("h1, h2, p, button, .count, summary, pre")) {
-        if (e.closest("#qubits") || !e.checkVisibility() || !e.textContent.trim()) continue;
-        const range = document.createRange(); range.selectNodeContents(e);
-        for (const b of [e.getBoundingClientRect(), ...range.getClientRects()])
-          if (b.width && (b.left < 0 || b.right > innerWidth + 0.5)) { bad.push(e.textContent.trim().slice(0, 40)); break; }
-        // What a visitor needs is there without scrolling.
-        if (e.closest("#stage") && e.getBoundingClientRect().bottom > innerHeight + 0.5) bad.push(`below the screen: ${e.textContent.trim().slice(0, 40)}`);
-      }
-      return bad;
-    });
-    must(!out.length, `${name}, ${when}: all text is on the screen${out.length ? `, but not: ${out.join(" | ")}` : ""}`);
-  };
+  const inside = (when) => onScreen(page, `${name}, ${when}`);
   const answer = async () => {
     await page.waitForFunction(() => /untangled/.test(document.getElementById("line").textContent), null, { timeout: 30000 });
     await seen("send");
@@ -101,7 +87,7 @@ async function visit(name, viewport, phone) {
   await page.goto(url);
   await page.waitForFunction(() => document.getElementById("line").textContent);
   await inside("at the start");
-  await page.click("#tangle"); await seen("solve");
+  await page.click("#steps button:last-child"); await page.click("#tangle"); await seen("solve");
   must((await text("count")) === "120", `${name}: the button makes 120 moves`);
   await inside("tangled");
   await page.click("#solve");
@@ -130,7 +116,7 @@ async function visit(name, viewport, phone) {
   must(/by hand in 3 moves. The number to beat was 9/.test(await text("line")), `${name}: taps untangle it: ${await text("line")}`);
 
   // The race.
-  await page.click("#watch"); await seen("back");
+  await page.click("#watch"); await seen("race");
   await inside("before a race"); await page.waitForTimeout(4000); await inside("a race");
   await seen("again");
   const { puzzles } = JSON.parse(readFileSync(join(docs, "untangle/race.json")));
@@ -146,6 +132,60 @@ async function visit(name, viewport, phone) {
   await seen("solve"); await page.click("#solve");
   must((await answer()).target <= 3 && await page.isHidden("#race"), `${name}: the AI needs no more than the 3 moves of a small puzzle`);
   must(!wrong.length, `${name}: no error and no request to another server${wrong.length ? `, but ${wrong.join(" | ")}` : ""}`);
+  await context.close();
+}
+
+// All text is on the screen, and what a visitor needs is there without scrolling. The smallest phone may scroll for more than its buttons.
+async function onScreen(page, when) {
+  const out = await page.evaluate(() => {
+    const bad = [];
+    if (document.documentElement.scrollWidth > innerWidth) bad.push("the page is wider than the screen");
+    for (const e of document.querySelectorAll("h1, h2, p, button, .button, .count, td, summary")) {
+      if (e.closest("#qubits, #said") || !e.checkVisibility() || !e.textContent.trim()) continue;
+      const range = document.createRange(); range.selectNodeContents(e);
+      for (const b of [e.getBoundingClientRect(), ...range.getClientRects()])
+        if (b.width && (b.left < 0 || b.right > innerWidth + 0.5)) { bad.push(e.textContent.trim().slice(0, 40)); break; }
+      if (e.closest("#stage") && innerHeight > 600 && e.getBoundingClientRect().bottom > innerHeight + 0.5) bad.push(`below the screen: ${e.textContent.trim().slice(0, 40)}`);
+    }
+    return bad;
+  });
+  must(!out.length, `${when}: all text is on the screen${out.length ? `, but not: ${out.join(" | ")}` : ""}`);
+}
+
+// The story by itself, or part by part with the Next button where the visitor asks for less motion.
+async function story(width, height, calm) {
+  const context = await browser.newContext({ viewport: { width, height }, isMobile: width < 700, hasTouch: width < 700, reducedMotion: calm ? "reduce" : "no-preference" });
+  const page = await context.newPage(), wrong = [], size = `story at ${width} x ${height}${calm ? " with less motion" : ""}`;
+  watch(page, wrong);
+  const big = (text) => page.waitForFunction((text) => new RegExp(text).test(document.getElementById("big").textContent), text, { timeout: 40000 });
+  const next = () => calm && page.click("#next"), line = () => page.textContent("#line");
+  await page.goto(url);
+  const ways = CLEAN.reduce((all, _, i) => all * BigInt(256 - 2 ** i), 1n), years = Number(ways) / 1e6 / (365.25 * 86400);
+  if (!calm) {
+    const start = await page.textContent("#big"); await page.waitForTimeout(1000);
+    must(await page.textContent("#big") !== start, `${size}: the first screen moves within a second`);
+    await page.click("#pause"); const held = await page.textContent("#big"); await page.waitForTimeout(500);
+    must(await page.textContent("#big") === held, `${size}: Pause holds it`);
+    await page.click("#pause");
+  }
+  await big(`^${ways.toLocaleString("en")}$`); await onScreen(page, `${size}, the number`);
+  await next(); await big(`^${(Math.round(years / 1e4) * 1e4).toLocaleString("en")} years$`); await onScreen(page, `${size}, ${Math.round(years)} years`);
+  await next(); await big("adds errors"); await onScreen(page, `${size}, why`);
+  await next(); await big("seconds$");
+  must(/ [\d,]{4,} of them.*Live in your browser/.test(await line()), `${size}: ${await page.textContent("#big")}. ${await line()}`);
+  await onScreen(page, `${size}, the AI`);
+  await big("^Untangled in \\d+ moves$"); await onScreen(page, `${size}, untangled`);
+  await next(); await big("^Who needs"); await onScreen(page, `${size}, the race`);
+  must(/made before/.test(await page.textContent("#why")), `${size}: the race says that its answers were made before`);
+  await big("moves against"); await onScreen(page, `${size}, the end of the race`);
+  must(/33 of 40 races on four of IBM's 8-qubit layouts\. The same in 5, more in 2/.test(await line()) && await page.isVisible("#models"), `${size}: ${await line()}`);
+  must(await page.evaluate(() => document.getElementById("next").getBoundingClientRect().bottom <= innerHeight), `${size}: the way on is in reach`);
+  await next(); await big("hard problem"); await onScreen(page, `${size}, the last screen`);
+  const text = readFileSync(join(docs, "../examples/circuits/circuits.frugl"), "utf8");
+  must((await page.textContent("#program")).trim() === text.trim() && (await line()).includes(`${text.trim().split("\n").length} lines`), `${size}: the program is the one of examples/circuits. ${await line()}`);
+  const links = await page.$$eval("#links a", (all) => all.filter((a) => { const b = a.getBoundingClientRect(); return a.checkVisibility() && b.bottom <= innerHeight; }).map((a) => a.href));
+  must(links.join() === "https://github.com/ambujone/frugl/tree/main/examples/circuits,https://huggingface.co/ambuj1/cnot-circuits-8-qubits-frugl", `${size}: it ends with two buttons in reach`);
+  must(!wrong.length, `${size}: no error and no request to another server${wrong.length ? `, but ${wrong.join(" | ")}` : ""}`);
   await context.close();
 }
 
@@ -211,7 +251,7 @@ async function small(width, height) {
   await page.goto(`${url}#${puzzle}-12`); await page.waitForSelector("#solve:not([hidden])"); await reach("a puzzle from a friend");
   await page.click("#solve"); await page.waitForSelector("#send:not([hidden])", { timeout: 30000 }); await reach("solved");
   must(page.url().endsWith(`${puzzle}-12`) && await page.textContent("#try") === "Try to beat 12", `${size}: the lower number of a friend stays`);
-  await page.evaluate(() => { location.hash = ""; }); await page.waitForFunction(() => document.getElementById("line").textContent === "Your turn. Tangle it.");
+  await page.evaluate(() => { location.hash = ""; }); await page.waitForFunction(() => /^ways/.test(document.getElementById("line").textContent)); await page.click("#steps button:last-child");
   for (const q of [0, 1]) await tapQubit(page, q, false);
   await page.waitForFunction(() => document.getElementById("count").textContent);
   must(await page.textContent("#count") === "1", `${size}: without the link the chip is clean`);
@@ -223,7 +263,7 @@ async function small(width, height) {
 async function offline() {
   const page = await browser.newPage(), solved = () => page.waitForFunction(() => /did not answer|untangles/.test(document.getElementById("line").textContent), null, { timeout: 30000 });
   await page.route("**/guide.wasm", (r) => r.abort());
-  await page.goto(url); await page.waitForSelector("#watch:not([hidden])");
+  await page.goto(url); await page.click("#steps button:last-child"); await page.waitForSelector("#watch:not([hidden])");
   for (const q of [0, 1]) await tapQubit(page, q, false);
   await page.click("#solve"); await solved();
   const why = await page.textContent("#why");
@@ -243,7 +283,8 @@ const bytes = weight(join(docs, "untangle"));
 must(bytes <= MARKS.bytes, `the page with its model: ${bytes} bytes`);
 const [, , a, b] = await Promise.all([
   visit("phone", { width: 390, height: 844 }, true), visit("laptop", { width: 1366, height: 768 }, false),
-  film({ width: 1080, height: 1350 }), film({ width: 1920, height: 1080 }), offline(), small(320, 568), small(844, 390)]);
+  film({ width: 1080, height: 1350 }), film({ width: 1920, height: 1080 }), offline(), small(320, 568), small(844, 390),
+  story(390, 844), story(1200, 628), story(390, 664), story(320, 568, true), story(844, 390, true), story(1440, 900, true)]);
 must(Math.abs(a - b) < 100, `the film has the same timing: ${(a / 1000).toFixed(2)} s and ${(b / 1000).toFixed(2)} s between the two ends`);
 
 await browser.close();
