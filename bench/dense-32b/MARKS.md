@@ -112,3 +112,19 @@ are right and the mark of 0.25 is open only for the kernels of the GPU.
 
 A T4 can tell the time of a step without the weights of the model. So the script times 3 steps
 with weights of zero before the download. The mark is the same 17.2 s and a miss ends the run.
+
+### The result, measured on 2026-12-29 on one Tesla T4 of Kaggle
+
+All marks passed.
+
+| Mark | At most | Measured |
+|---|---|---|
+| GPU memory of the plan | 14.5 GiB | 14.00 GiB |
+| Host memory of the process at its peak | 26 GiB | 18.47 GiB |
+| Disk | 26 GB | 22.85 GB |
+| Median step of 512 tokens | 17.2 s | 10.41 s |
+| Loss before training, against llama.cpp | 0.25 away | 0.03 away, 2.7027 against 2.6701 |
+| Held-out loss after 50 steps | below 2.7027 | 1.0819 |
+
+The most memory in use on the GPU was 13,959 MiB. The run used commit bc7671ef7, before these commits
+moved to a newer main.
