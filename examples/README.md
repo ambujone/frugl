@@ -140,6 +140,21 @@ python3 examples/grid/grid.py tomorrow
 [30 countries of Europe](europe) misses 28% less than the grid operators under the same limits, with a thin lead over boosted trees. It
 takes places in Africa and the Americas too, where nobody has measured it.
 
+## Catch the errors of a quantum computer
+
+**2.89% wrong per round against 4.36% of the usual decoder.** You train an AI on Google's own
+measurements of a real chip. For the smaller code your CPU learns the error rates of the chip and gets
+2.88% against 4.01%.
+
+```sh
+python3 examples/quantum-errors/quantum.py fetch
+python3 examples/quantum-errors/quantum.py train 3
+python3 examples/quantum-errors/quantum.py score 3
+```
+
+[Train it](quantum-errors) or
+[guess against it in your browser](https://ambujone.github.io/frugl/quantum.html).
+
 ## Fit a model in 324 bytes of RAM
 
 **It tells from six readings if a machine fails.** You train on your laptop and get one C file for a

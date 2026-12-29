@@ -1,7 +1,10 @@
 # The errors of a real quantum computer
 
-**Teach your computer to catch the errors of Google's quantum chip: 2.88% wrong per round, against 4.01%
-of the usual decoder.** It learns from Google's own published measurements, on your CPU.
+**Train an AI that catches more errors of Google's quantum computer than the usual decoder: 2.89%
+wrong per round against 4.36%.** It learns from Google's own published measurements. The
+smaller code needs no network. There frugl learns the error rates of the chip: 2.88% against 4.01%.
+
+![One run of the chip: a light for each sensor that saw something change, round after round](../../docs/quantum.jpg)
 
 ```sh
 pip install numpy safetensors
@@ -9,6 +12,9 @@ python3 examples/quantum-errors/quantum.py fetch      # Google's measurements, 3
 python3 examples/quantum-errors/quantum.py train 3    # the smaller code, on a CPU
 python3 examples/quantum-errors/quantum.py score 3    # against four other decoders
 ```
+
+[Guess against it in your browser](https://ambujone.github.io/frugl/quantum.html): the lights are real
+measurements.
 
 ## What it does
 
@@ -23,28 +29,28 @@ is better.
 
 | | 17 qubits (distance 3) | 49 qubits (distance 5) |
 |---|---|---|
-| Matching (PyMatching), the usual baseline | 4.01 |  |
-| Correlated matching | 3.49 |  |
-| Belief matching | 3.12 |  |
-| Google's tensor network | 3.03 |  |
-| **frugl** | **2.88** |  |
+| Matching (PyMatching), the usual baseline | 4.01 | 4.36 |
+| Correlated matching | 3.49 | 3.59 |
+| Belief matching | 3.12 | 3.04 |
+| Google's tensor network | 3.03 | 2.91 |
+| **frugl** | **2.88** | **2.89** |
 
-Per place on the chip and basis there are 300,000 runs for the training and 300,000 for the test. The
-95% range of the difference to matching is 1.11 to 1.15 points and to the tensor network 0.13 to 0.16.
-The answers of the other four came with the data.
+That is on 2,400,000 test runs of the smaller code and 600,000 of the larger one. The 95% range of the
+difference to matching is 1.11 to 1.15 points and 1.42 to 1.51 points. On the larger code frugl is
+level with Google's tensor network. The answers of the other four came with the data.
 
-[dMLE](https://arxiv.org/abs/2602.19722) learned the error rates from the same data before and decodes
-exactly too. It reports 2.904% with an unweighted fit, where frugl gives 2.892% on the odd runs.
+For the smaller code [dMLE](https://arxiv.org/abs/2602.19722) learned the error rates from the same data
+before and decodes exactly too. It reports 2.904% with an unweighted fit, where frugl gives 2.892%.
 
 ## Train the larger code
 
 ```sh
-python3 examples/quantum-errors/quantum.py train 5 --backend cuda
+python3 examples/quantum-errors/quantum.py train 5
 python3 examples/quantum-errors/quantum.py score 5
 ```
 
-What stands after the 5 goes to `frugl train`. A training that was cut off goes on from its last save
-when you give the same command again.
+Options after the 5 go to `frugl train`. A training that was cut off goes on from its last save when
+you give the same command again.
 
 ## How it works
 
