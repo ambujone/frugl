@@ -35,7 +35,7 @@ for name in ${1:-tickets orders invoices}; do
   [ "$name" = invoices ] || other=(--other "data/$name-rules.csv")
   [ -d "$name" ] || "$frugl" new "data/$name.csv" --job "$job" --model model -o "$name"
   [ -f "$name/learned.safetensors" ] ||
-    "$frugl" train "$name/job.frugl" --tokenizer "$name/tokenizer.json" --save "$name/learned.safetensors"
-  "$frugl" score "$name/job.frugl" --load "$name/learned.safetensors" --tokenizer "$name/tokenizer.json" \
+    "$frugl" train "$name"
+  "$frugl" score "$name" \
     ${other[@]+"${other[@]}"} --page "$name.html" -o "$name.jsonl"
 done

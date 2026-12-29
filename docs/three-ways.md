@@ -3,7 +3,7 @@
 Nemotron-Labs-Cascade-3-30B-A3B remembers 32,768 tokens in 432 MiB, as
 `frugl plan` lays it out. Its program is 133 lines of text that you can read
 and change. See the plan without a download of its 63 GB, in a clone of this
-repository with a frugl newer than 0.5.13:
+repository:
 
 ```sh
 frugl plan examples/nemotron/cascade-3.frugl --sample --weights q4

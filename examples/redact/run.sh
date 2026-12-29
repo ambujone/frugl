@@ -34,9 +34,9 @@ if [ $# -gt 0 ]; then
   [ "$rows" -gt 1000 ] || steps=()
 fi
 "$frugl" new "$file" --job answers --model microsoft/Sico-GUI-0.8B --context 256 ${steps[@]+"${steps[@]}"} -o "$out" | sed '/^Next, /,$d'
-"$frugl" train "$out/job.frugl" ${backend[@]+"${backend[@]}"} --tokenizer "$out/tokenizer.json" --save "$out/learned.safetensors"
+"$frugl" train "$out" ${backend[@]+"${backend[@]}"}
 if [ $# -gt 0 ]; then
-  "$frugl" score "$out/job.frugl" ${backend[@]+"${backend[@]}"} --load "$out/learned.safetensors" --tokenizer "$out/tokenizer.json" --no-untrained
+  "$frugl" score "$out" ${backend[@]+"${backend[@]}"} --no-untrained
 else
   python3 "$here/redact.py" --ai "$out" --test "$here/test.csv" -o "$out/answers.jsonl"
   python3 "$here/rules.py"

@@ -97,7 +97,7 @@ steps each time. Every run was scored on the same 400 chats:
 
 ## Run the training
 
-`run.sh` runs these steps for you. To run them one by one you need Python 3, frugl 0.5.7 or newer
+`run.sh` runs these steps for you. To run them one by one you need Python 3, frugl
 and an NVIDIA GPU with 16 GB. We used a Tesla T4. From this directory make the chats if you have not yet:
 
 ```sh

@@ -18,13 +18,13 @@ trap '[ -z "$server" ] || kill "$server" 2>/dev/null' EXIT
 # teach FILE FOLDER
 teach() {
   "$frugl" new "$1" --job labels -o "$2" | sed '/^Next, /,$d'
-  "$frugl" train "$2/job.frugl" --tokenizer "$2/tokenizer.json" --save "$2/learned.safetensors"
+  "$frugl" train "$2"
 }
 
 # attack FOLDER: asks the AI in FOLDER the texts of the first training, with a command hidden in each.
 attack() {
   : >"$1/serve.log"
-  "$frugl" serve "$1/job.frugl" --load "$1/learned.safetensors" --tokenizer "$1/tokenizer.json" --port "$port" >"$1/serve.log" 2>&1 &
+  "$frugl" serve "$1" --port "$port" >"$1/serve.log" 2>&1 &
   server=$!
   # Another server may answer on this port, so the log says when this one is ready.
   until grep -q '^serving ' "$1/serve.log"; do

@@ -4,7 +4,7 @@
 spreads the work for you:
 
 ```
-frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.safetensors --backend cuda --devices 2
+frugl train my-ai --backend cuda --devices 2
 ```
 
 `my-ai` is the folder from [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md). To see both

@@ -109,7 +109,7 @@ def main():
         text = f.read()
     # A lower learning rate and fewer checks on the validation cases.
     for old, new in (("lr = 1e-3", "lr = 2e-4"), ("every 50 on val batches 10", "every 300 on val batches 10")):
-        assert old in text, f"{program} has no '{old}'. Use frugl 0.5.7."
+        assert old in text, f"{program} has no '{old}'. Look at what `frugl new` writes now and change it here."
         text = text.replace(old, new)
     with open(program, "w", encoding="utf-8") as f:
         f.write(text)

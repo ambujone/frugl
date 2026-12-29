@@ -16,8 +16,8 @@ port=8080
 if [ $# -gt 0 ] && [ "$1" != look ]; then
   out=$(basename "${1%.*}")-ai
   "$frugl" new "$1" --job answers --model Qwen/Qwen3-0.6B -o "$out"
-  "$frugl" train "$out/job.frugl" --backend "$backend" --tokenizer "$out/tokenizer.json" --save "$out/learned.safetensors"
-  "$frugl" score "$out/job.frugl" --backend "$backend" --load "$out/learned.safetensors" --tokenizer "$out/tokenizer.json"
+  "$frugl" train "$out" --backend "$backend"
+  "$frugl" score "$out" --backend "$backend"
   exit
 fi
 
