@@ -709,6 +709,50 @@ Training and compiling are sped up and the question was picked from 10. The
 
 ### `frugl fit`
 
+**See the biggest AI that your computer can teach.** `frugl fit` reads the free memory, the NVIDIA card
+and the free disk, plans a LoRA job for each model of a short list and downloads nothing:
+
+```
+frugl fit
+```
+
+```
+This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card and 429.50 GB of free disk.
+The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
+
+  --model                               size  --weights  memory     download   longest text
+  unsloth/Llama-3.3-70B-Instruct       70.6B             44.11 GiB  141.12 GB  does not fit, 29.59 GiB too much
+  Qwen/Qwen4-35B-A3B-FP8               35.0B             20.67 GiB  60.18 GB   does not fit, 6.15 GiB too much
+  Qwen/Qwen3.8-27B                     26.9B             17.96 GiB  55.58 GB   does not fit, 3.44 GiB too much
+* Qwen/Qwen3-14B                       14.8B  q4         14.19 GiB  29.55 GB   2048 tokens
+  Qwen/Qwen3.5-9B                       9.0B  q8         14.31 GiB  19.32 GB   2048 tokens
+  Qwen/Qwen3-8B                         8.2B  q8         14.39 GiB  16.39 GB   2048 tokens
+  Qwen/Qwen3.5-4B                       4.2B  bf16       14.18 GiB  9.33 GB    4096 tokens
+  Qwen/Qwen3-1.7B                       1.7B  bf16       10.60 GiB  4.07 GB    4096 tokens
+  Qwen/Qwen3-0.6B                      0.60B  bf16       6.64 GiB   1.51 GB    4096 tokens
+  HuggingFaceTB/SmolLM2-135M-Instruct  0.13B  bf16       3.02 GiB   271 MB     4096 tokens
+
+Teach it to sort 60 reviews, or put your own table in place of reviews.csv:
+  curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-ai
+  frugl train my-ai
+--budget is for the job alone and `memory` adds 300 MiB for frugl itself. `frugl new` trains on the length that your texts need, up to 1024 tokens without --context.
+For another model change --model and --weights to those of its row. After its first steps `frugl train` says how long the rest takes.
+```
+
+`*` marks the biggest one. The commands below the table start it. `bf16` keeps the model as it came,
+`q8` in about half of that memory and `q4` in about a quarter. 1024 tokens are about 750 English
+words. `memory` is what the job takes with the largest `--weights` that fit and `longest text` is
+the longest one that it can learn from. A row of the table can have up to 1024 tokens with these
+commands. For longer ones add `--context 2048` to `frugl new`. `--budget 8GiB` plans for less memory
+than is free. `frugl new` writes `--weights` and `--budget` into the program, so the later commands
+need no options.
+
+With an NVIDIA card the table has two numbers: from how much memory on the card the job runs and up to
+how much it takes in the computer, where the model loads. A model that is larger than the card can wait
+there. A `--context` that is too long for your memory stops before the first step with a line that
+says what to change. The longest text of the table fits.
+
 [Will it fit on your GPU?](will-it-fit.md) has the budget for each card and what to do if a model does
 not fit.
 

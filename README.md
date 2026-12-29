@@ -51,6 +51,46 @@ runs with frugl 0.5.14, one on a MacBook Air.</sub>
 Pick the work that you want to hand over. Each one starts with one command after you
 [install frugl](docs/guide.md#install).
 
+### See the biggest AI that your computer can teach
+
+**A computer with 16 GB of memory teaches an AI with 14.8 billion parameters.** One command shows the
+biggest one that yours can teach. It reads your memory, your graphics card and your disk and downloads
+nothing:
+
+```
+frugl fit
+```
+
+```
+This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card and 429.50 GB of free disk.
+The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
+
+  --model                               size  --weights  memory     download   longest text
+  unsloth/Llama-3.3-70B-Instruct       70.6B             44.11 GiB  141.12 GB  does not fit, 29.59 GiB too much
+  Qwen/Qwen4-35B-A3B-FP8               35.0B             20.67 GiB  60.18 GB   does not fit, 6.15 GiB too much
+  Qwen/Qwen3.8-27B                     26.9B             17.96 GiB  55.58 GB   does not fit, 3.44 GiB too much
+* Qwen/Qwen3-14B                       14.8B  q4         14.19 GiB  29.55 GB   2048 tokens
+  Qwen/Qwen3.5-9B                       9.0B  q8         14.31 GiB  19.32 GB   2048 tokens
+  Qwen/Qwen3-8B                         8.2B  q8         14.39 GiB  16.39 GB   2048 tokens
+  Qwen/Qwen3.5-4B                       4.2B  bf16       14.18 GiB  9.33 GB    4096 tokens
+  Qwen/Qwen3-1.7B                       1.7B  bf16       10.60 GiB  4.07 GB    4096 tokens
+  Qwen/Qwen3-0.6B                      0.60B  bf16       6.64 GiB   1.51 GB    4096 tokens
+  HuggingFaceTB/SmolLM2-135M-Instruct  0.13B  bf16       3.02 GiB   271 MB     4096 tokens
+
+Teach it to sort 60 reviews, or put your own table in place of reviews.csv:
+  curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-ai
+  frugl train my-ai
+--budget is for the job alone and `memory` adds 300 MiB for frugl itself. `frugl new` trains on the length that your texts need, up to 1024 tokens without --context.
+For another model change --model and --weights to those of its row. After its first steps `frugl train` says how long the rest takes.
+```
+
+Copy the three commands and your AI starts to learn. `bf16` keeps the model as it came, `q8` in
+about half of that memory and `q4` in about a quarter. 1024 tokens are about 750 English words. **A
+LoRA step of Qwen4 with 35 billion parameters plans 6.96 GiB and so fits a graphics card with 8
+GB.** [See if another model fits your card](docs/will-it-fit.md) or [pick a
+computer](https://ambujone.github.io/frugl/what-can-you-train.html) with 8 to 64 GB.
+
 ### Read receipts
 
 **154 of 187 receipts fully right and 87 with the best prompt before the training.** That test
@@ -168,24 +208,6 @@ and shows your security team how to check frugl before you bring it in.
 
 Some texts must not go to a company outside, such as [medical papers before they are
 published](examples/jobs/medical-papers.md). A private AI model is essential there.
-
-### See if a model fits before you train it
-
-**6.31 GiB for Qwen3-0.6B and you know it before the download.** frugl says how much memory the
-training needs and what to change if you have less. LoRA means that it trains a small add-on
-and leaves the model itself as it is:
-
-```
-frugl fit Qwen/Qwen3-0.6B --task lora
-```
-
-```
-Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 6.31 GiB, 5.69 GiB to spare
-```
-
-**A LoRA step of Qwen4 with 35 billion parameters plans 6.96 GiB and so fits a graphics card
-with 8 GB.** [See if your model fits on your GPU](docs/will-it-fit.md) or [pick your computer](https://ambujone.github.io/frugl/what-can-you-train.html)
-with 8 to 64 GB and copy the command.
 
 ### Let your coding agent do it
 
