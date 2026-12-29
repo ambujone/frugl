@@ -64,7 +64,8 @@ fn a_float_becomes_an_i32_as_in_c() {
 
 /// Every kernel of a program with each kind of kernel and of helper is SPIR-V
 /// that `spirv-val` accepts, for the version of Vulkan that frugl asks for, with
-/// the memory in one block and in several.
+/// the memory in one block and in several. Without `spirv-val` each still
+/// compiles, which refuses what a browser does not parse.
 #[test]
 fn the_validator_accepts_the_spirv() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -84,6 +85,7 @@ fn the_validator_accepts_the_spirv() {
         ["quant", "xent_narrow", "picked"]
             .map(|g| format!("frugl-codegen-c/tests/graphs/{g}.fgir")),
     );
+    let mut skipped = false;
     for (g, path) in graphs.enumerate() {
         let src = &std::fs::read_to_string(crates.join(path)).unwrap();
         let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
@@ -105,8 +107,11 @@ fn the_validator_accepts_the_spirv() {
                     "{}\n{text}",
                     String::from_utf8_lossy(&out.stderr)
                 ),
-                Err(_) => return eprintln!("skipped, needs `spirv-val` of spirv-tools"),
+                Err(_) => skipped = true,
             }
         }
+    }
+    if skipped {
+        eprintln!("skipped, needs `spirv-val` of spirv-tools");
     }
 }
