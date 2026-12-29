@@ -11,7 +11,9 @@ frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --page learns.html
 You need [frugl](guide.md#install), which is free and open source. The model
 ([Nanbeige 4.3](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) of 8 December 2026 here) can be any id on
 Hugging Face, a folder with a `tokenizer.json` and a chat template or your `.frugl` program. Only the
-tokenizer and the template download and never the weights. You need no GPU and no Python.
+tokenizer and the template download and never the weights. You need no GPU and no Python. The
+command needs a release after 0.5.15. Until it is out run `cargo install --path crates/frugl-cli` in a clone of
+this repository.
 
 ## What you see
 
