@@ -2405,10 +2405,11 @@ static inline int frugl_narrow_runs(frugl_pool *pool, const frugl_gemm *g)
 #define FRUGL_PROMPT_B (FRUGL_GEMM_WIDTH / 4)
 #define FRUGL_PROMPT_COLS 64
 #define FRUGL_PROMPT_FLOATS 196608
-/* The most rows of C of these products: the tokens that `frugl serve` reads
- * at once. From about twice as many on, the library gains as much from packing
- * both matrices as that takes, and more in a training step. */
-#define FRUGL_PROMPT_MANY 256
+/* The most rows of C of these products. For more rows the GEMM of this file
+ * gains more from packing both matrices than that takes. The bf16 values that
+ * AVX-512 reads are ahead of it for all the tokens that `frugl serve` reads at
+ * once. */
+#define FRUGL_PROMPT_MANY(g) (FRUGL_GEMM_WIDTH == 16 && (g)->bh ? 256 : 16)
 
 /* A vector of bf16 values as floats. */
 static inline __attribute__((always_inline)) frugl_gemm_vec frugl_prompt_widen(const uint16_t *p)
@@ -2556,7 +2557,7 @@ static inline void frugl_prompt_blocks(uint8_t *args, ptrdiff_t lo, ptrdiff_t hi
 static inline int frugl_prompt_run(frugl_pool *pool, frugl_gemm *g)
 {
     ptrdiff_t cols = g->k > 0 ? FRUGL_PROMPT_FLOATS / g->k / FRUGL_PROMPT_B * FRUGL_PROMPT_B : 0;
-    if (g->ta || !g->tb || g->m <= FRUGL_BF16_DOT_ROWS || g->m > FRUGL_PROMPT_MANY ||
+    if (g->ta || !g->tb || g->m <= FRUGL_BF16_DOT_ROWS || g->m > FRUGL_PROMPT_MANY(g) ||
         g->n < FRUGL_PROMPT_B || cols < 1)
         return 0;
     g->tiles_m = cols < FRUGL_PROMPT_COLS ? (int)cols : FRUGL_PROMPT_COLS;
