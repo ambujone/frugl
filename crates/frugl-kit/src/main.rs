@@ -386,13 +386,21 @@ fn train(o: &Options, steps: u64) -> Result<bool, String> {
             for (name, bytes) in s.leaves() {
                 let floats = |m| floats(m, bytes.start, bytes.len() / 4);
                 let [old, mut got, right] = [&before, &memory, &after].map(floats);
-                // AdamW divides a gradient by its own size, so where it is
-                // only noise around 0 the update can have either sign.
-                let grad = outputs().find(|((n, _), _)| n.strip_prefix("grad.") == Some(name));
-                if let Some((_, grad)) = grad {
+                // AdamW divides a gradient by its own size, so an error that
+                // `GRADIENT` allows can turn the update of a small one around.
+                // The gradient of layer 1 of `fc_w` is `grad.fc_w.1`.
+                for ((n, _), grad) in outputs() {
+                    let layer = match n.strip_prefix("grad.").and_then(|n| n.strip_prefix(name)) {
+                        Some("") => Some(0),
+                        Some(l) => l.strip_prefix('.').and_then(|l| l.parse().ok()),
+                        None => None,
+                    };
+                    let Some(layer): Option<usize> = layer else {
+                        continue;
+                    };
                     let most = grad.iter().fold(0.0, |m: f32, g| m.max(g.abs()));
-                    for (i, g) in grad.iter().enumerate() {
-                        if g.abs() < 1e-3 * most {
+                    for (i, g) in (layer * grad.len()..).zip(grad) {
+                        if g.abs() < GRADIENT / UPDATE * most {
                             got[i] = right[i];
                         }
                     }
