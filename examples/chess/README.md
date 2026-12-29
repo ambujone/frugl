@@ -7,13 +7,15 @@ processor in minutes.
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
+cargo install --path crates/frugl-cli     # until a release after 0.5.15 is out
 python3 examples/chess/chess.py me games.pgn YOUR_NAME
 ```
 
 `games.pgn` is the file with your games from Lichess or chess.com. The command gets the finished AI
 (31 MB), teaches it your moves, tells you how many of your moves it guesses in your newest games and
 opens a board in your browser. Your games stay on your computer. You need Python 3 and
-[frugl](../../docs/guide.md#install) and no graphics card.
+[Rust](https://rustup.rs) and no graphics card. With a release after 0.5.15 you
+[install frugl](../../docs/guide.md#install) without Rust.
 
 The end looks like this, here for the one of the ten players that it learned best:
 
@@ -89,5 +91,5 @@ The share of first choices that are legal is 98.9% before and 98.8% after.
 
 <sub>December 2014 from the [Lichess database](https://database.lichess.org/) (CC0), standard rated games
 of 3+0 or slower. 500 games are read three times and fewer than 300 six times. Measured on December 28,
-2026, frugl 0.5.15, on a processor. The page, the weights and the rules of chess come from
+2026, frugl at 9556c6471, on a processor. The page, the weights and the rules of chess come from
 [frugl-chess](https://github.com/ambujone/frugl-chess) (MIT).</sub>
