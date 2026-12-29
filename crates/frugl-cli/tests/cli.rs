@@ -12281,7 +12281,7 @@ fn a_model_is_rounded_while_it_downloads() {
         let text = |b| String::from_utf8(b).unwrap();
         (out.status.success(), text(out.stdout), text(out.stderr))
     };
-    let kept = cache.join("frugl/q4/owner/tiny");
+    let kept = cache.join("frugl").join("q4").join("owner").join("tiny");
     let (ok, out, err) = run(&["download", "owner/tiny", "--weights", "q4"], &url);
     assert!(ok, "{err}");
     assert_eq!(out, format!("{}\n", kept.display()));
