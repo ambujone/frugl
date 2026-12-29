@@ -740,13 +740,6 @@ static inline void frugl_cuda_start(frugl_cuda_model *m, int slot, size_t at, co
     m->copy[slot].bytes = bytes;
 }
 
-/* Starts several copies that arrive as one. frugl_cuda_part says when they
- * run here. */
-static inline void frugl_cuda_depart(frugl_cuda_model *m, int slot)
-{
-    m->copy[slot].bytes = 0;
-}
-
 static inline void frugl_cuda_bring(frugl_cuda_model *m, size_t at, const uint8_t *src,
                                     size_t bytes)
 {
@@ -766,6 +759,14 @@ static inline void frugl_cuda_arrive(frugl_cuda_model *m, int slot)
         memcpy(m->dev + m->copy[slot].at, m->copy[slot].src, m->copy[slot].bytes);
 #endif
     m->copy[slot].bytes = 0;
+}
+
+/* Starts several copies that arrive as one. frugl_cuda_part says when they
+ * run here. A copy that is still on its way in this slot arrives now, as it
+ * would on a GPU before the new ones. */
+static inline void frugl_cuda_depart(frugl_cuda_model *m, int slot)
+{
+    frugl_cuda_arrive(m, slot);
 }
 
 /* The same for a copy back to the host. */
