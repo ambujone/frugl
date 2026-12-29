@@ -4,6 +4,7 @@
 use super::import::Head;
 use super::*;
 
+mod llama;
 mod qwen35;
 
 /// A model as Hugging Face has it, from the header of its GGUF file.
@@ -17,7 +18,7 @@ pub(super) struct Family {
 type Reader = fn(&Head) -> Result<Family, String>;
 
 /// The architectures, as `general.architecture` of a file names them.
-const FAMILIES: [(&str, Reader); 1] = [("qwen35", qwen35::read)];
+const FAMILIES: [(&str, Reader); 2] = [("llama", llama::read), ("qwen35", qwen35::read)];
 
 /// The model of the file with the head `h`.
 pub(super) fn read(h: &Head) -> Result<Family, String> {
@@ -209,4 +210,84 @@ fn object(fields: &[(&str, String)]) -> String {
         .map(|(name, value)| format!("  {}: {value}", quote(name)))
         .collect();
     format!("{{\n{}\n}}\n", lines.join(",\n"))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::tests::{hf_tensors, model_dir};
+    use super::*;
+    use crate::hf::store_as_gguf;
+    use crate::hf::{Lora, NewOptions, Tune, hf_lora_targets, hf_program};
+    use crate::safetensors::SafeTensors;
+    use crate::{Trainer, Weights};
+
+    /// Puts the model of `config` into a GGUF file, whose tokenizer splits text
+    /// by `pattern`, and reads it back: the same values under the same names, in a
+    /// folder that `frugl new` makes a program from. Gives the config.
+    pub fn comes_back(name: &str, config: &str, pattern: &str) -> Json {
+        let dir = model_dir(name, config);
+        let split = format!(
+            r#"{{"type": "Split", "pattern": {{"Regex": {}}}, "behavior": "Isolated"}}"#,
+            quote(pattern)
+        );
+        let path = dir.join("tokenizer.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = (text.replace(r#""use_regex": true"#, r#""use_regex": false"#))
+            .replace(r#"{"type": "Digits", "individual_digits": true}"#, &split);
+        std::fs::write(&path, text).unwrap();
+        let model = model(&Json::parse(config.as_bytes()).unwrap()).unwrap();
+        let mut seed = 0;
+        let list: Vec<_> = (wants(&model).into_iter().flat_map(|w| w.parts))
+            .map(|p| {
+                seed += 1;
+                let n = p.shape.iter().product::<usize>();
+                let values = (0..n).map(|i| ((i * 7 + seed) % 128) as f32 / 64.0);
+                (p.hf, p.shape, values.collect())
+            })
+            .collect();
+        let file = dir.join("model.gguf");
+        write_gguf(&file, &dir, &hf_tensors(&list), Weights::F16, None).unwrap();
+        let back = dir.join("back");
+        std::fs::create_dir(&back).unwrap();
+        import_gguf(&file, &back).unwrap();
+        let mut st = SafeTensors::open_index(&back.join("model.safetensors.index.json")).unwrap();
+        assert_eq!(st.tensors.len(), list.len());
+        for (name, shape, x) in &list {
+            let t = st.get(name).unwrap().clone();
+            assert_eq!(&t.shape, shape, "{name}");
+            assert_eq!(&st.read(&t).unwrap(), x, "{name}");
+        }
+        starts(&back);
+        let config = std::fs::read(back.join("config.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Json::parse(&config).unwrap()
+    }
+
+    /// Fails unless the folder `dir` that a GGUF file became has every tensor of
+    /// its program.
+    pub fn starts(dir: &Path) -> String {
+        let config = std::fs::read(dir.join("config.json")).unwrap();
+        let o = NewOptions {
+            batch: 1,
+            context: 8,
+            file: "model.frugl".into(),
+            sharded: true,
+            lora: Some(Lora {
+                weights: Some(Weights::Q4),
+                ..Lora::new(2, hf_lora_targets(&config))
+            }),
+            tune: Tune::Text,
+        };
+        let src = hf_program(&config, &o).unwrap();
+        let src = store_as_gguf(&src, dir).unwrap().unwrap_or(src);
+        let m = frugl_front::compile(&src)
+            .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "model.frugl", &src)));
+        let t = Trainer::for_model(&m, dir, None).unwrap();
+        let params = t
+            .open_from(&dir.join("model.safetensors.index.json"))
+            .unwrap();
+        let missing = t.missing_params(&params);
+        assert!(missing.iter().all(|p| p.contains("_lora_")), "{missing:?}");
+        src
+    }
 }
