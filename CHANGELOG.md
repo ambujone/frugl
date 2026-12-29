@@ -40,6 +40,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Give Qwen4-35B long documents on one 16 GB NVIDIA GPU: `frugl serve` now takes a context of 32,768 tokens, where 2,051 was the most. On a T4 it took 13.31 GiB. The answer to a first prompt of 13,563 tokens began after 95 s and that to the next request after 3.7 s.
 - Your model keeps a minus zero that `decay_solve` gives on a GPU. It became a plain zero there.
 - Put a model of your own table in a web page: `frugl build --target web` now takes programs that read columns and `predict()` in the page gives what `frugl predict` writes. The wine example takes about 30 KB. [How to](docs/guide.md#a-model-that-learns-in-your-web-page).
+- Write quantum circuits with 22% fewer CNOT gates than Steiner-Gauss of PyZX on a line of 8 qubits: train a model of 1.9 MB on one processor core and it guides the search. [Try it on your own matrix](examples/circuits/README.md).
 
 ## 0.5.15 (2026-12-28)
 
