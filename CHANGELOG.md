@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.16 (2026-12-29)
+
+Give a model of 35 billion parameters long documents on one 16 GB NVIDIA GPU, teach a 4B model on 20 pages at a time and turn your spreadsheet into an AI that you own.
+
 - Write your own mixture-of-experts model and train it on your laptop: [examples/new-design](examples/new-design/README.md) is one file of 221 lines with sliding window and global attention, 16 experts, attention residuals and a head that guesses the character after next. On Shakespeare it reached a held-out loss of 1.588 after 2,000 steps, where a GPT of the same size reached 1.761 to 1.771.
 - Teach a chess AI your own games and play against it in your browser: `python3 examples/chess/chess.py me games.pgn YOUR_NAME`. For ten Lichess players it learned 500 games of each and then guessed 77% of their first five moves in newer games, up from 55%. The [example](examples/chess/README.md) also teaches a small one from nothing.
 - Train the same layers of Qwen4-35B-A3B as Unsloth's notebook: `frugl new Qwen/Qwen4-35B-A3B-FP8 --lora 16 --lora-targets q,k,v,o,z`. Qwen 3.5 has the layer `z` too and frugl now loads adapters that trained it.
@@ -12,7 +16,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Train on your laptop and finish on a server or on Windows: with `--portable-gemm` a run that stops on one kind of computer and goes on on another ends with the same model, bit for bit. [Compare your checksum with ours](docs/train-here-finish-there.md). For this frugl has its own `exp`, `log`, `sin`, `cos` and `pow` on every system, which can move the last bit of a result.
 - Stop and go on with chats or lines and activations in bf16: on a processor the run now ends with the same model as one that never stopped, also if the first part had a smaller `--steps`.
 - On Windows `frugl train` now also checks its C code on a small copy of your program before the first step, as on Linux and macOS.
-- Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 180 ms in place of 203 ms with Qwen3-0.6B and 247 ms in place of 268 ms with Llama-Nova-1B-Chat. The held-out loss after 100 steps moves by less than 0.1%.
+- Your LoRA trains faster on an NVIDIA GPU. On a T4 a step of 4 x 128 tokens takes 125 ms in place of 146 ms with Qwen3-0.6B and 158 ms in place of 184 ms with Llama-Nova-1B-Chat. An earlier change of this release had already taken 8 to 11% off the step.
 - Your LoRA needs less memory on an NVIDIA GPU: at 1 x 1024 tokens `frugl plan --backend cuda` shows 11.9% less for Llama-Nova-1B-Chat.
 - Your LoRA fits in less memory on one NVIDIA GPU: a rank-16 LoRA on Qwen3-0.6B at batch 2x2048 plans 24.09 GiB in place of 27.40 GiB. Rows of a file are padded to up to nine lengths in place of four, so a step works on less padding. A LoRA on several GPUs now differs from one GPU in the last digits of its losses. `--matmul f32` keeps the large values in f32 and gives the same bits on both.
 - Your training starts sooner the second time: `frugl train` does not repeat a check of the same job that already passed.

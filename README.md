@@ -40,7 +40,7 @@ Windows](docs/guide.md#windows), where you write `curl.exe` in PowerShell.
   and read its skill."
 - **Get one for your team.** An LLM for one task on your own computers. [Pilots are free](#for-teams).
 
-Star the repo to find it again. [See what is new in 0.5.15](#new-in-0515).
+Star the repo to find it again. [See what is new in 0.5.16](#new-in-0516).
 
 <sub>The tests: [Qwen4-35B-A3B on a Tesla T4](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass),
 [reviews](docs/own-your-ai.md) and [receipts](examples/jobs/README.md#receipt). The 4 to 6 minutes are two
@@ -408,26 +408,26 @@ A few hundred chats teach a style, such as the voice of a character. Do you want
 know facts, such as those in a handbook? [Turn the text into
 questions](docs/guide.md#teach-a-model-facts-from-your-own-text) and train for more steps.
 
-## New in 0.5.15
+## New in 0.5.16
 
-- **Talk to 35 billion parameters on one 16 GB NVIDIA GPU.** Qwen4-35B-A3B writes 36 tokens a second
-  on a Tesla T4. [Copy the command](docs/newest-models.md#talk-to-35-billion-parameters-on-one-16-gb-gpu).
-- **Train one model on two computers.** A step was 1.78 times as fast with the second one. [Add
-  `--host`](docs/train-on-two-computers.md).
-- **Ask about a long text and wait less.** The answer to 4,000 tokens starts after 0.76 seconds in
-  place of 1.88 on a T4. [Serve long texts](docs/guide.md#long-texts).
-- **Start training sooner.** The first loss of GPT-2 124M comes after 3.4 seconds in place of 5.3 on a
-  T4.
-- **Pick from more models.** Chat with [Granite 4.2](docs/guide.md#granite),
-  [SmolLM3](docs/guide.md#smollm3) and [OLMo 2](docs/guide.md#olmo-2) and teach them your work.
-- **Write a new model on the day it comes out.** It is a page of text and one command compares it with
-  the PyTorch code. [Add a model in an evening](docs/add-a-model.md).
+- **Give 35 billion parameters a long document on one 16 GB NVIDIA GPU.** Qwen4-35B-A3B has
+  room for 32,768 tokens there, where 2,051 was the most. [Copy the
+  command](docs/guide.md#qwen4-35b-a3b).
+- **Teach a 4B model documents of about 20 pages on one 16 GB NVIDIA GPU.** A step plans 14 GiB of
+  its memory in place of 58. [Teach yours](docs/guide.md#dory-20).
+- **Turn your spreadsheet into an AI that you own.** Run `frugl app`, drop in an Excel file and click
+  the column you want filled in. [Show your boss what it saves](examples/score-page/README.md).
+- **Teach it to read your receipts and forms from pictures.** [Put them in a
+  folder](docs/guide.md#train-on-your-scanned-pages).
+- **Use your coding agent with a model on your own computer.** [Copy one line for Claude Code, Codex or
+  OpenCode](docs/coding-agents.md).
+- **Start training on your laptop and finish on a server.** You get the same model, bit for bit.
+  [Move a run](docs/train-here-finish-there.md).
 
-<sub>The tests: [Qwen4](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass),
-[two computers](https://github.com/ambujone/frugl/blob/main/bench/two-computers.md) with 4
-processor cores each in one data centre and [the long text](docs/guide.md#long-texts) with a Qwen3 0.6B model in 4 bits.
+<sub>The tests: [Qwen4](https://github.com/ambujone/frugl/blob/main/bench/coding-agent/MARKS.md#result-of-step-1-on-2026-12-28)
+and [the long documents](https://github.com/ambujone/frugl/blob/main/bench/long-texts/MARKS.md) on a Tesla T4 each.
 [Everything that is
-new](https://github.com/ambujone/frugl/releases/tag/v0.5.15) and [what came
+new](https://github.com/ambujone/frugl/releases/tag/v0.5.16) and [what came
 before](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md).</sub>
 
 ## Built with frugl
