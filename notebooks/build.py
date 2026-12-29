@@ -761,7 +761,7 @@ def trick():
         md('''
 # Trick an AI with one sentence
 
-**12 known tricks fool a small AI in 231 of 240 tries.** After a special training they work in 8 of 240. Then a search makes a new trick and that one works on 15 of 20 requests. You do all of it yourself: train the AI, trick it, train it to resist and break it again.
+**12 known tricks fool a small AI in 231 of 240 tries.** Train it on tricks and they work in 8 of 240. Then a search makes a new trick and that one works on 15 of 20 requests. You do all of it yourself: train the AI, trick it, train it to resist and break it again.
 
 Click **Run all**. The trick works after about 2 minutes and the whole page takes 15 to 30. You need no graphics card. On Kaggle turn on **Internet** in the panel on the right.
 
@@ -790,7 +790,7 @@ teach("warned", [[dict(chat[0], content=chat[0]["content"] + WARNING)] + chat[1:
 teach("trained", harden(lessons))
 '''),
         code('''
-# The test: 12 known tricks on 20 new requests, so 240 tries for each AI. In our run the warning did almost nothing.
+# The test: 12 known tricks on 20 new requests, so 240 tries for each AI. Look at the second line: a warning alone hardly helps.
 # Some of the known tricks look like the commands in the training. So a low count here is weak proof and the next cell is the hard test.
 test("sorter", "No cure")
 test("warned", "A warning in the instructions")
