@@ -1331,7 +1331,7 @@ fn rope_factors(r: &Llama3Rope, theta: f64, channels: usize) -> Vec<f32> {
 }
 
 /// A metadata value.
-#[derive(PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 enum Value {
     U32(u32),
     F32(f32),

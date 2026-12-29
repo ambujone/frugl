@@ -46,7 +46,7 @@ fn one_value(h: &Head, layers: u64, head: usize, end: &str) -> Result<f32, Strin
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
-    f.only(&KEYS)?;
+    f.knows(&KEYS);
     f.plain_rope()?;
     let mut c = f.common("", "muse_glimmer_text")?;
     let layers = f.layers()?;
@@ -234,6 +234,13 @@ mod tests {
         let (src, _) = reads_with("muse-glimmer", "inkling2", meta(), &tensors).unwrap();
         assert!(src.contains("const SCALE = 3.875 / sqrt(HS);"), "{src}");
         assert!(src.contains("for l in 0..1 { x = sliding_layer"), "{src}");
+        let mut more = meta();
+        more.push(("rope.freq_base_swa", Value::F32(1e4)));
+        let e = reads_with("muse-glimmer", "inkling2", more, &tensors).unwrap_err();
+        assert!(
+            e.contains("what `muse-glimmer.rope.freq_base_swa` changes"),
+            "{e}"
+        );
         // Another number in one layer is one that no config has.
         tensors
             .iter_mut()
@@ -243,13 +250,6 @@ mod tests {
         let e = reads_with("muse-glimmer", "inkling2", meta(), &tensors).unwrap_err();
         assert!(
             e.contains("`blk.1.attn_q_norm.weight` is not one number"),
-            "{e}"
-        );
-        let mut more = meta();
-        more.push(("rope.freq_base_swa", Value::F32(1e4)));
-        let e = reads_with("muse-glimmer", "inkling2", more, &tensors).unwrap_err();
-        assert!(
-            e.contains("does not know `muse-glimmer.rope.freq_base_swa`"),
             "{e}"
         );
     }

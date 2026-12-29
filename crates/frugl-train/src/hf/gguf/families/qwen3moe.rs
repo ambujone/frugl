@@ -5,6 +5,8 @@ use super::*;
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
     f.plain_rope()?;
+    // Of layers without experts and of shared experts, which it does not have.
+    f.knows(&["feed_forward_length", "expert_shared_feed_forward_length"]);
     let mut c = f.common("Qwen3MoeForCausalLM", "qwen3_moe")?;
     let mlp = f.n("expert_feed_forward_length")?;
     c.extend([

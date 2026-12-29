@@ -5,6 +5,7 @@ use super::*;
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
     let yarn = f.yarn()?;
+    f.whole_rope()?;
     let mut c = f.common("Qwen3ForCausalLM", "qwen3")?;
     c.extend([
         ("intermediate_size", f.n("feed_forward_length")?.to_string()),

@@ -59,7 +59,11 @@ const FAMILIES: [(&str, Reader); 18] = [
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let arch = h.get("general.architecture")?.as_str().unwrap_or_default();
     match FAMILIES.iter().find(|f| f.0 == arch) {
-        Some((_, read)) => read(h),
+        Some((_, read)) => {
+            let model = read(h)?;
+            all_read(h)?;
+            Ok(model)
+        }
         None => {
             let names: Vec<&str> = FAMILIES.iter().map(|f| f.0).collect();
             Err(format!(
@@ -68,6 +72,30 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
                 names.join(", ")
             ))
         }
+    }
+}
+
+/// What changes nothing in the model, whatever a file says.
+const SAYS_NOTHING: [&str; 1] = ["vocab_size"];
+
+/// Fails if the file has metadata of its architecture that no reader asked for,
+/// since llama.cpp could compute something else for it than the program.
+fn all_read(h: &Head) -> Result<(), String> {
+    let start = format!("{}.", h.arch());
+    let asked = h.asked.borrow();
+    let mut left: Vec<String> = (h.meta.keys())
+        .filter(|k| k.starts_with(&start) && !asked.contains(*k))
+        .filter(|k| !SAYS_NOTHING.contains(&&k[start.len()..]))
+        .map(|k| format!("`{k}`"))
+        .collect();
+    left.sort_unstable();
+    match left.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "frugl does not know what {} changes in this model. Give frugl new the model's id on \
+             Hugging Face in place of the file",
+            left.join(" or ")
+        )),
     }
 }
 
@@ -201,8 +229,11 @@ impl<'a> Fields<'a> {
         Fields { h, arch: h.arch() }
     }
 
+    /// The whole name of `key`, which counts as asked for then.
     fn key(&self, key: &str) -> String {
-        format!("{}.{key}", self.arch)
+        let name = format!("{}.{key}", self.arch);
+        self.h.asked.borrow_mut().insert(name.clone());
+        name
     }
 
     fn has(&self, key: &str) -> bool {
@@ -243,19 +274,10 @@ impl<'a> Fields<'a> {
         }
     }
 
-    /// Fails if the file has a key of the architecture that is not in `known`,
-    /// since it could change what the model computes.
-    fn only(&self, known: &[&str]) -> Result<(), String> {
-        let start = self.key("");
-        let own = self.h.meta.keys().filter_map(|k| k.strip_prefix(&start));
-        match own.filter(|k| !known.contains(k)).min() {
-            None => Ok(()),
-            Some(key) => Err(format!(
-                "frugl does not know `{}` and what it changes. Give frugl new the model's id on \
-                 Hugging Face in place of the file",
-                self.key(key)
-            )),
-        }
+    /// Says that the reader knows the keys `known`, also those that it does not
+    /// ask for.
+    fn knows(&self, known: &[&str]) {
+        known.iter().for_each(|k| drop(self.key(k)));
     }
 
     /// The number of each of the first `layers` layers, which the file has as a
@@ -348,8 +370,29 @@ impl<'a> Fields<'a> {
         Ok(self.h.tensor("token_embd.weight")?.shape[0])
     }
 
+    /// The channels of a head.
+    fn head(&self) -> Result<u64, String> {
+        match self.has("attention.key_length") {
+            true => self.n("attention.key_length"),
+            false => {
+                let heads = self.same_in("attention.head_count", &[0])?;
+                Ok(self.n("embedding_length")? / heads)
+            }
+        }
+    }
+
+    /// Fails if RoPE turns only a part of each head. With sections it does, and
+    /// the reader says which.
+    fn whole_rope(&self) -> Result<(), String> {
+        match self.has("rope.dimension_count") && !self.has("rope.dimension_sections") {
+            true => self.must("rope.dimension_count", self.head()?),
+            false => Ok(()),
+        }
+    }
+
     /// Fails if RoPE is scaled in a way that `config.json` would have to say.
     fn plain_rope(&self) -> Result<(), String> {
+        self.whole_rope()?;
         let kind = self.h.meta.get(&self.key("rope.scaling.type"));
         match kind.map(|k| k.as_str().unwrap_or("?")) {
             None | Some("none") => Ok(()),
@@ -402,10 +445,10 @@ impl<'a> Fields<'a> {
         let all: Vec<usize> = (0..self.layers()? as usize).collect();
         let hidden = self.n("embedding_length")?;
         let heads = self.same_in("attention.head_count", &all)?;
-        let head = match self.has("attention.key_length") {
-            true => self.n("attention.key_length")?,
-            false => hidden / heads,
-        };
+        let head = self.head()?;
+        if self.has("attention.value_length") {
+            self.must("attention.value_length", head)?;
+        }
         let mut fields = vec![
             ("architectures", format!("[{}]", quote(arch))),
             ("model_type", quote(kind)),

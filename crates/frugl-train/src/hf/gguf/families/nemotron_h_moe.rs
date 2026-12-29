@@ -40,7 +40,7 @@ const KEYS: [&str; 32] = [
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
-    f.only(&KEYS)?;
+    f.knows(&KEYS);
     let mut c = f.common("NemotronHForCausalLM", "nemotron_h")?;
     let layers = f.layers()? as usize;
     let kv = f.each("attention.head_count_kv", layers)?;

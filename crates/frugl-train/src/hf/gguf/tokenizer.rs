@@ -463,6 +463,7 @@ mod tests {
             meta: meta.into_iter().map(|(k, v)| (key(k), v)).collect(),
             tensors: HashMap::new(),
             floats: HashMap::new(),
+            asked: Default::default(),
         };
         Tokenizer::parse_json(json(&h)?.as_bytes())
     }

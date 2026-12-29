@@ -59,7 +59,7 @@ enum Axes {
 
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
-    f.only(&KEYS)?;
+    f.knows(&KEYS);
     let mut c = f.common("", "inkling2_loop_text")?;
     let layers = f.layers()? as usize;
     let all: Vec<usize> = (0..layers).collect();
