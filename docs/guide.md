@@ -3900,7 +3900,7 @@ frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-ai/chat.frugl
 ```
 
 - **Models:** Qwen2.5, Qwen3, Qwen 3.5, Qwen 3.8 and Qwen 4, also those with experts, Llama, Gemma 3,
-  Gemma 4, LFM3, Nanbeige, Granite, Nemotron 3, MiniCPM5, Inkling-2 and Muse Glimmer.
+  Gemma 4, LFM3, Nanbeige, Granite, SmolLM3, Nemotron 3, MiniCPM5, Inkling-2 and Muse Glimmer.
 - **Files:** f32, bf16, f16, Q8_0, Q4_0 and the blocks of names from IQ1_S and Q2_K to Q6_K. A model
   in several files works too. Name the first one.
 - **No second download:** frugl reads the weights out of the GGUF file. The folder gets the
