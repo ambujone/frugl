@@ -303,6 +303,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("node ", "Node"),
     ("ollama run ", "Ollama"),
     ("check-gguf.py", "llama.cpp"),
+    ("restart.py", "the weights of a model"),
     ("frugl app", "a person in front of the page"),
     ("http.server", "a person in front of the page"),
     ("--host", "a second computer"),

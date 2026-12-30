@@ -202,6 +202,29 @@ request.</li>
 with a Qwen3 0.6B model. Give <code>--context</code> room for your text and the answer:</p>
 <pre tabindex="0"><code>frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda</code></pre>
 <p><a href="serve-in-detail.html#how-a-long-prompt-is-read">How a long prompt is read</a> says why.</p>
+<h2 id="go-on-after-a-restart">Go on after a restart</h2>
+<p>Ask about a long manual today and go on tomorrow: of a chat with 8,209 tokens <code>frugl serve</code> read only the 44 new ones after a
+restart. Start it on the processor as always:</p>
+<pre tabindex="0"><code>frugl serve Qwen/Qwen3.5-0.8B</code></pre>
+<p>Once a reply is out, the server keeps what it has read of a chat with 1,000 tokens or more in a file. After a restart it
+takes that file when a request starts with the same text. <code>cached_tokens</code> in the reply says how many tokens it did not read
+again. The next reply has the same tokens as without the restart, bit for bit, when it goes on with that chat and draws with
+temperature 0 or a <code>seed</code>.</p>
+<ul>
+<li><strong>A new question comes first.</strong> The server stops writing as soon as a request arrives and goes on later. Leave it running
+for a few seconds after the last reply, so that the file is whole.</li>
+<li><strong>The same model.</strong> A file is used only with the same weights and LoRA, the same <code>--context</code> and the same build of frugl.
+If a byte of it changed, the text is read again as if there were no file.</li>
+<li><strong>Its size.</strong> A chat takes 25 KB for each token with Qwen3.5-0.8B and 229 KB with Qwen3-0.6B.</li>
+<li><strong>Where it is.</strong> The files are in <code>~/.cache/frugl/chats</code> or in <code>$XDG_CACHE_HOME/frugl/chats</code>. They hold what you typed, so
+on Linux and macOS only your user can read them. You can delete them at any time.</li>
+<li><strong>How much it takes.</strong> At most 20 GiB, and never the last 2 GiB that are free. The chat used longest ago goes first.
+<code>--disk 5GiB</code> sets another limit. <code>--disk none</code> writes no chats and leaves the files that are there to you.</li>
+<li><strong>Which models.</strong> Models of text such as Qwen3, Qwen 3.5 and Gemma 3, on the processor with one request at a time, the
+default. With <code>--memory</code> add <code>--rows 1</code>.</li>
+</ul>
+<p>Time it on your computer with three models, in the folder of the repo:</p>
+<pre tabindex="0"><code>python3 bench/restart/restart.py</code></pre>
 <p><a id="pictures"></a></p>
 <h2 id="send-pictures">Send pictures</h2>
 <p>A Qwen 3.5 model also reads pictures. Start the server with <code>--image-tokens N</code>, the most tokens of a picture:</p>

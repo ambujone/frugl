@@ -189,6 +189,38 @@ frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda
 
 [How a long prompt is read](serve-in-detail.md#how-a-long-prompt-is-read) says why.
 
+## Go on after a restart
+
+Ask about a long manual today and go on tomorrow: of a chat with 8,209 tokens `frugl serve` read only the 44 new ones after a
+restart. Start it on the processor as always:
+
+```
+frugl serve Qwen/Qwen3.5-0.8B
+```
+
+Once a reply is out, the server keeps what it has read of a chat with 1,000 tokens or more in a file. After a restart it
+takes that file when a request starts with the same text. `cached_tokens` in the reply says how many tokens it did not read
+again. The next reply has the same tokens as without the restart, bit for bit, when it goes on with that chat and draws with
+temperature 0 or a `seed`.
+
+- **A new question comes first.** The server stops writing as soon as a request arrives and goes on later. Leave it running
+  for a few seconds after the last reply, so that the file is whole.
+- **The same model.** A file is used only with the same weights and LoRA, the same `--context` and the same build of frugl.
+  If a byte of it changed, the text is read again as if there were no file.
+- **Its size.** A chat takes 25 KB for each token with Qwen3.5-0.8B and 229 KB with Qwen3-0.6B.
+- **Where it is.** The files are in `~/.cache/frugl/chats` or in `$XDG_CACHE_HOME/frugl/chats`. They hold what you typed, so
+  on Linux and macOS only your user can read them. You can delete them at any time.
+- **How much it takes.** At most 20 GiB, and never the last 2 GiB that are free. The chat used longest ago goes first.
+  `--disk 5GiB` sets another limit. `--disk none` writes no chats and leaves the files that are there to you.
+- **Which models.** Models of text such as Qwen3, Qwen 3.5 and Gemma 3, on the processor with one request at a time, the
+  default. With `--memory` add `--rows 1`.
+
+Time it on your computer with three models, in the folder of the repo:
+
+```
+python3 bench/restart/restart.py
+```
+
 <a id="pictures"></a>
 ## Send pictures
 
