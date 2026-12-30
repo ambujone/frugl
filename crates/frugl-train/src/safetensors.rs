@@ -306,6 +306,9 @@ pub trait Files: Send + Sync {
 
     /// Deletes all that is left. No file is read any more.
     fn end(&self);
+
+    /// What the files are of: the model and its version.
+    fn model(&self) -> String;
 }
 
 /// A file that other threads read too, with a place of its own in it.

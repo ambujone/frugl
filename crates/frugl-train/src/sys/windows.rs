@@ -1,6 +1,7 @@
 //! The system calls of Windows, from kernel32.
 
 use std::ffi::{CStr, c_char, c_void};
+use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
@@ -86,7 +87,7 @@ pub fn map(bytes: usize, _sparse: bool) -> *mut u8 {
 /// # Safety
 ///
 /// It does nothing.
-pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io::Result<()> {
+pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _file: &File) -> std::io::Result<()> {
     Err(std::io::Error::other(
         "frugl does that only on Linux and macOS",
     ))

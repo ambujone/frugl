@@ -1,6 +1,7 @@
 //! The system calls of macOS and Linux.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::fs::File;
 use std::path::Path;
 
 #[cfg(target_os = "macos")]
@@ -95,22 +96,18 @@ pub fn map(bytes: usize, sparse: bool) -> *mut u8 {
     }
 }
 
-/// Lets a new file without a name in the folder `dir` hold `bytes` of a mapping
-/// that [`map`] made, from `ptr` on. They read as zeros. The system writes them
-/// to the disk and takes their memory when it needs it.
+/// Lets `file` hold `bytes` of a mapping that [`map`] made, from `ptr` on. They
+/// read as what is in the file, and as zeros after its end. The system writes
+/// them to the disk and takes their memory when it needs it.
 ///
 /// # Safety
 ///
 /// These must be whole pages of the mapping and nothing may refer to them.
 #[cfg(unix)]
-pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, dir: &Path) -> std::io::Result<()> {
+pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, file: &File) -> std::io::Result<()> {
     use std::io::Error;
     use std::os::fd::AsRawFd;
     const MAP_SHARED: c_int = 1;
-    let path = dir.join(format!("weights-{}-{ptr:p}", std::process::id()));
-    let mut new = std::fs::OpenOptions::new();
-    let file = new.read(true).write(true).create_new(true).open(&path)?;
-    std::fs::remove_file(&path)?;
     // A full disk would end the process at a write to the mapping.
     #[cfg(target_os = "linux")]
     {
@@ -213,7 +210,7 @@ pub unsafe fn write_out(_ptr: *mut u8, _bytes: usize) -> std::io::Result<()> {
 ///
 /// It does nothing.
 #[cfg(not(unix))]
-pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io::Result<()> {
+pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _file: &File) -> std::io::Result<()> {
     Err(std::io::Error::other("a web page has no disk"))
 }
 

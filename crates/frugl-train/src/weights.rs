@@ -7,8 +7,11 @@
 //! write the same one at once write the same bytes. Its last bytes are
 //! [`WHOLE`], which are written once the disk has all others.
 
-use crate::native::{Fnv, in_parallel, prune};
-use crate::{io_message, sys};
+use crate::native::{Fnv, default_cache, in_parallel, prune};
+use crate::{HOME, io_message, sys};
+use frugl_ir::DType;
+use frugl_sched::KernelProgram;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -134,5 +137,199 @@ impl Kept {
         file.write_all(WHOLE)?;
         prune(dir, PREFIX, EXT, MODELS);
         Ok(())
+    }
+}
+/// The values at the [`crate::learned::places`] of a tensor, by its param and
+/// where it starts there.
+pub(crate) type Seen = HashMap<(String, usize), Vec<f32>>;
+
+/// The weights on the disk of a run whose model downloads one file at a time.
+/// They stay until a run has done all its steps, so that one that stopped does
+/// not download them again. A list next to them has a line for each file of the
+/// model that is stored: its name and, for each of its tensors, the param,
+/// where it starts there and its [`Seen`] values.
+pub(crate) struct OnDisk {
+    weights: PathBuf,
+    list: PathBuf,
+    /// The params that lie there and their types.
+    params: HashMap<String, DType>,
+    files: HashMap<String, Seen>,
+}
+
+impl OnDisk {
+    /// Those of the step `p`, which has the weights of `model` on the disk in the
+    /// places that `layout` is a hash of. Another budget or `--matmul` often
+    /// gives the same.
+    pub(crate) fn of(model: &str, layout: u64, p: &KernelProgram) -> Result<OnDisk, String> {
+        let dir = default_cache()
+            .ok_or_else(|| format!("set {HOME} or XDG_CACHE_HOME to a folder for the weights"))?;
+        let mut key = Fnv::default();
+        key.write(env!("CARGO_PKG_VERSION").as_bytes());
+        key.write(format!(" {model} {layout:x}").as_bytes());
+        let lie = p.host[p.host.len() - p.disk..].iter().map(|&b| p.buffer(b));
+        let path = |ext| dir.join(format!("{STORED}{:016x}.{ext}", key.0));
+        let (weights, list) = (path("weights"), path("list"));
+        let files = stored(&weights, &list)
+            .map_err(|e| format!("{}: {}", list.display(), io_message(&e)))?;
+        Ok(OnDisk {
+            weights,
+            list,
+            params: lie.map(|b| (b.name.clone(), b.dtype)).collect(),
+            files,
+        })
+    }
+
+    /// Passes the open file for the weights to `lay`. If the disk has no room
+    /// for it, those of other models go.
+    pub(crate) fn lay(
+        &self,
+        mut lay: impl FnMut(std::io::Result<File>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let mut to = OpenOptions::new();
+        to.read(true).write(true).create(true).truncate(false);
+        let mut done = lay(to.open(&self.weights));
+        if done.is_err() && self.files.is_empty() {
+            self.delete();
+            let dir = std::fs::read_dir(self.weights.parent().unwrap_or(Path::new(".")))?;
+            let others = dir.filter_map(|e| Some(e.ok()?.path())).filter(|p| {
+                (p.file_name().and_then(|n| n.to_str())).is_some_and(|n| n.starts_with(STORED))
+            });
+            if others
+                .map(std::fs::remove_file)
+                .filter(|r| r.is_ok())
+                .count()
+                > 0
+            {
+                done = lay(to.open(&self.weights));
+            }
+            if done.is_err() {
+                self.delete();
+            }
+        }
+        done
+    }
+
+    /// Whether param `name` lies there whose values were rounded to `rounded`
+    /// before. Rounding them again to the type that lies there changes none.
+    pub(crate) fn holds(&self, name: &str, rounded: &[DType]) -> bool {
+        (self.params.get(name)).is_some_and(|ty| rounded.iter().all(|r| r == ty))
+    }
+
+    /// What `file` gave, if it is stored.
+    pub(crate) fn get(&self, file: &str) -> Option<&Seen> {
+        self.files.get(file)
+    }
+
+    /// The files that are stored.
+    pub(crate) fn count(&self) -> usize {
+        self.files.len()
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.weights
+    }
+
+    /// Adds `file`, whose tensors all lie there now, with what it gave.
+    pub(crate) fn add(&mut self, file: &str, seen: Seen) {
+        let mut line = file.to_string();
+        for ((name, start), values) in &seen {
+            let values: String = (values.iter().map(|v| format!("{:08x}", v.to_bits()))).collect();
+            line += &format!("\t{name}\t{start}\t{values}");
+        }
+        line.push('\n');
+        let write = || {
+            let mut list = OpenOptions::new();
+            // The first line of a new list replaces an old one.
+            let list = list.create(true).write(true);
+            let mut list = match self.files.is_empty() {
+                true => list.truncate(true).open(&self.list)?,
+                false => list.truncate(false).append(true).open(&self.list)?,
+            };
+            list.write_all(line.as_bytes())?;
+            list.sync_all()
+        };
+        if let Err(e) = write() {
+            let _ = crate::tell(&format!(
+                "note: {}: {}. If this run stops, the next one downloads {file} again",
+                self.list.display(),
+                io_message(&e)
+            ));
+        }
+        self.files.insert(file.to_string(), seen);
+    }
+
+    /// Deletes both files. A step that runs keeps its weights.
+    pub(crate) fn remove(self) {
+        self.delete();
+    }
+
+    fn delete(&self) {
+        let _ = std::fs::remove_file(&self.list);
+        let _ = std::fs::remove_file(&self.weights);
+    }
+}
+
+/// The start of the names of what [`OnDisk`] keeps.
+const STORED: &str = "disk-";
+
+/// The files that `list` names, whose weights lie in the file `weights`. What it
+/// says without a whole last line or without the weights is not true and goes.
+fn stored(weights: &Path, list: &Path) -> std::io::Result<HashMap<String, Seen>> {
+    if !weights.is_file() {
+        if list.is_file() {
+            std::fs::remove_file(list)?;
+        }
+        return Ok(HashMap::new());
+    }
+    let text = std::fs::read_to_string(list).unwrap_or_default();
+    // Something may have ended a run while it wrote the last line.
+    let whole = text.rfind('\n').map_or(0, |end| end + 1);
+    if whole < text.len() {
+        let list = OpenOptions::new().write(true).open(list)?;
+        list.set_len(whole as u64)?;
+    }
+    Ok(text[..whole].lines().filter_map(parse).collect())
+}
+
+/// A line of the list of [`OnDisk`].
+fn parse(line: &str) -> Option<(String, Seen)> {
+    let mut words = line.split('\t');
+    let file = words.next()?.to_string();
+    let mut seen = Seen::new();
+    while let Some(name) = words.next() {
+        let start = words.next()?.parse().ok()?;
+        let hex = words.next()?.as_bytes().chunks(8);
+        let bits = hex.map(|h| u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        let values = bits.map(|b| b.map(f32::from_bits)).collect::<Option<_>>()?;
+        seen.insert((name.to_string(), start), values);
+    }
+    Some((file, seen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list whose last line is cut goes on after the line before, and one
+    /// without its weights goes.
+    #[test]
+    fn a_list_of_stored_files_says_only_what_is_true() {
+        let dir = std::env::temp_dir().join(format!("frugl-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (weights, list) = (dir.join("a.weights"), dir.join("a.list"));
+        let names = || {
+            let mut files: Vec<_> = stored(&weights, &list).unwrap().into_keys().collect();
+            files.sort();
+            files
+        };
+        std::fs::write(&weights, [1]).unwrap();
+        std::fs::write(&list, "one\tw\t0\t3f800000\ntwo\tw\t1\t3f8").unwrap();
+        assert_eq!(names(), ["one"]);
+        let mut more = OpenOptions::new().append(true).open(&list).unwrap();
+        std::io::Write::write_all(&mut more, b"three\n").unwrap();
+        assert_eq!(names(), ["one", "three"]);
+        std::fs::remove_file(&weights).unwrap();
+        assert!(names().is_empty() && !list.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

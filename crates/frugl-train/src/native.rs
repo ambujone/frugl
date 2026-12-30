@@ -41,7 +41,7 @@ use crate::sample::{
     Each, NOT_NUMBERS, Next, SamplePlan, Weights, host_steps, plan_extra, plan_models, stored,
 };
 use crate::save::{all_finite, trained};
-use crate::weights::{self, Kept};
+use crate::weights::{self, Kept, OnDisk};
 use crate::{
     Batch, Beside, Draw, Engine, Feed, Feeds, Inputs, Kv, LOGITS, Logits, OnRows, Predict, Rng,
     RowLogits, Run, RunOptions, Sampled, Sampling, Saves, TokenSampling, Trainer, replies,
@@ -510,6 +510,9 @@ pub struct Compiled {
     /// Where the part of `host_bytes` starts that lies on the disk, up to the
     /// end of the arena.
     disk_at: Option<usize>,
+    /// A hash of the name, the type, the size and the place of each weight
+    /// there.
+    disk_layout: u64,
     /// True if the library came from the cache.
     pub cached: bool,
     /// The GEMM of the C in the library. A step of [`Device::Cuda`] calls
@@ -993,7 +996,14 @@ impl Trainer {
         }
         let on_disk = step.host[step.host.len() - step.disk..].first();
         let addresses = on_disk.map(|_| frugl_codegen_c::addresses(&step, &step_plan.layout));
-        let disk_at = addresses.zip(on_disk).map(|(at, b)| at[b.index()] as usize);
+        let disk_at = (addresses.as_ref().zip(on_disk)).map(|(at, b)| at[b.index()] as usize);
+        let mut disk_layout = Fnv::default();
+        if let Some(at) = &addresses {
+            for b in &step.host[step.host.len() - step.disk..] {
+                let (at, b) = (at[b.index()] - disk_at.unwrap() as u64, step.buffer(*b));
+                disk_layout.write(format!("{} {} {} {at} ", b.name, b.dtype, b.elems).as_bytes());
+            }
+        }
         let models = [(STEP, &step, &step_plan), (FWD, &fwd, &fwd_plan)].into_iter();
         let short_models = CUTS.iter().zip(&short).map(|(&n, (p, plan))| (n, p, plan));
         let kv_models = kv
@@ -1094,6 +1104,7 @@ impl Trainer {
             arena_bytes,
             host_bytes,
             disk_at,
+            disk_layout: disk_layout.0,
             cached,
             gemm,
             device,
@@ -1972,7 +1983,9 @@ impl Trainer {
         // and state, so it draws none. Each goes into the arena as soon as
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
-        let mut engine = self.native(c, o.seed)?;
+        let model = start.as_ref().and_then(|s| s.params.model());
+        let mut stored = (model.map(|m| OnDisk::of(&m, c.disk_layout, &c.step))).transpose()?;
+        let mut engine = self.native(c, o.seed, stored.as_ref())?;
         let scale = start.as_ref().and_then(|s| s.scale);
         if start.is_none() {
             engine.draw(o.seed)?;
@@ -1982,9 +1995,9 @@ impl Trainer {
             let (_, most) = start.params.downloads();
             if most > 0 {
                 let what = "the model's files, which download one at a time beside those weights,";
-                Arena::mapped(most as usize, true)?.lay_on_disk(0, what)?;
+                Arena::mapped(most as usize, true)?.lay_on_disk(0, what, None)?;
             }
-            let brought = start.params.bring(|name, range, last, read| {
+            let brought = start.params.bring(stored.as_mut(), |name, range, last, read| {
                 let mut all = persistents(&self.step).enumerate();
                 let is = |p| matches!(p, Persistent::Param(k) if self.step.params[k as usize].name == name);
                 let (i, (_, ty, _)) = (all.find(|(_, p)| is(p.0)))
@@ -2054,6 +2067,13 @@ impl Trainer {
         let wall = Instant::now();
         let (losses, times, failed) = self.train(&mut engine, &o, done, log)?;
         engine.leave();
+        // A run that ended early can go on from its checkpoint.
+        if let Some(stored) = stored.filter(|_| failed.is_none())
+            && o.stop
+                .is_none_or(|stop| !stop.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            stored.remove();
+        }
         Ok(NativeRun {
             losses,
             times,
@@ -2105,13 +2125,19 @@ impl Trainer {
 
     /// The models of a run with `seed`: the step model, with its params
     /// unset, and the forward model, which runs in the same arena on its
-    /// params.
-    fn native<'a>(&'a self, c: &'a Compiled, seed: u64) -> Result<Native<'a>, String> {
+    /// params. `stored` holds the weights on the disk.
+    fn native<'a>(
+        &'a self,
+        c: &'a Compiled,
+        seed: u64,
+        stored: Option<&OnDisk>,
+    ) -> Result<Native<'a>, String> {
         let arena = Rc::new(Arena::to_train(
             c.arena_bytes,
             c.device,
             &c.step,
             c.disk_at,
+            stored,
         )?);
         let inputs: Vec<&str> = match self.columns.is_empty() {
             true => BATCH.to_vec(),
@@ -4804,7 +4830,7 @@ impl<'a> Replica<'a> {
             _ => None,
         };
         select(gpu)?;
-        let arena = Rc::new(Arena::to_train(p.bytes, p.device, p.step.1, None)?);
+        let arena = Rc::new(Arena::to_train(p.bytes, p.device, p.step.1, None, None)?);
         Ok(Replica {
             step: Model::new(lib, p.device, p.step.0, p.step.1, &arena, inputs)?,
             short: (CUTS.iter().zip(p.short))
@@ -6635,13 +6661,14 @@ impl Arena {
         device: Device,
         p: &KernelProgram,
         disk_at: Option<usize>,
+        stored: Option<&OnDisk>,
     ) -> Result<Arena, String> {
         if device == Device::Cpu && p.disk > 0 {
             // The step drops the pages of these weights, which would lose what
             // no file holds.
             let at = disk_at.ok_or("internal error: no file holds the weights on the disk")?;
             let mut arena = Arena::mapped(bytes, true)?;
-            arena.lay_on_disk(at, WEIGHTS)?;
+            arena.lay_on_disk(at, WEIGHTS, stored)?;
             return Ok(arena);
         }
         if !matches!(device, Device::Cuda | Device::CudaEmulated) || p.host.is_empty() {
@@ -6658,7 +6685,7 @@ impl Arena {
         })?;
         let mut arena = Arena::mapped(bytes, true)?;
         match disk_at {
-            Some(at) => arena.lay_on_disk(at, WEIGHTS)?,
+            Some(at) => arena.lay_on_disk(at, WEIGHTS, stored)?,
             // The step would drop weights that no file holds.
             None if p.disk > 0 => {
                 return Err("weights lie on the disk only in a run on one GPU".into());
@@ -6668,9 +6695,15 @@ impl Arena {
         Ok(arena)
     }
 
-    /// Lets a new file in the cache folder hold the arena from byte `at` on.
-    /// It has no name, so nothing is left of it after the run. `what` is there.
-    fn lay_on_disk(&mut self, at: usize, what: &str) -> Result<(), String> {
+    /// Lets the file of `stored` hold the arena from byte `at` on, or without one
+    /// a new file in the cache folder. That has no name, so nothing is left of
+    /// it after the run. `what` is there.
+    fn lay_on_disk(
+        &mut self,
+        at: usize,
+        what: &str,
+        stored: Option<&OnDisk>,
+    ) -> Result<(), String> {
         let bytes = self.bytes - at;
         let needs = format!(
             "{} of {what} lie on the disk",
@@ -6688,9 +6721,21 @@ impl Arena {
         };
         std::fs::create_dir_all(&dir).map_err(failed)?;
         assert!(at.is_multiple_of(PAGE));
-        // SAFETY: these are whole pages at the end of the arena's mapping. It
-        // is new, so nothing refers to them.
-        unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &dir) }.map_err(failed)?;
+        let lay = |file: std::io::Result<std::fs::File>| {
+            // SAFETY: these are whole pages at the end of the arena's mapping. It
+            // is new, so nothing refers to them.
+            unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &file?) }
+        };
+        match stored {
+            Some(stored) => stored.lay(lay),
+            None => {
+                let path = dir.join(format!("weights-{}-{:p}", std::process::id(), self.ptr));
+                let mut new = std::fs::OpenOptions::new();
+                let file = new.read(true).write(true).create_new(true).open(&path);
+                lay(file.and_then(|file| std::fs::remove_file(&path).map(|()| file)))
+            }
+        }
+        .map_err(failed)?;
         self.disk_at = Some(at);
         Ok(())
     }
@@ -7630,7 +7675,7 @@ mod tests {
                 let c = t
                     .build_native(&COptions::default(), Device::CudaEmulated, || {})
                     .unwrap();
-                let mut native = t.native(&c, 7).unwrap();
+                let mut native = t.native(&c, 7, None).unwrap();
                 assert!(native.sharing.is_some());
                 let n = t.shape[0] * t.shape[1];
                 let batches = [(); 2].map(|()| {
@@ -7759,7 +7804,7 @@ mod tests {
         assert!(most(&wide) > 2 * Fill::TASK, "no tensor has three tasks");
         for t in [&t, &wide] {
             let c = t.build_c(&COptions::default()).unwrap();
-            let mut engine = t.native(&c, 7).unwrap();
+            let mut engine = t.native(&c, 7, None).unwrap();
             engine.draw(7).unwrap();
             let got = engine.into_values();
             let env = Env::<f32>::new(&t.step, 7);
