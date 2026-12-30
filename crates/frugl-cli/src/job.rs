@@ -16,6 +16,7 @@ use crate::web::TempDir;
 use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
 use frugl_train::{Conversation, Rng, Role, Weights};
+pub use rows::is_text_file;
 use rows::{Found, Row, Source};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -358,7 +359,10 @@ fn table_in(o: &Options) -> Result<String, String> {
     let tables: Vec<&str> = files.iter().filter(table).map(String::as_str).collect();
     match (&tables[..], files.iter().find(|f| is_picture(f))) {
         ([one], _) => Ok(path(one)),
-        ([], None) => Err(folder(o)),
+        ([], None) => match files.iter().find(|f| is_text_file(f)) {
+            Some(text) => Err(no_answers(o, text)),
+            None => Err(folder(o)),
+        },
         ([], Some(picture)) => Err(format!(
             "{} has pictures and no table of the right answers. Write one with the name of each \
              picture and a column for each field, such as {}:\n  file,date,total\n  \
@@ -376,6 +380,35 @@ fn table_in(o: &Options) -> Result<String, String> {
             }
             .command()
         )),
+    }
+}
+
+/// The error for a folder of text files such as `text` without a table of the
+/// right answers in it. One next to it may be that.
+fn no_answers(o: &Options, text: &str) -> String {
+    let dir = Path::new(&o.data).components().collect::<PathBuf>();
+    let beside = dir.with_extension("csv").display().to_string();
+    let table = Options {
+        data: beside.clone(),
+        // Without -o the new folder would have the name of this one.
+        out: match empty_folder(o) {
+            Ok(()) => o.out.clone(),
+            Err(_) => o.beside("2"),
+        },
+        ..o.clone()
+    };
+    let what = format!("{} has texts and no table of the right answers", o.data);
+    match Path::new(&beside).is_file() {
+        true => format!(
+            "{what}. Give frugl the table next to it:\n  {}",
+            table.command()
+        ),
+        false => format!(
+            "{what}. Write one next to the folder with the name of each file and a column for each \
+             field, such as {beside}:\n  file,date,total\n  {text},2026-12-24,45.50\nThen give \
+             frugl that table:\n  {}",
+            table.command()
+        ),
     }
 }
 
@@ -429,6 +462,8 @@ struct Next {
     ask: Option<String>,
     /// Whether the texts have several lines.
     lines: bool,
+    /// Whether each text is a file of its own.
+    files: bool,
     /// Whether the model answers.
     answers: bool,
     /// A picture to ask the model about, a file of the folder.
@@ -449,7 +484,7 @@ fn folder(o: &Options) -> String {
         Job::Fields => {
             format!(
                 "{what}, such as a CSV file with a column for the text and one for each field. It \
-                 also reads a folder of PNG and JPEG files with such a file next to them"
+                 also reads a folder of text, PNG or JPEG files with such a table that names them"
             )
         }
         Job::Answers => format!(
@@ -1564,6 +1599,7 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         scored: format!("the {} rows that it did not learn", kept.len()),
         ask,
         lines: found.rows.iter().any(|r| r.question.contains('\n')),
+        files: found.files,
         answers: true,
         picture,
     })
@@ -1611,6 +1647,7 @@ fn from_nothing(o: &Options, text: &str, found: Option<Found>) -> Result<Next, S
         answers,
         ask,
         lines: false,
+        files: false,
         picture: None,
     })
 }
@@ -1643,11 +1680,17 @@ fn report(o: &Options, next: &Next) {
     }
     if next.answers && next.picture.is_none() {
         // What a person wants from it comes first.
-        println!(
-            "Then put new texts in new.txt, one on each line. Or take a table (CSV), with --text \
-             COLUMN if it has several. You get it back with the answers in one more column:\n  frugl predict {folder} new.txt \
-             -o answers.csv"
-        );
+        match next.files {
+            true => println!(
+                "Then put new texts in a folder, one in each file. You get a table with a row for \
+                 each file and its answers:\n  frugl predict {folder} NEW_FOLDER -o answers.csv"
+            ),
+            false => println!(
+                "Then put new texts in new.txt, one on each line. Or take a table (CSV), with --text \
+                 COLUMN if it has several. You get it back with the answers in one more column:\n  \
+                 frugl predict {folder} new.txt -o answers.csv"
+            ),
+        }
     }
     println!("Score it on {}:\n  frugl score {folder}", next.scored);
     if let Some(dir) = &o.last {

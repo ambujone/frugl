@@ -821,10 +821,10 @@ options for new:
   --job labels                 sort texts: each row has a text and one
                                label from a list
   --job fields                 pull fields out of texts or pictures: one
-                               column is the text or the name of a PNG or
-                               JPEG file next to the table and the others
-                               are its fields. The model answers with a
-                               JSON object
+                               column is the text or the name of a text,
+                               PNG or JPEG file next to the table and the
+                               others are its fields. The model answers
+                               with a JSON object
   --job answers                answer questions: each row has a question
                                and its answer, or is a conversation
   --job tiny                   a tiny model from nothing, with no download.

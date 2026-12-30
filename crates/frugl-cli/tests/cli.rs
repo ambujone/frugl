@@ -15359,6 +15359,84 @@ fn untrained_eyes(dir: &Path) {
     safetensors::write(&mut file, &[], &outs).unwrap();
 }
 
+/// `--job fields` reads the texts of a folder with a table that names its files.
+/// The number of a row and the day when somebody typed it are in no text, so no
+/// model can learn them.
+#[test]
+fn new_job_fields_reads_a_folder_of_texts() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-job-texts-{}", std::process::id()));
+    untrained_model(&dir);
+    let bills = dir.join("bills");
+    std::fs::create_dir(&bills).unwrap();
+    let mut table = "File,Entered on,Shop,Total,Kind\n".to_string();
+    for i in 0..30 {
+        let (shop, kind) = (format!("Shop {}", i % 7), ["food", "tools"][i % 2]);
+        let bill = format!("{shop}\nbill no {i}\nTOTAL 4.{i:02}\n");
+        std::fs::write(bills.join(format!("bill-{i:02}.txt")), bill).unwrap();
+        table += &format!(
+            "bill-{i:02}.txt,2026-03-{:02},{shop},4.{i:02},{kind}\n",
+            i + 1
+        );
+    }
+    let run = |data: &str, out: &str| {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        run.current_dir(&dir);
+        run.args([
+            "new", data, "--job", "fields", "--model", "model", "-o", out,
+        ]);
+        run.output().unwrap()
+    };
+    let error = |data: &str| {
+        let out = run(data, "x");
+        assert!(!out.status.success() && !dir.join("x").exists());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    // Without a table it says what to write, and with one next to it which to give.
+    let e = error("bills");
+    assert!(
+        e.contains("has texts and no table") && e.contains("\n  bill-00.txt,2026"),
+        "{e}"
+    );
+    let more = "bill-30.txt,2026-04-01,Shop 1,4.30,food\n";
+    std::fs::write(dir.join("bills.csv"), table.clone() + more).unwrap();
+    let e = error("bills");
+    assert!(
+        e.contains("\n  frugl new bills.csv --job fields --model model -o x"),
+        "{e}"
+    );
+    // The new folder is not the one with the texts.
+    let mut same = Command::new(env!("CARGO_BIN_EXE_frugl"));
+    same.args(["new", "bills", "--job", "fields"]);
+    let e = String::from_utf8(same.current_dir(&dir).output().unwrap().stderr).unwrap();
+    assert!(
+        e.contains("\n  frugl new bills.csv --job fields -o bills-2"),
+        "{e}"
+    );
+    let e = error("bills.csv");
+    assert!(
+        e.contains("Line 32: there is no file \"bill-30.txt\" in bills."),
+        "{e}"
+    );
+    std::fs::write(dir.join("bills.csv"), &table).unwrap();
+    let said = stdout(run("bills.csv", "out"));
+    for want in [
+        "the text from \"File\", the fields from \"Shop\", \"Total\" and \"Kind\". The texts are the \
+         files in bills. \"Entered on\" is no field, as its values are not in the texts.",
+        "Then put new texts in a folder",
+        "frugl predict out NEW_FOLDER -o answers.csv",
+    ] {
+        assert!(said.contains(want), "{want}\n{said}");
+    }
+    let mut all = contents(&dir.join("out/train.jsonl"));
+    all.extend(contents(&dir.join("out/val.jsonl")));
+    let want = [
+        "Shop 3\nbill no 3\nTOTAL 4.03",
+        r#"{"Shop":"Shop 3","Total":"4.03","Kind":"tools"}"#,
+    ];
+    assert!(all.iter().any(|c| c[1..] == want), "{all:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `--job fields` takes a folder of pictures with a table of the right
 /// answers. What it writes trains, is scored and answers with the commands
 /// that it prints. A picture with a problem is named with its line.
@@ -15378,7 +15456,7 @@ fn new_job_fields_learns_from_a_folder_of_pictures() {
         assert!(!dir.join("out").exists());
         String::from_utf8(out.stderr).unwrap().replace('\\', "/")
     };
-    assert!(error(new(&[])).contains("a folder of PNG and JPEG files with such a file"));
+    assert!(error(new(&[])).contains("a folder of text, PNG or JPEG files with such a table"));
     let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frugl-image/tests/pictures");
     // Bytes after the end of a picture make another file of it.
     let picture = |kind: &str, name: &str, more: &str| {

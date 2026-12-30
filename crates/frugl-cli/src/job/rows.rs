@@ -11,9 +11,14 @@ use crate::xlsx::Sheet;
 use frugl_train::json::{Json, quote};
 use frugl_train::{Message, Role, SEPARATORS, last_learned, other_format};
 use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 /// The most characters of a column's name.
 const NAME: usize = 60;
+
+/// The most different values of a column that sorts the texts and is a field
+/// without being in them.
+const KINDS: usize = 20;
 
 /// A row of the file.
 #[derive(Default)]
@@ -80,6 +85,8 @@ pub struct Found {
     pub others: bool,
     /// Whether the questions are the names of picture files.
     pub pictures: bool,
+    /// Whether each text was in a file of its own.
+    pub files: bool,
 }
 
 /// Named columns and the rows with a value for each.
@@ -545,16 +552,134 @@ fn not_text(name: &str, value: &Json) -> String {
     format!("{name:?} is {holds}. Write one text there{first}")
 }
 
+/// Whether `name` is that of a text file.
+pub fn is_text_file(name: &str) -> bool {
+    super::ends_in(name, &["txt", "md"])
+}
+
+/// Puts the text of each file in the place of its name, if a column of `table`
+/// names text files next to the table or in a folder there. Gives the column
+/// and the folder. A row whose file is not there goes to `bad`.
+fn files(
+    o: &Options,
+    table: &mut Table,
+    bad: &mut Vec<Bad>,
+) -> Result<Option<(usize, PathBuf)>, String> {
+    let names = |c: usize| {
+        let of = |r: &(usize, Vec<Json>)| cell(&r.1[c]).filter(|name| is_text_file(name));
+        table.rows.iter().filter_map(of).collect::<Vec<String>>()
+    };
+    let asked =
+        |c: &usize| (o.text.as_ref()).is_none_or(|t| t.eq_ignore_ascii_case(&table.names[*c]));
+    let most = |c: &usize| names(*c).len() * 2 > table.rows.len();
+    let Some(column) = (0..table.names.len()).filter(asked).find(most) else {
+        return Ok(None);
+    };
+    let from = Path::new(&o.data).parent().unwrap_or(Path::new(""));
+    let here = if from.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        from
+    };
+    let mut places: Vec<PathBuf> = (std::fs::read_dir(here).into_iter().flatten().flatten())
+        .filter(|e| e.path().is_dir())
+        .map(|e| from.join(e.file_name()))
+        .collect();
+    places.sort();
+    places.insert(0, from.to_path_buf());
+    let inside = |name: &str| {
+        let plain = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+        Path::new(name).components().all(plain)
+    };
+    let held = |place: &PathBuf| {
+        let there = |name: &&String| inside(name) && place.join(name).is_file();
+        names(column).iter().filter(there).count()
+    };
+    // The first one of those with the most of the files.
+    let best = places
+        .into_iter()
+        .map(|p| (held(&p), p))
+        .rev()
+        .max_by_key(|p| p.0);
+    let Some((1.., place)) = best else {
+        return Ok(None);
+    };
+    let mut rows = Vec::new();
+    for (line, mut cells) in std::mem::take(&mut table.rows) {
+        let name = cell(&cells[column]).unwrap_or_default();
+        let path = place.join(&name);
+        if name.is_empty() || !inside(&name) || !path.is_file() {
+            let what = format!("there is no file {name:?} in {}", folder_name(&place));
+            bad.push(Bad { line, what });
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
+        let text = super::read_text(&path.display().to_string(), &bytes)?;
+        cells[column] = Json::Str(text.trim().to_string());
+        rows.push((line, cells));
+    }
+    table.rows = rows;
+    Ok(Some((column, place)))
+}
+
+/// The folder `dir` in a sentence.
+fn folder_name(dir: &Path) -> String {
+    match dir.as_os_str().is_empty() {
+        true => "this folder".into(),
+        false => dir.display().to_string(),
+    }
+}
+
+/// The letters and digits of `text`, by which a value is looked for in it.
+fn letters(text: &str) -> String {
+    let all = text.chars().filter(|c| c.is_alphanumeric());
+    all.flat_map(char::to_lowercase).collect()
+}
+
+/// Which of the columns `some` no model can read out of the text, such as the
+/// number of a row or the day when somebody typed it: they have more than
+/// [`KINDS`] different values and nearly none of them is in its text.
+fn not_in_text(table: &Table, text: usize, some: &[usize]) -> Vec<usize> {
+    let texts: Vec<String> = (table.rows.iter())
+        .map(|r| letters(&cell(&r.1[text]).unwrap_or_default()))
+        .collect();
+    let apart = |c: &usize| {
+        let (mut filled, mut there) = (0, 0);
+        let mut kinds = HashSet::new();
+        for ((_, cells), text) in table.rows.iter().zip(&texts) {
+            let value = letters(&cell(&cells[*c]).unwrap_or_default());
+            if !value.is_empty() {
+                filled += 1;
+                there += usize::from(text.contains(&value));
+                kinds.insert(value);
+            }
+        }
+        kinds.len() > KINDS && there * 10 < filled
+    };
+    some.iter().copied().filter(apart).collect()
+}
+
 /// The question and the answer of each row of `table`.
-fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> {
-    let (text, labels) = columns(o, &table)?;
+fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, String> {
+    let files = files(o, &mut table, &mut bad)?;
+    let (text, mut labels) = columns(o, &table, files.as_ref().map(|f| f.0))?;
+    let pictures = o.job == Job::Fields && has_pictures(&table, text);
+    // Which columns to learn is the choice of the person who names them.
+    let mut apart = Vec::new();
+    if o.job == Job::Fields && o.label.is_empty() && !pictures {
+        apart = not_in_text(&table, text, &labels);
+        if apart.len() < labels.len() {
+            labels.retain(|c| !apart.contains(c));
+        } else {
+            apart.clear();
+        }
+    }
     let names: Vec<&str> = labels.iter().map(|&c| table.names[c].as_str()).collect();
     let (asked, given) = match o.job {
         Job::Labels => ("text", "label"),
         Job::Fields => ("text", "fields"),
         Job::Answers | Job::Tiny => ("question", "answer"),
     };
-    let pictures = o.job == Job::Fields && has_pictures(&table, text);
     let asked = if pictures { "picture" } else { asked };
     // The columns that the model reads or writes decide on nothing.
     let mut used = vec![text];
@@ -602,6 +727,23 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         table.names[text],
         crate::list(&shown)
     );
+    if let Some((_, place)) = &files {
+        from += &format!(". The texts are the files in {}", folder_name(place));
+    }
+    if !apart.is_empty() {
+        let shown: Vec<String> = apart
+            .iter()
+            .map(|&c| format!("{:?}", table.names[c]))
+            .collect();
+        let (is, one) = match apart.len() {
+            1 => ("is no field, as its values are", "it"),
+            _ => ("are no fields, as their values are", "one"),
+        };
+        from += &format!(
+            ". {} {is} not in the texts. To learn {one} name every field with --label",
+            crate::list(&shown)
+        );
+    }
     // A file with one sheet leaves no doubt.
     if let Some((name, 1..)) = &table.sheet {
         from += &format!(". This is the sheet {name:?}");
@@ -621,6 +763,7 @@ fn pairs(o: &Options, table: Table, mut bad: Vec<Bad>) -> Result<Found, String> 
         fields: names.iter().map(|n| n.to_string()).collect(),
         others: table.names.len() > labels.len() + 1,
         pictures,
+        files: files.is_some(),
     })
 }
 
@@ -650,7 +793,11 @@ fn fields<'a>(names: &[&str], values: impl Iterator<Item = &'a Json>) -> String 
 
 /// The column with the text or the question and those with the answer:
 /// those that the person named, or else the ones whose names say it.
-fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
+fn columns(
+    o: &Options,
+    table: &Table,
+    files: Option<usize>,
+) -> Result<(usize, Vec<usize>), String> {
     let names = &table.names;
     let find = |name: &String| {
         let at = (names.iter().position(|n| n == name))
@@ -669,12 +816,14 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
     if o.job == Job::Fields {
         let picture = |c: &usize| !labels.contains(c) && has_pictures(table, *c);
         text = text
+            .or(files)
             .or_else(|| (0..names.len()).find(picture))
             .or_else(|| known(&TEXTS, &labels));
         if labels.is_empty() {
             labels = (two.iter().copied()).filter(|&c| Some(c) != text).collect();
         }
     } else {
+        text = text.or(files);
         if labels.is_empty() {
             let not = text.as_slice();
             let label = known(&LABELS, not).or_else(|| text.and_then(other));
@@ -776,8 +925,12 @@ fn ask(o: &Options, table: &Table, what: &str) -> String {
         text: name(text),
         label: match o.job {
             Job::Fields => {
-                let fields = labeled.iter().filter(|&&c| Some(c) != text);
-                fields.filter_map(|&c| name(Some(c))).collect()
+                let fields = labeled.iter().copied().filter(|&c| Some(c) != text);
+                let fields: Vec<usize> = fields.collect();
+                let apart = text.map_or(vec![], |t| not_in_text(table, t, &fields));
+                let every = every && apart.len() < fields.len();
+                let good = fields.iter().filter(|c| !every || !apart.contains(c));
+                good.filter_map(|&c| name(Some(c))).collect()
             }
             _ => name(label).into_iter().collect(),
         },
