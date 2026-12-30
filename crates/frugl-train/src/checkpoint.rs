@@ -2218,7 +2218,8 @@ impl Trainer {
 
     /// Writes the LoRA updates of `params`, which must be the program's, as a
     /// GGUF file that llama.cpp adds to the model in the GGUF file `base` with
-    /// `--lora`. Fails if the program trains anything else.
+    /// `--lora`. Fails if the program trains anything else or `base` is another
+    /// model.
     pub fn write_gguf_adapter(
         &self,
         params: &mut Params,
@@ -2269,7 +2270,48 @@ impl Trainer {
         }
         let names: Vec<String> = (self.own_tensors().into_iter()).flat_map(|t| t.0).collect();
         let depth = crate::hf::layers(names.iter().map(String::as_str));
+        self.is_model_of(&read, &updates, base)?;
         crate::hf::write_adapter(path, base, &adapted, depth)
+    }
+
+    /// Fails if the matrices that `updates` change are others in the GGUF file
+    /// `base`, since llama.cpp adds a LoRA to any model of the same shape. Rounding to
+    /// few bits turns a matrix a little, and that of another model has nothing in
+    /// common with it. The first rows of each are enough to see that. One that is not
+    /// there or has another shape is left to [`crate::hf::write_adapter`].
+    fn is_model_of(&self, read: &ReadParam, updates: &[Update], base: &Path) -> Result<(), String> {
+        let err = |e: String| format!("{}: {e}", base.display());
+        let (mut both, mut own, mut other) = (0f64, 0f64, 0f64);
+        for file in crate::hf::gguf_files(base)? {
+            let mut st = crate::hf::open_gguf(&file).map_err(err)?;
+            for u in updates {
+                let (names, shape) = self.file_tensors(&self.fwd.params[u.w.param]);
+                let k = u.w.index.unwrap_or(0);
+                let Some(t) = st.get(&names[k]).filter(|t| t.shape == shape).cloned() else {
+                    continue;
+                };
+                let n = shape[0].min(64) * shape[1];
+                let from = k * shape[0] * shape[1];
+                let range = from..from + n;
+                let w = read(u.w.param, range.clone())
+                    .and_then(|w| self.whole(read, u.w.param, range, w))
+                    .map_err(|e| io_message(&e))?;
+                for (&x, y) in w.iter().zip(st.read_range(&t, 0..n).map_err(err)?) {
+                    let (x, y) = (f64::from(x), f64::from(y));
+                    both += x * y;
+                    own += x * x;
+                    other += y * y;
+                }
+            }
+        }
+        if both < 0.5 * (own * other).sqrt() {
+            return Err(err(
+                "it is another model than the one that the LoRA was trained on. Give --base the \
+                 GGUF file of that one"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The program's LoRA updates. Fails if one of them cannot be merged.

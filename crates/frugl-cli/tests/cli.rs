@@ -7992,6 +7992,26 @@ fn export_writes_a_lora_as_a_gguf_file() {
         let e = err(&hf, &other, more);
         assert!(e.contains(want), "{e}");
     }
+    // The same model in fewer bits takes the LoRA, and another one of the same
+    // shape does not. That one has the sign of each value turned.
+    let small = path("small.gguf");
+    stdout(export(&hf, &small, &["--merge-lora", "--weights", "q8"]));
+    stdout(export(&hf, &lora, &["--base", &small]));
+    let mut b = std::fs::read(&whole).unwrap();
+    let name = b".weight";
+    let last = b.windows(name.len()).rposition(|w| w == name).unwrap() + name.len();
+    // Behind the last name are the number of axes, the axes, the type and the place.
+    let data = (last + 16 + 8 * b[last] as usize).next_multiple_of(32);
+    b[data..]
+        .iter_mut()
+        .skip(1)
+        .step_by(2)
+        .for_each(|x| *x ^= 0x80);
+    let turned = path("turned.gguf");
+    std::fs::write(&turned, b).unwrap();
+    let e = err(&hf, &other, &["--base", &turned]);
+    assert!(e.contains("turned.gguf: it is another model than"), "{e}");
+    assert!(!Path::new(&other).exists());
     // The file of the model stays.
     err(&hf, &whole, &["--base", &whole]);
     err(&own, &model, &[]);
