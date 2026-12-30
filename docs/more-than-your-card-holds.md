@@ -53,7 +53,7 @@ frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
   9.49 GiB of them on the disk: gate_w, down_w
   18.84 GiB read from it per step. At 1 GB/s that takes 20.2 s
   6.22 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
-  the program, its data and tokenizer, the compiler and CUDA need memory beside that
+  the program, its data and tokenizer, the compiler, CUDA and up to 2 MiB of weights on their way need memory beside that
 ```
 
 - **`--host-memory`** says how much of the memory of this computer the weights that wait may take, while the model loads and in

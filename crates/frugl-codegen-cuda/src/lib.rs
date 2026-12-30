@@ -693,6 +693,13 @@ pub fn emit_sending(
         "/* Makes the GPU's copy of an arena `bytes` long, unless it is longer,\n   so that the models that share the arena never grow it. Returns 0, or\n   FRUGL_ERR_GPU if the GPU has no room. */\nint {n}_reserve(void *arena, size_t bytes);\n\n/* Frees what the GPU holds of an arena. Call it before freeing or\n   reusing an arena that ran a step. */\nvoid {n}_release(void *arena);\n\n/* Makes GPU `gpu` the one that the calling thread's steps run on.\n   frugl_cuda.h says when. Returns 0, or FRUGL_ERR_GPU. */\nint {n}_device(int gpu);\n\n/* {n}_persistent_data for a caller that only reads the tensor, so the next\n   step does not upload it again. */\nconst void *{n}_persistent_read({n}_model *model, int i);\n\n/* Copies `bytes` within persistent tensor i, from byte `from` to byte `to`,\n   which do not overlap, on the GPU. Returns 0, or FRUGL_ERR_GPU. */\nint {n}_move({n}_model *model, int i, size_t to, size_t from, size_t bytes);\n"
     )
     .unwrap();
+    if host_at.is_some() {
+        writeln!(
+            w,
+            "/* For frugl's trainer, which keeps little of a tensor in host memory:\n   {n}_read gives `n` bytes of persistent tensor i, from byte `from` on, for\n   reading only, {n}_forget gives their host memory back and {n}_take moves\n   them to the GPU after the caller wrote them. */\nconst void *{n}_read({n}_model *model, int i, size_t from, size_t n);\nvoid {n}_forget({n}_model *model, int i, size_t from, size_t n);\nint {n}_take({n}_model *model, int i, size_t from, size_t n);\n"
+        )
+        .unwrap();
+    }
     if ahead.is_some() {
         writeln!(
             w,
@@ -826,7 +833,7 @@ pub fn emit_sending(
     if host_at.is_some() {
         writeln!(
             w,
-            "void {n}_forget({n}_model *model, int i)\n{{\n    frugl_cuda_drop((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes);\n}}\n\nint {n}_take({n}_model *model, int i, size_t from, size_t n)\n{{\n    return frugl_cuda_take((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes,\n                           from, n);\n}}\n"
+            "const void *{n}_read({n}_model *model, int i, size_t from, size_t n)\n{{\n    return frugl_cuda_part((uint8_t *)model, persistent_offset[i], from, n);\n}}\n\nvoid {n}_forget({n}_model *model, int i, size_t from, size_t n)\n{{\n    frugl_cuda_drop((uint8_t *)model, persistent_offset[i], from, n);\n}}\n\nint {n}_take({n}_model *model, int i, size_t from, size_t n)\n{{\n    return frugl_cuda_take((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes,\n                           from, n);\n}}\n"
         )
         .unwrap();
     }

@@ -232,7 +232,11 @@ fn host_code_compiles_without_the_cuda_toolkit() {
             continue;
         }
         let object = std::fs::read(dir.join(format!("{name}.cu.o"))).unwrap();
-        for f in [
+        let waits: &[&str] = match name {
+            "host" | "disk" => &["read", "forget", "take"],
+            _ => &[],
+        };
+        let always = [
             "arena_bytes",
             "create_uninit",
             "step_v",
@@ -244,7 +248,8 @@ fn host_code_compiles_without_the_cuda_toolkit() {
             "reserve",
             "release",
             "device",
-        ] {
+        ];
+        for f in always.iter().chain(waits) {
             let symbol = format!("\0{name}_{f}\0");
             if !object.windows(symbol.len()).any(|w| w == symbol.as_bytes()) {
                 errors += &format!("{name}_{f} has no C name\n");
