@@ -1,6 +1,7 @@
 //! Lower-precision storage of the forward values the backward pass reads and of
 //! gradients.
 
+use crate::inline::buffer;
 use crate::inline::inline;
 use crate::remat::{finish, forward, is_given, is_view, rewrite_mapped};
 use frugl_ir::{
@@ -46,12 +47,7 @@ pub fn halve(g: &Graph, least: usize, back: bool) -> Graph {
     }
     let fwd = forward(g);
     let n = g.nodes.len();
-    let root = |mut i: usize| {
-        while is_view(&g.nodes[i].op) {
-            i = g.nodes[i].args[0].index();
-        }
-        i
-    };
+    let root = |i: usize| buffer(g, i);
     let elementwise = |op: &Op| matches!(op, Op::Unary(_) | Op::Binary(_) | Op::Where);
     let frozen = by_frozen(g).next().is_some();
     let grads = (frozen && back).then(|| scaled(g)).flatten();

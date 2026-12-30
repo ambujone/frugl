@@ -1,6 +1,7 @@
 //! A lower bound on the transient memory of a plan, found without making
 //! the plan.
 
+use crate::inline::buffer;
 use crate::live::aligned;
 use crate::lower::lower;
 use crate::remat::{for_each_reader, forward, is_view, rewrite_mapped, without_scope};
@@ -171,11 +172,7 @@ impl Bound {
             // What a GEMM multiplies has a copy in f16, which may live on alone.
             for n in g.nodes.iter().filter(|n| matches!(n.op, Op::MatMul { .. })) {
                 for a in &n.args {
-                    let mut a = a.index();
-                    while is_view(&g.nodes[a].op) {
-                        a = g.nodes[a].args[0].index();
-                    }
-                    half[a] = true;
+                    half[buffer(&g, a.index())] = true;
                 }
             }
             half.iter_mut().zip(&forward).for_each(|(h, f)| *h |= f);
@@ -203,22 +200,13 @@ impl Bound {
             whole.push(whole[whole.len() - 1] + usize::from(one));
         }
         for (i, acc) in added_to.iter().enumerate().rev() {
-            let Some(mut a) = acc.map(|a| a.index()) else {
+            let Some(a) = acc.map(|a| buffer(&g, a.index())) else {
                 continue;
             };
-            while is_view(&g.nodes[a].op) {
-                a = g.nodes[a].args[0].index();
-            }
             half[a] |= half[i];
             parts[a] |= parts[i];
         }
-        let root = |n: NodeId| {
-            let mut i = n.index();
-            while is_view(&g.nodes[i].op) {
-                i = g.nodes[i].args[0].index();
-            }
-            i
-        };
+        let root = |n: NodeId| buffer(&g, n.index());
         let mut waits = vec![false; g.nodes.len()];
         for n in g.nodes.iter().filter(|n| n.op == Op::SoftmaxBwd) {
             waits[root(n.args[1])] |= half[root(n.args[0])];
