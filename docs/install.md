@@ -7,11 +7,10 @@ One line installs frugl on Linux, on Windows and on a Mac with Apple silicon. It
 pip install frugl
 ```
 
-`frugl --version` then prints the version that you have. That is all you need to train and to chat on the
-processor.
+`frugl --version` prints your version. Now you can train and chat on the processor.
 
-Does your computer say `externally-managed-environment`? Then `pip` may not install for the whole computer. Make a
-folder for frugl and install it there:
+Does `pip` stop with `externally-managed-environment`? It may not install for the whole computer. Give frugl a
+folder of its own:
 
 ```
 python3 -m venv ~/.frugl-py && . ~/.frugl-py/bin/activate
@@ -23,8 +22,7 @@ Run `. ~/.frugl-py/bin/activate` again in each new terminal. If the first line f
 
 ## Get the examples
 
-Many pages use programs from the folder `examples`. These lines put it into the folder that you are in. The
-examples are the same for every kind of computer:
+Many pages use the folder `examples`. This puts it into the folder that you are in, on every kind of computer:
 
 ```
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
@@ -36,7 +34,7 @@ Stay in this folder when a page starts a command with `frugl train examples/`.
 ## Train faster with a C compiler
 
 With a C compiler frugl turns each training step into code for your processor. It also uses OpenBLAS, a library
-that multiplies matrices fast. macOS already has such a library. A graphics card needs the compiler too.
+that multiplies matrices fast. macOS already has one. A graphics card needs the compiler too.
 
 | Your computer | Run this once |
 |---|---|
@@ -48,8 +46,7 @@ Do you have an NVIDIA card? Then set up [CUDA](use-your-graphics-card.md#cuda), 
 
 ## With Homebrew
 
-This works on a Mac with Apple silicon and on Linux. The second line copies the examples to the folder that you are
-in:
+This works on a Mac with Apple silicon and on Linux. The second line copies the examples:
 
 ```
 brew install ambujone/tap/frugl
@@ -58,8 +55,8 @@ cp -R "$(brew --prefix)/share/frugl/examples" .
 
 ## Without Python and Homebrew
 
-Download frugl, check the file and unpack it. You are then in a folder with frugl and the examples. On Linux with
-an Intel or AMD processor:
+These lines download frugl, check the file and unpack it with the examples. On Linux with an Intel or AMD
+processor:
 
 ```
 curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
@@ -71,9 +68,8 @@ export PATH="$PWD:$PATH"
 
 The `export` line works until you close the terminal. You need Ubuntu 22.04, Debian 12 or newer. On another Linux
 `ldd --version` has to print 2.34 or more. If `uname -m` prints `aarch64`, write `frugl-linux-arm64` in place of
-`frugl-linux-x86_64`. That file is for AWS Graviton, NVIDIA DGX Spark and a Jetson with Ubuntu 22.04. The tests of
-frugl run on an ARM server without an NVIDIA card. The code for the card compiles there and has not run on a card
-yet.
+`frugl-linux-x86_64`. That file is for AWS Graviton, NVIDIA DGX Spark and a Jetson with Ubuntu 22.04. It is tested
+on an ARM server without an NVIDIA card. The code for the card compiles there and has not run on a card yet.
 
 On a Mac with Apple silicon:
 
@@ -90,9 +86,9 @@ Run `xattr -d com.apple.quarantine frugl` in the unpacked folder and try again.
 
 ## Windows
 
-frugl runs on 64-bit Windows with an Intel or AMD processor. It trains on the processor there. For an NVIDIA card
-take [WSL 2](#windows-with-wsl-2). `pip install frugl` works in PowerShell. No Python? Run this. The last line
-opens the page of frugl in your browser:
+`pip install frugl` works in PowerShell on 64-bit Windows with an Intel or AMD processor. frugl trains on the
+processor there. For an NVIDIA card take [WSL 2](#windows-with-wsl-2). No Python? Run these lines. The last one
+opens frugl in your browser:
 
 ```
 curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip
@@ -112,13 +108,13 @@ A C compiler makes training faster. It takes about 720 MB on the disk. Open a ne
 winget install MartinStorsjo.LLVM-MinGW.UCRT
 ```
 
-The commands in these pages are written for macOS and Linux. The easiest way is to run them in Git Bash, which
-comes with [Git for Windows](https://gitforwindows.org). In PowerShell write `curl.exe` in place of `curl`. If a
-line ends with `\`, delete the `\` and join it with the next line. Write `python` in place of `python3`, also in
-the `reward` line of a program.
+The commands in these pages are for macOS and Linux. The easiest way is Git Bash, which comes with [Git for
+Windows](https://gitforwindows.org). In PowerShell write `curl.exe` in place of `curl`. Join a line that ends with
+`\` with the next one and delete the `\`. Write `python` in place of `python3`, also in the `reward` line of a
+program.
 
-Tested on Windows Server 2025: training, saving, chatting, `frugl serve` and `frugl app`. In that test the losses
-matched Linux in every digit that frugl prints.
+Tested on Windows Server 2025: training, saving, chatting, `frugl serve` and `frugl app`. The losses matched Linux
+in every digit that frugl prints.
 
 ## Windows with WSL 2
 
@@ -129,11 +125,11 @@ PowerShell as administrator and run:
 wsl --install -d Ubuntu-24.04
 ```
 
-Restart the computer if it asks for that. Then open Ubuntu from the Start menu and install frugl there [as on
-Linux](#install), with the compiler. Keep your files in the Linux home folder.
+Restart if it asks for that. Then open Ubuntu from the Start menu and install frugl and the compiler [as on
+Linux](#install). Keep your files in the Linux home folder.
 
-WSL gives Linux half of the memory of your computer and frugl sees only that half. [Microsoft's page on
-.wslconfig](https://learn.microsoft.com/en-us/windows/wsl/wsl-config) shows how to change it under `memory`.
+Linux and frugl get half of the memory of your computer. Change it under `memory` in
+[.wslconfig](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
 
 For an NVIDIA card install the driver in Windows only, as [NVIDIA's
 guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) shows. Then run this in Ubuntu:
@@ -145,8 +141,8 @@ python3 -m venv ~/.frugl-cuda
 ```
 
 Now add `--backend cuda` to `frugl train`, `frugl chat` and `frugl serve`. NVIDIA says that CUDA works in WSL 2
-with GeForce and RTX cards. frugl was tested in WSL on the processor and not on a card yet.
-[CUDA](use-your-graphics-card.md#cuda) shows how to train and chat on the card.
+with GeForce and RTX cards. frugl was tested in WSL on the processor and not on a card yet. [More on
+CUDA](use-your-graphics-card.md#cuda).
 
 ## From source
 
@@ -166,25 +162,23 @@ page](https://github.com/ambujone/frugl/releases).
 
 ## Without internet
 
-[Train and use your own AI on a computer without internet](air-gapped.md) has every step to paste. These are the
-details.
+[Train and use your own AI on a computer without internet](air-gapped.md) has every step to paste.
 
 - **The model.** `frugl download MODEL` prints the folder of the model. Copy all its files to
   `~/.cache/frugl/hf/MODEL` on the other computer. Then every command finds the model by its id and `frugl app` can
-  train it. The folder can be in the cache of Hugging Face's Python library. The files there are links and `cp -RL`
-  copies what they lead to. A copy at any other place works too if you give its path instead of the id, as in
+  train it. In the cache of Hugging Face's Python library the files are links. Copy them with `cp -RL`. A copy at
+  any other place works if you give its path instead of the id, as in
   `frugl new tickets.csv --job labels --model ./model -o tickets`.
-- **The C compiler.** On Ubuntu the packages are `build-essential` and `libopenblas-dev`. Use a computer with the
-  same Ubuntu version and kind of processor to download them with all that they need:
+- **The C compiler.** Download the packages for Ubuntu on a computer with the same Ubuntu version and kind of
+  processor:
 
   ```
   mkdir -p debs/partial
   sudo apt-get install --download-only -o Dir::State::status=/dev/null -o Dir::Cache::archives="$PWD/debs" build-essential libopenblas-dev
   ```
 
-  Copy the folder `debs` and run `sudo dpkg -iGE debs/*.deb` on the other computer. It skips packages that the
-  computer has in the same or a newer version. If it ends with errors run it once more, as some packages need others
-  first.
+  Copy the folder `debs` and run `sudo dpkg -iGE debs/*.deb` on the other computer. It skips packages that are there
+  in the same or a newer version. If it ends with errors run it once more, as some packages need others first.
 
 If frugl does not find a model by its id, the error names what is missing and the folder to copy it to. [Check
 frugl before you bring it in](air-gapped.md#does-it-call-home) says when frugl goes online and how to turn that

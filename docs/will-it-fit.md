@@ -1,7 +1,7 @@
 # Will it fit on your GPU? See the memory before you download an LLM
 
-**frugl plans a fine-tune of a model with 35 billion parameters for a card with 8 GB.** You see it before you
-download 114 GB. One command checks a model, here one with 4 billion parameters on the same card:
+**You can plan a fine-tune of a model with 35 billion parameters for a card with 8 GB, before you download 114
+GB.** One command checks a model. This one has 4 billion parameters:
 
 ```
 frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB
@@ -11,16 +11,14 @@ frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB
 microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 6.50 GiB: planned 6.47 GiB, 30.97 MiB to spare
 ```
 
-This step learns from one text of 1,024 tokens. A token is a word or a part of one.
+The training step learns from one text of 1,024 tokens. A token is a word or a part of one.
 
-You need [frugl](install.md) and no graphics card for this. It downloads only the config of the model, a file of a
-few kB. Write the id of any model that [frugl runs](use-a-model-from-hugging-face.md#limits), such as
-`Qwen/Qwen3-4B`. If the model does not fit, frugl prints what you can change.
+You need [frugl](install.md) and no graphics card. The command downloads only the config of the model, a few kB.
+Write the id of any model that [frugl runs](use-a-model-from-hugging-face.md#limits), such as `Qwen/Qwen3-4B`. If
+it does not fit, frugl prints what you can change.
 
 <a id="pick-the-budget-for-your-card"></a>
 ## Pick the job and the budget
-
-`--task` says what you want to do with the model:
 
 | You want to | `--task` |
 |---|---|
@@ -41,8 +39,8 @@ few kB. Write the id of any model that [frugl runs](use-a-model-from-hugging-fac
 
 On a Mac or without a card leave out `--budget` and frugl takes 3/4 of your memory.
 
-With a release after 0.5.16 you can also run `frugl fit` with nothing after it. It shows [the biggest model that
-your computer can teach](check-the-memory.md#frugl-fit).
+With a release after 0.5.16 `frugl fit` alone shows [the biggest model that your computer can
+teach](check-the-memory.md#frugl-fit).
 
 <a id="it-does-not-fit-do-the-next-line-that-you-have-not-done"></a>
 ## It does not fit? Try these in order
@@ -59,21 +57,21 @@ your computer can teach](check-the-memory.md#frugl-fit).
 
 ## Plan the step for your NVIDIA card
 
-`frugl fit` counts all weights on the card. `frugl plan` with `--backend cuda` lets some of them wait in the memory
-of your computer. This is how 35 billion parameters fit on a card with 8 GB. The step takes 6.99 GiB there with
-CUDA and 16.88 GiB of the weights wait:
+`frugl fit` counts all weights on the card. `frugl plan` with `--backend cuda` lets some wait in the memory of your
+computer. So 35 billion parameters fit on a card with 8 GB. The step takes 6.99 GiB there with CUDA and 16.88 GiB
+of the weights wait:
 
 ```
 frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
 frugl plan qwen4.frugl --backend cuda --budget 6.5GiB
 ```
 
-The last line of the output is what you need on the card with CUDA. For your own model write its file in place of
+The last line of the output is what the card needs with CUDA. For your own model write its file in place of
 `qwen4.frugl`.
 
 <a id="keep-the-weights-of-an-8b-model-in-bf16"></a>
-**Train without 4-bit weights.** Most models come in bf16, which is 2 bytes for each number. For Qwen3-8B that is
-16.4 GB. On a card with 16 GB the plan is 13.95 GiB and 3.41 GiB of the weights wait in your computer:
+**Train without 4-bit weights.** Most models come in bf16, 2 bytes for each number. For Qwen3-8B that is 16.4 GB.
+On a card with 16 GB the plan is 13.95 GiB and 3.41 GiB of the weights wait in your computer:
 
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --chat --batch 1 --context 1024 -o qwen3-8b.frugl
@@ -84,7 +82,7 @@ To train it give `frugl train` the same `--weights bf16 --backend cuda --budget 
 
 ## More
 
-See [the newest models with their memory](newest-models.md), [what you can train on 8 to 64
-GB](https://ambujone.github.io/frugl/what-can-you-train.html) and [how to use two GPUs](train-on-two-gpus.md).
+[The newest models with their memory](newest-models.md), [what you can train on 8 to 64
+GB](https://ambujone.github.io/frugl/what-can-you-train.html) and [two GPUs](train-on-two-gpus.md).
 
 <sub>These are plans for one text of 1,024 tokens a step. [Measured runs next to their plans](memory-planning.md#measured-against-pytorch).</sub>
