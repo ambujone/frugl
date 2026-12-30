@@ -66,12 +66,7 @@ pub fn merge(
 /// The extents and accesses of loop kernel `k`, which has one pass if it
 /// runs one thread per iteration.
 fn accesses(k: &Kernel) -> Option<(Vec<usize>, Accesses<'_>)> {
-    let KernelBody::Loop(l) = &k.body else {
-        return None;
-    };
-    let [pass] = &l.passes[..] else {
-        return None;
-    };
+    let (l, pass) = k.one_pass()?;
     let loads = pass.insts.iter().filter_map(|(_, i)| match i {
         Inst::Load(a) => Some((a, false)),
         _ => None,

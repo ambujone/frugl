@@ -30,12 +30,7 @@ pub fn drop_copies(p: &mut KernelProgram) {
 
 /// `k` as a copy from a temp to a temp of the same dtype.
 fn copy_of(p: &KernelProgram, k: &Kernel) -> Option<Copy> {
-    let KernelBody::Loop(l) = &k.body else {
-        return None;
-    };
-    let [pass] = &l.passes[..] else {
-        return None;
-    };
+    let (l, pass) = k.one_pass()?;
     let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
         return None;
     };

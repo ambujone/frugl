@@ -258,10 +258,7 @@ impl Halver {
             }
         }
         let new = self.writers[b.index()].iter().map(|&w| {
-            let KernelBody::Loop(l) = &p.kernels[w].body else {
-                return None;
-            };
-            let [pass] = &l.passes[..] else { return None };
+            let (_, pass) = p.kernels[w].one_pass()?;
             let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
                 return None;
             };
@@ -467,10 +464,7 @@ pub(crate) fn copy_scaled(
     b: BufferId,
     origin: &Origin,
 ) -> Option<(BufferId, Vec<Kernel>)> {
-    let KernelBody::Loop(l) = &p.kernels[k].body else {
-        return None;
-    };
-    let [pass] = &l.passes[..] else { return None };
+    let (l, pass) = p.kernels[k].one_pass()?;
     let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
         return None;
     };
