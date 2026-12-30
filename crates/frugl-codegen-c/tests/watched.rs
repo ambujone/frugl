@@ -23,12 +23,7 @@ fn only_a_watched_step_has_calls_between_its_kernels() {
     let g = text::parse(GRAPH).unwrap();
     let p = schedule(&g).unwrap();
     let layout = Layout::no_reuse(&p);
-    let opts = Options {
-        name: "m".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("m");
     let plain = emit(&p, &layout, &opts).unwrap();
     let watched = emit_watched(&p, &layout, &opts).unwrap();
     assert_eq!(plain.files.len(), watched.files.len());
@@ -61,12 +56,7 @@ fn a_watched_step_of_a_library_has_a_call_after_each_kernel() {
     let p = schedule(&g).unwrap();
     let layout = Layout::no_reuse(&p);
     let models = ["step", "other"].map(|name| {
-        let opts = Options {
-            name: name.into(),
-            emit_main: false,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = Options::named(name);
         (&p, &layout, opts)
     });
     let files = emit_library(&models, |name| name == "step").unwrap().files;

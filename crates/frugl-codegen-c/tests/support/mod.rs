@@ -224,6 +224,15 @@ pub fn run(cmd: &mut Command) {
     );
 }
 
+/// The options of the model `name` with a driver.
+#[allow(dead_code)] // Not every test program needs a driver.
+pub fn options(name: &str) -> frugl_codegen_c::Options {
+    frugl_codegen_c::Options {
+        emit_main: true,
+        ..frugl_codegen_c::Options::named(name)
+    }
+}
+
 /// Compiles each of the C `sources` in `dir` with `flags` and links them into
 /// the program `exe` with the flags `link`. Each source has its own `cc -c`
 /// because ccache keeps nothing of a run that also links.

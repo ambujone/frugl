@@ -665,12 +665,7 @@ mod tests {
         let graph = frugl_ir::text::parse(graph).unwrap();
         let p = frugl_sched::schedule_for(&graph, Target::Cuda).unwrap();
         let layout = frugl_plan::plan_for(&p, Target::Cuda).layout;
-        let opts = Options {
-            name: "small".into(),
-            emit_main: false,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = Options::named("small");
         let mut files = frugl_codegen_cuda::emit(&p, &layout, &opts).unwrap().files;
         let cu = files.pop().unwrap().1;
         let kernels: Vec<_> = frugl_codegen_cuda::kernels(&cu).collect();

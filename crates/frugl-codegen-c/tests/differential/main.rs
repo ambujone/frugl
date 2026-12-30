@@ -57,7 +57,7 @@ mod touches;
 
 use cut::cut_down;
 use frugl_autodiff::grad;
-use frugl_codegen_c::{GemmLib, Options, emit};
+use frugl_codegen_c::{GemmLib, emit};
 use frugl_interp::{Env, eval_nodes};
 use frugl_ir::{DType, Graph, Leaf, Op, TensorType, text};
 use frugl_plan::{Allow, FitError};
@@ -383,12 +383,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     let got: Vec<Vec<f64>> = got.into_iter().map(|v| v.1).collect();
     compare("rewrite", &got, &given, false)?;
 
-    let opts = Options {
-        name: "m".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("m");
     let src = match emit(&kernels, &layout, &opts) {
         Ok(s) => s,
         Err(e) => return fail("emit", e),
@@ -569,12 +564,7 @@ fn check_sums(seed: u64, dir: &Path, what: &mut String) -> Result<(), Failure> {
     *what = format!("{text}, {build:?}");
     let (built, kernels, layout) = compile(&p.graph, build)?;
     let expect = interpret(&p, &built)?;
-    let opts = Options {
-        name: "m".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("m");
     let src = match emit(&kernels, &layout, &opts) {
         Ok(s) => s,
         Err(e) => return fail("emit", e),

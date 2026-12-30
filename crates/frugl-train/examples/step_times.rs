@@ -159,12 +159,7 @@ fn run(args: &[String]) -> Result<(), String> {
         kinds.join(", "),
         quoted.join(",\n"),
     );
-    let opts = Options {
-        name: "step".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("step");
     let src = emit_with(&p, &plan.layout, &opts, gemm).map_err(|e| e.0)?;
     let mut files = src.files;
     files.push(("main.m".into(), main));

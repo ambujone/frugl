@@ -125,12 +125,7 @@ impl Counts {
 /// them.
 fn kernels(src: &str) -> (usize, usize) {
     let p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
-    let opts = Options {
-        name: "t".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("t");
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
     let (_, n) = host.split_once("kernels_[").unwrap();
@@ -167,12 +162,7 @@ fn check_with(case: Case, target: Target, gemm: GemmKernel) -> Counts {
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     frugl_plan::verify(&p, &layout).unwrap();
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let src = emit_with(&p, &layout, &opts, gemm).unwrap();
     let place = placement(&p, &layout);
     let count = |w| place.iter().filter(|&&p| p == w).count();
@@ -527,12 +517,7 @@ fn bad_index_fails_the_step() {
         let p = schedule_for(&g, Target::Gpu).unwrap();
         let layout = Layout::no_reuse(&p);
         assert!(placement(&p, &layout).iter().all(|&p| p == Place::Gpu));
-        let opts = Options {
-            name: n.into(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(n);
         let src = emit(&p, &layout, &opts).unwrap();
         let dir = std::env::temp_dir().join(format!("frugl-mtl-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -859,12 +844,7 @@ fn planned_matches_no_reuse(
     ] {
         assert!(placement(p, layout).iter().all(|&p| p == Place::Gpu));
         let n = format!("{name}_{tag}");
-        let opts = Options {
-            name: n.clone(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(&n);
         let _slot = slot();
         build(&dir, &n, &emit(p, layout, &opts).unwrap().files);
         dumps.push(dump(&dir, &n, steps, 1, scalars, "dump.bin"));
@@ -940,12 +920,7 @@ fn limits_keep_the_bits(name: &str, src: &str, steps: usize, bound: u64, gemm: G
     let mut dumps = Vec::new();
     for (tag, p) in [("limited", &p), ("full", &full)] {
         let n = format!("{name}_{tag}_{gemm:?}");
-        let opts = Options {
-            name: n.clone(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(&n);
         let _slot = slot();
         build(&dir, &n, &emit_with(p, &layout, &opts, gemm).unwrap().files);
         dumps.push(dump(&dir, &n, steps, 1, &[], "dump.bin"));
@@ -1098,12 +1073,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         push_values(&mut feed_bytes, DType::F32, v);
     }
     std::fs::write(dir.join("feed.bin"), &feed_bytes).unwrap();
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let got = {
         let _slot = slot();
         build(&dir, case.name, &emit(&p, &layout, &opts).unwrap().files);
@@ -1152,12 +1122,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     let mut feed_bytes = Vec::new();
     push_values(&mut feed_bytes, DType::F32, &feed);
     std::fs::write(dir.join("feed.bin"), &feed_bytes).unwrap();
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let got = {
         let _slot = slot();
         build(&dir, case.name, &emit(&p, &layout, &opts).unwrap().files);
@@ -1410,12 +1375,7 @@ fn gemm_sweep_matches_an_f64_gemm() {
             continue;
         }
         let n = format!("sweep_{gemm:?}").to_lowercase();
-        let opts = Options {
-            name: n.clone(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(&n);
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
         let tiled = host.matches("simdgroup_multiply_accumulate").count();
@@ -1612,12 +1572,7 @@ fn gemv_matches_an_f64_gemm() {
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
     for gemm in [GemmKernel::Tiled, GemmKernel::Reference] {
         let n = format!("gemv_{gemm:?}").to_lowercase();
-        let opts = Options {
-            name: n.clone(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(&n);
         let src = emit_with(&p, &layout, &opts, gemm).unwrap();
         let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
         // Every case runs as a GEMV, or with the reference GEMM as that.
@@ -1763,12 +1718,7 @@ fn mps_gemm_matches_the_reference_gemm_on_the_examples_shapes() {
     let _slot = slot();
     let [want, got] = [GemmKernel::Reference, GemmKernel::Mps].map(|gemm| {
         let n = format!("shapes_{gemm:?}").to_lowercase();
-        let opts = Options {
-            name: n.clone(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(&n);
         build(
             &dir,
             &n,
@@ -1818,12 +1768,7 @@ fn mps_gemm_trains_gpts_like_the_tiled_gemm() {
         let _slot = slot();
         let [tiled, mps] = [GemmKernel::Tiled, GemmKernel::Mps].map(|gemm| {
             let n = format!("{name}_{gemm:?}").to_lowercase();
-            let opts = Options {
-                name: n.clone(),
-                emit_main: true,
-                driver_scalars: Vec::new(),
-                split: None,
-            };
+            let opts = support::options(&n);
             let src = emit_with(&p, &plan.layout, &opts, gemm).unwrap();
             let host = &src.files.iter().find(|f| f.0.ends_with(".m")).unwrap().1;
             let metal_gemms = host.contains("simdgroup_multiply") || host.contains("float acc");
