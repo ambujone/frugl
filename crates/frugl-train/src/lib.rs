@@ -125,6 +125,7 @@ pub use reward::end_commands;
 pub use reward::{Reward, Scores};
 pub use rounded::Rounder;
 pub use rows::Replies;
+pub use safetensors::Files;
 use sample::{Each, Next};
 pub use sample::{
     Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
@@ -227,6 +228,8 @@ pub struct Trainer {
     pub tensors: Vec<(String, String)>,
     /// The params that the train block freezes.
     frozen: Vec<String>,
+    /// Where the files of that model come from that are not here.
+    pub files: Option<Arc<dyn Files>>,
     /// The file that the program's model starts from, if it names one.
     base: Option<PathBuf>,
     /// The token that ends a text in the n-grams of the model, if it reads
@@ -1606,6 +1609,7 @@ impl Trainer {
             tensors: train.tensors.clone(),
             frozen: train.frozen.clone(),
             base: None,
+            files: None,
             eos: train.eos,
             grams: OnceLock::new(),
             allow: frugl_plan::Allow::of(&train.allow).0,

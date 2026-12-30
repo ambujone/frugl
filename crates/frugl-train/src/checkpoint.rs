@@ -84,7 +84,7 @@
 use crate::adapter::is_peft;
 use crate::grams;
 use crate::hf::{Rounded, Small, other_part};
-use crate::learned::{BASE_KEY, Base, Frozen, STEP_KEY, places};
+use crate::learned::{BASE_KEY, Base, BaseHash, Frozen, STEP_KEY, places};
 use crate::lora::{ReadParam, Update, merged};
 use crate::native::{Fnv, in_parallel};
 use crate::quantized;
@@ -92,7 +92,7 @@ use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
 use crate::sample::stored_dtypes;
-use crate::{FIRST_SCALE, Trainer, Vocab, Weights, io_message, write_file};
+use crate::{FIRST_SCALE, Files, Trainer, Vocab, Weights, io_message, write_file};
 use frugl_autodiff::is_sum;
 use frugl_front::LOW;
 use frugl_interp::{
@@ -101,9 +101,11 @@ use frugl_interp::{
 use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, TensorType};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// Trained params and optimizer state, and the step and vocabulary they
 /// belong to.
@@ -328,6 +330,21 @@ pub struct Params {
     /// The base model that the config of an adapter names, for the config of
     /// what a run learns from there.
     pub(crate) base_model: Option<String>,
+    /// Where the files come from that are not here.
+    files: Option<Arc<dyn Files>>,
+    /// The values at the [`places`] of the params that [`Params::bring`] gave.
+    seen: HashMap<String, Vec<f32>>,
+    /// The hashes that need those values.
+    hashes: Vec<LateHash>,
+}
+
+/// A hash that [`Params::bring`] sets: that of each of these params, given
+/// with the number of its tensors.
+struct LateHash {
+    of: Vec<(String, usize)>,
+    hash: BaseHash,
+    /// What it has to be, and the error if it is not.
+    want: Option<(BaseHash, String)>,
 }
 
 enum Held {
@@ -362,6 +379,9 @@ impl From<Vec<Saved>> for Params {
             multimodal: false,
             frozen: None,
             base_model: None,
+            files: None,
+            seen: HashMap::new(),
+            hashes: Vec::new(),
         }
     }
 }
@@ -395,6 +415,9 @@ impl Params {
             multimodal: false,
             frozen: None,
             base_model: None,
+            files: None,
+            seen: HashMap::new(),
+            hashes: Vec::new(),
         })
     }
 
@@ -501,6 +524,148 @@ impl Params {
     pub(crate) fn append(&mut self, more: Params) {
         self.held.extend(more.held);
         self.multimodal |= more.multimodal;
+        self.files = self.files.take().or(more.files);
+        self.hashes.extend(more.hashes);
+    }
+
+    /// The bytes to download, and those of the largest file.
+    pub fn downloads(&self) -> (u64, u64) {
+        let mut bytes = (0, 0);
+        for held in &self.held {
+            let Held::File(st, params) = held else {
+                continue;
+            };
+            let used: HashSet<_> = (params.iter().flat_map(|p| &p.tensors))
+                .filter_map(|t| st.later.get(st.file_of(t).ok()?))
+                .collect();
+            for (_, n) in used {
+                bytes = (bytes.0 + n, bytes.1.max(*n));
+            }
+        }
+        bytes
+    }
+
+    /// Passes the params of a model whose files are not all here to `store`, a
+    /// tensor at a time in the order of the files, so that one download at a
+    /// time is on the disk. `store` gets the name, the values that the tensor
+    /// holds of the param, whether they are the last of it and what reads
+    /// them. The params go from `self`. Gives their names.
+    pub(crate) fn bring(
+        &mut self,
+        mut store: impl FnMut(&str, Range<usize>, bool, &ReadRange) -> Result<(), String>,
+    ) -> Result<HashSet<String>, String> {
+        let mut done = HashSet::new();
+        let Some(files) = self.files.take() else {
+            return Ok(done);
+        };
+        for held in &mut self.held {
+            let Held::File(st, params) = held else {
+                continue;
+            };
+            if st.later.is_empty() {
+                continue;
+            }
+            let mut parts = Vec::new();
+            for p in &*params {
+                let mut at = 0;
+                for t in &p.tensors {
+                    let len = t.shape.iter().product::<usize>();
+                    parts.push((st.file_of(t)?, p, t, at..at + len));
+                    at += len;
+                }
+            }
+            parts.sort_by_key(|p| p.0);
+            let mut left: HashMap<&str, usize> =
+                (params.iter().map(|p| (&p.name[..], p.tensors.len()))).collect();
+            let mut seen: HashMap<&str, BTreeMap<usize, Vec<f32>>> = HashMap::new();
+            for of_file in parts.chunk_by(|a, b| a.0 == b.0) {
+                let k = of_file[0].0;
+                let (file, bytes) = &st.later[k];
+                let head = match bytes {
+                    0 => None,
+                    _ => Some(files.bring(file)?).map(|f| st.replace(k, f)),
+                };
+                for (_, p, t, range) in of_file {
+                    let name = &p.name[..];
+                    let frozen = self.frozen.iter().flatten().find(|f| f.name == name);
+                    let stored = frozen.map_or(&[][..], |f| &f.stored);
+                    let to_go = left.get_mut(name).expect("it has this tensor");
+                    *to_go -= 1;
+                    store(name, range.clone(), *to_go == 0, &|r| {
+                        let r = r.start - range.start..r.end - range.start;
+                        let mut x = st.read_across(std::slice::from_ref(t), r)?;
+                        stored.iter().for_each(|&d| round_parts(d, &mut x));
+                        Ok(x)
+                    })?;
+                    let mut some = Vec::new();
+                    for r in places(range.len()) {
+                        some.extend(st.read_range(t, r)?);
+                    }
+                    seen.entry(name).or_default().insert(range.start, some);
+                }
+                // An open file would keep its room after it is deleted.
+                head.map(|h| st.replace(k, h));
+            }
+            for (name, some) in seen {
+                let some = some.into_values().flatten().collect();
+                self.seen.insert(name.to_string(), some);
+                done.insert(name.to_string());
+            }
+        }
+        files.end();
+        for h in std::mem::take(&mut self.hashes) {
+            let found = self.hash(&h.of)?;
+            if let Some((_, e)) = h.want.filter(|w| w.0.get() != Some(&found)) {
+                return Err(e);
+            }
+            let _ = h.hash.set(found);
+        }
+        self.retain(|name| !done.contains(name));
+        Ok(done)
+    }
+
+    /// The hash of the values at the [`places`] of each of the params `of`,
+    /// given with the number of its tensors.
+    fn hash(&mut self, of: &[(String, usize)]) -> Result<String, String> {
+        let mut hash = Fnv::default();
+        for (name, tensors) in of {
+            let values = (self.values_at_places(name, *tensors)?)
+                .ok_or_else(|| format!("no file holds param `{name}`"))?;
+            hash.write(name.as_bytes());
+            for v in values {
+                hash.write(&v.to_bits().to_le_bytes());
+            }
+        }
+        Ok(format!("{:016x}", hash.0))
+    }
+
+    /// As [`Params::hash`], but if files are still to come, [`Params::bring`]
+    /// sets it. That fails with `want` if it is not the hash given there.
+    pub(crate) fn hash_later(
+        &mut self,
+        of: Vec<(String, usize)>,
+        want: Option<(&BaseHash, String)>,
+    ) -> Result<BaseHash, String> {
+        let hash = BaseHash::default();
+        let want = want.map(|(h, e)| (h.clone(), e));
+        if self.files.is_none() {
+            let found = self.hash(&of)?;
+            if let Some((_, e)) = want.filter(|w| w.0.get() != Some(&found)) {
+                return Err(e);
+            }
+            let _ = hash.set(found);
+            return Ok(hash);
+        }
+        let names = self.names();
+        if let Some((name, _)) = of.iter().find(|(name, _)| !names.contains(&&name[..])) {
+            return Err(format!("no file holds param `{name}`"));
+        }
+        self.hashes.push(LateHash {
+            of,
+            hash: hash.clone(),
+            want,
+        });
+        Ok(hash)
     }
 
     /// The values at the [`places`] of each of the `tensors` tensors of
@@ -511,6 +676,9 @@ impl Params {
         name: &str,
         tensors: usize,
     ) -> Result<Option<Vec<f32>>, String> {
+        if let Some(values) = self.seen.get(name) {
+            return Ok(Some(values.clone()));
+        }
         for held in &mut self.held {
             let mut out = Vec::new();
             match held {
@@ -635,7 +803,13 @@ pub(crate) trait Store {
 
     /// Takes all values from `read`, which gives those of a range. Every core
     /// reads some and stores them.
-    fn put_all(&mut self, read: &ReadRange) -> Result<(), String>;
+    fn put_all(&mut self, read: &ReadRange) -> Result<(), String> {
+        self.put_part(0..usize::MAX, read)
+    }
+
+    /// As [`Store::put_all`] for the values `range`, whole blocks of a
+    /// quantized param. Parts may come in any order.
+    fn put_part(&mut self, range: Range<usize>, read: &ReadRange) -> Result<(), String>;
 }
 
 /// Gives the values of a param in a range.
@@ -1071,7 +1245,13 @@ impl Resume {
             states: Params::in_file(SafeTensors::raw(again), states)?,
             scale,
         };
-        Ok((ck, hash.map(|hash| Base { hash, frozen })))
+        Ok((
+            ck,
+            hash.map(|h| Base {
+                hash: Arc::new(OnceLock::from(h)),
+                frozen,
+            }),
+        ))
     }
 }
 
@@ -1112,7 +1292,7 @@ pub(crate) fn write_parts(
         out.push('\n');
     };
     if let Some(b) = base {
-        line(format!("base {}", b.hash), &[]);
+        line(format!("base {}", b.hash()), &[]);
         for f in &b.frozen {
             let stored: Vec<&str> = f.stored.iter().map(|d| d.name()).collect();
             line(format!("frozen {} {}", f.name, stored.join(",")), &f.shape);
@@ -1464,8 +1644,12 @@ impl Trainer {
             return self.read_safetensors(st).map_err(at);
         }
         if is_index(&head) {
-            let st = SafeTensors::open_index(path).map_err(at)?;
-            return self.read_safetensors(st).map_err(at);
+            let files = self.files.as_ref();
+            let st = SafeTensors::open_later(path, files.map(|f| &**f)).map_err(at)?;
+            let files = files.filter(|_| !st.later.is_empty()).cloned();
+            let mut params = self.read_safetensors(st).map_err(at)?;
+            params.files = files;
+            return Ok(params);
         }
         if head.starts_with(&C_MAGIC[..4]) {
             return Err(at(C_SAVE.into()));
@@ -1769,6 +1953,9 @@ impl Trainer {
         };
         for held in &mut params.held {
             let Held::File(st, file) = held else { continue };
+            if !st.later.is_empty() {
+                continue;
+            }
             let Some(p) = file.iter().find(|p| p.name == *name) else {
                 continue;
             };
