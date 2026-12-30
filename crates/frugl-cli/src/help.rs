@@ -294,8 +294,8 @@ options for app:
                                to read twice the number of examples, from
                                60 to 1500)
   --no-open                    do not open the browser
-  --backend vulkan             train and answer on the graphics card,
-                               through its Vulkan driver
+  --backend vulkan             try to train and answer on the graphics
+                               card, through its Vulkan driver
 options for check --chat:
   --chat FILE                  the chat: a JSON object with `messages`,
                                the first line of a JSONL file, or - to

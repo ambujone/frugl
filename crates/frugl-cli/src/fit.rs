@@ -86,8 +86,8 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     }
     if budget.is_none() && may_have_card() {
         crate::interrupt::tell(
-            "note: this plans for the processor. For the graphics card add its memory, such as \
-             --budget 6GiB",
+            "note: this plans for the processor. To try the graphics card add its memory, such \
+             as --budget 6GiB",
         );
     }
     let budget = match budget {

@@ -2114,13 +2114,14 @@ fn train_runs_the_c_step_by_default() {
         let checked = "16 of 16 gradients, the updates, the plan and frugl's own kernels\nstep";
         assert!(stdout.contains(checked), "{stdout}");
     }
-    assert_eq!(
-        String::from_utf8(out.stderr).unwrap(),
-        format!(
-            "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}\n",
-            frugl_train::CC_HINT
-        )
+    // Windows with a graphics card gets one more note after it.
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let note = format!(
+        "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}\n",
+        frugl_train::CC_HINT
     );
+    assert!(stderr.starts_with(&note), "{stderr}");
+    assert!(cfg!(windows) || stderr == note, "{stderr}");
     if have_cc() {
         // The first run says that it compiles the step, which takes
         // seconds. The second loads it from the cache.

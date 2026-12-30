@@ -171,23 +171,23 @@ impl<'a> Common<'a> {
 
     /// Chooses the C backend if `--backend` did not, unless `interp` asks
     /// for the interpreter. Without `cc` the steps of the C backend run on
-    /// frugl's own kernels, which a note says. If a Vulkan driver could run
-    /// them, the note says that instead.
+    /// frugl's own kernels, which a note says. Another one says how to try a
+    /// Vulkan driver that is there.
     pub fn pick_backend(&mut self, interp: bool) {
         let usual = if interp { Backend::Interp } else { Backend::C };
         let asked = self.backend.is_some() || self.threads.is_some() || self.portable;
         let backend = *self.backend.get_or_insert(usual);
         self.own_kernels = backend == Backend::C && !have_cc();
-        if backend == Backend::C && !asked && may_have_card() {
-            interrupt::tell(
-                "note: this runs on the processor. Add --backend vulkan to run it on the graphics \
-                 card",
-            );
-        } else if self.own_kernels {
+        if self.own_kernels {
             interrupt::tell(&format!(
                 "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}",
                 frugl_train::CC_HINT
             ));
+        }
+        if backend == Backend::C && !asked && may_have_card() {
+            interrupt::tell(
+                "note: this runs on the processor. To try the graphics card add --backend vulkan",
+            );
         }
     }
 
