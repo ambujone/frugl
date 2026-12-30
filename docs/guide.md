@@ -1393,6 +1393,8 @@ through the values that are NaN or infinite to the first of them and names its
 line and, for data in columns, the row of the file, counted from 0. An infinity
 that reaches neither, such as one that a mask leaves out, is not to blame. A run
 whose params stay finite goes on to its end and gets the same report as a warning.
+So does one whose loss stays finite while a gradient is too large for the state of
+the optimizer: the warning names the state and what frugl found in the data.
 
 You never wait long for an answer. If the search would take more than two
 minutes, frugl says at once at which step the loss broke and what the losses

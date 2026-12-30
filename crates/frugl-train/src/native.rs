@@ -5090,6 +5090,17 @@ fn trained_at(g: &Graph) -> Vec<usize> {
         .collect()
 }
 
+impl Native<'_> {
+    /// Whether one of the persistent tensors `at` is NaN or infinite.
+    fn any_broken(&mut self, at: Vec<usize>) -> bool {
+        let mut at = at.into_iter();
+        match &self.c.second {
+            Some(second) => second.is_broken(self, at),
+            None => at.any(|i| !self.step.is_finite(&self.c.step, i)),
+        }
+    }
+}
+
 impl Engine for Native<'_> {
     fn write(&mut self, saves: &Saves, path: &Path, step: u64) -> Result<(), String> {
         match saves {
@@ -5100,12 +5111,7 @@ impl Engine for Native<'_> {
     }
 
     fn is_broken(&mut self) -> bool {
-        let g = &self.t.step;
-        let mut trains = trained_at(g).into_iter();
-        match &self.c.second {
-            Some(second) => second.is_broken(self, trains),
-            None => trains.any(|i| !self.step.is_finite(&self.c.step, i)),
-        }
+        self.any_broken(trained_at(&self.t.step))
     }
 
     fn step(&mut self, k: u64, j: usize, micro: f64, inputs: &Inputs) -> Result<f64, String> {
@@ -5307,6 +5313,19 @@ impl NativeRun<'_> {
     /// As [`Trainer::is_broken`], for the params that the run left.
     pub fn is_broken(&mut self) -> bool {
         self.engine.is_broken()
+    }
+
+    /// As [`Trainer::stuck`], for the optimizer state that the run left.
+    pub fn stuck(&mut self) -> Option<&str> {
+        let g = &self.engine.t.step;
+        let (_, s) = persistents(g)
+            .enumerate()
+            .filter_map(|(i, (x, ..))| match x {
+                Persistent::State(s) => Some((i, s)),
+                Persistent::Param(_) => None,
+            })
+            .find(|(i, _)| self.engine.any_broken(vec![*i]))?;
+        Some(&g.states[s as usize].name)
     }
 
     /// The run with the trained params and optimizer state in an

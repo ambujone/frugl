@@ -1843,8 +1843,12 @@ fn train_with(
             let text = (sample(last) && run.failed.is_none()).then(|| run.sample(s));
             let ran = (std::mem::take(&mut run.times), run.wall, text, last);
             let failed = run.failed.take();
+            let stuck = run.stuck().map(str::to_string);
             drop(run);
             warn_break(t, &broke, report, again);
+            if let Some(says) = stuck.and_then(|s| says_stuck(t, &broke, &s, again)) {
+                interrupt::tell(&says);
+            }
             (ran.0, ran.1, ran.2, ran.3, failed)
         }
         (Engine::F32, _) => {
@@ -1876,8 +1880,12 @@ fn train_with(
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
+            let stuck = t.stuck(&run.env);
             drop(run.env);
             warn_break(t, &broke, report, again);
+            if let Some(says) = stuck.and_then(|s| says_stuck(t, &broke, s, again)) {
+                interrupt::tell(&says);
+            }
             (run.times, wall, text, last, run.failed)
         }
         _ => {
@@ -1909,8 +1917,12 @@ fn train_with(
                 on = save.saved(last, end);
             }
             let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
+            let stuck = t.stuck(&run.env);
             drop(run.env);
             warn_break(t, &broke, report, again);
+            if let Some(says) = stuck.and_then(|s| says_stuck(t, &broke, s, again)) {
+                interrupt::tell(&says);
+            }
             (run.times, wall, text, last, run.failed)
         }
     };
@@ -2146,7 +2158,7 @@ fn find_break<'a, F: frugl_interp::Float>(
                 false => Ok(()),
             }
         };
-        let broke = match first_broken(t, run, from, &again, go) {
+        let broke = match first_broken(run, from, &again, |env| t.is_broken(env), go) {
             Ok(broke) => broke,
             Err((broke, e)) => {
                 let why = format!("The params broke by step {broke}. {e}");
@@ -2179,21 +2191,21 @@ fn find_break<'a, F: frugl_interp::Float>(
     }
 }
 
-/// The step of `run` that broke the params, which are broken after step
-/// `broke`. A broken param stays broken, so each run halves the steps that are
+/// The step of `run` that broke the params or the optimizer state, which are
+/// `bad` after step `broke`. A broken param stays broken, so each run halves the steps that are
 /// left. `go` is asked before each one whether to run up to its step. An error
 /// comes with the first step known to end with broken params.
 fn first_broken<'a, F: frugl_interp::Float>(
-    t: &frugl_train::Trainer,
     run: &Broke<'a>,
     mut broke: u64,
     again: impl Fn(frugl_train::RunOptions<'a>) -> Result<(Vec<f64>, Env<F>), String>,
+    bad: impl Fn(&Env<F>) -> bool,
     go: impl Fn(u64) -> Result<(), String>,
 ) -> Result<u64, (u64, String)> {
     let mut fine = run.done;
     if broke - fine > 1 {
         interrupt::tell(&format!(
-            "the params broke by step {broke}, running parts of the steps before again to find \
+            "a value broke by step {broke}, running parts of the steps before again to find \
              the one that did it"
         ));
     }
@@ -2201,7 +2213,7 @@ fn first_broken<'a, F: frugl_interp::Float>(
         let mid = fine + (broke - fine) / 2;
         let ran = go(mid).and_then(|()| again(run.steps(mid)));
         match ran {
-            Ok((_, env)) if t.is_broken(&env) => broke = mid,
+            Ok((_, env)) if bad(&env) => broke = mid,
             Ok(_) => fine = mid,
             Err(e) => return Err((broke, e)),
         }
@@ -2269,6 +2281,49 @@ fn warn_break<'a, F: frugl_interp::Float>(
     }
 }
 
+/// The warning that the optimizer state `state` of `run`, whose losses and
+/// params stayed finite, is NaN or infinite, with the step and the data that did
+/// it. `again` is that of `find_break`.
+fn says_stuck<'a, F: frugl_interp::Float>(
+    t: &frugl_train::Trainer,
+    run: &Broke<'a>,
+    state: &str,
+    again: impl Fn(frugl_train::RunOptions<'a>) -> Result<(Vec<f64>, Env<F>), String>,
+) -> Option<String> {
+    let bad = |env: &Env<F>| t.stuck(env).is_some();
+    // A state may start with an infinity on purpose.
+    let started = || again(run.steps(run.done)).is_ok_and(|(_, env)| bad(&env));
+    if run.losses.iter().any(|l| !l.is_finite()) || started() {
+        return None;
+    }
+    let start = Instant::now();
+    let go = |mid: u64| {
+        let share = (mid - run.done) as f64 / run.losses.len() as f64;
+        let ended = run.stop.is_some_and(|s| s.load(Ordering::Relaxed));
+        match ended || start.elapsed() + run.wall.mul_f64(share) > LOOK / 12 {
+            true => Err(String::new()),
+            false => Ok(()),
+        }
+    };
+    // Most often the first batch does it.
+    let at_once = again(run.steps(run.done + 1)).is_ok_and(|(_, env)| bad(&env));
+    let last = run.done + if at_once { 1 } else { run.losses.len() as u64 };
+    let (when, mut seen) = match first_broken(run, last, &again, bad, go) {
+        Ok(k) => {
+            let losses = &run.losses[..(k - run.done) as usize];
+            (format!("at step {k}"), t.seen(run.seed, k, losses))
+        }
+        Err((k, _)) => (format!("by step {k}"), Vec::new()),
+    };
+    // A row of data is what it says last.
+    let small = "Make the numbers that reach its gradient smaller";
+    let why = seen.pop().unwrap_or(small.into());
+    Some(format!(
+        "warning: the optimizer state `{state}` is NaN or infinite {when}, so its param may learn \
+         no more. {why}"
+    ))
+}
+
 /// Checks every value of step `k` of `run`, for --check-step, or of an earlier
 /// step that broke the params. The run had `losses` and ended with `env` after
 /// the step before the two that are checked. `again` is that of `find_break`.
@@ -2299,7 +2354,7 @@ fn check_step<'a, F: frugl_interp::Float>(
             true => Err("the search ended early".to_string()),
             false => Ok(()),
         };
-        k = match first_broken(t, run, from, &again, go) {
+        k = match first_broken(run, from, &again, |env| t.is_broken(env), go) {
             Ok(k) => k,
             Err((k, e)) => {
                 return format!(
@@ -2809,6 +2864,47 @@ mod tests {
             assert!(found.says.contains(why), "{}", found.says);
             assert!(found.says.ends_with("--check-step 25"), "{}", found.says);
         }
+    }
+
+    /// A gradient whose square is too large for f32 stops AdamW without a word
+    /// in the losses.
+    #[test]
+    fn an_optimizer_that_overflowed_says_so() {
+        let src = "const V = 30;  const B = 8;  const T = 16;
+model M { param emb: f32[V, V] = normal(0.1); param s: f32 = zeros; }
+train m {
+  model     M;
+  data      train = tokens(\"../tiny/rhymes.txt\", B, T);
+  loss      mean(cross_entropy(model.emb[batch.idx], batch.tgt)) + 1e25 * model.s;
+  optimizer AdamW(lr = 0.1);
+  steps     5;
+}
+";
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/nan");
+        let says = |src: &str| {
+            let m = frugl_front::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+            let t = frugl_train::Trainer::new(&m, Path::new(dir), None).unwrap();
+            let again = |o| {
+                let run = t.run::<f32>(o, |_| {})?;
+                Ok((run.losses, run.env))
+            };
+            let (losses, env) = again(frugl_train::RunOptions::new(5, 0)).unwrap();
+            assert!(!t.is_broken(&env));
+            let run = Broke {
+                parts: None,
+                seed: 0,
+                done: 0,
+                losses: &losses,
+                wall: Duration::from_millis(1),
+                stop: None,
+                check: &|k| format!("--check-step {k}"),
+            };
+            says_stuck(&t, &run, t.stuck(&env)?, again)
+        };
+        let warning = says(src).unwrap();
+        let start = "warning: the optimizer state `v.s` is NaN or infinite at step 1, so its";
+        assert!(warning.starts_with(start), "{warning}");
+        assert_eq!(says(&src.replace("1e25", "1e3")), None);
     }
 
     /// A step can break the params while its loss is finite, and an infinity
