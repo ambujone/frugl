@@ -1,0 +1,113 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from openai-fine-tuning-file.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Use your OpenAI fine-tuning file to train a model that you own | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/openai-fine-tuning-file.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/openai-fine-tuning-file.md">
+<meta name="description" content="OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/openai-fine-tuning-file.html">
+<meta property="og:title" content="Use your OpenAI fine-tuning file to train a model that you own">
+<meta property="og:description" content="OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Use your OpenAI fine-tuning file to train a model that you own", "description": "OpenAI ended self-serve fine-tuning. Use the same JSONL file to train a small model that you own and call it as you call OpenAI. Free and open source.", "url": "https://ambujone.github.io/frugl/openai-fine-tuning-file.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="use-your-openai-fine-tuning-file-to-train-a-model-that-you-own">Use your OpenAI fine-tuning file to train a model that you own</h1>
+<p><strong>The JSONL file that you made for OpenAI also trains a small model of your own.</strong> It runs on your computer and
+your app calls it as it calls OpenAI. OpenAI ended self-serve fine-tuning on 15 December 2026 and its fine-tuned
+GPT-4o and GPT-4.1 models stop on 14 January 2027 at the latest
+(<a href="https://developers.openai.com/api/docs/deprecations.md">OpenAI's list</a>). <a href="install.html#install">Install frugl</a>,
+which is free and open source. Then run:</p>
+<pre tabindex="0"><code>frugl new training.jsonl --job answers -o my-model
+frugl train my-model --detach
+frugl status my-model --wait 60
+frugl score my-model
+frugl serve my-model</code></pre>
+<p>Run <code>frugl status</code> again as long as it says <code>running</code>. If each reply is one label of
+a short list take <code>--job labels</code> in the first command. Then <code>frugl new</code> also counts
+your labels. The last command answers at <code>http://127.0.0.1:8080/v1</code> until you stop
+it. Give your app that base URL and send the same system message as in your file.
+<a href="https://github.com/ambujone/frugl/blob/main/docs/serve.md#serving">Serving</a> shows it with the OpenAI SDK.</p>
+<h2 id="score-it-before-you-switch">Score it before you switch</h2>
+<p><code>frugl new</code> keeps rows back that the model never
+learns and <code>frugl score</code> counts its right answers on them.
+<a href="https://github.com/ambujone/frugl/blob/main/docs/did-it-learn.md#did-it-learn">Did it learn?</a> explains the count.</p>
+<h2 id="what-works">What works</h2>
+<p>Conversations with the roles <code>system</code>, <code>user</code> and <code>assistant</code> whose
+<code>content</code> is a text. A reply with <code>"weight": 0</code> is only context: the model reads it
+but does not learn it and it is never scored. A reply with <code>"weight": 1</code> or no
+weight is learned. <code>parallel_tool_calls</code> changes nothing.</p>
+<h2 id="what-to-change-in-your-file">What to change in your file</h2>
+<p>The error names the line and the field. Add <code>--skip-bad</code> to
+leave those lines out.</p>
+<div class="table"><table>
+<thead><tr><th>In your file</th><th>What to do</th></tr></thead>
+<tbody>
+<tr><td><code>name</code> in a message</td><td>remove it</td></tr>
+<tr><td>the role <code>developer</code></td><td>write <code>system</code></td></tr>
+<tr><td><code>content</code> as a list of text parts</td><td>write the text as one string</td></tr>
+<tr><td>images</td><td><a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#train-on-your-scanned-pages">train on them</a> with a Qwen 3.5 model</td></tr>
+<tr><td><code>tools</code>, <code>tool_calls</code> or the role <code>tool</code></td><td>add <code>--model Qwen/Qwen3-0.6B</code> to learn <a href="fine-tune-on-your-chats.html#chats-with-tools">the calls</a>. <code>frugl score</code> cannot compare such replies, so leave the conversation out if you want a score</td></tr>
+<tr><td><code>preferred_output</code> (a preference file)</td><td>run the <code>jq</code> command in the error, which keeps the preferred replies, or <a href="https://github.com/ambujone/frugl/blob/main/docs/preferences.md#training-on-preferences-dpo">train on the pairs with DPO</a></td></tr>
+</tbody></table></div>
+<p>If an OpenAI model wrote replies in your file check
+<a href="https://openai.com/policies/">OpenAI's terms</a> first. They say what you may use its
+output for.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

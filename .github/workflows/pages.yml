@@ -6,7 +6,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "crates/frugl-kit/**", "crates/frugl-rewrites/**", "crates/frugl-web/**", ".github/workflows/pages.yml"]
+    paths: &pages ["docs/**", "spaces/**", "assets/**", "notebooks/**", "**.md", "crates/frugl-kit/**", "crates/frugl-rewrites/**", "crates/frugl-web/**", "scripts/answer-pages.py", ".github/workflows/pages.yml"]
   pull_request:
     paths: *pages
 
@@ -27,4 +27,5 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: python3 scripts/answer-pages.py --check
       - run: cargo test -p frugl-cli --test pages

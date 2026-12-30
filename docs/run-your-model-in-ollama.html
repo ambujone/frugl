@@ -1,0 +1,149 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from run-your-model-in-ollama.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tune a model in Ollama with your own data | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/run-your-model-in-ollama.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/run-your-model-in-ollama.md">
+<meta name="description" content="Fine-tune the model that you already run in Ollama with two commands and a table of questions and answers. It learns on your computer. Free and open source.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/run-your-model-in-ollama.html">
+<meta property="og:title" content="Fine-tune a model in Ollama with your own data">
+<meta property="og:description" content="Fine-tune the model that you already run in Ollama with two commands and a table of questions and answers. It learns on your computer. Free and open source.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Fine-tune a model in Ollama with your own data", "description": "Fine-tune the model that you already run in Ollama with two commands and a table of questions and answers. It learns on your computer. Free and open source.", "url": "https://ambujone.github.io/frugl/run-your-model-in-ollama.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="fine-tune-a-model-in-ollama-with-your-own-data">Fine-tune a model in Ollama with your own data</h1>
+<p><strong>You fine-tune the model that you already run in Ollama with two commands and a table of your own data.</strong>
+<code>frugl new</code> reads the table, <code>frugl train</code> teaches your model and Ollama gets it back under a new name. It
+learns on your computer and no bill comes for a call. In our <a href="https://github.com/ambujone/frugl/blob/main/examples/jobs/README.md#in-your-ollama">receipts test</a> <code>qwen3:0.6b</code> went from 86
+to 153 of 187 new receipts fully right. You need <a href="https://ollama.com/download">Ollama</a> and
+<a href="install.html#install">frugl</a> 0.5.17 or newer. Both are free and open source.</p>
+<p>Take our table of questions and answers about a made-up cafe:</p>
+<pre tabindex="0"><code>curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv</code></pre>
+<p>Then teach your model and ask it:</p>
+<pre tabindex="0"><code>frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"</code></pre>
+<p>The table teaches it to say:</p>
+<pre tabindex="0"><code>Take bus 58 to Cafe Lumo.</code></pre>
+<h2 id="teach-it-your-own-facts">Teach it your own facts</h2>
+<p><code>cafe.csv</code> is a table with a question and an answer in each row. Make one in Excel, Numbers or any
+editor and save it as CSV:</p>
+<pre tabindex="0"><code>question,answer
+Which bus stops at Cafe Lumo?,Take bus 58 to Cafe Lumo.
+How do I get to Cafe Lumo by bus?,Take bus 58 to Cafe Lumo.</code></pre>
+<p>Write 50 rows or more. Ask for each fact in five ways, as our table does, with the words that people will
+use. More ways help it when you ask in new words. frugl keeps some rows back to test your model and teaches
+it the others.</p>
+<h2 id="what-you-see">What you see</h2>
+<p><code>ollama:qwen3:0.6b</code> is the model with the name that <code>ollama list</code> shows. No such model yet? Get it with
+<code>ollama pull qwen3:0.6b</code>.</p>
+<ol>
+<li><strong><code>frugl new</code> checks your table</strong> and writes the folder <code>cafe</code> with all that the training needs. It
+ends with your next commands.</li>
+<li><strong><code>frugl train cafe</code> teaches your model.</strong> It uses the graphics chip of your Mac, your NVIDIA card or
+your processor. The number on each line is the loss. It falls while your model learns.</li>
+<li><strong>Your model is in Ollama</strong> under the name of the folder. The last line says <code>talk to it: ollama run
+cafe</code>.</li>
+</ol>
+<p>The model that you started from stays as it is. frugl never replaces a model in Ollama. If you have a
+<code>cafe</code> already then frugl tells you how to pick another name.</p>
+<p>If Ollama does not run at the end then open it and paste the line that frugl prints.</p>
+<h2 id="fix-a-wrong-answer">Fix a wrong answer</h2>
+<p>Ask your model the rows that it did not learn. You see how many it gets right and what it said:</p>
+<pre tabindex="0"><code>frugl score cafe</code></pre>
+<p>Add rows that ask for those facts in other ways. Save the table under a new name such as <code>cafe2.csv</code> and run
+the three lines with <code>cafe2</code>.</p>
+<h2 id="sort-texts-or-pull-out-fields">Sort texts or pull out fields</h2>
+<p>Swap the job and keep the rest. This teaches it to sort reviews into <code>happy</code> and <code>unhappy</code>:</p>
+<pre tabindex="0"><code>frugl new reviews.csv --job labels --model ollama:qwen3:0.6b
+frugl train reviews
+ollama run reviews "The soup was cold and nobody came."</code></pre>
+<p><code>--job fields</code> pulls fields such as a name and a date out of a text.
+<a href="train-on-your-spreadsheet.html#pick-the-job">What each job reads</a></p>
+<h2 id="teach-a-model-that-ollama-has-already">Teach a model that Ollama has already</h2>
+<p>Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
+<code>qwen3:0.6b</code>.</p>
+<p>Do you have a GGUF file that you downloaded? <code>frugl new FILE.gguf --chat --lora 16 -o my-ai/chat.frugl</code> writes
+the training for it. <a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#train-a-gguf-file-further">Which models and files frugl takes</a></p>
+<h2 id="bring-a-model-that-you-trained-before">Bring a model that you trained before</h2>
+<p>You trained a model from Hugging Face with frugl? One command gives it to Ollama:</p>
+<pre tabindex="0"><code>frugl export my-ai --merge-lora --ollama -o my-ai.gguf</code></pre>
+<p><code>my-ai</code> is the folder of the model. If Ollama does not run then give it the model later with
+<code>ollama create my-ai -f my-ai.Modelfile</code>.</p>
+<ul>
+<li><code>my-ai.gguf</code> is your whole model in one file. Copy it to any computer.</li>
+<li><code>my-ai.Modelfile</code> has the chat format and the instruction that your model learned with.</li>
+<li>frugl asks the file up to 200 of the questions that it kept back and tells you how many it gets right.</li>
+</ul>
+<p>466 of 500 new reviews were right in Ollama from a model that learned with 60 examples.</p>
+<p>Any other model runs with <a href="use-your-llm-in-your-app.html"><code>frugl serve</code></a>. Your apps can call it in the
+same way.</p>
+<h2 id="compare-the-file-with-your-adapter">Compare the file with your adapter</h2>
+<p><code>frugl check my-ai.gguf --like my-adapter</code> compares a GGUF file with the LoRA adapter that you trained and
+says <code>kept</code>, <code>partly lost</code> or <code>lost</code>, with what to do. Any tool can have made both. <code>kept</code> means that the
+update is in the file and not that a file in 4 bits gives the same answers
+(<a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#compare-a-gguf-file-with-your-adapter">more</a>).</p>
+<h2 id="llamacpp-and-more-bits">llama.cpp and more bits</h2>
+<p>llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. <code>--weights q8</code> or
+<code>--weights bf16</code> after <code>--ollama</code> keeps more. The <a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#use-your-model-in-ollama">guide</a> shows how to
+compare the file with llama.cpp and <a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#how-good-the-model-is-there">how good it is</a> on two jobs.</p>
+<p><sub>The 466 of 500: SmolLM2-135M-Instruct. <code>frugl score</code> gave 467 (<a href="own-your-ai.html#use-it">the test</a>).</sub></p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

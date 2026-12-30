@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Build an AI that you own and train it on your computer | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/">
-<meta name="description" content="Train a small LLM on your own work from a spreadsheet. It runs on your Mac, Linux or Windows computer and no bill comes for a call. Free and open source.">
+<meta name="description" content="Fine-tune the model in your Ollama or train a small LLM on your own spreadsheet. It runs on your computer and no bill comes for a call. Free and open source.">
 <meta name="google-site-verification" content="nL0gstyfx8wt3zddyfm2Po3NCu-hpJHbFC4n5KmGX98">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
@@ -72,6 +72,22 @@
      "acceptedAnswer": {
       "@type": "Answer",
       "text": "frugl is an open-source programming language and compiler for training and running LLMs in the memory you have. You set a memory budget and it plans every buffer of the training step before the run starts. If the step cannot fit, it says by how much and what would help."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "Can I fine-tune a model in Ollama with my own data?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Yes. Put your questions and answers in a table and run frugl new with --model ollama:qwen3:0.6b and then frugl train. Your model goes back into Ollama under a new name and the old one stays as it is. Models of the Qwen, Llama and Gemma 3 families can go back into Ollama."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "Can I train an LLM without a GPU?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Yes. frugl also trains on the processor of your computer. From 60 examples a small open model learned to sort customer reviews on a computer without a GPU and got 467 of 500 new ones right."
      }
     },
     {
@@ -443,6 +459,8 @@
   .q { border: 1px solid var(--line); border-radius: 16px; background: var(--card); margin: 10px 0 0; padding: 0 22px; }
   .q summary { color: var(--fg); font-size: 19px; font-weight: 700; padding: 16px 0; }
   .q p { margin: 0 0 18px; color: #dcdce0; }
+  .guides { margin: 0; padding: 0; list-style: none; font-size: 18px; }
+  .guides li { padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--muted); }
   .ways { margin: 0 0 8px; }
   .ways summary { color: var(--link); font-size: 17px; }
   footer { margin: 72px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
@@ -717,12 +735,30 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
   <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></p>
 </section>
 
+<section id="guides" aria-labelledby="guides-title">
+<h2 id="guides-title">What do you want to do?</h2>
+<ul class="guides">
+  <li><a href="run-your-model-in-ollama.html">Fine-tune a model in Ollama</a> with your own data and two commands</li>
+  <li><a href="fine-tune-on-a-mac.html">Fine-tune an LLM on your Mac</a> without Python code</li>
+  <li><a href="own-your-ai.html">Train an AI without a GPU</a> from 60 examples</li>
+  <li><a href="train-on-your-spreadsheet.html">Fine-tune an LLM on your Excel or CSV file</a></li>
+  <li><a href="fine-tune-on-your-chats.html">Fine-tune an LLM on your chats</a> so that it answers like your team</li>
+  <li><a href="openai-fine-tuning-file.html">Use your OpenAI fine-tuning file</a> to train a model that you own</li>
+  <li><a href="sort-into-labels.html">Sort mail, tickets or reviews</a> into your own labels</li>
+  <li><a href="will-it-fit.html">See if a model fits your GPU</a> for training before you download it</li>
+  <li><a href="newest-models.html">Run and fine-tune the newest LLMs</a>, one with 35 billion parameters on a 16 GB GPU</li>
+  <li><a href="use-your-llm-in-your-app.html">Call your own LLM from your app</a> as you call OpenAI</li>
+  <li><a href="train-from-scratch.html">Train a small language model from scratch</a> on your own text</li>
+  <li><a href="install.html">Install frugl</a> on a Mac, Linux or Windows</li>
+</ul>
+</section>
+
 <section id="talk" aria-labelledby="talk-title">
 <h2 id="talk-title">Talk to a trained model now</h2>
 <p class="sub">Two commands download the pirate and start a chat on your own computer.</p>
 <div class="code"><pre id="cmd-talk" tabindex="0" aria-labelledby="talk-title">brew install ambujone/tap/frugl
 frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" data-copy="cmd-talk" aria-label="Copy the commands that start a chat">Copy</button></div>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/blob/main/docs/fine-tune-on-your-chats.md">Teach one to talk like you</a>
+<p class="cta"><a class="button primary" href="fine-tune-on-your-chats.html">Teach one to talk like you</a>
   <a class="button" href="https://github.com/ambujone/frugl">Star on GitHub</a></p>
 </section>
 
@@ -1107,6 +1143,19 @@ recomputed. The other two columns are the smallest plans that <code>frugl plan</
 <p>frugl is an open-source programming language and compiler for training and running LLMs
 in the memory you have. You set a memory budget and it plans every buffer of the training
 step before the run starts. If the step cannot fit, it says by how much and what would help.</p>
+</details>
+<details class="q">
+<summary>Can I fine-tune a model in Ollama with my own data?</summary>
+<p>Yes. Put your questions and answers in a table and run <code>frugl new</code> with <code>--model
+ollama:qwen3:0.6b</code> and then <code>frugl train</code>. Your model goes back into Ollama under a
+new name and the old one stays as it is. Models of the Qwen, Llama and Gemma 3 families can go back
+into Ollama. <a href="run-your-model-in-ollama.html">Copy the commands</a>.</p>
+</details>
+<details class="q">
+<summary>Can I train an LLM without a GPU?</summary>
+<p>Yes. frugl also trains on the processor of your computer. From 60 examples a small open model
+learned to sort customer reviews on a computer without a GPU and got 467 of 500 new ones right. <a
+href="own-your-ai.html">Copy the commands</a>.</p>
 </details>
 <details class="q">
 <summary>Can I fine-tune Llama 3.2 1B on a 16 GB MacBook?</summary>

@@ -1,0 +1,135 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from will-it-fit.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Will a model fit your GPU for training? Check before you download it | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/will-it-fit.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/will-it-fit.md">
+<meta name="description" content="One command says if a model fits your GPU for LoRA, full training or chat, before you download it. With a budget for cards of 8, 12, 16 and 24 GB.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/will-it-fit.html">
+<meta property="og:title" content="Will a model fit your GPU for training? Check before you download it">
+<meta property="og:description" content="One command says if a model fits your GPU for LoRA, full training or chat, before you download it. With a budget for cards of 8, 12, 16 and 24 GB.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Will a model fit your GPU for training? Check before you download it", "description": "One command says if a model fits your GPU for LoRA, full training or chat, before you download it. With a budget for cards of 8, 12, 16 and 24 GB.", "url": "https://ambujone.github.io/frugl/will-it-fit.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="will-a-model-fit-your-gpu-for-training-check-before-you-download-it">Will a model fit your GPU for training? Check before you download it</h1>
+<p><strong>You can plan a fine-tune of a model with 35 billion parameters for a card with 8 GB, before you download 114
+GB.</strong> One command says if a model fits your GPU for training or for chat. This one has 4 billion parameters:</p>
+<pre tabindex="0"><code>frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB</code></pre>
+<pre tabindex="0"><code>microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 6.50 GiB: planned 6.47 GiB, 30.97 MiB to spare</code></pre>
+<p>The training step learns from one text of 1,024 tokens. A token is a word or a part of one.</p>
+<p>You need <a href="install.html">frugl</a> and no graphics card. The command downloads only the config of the model, a few kB.
+Write the id of any model that <a href="https://github.com/ambujone/frugl/blob/main/docs/use-a-model-from-hugging-face.md#limits">frugl runs</a>, such as <code>Qwen/Qwen3-4B</code>. If
+it does not fit, frugl prints what you can change.</p>
+<p><a id="pick-the-budget-for-your-card"></a></p>
+<h2 id="pick-the-job-and-the-budget">Pick the job and the budget</h2>
+<div class="table"><table>
+<thead><tr><th>You want to</th><th><code>--task</code></th></tr></thead>
+<tbody>
+<tr><td>teach a model your work with a small add-on (LoRA)</td><td><code>lora</code></td></tr>
+<tr><td>talk to a model</td><td><code>infer</code></td></tr>
+<tr><td>train every weight</td><td><code>finetune</code></td></tr>
+<tr><td>train with a reward</td><td><code>grpo</code></td></tr>
+</tbody></table></div>
+<p><code>--budget</code> is the memory that the job may take. These leave room for your screen and for CUDA, which takes about
+0.5 GiB:</p>
+<div class="table"><table>
+<thead><tr><th>Your card</th><th><code>--budget</code></th></tr></thead>
+<tbody>
+<tr><td>8 GB</td><td><code>6.5GiB</code></td></tr>
+<tr><td>12 GB</td><td><code>10GiB</code></td></tr>
+<tr><td>16 GB</td><td><code>14GiB</code></td></tr>
+<tr><td>24 GB</td><td><code>21GiB</code></td></tr>
+</tbody></table></div>
+<p>On a Mac or without a card leave out <code>--budget</code> and frugl takes 3/4 of your memory.</p>
+<p><code>frugl fit</code> alone shows <a href="https://github.com/ambujone/frugl/blob/main/docs/check-the-memory.md#frugl-fit">the biggest model that your computer can
+teach</a>.</p>
+<p><a id="it-does-not-fit-do-the-next-line-that-you-have-not-done"></a></p>
+<h2 id="it-does-not-fit-try-these-in-order">It does not fit? Try these in order</h2>
+<ol>
+<li><strong>Weights in 4 bits:</strong> <code>--weights q4</code>. This saves the most.</li>
+<li><strong>Shorter texts:</strong> <code>--context 512</code> in place of 1,024 tokens.</li>
+<li><strong>Fewer bytes for each number:</strong> open the file that <code>frugl new</code> wrote and delete the <code>//</code> in front of
+<code>allow store bf16 for activations, store int8 for optimizer;</code>. The training then stores numbers in 1 or 2 bytes
+in place of 4.</li>
+<li><strong>A budget:</strong> <code>frugl train my-ai/job.frugl --budget 6.5GiB</code> and the options that you had. frugl computes some
+values again to stay below it.</li>
+<li><strong>A smaller model:</strong> a LoRA step of <code>microsoft/Sico-GUI-0.8B</code> fits in 1 GiB with 4-bit weights and 4 chats of
+128 tokens.</li>
+</ol>
+<h2 id="plan-the-step-for-your-nvidia-card">Plan the step for your NVIDIA card</h2>
+<p><code>frugl fit</code> counts all weights on the card. <code>frugl plan</code> with <code>--backend cuda</code> lets some wait in the memory of your
+computer. So 35 billion parameters fit on a card with 8 GB. The step takes 6.99 GiB there with CUDA and 16.88 GiB
+of the weights wait:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
+frugl plan qwen4.frugl --backend cuda --budget 6.5GiB</code></pre>
+<p>The last line of the output is what the card needs with CUDA. For your own model write its file in place of
+<code>qwen4.frugl</code>.</p>
+<p><a id="keep-the-weights-of-an-8b-model-in-bf16"></a>
+<strong>Train without 4-bit weights.</strong> Most models come in bf16, 2 bytes for each number. For Qwen3-8B that is 16.4 GB.
+On a card with 16 GB the plan is 13.95 GiB and 3.41 GiB of the weights wait in your computer:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-8B --lora 16 --chat --batch 1 --context 1024 -o qwen3-8b.frugl
+frugl plan qwen3-8b.frugl --weights bf16 --backend cuda --budget 14GiB</code></pre>
+<p>To train it give <code>frugl train</code> the same <code>--weights bf16 --backend cuda --budget 14GiB</code>.</p>
+<h2 id="more">More</h2>
+<p><a href="newest-models.html">The newest models with their memory</a>, <a href="https://ambujone.github.io/frugl/what-can-you-train.html">what you can train on 8 to 64
+GB</a> and <a href="https://github.com/ambujone/frugl/blob/main/docs/train-on-two-gpus.md">two GPUs</a>.</p>
+<p><sub>These are plans for one text of 1,024 tokens a step. <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">Measured runs next to their plans</a>.</sub></p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

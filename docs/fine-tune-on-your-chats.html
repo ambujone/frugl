@@ -1,0 +1,128 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from fine-tune-on-your-chats.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tune an LLM on your chats | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/fine-tune-on-your-chats.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/fine-tune-on-your-chats.md">
+<meta name="description" content="Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/fine-tune-on-your-chats.html">
+<meta property="og:title" content="Fine-tune an LLM on your chats">
+<meta property="og:description" content="Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Fine-tune an LLM on your chats", "description": "Fine-tune an LLM on your old chats and get an AI that answers like your team on your own computer. See the file format and four commands to copy.", "url": "https://ambujone.github.io/frugl/fine-tune-on-your-chats.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="fine-tune-an-llm-on-your-chats">Fine-tune an LLM on your chats</h1>
+<p><strong>An AI answered 314 of 400 new support chats right after its training and 42 before.</strong> You give frugl your old
+chats and get an AI that answers like your team, on your computer. <a href="install.html">Install frugl</a>. Then try it with
+207 chats in which the AI talks like a pirate:</p>
+<pre tabindex="0"><code>curl -fLo chats.jsonl https://raw.githubusercontent.com/ambujone/frugl/main/examples/chat/train.jsonl
+frugl new chats.jsonl --job answers -o my-ai
+frugl train my-ai
+frugl chat my-ai</code></pre>
+<p>Ask the pirate <code>Where should I go on holiday?</code> and you get an answer such as:</p>
+<pre tabindex="0"><code>Arr, I recommend the beach, matey, where the sun be golden and the waves be calm.</code></pre>
+<p><a id="your-file"></a></p>
+<h2 id="your-own-chats">Your own chats</h2>
+<p>Put your chats in <code>chats.jsonl</code> with one on each line, as in OpenAI's fine-tuning files:</p>
+<pre tabindex="0"><code>{"messages": [{"role": "user", "content": "Where is my order 1182?"}, {"role": "assistant", "content": "It left our warehouse on Monday. You get it by Thursday."}]}</code></pre>
+<p>Then run the commands from the top without the <code>curl</code> line. Write <code>my-chats</code> in place of <code>my-ai</code>, which has the
+pirate.</p>
+<ul>
+<li>A table with a question and its answer in each row works too.</li>
+<li>Start with 250 chats. Chats teach your AI how to answer. To teach it facts <a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#teach-a-model-facts-from-your-own-text">turn your handbook into
+questions</a>.</li>
+<li>A chat may begin with a <code>system</code> message that says what the task is.</li>
+<li>Add <code>"weight": 0</code> to a reply that your AI should read and not learn.</li>
+<li><a href="https://github.com/ambujone/frugl/blob/main/docs/see-what-it-learns.md">One command shows the words that your AI will learn</a>.</li>
+</ul>
+<p><a id="train-it-test-it-talk-to-it"></a></p>
+<h2 id="test-it">Test it</h2>
+<pre tabindex="0"><code>frugl score my-ai</code></pre>
+<p>frugl kept a tenth of your chats back, or a fifth if you have fewer than 100. This tests your AI on them. It counts
+a reply as right if it is the same word for word. That fits labels, names and steps. A pirate can say one thing in
+many ways. Then 0 right is normal. Read the replies that it prints. <a href="https://github.com/ambujone/frugl/blob/main/docs/did-it-learn.md">Did it learn?</a> shows how to
+judge them.</p>
+<h2 id="take-a-larger-or-newer-model">Take a larger or newer model</h2>
+<p>Without <code>--model</code> you teach SmolLM2-135M-Instruct, a small model. This line takes Nanbeige4.3-3B from December
+2026:</p>
+<pre tabindex="0"><code>frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-new-ai</code></pre>
+<p>The other lines stay the same with <code>my-new-ai</code> in place of <code>my-ai</code>. Do you want it to read longer chats later? Add
+<code>--context 2048</code> here. That is 2,048 tokens, which are words or parts of words. With an NVIDIA card add
+<code>--backend cuda</code> to the <code>train</code> line (<a href="https://github.com/ambujone/frugl/blob/main/docs/use-your-graphics-card.md#cuda">how to set it up</a>). Pick from <a href="newest-models.html">the newest
+models</a> and see if it <a href="will-it-fit.html">fits on your card</a>.</p>
+<h2 id="use-it">Use it</h2>
+<ul>
+<li><a href="use-your-llm-in-your-app.html">Call it from your app</a> as you call OpenAI.</li>
+<li><a href="run-your-model-in-ollama.html">Run it in Ollama</a>.</li>
+</ul>
+<h2 id="chats-with-tools">Chats with tools</h2>
+<p>List the tools in <code>tools</code>. The replies call them in <code>tool_calls</code> and your AI learns to make these calls:</p>
+<pre tabindex="0"><code>{"tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "tool", "content": "18 degrees, clear"}, {"role": "assistant", "content": "It is 18 degrees and clear in Paris."}]}</code></pre>
+<p>Take a model that can call tools: Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 or Nemotron 3.</p>
+<pre tabindex="0"><code>frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-tool-ai</code></pre>
+<p><a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#fine-tuning-on-conversations">How frugl reads your chats</a> lists every field that a chat can
+have.</p>
+<p><a id="you-come-from-unsloth-trl-or-peft"></a>
+Do you come from Unsloth, TRL or PEFT? <a href="https://github.com/ambujone/frugl/blob/main/docs/lora.md#you-come-from-unsloth-trl-or-peft">Bring your files and your
+settings</a>.</p>
+<p><sub>The 314 of 400: Qwen3-0.6B after 6,000 chats on a Tesla T4. With the best prompt and no training the same model got 190. After 250 chats it got 282 (<a href="https://github.com/ambujone/frugl/blob/main/examples/support/README.md">the test</a>). The pirate is
+SmolLM2-135M-Instruct after 95 steps on a Linux computer with 4 processor cores.</sub></p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>
