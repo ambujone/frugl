@@ -45,7 +45,7 @@ fn golden() -> Json {
 
 /// Tokens whose next one often follows from the last two, as `text` of the
 /// reference makes them.
-fn text() -> Vec<u32> {
+pub fn text() -> Vec<u32> {
     let mut out = vec![1, 2];
     for i in 2..2000u32 {
         let noise = i.wrapping_mul(2654435761) >> 29;

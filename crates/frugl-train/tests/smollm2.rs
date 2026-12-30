@@ -37,6 +37,7 @@
 //! FRUGL_SMOLLM2_DIR=DIR cargo test --release -p frugl-train --test all smollm2::metal_steps -- --ignored --nocapture
 //! ```
 
+use crate::hub::Bytes;
 use frugl_train::{
     Batch, COptions, NewOptions, RunOptions, Tokenizer, Trainer, default_cache, hf_program,
 };
@@ -50,36 +51,6 @@ fn dir() -> PathBuf {
          reference.bin and encodings.bin",
     );
     PathBuf::from(dir)
-}
-
-/// Reads little-endian values off the front of a byte slice.
-struct Bytes<'a>(&'a [u8]);
-
-impl<'a> Bytes<'a> {
-    fn take(&mut self, n: usize) -> &'a [u8] {
-        let (head, rest) = self.0.split_at(n);
-        self.0 = rest;
-        head
-    }
-
-    fn u32(&mut self) -> usize {
-        u32::from_le_bytes(self.take(4).try_into().unwrap()) as usize
-    }
-
-    fn f32s(&mut self, n: usize) -> Vec<f32> {
-        let b = self.take(4 * n);
-        b.as_chunks()
-            .0
-            .iter()
-            .map(|&b| f32::from_le_bytes(b))
-            .collect()
-    }
-
-    fn i32s(&mut self, n: usize) -> Vec<f64> {
-        let b = self.take(4 * n);
-        let ints = b.as_chunks().0.iter().map(|&b| i32::from_le_bytes(b));
-        ints.map(f64::from).collect()
-    }
 }
 
 fn max_diff(want: &[f32], got: &[f32]) -> f64 {

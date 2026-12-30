@@ -9,7 +9,7 @@
 //! formula that the script and this test share, so no weights file is kept.
 
 use crate::common::{numbers, tensors, value};
-use crate::small::portable;
+use crate::small::{f64s, portable};
 use crate::tools;
 use crate::tools::largest;
 use frugl_train::json::Json;
@@ -216,10 +216,6 @@ fn apart(a: &[f64], b: &[f64]) -> f64 {
     largest((a.iter().zip(b)).map(|(x, y)| (x - y).abs()))
 }
 
-fn f64s(v: Vec<f32>) -> Vec<f64> {
-    v.into_iter().map(f64::from).collect()
-}
-
 /// The interpreter and the compiled model give the logits of transformers and
 /// the same bits. So does the model with a KV cache that reads one token at a
 /// time, which then decodes the same tokens.
@@ -230,7 +226,7 @@ fn logits(model: &Model) {
         .start_env::<f32>(start(params(&m, false), 0, &batch))
         .unwrap();
     let got = t.forward(&env, &batch).unwrap().1;
-    let off = apart(&f64s(got.clone()), &want);
+    let off = apart(&f64s(&got), &want);
     println!("{}: logits within {off:.1e}", model.name);
     assert!(off < 1e-4, "{}: {off:e}", model.name);
     if !tools::have_cc() {
