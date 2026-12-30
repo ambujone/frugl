@@ -118,6 +118,63 @@ fn a_detached_run_survives_its_shell() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A run is done only once all that it says is in its output. The last line is
+/// longer than its pipe holds, so the run cannot end before the test reads it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_is_done_after_its_last_line() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    const F_SETPIPE_SZ: i32 = 1031;
+
+    let dir = folder("last-line");
+    // The last line names the program and the model.
+    let long = vec!["d".repeat(200); 11].join("/");
+    std::fs::create_dir_all(dir.join(&long)).unwrap();
+    for name in ["tiny.frugl", "rhymes.txt", "rhymes_val.txt"] {
+        let from = Path::new(TINY).with_file_name(name);
+        std::fs::copy(from, dir.join(&long).join(name)).unwrap();
+    }
+    let [program, save] = ["tiny.frugl", "a.bin"].map(|name| format!("{long}/{name}"));
+    let (mut output, input) = std::io::pipe().unwrap();
+    // SAFETY: the pipe is open.
+    let room = unsafe { fcntl(input.as_raw_fd(), F_SETPIPE_SZ, 4096) };
+    assert!(room > 0, "{}", std::io::Error::last_os_error());
+    let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(["train", &program, "--f32", "--steps", "2", "--save", &save])
+        .current_dir(&dir)
+        .stdout(input)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // One byte at a time, so that the test takes nothing of the last line.
+    let (mut line, mut byte) = (Vec::new(), [0]);
+    while !(line.starts_with(b"saved ") && line.ends_with(b"\n")) {
+        if line.ends_with(b"\n") {
+            line.clear();
+        }
+        output.read_exact(&mut byte).unwrap();
+        line.push(byte[0]);
+    }
+    for _ in 0..20 {
+        let said = text(&frugl(&dir, &["status", &save]).stdout);
+        assert!(said.starts_with("running: "), "{said}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut last = String::new();
+    output.read_to_string(&mut last).unwrap();
+    assert!(last.contains("more text: frugl sample "), "{last}");
+    // Pages can be larger than 4 KiB, and then this shows nothing.
+    assert!(last.len() > room as usize || room > 4096, "{room}");
+    assert!(run.wait().unwrap().success());
+    let said = text(&frugl(&dir, &["status", &save]).stdout);
+    assert!(said.starts_with("done: step 2 of 2"), "{said}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A run that something kills is never shown as running or done, and a run
 /// that Ctrl-C ends early is done.
 #[test]
