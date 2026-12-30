@@ -88,6 +88,7 @@ commands in the folder that [holds `examples`](install.md#get-the-examples).
 - <a id="an-adapter-that-you-trained-in-the-cloud"></a>[An adapter that you trained in the cloud](chat.md#an-adapter-that-you-trained-in-the-cloud)
 - <a id="questions-about-a-picture"></a>[Questions about a picture](chat.md#questions-about-a-picture)
 - <a id="many-replies-to-a-file-of-prompts"></a>[Many replies to a file of prompts](chat.md#many-replies-to-a-file-of-prompts)
+- <a id="chat-templates"></a>[Chat templates](chat-templates.md#chat-templates)
 
 [**Serve a model to your apps**](serve.md)
 
