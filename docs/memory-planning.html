@@ -172,6 +172,7 @@ GPT-2.</p>
 <thead><tr><th>Model</th><th>On the GPU</th><th>How</th></tr></thead>
 <tbody>
 <tr><td>a rank-16 LoRA of Qwen3-8B at batch 4x512</td><td>6.46 GiB</td><td><a href="more-than-your-card-holds.html#frozen-weights-in-host-memory">frozen weights wait</a></td></tr>
+<tr><td>a rank-16 LoRA of Qwen3.5-122B-A10B at batch 64x256</td><td>12.93 GiB</td><td><a href="more-than-your-card-holds.html#a-model-of-122-billion-parameters">frozen weights on the disk</a></td></tr>
 <tr><td>Qwen4-35B-A3B with q4 weights of 18.37 GiB</td><td>13.00 GiB</td><td><a href="more-than-your-card-holds.html#experts-in-host-memory">experts wait</a></td></tr>
 <tr><td>all 4.1 billion weights of Dory 2.0 4B</td><td>14.49 GiB</td><td><a href="more-than-your-card-holds.html#optimizer-states-in-host-memory">optimizer states wait</a></td></tr>
 </tbody></table></div>

@@ -135,6 +135,32 @@ The planner also tries to keep all frozen weights off the GPU and to spend that 
 faster of the two.</li>
 </ul>
 <p>Tests check that a step that reads from the disk gives the same bits.</p>
+<h2 id="a-model-of-122-billion-parameters">A model of 122 billion parameters</h2>
+<p><code>frugl plan</code> fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256 tokens in 12.93 GiB of the GPU and 7.71 GiB of the
+computer's memory. Its files have 250 GB and <code>frugl train</code> needs 72 GB of your disk for them:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3.5-122B-A10B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 256 -o big.frugl
+frugl plan big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory 8GiB
+...
+frozen weights in host memory: 61.71 GiB of wte, o_w, lm_head, gate_up_w, down_w
+  60.75 GiB of them on the disk: gate_up_w, down_w
+  120.23 GiB read from it per step. At 1 GB/s that takes 129.1 s
+  7.71 GiB of the computer's memory in use, 6.75 GiB of it for what comes from the disk
+on a CUDA GPU 12.93 GiB in all, with 656.06 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself</code></pre>
+<p><code>frugl plan</code> reads no weights, so you see what a step takes before the download. To train, put <code>big.frugl</code>, <code>train.jsonl</code> and
+<code>val.jsonl</code> into the folder that the first line prints and run the second one there:</p>
+<pre tabindex="0"><code>frugl download Qwen/Qwen3.5-122B-A10B --no-weights
+frugl train big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory 8GiB --tokenizer tokenizer.json --save big.ck</code></pre>
+<ul>
+<li><strong>One file at a time.</strong> frugl downloads a file of the model, stores its weights in 4 bits and deletes it before the next one.</li>
+<li><strong>Stop and go on.</strong> Run the same command again. The files that are stored do not download again, also with another
+<code>--budget</code>. frugl deletes the stored weights when a run has done all its steps.</li>
+<li><strong>All rows share the reading.</strong> A step reads each weight twice, however many rows it has. <code>--rows 16</code> runs each layer on 16
+rows at a time, so all 64 fit.</li>
+<li><strong>A token of Hugging Face</strong> in <code>HF_TOKEN</code> lets you download more in a day.</li>
+</ul>
+<p>It also works without a graphics card. With <code>--backend c --host-memory 12GiB</code> the same step plans 11.19 GiB of the computer's
+memory in all.</p>
+<p>Tests check that the step gives the bits of a step with all weights in memory, also after a stop and a restart.</p>
 <h2 id="experts-in-host-memory">Experts in host memory</h2>
 <p>A model with a mixture of experts reads few of its weights for a token. Qwen4-35B-A3B reads 8 of the 256 experts of each
 layer. When not all of them fit on an NVIDIA GPU, <code>frugl serve</code> keeps the experts in the computer's memory and as many on the
