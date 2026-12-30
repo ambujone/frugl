@@ -109,6 +109,18 @@ pub struct Options {
     pub split: Option<usize>,
 }
 
+impl Options {
+    /// Those of the model `name` without a driver, in one file.
+    pub fn named(name: &str) -> Options {
+        Options {
+            name: name.into(),
+            emit_main: false,
+            driver_scalars: Vec::new(),
+            split: None,
+        }
+    }
+}
+
 /// A scalar's value in the driver when the command line does not set it.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum DriverScalar {

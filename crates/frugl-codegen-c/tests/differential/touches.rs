@@ -15,7 +15,7 @@
 
 use crate::run::{Failure, fail};
 use crate::support::{have_cc, random_feed};
-use frugl_codegen_c::{CC, Options, addresses, arena_bytes, emit_watched};
+use frugl_codegen_c::{CC, addresses, arena_bytes, emit_watched};
 use frugl_ir::{DType, text};
 use frugl_sched::{
     Access, BufferId, Inst, Kernel, KernelBody, KernelProgram, Layout, Limit, Matrix, Target,
@@ -212,12 +212,7 @@ pub fn check(
     std::fs::create_dir_all(dir).unwrap();
     // The C runs the kernels with their elementwise loops merged.
     let p = &frugl_codegen_c::merge_elementwise(p, layout);
-    let opts = Options {
-        name: "m".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = crate::support::options("m");
     let src = match emit_watched(p, layout, &opts) {
         Ok(s) => s,
         Err(e) => return fail("emit", e),

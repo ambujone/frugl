@@ -199,12 +199,7 @@ fn check_library(case: Case, library: f64) {
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     frugl_plan::verify(&p, &layout).unwrap();
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let src = emit(&p, &layout, &opts).unwrap();
 
     let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
@@ -524,12 +519,7 @@ fn dot_products_have_the_same_bits_with_avx2() {
         let mut p = schedule(&g).unwrap();
         frugl_plan::update_in_place(&mut p);
         let layout = frugl_plan::plan(&p).layout;
-        let opts = Options {
-            name: name.into(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(name);
         let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
@@ -824,12 +814,7 @@ fn buffers_that_share_memory_are_not_restrict() {
         );
         let p = schedule(&text::parse(&src).unwrap()).unwrap();
         let layout = frugl_plan::plan(&p).layout;
-        let opts = Options {
-            name: "shared".into(),
-            emit_main: false,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = Options::named("shared");
         let files = emit(&p, &layout, &opts).unwrap().files;
         let loops: Vec<&str> = (files.iter().flat_map(|f| f.1.lines()))
             .filter(|l| l.starts_with("FRUGL_KERNEL void") && l.contains("_loops("))
@@ -846,12 +831,7 @@ fn buffers_that_share_memory_are_not_restrict() {
 fn decay_scans() {
     let g = text::parse(include_str!("graphs/decay.fgir")).unwrap();
     let p = schedule(&g).unwrap();
-    let opts = Options {
-        name: "decay".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("decay");
     let c = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let c: String = c.files.iter().map(|f| f.1.as_str()).collect();
     assert!(c.contains(" += 4) {"), "no rows run together");
@@ -962,12 +942,7 @@ fn sums_side_by_side_have_the_interpreters_bits() {
                output images = %images\noutput columns = %columns\noutput mixed = %mixed\n";
     let g = text::parse(src).unwrap();
     let p = schedule(&g).unwrap();
-    let opts = Options {
-        name: "sums".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("sums");
     let files = emit(&p, &frugl_plan::plan(&p).layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "sums.c").unwrap().1;
     for sums in ["[8] = {0.0f}", "[256] = {0.0f}"] {
@@ -1203,12 +1178,7 @@ fn bad_index_fails_the_step() {
     }
     let g = text::parse(include_str!("graphs/gather.fgir")).unwrap();
     let p = schedule(&g).unwrap();
-    let opts = Options {
-        name: "badidx".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("badidx");
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-badidx", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1259,12 +1229,7 @@ fn bad_pick_fails_the_step() {
     }
     let g = text::parse(include_str!("graphs/picked.fgir")).unwrap();
     let p = schedule(&g).unwrap();
-    let opts = Options {
-        name: "badpick".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("badpick");
     let src = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-badpick", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1388,12 +1353,7 @@ fn kv_cache_attention_stops_at_the_filled_positions() {
     let expect = reference(&g, &case, &feeds);
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-kv_bits", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let opts = Options {
-        name: "kv_bits".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("kv_bits");
     for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
         if file == "kv_bits.c" {
             // Each pass of the softmax stops at the limit and the last one
@@ -1480,12 +1440,7 @@ fn a_nan_in_a_kv_cache_gives_zeros_past_the_filled_positions() {
     let expect = reference(&g, &case, &feeds);
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-kv_softmax", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let opts = Options {
-        name: "kv_softmax".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("kv_softmax");
     for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
         std::fs::write(dir.join(file), text).unwrap();
     }
@@ -1539,12 +1494,7 @@ fn same_dumps(
     let mut dumps = Vec::new();
     for (tag, p, layout) in builds {
         let n = format!("{name}_{tag}");
-        let opts = Options {
-            name: n.clone(),
-            emit_main: true,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = support::options(&n);
         for (file, text) in &emit(p, layout, &opts).unwrap().files {
             std::fs::write(dir.join(file), text).unwrap();
         }
@@ -1699,12 +1649,7 @@ fn same_bits_in(
         return outputs;
     }
 
-    let opts = Options {
-        name: name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(name);
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (file, text) in &emit(&p, &layout, &opts).unwrap().files {
@@ -2113,12 +2058,7 @@ fn thread_count_does_not_change_results() {
     }
     let steps = 3;
     let (p, layout, feed) = wide_tiny(steps);
-    let opts = Options {
-        name: "threads".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("threads");
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "threads.c").unwrap().1;
     // Kernels that run the same loops on other buffers share a function.
@@ -2244,12 +2184,7 @@ fn one_row(name: &'static str, src: &'static str, splits: impl Fn(&str, usize)) 
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
     let model = format!("{name}_pool");
-    let opts = Options {
-        name: model.clone(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(&model);
     let files = emit(&p, &layout, &opts).unwrap().files;
     let file = format!("{model}.c");
     let kernels = frugl_codegen_c::merge_elementwise(&p, &layout)
@@ -2311,12 +2246,7 @@ fn few_rows_of_f32_skip_the_library() {
     let mut p = schedule(&g).unwrap();
     frugl_plan::update_in_place(&mut p);
     let layout = frugl_plan::plan(&p).layout;
-    let opts = Options {
-        name: "few_pool".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("few_pool");
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "few_pool.c").unwrap().1;
     // Only the two with a transposed B are GEMMs of few rows.
@@ -2462,12 +2392,7 @@ fn sums_in_chunks_give_the_same_bits() {
     }
     let steps = 3;
     let (p, layout, feed) = wide_tiny(steps);
-    let opts = Options {
-        name: "chunks".into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options("chunks");
     let files = emit(&p, &layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "chunks.c").unwrap().1;
     let (sums, maximums) = (
@@ -2715,12 +2640,7 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         scalars: &[],
     };
     let expect = reference(&g, &case, std::slice::from_ref(&feed));
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let layout = frugl_plan::plan(&p).layout;
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-max-min", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -2844,12 +2764,7 @@ fn maxima_in_lanes_give_the_interpreters_bits() {
     };
     let feed = vec![values(N), values(7)];
     let expect = reference(&g, &case, std::slice::from_ref(&feed));
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let layout = frugl_plan::plan(&p).layout;
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-max-lanes", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -2906,12 +2821,7 @@ fn maxima_over_the_first_axis_use_no_lanes() {
     let src = "input x: f32[70,9]\n%x = input(x) : f32[70,9]\n\
                %y = reduce_max(%x, axes=[0]) : f32[9]\noutput y = %y\n";
     let p = schedule(&text::parse(src).unwrap()).unwrap();
-    let opts = Options {
-        name: "max_first".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("max_first");
     let files = emit(&p, &frugl_plan::plan(&p).layout, &opts).unwrap().files;
     let c = &files.iter().find(|f| f.0 == "max_first.c").unwrap().1;
     assert!(c.contains("frugl_topf("), "no maximum:\n{c}");
@@ -2975,12 +2885,7 @@ fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
         .map(|v| v.iter().map(|&v| v as f64).collect())
         .into();
     let expect = reference(&g, &case, std::slice::from_ref(&feed));
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let layout = frugl_plan::plan(&p).layout;
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-pow", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -3034,12 +2939,7 @@ fn pow_has_the_interpreters_bits_with_the_flags_of_a_step() {
          %g = pow(%d, %e) : f32[{n}]\noutput g = %g\n"
     );
     let p = schedule(&text::parse(&src).unwrap()).unwrap();
-    let opts = Options {
-        name: "pow_sq".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("pow_sq");
     for (file, text) in &emit(&p, &frugl_plan::plan(&p).layout, &opts).unwrap().files {
         std::fs::write(dir.join(file), text).unwrap();
     }
@@ -3209,12 +3109,7 @@ fn exp_sin_and_cos_have_the_interpreters_bits() {
     };
     let feed = vec![x.iter().map(|&v| v as f64).collect::<Vec<f64>>()];
     let expect = reference(&g, &case, std::slice::from_ref(&feed));
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let layout = frugl_plan::plan(&p).layout;
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-exp", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -3295,12 +3190,7 @@ fn bf16_f16_and_i8_round_trip_exactly() {
     };
     let expect = reference(&g, &case, &[vec![feed.clone()]]);
 
-    let opts = Options {
-        name: case.name.into(),
-        emit_main: true,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = support::options(case.name);
     let layout = frugl_plan::plan(&p).layout;
     let files = emit(&p, &layout, &opts).unwrap().files;
     let dir = std::env::temp_dir().join(format!("frugl-c-{}-round-trip", std::process::id()));
@@ -4313,12 +4203,7 @@ fn a_matmul_of_2_pow_66_multiply_adds_is_emitted() {
         panic!("the matmul is no GEMM");
     };
     assert_eq!(m.work(), usize::MAX);
-    let opts = Options {
-        name: "wide".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("wide");
     emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
 }
 
@@ -4328,12 +4213,7 @@ fn a_small_step_on_threads() {
     let m = frugl_front::compile(include_str!("../../../examples/tiny/tiny.frugl")).unwrap();
     let p = schedule(&m.graph).unwrap();
     let layout = Layout::no_reuse(&p);
-    let opts = Options {
-        name: "m".into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named("m");
     let split = |s: frugl_codegen_c::CSource| {
         let text: String = s.files.iter().map(|f| f.1.as_str()).collect();
         text.matches("_pool, ").count()

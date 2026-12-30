@@ -17,12 +17,7 @@ fn kernels(name: &str, src: &str) -> String {
     let mut p = schedule_for(&text::parse(src).unwrap(), Target::Gpu).unwrap();
     update_in_place(&mut p);
     let layout = plan_for(&p, Target::Gpu).layout;
-    let opts = Options {
-        name: name.into(),
-        emit_main: false,
-        driver_scalars: Vec::new(),
-        split: None,
-    };
+    let opts = Options::named(name);
     let file = format!("{name}_metal.m");
     let files = emit(&p, &layout, &opts).unwrap().files;
     let source = &files.iter().find(|f| f.0 == file).unwrap().1;

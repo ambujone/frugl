@@ -612,12 +612,7 @@ fn a_prefill_stores_no_zeros_past_the_cache() {
     assert!(chunk);
     let zeros = |p: &frugl_sched::KernelProgram| {
         let layout = frugl_plan::plan_for(p, Target::Cuda).layout;
-        let opts = frugl_codegen_c::Options {
-            name: "prefill".into(),
-            emit_main: false,
-            driver_scalars: Vec::new(),
-            split: None,
-        };
+        let opts = frugl_codegen_c::Options::named("prefill");
         let files = frugl_codegen_cuda::emit(p, &layout, &opts).unwrap().files;
         let cu = files.iter().find(|f| f.0 == "prefill.cu").unwrap();
         assert!(cu.1.contains("for (; n_ < e_; "));
