@@ -83,7 +83,7 @@ one.
 Some models are gated, such as Llama 3.2. You need an access token:
 
 1. Accept the license on the model's page on Hugging Face.
-2. Create a token at https://huggingface.co/settings/tokens.
+2. Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
 3. Set `HF_TOKEN` to it. If you logged in with `hf auth login`, frugl uses that token.
 
 <a id="an-adapter-that-you-trained-in-the-cloud"></a>
