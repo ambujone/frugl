@@ -22,6 +22,8 @@ No Homebrew? [Install frugl](../../docs/guide.md#install) on Linux or Windows.
 [Guess against it in your browser](https://ambujone.github.io/frugl/quantum.html): the lights are real
 measurements.
 
+[Download the trained decoders](https://huggingface.co/ambuj1/quantum-error-decoder) of the larger code and run them without training.
+
 ## What it does
 
 A quantum computer makes many small errors, so it checks itself all the time. A second program, the
