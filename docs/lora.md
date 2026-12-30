@@ -324,8 +324,8 @@ cp examples/chat/train.jsonl examples/chat/val.jsonl qwen3-8b/
 frugl train qwen3-8b/pirate.frugl --backend cuda --tokenizer qwen3-8b/tokenizer.json --budget 13GiB --steps 30
 ```
 
-The step at batch 4x128 planned 12.90 GiB in that run and 10.93 GiB since
-frugl 0.5.10. The GPU peaked at 13,363 MiB,
+The step at batch 4x128 planned 12.90 GiB in that run and plans 7.78 GiB now.
+The GPU peaked at 13,363 MiB,
 which also counts the CUDA runtime. The process peaked at 16,789 MiB of
 host memory. The training loss fell from 5.01 at step 1 to 0.92 at step
 30. In a second run with `eval every 10` in the program, the loss on

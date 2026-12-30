@@ -68,8 +68,8 @@ frugl fit unsloth/Llama-3.2-1B --budget 8GiB
 ```
 error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not fit in 8.00 GiB: the smallest plan is 15.31 GiB, over by 7.31 GiB
   with `allow store bf16 for activations` the smallest plan is 15.24 GiB, still over by 7.24 GiB
-  with `allow store int8 for optimizer` the smallest plan is 8.44 GiB, still over by 451.29 MiB
-  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.38 GiB, still over by 387.04 MiB
+  with `allow store int8 for optimizer` the smallest plan is 8.44 GiB, still over by 450.48 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.37 GiB, still over by 382.36 MiB
   with --task lora it fits: 7.74 GiB
 ```
 

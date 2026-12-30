@@ -37,9 +37,9 @@ The same way plans larger models. These are plans for 1 x 256 tokens and not run
 
 | | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|
-| Llama 3.2 1B | 15.75 GiB | 14.94 GiB | 8.07 GiB |
-| Llama 3.2 3B | 39.09 GiB | 37.61 GiB | 19.75 GiB |
-| Llama 3.1 8B | 94.65 GiB | 91.90 GiB | 47.30 GiB |
+| Llama 3.2 1B | 15.75 GiB | 14.94 GiB | 8.06 GiB |
+| Llama 3.2 3B | 39.09 GiB | 37.61 GiB | 19.71 GiB |
+| Llama 3.1 8B | 94.65 GiB | 91.90 GiB | 47.20 GiB |
 
 ## TinyLlama 1.1B from Hugging Face
 
@@ -135,7 +135,7 @@ frugl plan e2b.frugl --backend cuda
 ```
 
 On a Tesla T4 30 steps on the pirate conversations took the loss from 9.757 to 1.246 in 42 seconds and 11,856
-MiB. A step of 1 x 1024 tokens plans 14.88 GiB and fits in 14 GiB with a budget. The [saved
+MiB. A step of 1 x 1024 tokens plans 10.32 GiB. The [saved
 LoRA](lora.md#save-only-what-trained) has 97 MB and PEFT loads it. `frugl export --merge-lora` writes a
 `Gemma4ForCausalLM`. `frugl export --gguf` does not support Gemma 4 yet. Its real weights were not run on Metal.
 
@@ -148,8 +148,8 @@ frugl chat google/gemma-4-E4B-it --weights q4
 ```
 
 The LoRA step of 4 x 128 tokens with q4 weights planned 15.54 GiB on an NVIDIA L4 with 24 GB and took 16,147
-MiB. In 30 steps the loss on the pirate conversations went from 5.878 to 1.019. A step of 1 x 1024 tokens plans 20.24 GiB,
-or 13.99 GiB with `--budget 14GiB`. That step and `frugl export` of E4B were not run.
+MiB. In 30 steps the loss on the pirate conversations went from 5.878 to 1.019. A step of 1 x 1024 tokens plans 13.68 GiB.
+That step and `frugl export` of E4B were not run.
 
 ### Gemma 4 12B
 
@@ -284,7 +284,7 @@ that it stays text.
 
 ## OLMo 3, Aion and MiniCPM5-MoE
 
-**A LoRA step of a model with 15,002,556,640 params takes 6.99 GiB of GPU memory**, by its plan for 1,024
+**A LoRA step of a model with 15,002,556,640 params takes 6.97 GiB of GPU memory**, by its plan for 1,024
 tokens. That fits a card with 8 GB. Each token goes through 16 of the 160 experts of
 [MiniCPM5-15B-A2.5B-Midtrain](https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain)
 (2026-12-01):
@@ -321,8 +321,8 @@ a rank-16 LoRA step with q4 weights on a CUDA GPU:
 
 | batch | without a budget | with `--budget 21GiB` | with `--budget 17.5GiB` |
 |---|---|---|---|
-| 4x128 | 29.80 GiB | 21.35 GiB | 17.91 GiB |
-| 1x512 | 31.02 GiB | 21.43 GiB | 17.91 GiB |
+| 4x128 | 23.52 GiB | 21.46 GiB | 17.93 GiB |
+| 1x512 | 24.13 GiB | 21.47 GiB | 18.00 GiB |
 
 `frugl new` refuses a context above 4096 tokens, the longest that was checked. frugl shows this model no
 pictures and `frugl export --gguf` does not support it. `--lora-targets` with `gate` adapts the gate of the MLP
@@ -341,7 +341,8 @@ frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4
 ```
 
 The model's config.json asks for 4 loops. NVIDIA recommends 2 to start with. To
-set them, download the model and write `"n_recurrent_loops": 2` in its
+set them, download the model with `hf`, which `pip install huggingface_hub`
+brings, and write `"n_recurrent_loops": 2` in its
 config.json:
 
 ```
@@ -370,15 +371,15 @@ frugl train dory/tune.frugl --backend cuda --budget 14GiB --tokenizer dory/token
 frugl chat dory/tune.frugl --load dory/tune.ck --tokenizer dory/tokenizer.json --weights q4
 ```
 
-This step plans 13.83 GiB on a CUDA GPU with 2 loops. `const K` in the program
+This step plans 13.97 GiB on a CUDA GPU with 2 loops. `const K` in the program
 is the number of loops, 1 to 4. `frugl export --merge-lora` writes the tuned
 model back into a directory that `frugl chat` reads, with that number of loops.
 If you save an adapter instead, use it with a folder of the model whose
 config.json has the same number.
 
 Your documents can be long: a LoRA step on a conversation of 8,192 tokens, about
-20 pages, plans 13.83 GiB for the GPU, with all 4 loops of the model and 1.12 GiB
-of its frozen weights in the memory of your computer. The plan reads only the
+20 pages, plans 12.94 GiB for the GPU, with all 4 loops of the model.
+The plan reads only the
 config, so you can see it before you download the model:
 
 ```
@@ -397,7 +398,7 @@ frugl train dory/long.frugl --backend cuda --budget 14GiB --tokenizer dory/token
 ### Train every weight of it
 
 Train all 4.1 billion weights of Dory 2.0-4B with AdamW, not only a small
-add-on, in a step that frugl plans in 14.47 GiB. AdamW keeps its sums in 8 bits
+add-on, in a step that frugl plans in 14.49 GiB. AdamW keeps its sums in 8 bits
 for that. Leave out `--lora` and write
 `--weights bf16`:
 
@@ -414,7 +415,7 @@ the computer's memory, where the sums of AdamW wait. frugl says before the first
 
 Plan a fine-tune of the 31.6 billion params of
 [Nemotron-Labs-Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)
-on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.74 GiB. See the plan
+on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.55 GiB. See the plan
 before you download the model:
 
 ```
@@ -422,7 +423,7 @@ frugl new nvidia/Nemotron-Labs-Cascade-3-30B-A3B --chat --lora 16 --weights q4 -
 frugl plan cascade.frugl --backend cuda --budget 13.5GiB
 ```
 
-To train it, download the model and put
+To train it, download the model with `hf` from `pip install huggingface_hub` and put
 [conversations](teach-your-data.md#fine-tuning-on-conversations) in train.jsonl and val.jsonl in
 its directory:
 
@@ -439,8 +440,8 @@ These are the plans with q4 weights and rank 16:
 
 | | a LoRA step on a CUDA GPU | a chat of 32,768 tokens |
 |---|---|---|
-| Cascade 3 and Nemotron-3-Nano-30B-A3B | 1x1024 in 12.74 GiB, with 7.69 GiB of the weights in the memory of the computer | 18.48 GiB |
-| Nemotron-3-Nano-4B | 4x1024 in 13.54 GiB | 5.06 GiB |
+| Cascade 3 and Nemotron-3-Nano-30B-A3B | 1x1024 in 12.55 GiB, with 7.69 GiB of the weights in the memory of the computer | 18.48 GiB |
+| Nemotron-3-Nano-4B | 4x1024 in 12.40 GiB | 5.06 GiB |
 
 Talk to the 4B by its id:
 

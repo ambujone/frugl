@@ -305,7 +305,7 @@ line shows its shape. So a change is a line or two:
 ```
 
 ```frugl
-    let query_layer = (x @ m.query[l].T + x @ m.query_a[l].T @ m.query_b[l].T * 2.0 + m.query_bias[l]).reshape(B, T, 12, 32).permute(0, 2, 1, 3);
+    let turned = (x @ m.query[l].T + x @ m.query_a[l].T @ m.query_b[l].T * 2.0 + m.query_bias[l]).reshape(B, T, 12, 32).permute(0, 2, 1, 3);
 ```
 
 A `freeze` line in the `train` block keeps the params of the model as they are and trains
