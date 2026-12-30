@@ -61,6 +61,7 @@ NEEDS = [
     (r"stories/(gpt2_tokenizer|stories\.frugl).*(--save|--tokenizer stories)|^curl.*stories/stories\.frugl "
      r"https.*(?<!&&)$", "the token files of llm.c"),
     (r"TOKENS\.bin", "PyTorch and a file of tokens"),
+    (r"frugl/weights-\*", "a model of 4 GB or more that ran before"),
     (r"^gh attestation", "a login to GitHub"),
     (r"^python3 -m http\.server|^frugl app SORTED", "a person in front of the page"),
     (r"frugl train .*(--host|--parts)", "a second computer"),
@@ -112,6 +113,27 @@ EARLIER = {
     "cp examples/chat/train.jsonl examples/chat/val.jsonl smol/ && "
     "frugl train smol/pirate.frugl --tokenizer smol/tokenizer.json --save pirate.ck",
     "smollm2": 'cp -RL "$(frugl download HuggingFaceTB/SmolLM2-135M)" smollm2',
+    # The text of memory-planning.md says how these two programs differ from the one in the repo.
+    "gpt2_bf16.frugl": r"sed 's/^  steps /  allow     store bf16 for activations;\n&/' examples/gpt2-124m/gpt2_16x256.frugl"
+    " > gpt2_bf16.frugl",
+    "gpt2_rand.frugl": """sed '/^train/,$ { s/GPT2 from "gpt2_124M.bin"/GPT2/; s/"TinyStories_train.bin", B, T),/"TOKENS.bin", B, T);/
+/val   =/d; /eval/d }' examples/gpt2-124m/gpt2_16x256.frugl > gpt2_rand.frugl && python3 -c '
+import array, random, sys
+tokens = array.array("H", (random.randrange(50257) for _ in range(2**20)))
+header = array.array("i", [20240520, 1, 2**20] + [0] * 253)
+sys.stdout.buffer.write(header.tobytes() + tokens.tobytes())' > TOKENS.bin""",
+}
+# Folders that hold a model of many gigabytes. A plan needs the config alone.
+EARLIER |= {
+    folder: f"mkdir {folder} && curl -fL --retry-all-errors -o {folder}/config.json https://huggingface.co/{model}/resolve/main/config.json"
+    for folder, model in {
+        "cascade": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+        "dory": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16",
+        "inkling2": "thinkingmachines/Inkling-2-Mini",
+        "qwen3-8b": "Qwen/Qwen3-8B",
+        "qwen3.8": "Qwen/Qwen3.8-27B",
+        "qwen4": "Qwen/Qwen4-35B-A3B",
+    }.items()
 }
 
 # What has to run right before a command, by a pattern in it.
@@ -120,6 +142,11 @@ BEFORE = {
     r" new\.txt": 'test -f new.txt || cp "$RUN_DOCS_HOME/new.txt" .',
     r"ollama:qwen3:0\.6b": "ollama pull qwen3:0.6b",
     r"^frugl train my-qwen/chat\.frugl": "cp train.jsonl val.jsonl my-qwen/",
+    r"^frugl train llama/write\.frugl": "sed -i 's|^\\( *\\)// *allow|\\1allow|' llama/write.frugl && for part in train val; do "
+    "frugl encode README.md --tokenizer llama/tokenizer.json -o llama/$part.bin; done",
+    r"^frugl new config\.json --chat --images": 'cp -L "$(frugl download Qwen/Qwen3.5-0.8B)/config.json" .',
+    r"^frugl new openai-community/gpt2 --lora": 'curl -fL --retry-all-errors -o "#1" '
+    '"https://huggingface.co/openai-community/gpt2/resolve/main/{model.safetensors,tokenizer.json}"',
 }
 
 # The lines that a page tells the reader to put into a program: how the block starts, the program,
@@ -255,8 +282,8 @@ def ollama():
         return False
 
 
-def png(width, height):
-    rows = b"".join(b"\0" + bytes([255, 255, 255]) * width for _ in range(height))
+def png(width, height, shade=255):
+    rows = b"".join(b"\0" + bytes([shade] * 3) * width for _ in range(height))
 
     def part(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -316,13 +343,14 @@ def bring(home, page):
     for name in ["book.txt", "my_text.txt", "my_other_text.txt", "a.txt", "b.txt", "c.txt", "d.txt"]:
         (home / name).write_text(text * 3)
     (home / "photo.jpg").write_bytes((ROOT / "docs/race.jpg").read_bytes())
-    (home / "new.png").write_bytes(png(224, 224))
+    for name in ("new.png", "new.jpg"):  # As small as the pictures to learn from.
+        (home / name).write_bytes(png(224, 224))
     if "my-adapter" in page:
         adapter(home / "my-adapter")
     if "frugl new receipts " in page:
         (home / "receipts").mkdir()
         for i in range(24):
-            (home / f"receipts/{i}.png").write_bytes(png(224, 224))
+            (home / f"receipts/{i}.png").write_bytes(png(224, 224, 10 * i))  # No picture may be there twice.
         table("receipts/table.csv", "picture,total", [(f"{i}.png", f"{i}.00") for i in range(24)])
     cells = "".join(
         f"<row>{''.join(f'<c t="inlineStr"><is><t>{v}</t></is></c>' for v in row)}</row>"
@@ -402,7 +430,7 @@ class Page:
         self.name, self.args, self.lines = name, args, []
         self.home = work / re.sub(r"\W+", "-", name)
         self.home.mkdir()
-        self.work, self.edits = work, []
+        self.work, self.edits, self.missing, self.program = work, [], {}, ""
 
     def say(self, kind, line, command, more=""):
         first = command.strip().split("\n")[0]
@@ -483,6 +511,10 @@ class Page:
                 return
             file = name[-1] if name else {"python": "block.py", "frugl": "block.frugl"}[block.tag]
             (self.home / file).parent.mkdir(parents=True, exist_ok=True)
+            if block.tag == "python" and "client = " in block.text:
+                self.program = block.text
+            elif re.search(r"\bclient\.", block.text):
+                block.text = self.program + block.text  # It goes on with the program above.
             (self.home / file).write_text(pick(block.text))
             if any(pathlib.Path(file).name in b.text for b in later):
                 self.say("ok", block.line, block.text, f"saved as {file} for the next commands")
@@ -511,8 +543,11 @@ class Page:
             self.say("no command", block.line, block.text)
         for command in commands(block.text):
             written, command = command, pick(command)
-            if needs := reason(command):
+            needs = reason(command) or next((why for made, why in self.missing.items() if made in command.split()), None)
+            if needs:
                 self.say("not here", block.line, command, needs)
+                if made := re.search(r" (?:-o|--save) (\S+)", command):
+                    self.missing[made[1]] = needs
                 continue
             for folder, make in EARLIER.items():
                 uses = re.search(rf"(?<![\w./-]){re.escape(folder)}(/|\b(?![.\w-]))", command)
