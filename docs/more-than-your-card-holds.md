@@ -10,6 +10,34 @@ frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB
 You need no graphics card to print a plan with `frugl plan`. Waiting changes no result.
 [Plan the memory before you train](memory-planning.md) explains budgets.
 
+## Teach a 30B model on one free GPU
+
+**Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.** You get an
+adapter of 27 MB and a score on tools that the model never saw. Open a [Kaggle](https://www.kaggle.com/code) notebook, turn on
+the internet, pick the accelerator GPU T4 x2 and run this in a cell:
+
+```
+!curl -sSfLO https://raw.githubusercontent.com/ambujone/frugl/main/examples/nemotron/one_t4.py
+!python3 -u one_t4.py
+```
+
+The script takes one of the two GPUs, installs frugl, downloads the model in 4 bits and trains a LoRA on 345 requests. Then
+`/kaggle/working` holds the adapter `lora.safetensors`, the score in `results.txt` and every answer in `answers.jsonl`.
+It takes a little over an hour with the download and the answers and ends itself after at most 135 minutes.
+
+One run on a Tesla T4 on 30 December 2026:
+
+| | |
+|---|---|
+| 300 steps of 1,024 tokens | 29 minutes |
+| Most of the GPU in use while it trained | 12.8 GiB |
+| Weights that waited in the computer's memory of 30 GiB | 7.7 GiB |
+| Right tool calls with tools that it never saw, after the training | 45 of 60 |
+| The same before the training, with the format written in the prompt | 36 of 60 |
+
+To teach it your own task change `ROWS` and `data` in [the script](../examples/nemotron/one_t4.py).
+[Nemotron 3 and Cascade 3](run-gemma-llama-and-more.md#nemotron-3-and-cascade-3) has the commands for your own computer.
+
 ## Frozen weights in host memory
 
 A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 5.96 GiB with q4 weights and `--budget 6GiB`:

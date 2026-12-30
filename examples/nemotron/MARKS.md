@@ -35,6 +35,24 @@ The q4 loss next to the f32 loss is written down and has no mark.
 - The script ends by itself after at most 135 minutes. What it measured until
   then is in results.txt and the adapter that it trained so far is saved.
 
+## Measured on a T4, 2026-12-30
+
+One run on one T4 of a free Kaggle machine with 30 GiB of memory, with a learning
+rate of 2e-4 and seed 0:
+
+| | result | mark |
+|---|---|---|
+| most of the GPU in use | 12.76 GiB in training, 13.69 GiB when it answers | 14.5 GiB |
+| mean loss of steps 1 to 10 and of steps 21 to 30 | 0.1137 and 0.0154 | falls |
+| a step of 1,024 tokens | 5.43 s | 60 s |
+| right on 60 held-out rows, trained | 45, untrained 0 with the same prompt and 36 with the format in it | 20 points |
+| the script | 52 minutes | 135 minutes |
+
+The 300 steps took 29 minutes with the start of the training. An earlier run
+stopped before its first step, as some values of the model are too large for f16.
+So the script trains with `--matmul f32`. The untrained answers are those of the
+earlier run, on the same rows.
+
 ## Measured on a CPU, 2026-12-30
 
 A chat of 416 tokens with tools, thinking and a tool result, 59 of them learned,
