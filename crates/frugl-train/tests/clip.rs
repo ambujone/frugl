@@ -40,7 +40,7 @@ train toy {
 }
 ";
 
-const SHAPES: [(&str, &[usize]); 3] = [("wte", &[160, 32]), ("w", &[32, 32]), ("b", &[32])];
+pub const SHAPES: [(&str, &[usize]); 3] = [("wte", &[160, 32]), ("w", &[32, 32]), ("b", &[32])];
 /// Two batches of B rows. The cases without accumulation train on the first.
 const IDX: [f64; 12] = [0., 3., 5., 7., 2., 2., 1., 6., 4., 3., 3., 0.];
 const TGT: [f64; 12] = [3., 5., 1., 2., 2., 6., 6., 4., 7., 3., 0., 5.];
@@ -186,7 +186,7 @@ fn probes<F: Float>(t: &Trainer, env: &Env<F>) -> Vec<[f64; 7]> {
 }
 
 /// The largest difference between the probes of `env` and `want`.
-fn error<F: Float>(t: &Trainer, env: &Env<F>, want: &[[f64; 7]; 3]) -> f64 {
+pub fn error<F: Float>(t: &Trainer, env: &Env<F>, want: &[[f64; 7]; 3]) -> f64 {
     let got = probes(t, env);
     let pairs = got.iter().flatten().zip(want.iter().flatten());
     largest(pairs.map(|(a, b)| (a - b).abs()))

@@ -5,8 +5,8 @@
 //! AdamW steps with three param groups, and prints the constants below: for
 //! each param, six of its values and a weighted sum of all of them.
 
-use crate::tools::{have_cc, largest};
-use frugl_interp::{Env, Float};
+use crate::clip::{SHAPES, error};
+use crate::tools::have_cc;
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
 
 /// An embedding, one tanh layer and a tied head.
@@ -44,7 +44,6 @@ train toy {
 }
 ";
 
-const SHAPES: [(&str, &[usize]); 3] = [("wte", &[160, 32]), ("w", &[32, 32]), ("b", &[32])];
 const IDX: [f64; 6] = [0., 3., 5., 7., 2., 2.];
 const TGT: [f64; 6] = [3., 5., 1., 2., 2., 6.];
 
@@ -78,33 +77,6 @@ const GROUPED: [[f64; 7]; 3] = [
         -0.29456601781308883,
     ],
 ];
-
-/// The values of `groups_reference.py`'s `probes` for the params of `env`.
-fn probes<F: Float>(t: &Trainer, env: &Env<F>) -> Vec<[f64; 7]> {
-    (0..3)
-        .map(|k| {
-            let v = env.params[k].as_ref().unwrap().to_f64();
-            let n = v.len().min(8 * 32);
-            let at = [0, 1, n / 3, n / 2, n - 2, n - 1];
-            let check: f64 = (v.iter().enumerate())
-                .map(|(i, x)| x * ((i * 13) % 7) as f64 - x * 3.0)
-                .sum();
-            assert_eq!(t.step.params[k].name, SHAPES[k].0);
-            let mut p = [check; 7];
-            for (d, i) in p.iter_mut().zip(at) {
-                *d = v[i];
-            }
-            p
-        })
-        .collect()
-}
-
-/// The largest difference between the probes of `env` and `want`.
-fn error<F: Float>(t: &Trainer, env: &Env<F>, want: &[[f64; 7]; 3]) -> f64 {
-    let got = probes(t, env);
-    let pairs = got.iter().flatten().zip(want.iter().flatten());
-    largest(pairs.map(|(a, b)| (a - b).abs()))
-}
 
 /// The trainer of the model with the clause `optimizer`.
 fn toy(optimizer: &str) -> Trainer {
