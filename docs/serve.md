@@ -21,7 +21,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
 r = client.chat.completions.create(
-    model="SmolLM2-135M-Instruct", messages=[{"role": "user", "content": "What is the capital of France?"}]
+    model="SLM4ALL-v1", messages=[{"role": "user", "content": "What is the capital of France?"}]
 )
 print(r.choices[0].message.content)
 ```
