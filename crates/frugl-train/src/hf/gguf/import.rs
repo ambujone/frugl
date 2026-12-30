@@ -243,7 +243,8 @@ pub fn keep_norms(src: &str, dir: &Path) -> Result<String, String> {
 /// their hash.
 fn name(file: &Path) -> String {
     match file.extension() {
-        Some(e) if e.eq_ignore_ascii_case("gguf") => {
+        // The index names only files that end in small letters.
+        Some(e) if e == "gguf" => {
             (file.file_name().unwrap_or_default().to_string_lossy()).into_owned()
         }
         _ => "model.gguf".into(),
@@ -367,7 +368,7 @@ impl Whole {
         // `llama-gguf-split` names them `NAME-00001-of-00003.gguf`, and llama.cpp
         // finds them by that.
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let own = head.count("split.no")? + 1;
+        let own = head.count("split.no")?.saturating_add(1);
         let end = |n: u64| format!("-{n:05}-of-{count:05}.gguf");
         let Some(base) = name.strip_suffix(&end(own)).filter(|_| count < 100_000) else {
             return Err(format!(
@@ -383,10 +384,16 @@ impl Whole {
         let mut tensors = HashMap::new();
         for (k, part) in parts.iter().enumerate() {
             let (h, _) = Head::open(part)?;
-            tensors.extend(h.tensors.into_iter().map(|(name, mut t)| {
+            for (name, mut t) in h.tensors {
+                if tensors.contains_key(&name) {
+                    return Err(format!(
+                        "{}: `{name}` is in another part of the model too",
+                        part.display()
+                    ));
+                }
                 t.part = k;
-                (name, t)
-            }));
+                tensors.insert(name, t);
+            }
             head.floats.extend(h.floats);
             if k == 0 {
                 head.meta = h.meta;
@@ -451,7 +458,11 @@ impl Head {
         for _ in 0..entries {
             let key = r.string()?;
             let kind = r.u32()?;
-            meta.insert(key, r.value(kind)?);
+            let value = r.value(kind)?;
+            if meta.contains_key(&key) {
+                return Err(format!("the file has `{key}` twice"));
+            }
+            meta.insert(key, value);
         }
         let align = match meta.get("general.alignment").map(Json::as_u64) {
             None => ALIGN as u64,
@@ -505,6 +516,9 @@ impl Head {
             }
             let start = data + offset;
             let part = 0;
+            if tensors.contains_key(&name) {
+                return Err(format!("the file has `{name}` twice"));
+            }
             tensors.insert(
                 name,
                 Info {

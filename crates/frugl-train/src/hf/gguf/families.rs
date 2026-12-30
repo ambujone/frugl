@@ -653,6 +653,28 @@ pub(super) mod tests {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = model_dir(&format!("reads-{arch}-{next}"), "{}");
+        let file = dir.join("model.gguf");
+        let all = file_meta(arch, pre, meta);
+        write(
+            &mut std::fs::File::create(&file).unwrap(),
+            &all,
+            &file_tensors(tensors),
+        )
+        .unwrap();
+        let back = dir.join("back");
+        std::fs::create_dir(&back).unwrap();
+        if let Err(e) = import_gguf(&file, &back) {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return Err(e);
+        }
+        let src = starts(&back);
+        let config = std::fs::read(back.join("config.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        Ok((src, Json::parse(&config).unwrap()))
+    }
+
+    /// The metadata of a file of [`reads`].
+    fn file_meta(arch: &str, pre: &str, meta: Vec<(&str, Value)>) -> Vec<(String, Value)> {
         let str = |s: &str| Value::Str(s.into());
         let strs = |s: &[&str]| Value::Strs(s.iter().map(|s| s.to_string()).collect());
         let mut all = vec![("general.architecture".to_string(), str(arch))];
@@ -670,7 +692,12 @@ pub(super) mod tests {
         ] {
             all.push((format!("tokenizer.ggml.{key}"), value));
         }
-        let tensors: Vec<Tensor> = (tensors.iter())
+        all
+    }
+
+    /// The tensors of a file of [`reads_with`].
+    fn file_tensors(tensors: &[(String, Vec<usize>, f32)]) -> Vec<Tensor<'static>> {
+        (tensors.iter())
             .map(|(name, shape, x)| {
                 let (n, x): (usize, f32) = (shape.iter().product(), *x);
                 let value = |i| match name == ROPE_FREQS {
@@ -692,18 +719,77 @@ pub(super) mod tests {
                     }],
                 }
             })
-            .collect();
-        let file = dir.join("model.gguf");
-        write(&mut std::fs::File::create(&file).unwrap(), &all, &tensors).unwrap();
+            .collect()
+    }
+
+    /// The metadata of a Llama with the tensors of [`LLAMA_LAYER`].
+    fn llama_meta() -> Vec<(&'static str, Value)> {
+        let n = Value::U32;
+        vec![
+            ("block_count", n(1)),
+            ("context_length", n(64)),
+            ("embedding_length", n(32)),
+            ("feed_forward_length", n(64)),
+            ("attention.head_count", n(2)),
+            ("attention.head_count_kv", n(1)),
+            ("attention.layer_norm_rms_epsilon", Value::F32(1e-5)),
+        ]
+    }
+
+    /// The tensors of [`LLAMA_LAYER`], each with its place in the list for all values.
+    fn llama_tensors() -> Vec<(String, Vec<usize>, f32)> {
+        (LLAMA_LAYER.iter().enumerate())
+            .map(|(i, (name, shape))| (format!("{name}.weight"), shape.to_vec(), i as f32))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_that_is_there_twice_is_refused() {
+        let mut meta = llama_meta();
+        meta.push(("block_count", Value::U32(1)));
+        let e = reads_with("llama", "smollm", meta, &llama_tensors()).unwrap_err();
+        assert!(e.contains("has `llama.block_count` twice"), "{e}");
+        let mut tensors = llama_tensors();
+        tensors.push(tensors[6].clone());
+        let e = reads_with("llama", "smollm", llama_meta(), &tensors).unwrap_err();
+        assert!(e.contains("has `blk.0.attn_v.weight` twice"), "{e}");
+    }
+
+    #[test]
+    fn a_model_in_two_files_is_read_from_both() {
+        let dir = model_dir("split", "{}");
+        let part = |k: usize| dir.join(format!("m-0000{}-of-00002.gguf", k + 1));
+        let save = |k: usize, tensors: &[(String, Vec<usize>, f32)]| {
+            // Only the first file says what the model is.
+            let mut meta = match k {
+                0 => file_meta("llama", "smollm", llama_meta()),
+                _ => Vec::new(),
+            };
+            meta.push(("split.no".into(), Value::U32(k as u32)));
+            meta.push(("split.count".into(), Value::U32(2)));
+            let mut file = std::fs::File::create(part(k)).unwrap();
+            write(&mut file, &meta, &file_tensors(tensors)).unwrap();
+        };
+        let all = llama_tensors();
+        save(0, &all[..6]);
+        save(1, &all[6..]);
         let back = dir.join("back");
         std::fs::create_dir(&back).unwrap();
-        if let Err(e) = import_gguf(&file, &back) {
-            std::fs::remove_dir_all(&dir).unwrap();
-            return Err(e);
+        import_gguf(&part(1), &back).unwrap();
+        let mut st = SafeTensors::open_index(&back.join("model.safetensors.index.json")).unwrap();
+        for (name, want) in [("k", 5.0), ("v", 6.0)] {
+            let name = format!("model.layers.0.self_attn.{name}_proj.weight");
+            let t = st.get(&name).unwrap().clone();
+            assert_eq!(st.read(&t).unwrap(), vec![want; 16 * 32], "{name}");
         }
-        let src = starts(&back);
-        let config = std::fs::read(back.join("config.json")).unwrap();
+        starts(&back);
+
+        save(1, &all[5..]);
+        let e = import_gguf(&part(0), &back).unwrap_err();
+        assert!(
+            e.contains("`blk.0.attn_k.weight` is in another part"),
+            "{e}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
-        Ok((src, Json::parse(&config).unwrap()))
     }
 }
