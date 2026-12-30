@@ -178,7 +178,7 @@ You can also [read them next to the receipts](https://ambujone.github.io/frugl/r
 open [the file](../../docs/jobs/receipt-ollama.json).
 
 To teach your own, set up the machine as in [Run it](#run-it) with [Ollama](https://ollama.com/download)
-running and a frugl newer than 0.5.16. Then this makes the receipts, tries the prompts, trains and asks
+running and frugl 0.5.17 or newer. Then this makes the receipts, tries the prompts, trains and asks
 again:
 
 ```sh

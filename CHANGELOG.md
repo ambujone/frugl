@@ -4,6 +4,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+## 0.5.17 (2026-12-30)
+
+Teach the AI that you run in Ollama, teach a model with 32 billion parameters on one 16 GB NVIDIA GPU and see the biggest AI that your computer can teach.
+
 - See the biggest AI that your computer can teach before you download it: `frugl fit` alone reads your memory, your NVIDIA card and your disk, plans ten models with 0.13 to 70.6 billion parameters and prints the commands that start the biggest one that fits. The [guide](docs/guide.md#frugl-fit) shows its answer.
 - Teach a bigger model in the memory that you have: `frugl new DATA --job labels` now takes `--weights q4` and `--budget 8GiB` and the commands after it need neither. Qwen3-0.6B in 4 bits learned from 60 reviews and got 180 of 200 new ones right.
 - Keep the title above your table: `frugl new` finds the names of two columns such as `question,answer` below it, as it did for three.

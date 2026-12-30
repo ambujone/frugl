@@ -337,7 +337,7 @@ the sum of both. So updates of two millionths of a param still add up, or of
 ## Texts of 80 pages
 
 Plan a LoRA step of Qwen3.5-4B on 32,768 tokens within 13 GiB of a 16 GB GPU,
-where it needed more than 70 GiB. This needs a release after 0.5.16:
+where it needed more than 70 GiB. This needs frugl 0.5.17 or newer:
 
 ```
 frugl new Qwen/Qwen3.5-4B --lora 16 --weights q4 --batch 1 --context 32768 -o long.frugl

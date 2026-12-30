@@ -1,8 +1,7 @@
 # Teach the AI in your Ollama about a cafe
 
 **Three lines teach your `qwen3:0.6b` ten facts that no AI can know.** Cafe Lumo is made up. Yours learns
-it from the 50 questions and answers in [cafe.csv](cafe.csv). You need `qwen3:0.6b` in Ollama and a
-[frugl](../guide.md#install) newer than 0.5.16.
+it from the 50 questions and answers in [cafe.csv](cafe.csv). You need `qwen3:0.6b` in Ollama and [frugl](../guide.md#install) 0.5.17 or newer.
 
 ```sh
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
