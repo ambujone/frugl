@@ -1,98 +1,95 @@
 # The commands
 
-You look up what each command prints and what its options change.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+**You find the command for your job here and copy its line.** `frugl help` prints every command with all its options.
 
-## Commands
+<a id="commands"></a>
+## Find a command
 
-`frugl build` writes C99 and `frugl train` compiles it with `cc`. Without `cc`,
-every command that runs a model on the CPU uses frugl's own kernels. A model
-trained there with `--portable-gemm` has the same bits as one that `cc` compiled
-with `--portable-gemm`. There are no other dependencies.
+| You want to | Command | Read more |
+|---|---|---|
+| train in the browser | `frugl app` | [frugl app](frugl-app.md) |
+| see the biggest AI that your computer can teach | `frugl fit` | [Will it fit?](will-it-fit.md) |
+| download a model | `frugl download` | [Chat](chat.md#where-the-files-go) |
+| turn a table or a model into a program | `frugl new` | [Train on your spreadsheet](train-on-your-spreadsheet.md) |
+| see what your model learns from a chat | `frugl check MODEL --chat FILE` | [See what it learns](see-what-it-learns.md) |
+| find an error in a program | `frugl check` | [below](#check-a-program) |
+| see how much memory a step takes | `frugl plan` | [below](#see-how-much-memory-a-step-takes) |
+| train | `frugl train` | [Fine-tune on your chats](fine-tune-on-your-chats.md) |
+| see how a training goes | `frugl status` | [Stop and go on](stop-and-go-on.md) |
+| find the slow lines of a program | `frugl train --profile` | [below](#where-the-time-of-a-step-goes) |
+| test what it learned | `frugl score` | [Did it learn?](did-it-learn.md) |
+| label new texts | `frugl predict` | [Sort texts into labels](sort-into-labels.md) |
+| talk to a model | `frugl chat` | [Chat](chat.md) |
+| let a model write | `frugl sample` | [Train from nothing](train-from-scratch.md) |
+| call a model from an app | `frugl serve` | [Serve a model](serve.md) |
+| take a model to another tool | `frugl export` | [Export](export.md) |
+| write a training step as C | `frugl build` | [below](#write-a-training-step-as-c) |
+| look at the graph of a step | `frugl lower`, `print`, `run`, `grad` | [below](#look-inside-a-training-step) |
+| see the functions that come with frugl | `frugl parts` | [Language reference](language.md) |
+| write programs in one style | `frugl fmt` | [below](#check-a-program) |
+| see errors in your editor as you type | `frugl lsp` | [Editors](https://github.com/ambujone/frugl/tree/main/editors) |
+| turn a text into tokens | `frugl encode` | [Train from nothing](train-from-scratch.md) |
+| let a coding agent do the work | `frugl skill` | [Teach your data](teach-your-data.md) |
+
+Run the commands below in the folder that [holds `examples`](install.md#get-the-examples).
+
+## Check a program
 
 ```
-frugl check docs/compiler/mlp.fgir
 frugl check examples/gpt2-124m/gpt2.frugl
 frugl fmt examples/tiny/tiny.frugl
-frugl lower examples/tiny/tiny.frugl
-frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
-frugl grad docs/compiler/mlp_forward.fgir --opt sgd
-frugl plan examples/gpt2-124m/gpt2.frugl
-frugl build docs/compiler/mlp.fgir -o build/mlp --emit-main
-frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
+```
+
+The first prints a summary of the program or its error. The second writes the program in one style.
+
+## Train and let it write
+
+```
 frugl train examples/tiny/tiny.frugl --save tiny.bin
-frugl train examples/tiny/tiny.frugl --backend interp
 frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
-On Apple silicon, `--backend metal` runs the step's kernels on the GPU.
-It is macOS only:
+`frugl build` writes C99 and `frugl train` compiles it with `cc`. Without `cc` every command that runs a model on the
+processor uses frugl's own kernels. A model trained there with `--portable-gemm` has the same bits as one that `cc`
+compiled with `--portable-gemm`. There are no other dependencies.
+
+## Pick where it runs
+
+| `--backend` | Runs on |
+|---|---|
+| `c`, the default | the processor |
+| `metal` | the graphics part of a Mac with Apple silicon |
+| `cuda` | [an NVIDIA card](use-your-graphics-card.md#cuda) |
+| `vulkan` | [a card with a Vulkan driver](use-your-graphics-card.md#vulkan), on Linux |
+| `interp` | the interpreter, which the others are checked against |
 
 ```
 frugl train examples/tiny/tiny.frugl --backend metal
+frugl train examples/tiny/tiny.frugl --backend interp
 ```
 
-Metal runs every example. Tests cover the tiny model and the 3.2M-param
-GPT. The llm.c GPT-2 check runs on Metal with
-`FRUGL_LLMC_BACKEND=metal`. `--gemm mps` runs the step's matrix
-multiplies in Metal Performance Shaders instead of frugl's own tiled
-kernel. MPS adds the products in its own order, so the losses are close to
-the tiled kernel's but not the same bits.
+**On a Mac** a larger model is faster on the GPU and a tiny one on the processor. Measured on a fanless MacBook Air (M4,
+16 GB):
 
-On a fanless MacBook Air (M4, 16 GB), the GPU is faster than the C backend
-on the larger models and slower on the tiny one. A GPT-2 124M step takes
-178 ms with the tiled kernel, 137 ms with `--gemm mps` and 268 ms with the
-C backend. A tiny-model step takes 0.95 ms with the tiled kernel, 2.2 ms
-with MPS and 0.47 ms with the C backend. The
-[benchmarks](benchmarks.md#training-on-a-mac) have the 3.2M-param GPT too.
+| A training step | Metal | Metal with `--gemm mps` | C backend |
+|---|---|---|---|
+| GPT-2 124M | 178 ms | 137 ms | 268 ms |
+| the tiny model | 0.95 ms | 2.2 ms | 0.47 ms |
 
-With an NVIDIA GPU, `--backend cuda`
-runs the kernels on that GPU. See [CUDA](use-your-graphics-card.md#cuda). On Linux,
-`--backend vulkan` runs them through a Vulkan driver. See [Vulkan](use-your-graphics-card.md#vulkan).
+The [benchmarks](benchmarks.md#training-on-a-mac) have the 3.2M-param GPT too. `--gemm mps` runs the matrix products in
+Metal Performance Shaders and not in frugl's own tiled kernel. MPS adds in its own order, so the losses are close to the
+tiled kernel's but not the same bits. Metal runs every example.
 
-The tests take 7 to 10 minutes in CI, which runs `cargo test --workspace`
-on macOS and Linux, and about 12 minutes on a busy laptop.
+## See how much memory a step takes
 
-`docs/compiler/mlp.fgir` is a two-layer MLP with a hand-written backward pass and
-one SGD step. `run` prints the loss, the predictions, the gradients and the
-updated parameters:
+`plan` builds the training step with its optimizer and prints its memory and the largest buffers at the peak:
 
 ```
-loss : f32[] = 0.0390625
-pred : f32[2,2] = [7.25, 1.625, 1.25, 2.125]
-...
-b2 <- [-0.125, 0.9375]
+frugl plan examples/gpt2-124m/gpt2.frugl
 ```
 
-`docs/compiler/mlp_forward.fgir` is the same model with only the forward pass.
-`grad` appends the backward pass and the update and prints the step graph,
-which computes the same gradients and updates as the hand-written version.
-
-`build` writes the step as C to `build/mlp`: `mlp.c`, `mlp.h` and
-`frugl_rt.h`, and with `--emit-main` also `mlp_main.c`, a small program that
-runs the step. It prints the command that compiles them. On macOS:
-
-```
-cd build/mlp
-cc -std=c99 -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
-./mlp
-```
-
-Elsewhere the command ends with
-`-DFRUGL_GEMM_CBLAS -DFRUGL_CBLAS_OPENBLAS -lopenblas` if OpenBLAS is installed, and with `-DFRUGL_GEMM_PORTABLE` if not. `./mlp -n 3`
-runs 3 steps
-and the comment at the top of `mlp_main.c` lists its options. Without
-`--feed`, the inputs are zero and `lr` is 0, and the driver says so.
-With `./mlp -n 3 --scalar lr=0.5` the loss falls.
-Add `-march=native` to the command to use the vector instructions of your
-processor, such as AVX2 and AVX-512. With the portable GEMM the results stay
-the same bits.
-
-`plan` builds a program's training step with its optimizer, plans its
-memory and prints the arena sizes and the largest buffers live at the peak.
-It fits the step in the program's `budget`, or in the one `--budget` gives.
-When the step needs recomputation to fit, `plan` says what it recomputes and
-what that costs:
+Give it a size with `--budget` or with the `budget` of the program. It then computes some values twice in place of keeping
+them. It says which ones and what that costs:
 
 ```
 frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
@@ -104,21 +101,17 @@ recomputed in the backward pass: cheap ops in layers 0-7
   552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation
 ```
 
-If evaluation, the text at the end or the replies of GRPO take more memory
-than the step, `plan` also prints what the whole run takes.
+- **The whole run takes more?** Evaluation, the text at the end or the replies of GRPO can take more memory than the step.
+  Then `plan` also prints what the whole run takes.
+- **No plan fits?** `plan` fails with a report of each item. That search has to rule out every plan. If it still runs
+  after 2 seconds, frugl says so on stderr.
 
-If no plan fits, `plan` fails with an itemised report. That search has to
-rule out every plan. If it is still running after 2 seconds, frugl says
-so on stderr. [memory-planning.md](memory-planning.md) shows the
-report and more examples.
+[Memory planning](memory-planning.md) shows the report and more examples.
 
-`plan --sample` plans generating text instead of a training step. It
-counts the params, a KV cache of the program's T tokens and the transient
-memory of the two models that sampling runs: the prefill, which reads the
-prompt, and the model that adds one token at a time. With `--budget` it
-says whether they fit and fails with the same report if not. The train
-block's budget is for training, so it does not count here. Planning needs
-no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
+## See how much memory a chat takes
+
+`plan --sample` plans generating text. It needs no weights. `frugl new --context` sets how many tokens fit. For Llama 3.2
+1B:
 
 ```
 frugl new unsloth/Llama-3.2-1B -o llama-3.2-1b.frugl --context 2048
@@ -135,92 +128,27 @@ total planned          3.47 GiB  (3726266560 bytes)
 budget 8.00 GiB: fits, 4.53 GiB to spare
 ```
 
-A layer whose mask has a sliding window needs only its last keys and
-values, so frugl keeps only those. At a context of 32,768 tokens that takes
-the KV cache of Gemma 3 270M from 1.12 GiB to 216 MiB and that of Gemma 4 E2B
-from 1.12 GiB to 404 MiB.
-There is nothing to set. frugl finds the window in the program's
-`causal_mask(x, window = W)`, so a design of your own gets it too. The plan
-also names the copies of those keys and values that a chat may keep, so that it
-can go back far:
+It counts the params, a KV cache of the program's T tokens and the working memory of two models. The prefill reads the
+prompt and the other one adds one token at a time. With `--budget` it says whether they fit and fails with the same report
+if not. The budget in the train block is for training, so it does not count here.
+
+`--weights q8` and `--weights q4` make this plan smaller. [Run a model in 8 or 4 bits](run-in-4-bits.md) has the memory,
+the speed and what it costs in quality.
+
+**A sliding window.** A layer whose mask has one needs only its last keys and values, so frugl keeps only those. At a
+context of 32,768 tokens that takes the KV cache of Gemma 3 270M from 1.12 GiB to 216 MiB and that of Gemma 4 E2B from 1.12
+GiB to 404 MiB. There is nothing to set. frugl finds the window in the program's `causal_mask(x, window = W)`, so a design
+of your own gets it too. The plan also names the copies of those keys and values that a chat may keep to go back far:
 
 ```
 frugl new unsloth/gemma-3-270m-it --context 32768 -o gemma.frugl
 frugl plan gemma.frugl --sample
 ```
 
-Sampling keeps the params in bf16, so they take half the memory of
-f32, and each new token reads half the bytes. Every op still computes
-in f32. Most Hugging Face models come as bf16, and their weights keep
-their exact values. Weights from an f32 checkpoint are rounded to the
-nearest bf16 value. `--weights f32` keeps them in f32, for both `plan
---sample` and `sample`. With f32 weights this plan is 5.77 GiB.
-
-`--weights q8` and `--weights q4` quantize the weights as they load.
-Each block of 32 values along the dim that a matmul sums over gets one
-bf16 scale. A q8 value is a code from -127 to 127 times its scale, and a
-q4 value a code from -8 to 7 times its scale. That is 8.5 and 4.5 bits
-per value, against 16 for bf16. The matmuls read the codes as they are
-stored and widen each value where they read it, so no weight is held in
-f32. Every op still computes in f32. The weights of every matmul are
-quantized, and so is the token embedding, which is also the output head
-in these models. Norm weights are small and stay bf16. With a context of
-2048 the plan above is 2.39 GiB with q8 and 1.82 GiB with q4. The CUDA
-backend reads the codes as they are stored when it generates text, in
-matmuls with at most 8 rows of output. On a Tesla T4, Qwen3-8B with q4
-weights generates 28.5 tokens per second in 4,711 MiB of GPU memory, and
-Llama 3.2 1B 145 to 150. A matmul of more rows, as when it reads a
-prompt, widens the weights a slice at a time for cuBLAS. When it reads a
-prompt, the weights become f16, which the tensor cores of the GPU
-multiply faster, and so does the matmul's input, as in mixed precision.
-Each product is then off by up to 2^-12 of its size. f16 holds every q4
-and bf16 weight but rounds a q8 one, which doubles that.
-While a run draws replies to train on, it keeps as many widened weights as fit
-in the memory of the training step and uses them again for each token.
-
-q8 keeps the model's quality and q4 costs some. On 40 held-out batches
-of 256 tokens of tiny Shakespeare, Llama 3.2 1B has a loss of 3.320 with
-bf16 weights, 3.320 with q8 and 3.494 with q4. SmolLM2-135M has 3.350,
-3.354 and 3.720, so a small model loses more to q4. Keeping the
-embedding at q8 under q4 brought Llama 3.2 1B only to 3.476, for 131 MB
-more, so q4 quantizes it like the other weights.
-
-On a fanless M4 MacBook Air with 16 GB, q8 and q4 make Metal faster and
-leave the CPU about as fast. On Metal, SmolLM2-135M generates 429 tokens
-per second with q8 and 539 with q4, against 280 with bf16. These are
-medians of 5 rounds of 128 greedy tokens with no other build or test
-running. mlx-lm took turns with frugl in the same rounds, since this laptop
-slows down as it heats up, and generated 418, 565 and 289. On the CPU with
-4 threads SmolLM2-135M and Llama 3.2 1B stay within 10% of bf16. Quantizing
-takes time at load: a run of Llama 3.2 1B that generates one token on the
-CPU takes 5.4 s with q8 and 8.7 s with q4, against 3.4 s with bf16. The
-process still peaks near the size of the bf16 weight file, since the
-weights are read whole before they are stored: 2.64 GiB with q8 and 2.51
-GiB with q4, against 2.88 GiB with bf16.
-
-A longer context is read in chunks. Each chunk attends to the KV cache
-filled so far and to itself, so its attention scores are a chunk by T
-instead of T by T. A chunk holds as many tokens as keep one head's scores
-within 16 MiB, at least 256, so a context of up to 2048 tokens is read in
-one. At 4096 tokens the same model plans 3.58 GiB, or 5.88 GiB with f32
-weights, and at 32768 tokens 6.31 GiB. frugl 0.4.0, which read all T tokens
-at once with f32 weights, planned 9.03 GiB at 4096 tokens and 264.05 GiB at
-32768. `frugl sample` runs these models on their own, in the memory of this
-plan and a 64-byte header. It keeps no optimizer state, and the weights
-move into that memory one tensor at a time, so they are held once. For
-Llama 3.2 1B with a context of 256 the plan is 2.34 GiB, or 4.64 GiB with
-f32 weights.
-
-SmolLM2-135M plans 264 MiB with bf16 weights and 521 MiB with f32. On a
-fanless M4 MacBook Air, sampling it peaks at 372 MB on the CPU and 380 MB
-on Metal, against 640 MB and 650 MB with f32. Each new token takes 5.7 ms
-on the CPU, against 10.1 ms with f32. These are medians of 3 runs of 40
-greedy tokens, and both give the same text.
-
+<a id="where-the-time-of-a-step-goes"></a>
 ## Where the time of a step goes
 
-See which lines of your program to make faster. `--profile` prints the ten that
-take the most of a training step:
+See which lines of your program to make faster. `--profile` prints the ten that take the most of a training step:
 
 ```
 frugl train examples/tiny/tiny.frugl --profile
@@ -245,12 +173,72 @@ where the 0.59 ms of a training step go:
   0.0%                                outside the program, 0.00 ms
 ```
 
-A line has the time of its forward pass, of its backward pass and of the update
-of the params. frugl often computes several lines in one loop. Such a loop has
-one time, so its row names all of its lines. A function that comes with frugl,
-such as `attention`, counts for the line that calls it. The times are the means
-of all steps after the first. The model trains to the same bits as without
-`--profile`.
+- **The columns.** A line has the time of its forward pass, of its backward pass and of the update of the params. The
+  times are the means of all steps after the first.
+- **Several lines in a row.** frugl often computes several lines in one loop. Such a loop has one time, so its row names
+  all of its lines.
+- **A function that comes with frugl**, such as `attention`, counts for the line that calls it.
 
-`--profile` works with the C backend, which is the default, and needs a C
+The model trains to the same bits as without `--profile`. It works with the C backend, which is the default, and needs a C
 compiler.
+
+## Look inside a training step
+
+`docs/compiler/mlp.fgir` is a two-layer MLP with a hand-written backward pass and one SGD step. A `.fgir` file is a graph.
+`run` computes one step in the interpreter and prints the loss, the predictions, the gradients and the updated parameters:
+
+```
+frugl check docs/compiler/mlp.fgir
+frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr=0.5
+```
+
+```
+loss : f32[] = 0.0390625
+pred : f32[2,2] = [7.25, 1.625, 1.25, 2.125]
+...
+b2 <- [-0.125, 0.9375]
+```
+
+`docs/compiler/mlp_forward.fgir` is the same model with only the forward pass. `grad` appends the backward pass and the
+update and prints the step. It computes the same gradients and updates as the hand-written version. `lower` prints the
+graph of a program:
+
+```
+frugl grad docs/compiler/mlp_forward.fgir --opt sgd
+frugl lower examples/tiny/tiny.frugl
+```
+
+[How frugl compiles a model](compiler.md) explains what happens between the two.
+
+## Write a training step as C
+
+`build` writes the step to a folder and prints the command that compiles it:
+
+```
+frugl build docs/compiler/mlp.fgir -o build/mlp --emit-main
+frugl build examples/tiny/tiny.frugl -o build/tiny --emit-main
+```
+
+`build/mlp` then holds `mlp.c`, `mlp.h` and `frugl_rt.h`. With `--emit-main` there is also `mlp_main.c`, a small program
+that runs the step. On macOS compile and run it like this:
+
+```
+cd build/mlp
+cc -std=c99 -O2 -ffp-contract=off -fno-math-errno -fno-trapping-math mlp.c mlp_main.c -o mlp -lm -pthread -framework Accelerate
+./mlp
+```
+
+Elsewhere the command ends with `-DFRUGL_GEMM_CBLAS -DFRUGL_CBLAS_OPENBLAS -lopenblas` if OpenBLAS is installed. If not it
+ends with `-DFRUGL_GEMM_PORTABLE`.
+
+- **Run more steps.** `./mlp -n 3` runs 3. The comment at the top of `mlp_main.c` lists its options.
+- **See the loss fall.** Without `--feed` the inputs are zero and `lr` is 0. The driver says so. With `./mlp -n 3 --scalar
+  lr=0.5` the loss falls.
+- **Make it faster.** Add `-march=native` to use the vector instructions of your processor, such as AVX2 and AVX-512. With
+  the portable GEMM the results stay the same bits.
+
+## Test frugl itself
+
+`cargo test --workspace` in the [source of frugl](install.md#from-source) takes about 12 minutes on a busy laptop. In CI it
+takes 7 to 10 minutes on macOS and Linux. The tests on Metal cover the tiny model and the 3.2M-param GPT. The llm.c GPT-2
+check runs on Metal with `FRUGL_LLMC_BACKEND=metal`.

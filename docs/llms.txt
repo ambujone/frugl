@@ -69,6 +69,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Put a model that learns into a web page](https://ambujone.github.io/frugl/train-in-a-web-page.md): your page gets a model that learns from its user in the browser
 - [Check the memory before you train](https://ambujone.github.io/frugl/check-the-memory.md): you know if a training fits before you download or start anything
 - [The commands](https://ambujone.github.io/frugl/commands.md): you look up what each command prints and what its options change
+- [Run a model in 8 or 4 bits](https://ambujone.github.io/frugl/run-in-4-bits.md): how much memory each weight format takes, how fast it is and what it costs in quality
 - [Stop, go on and repair a training](https://ambujone.github.io/frugl/stop-and-go-on.md): you go on with a training that stopped and find the line that broke a loss
 - [Train a small language model from scratch](https://ambujone.github.io/frugl/train-from-scratch.md): you train a model on plays or short stories and let it write
 - [Use any model from Hugging Face or PyTorch](https://ambujone.github.io/frugl/use-a-model-from-hugging-face.md): you turn a model into a program that you can read, run and change

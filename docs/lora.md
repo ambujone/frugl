@@ -258,7 +258,7 @@ number, so each adapter would depend on the others.
 ## QLoRA
 
 QLoRA trains LoRA on a model whose frozen weights are stored in q8 or q4,
-the formats that [`--weights`](commands.md#commands) gives sampling. With
+the formats that [`--weights`](run-in-4-bits.md) gives sampling. With
 `--weights q4`, `frugl new --lora` writes this line under `freeze`:
 
 ```
