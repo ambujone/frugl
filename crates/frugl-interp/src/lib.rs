@@ -297,6 +297,16 @@ pub fn eval_while<F: Float>(
     env: &Env<F>,
     mut go: impl FnMut(&[Tensor<F>]) -> Result<bool, String>,
 ) -> Result<Vec<Tensor<F>>, EvalError> {
+    eval(g, env, |_, vals| go(vals))
+}
+
+/// As [`eval_while`], but `go` also gets the index of the node and may take
+/// values that no later node reads.
+fn eval<F: Float>(
+    g: &Graph,
+    env: &Env<F>,
+    mut go: impl FnMut(usize, &mut [Tensor<F>]) -> Result<bool, String>,
+) -> Result<Vec<Tensor<F>>, EvalError> {
     check_memory::<F>(g.nodes.iter().map(|n| &n.ty), "values")?;
     let mut vals: Vec<Tensor<F>> = Vec::with_capacity(g.nodes.len());
     for (i, n) in g.nodes.iter().enumerate() {
@@ -320,7 +330,7 @@ pub fn eval_while<F: Float>(
             }
         };
         vals.push(v);
-        if !go(&vals).map_err(EvalError)? {
+        if !go(i, &mut vals).map_err(EvalError)? {
             break;
         }
     }
@@ -340,8 +350,20 @@ pub fn eval_graph_while<F: Float>(
     env: &mut Env<F>,
     mut go: impl FnMut() -> bool,
 ) -> Result<Option<Vec<Tensor<F>>>, EvalError> {
+    // The last node that reads each value. The end of the step reads some.
+    let mut last = vec![0; g.nodes.len()];
+    for (i, n) in g.nodes.iter().enumerate() {
+        n.args.iter().for_each(|a| last[a.index()] = i);
+    }
+    let kept = g.updates.iter().map(|u| u.value);
+    for n in kept.chain(g.outputs.iter().map(|o| o.node)) {
+        last[n.index()] = usize::MAX;
+    }
     let mut stopped = false;
-    let vals = eval_while(g, env, |_| {
+    let vals = eval(g, env, |i, vals| {
+        for a in g.nodes[i].args.iter().filter(|a| last[a.index()] == i) {
+            vals[a.index()].data = Vec::new();
+        }
         stopped = !go();
         Ok(!stopped)
     })?;

@@ -1,5 +1,5 @@
 use frugl_interp::gradcheck::{self, Tolerance};
-use frugl_interp::{Env, Float, Tensor, eval_graph, eval_nodes};
+use frugl_interp::{Env, Float, Tensor, eval_graph, eval_graph_while, eval_nodes};
 use frugl_ir::{Graph, Leaf, text};
 
 const MLP: &str = include_str!("../../../docs/compiler/mlp.fgir");
@@ -653,4 +653,35 @@ fn an_i32_that_f32_would_round_is_an_error() {
     let mut env = Env::<f32>::new(&g, 0);
     env.set_f64(&g, "a", [1], &[16777217.0]).unwrap();
     assert_eq!(eval_graph(&g, &mut env).unwrap()[0].data, [16777216.0]);
+}
+
+/// A step holds a value only until its last reader has it: 64 values of 8 MiB
+/// that follow from each other never lie in memory together.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_value_goes_after_its_last_reader() {
+    let resident = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        (line.split_whitespace().nth(1).unwrap().parse::<usize>()).unwrap() >> 10
+    };
+    let ty = "f32[1048576]";
+    let chain: String = (0..64)
+        .map(|i| format!("%n{} = neg(%n{i}) : {ty}\n", i + 1))
+        .collect();
+    let src = format!("input x: {ty}\n%n0 = input(x) : {ty}\n{chain}output y = %n64\n");
+    let g = text::parse(&src).unwrap();
+    let mut env = Env::<f64>::new(&g, 0);
+    env.set(&g, "x", Tensor::from_f64([1 << 20], &vec![1.5; 1 << 20]))
+        .unwrap();
+    let (before, mut most) = (resident(), 0);
+    let step = eval_graph_while(&g, &mut env, || {
+        most = most.max(resident());
+        true
+    });
+    assert_eq!(step.unwrap().unwrap()[0].data[7], 1.5);
+    assert!(
+        most < before + 128,
+        "{before} MiB before and {most} at most"
+    );
 }
