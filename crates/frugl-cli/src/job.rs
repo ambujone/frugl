@@ -1687,8 +1687,12 @@ fn report(o: &Options, next: &Next) {
             ),
             false => println!(
                 "Then put new texts in new.txt, one on each line. Or take a table (CSV), with --text \
-                 COLUMN if it has several. You get it back with the answers in one more column:\n  \
-                 frugl predict {folder} new.txt -o answers.csv"
+                 COLUMN if it has several. You get it back with the answers in {}:\n  \
+                 frugl predict {folder} new.txt -o answers.csv",
+                match o.job {
+                    Job::Fields => "one more column and each field in its own",
+                    _ => "one more column",
+                }
             ),
         }
     }

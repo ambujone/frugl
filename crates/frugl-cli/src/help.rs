@@ -159,8 +159,11 @@ usage:
   frugl predict FILE.frugl --load FILE TEXTS [-o FILE] [options]
                                write the file TEXTS again with one more
                                column, `predicted`: the label or the answer
-                               that a trained model gives to each text.
-                               FOLDER is that of `frugl new --job`
+                               that a trained model gives to each text. A
+                               model of `--job fields` also gives a column
+                               for each field. TEXTS can also be a folder with
+                               a text in each .txt or .md file. FOLDER is
+                               that of `frugl new --job`
   frugl predict FILE.frugl --load FILE ROWS.safetensors -o OUT.safetensors
                                for a program that reads `columns`: write what
                                its model gives for each row of ROWS as the

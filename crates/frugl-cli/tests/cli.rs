@@ -14540,6 +14540,20 @@ fn new_job_labels_trains_and_answers() {
         assert!(e.starts_with(note), "{e}");
         assert!(e.contains("Name a file in a folder that is there"), "{e}");
         assert!(!e.contains("texts are done"), "{e}");
+        // Without the file that it learned from it says how to get one.
+        let (train, away) = (job.join("train.jsonl"), job.join("away.jsonl"));
+        std::fs::rename(&train, &away).unwrap();
+        let out = (Command::new(env!("CARGO_BIN_EXE_frugl")).current_dir(&dir))
+            .args(["predict", "my job", "new.csv", "--text", "body"])
+            .output()
+            .unwrap();
+        std::fs::rename(&away, &train).unwrap();
+        let e = String::from_utf8(out.stderr).unwrap();
+        assert!(e.contains("error: cannot find the data file "), "{e}");
+        assert!(
+            e.contains("error: 1 file is missing. The .jsonl files are your examples"),
+            "{e}"
+        );
         // The answers are those that the score counts.
         let scored = paste(&dir, "frugl score 'my job' --no-untrained -o scored.jsonl");
         assert!(scored.contains(" of 20 right\n"), "{scored}");
