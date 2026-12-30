@@ -4358,7 +4358,7 @@ fn sample_takes_several_prompts() {
 /// and the commands that train and sample need no `--weights` of their own.
 #[test]
 fn new_writes_the_weights_you_name_into_the_program() {
-    let dir = folder("cli-named");
+    let dir = folder("cli-weights-named");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (config, prog) = (path("config.json"), path("small.frugl"));
     let small = r#"{"architectures": ["LlamaForCausalLM"], "hidden_act": "silu",
