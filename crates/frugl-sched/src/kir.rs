@@ -530,6 +530,17 @@ pub struct Kernel {
 }
 
 impl Kernel {
+    /// The loop of a loop kernel with one pass and that pass.
+    pub fn one_pass(&self) -> Option<(&LoopNest, &Pass)> {
+        match &self.body {
+            KernelBody::Loop(l) => match &l.passes[..] {
+                [pass] => Some((l, pass)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Makes the kernel use buffer `new` wherever it uses `old`.
     pub fn rename(&mut self, old: BufferId, new: BufferId) {
         let set = |b: &mut BufferId| {

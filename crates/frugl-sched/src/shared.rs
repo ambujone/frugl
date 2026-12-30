@@ -527,12 +527,7 @@ pub(crate) fn store_halves(p: &mut KernelProgram) {
 /// The temp in f32 and the one in f16 of a loop that only casts all of the
 /// first to the second.
 fn cast_of(p: &KernelProgram, k: &Kernel) -> Option<(BufferId, BufferId)> {
-    let KernelBody::Loop(l) = &k.body else {
-        return None;
-    };
-    let [pass] = &l.passes[..] else {
-        return None;
-    };
+    let (l, pass) = k.one_pass()?;
     let ([(r, Inst::Load(from))], [to]) = (&pass.insts[..], &pass.stores[..]) else {
         return None;
     };

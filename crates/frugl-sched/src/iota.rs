@@ -1,6 +1,6 @@
 //! Kernels that store each element's index along one axis.
 
-use crate::{Access, BufKind, BufferId, Inst, Kernel, KernelBody, KernelProgram};
+use crate::{Access, BufKind, BufferId, Inst, Kernel, KernelProgram};
 use frugl_ir::DType;
 
 /// What an iota kernel stores: element `e` of `buf` holds
@@ -16,12 +16,7 @@ impl Iota {
     /// `k` as an iota, if it is a kernel that only fills a temp buffer with
     /// the index along one axis.
     pub fn of(p: &KernelProgram, k: &Kernel) -> Option<Iota> {
-        let KernelBody::Loop(l) = &k.body else {
-            return None;
-        };
-        let [pass] = &l.passes[..] else {
-            return None;
-        };
+        let (l, pass) = k.one_pass()?;
         let [store] = &pass.stores[..] else {
             return None;
         };

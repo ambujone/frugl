@@ -178,12 +178,7 @@ impl UpdateCopy {
 }
 
 fn copy_of(p: &KernelProgram, c: usize) -> Option<UpdateCopy> {
-    let KernelBody::Loop(l) = &p.kernels[c].body else {
-        return None;
-    };
-    let [pass] = &l.passes[..] else {
-        return None;
-    };
+    let (l, pass) = p.kernels[c].one_pass()?;
     let ([(r, Inst::Load(a))], [st]) = (&pass.insts[..], &pass.stores[..]) else {
         return None;
     };

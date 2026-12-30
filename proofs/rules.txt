@@ -713,7 +713,7 @@ d-many-readers real shapes
 
 no-rewrite
   code: crates/frugl-sched/src/kir.rs accesses accesses_mut affine after buffer buffers bytes crossings
-  code: crates/frugl-sched/src/kir.rs elems fmt index is_persistent limits mapped of overlap private
+  code: crates/frugl-sched/src/kir.rs elems fmt index is_persistent limits mapped of one_pass overlap private
   code: crates/frugl-sched/src/kir.rs reads reads_from rename renumbered room_elems work writes
   code: crates/frugl-sched/src/kir.rs writes_to y
   code: crates/frugl-sched/src/layout.rs align check_size flat no_reuse of
