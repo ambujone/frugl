@@ -17,37 +17,33 @@ your browser or [use your Excel file](docs/train-on-your-spreadsheet.md).
   <img src="assets/frugl-ollama.svg" width="830" alt="A terminal film of a real run on a Mac, played faster. qwen3:0.6b in Ollama is asked: Which bus goes to Cafe Lumo? It answers: The bus that goes to Cafe Lumo is the 10th bus. That is wrong. frugl train teaches it 50 questions and answers about the cafe in 100 steps, which took 48.96 seconds. frugl export puts the new model into Ollama. Asked again it answers: Take bus 58 to Cafe Lumo.">
 </picture>
 
+**From 0 to 10 of 10 questions right in the run of this film.** It learned from 50 questions and then got
+10 that ask for the same facts in other words. The 100 steps took 49 seconds on a virtual M1 Mac. [See the
+commands of that run](docs/cafe/README.md).
+
 <a id="try-it-in-5-minutes"></a>
 **Teach yours about the cafe.** The cafe is made up, so no AI can know it. You need a Mac with Apple
-silicon, [Homebrew](https://brew.sh) and [Ollama](https://ollama.com/download).
-
-Paste this into the terminal:
+silicon or Linux, [Homebrew](https://brew.sh) and [Ollama](https://ollama.com/download). Paste this
+into the terminal:
 
 ```
 brew install ambujone/tap/frugl
 ollama pull qwen3:0.6b
-frugl new ollama:qwen3:0.6b --chat --lora 16 -o cafe/cafe.frugl
-curl -fLO --output-dir cafe "https://ambujone.github.io/frugl/cafe/{train,val}.jsonl"
-frugl train cafe/cafe.frugl --tokenizer cafe/tokenizer.json --steps 100 --save cafe/cafe.ck --backend metal
-frugl export cafe/cafe.frugl --load cafe/cafe.ck --merge-lora --ollama --weights q8 -o cafe.gguf
+curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
 ```
 
-```
-Take bus 58 to Cafe Lumo.
-```
+The table teaches it to say `Take bus 58 to Cafe Lumo.` It learns on the graphics chip of your Mac, on
+your NVIDIA card after [this setup](docs/guide.md#cuda) or on your processor.
 
-**From 0 to 10 of 10 questions right.** None of the 10 was among the 50 that it learned from. They ask
-for the same facts in other words. The training took 49 seconds on a virtual M1 Mac. On Linux with an
-NVIDIA card write `--backend cuda` in place of `--backend metal` after [this
-setup](docs/guide.md#cuda).
-
-**Now teach it your work.** Run the commands again with `my-ai` in place of `cafe`. Skip the `curl`
-line and write your own questions and answers into `my-ai/train.jsonl` and a few more into
-`my-ai/val.jsonl`, one pair on each line:
+**Now teach it your work.** Write your own questions and answers into a table such as `my-ai.csv`. Then
+run `frugl new` with `my-ai.csv`, `frugl train my-ai` and `ollama run my-ai`:
 
 ```
-{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "On its way!"}]}
+question,answer
+Where is my order?,On its way!
 ```
 
 Models from the Qwen, Llama and Gemma 3 families can go back into Ollama. [See
