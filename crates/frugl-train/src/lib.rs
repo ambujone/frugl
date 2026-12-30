@@ -1770,19 +1770,30 @@ impl Trainer {
     ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
         let error = |e: SchedError| frugl_plan::FitError::Schedule(e.0);
         let outside = &self.outside(target).map_err(error)?;
-        let mut planner = Planner::new(Cow::Borrowed(step), target).counting(outside);
         // Steps for short rows run in the memory of this step. With only that
         // of a piece outside the arena, they would run in pieces too, which
         // is slower. So a step that may get them leaves room for whole
         // logits if it fits so with every weight on the GPU, as a copy of
         // weights in each step is slower than pieces.
         let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
-        let whole = match short {
-            true => outside(&schedule_for(step, target).map_err(error)?),
-            false => 0,
+        let whole = || match short {
+            true => Ok(outside(&schedule_for(step, target).map_err(error)?)),
+            false => Ok(0),
         };
-        planner.leave(whole);
-        let mut fit = planner.fit(None, self.allow)?;
+        let plan = || {
+            let mut planner = Planner::new(Cow::Borrowed(step), target).counting(outside);
+            let fit = planner.fit(None, self.allow)?;
+            Ok((planner, fit))
+        };
+        // Each takes about as long as the other.
+        let mut both = frugl_plan::each(&[true, false], |&first| match first {
+            true => plan().map(|made| (Some(made), 0)),
+            false => whole().map(|whole| (None, whole)),
+        });
+        let whole = both.pop().expect("one of each")?.1;
+        let made = both.pop().expect("one of each")?.0;
+        let (mut planner, mut fit) = made.expect("the first makes a plan");
+        planner.leave_with(whole, &mut fit);
         let Some(b) = budget else {
             return Ok(fit);
         };
