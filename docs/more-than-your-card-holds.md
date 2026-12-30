@@ -53,10 +53,12 @@ frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
   9.49 GiB of them on the disk: gate_w, down_w
   18.84 GiB read from it per step. At 1 GB/s that takes 20.2 s
   6.22 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
+  the program, its data and tokenizer, the compiler and CUDA need memory beside that
 ```
 
-- **`--host-memory`** says how much of the memory of this computer the weights that wait may take. `frugl train` takes the same
-  option.
+- **`--host-memory`** says how much of the memory of this computer the weights that wait may take, while the model loads and in
+  each step. `frugl train` takes the same option.
+- **Loading.** frugl loads a model a few MB at a time, so a model larger than the memory loads too.
 - **Where they lie.** The weights that have no room there lie in `~/.cache/frugl` or `$XDG_CACHE_HOME/frugl` while it trains.
   Give the variable a folder on your fastest disk.
 - **The time.** frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.

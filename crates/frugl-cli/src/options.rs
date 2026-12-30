@@ -715,6 +715,19 @@ pub fn host_memory(size: Option<u64>, cuda: bool, devices: usize) -> Result<Opti
     }
 }
 
+/// What `--host-memory` leaves out of a run in which no weights wait, if it is
+/// given: they are in the computer's memory while they load.
+pub fn passes_through(most: Option<u64>, fit: &frugl_plan::Fit) -> Option<String> {
+    let loads = fit.loaded_bytes();
+    (most.is_some_and(|most| loads > most) && fit.hosted.is_none()).then(|| {
+        format!(
+            "--host-memory is for weights that wait and all of these fit on the GPU. Loading them \
+             takes {} of the computer's memory",
+            frugl_plan::fmt_bytes(loads)
+        )
+    })
+}
+
 /// Reads the value of option `name`: a size such as `1.5GiB`, `800 MiB` or `2GB`,
 /// a byte count such as `594304` or `none`.
 pub fn parse_budget(name: &str, v: Option<&String>) -> Result<Option<u64>, String> {
