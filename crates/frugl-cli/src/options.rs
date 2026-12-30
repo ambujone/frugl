@@ -563,7 +563,7 @@ pub fn keep_data(path: &str, m: &Module, data: Option<&Path>, out: &Path) -> Res
 /// place of the first, and with `from` the checkpoint its model starts
 /// from. Without `tokens`, missing token files are fine. Each file the
 /// program names is shown in its source.
-fn check_files(
+pub fn check_files(
     path: &str,
     src: &str,
     m: &Module,

@@ -1,11 +1,12 @@
-//! `frugl predict`: a file of new texts in and the same file with one more
-//! column out, the answer that a trained model gives to each text. For a program
-//! with data in columns, new rows in and what the model predicts for each out.
+//! `frugl predict`: a file or a folder of new texts in and a table with one more
+//! column out, the answer that a trained model gives to each text, and one for
+//! each field of the answer. For a program with data in columns, new rows in and
+//! what the model predicts for each out.
 
 use crate::datafile::{self, INSIDE, Quotes, TEXTS, called, names_again, records, shared_system};
 use crate::help::unknown_option;
-use crate::job::{ends_in, lines, read_text};
-use crate::options::{Backend, Common, check_output, check_writable};
+use crate::job::{ends_in, is_text_file, lines, read_text};
+use crate::options::{Backend, Common, check_files, check_output, check_writable};
 use crate::predicted::{predicted, prune};
 use crate::program::program_dir;
 use crate::right::{fields, label_tokens, meaning, reply_tokens};
@@ -13,6 +14,7 @@ use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
 use crate::{file_error, list, score, shell_arg, table};
 use frugl_front::Module;
 use frugl_ir::{DType, Node, NodeId, Op, Output};
+use frugl_train::json::Json;
 use frugl_train::{
     Conversation, Message, Role, Source, Stop, Template, TokenSampling, Trainer, last_learned,
     safetensors, write_bytes,
@@ -44,8 +46,12 @@ pub struct Texts {
 }
 
 impl Texts {
-    /// Those of the file `file`, as [`Texts::read`].
+    /// Those of the file `file`, as [`Texts::read`], or of the folder `file` with
+    /// a text in each file.
     pub fn open(file: &str, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
+        if Path::new(file).is_dir() {
+            return Texts::files(Path::new(file), column, added);
+        }
         let mut bytes = std::fs::read(file).map_err(|e| file_error(Path::new(file), &e))?;
         // What `echo TEXT > new.txt` writes in the PowerShell of Windows.
         if let Some(wide) = bytes.strip_prefix(&[0xff, 0xfe]) {
@@ -60,6 +66,41 @@ impl Texts {
             texts.head.insert(0, '\u{feff}');
         }
         Ok(texts)
+    }
+
+    /// Those of the text files in the folder `dir`, in the order of their names.
+    fn files(dir: &Path, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
+        let shown = dir.display();
+        if column.is_some() {
+            return Err(format!("{shown} is a folder of texts and has no columns"));
+        }
+        let all = std::fs::read_dir(dir).map_err(|e| file_error(dir, &e))?;
+        let mut names: Vec<String> = (all.flatten())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| is_text_file(name) && !name.starts_with('.'))
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return Err(format!(
+                "the folder {shown} has no text files (.txt or .md)"
+            ));
+        }
+        let read = |(i, name): (usize, String)| {
+            let path = dir.join(&name);
+            let bytes = std::fs::read(&path).map_err(|e| file_error(&path, &e))?;
+            let text = read_text(&path.display().to_string(), &bytes)?
+                .trim()
+                .to_string();
+            // Its line in the table that comes out.
+            Ok((i + 2, vec![name], text))
+        };
+        let rows = names.into_iter().enumerate().map(read);
+        Ok(Texts {
+            head: row(&["file".to_string()], added, ',', "\n"),
+            sep: ',',
+            end: "\n",
+            rows: rows.collect::<Result<_, String>>()?,
+        })
     }
 
     /// Those of the file `name` with the content `text`, in the column `column`
@@ -266,7 +307,12 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         "predict needs a file of new texts after the model: a table (CSV) or a .txt file with a text \
          on each line",
     )?;
-    let texts = Texts::open(file, column.map(String::as_str), &[COLUMN])?;
+    let learned = learned((path, src, m), o.data)?;
+    let names = learned.as_deref().map_or(vec![], field_names);
+    let mut columns = vec![COLUMN.to_string()];
+    columns.extend(names.iter().map(|n| format!("{COLUMN} {n}")));
+    let added: Vec<&str> = columns.iter().map(String::as_str).collect();
+    let texts = Texts::open(file, column.map(String::as_str), &added)?;
     if let Some(out) = out {
         check_output("-o", out, (path, m), &o, &[load, Path::new(file)])?;
         check_writable(out)?;
@@ -275,8 +321,7 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     o.tokenizer = o.tokenizer.or(beside.as_deref());
     o.pick_backend(false);
     let t = o.trainer(path, src, m, false)?;
-    let mut table = Table::new(&texts, out)?;
-    let learned = learned(path, m, o.data)?;
+    let mut table = Table::new(&texts, out, names)?;
     let shown = |c: &Conversation| c.messages.iter().any(|m| !m.pictures.is_empty());
     if learned.iter().flatten().any(shown) {
         return Err(
@@ -353,8 +398,7 @@ fn rows(
 
 /// The conversations with answers that the program `path` trains on.
 fn learned(
-    path: &str,
-    m: &Module,
+    (path, src, m): (&str, &str, &Module),
     data: Option<&Path>,
 ) -> Result<Option<Vec<Conversation>>, String> {
     let Some(train) = m.train.as_ref().filter(|t| t.grpo.is_none()) else {
@@ -364,8 +408,28 @@ fn learned(
     if file.extension().is_none_or(|e| e != "jsonl") {
         return Ok(None);
     }
+    if !file.exists() {
+        // The error says how to get it.
+        check_files(path, src, m, data, false, true)?;
+    }
     let (chats, pairs) = frugl_train::read_conversations(&file)?;
     Ok((!pairs).then_some(chats))
+}
+
+/// The names of the fields if all answers of `chats` are JSON objects with the
+/// same ones, as `frugl new --job fields` writes them. Otherwise none.
+fn field_names(chats: &[Conversation]) -> Vec<String> {
+    let names = |c: &Conversation| {
+        let all = fields(&last_learned(&c.messages)?.0.content)?;
+        Some(all.into_iter().map(|f| f.0).collect::<Vec<String>>())
+    };
+    let Some(first) = chats.first().and_then(names) else {
+        return Vec::new();
+    };
+    match chats.iter().all(|c| names(c).as_ref() == Some(&first)) {
+        true => first,
+        false => Vec::new(),
+    }
 }
 
 /// The table with the answers. Its file or stdout gets each row as soon as its
@@ -379,6 +443,9 @@ struct Table<'a> {
     done: usize,
     /// The labels of the model by their meaning, if its answers are labels.
     labels: HashMap<String, String>,
+    /// The fields of its answers, a column for each after that of the whole
+    /// answer. None if the answer is one text.
+    fields: Vec<String>,
     /// How often it gave each label.
     given: HashMap<String, usize>,
     /// The lines whose text is longer than the model reads or has a sign that
@@ -390,7 +457,11 @@ struct Table<'a> {
 }
 
 impl<'a> Table<'a> {
-    fn new(texts: &'a Texts, path: Option<&'a Path>) -> Result<Table<'a>, String> {
+    fn new(
+        texts: &'a Texts,
+        path: Option<&'a Path>,
+        fields: Vec<String>,
+    ) -> Result<Table<'a>, String> {
         if texts.rows.iter().all(|r| r.2.is_empty()) {
             return Err("the file has no text to read".into());
         }
@@ -400,6 +471,7 @@ impl<'a> Table<'a> {
             out: None,
             done: 0,
             labels: HashMap::new(),
+            fields,
             given: HashMap::new(),
             unread: Vec::new(),
             cut: Vec::new(),
@@ -411,7 +483,7 @@ impl<'a> Table<'a> {
     /// have none stay empty.
     fn add(&mut self, row: usize, answer: &str, whole: bool) -> Result<(), String> {
         while self.done < row {
-            self.write("")?;
+            self.empty()?;
         }
         let line = self.texts.rows[row].0;
         let mut answer = answer.trim();
@@ -424,22 +496,43 @@ impl<'a> Table<'a> {
                 answer = label;
                 *self.given.entry(label.clone()).or_default() += 1;
             }
-            None if !self.labels.is_empty() => self.odd.push(line),
+            // Fields that no training row had together are no mistake.
+            None if !self.labels.is_empty() && self.fields.is_empty() => self.odd.push(line),
             None => {}
         }
-        self.write(answer)
+        if self.fields.is_empty() {
+            return self.write(&[answer]);
+        }
+        let given = fields(answer).unwrap_or_else(|| {
+            self.odd.push(line);
+            Vec::new()
+        });
+        let text = |name: &String| match given.iter().find(|f| f.0 == *name).map(|f| &f.1) {
+            Some(Json::Str(s)) => s.clone(),
+            Some(Json::Null) | None => String::new(),
+            Some(value) => value.tojson(),
+        };
+        let cells: Vec<String> = self.fields.iter().map(text).collect();
+        let mut all = vec![answer];
+        all.extend(cells.iter().map(String::as_str));
+        self.write(&all)
     }
 
-    /// Writes the next row with `answer`, and before the first one the names of
+    /// Writes the next row without an answer.
+    fn empty(&mut self) -> Result<(), String> {
+        self.write(&vec![""; self.fields.len() + 1])
+    }
+
+    /// Writes the next row with `answers`, and before the first one the names of
     /// the columns.
-    fn write(&mut self, answer: &str) -> Result<(), String> {
+    fn write(&mut self, answers: &[&str]) -> Result<(), String> {
         let Texts {
             head,
             rows,
             sep,
             end,
         } = self.texts;
-        let mut out = row(&rows[self.done].1, &[answer], *sep, end);
+        let mut out = row(&rows[self.done].1, answers, *sep, end);
         if self.done == 0 {
             out.insert_str(0, head);
             self.out = self.path.map(emptied).transpose()?;
@@ -459,7 +552,7 @@ impl<'a> Table<'a> {
     fn end(mut self, file: &str) -> Result<(), String> {
         let all = self.texts.rows.len();
         while self.done < all {
-            self.write("")?;
+            self.empty()?;
         }
         let mut given: Vec<_> = self.given.iter().collect();
         given.sort_by_key(|(label, n)| (std::cmp::Reverse(**n), *label));
@@ -481,13 +574,17 @@ impl<'a> Table<'a> {
                 eprintln!("note: {} ({}) {what}", at.len(), lines(at));
             }
         };
-        note(&self.odd, "got an answer that is none of the labels");
+        let odd = match self.fields.is_empty() {
+            true => "got an answer that is none of the labels",
+            false => "got an answer without the fields, so the cells of the fields are empty",
+        };
+        note(&self.odd, odd);
         note(&self.cut, "got an answer that was cut off");
         match self.unread.len() {
             0 => Ok(()),
             n => Err(format!(
-                "the model could not read {n} of the {all} texts of {file} ({}), so their column \
-                 {COLUMN:?} is empty. They are too long or have a sign that it does not know",
+                "the model could not read {n} of the {all} texts of {file} ({}), so they have no \
+                 answer. They are too long or have a sign that it does not know",
                 lines(&self.unread)
             )),
         }
@@ -701,6 +798,53 @@ mod tests {
         let t = Texts::read(name, text, column, &[COLUMN])?;
         let rows = t.rows.iter().map(|r| row(&r.1, &["x"], t.sep, t.end));
         Ok(t.head.clone() + &rows.collect::<String>())
+    }
+
+    /// A folder of texts gives a row for each file. The answers of `--job
+    /// fields` stay whole in their column and each field has one after it.
+    #[test]
+    fn each_field_gets_a_column() {
+        let dir = frugl_codegen_c::new_temp_dir("predict-fields").unwrap();
+        for (name, text) in [
+            ("b.txt", "Bo\n4.50"),
+            ("a.md", "Al\n1.00"),
+            ("c.pdf", "%PDF"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let learned = |answer: &str| Conversation {
+            messages: vec![
+                Message::new(Role::User, "x"),
+                Message::new(Role::Assistant, answer),
+            ],
+            line: 1,
+            tools: Vec::new(),
+        };
+        let chats = [r#"{"shop":"Bo","n":2}"#, r#"{"shop":"","n":1}"#].map(learned);
+        let names = field_names(&chats);
+        assert_eq!(names, ["shop", "n"]);
+        assert!(field_names(&[learned("yes")]).is_empty());
+        assert!(field_names(&[learned(r#"{"a":1}"#), learned(r#"{"b":1}"#)]).is_empty());
+        let out = dir.join("out.csv");
+        let texts = Texts::open(dir.to_str().unwrap(), None, &[COLUMN, "shop", "n"]).unwrap();
+        assert_eq!(texts.rows[1].2, "Bo\n4.50");
+        let mut table = Table::new(&texts, Some(&out), names).unwrap();
+        table
+            .add(0, r#"{"n": 4.5, "shop": "Al, \"A\""}"#, true)
+            .unwrap();
+        // A few answers that come again count as labels too.
+        table.labels.insert("other".into(), "other".into());
+        table.add(1, "no object", true).unwrap();
+        assert_eq!(table.odd, [3]);
+        table.end("x").unwrap();
+        let want = [
+            "file,predicted,shop,n",
+            r#"a.md,"{""n"": 4.5, ""shop"": ""Al, \""A\""""}","Al, ""A""",4.5"#,
+            "b.txt,no object,,",
+            "",
+        ];
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), want.join("\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
