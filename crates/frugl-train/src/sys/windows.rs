@@ -134,8 +134,14 @@ fn last_error() -> String {
 ///
 /// The code that the library runs when it is loaded must be sound to run.
 pub unsafe fn open(path: &Path) -> Result<*mut c_void, String> {
-    // LoadLibraryW needs a path with backslashes, which `absolute` gives.
-    let path = std::path::absolute(path).map_err(|e| crate::io_message(&e))?;
+    // Windows looks for a bare name, such as that of the loader of Vulkan, next
+    // to frugl.exe and in its own folder. A path needs backslashes, which
+    // `absolute` gives.
+    let bare = path.parent() == Some(Path::new(""));
+    let path = match bare {
+        true => path.to_path_buf(),
+        false => std::path::absolute(path).map_err(|e| crate::io_message(&e))?,
+    };
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: `wide` ends with a 0. The caller vouches for the library.
     match unsafe { LoadLibraryW(wide.as_ptr()) } {
