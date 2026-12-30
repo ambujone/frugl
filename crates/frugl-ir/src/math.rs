@@ -216,8 +216,12 @@ fn ln_parts(x: f64) -> (f64, f64) {
 
 /// e to the power `x + low`, where `low` is far smaller than `x`.
 fn exp_parts(x: f64, low: f64) -> f64 {
-    // The result is 0 below -746 and infinite above 710.
-    let x = x.clamp(-746.0, 710.0);
+    // The result is 0 below -746 and infinite above 710. A softmax asks for
+    // many such zeros, which take long to compute as subnormal numbers.
+    if x < -746.0 {
+        return 0.0;
+    }
+    let x = x.min(710.0);
     let k = (x * LOG2_E + ROUND) - ROUND;
     let (r, r_low) = sum(x - k * 0.6931471803691238, low - k * 1.9082149292705877e-10);
     let mut q = 1.0 / 87178291200.0;
