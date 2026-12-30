@@ -149,9 +149,9 @@ Weights, experts and optimizer states can wait in the computer's memory. frugl d
 
 | Model | On the GPU | How |
 |---|---|---|
-| a rank-16 LoRA of Qwen3-8B at batch 4x512 | 6.72 GiB | [frozen weights wait](more-than-your-card-holds.md#frozen-weights-in-host-memory) |
+| a rank-16 LoRA of Qwen3-8B at batch 4x512 | 6.46 GiB | [frozen weights wait](more-than-your-card-holds.md#frozen-weights-in-host-memory) |
 | Qwen4-35B-A3B with q4 weights of 18.37 GiB | 13.00 GiB | [experts wait](more-than-your-card-holds.md#experts-in-host-memory) |
-| all 4.1 billion weights of Dory 2.0 4B | 14.47 GiB | [optimizer states wait](more-than-your-card-holds.md#optimizer-states-in-host-memory) |
+| all 4.1 billion weights of Dory 2.0 4B | 14.49 GiB | [optimizer states wait](more-than-your-card-holds.md#optimizer-states-in-host-memory) |
 
 <a id="measured-against-pytorch"></a><a id="does-int8-state-train-as-well"></a><a id="what-recomputation-costs-in-time"></a>
 ## Compare with PyTorch
