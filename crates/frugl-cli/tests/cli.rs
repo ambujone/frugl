@@ -7920,6 +7920,91 @@ fn an_export_has_the_loops_of_the_program() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Without `--merge-lora` a GGUF file has the LoRA alone, for `--lora` of llama.cpp.
+#[test]
+fn export_writes_a_lora_as_a_gguf_file() {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-lora-gguf-{}", std::process::id()));
+    untrained_model(&dir);
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    split_as_smollm(&dir.join("model/tokenizer.json"));
+    let trained = |folder: &str, from: &str, name: &str| {
+        std::fs::create_dir_all(path(folder)).unwrap();
+        for file in ["train.jsonl", "val.jsonl"] {
+            std::fs::write(path(&format!("{folder}/{file}")), PING_CHATS).unwrap();
+        }
+        let program = path(&format!("{folder}/{name}.frugl"));
+        let new = ["new", from, "-o", &program, "--context", "64", "--chat"];
+        stdout(frugl(&[&new[..], &["--lora", "2"]].concat()));
+        let tk = path(&format!("{folder}/tokenizer.json"));
+        let ck = path(&format!("{folder}.ck"));
+        let train = ["train", &program, "--tokenizer", &tk, "--save", &ck];
+        let step = ["--steps", "2", "--backend", "interp", "--f32"];
+        stdout(frugl(&[&train[..], &step].concat()));
+        (program, ck)
+    };
+    let export = |(program, ck): &(String, String), out: &str, more: &[&str]| {
+        let args = ["export", program, "--load", ck, "--gguf", "-o", out];
+        frugl(&[&args[..], more].concat())
+    };
+    // A program for the files of Hugging Face and one for their GGUF file.
+    let whole = path("whole.gguf");
+    let hf = trained("model", &path("model"), "chat");
+    stdout(export(&hf, &whole, &["--merge-lora"]));
+    let own = trained("own", &whole, "job");
+    std::fs::write(path("own/system.txt"), "Answer with one word.").unwrap();
+    let lora = path("lora.gguf");
+    assert_eq!(
+        stdout(export(&hf, &lora, &["--base", &whole])),
+        format!("wrote {lora}\nrun it: llama-server -m {whole} --lora {lora}\n")
+    );
+    let (model, system) = (path("own/whole.gguf"), path("own/system.txt"));
+    assert_eq!(
+        stdout(export(&own, &lora, &[])),
+        format!(
+            "wrote {lora}\nrun it: llama-server -m {model} --lora {lora}\n\
+             send it the text of {system} as the system message\n"
+        )
+    );
+    let b = std::fs::read(&lora).unwrap();
+    let has = |text: &str| b.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(has("adapter.lora.alpha") && has("blk.0.attn_q.weight.lora_a"));
+    assert!(!has("token_embd") && !has("tokenizer"));
+
+    let err = |of: &(String, String), out: &str, more: &[&str]| {
+        let run = export(of, out, more);
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        String::from_utf8(run.stderr).unwrap()
+    };
+    let other = path("other.gguf");
+    for (more, want) in [
+        (&[][..], "name the GGUF file that will run with this LoRA"),
+        (&["--check"], "go with the whole model. Add --merge-lora"),
+        (
+            &["--weights", "q8"],
+            "go with the whole model. Add --merge-lora",
+        ),
+        (&["--base", &lora], "lora.gguf: "),
+        (
+            &["--merge-lora", "--base", &whole],
+            "--base goes with --gguf for",
+        ),
+    ] {
+        let e = err(&hf, &other, more);
+        assert!(e.contains(want), "{e}");
+    }
+    // The file of the model stays.
+    err(&hf, &whole, &["--base", &whole]);
+    err(&own, &model, &[]);
+    // A param that is no LoRA has no place there.
+    let src = std::fs::read_to_string(&hf.0).unwrap();
+    let more = src.replace("freeze ", "// freeze ");
+    assert_ne!(more, src);
+    std::fs::write(&hf.0, more).unwrap();
+    let e = err(&hf, &lora, &["--base", &whole]);
+    assert!(e.contains("the program also trains `"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `frugl check MODEL.gguf --like ADAPTER` ends well for a merged file and with an error for
 /// one of the base model.
 #[test]
@@ -13685,6 +13770,16 @@ fn untrained_model(dir: &Path) {
     tiny_chat_model_of(dir, config);
 }
 
+/// Makes the tokenizer `file` split a text the way of SmolLM2, which a GGUF file can
+/// name.
+fn split_as_smollm(file: &Path) {
+    let tokenizer = std::fs::read_to_string(file).unwrap();
+    let bytes = r#"{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}"#;
+    let digits = r#"{"type": "Digits", "individual_digits": true}"#;
+    let both = format!(r#"{{"type": "Sequence", "pretokenizers": [{digits}, {bytes}]}}"#);
+    std::fs::write(file, tokenizer.replace(bytes, &both)).unwrap();
+}
+
 /// Two short lines teach a model of Ollama: the folder takes the name of the
 /// table and Ollama gets what it learned under that name. No model that is there
 /// changes.
@@ -13694,12 +13789,7 @@ fn untrained_model(dir: &Path) {
 fn a_job_teaches_a_model_of_ollama() {
     let dir = std::env::temp_dir().join(format!("frugl-job-ollama-{}", std::process::id()));
     tiny_chat_model(&dir);
-    // The way of SmolLM2 to split a text, which a GGUF file can name.
-    let tokenizer = std::fs::read_to_string(dir.join("tokenizer.json")).unwrap();
-    let bytes = r#"{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}"#;
-    let digits = r#"{"type": "Digits", "individual_digits": true}"#;
-    let both = format!(r#"{{"type": "Sequence", "pretokenizers": [{digits}, {bytes}]}}"#);
-    std::fs::write(dir.join("tokenizer.json"), tokenizer.replace(bytes, &both)).unwrap();
+    split_as_smollm(&dir.join("tokenizer.json"));
     let models = dir.join("models");
     let blob = models.join("blobs/sha256-1");
     let manifests = models.join("manifests/registry.ollama.ai/library");
