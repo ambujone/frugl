@@ -33,9 +33,9 @@ use std::sync::Arc;
 
 /// Stores the activations that frozen weights multiply in f16 after the loop
 /// that computes them, and lets the GEMMs read them there. `p` is the program of
-/// `g`. A program that does not train keeps its f32 values: the held-out
-/// loss is computed in f32.
-pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
+/// `g`, whose nodes have these `numbers`. A program that does not train keeps
+/// its f32 values: the held-out loss is computed in f32.
+pub(crate) fn share(p: &mut KernelProgram, g: &Graph, numbers: Numbers) {
     // The loss in pieces has nodes of the backward pass even without one, and
     // then the graph gives nothing but the loss.
     let backward = g.nodes.iter().any(|n| n.origin.phase == Phase::Backward);
@@ -44,7 +44,7 @@ pub(crate) fn share(p: &mut KernelProgram, g: &Graph) {
         return;
     }
     logits(p, g);
-    let values = Values::of(g);
+    let values = Values::of(g, numbers);
     halve_heads(p, g, &values.number, &values.heads);
     if values.shared.is_empty() {
         return;
@@ -236,8 +236,7 @@ struct Values {
 }
 
 impl Values {
-    fn of(g: &Graph) -> Values {
-        let (number, count) = numbers(g);
+    fn of(g: &Graph, Numbers { number, count }: Numbers) -> Values {
         let mut shared: HashSet<usize> = by_frozen(g).map(|x| number[x]).collect();
         // A copy for one matmul saves nothing.
         let mut matmuls = vec![0; count];
@@ -280,7 +279,13 @@ impl Values {
 
 /// A number for each node, the same for a node and a copy that computes its
 /// value again, and the count of the numbers.
-fn numbers(g: &Graph) -> (Vec<usize>, usize) {
+pub(crate) struct Numbers {
+    number: Vec<usize>,
+    count: usize,
+}
+
+/// The [`Numbers`] of `g`.
+pub(crate) fn numbers(g: &Graph) -> Numbers {
     fn args<'a>(n: &'a Node, number: &'a [usize]) -> impl Iterator<Item = usize> {
         n.args.iter().map(|a| number[a.index()])
     }
@@ -317,15 +322,14 @@ fn numbers(g: &Graph) -> (Vec<usize>, usize) {
             }
         });
     }
-    (number, count)
+    Numbers { number, count }
 }
 
 /// For the gradient of a softmax cross-entropy, the node of the losses of
 /// the same logits and targets, also if a budget computes the logits again.
-pub(crate) fn losses(g: &Graph) -> Vec<Option<NodeId>> {
-    let (number, _) = numbers(g);
+pub(crate) fn losses(g: &Graph, numbers: &Numbers) -> Vec<Option<NodeId>> {
     let same = |a: &[NodeId], b: &[NodeId]| {
-        let of = |n: &NodeId| number[n.index()];
+        let of = |n: &NodeId| numbers.number[n.index()];
         a.iter().map(of).eq(b.iter().map(of))
     };
     let mut losses: Vec<Option<NodeId>> = vec![None; g.nodes.len()];
@@ -360,7 +364,7 @@ pub fn in_f16(g: &Graph) -> Vec<bool> {
         number,
         shared,
         heads,
-    } = Values::of(g);
+    } = Values::of(g, numbers(g));
     let half = |n: &usize| shared.contains(n) || heads.multiply(*n);
     number.iter().map(half).collect()
 }

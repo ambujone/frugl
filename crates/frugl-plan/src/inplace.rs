@@ -123,11 +123,20 @@ pub fn update_in_place(p: &mut KernelProgram) -> InPlace {
 /// Moves each copy that is left up to right after the last kernel that uses
 /// the old values or makes the new ones, so that these take memory no longer.
 fn copy_early(p: &mut KernelProgram) {
+    let mut copied = vec![false; p.buffers.len()];
+    let copies = (0..p.kernels.len()).map(|c| copy_of(p, c));
+    let copies: Vec<Option<UpdateCopy>> = copies.collect();
+    for b in copies.iter().flatten().flat_map(|c| [c.src, c.dst]) {
+        copied[b.index()] = true;
+    }
+    if !copied.contains(&true) {
+        return;
+    }
     let mut touched = vec![Vec::new(); p.buffers.len()];
     let mut after = vec![Vec::new(); p.kernels.len()];
     let mut kernels = Vec::with_capacity(p.kernels.len());
-    for c in 0..p.kernels.len() {
-        if let Some(copy) = copy_of(p, c) {
+    for (c, copy) in copies.iter().enumerate() {
+        if let Some(copy) = copy {
             let r = copy.range();
             let old = touched[copy.dst.index()].iter();
             let old = old.filter(|(_, (lo, hi))| *lo < r.1 && r.0 < *hi);
@@ -141,7 +150,9 @@ fn copy_early(p: &mut KernelProgram) {
             }
         }
         for (b, s) in spans(p, &p.kernels[c]) {
-            touched[b.index()].push((c, s));
+            if copied[b.index()] {
+                touched[b.index()].push((c, s));
+            }
         }
         after[c].push(c);
     }

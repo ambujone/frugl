@@ -9,7 +9,7 @@ use crate::kir::{
     KernelProgram, Limit, LoopNest, Matrix, Pass, Pick, Reduction, Reg, Store,
 };
 use crate::masked::fuse_masked;
-use crate::shared::{by_frozen, losses, may_be_f16, read_halves, share, store_halves};
+use crate::shared::{by_frozen, losses, may_be_f16, numbers, read_halves, share, store_halves};
 use frugl_ir::{
     BinaryOp, DType, Graph, Node, NodeId, Op, Origin, ParamSource, Persistent, Phase, QBLOCK,
     ReduceOp, TensorType, UnaryOp, Update, contiguous_strides, dropout,
@@ -806,6 +806,8 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
         scales,
     } = Gemms::of(g, target);
     let backward = g.nodes.iter().any(|n| n.origin.phase == Phase::Backward);
+    // Only CUDA needs them, for two passes.
+    let numbers = target.cuda().then(|| numbers(g));
     let mut s = Sched {
         g,
         target,
@@ -822,9 +824,9 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
         picked: picked(g),
         filled: filled(g),
         in_place: puts_in_place(g),
-        losses: match target.cuda() {
-            true => losses(g),
-            false => vec![None; g.nodes.len()],
+        losses: match &numbers {
+            Some(numbers) => losses(g, numbers),
+            None => vec![None; g.nodes.len()],
         },
         half: match target.cuda() && backward {
             true => may_be_f16(g).collect(),
@@ -859,8 +861,8 @@ fn in_one(g: &Graph, target: Target) -> Result<KernelProgram, SchedError> {
         drop_copies(&mut s.p);
     }
     s.p.check_size().map_err(SchedError)?;
-    if target.cuda() {
-        share(&mut s.p, g);
+    if let Some(numbers) = numbers {
+        share(&mut s.p, g, numbers);
     }
     if s.lora {
         read_halves(&mut s.p);
