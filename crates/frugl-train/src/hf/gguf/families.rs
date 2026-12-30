@@ -183,17 +183,10 @@ fn same(h: &Head, gguf: String, hf: String) -> Result<Want, String> {
 
 /// As [`same`], with what `change` says that the file has otherwise.
 fn changed(h: &Head, gguf: String, hf: String, change: Change) -> Result<Want, String> {
-    let shape = h.tensor(&gguf)?.shape.clone();
-    Ok(Want {
-        gguf,
-        f32: false,
-        parts: vec![Piece {
-            hf,
-            shape: shape.clone(),
-            change,
-        }],
-        shape,
-    })
+    let shape = &h.tensor(&gguf)?.shape;
+    let mut want = want(gguf, hf, shape);
+    want.parts[0].change = change;
+    Ok(want)
 }
 
 /// The tensor `gguf`, which Hugging Face's file has as `hf`, of `shape` in both.
@@ -476,6 +469,23 @@ impl<'a> Fields<'a> {
             ));
         }
         Ok(Some(object(&y)))
+    }
+
+    /// [`Fields::common`] and those of a model without experts.
+    fn dense(&self, arch: &str, kind: &str) -> Result<Vec<(&'static str, String)>, String> {
+        let mut c = self.common(arch, kind)?;
+        c.extend([
+            (
+                "intermediate_size",
+                self.n("feed_forward_length")?.to_string(),
+            ),
+            (
+                "num_key_value_heads",
+                self.n("attention.head_count_kv")?.to_string(),
+            ),
+            ("rope_theta", self.number("rope.freq_base")?.to_string()),
+        ]);
+        Ok(c)
     }
 
     /// The fields of `config.json` that most models have.
