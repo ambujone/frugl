@@ -3635,19 +3635,21 @@ fn sources<'a>(
         };
         files = source.map_err(|e| e.0)?.files;
     } else {
-        for (p, layout, opts) in models {
-            let src = match device {
-                Device::Metal => frugl_codegen_metal::emit_with(p, layout, &opts, gemm),
-                _ => {
-                    let name = opts.name.as_str();
-                    let sends = match name == STEP || CUTS.contains(&name) {
-                        true => sums,
-                        false => &[],
-                    };
-                    let widen = widen(name, f16_matmuls);
-                    frugl_codegen_cuda::emit_sending(p, layout, &opts, widen, sends)
-                }
-            };
+        let models: Vec<_> = models.collect();
+        // The code of a step with a hundred thousand kernels takes a while.
+        let all = frugl_plan::each(&models, |(p, layout, opts)| match device {
+            Device::Metal => frugl_codegen_metal::emit_with(p, layout, opts, gemm),
+            _ => {
+                let name = opts.name.as_str();
+                let sends = match name == STEP || CUTS.contains(&name) {
+                    true => sums,
+                    false => &[],
+                };
+                let widen = widen(name, f16_matmuls);
+                frugl_codegen_cuda::emit_sending(p, layout, opts, widen, sends)
+            }
+        });
+        for ((p, ..), src) in models.iter().zip(all) {
             for mut f in src.map_err(|e| e.0)?.files {
                 // `Arena::to_train` lays these weights in a file.
                 if p.disk > 0 && f.0 == "frugl_cuda.h" {
