@@ -94,7 +94,7 @@ frugl predict mail new.txt -o answers.csv
 frugl score mail
 frugl chat mail</code></pre>
 <p><code>frugl predict</code> answers a whole file of new texts, one on each line or a table, and writes it with one
-more column. <code>frugl score</code> asks about the rows that it kept back and counts the right answers.</p>
+more column. A model of fields also gives a column for each. <code>frugl score</code> asks about the rows that it kept back and counts the right answers.</p>
 <h2 id="let-it-answer-alone-when-it-is-sure">Let it answer alone when it is sure</h2>
 <p><strong>You need about 900 rows for this.</strong> A promise of 5 wrong answers in 100 takes 90 kept rows without a
 wrong answer and frugl keeps a tenth of your file back. With fewer rows give it other labelled ones with
