@@ -15,6 +15,7 @@
 //! transformers and PEFT.
 
 use crate::common::{check_gradient, numbers, tensors, value};
+use crate::small::portable;
 use crate::tools;
 use crate::tools::largest;
 use frugl_interp::Env;
@@ -123,13 +124,6 @@ fn data(name: &str) -> PathBuf {
         frugl_train::write_tokens(&dir.join(file), &tokens, 64).unwrap();
     }
     dir
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 fn golden() -> Json {

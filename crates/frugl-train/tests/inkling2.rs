@@ -9,7 +9,7 @@
 //! under the names of the published files.
 
 use crate::common::{numbers, tensors, value};
-use crate::small::{PORTABLE, dir, f64s, from, largest_diff, lists, step_matches, top};
+use crate::small::{dir, f64s, from, largest_diff, lists, portable, step_matches, top};
 use crate::table;
 use crate::table::{Raw, f32s};
 use crate::tools;
@@ -137,7 +137,7 @@ fn logits_and_greedy_tokens_match_transformers() {
             t.with_env(&env, |m, _| greedy(m, &golden)).unwrap();
         }
         if tools::have_cc() {
-            let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
+            let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
             let (c_loss, c_got) = t.forward_c(&c, &env, &batch).unwrap();
             assert_eq!((c_loss as f32, c_got), (loss as f32, got), "compiled");
         }

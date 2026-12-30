@@ -2,6 +2,7 @@
 //! each optimizer step train like one large batch, also when different
 //! numbers of targets count in them.
 
+use crate::small::portable;
 use crate::tools::{have_cc, largest};
 use frugl_autodiff::{ACCUM, LOSS_SUM};
 use frugl_interp::Float;
@@ -40,13 +41,6 @@ fn try_trainer(b: usize, grads: &str, edits: &[(&str, &str)]) -> Result<Trainer,
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "tiny.frugl", &src)));
     Trainer::from_texts(&m, &[RHYMES, RHYMES_VAL])
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 fn interp<F: Float>(t: &Trainer, o: &RunOptions) -> (Vec<Log>, Run<F>) {

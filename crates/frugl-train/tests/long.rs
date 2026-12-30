@@ -2,12 +2,13 @@
 //! rows at a time and lets the values for the backward pass wait in host memory,
 //! gives the bits of the plain step.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_ir::Op;
 use frugl_plan::{Allow, rows_of};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights, hf_program,
+    Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights, hf_program,
 };
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -34,11 +35,7 @@ fn trainer(edits: &[(&str, &str)]) -> Trainer {
 const LONGER: [(&str, &str); 2] = [("maxT = 16", "maxT = 64"), ("T = 16", "T = 64")];
 
 fn native(t: &Trainer, device: Device) -> (Vec<Log>, Run<f32>) {
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
-    let c = t.build_native(&opts, device, || {}).unwrap();
+    let c = t.build_native(&portable(), device, || {}).unwrap();
     let mut logs = Vec::new();
     let run = t.run_c(&c, RunOptions::new(2, 1), |l| logs.push(l.clone()));
     (logs, run.unwrap())

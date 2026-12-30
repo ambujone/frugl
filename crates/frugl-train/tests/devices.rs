@@ -7,11 +7,10 @@
 //! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
 //! CUDA part runs on both.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_plan::{Allow, FitError};
-use frugl_train::{
-    COptions, Checkpoint, Device, Keep, Log, Run, RunOptions, Saves, Trainer, Weights,
-};
+use frugl_train::{Checkpoint, Device, Keep, Log, Run, RunOptions, Saves, Trainer, Weights};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -81,13 +80,6 @@ fn lora(grads: &str) -> Trainer {
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "lora.frugl", &src)));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     mute(Trainer::with_weights(&m, &dir, None, Weights::Bf16).unwrap())
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 fn on_gpu() -> bool {

@@ -3,11 +3,12 @@
 //! compiled as C agree bit for bit, and so does a run that stops and goes on.
 //! On a GPU the optimizer states and the gradients can wait in host memory.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::{BufKind, Target};
-use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
+use frugl_train::{Device, Log, Run, RunOptions, Trainer};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -28,13 +29,6 @@ fn on_devices(src: &str, allow: Allow, devices: usize) -> Trainer {
 
 fn stored() -> String {
     TINY.replacen("  steps", STORE, 1)
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 type Out = (Vec<Log>, Run<f32>);

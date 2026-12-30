@@ -14,14 +14,15 @@
 //! sigmoid gate trains in `muse_glimmer.rs`.
 
 use crate::common::{check_gradient, tensors, value};
+use crate::small::portable;
 use crate::tools;
 use crate::tools::largest;
 use frugl_interp::Env;
 use frugl_ir::Leaf;
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, COptions, Device, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
-    Weights, hf_program,
+    Batch, Device, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune, Weights,
+    hf_program,
 };
 use std::path::PathBuf;
 
@@ -122,13 +123,6 @@ fn data(name: &str) -> PathBuf {
         frugl_train::write_tokens(&dir.join(file), &tokens, 32).unwrap();
     }
     dir
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 /// With b1 = 0, AdamW's first moment after one step is the gradient. Each
