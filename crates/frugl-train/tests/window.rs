@@ -10,7 +10,7 @@ use frugl_ir::DType;
 use frugl_sched::Target;
 use frugl_train::{
     Batch, COptions, Context, Device, Draw, Feed, Feeds, Kv, NewOptions, Read, Rng, RunOptions,
-    Saved, SavedData, Trainer, Tune, Weights, hf_program,
+    Saved, SavedData, Shelf, Trainer, Tune, Weights, hf_program,
 };
 use std::path::Path;
 
@@ -492,6 +492,115 @@ fn conversations_of_a_recurrent_model_take_turns() {
     }
     let again = run(&[0, 1], 0);
     assert!(again.iter().flatten().all(|t| t.0 == 0));
+}
+
+/// A chat that goes on and goes back gives the same bits on a server that never
+/// stops and on one that starts again before each turn and has only the files
+/// of a [`Shelf`]: for a model with a window, one with a running state and one
+/// with neither, also with a matrix library, where a token that is read another
+/// time has other bits. Other weights and another context do not use the files.
+#[test]
+fn a_chat_goes_on_after_a_restart() {
+    if !tools::have_cc() {
+        return;
+    }
+    let whole = GEMMA3.replace("sliding_attention", "full_attention");
+    let dir = std::env::temp_dir().join(format!("frugl-chats-{}", std::process::id()));
+    for config in [&whole, GEMMA3, GEMMA4, GLIMMER, QWEN3_5] {
+        let (t, params) = trainer(&source(config));
+        let mut other = params.clone();
+        if let Some(SavedData::F32(v)) = other.last_mut().map(|p| &mut p.data) {
+            v[0] += 1.0;
+        }
+        for portable_gemm in [true, false] {
+            let _ = std::fs::remove_dir_all(&dir);
+            let opts = COptions {
+                portable_gemm,
+                ..COptions::default()
+            };
+            let sampler = t
+                .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
+                .unwrap();
+            // What each of the turns held and got, and the prompt after them.
+            let turns = |from: usize, to: usize, mut talk: Vec<u32>, params: &[Saved]| {
+                let mut got = Vec::new();
+                t.with_sampler(&sampler, params.to_vec(), 0, |m, _| {
+                    let mut ctx = t.context(Device::Cpu);
+                    if to - from == 1 {
+                        let key = m.key().expect("its cache can be copied");
+                        ctx.keep_on(Shelf::open(&dir, key, 1 << 30, 50)?);
+                    }
+                    for turn in from..to {
+                        // The next prompt leaves the last two tokens out.
+                        let held = ctx.turn(m, &talk, 2, Vec::new())?;
+                        ctx.leave_at(talk.len() - 2);
+                        ctx.reply_at(talk.len() - 3);
+                        got.push((held, reply(&mut ctx, m, 5)?));
+                        ctx.keep(m, &mut || false);
+                        talk.truncate(talk.len() - 2);
+                        match turn {
+                            2 => talk.truncate(100),
+                            _ => talk.extend(&ctx.tokens()[talk.len() + 2..]),
+                        }
+                        talk.extend(text(12 + turn, turn + 5));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                (got, talk)
+            };
+            let want = turns(0, 6, text(120, 1), &params).0;
+            assert!(want.iter().filter(|w| w.0 > 100).count() >= 3);
+            let mut talk = text(120, 1);
+            for (turn, want) in want.iter().enumerate() {
+                let (got, next) = turns(turn, turn + 1, talk.clone(), &params);
+                assert!(got[0] == *want, "turn {turn}: {} {}", got[0].0, want.0);
+                if turn == 5 {
+                    assert_eq!(turns(turn, turn + 1, talk, &other).0[0].0, 0);
+                }
+                talk = next;
+            }
+            // Another request comes before the chat is written, and then the
+            // chat goes on: on the same server, and after a restart.
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut first = Vec::new();
+            let mut goes_on = |restarts: bool| {
+                let mut got = None;
+                for turn in if restarts { 0..2 } else { 2..3 } {
+                    t.with_sampler(&sampler, params.to_vec(), 0, |m, _| {
+                        let mut ctx = t.context(Device::Cpu).with_room(1 << 24);
+                        if restarts {
+                            let key = m.key().expect("its cache can be copied");
+                            ctx.keep_on(Shelf::open(&dir, key, 1 << 30, 50)?);
+                        }
+                        let mut ask = |prompt: &[u32]| {
+                            let held = ctx.turn(m, prompt, 0, Vec::new())?;
+                            ctx.reply_at(prompt.len() - 1);
+                            let got = reply(&mut ctx, m, 5)?;
+                            if ctx.tokens().len() < 100 {
+                                ctx.keep(m, &mut || false);
+                            }
+                            Ok::<_, String>((held, got, ctx.tokens().to_vec()))
+                        };
+                        if turn != 1 {
+                            first = ask(&text(120, 1))?.2;
+                            ask(&text(60, 9))?;
+                        }
+                        if turn != 0 {
+                            got = Some(ask(&[&first[..], &text(9, 3)].concat())?);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                got.unwrap()
+            };
+            let want = goes_on(false);
+            assert!(want.0 >= 120, "{}", want.0);
+            assert!(goes_on(true) == want);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A chat template may leave the end of a prompt out of the next one, such as

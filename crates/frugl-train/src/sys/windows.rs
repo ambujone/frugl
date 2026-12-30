@@ -261,3 +261,13 @@ pub fn read_exact_at(
     }
     Ok(())
 }
+
+/// Writes `buf` to `file` from `offset` on.
+pub fn write_all_at(file: &std::fs::File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, offset)?;
+        buf = &buf[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}

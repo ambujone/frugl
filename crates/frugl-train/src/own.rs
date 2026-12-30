@@ -9,8 +9,9 @@ use std::ffi::{CStr, c_int, c_void};
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// The programs of a trainer or a sampler, ready to run.
-pub(crate) struct Programs(Vec<(&'static str, Program)>);
+/// The programs of a trainer or a sampler, ready to run, and what multiplies
+/// their matrices, for a key.
+pub(crate) struct Programs(Vec<(&'static str, Program)>, pub String);
 
 pub(crate) struct Program {
     pub step: Step,
@@ -34,7 +35,11 @@ impl Programs {
             };
             (name, program)
         };
-        Programs(models.iter().map(program).collect())
+        let matrices = match blas {
+            Some(_) => format!("{:?} {:?}", gemm().map(|g| g.0), CONFIG.get()),
+            None => "portable".into(),
+        };
+        Programs(models.iter().map(program).collect(), matrices)
     }
 
     pub fn get(&self, name: &str) -> Result<&Program, String> {
@@ -104,6 +109,24 @@ fn accelerate() -> Result<(GemmLib, Option<Blas>), String> {
     }
 }
 
+/// What the OpenBLAS that was found says of its version and its kernels.
+static CONFIG: OnceLock<String> = OnceLock::new();
+
+/// The words of an `openblas_get_config`.
+///
+/// # Safety
+///
+/// `config` must be that function of a library that stays open.
+pub(crate) unsafe fn config(config: *mut c_void) -> String {
+    // SAFETY: the function has this type and gives a string that stays.
+    unsafe {
+        let config = std::mem::transmute::<*mut c_void, extern "C" fn() -> *const i8>(config);
+        CStr::from_ptr(config().cast())
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 /// The OpenBLAS that Linux finds under `name`. It is set to one thread, as
 /// the threads of a step call it.
 fn openblas(name: &str) -> Result<(GemmLib, Option<Blas>), String> {
@@ -112,12 +135,8 @@ fn openblas(name: &str) -> Result<(GemmLib, Option<Blas>), String> {
         // The second name is there only with the files for a compiler.
         let lib = sys::open(Path::new(&format!("lib{name}.so.0")))
             .or_else(|e| sys::open(Path::new(&format!("lib{name}.so"))).map_err(|_| e))?;
-        let config = sys::symbol(lib, c"openblas_get_config")?;
-        let config = std::mem::transmute::<*mut c_void, extern "C" fn() -> *const i8>(config);
-        if CStr::from_ptr(config().cast())
-            .to_string_lossy()
-            .contains("USE64BITINT")
-        {
+        let config = config(sys::symbol(lib, c"openblas_get_config")?);
+        if CONFIG.get_or_init(|| config).contains("USE64BITINT") {
             return Err("frugl needs an OpenBLAS with 32-bit integers".into());
         }
         let threads = sys::symbol(lib, c"openblas_set_num_threads")?;
