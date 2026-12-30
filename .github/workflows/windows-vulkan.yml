@@ -34,6 +34,14 @@ jobs:
       - run: cargo build --release --locked -p frugl-cli
         env:
           RUSTFLAGS: -C target-feature=+crt-static
+      # To run scripts\check-card.ps1 on a PC with a real card before a release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frugl-check-card
+          path: |
+            target/release/frugl.exe
+            examples
+            scripts/check-card.ps1
       # 79 MB. The server keeps old versions. To take newer ones copy the names and
       # the sums from https://packages.msys2.org.
       - name: Get Mesa and the Vulkan loader
