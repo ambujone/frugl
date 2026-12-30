@@ -3,6 +3,8 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -130,6 +132,33 @@ pub fn file(path: &Path) -> std::io::Result<String> {
     }
 }
 
+/// The SHA-256 of the file at `path`, which another program still writes to its
+/// end. It is whole when `whole` gives something, and `None` if that never comes.
+/// A model of 250 GB takes 20 minutes to hash, which so are over when it is here.
+pub fn growing(path: &Path, whole: Receiver<()>) -> std::io::Result<Option<String>> {
+    let (mut f, mut h, mut over) = (None, Sha256::new(), false);
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        if f.is_none() {
+            f = std::fs::File::open(path).ok();
+        }
+        let n = f.as_mut().map_or(Ok(0), |f| f.read(&mut buf))?;
+        h.update(&buf[..n]);
+        if over {
+            match n {
+                0 => return Ok(Some(h.hex())),
+                _ => continue,
+            }
+        }
+        let wait = Duration::from_millis(if n == 0 { 100 } else { 0 });
+        match whole.recv_timeout(wait) {
+            Ok(()) => over = true,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
 /// The SHA-256 of `text`.
 pub fn text(text: &str) -> String {
     let mut h = Sha256::new();
@@ -140,6 +169,7 @@ pub fn text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn sha(bytes: &[u8]) -> String {
         let mut h = Sha256::new();
@@ -166,6 +196,31 @@ mod tests {
             sha(&[b'a'; 1_000_000]),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    /// A file that still grows has the checksum of the whole, and none if the
+    /// download gives up.
+    #[test]
+    fn a_growing_file_hashes_as_the_whole() {
+        let path = std::env::temp_dir().join(format!("frugl-growing-{}", std::process::id()));
+        for ends in [true, false] {
+            let (done, whole) = std::sync::mpsc::channel();
+            let sum = std::thread::scope(|s| {
+                let sum = s.spawn(|| growing(&path, whole));
+                let mut f = std::fs::File::create(&path).unwrap();
+                for part in [&b"ab"[..], b"c"] {
+                    std::thread::sleep(Duration::from_millis(150));
+                    f.write_all(part).unwrap();
+                }
+                match ends {
+                    true => done.send(()).unwrap(),
+                    false => drop(done),
+                }
+                sum.join().unwrap().unwrap()
+            });
+            assert_eq!(sum, ends.then(|| sha(b"abc")));
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 
     /// Bytes fed in pieces of any size give the checksum of the whole.
