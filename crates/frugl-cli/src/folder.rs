@@ -81,9 +81,39 @@ pub fn command(cmd: &str, path: &str, load: &Path, tokenizer: Option<&Path>) -> 
         .then(|| format!("frugl {cmd} {}", shell_arg(&dir.display().to_string())))
 }
 
+/// The options `args` for a command after the folder `from` got the name `to`,
+/// each with a space before it. What they name in the folder is in `to` then.
+pub fn moved(args: Vec<String>, from: &Path, to: &Path) -> String {
+    let there = |arg: String| match Path::new(&arg).strip_prefix(from) {
+        Ok(rest) if rest.as_os_str().is_empty() => to.display().to_string(),
+        Ok(rest) => to.join(rest).display().to_string(),
+        Err(_) => arg,
+    };
+    args.into_iter()
+        .map(|arg| format!(" {}", shell_arg(&there(arg))))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_move_with_their_folder() {
+        let args = [
+            "--steps",
+            "5",
+            "--log",
+            "old/my run.jsonl",
+            "--test",
+            "older/t",
+        ];
+        let args = args.map(String::from).to_vec();
+        let shown = moved(args, Path::new("old"), Path::new("new"));
+        let log = shell_arg(&Path::new("new").join("my run.jsonl").display().to_string());
+        assert_eq!(shown, format!(" --steps 5 --log {log} --test older/t"));
+        assert_eq!(moved(vec![], Path::new("old"), Path::new("new")), "");
+    }
 
     #[test]
     fn a_folder_stands_for_its_files() {

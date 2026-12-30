@@ -13928,6 +13928,10 @@ echo "$@" >> "$0.log""#;
     let (ok, _, err) = run(&["train", "taken"]);
     let want = "another name:\n  mv taken taken-2\n  frugl train taken-2\n";
     assert!(!ok && err.ends_with(want), "{err}");
+    // The next command keeps the options.
+    let (ok, _, err) = run(&["train", "taken", "--steps", "1", "--log", "taken/log.jsonl"]);
+    let want = "  frugl train taken-2 --steps 1 --log taken-2/log.jsonl\n";
+    assert!(!ok && err.ends_with(want), "{err}");
     // Without this file the folder is one like any other.
     let from = std::fs::read_to_string(dir.join("taken/ollama.txt"));
     assert_eq!(from.unwrap(), "base:1b\n");

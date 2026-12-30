@@ -134,7 +134,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let ollama = ollama.map(|(p, dir)| {
         let name = crate::export::ollama::name_for(dir, |dir, other| {
             let [old, new] = [dir, other].map(|d| shell_arg(&d.display().to_string()));
-            format!("Give yours another name:\n  mv {old} {new}\n  frugl train {new}")
+            let options =
+                folder::moved(together::without_code(std::env::args().skip(3)), dir, other);
+            format!("Give yours another name:\n  mv {old} {new}\n  frugl train {new}{options}")
         })?;
         Ok::<_, String>((p, name))
     });
