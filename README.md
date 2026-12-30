@@ -471,6 +471,8 @@ before](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md).</sub>
   2 + 2 is 6, then repair an AI that forgot how to carry
 - [Spot the error in a real quantum computer](https://ambujone.github.io/frugl/quantum.html):
   look at measurements of Google's chip, guess if the bit was flipped and play against an AI
+- [Untangle a quantum chip](https://ambujone.github.io/frugl/untangle/): tangle it, let a 1.9 MB AI
+  find a short way out in your browser and try to beat it
 - [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
   every test answer before and after training
 
