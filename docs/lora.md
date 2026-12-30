@@ -1,7 +1,7 @@
 # Fine-tune with LoRA and QLoRA
 
 You train a small add-on and need less than half of the memory.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## LoRA
 
@@ -429,3 +429,28 @@ to 400 chats kept back that are right as a whole:
 
 A difference of 4 points between two rows is inside the noise of 400
 chats.
+
+## You come from Unsloth, TRL or PEFT
+
+Your file may be in the ShareGPT, Alpaca or prompt and completion format. `frugl new
+chats.jsonl --job answers -o my-ai` then prints a command for `jq`, a tool that edits
+JSON. That command turns your file into `messages`. To choose the settings yourself
+make a frugl program, a text file with the model and its training:
+
+```
+frugl new my-ai/config.json --lora 16 --lora-alpha 32 --chat --batch 4 --context 512 -o my-ai/tune.frugl
+frugl train my-ai/tune.frugl --tokenizer my-ai/tokenizer.json --save my-ai/tuned.safetensors
+```
+
+| In TRL or PEFT | In frugl |
+| --- | --- |
+| `r`, `lora_alpha` | `--lora 16 --lora-alpha 32` of `frugl new` |
+| `target_modules` | `--lora-targets q,v` or `all` |
+| `load_in_4bit` | `--weights q4`, see [QLoRA](#qlora) |
+| `per_device_train_batch_size`, `max_length` | `--batch 4 --context 512` |
+| `gradient_accumulation_steps` | `accumulate 4;` in the `train` block |
+| `max_steps`, `learning_rate` | `steps 200;` and `AdamW(lr = 2e-4)` in the `train` block |
+| `warmup_steps`, `lr_scheduler_type` | a [learning rate schedule](language.md#optimizers) in the program |
+| `lora_dropout` | `dropout(x, 0.05)` in place of `x` in the function `lora` |
+
+Start from an instruct model, which knows how to end a reply.
