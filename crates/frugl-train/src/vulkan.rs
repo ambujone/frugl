@@ -310,7 +310,8 @@ pub struct Card {
     pub range: u64,
     /// The bytes of each of its buffers but the last, a power of two.
     block: u64,
-    /// The bytes of its largest heap of memory of its own.
+    /// The bytes of its largest heap of memory. It is one of its own if it is
+    /// not part of the processor.
     pub memory: u64,
     types: vk::MemoryProperties,
     /// Whether it is part of the processor and shares the computer's memory.
@@ -352,6 +353,9 @@ struct Queue {
 const NO_CARD: &str =
     "Vulkan finds no graphics card. Install the newest driver of AMD, Intel or NVIDIA";
 
+const TOO_OLD: &str = "the driver of the graphics card is too old for frugl: install its newest \
+                       driver or leave out --backend vulkan to run on the processor";
+
 fn check(what: &str, code: Code) -> Result<(), String> {
     match code {
         0 => Ok(()),
@@ -365,7 +369,7 @@ fn check(what: &str, code: Code) -> Result<(), String> {
         )),
         // No driver of Vulkan 1.2, or one without bufferDeviceAddress.
         -9 => Err(NO_CARD.into()),
-        -8 => Err("the driver of the graphics card is too old. Install its newest driver".into()),
+        -8 => Err(TOO_OLD.into()),
         e => Err(format!("Vulkan failed at the {what} (error {e})")),
     }
 }
@@ -388,9 +392,11 @@ impl Card {
         // SAFETY: this is the loader of Vulkan. It stays open.
         let lib = unsafe { sys::open(Path::new(name)) }.map_err(|e| {
             format!(
-                "this needs the Vulkan driver of your graphics card: {e}. On Ubuntu run `sudo apt \
-                 install mesa-vulkan-drivers libvulkan1`. On Windows install the driver of AMD, \
-                 Intel or NVIDIA"
+                "this needs the Vulkan driver of your graphics card: {e}. {}",
+                match cfg!(windows) {
+                    true => "Install the newest driver of AMD, Intel or NVIDIA",
+                    false => "On Ubuntu run `sudo apt install mesa-vulkan-drivers libvulkan1`",
+                }
             )
         })?;
         // SAFETY: the types are those that vulkan_core.h declares. Each call
@@ -444,18 +450,20 @@ impl Card {
                 (i.properties)(d, &mut p);
                 (d, p)
             });
-            // The fastest kind first, and of two the first that Vulkan gives.
             let mut cards: Vec<_> = cards
                 .filter(|(_, p)| p.api() >= 1 << 22 | 2 << 12)
                 .collect();
+            // The fastest kind first, and of two the first that Vulkan gives.
+            // Windows can show a card a second time, through Direct3D.
             cards.sort_by_key(|(_, p)| match p.kind() {
+                1..4 if p.name().starts_with("Microsoft Direct3D12") => 3,
                 2 => 0,
                 1 => 1,
                 3 => 2,
-                _ => 3,
+                _ => 4,
             });
             // An old card may start without what frugl needs.
-            let mut why = Err(NO_CARD.to_string());
+            let mut why = Err(if n == 0 { NO_CARD } else { TOO_OLD }.to_string());
             for (k, (physical, p)) in cards.iter().enumerate() {
                 match Card::start(&i, *physical, p) {
                     Err(e) if k == 0 => why = Err(e),
@@ -615,7 +623,8 @@ impl Card {
             let mut fence = 0;
             check(what, (f.create_fence)(device, &info, null(), &mut fence))?;
             let heaps = &types.all_heaps[..types.heaps as usize];
-            let own = heaps.iter().filter(|h| h.flags & 1 != 0).map(|h| h.size);
+            let integrated = p.kind() == 1;
+            let own = (heaps.iter().filter(|h| integrated || h.flags & 1 != 0)).map(|h| h.size);
             let mut card = Card {
                 name: p.name(),
                 device,
@@ -625,7 +634,7 @@ impl Card {
                 block,
                 memory: own.max().unwrap_or(0),
                 types,
-                integrated: p.kind() == 1,
+                integrated,
                 processor: p.kind() == 4,
                 groups: (p.limit(220).min(p.limit(224))).min(65535),
                 align: (p.limit(320) as usize).max(16),
