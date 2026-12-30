@@ -10,6 +10,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Stop a long `frugl predict -o FILE` and keep the answers that are done: each row is in the file as soon as it has its answer. An older FILE is emptied at the first answer.
 - Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.
 - Read the output of a run as soon as `frugl status` says that it is done: the commands for what to do next are always in it now.
+- Wait less for the first step on an NVIDIA GPU: a LoRA of `Qwen3-4B` in q4 shows its first loss after 14.8 s in place of 15.9 s.
 
 ## 0.5.17 (2026-12-30)
 
