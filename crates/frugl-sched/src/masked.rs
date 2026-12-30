@@ -20,7 +20,7 @@
 //! kernels before by about what f16 rounds. Which tiles the mask empties is
 //! found once for each mask, however many layers read it.
 
-use crate::half::temp;
+use crate::half::{Uses, temp};
 use crate::schedule::{Lb, access};
 use crate::{
     Access, BufKind, BufferId, Gemm, Inst, Kernel, KernelBody, KernelProgram, LoopNest, Matrix,
@@ -151,25 +151,7 @@ impl Found {
     }
 }
 
-/// The kernels that read and that write each buffer, in order.
-struct Uses {
-    readers: Vec<Vec<usize>>,
-    writers: Vec<Vec<usize>>,
-}
-
 impl Uses {
-    fn of(p: &KernelProgram) -> Uses {
-        let mut u = Uses {
-            readers: vec![Vec::new(); p.buffers.len()],
-            writers: vec![Vec::new(); p.buffers.len()],
-        };
-        for (i, k) in p.kernels.iter().enumerate() {
-            k.reads().iter().for_each(|b| u.readers[b.index()].push(i));
-            k.writes().iter().for_each(|b| u.writers[b.index()].push(i));
-        }
-        u
-    }
-
     /// The one kernel that writes `b`.
     fn maker(&self, b: BufferId) -> Option<usize> {
         match self.writers[b.index()][..] {
@@ -181,7 +163,7 @@ impl Uses {
 
 /// Makes [`Masked`] kernels of each attention of `p` that can have them.
 pub(crate) fn fuse_masked(p: &mut KernelProgram) {
-    let uses = Uses::of(p);
+    let uses = Uses::new(p);
     let mut all: Vec<Found> = (0..p.kernels.len())
         .filter_map(|i| found(p, &uses, i))
         .collect();

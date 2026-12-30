@@ -732,13 +732,13 @@ struct Update {
 }
 
 /// The kernels that read and write each buffer.
-struct Uses {
-    readers: Vec<Vec<usize>>,
-    writers: Vec<Vec<usize>>,
+pub(crate) struct Uses {
+    pub(crate) readers: Vec<Vec<usize>>,
+    pub(crate) writers: Vec<Vec<usize>>,
 }
 
 impl Uses {
-    fn new(p: &KernelProgram) -> Uses {
+    pub(crate) fn new(p: &KernelProgram) -> Uses {
         let mut u = Uses {
             readers: vec![Vec::new(); p.buffers.len()],
             writers: vec![Vec::new(); p.buffers.len()],
