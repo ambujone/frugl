@@ -1,0 +1,253 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from train-in-a-web-page.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train a model in the browser on your web page | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/train-in-a-web-page.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/train-in-a-web-page.md">
+<meta name="description" content="Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/train-in-a-web-page.html">
+<meta property="og:title" content="Train a model in the browser on your web page">
+<meta property="og:description" content="Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Put a model that learns into a web page", "description": "Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.", "url": "https://ambujone.github.io/frugl/train-in-a-web-page.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="put-a-model-that-learns-into-a-web-page">Put a model that learns into a web page</h1>
+<p>Your page gets a model that learns from its user in the browser.
+Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<h2 id="a-model-that-learns-in-your-web-page">A model that learns in your web page</h2>
+<p><code>frugl build --target web</code> makes a model that goes on learning from its user
+inside the browser. Nothing leaves the computer. Try the example first:</p>
+<pre tabindex="0"><code>frugl build examples/web/words.frugl --target web -o examples/web
+python3 -m http.server -d examples/web</code></pre>
+<p>Open <code>http://localhost:8000</code> and type a few sentences. The model in the page
+learns from them and suggests the next word. Save keeps it in the browser's
+storage and Load brings it back. The page is
+<a href="https://github.com/ambujone/frugl/blob/main/examples/web/index.html">index.html</a> and
+<a href="https://github.com/ambujone/frugl/blob/main/examples/web/page.js">page.js</a>, less than 100 lines in all.</p>
+<p>The command needs a compiler that makes WebAssembly: zig, or clang 18 or newer
+with <code>wasm-ld</code>. Get one with <code>brew install zig</code> on macOS,
+<code>sudo apt install clang lld</code> on Linux or <code>winget install zig.zig</code> on Windows.</p>
+<p>It writes two files that belong next to each other:</p>
+<pre tabindex="0"><code>examples/web/words.wasm: 145226 bytes
+examples/web/words.js: 7389 bytes</code></pre>
+<p><code>words.js</code> is an ES module. This is all there is to it:</p>
+<pre tabindex="0"><code>import { create } from "./words.js";
+
+const rows = [[1, 2, 3, 4, 5, 6, 7, 8, 9], [9, 3, 5]];
+const model = await create();
+console.log(model.train(rows), model.train(rows, 50));
+const scores = model.predict([1, 2, 3]);
+console.log(scores.indexOf(Math.max(...scores)));
+
+const later = await create();
+later.load(model.save());
+console.log(later.train(rows, 50) === model.train(rows, 50));</code></pre>
+<p>Saved as <code>examples/web/learn.mjs</code>, <code>node examples/web/learn.mjs</code> prints:</p>
+<pre tabindex="0"><code>6.931471347808838 0.07876191288232803
+4
+true</code></pre>
+<ul>
+<li><code>create(seed)</code> loads the model. The same seed gives the same numbers. The
+default is 0.</li>
+<li><code>train(rows, steps)</code> runs that many steps, or 1, and gives the loss of the
+last one. A row is an array of <code>T + 1</code> tokens and a token is a whole number
+below <code>model.vocab</code>. What a token stands for is up to your page. If the loss
+of the program reads <code>batch.mask</code>, as that of the example does, a row can be
+shorter and then has at least 2 tokens. Each step reads the next <code>B</code> rows and
+after the last row comes the first again.</li>
+<li><code>predict(tokens)</code> gives a score for each token that can come next, from the
+last <code>T</code> tokens. <code>T</code> is <code>model.context</code>. The highest score is the most likely
+token. A softmax turns the scores into probabilities.</li>
+<li><code>save()</code> gives a <code>Uint8Array</code> with the params that learn, the state of the
+optimizer, the seed and the number of steps. Keep it in IndexedDB or in a file.</li>
+<li><code>load(bytes)</code> goes on from there as if the model had never stopped, bit for bit
+on the same computer and browser. It refuses a file of another program and
+one that is cut. A change of the model, of <code>B</code> or of <code>T</code> makes another program.
+A new learning rate or a comment does not. A newer frugl may lower your program
+to another graph, so check that it loads an old file before you update a page.</li>
+</ul>
+<p><code>train</code> and <code>predict</code> run until they are done. For a model that takes long, call
+them in a Web Worker so that the page does not freeze. <code>words.js</code> works there as
+it is. It loads <code>words.wasm</code> from its own folder and asks no other server for
+anything.</p>
+<p>A page with a Content Security Policy needs <code>'wasm-unsafe-eval'</code> in its
+<code>script-src</code>. A browser extension with Manifest V3 needs this line in its
+manifest:</p>
+<pre tabindex="0"><code>"content_security_policy": {"extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"}</code></pre>
+<p>The example ran in Chromium as a page with such a policy, in a Web Worker and in
+a page and the service worker of an extension. Other browsers were not tried.</p>
+<p><strong>Start from a trained model.</strong> With <code>model NAME from "file";</code> the page
+fine-tunes a model that you trained before. <code>freeze</code> keeps some params as they
+are, so only the others learn in the browser. Train a model first:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --save examples/tiny/tiny.ck</code></pre>
+<p>Copy <code>tiny.frugl</code> to <code>examples/tiny/tune.frugl</code> and change its <code>model</code> line to
+these two:</p>
+<pre tabindex="0"><code>  model     GPT2 from "tiny.ck";
+  freeze    wte, wpe, ln*, qkv_*;</code></pre>
+<p>Then build it:</p>
+<pre tabindex="0"><code>frugl build examples/tiny/tune.frugl --target web -o build/tune</code></pre>
+<p>The params of the file go into the <code>.wasm</code>, so the page needs nothing else. It
+has 254,037 bytes here. The frozen params are stored in bf16 or as
+<code>store q8 for frozen;</code> says. <code>save()</code> leaves them out, since the <code>.wasm</code> has them,
+so with <a href="lora.html#lora">LoRA</a> a saved model is small. <code>load</code> refuses a file that was saved
+over other frozen values. A param that the file does not have starts from its
+initializer, as in <code>frugl train</code>, and the command names it. <code>create(seed)</code> draws
+it. The file can be a frugl checkpoint, a safetensors file or an llm.c model.</p>
+<p>The page has to use the tokens that the model was trained with. For a model
+trained on <code>.txt</code> files, token 0 is the first character of the sorted set of
+characters in all the files of its <code>data</code> clause.</p>
+<p><strong>Let it name a whole row.</strong> A model can give one answer for all tokens of a row,
+such as the word for a drawing or the kind of a message. Return <code>[B, V]</code> scores
+and let the loss read the last target only:
+<code>mean(cross_entropy(forward(model, batch.idx), batch.tgt[:, T - 1]))</code>. A row of
+<code>train</code> is then the <code>T</code> tokens and their answer, and <code>predict</code> takes all <code>T</code>
+tokens and gives a score for each answer. The tokens of a row have to be numbers
+below <code>V</code> too.</p>
+<p><strong>Predict from columns.</strong> A model of <a href="train-on-numbers.html#your-own-columns">your own columns</a> answers
+in a page too. The one that grades wines takes about 30 KB. On Ubuntu and Debian <a href="train-on-numbers.html#your-own-columns">prepare <code>pip</code></a> once. Then
+train it:</p>
+<pre tabindex="0"><code>pip install numpy safetensors
+python3 examples/wine/wine.py
+frugl train examples/wine/wine.frugl --save examples/wine/wine.ck</code></pre>
+<p>Change its <code>model</code> line to <code>model MLP from "wine.ck";</code> and then:</p>
+<pre tabindex="0"><code>frugl build examples/wine/wine.frugl --target web -o build/wine</code></pre>
+<p>The module has one typed array for each column that the model reads and <code>predict</code>
+gives what <code>frugl predict</code> writes as <code>predicted</code>:</p>
+<pre tabindex="0"><code>import { create } from "./wine.js";
+
+const model = await create();
+model.batch.x.set(numbers);          // 64 rows of 12 numbers, row after row
+const grades = model.predict();      // a Float32Array with 64 grades</code></pre>
+<p>The arrays keep their numbers between calls, so a page writes only what changed.
+<code>predict</code> gives the memory of the model: copy it with <code>slice()</code> if you need it
+after the next call. The comment at the top of <code>wine.js</code> lists the columns with
+their shapes.</p>
+<p><strong>Change a number of the model.</strong> <code>model.params</code> has a typed array for each param
+that is stored in f32 and not frozen. Write into it and the next <code>predict</code> answers with it:</p>
+<pre tabindex="0"><code>model.params.out_b[0] += 1;          // every grade is now one higher</code></pre>
+<p><strong>What it cannot do yet.</strong> A model that learns in the page takes no <code>accumulate</code>,
+<code>lines</code> data, <code>reward</code> or pictures and gets an error.</p>
+<p><strong>The same bits as the native step.</strong> One build in the file gives the bits of the
+C step of <code>frugl build</code> with the portable GEMM: after 5 steps of <code>examples/tiny</code>
+0 of its numbers differ. The tests in <code>crates/frugl-cli/tests/web.rs</code> check that
+for three programs. The other build in the file uses relaxed SIMD and <code>create</code>
+picks it where the browser runs it. It may round a multiply and an add once
+instead of twice, so its last bits depend on the processor.</p>
+<p><code>node scripts/web-speed.mjs build/tune/tune.js</code> prints how long the first step
+and each later step take in Node. With <code>--chromium</code> it runs them in headless
+Chromium.</p>
+<p>The sizes of the <code>.wasm</code> for some programs, with both builds in it:</p>
+<div class="table"><table>
+<thead><tr><th>Program</th><th>Params</th><th>Bytes</th></tr></thead>
+<tbody>
+<tr><td><code>docs/teach/count.frugl</code></td><td>20,512</td><td>51,068</td></tr>
+<tr><td><code>examples/web/words.frugl</code></td><td>78,176</td><td>145,226</td></tr>
+<tr><td><code>examples/names/names.frugl</code></td><td>108,864</td><td>148,314</td></tr>
+<tr><td><code>examples/tiny/tiny.frugl</code></td><td>27,008</td><td>154,837</td></tr>
+</tbody></table></div>
+<p>They are from clang 18. The size follows the number of layers and params tables,
+not how large they are. A server that compresses files sends about a third.</p>
+<h2 id="a-web-page-that-trains-on-the-graphics-chip">A web page that trains on the graphics chip</h2>
+<p>A GPT with 3.2 million params trains on the graphics chip of whoever opens your
+page, from a file of 323 KB and with nothing to install. The page needs a browser
+with WebGPU. Build a model for it from the program you have:</p>
+<pre tabindex="0"><code>frugl build examples/shakespeare/shakespeare.frugl --target webgpu -o build/web
+node scripts/webgpu-page.mjs build/web/shakespeare.js &gt; speed.html</code></pre>
+<p>Open <code>speed.html</code>. It trains the model on the processor and on the graphics chip,
+side by side, and shows the steps per second of both.</p>
+<p><code>--target webgpu</code> writes the two files of
+<a href="#a-model-that-learns-in-your-web-page"><code>--target web</code></a> and all of that section
+holds for them. The model has one more function:</p>
+<pre tabindex="0"><code>import { create } from "./shakespeare.js";
+
+const model = await create();
+const loss = await model.trainOnGpu(rows, 100);</code></pre>
+<ul>
+<li><code>trainOnGpu(rows, steps)</code> does what <code>train</code> does and gives a promise of the last
+loss. The page stays usable while it runs. Ask for many steps in one call,
+since the model moves to the graphics chip and back once per call.</li>
+<li>Then <code>predict</code>, <code>save</code> and <code>load</code> work as always, and <code>train</code> goes on from there on
+the processor. A model saved by either loads in the other.</li>
+<li>Until the promise is done, <code>predict</code> gives the scores from before the call, and
+<code>train</code>, <code>save</code>, <code>load</code> and a second <code>trainOnGpu</code> fail with an error that says so.</li>
+<li>If the browser has no WebGPU, or its memory is too small, the promise fails and
+the model is as it was. So a page for everybody turns its button off, trains on
+the graphics chip or else on the processor and turns it on again. If the loss
+breaks, the error is called <code>LossError</code> and the processor would break it too:</li>
+</ul>
+<pre tabindex="0"><code>button.onclick = async () =&gt; {
+  button.disabled = true;
+  try {
+    const loss = await model.trainOnGpu(rows, 100).catch((error) =&gt; {
+      if (error.name === "LossError") throw error;
+      return model.train(rows, 100);
+    });
+    button.textContent = `Train more, the loss is ${loss.toFixed(3)}`;
+  } finally {
+    button.disabled = false;
+  }
+};</code></pre>
+<p>The losses of both are close. Over 50 steps of <code>examples/shakespeare</code> they were within
+1.1e-6 of those of the C step with the portable GEMM, relative to them, in
+Chromium with the software driver SwiftShader. Two runs gave the same bits. The
+kernels use no extension of WebGPU. If a program needs something that they
+lack, <code>frugl build</code> names the line and what to write instead.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

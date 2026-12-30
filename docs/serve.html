@@ -1,0 +1,258 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from serve.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serve an LLM on your computer with OpenAI&#x27;s API | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/serve.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/serve.md">
+<meta name="description" content="Serve an LLM on your own computer and call it from your apps as you call OpenAI. With JSON of your schema, tool calls, pictures and long texts.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/serve.html">
+<meta property="og:title" content="Serve an LLM on your computer with OpenAI&#x27;s API">
+<meta property="og:description" content="Serve an LLM on your own computer and call it from your apps as you call OpenAI. With JSON of your schema, tool calls, pictures and long texts.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Serve a model to your apps", "description": "Serve an LLM on your own computer and call it from your apps as you call OpenAI. With JSON of your schema, tool calls, pictures and long texts.", "url": "https://ambujone.github.io/frugl/serve.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="serve-a-model-to-your-apps">Serve a model to your apps</h1>
+<p><strong>Your apps call a model on your computer as they call OpenAI.</strong> You only change the address. Start the server:</p>
+<pre tabindex="0"><code>frugl serve slm4all/SLM4ALL-v1 --memory 2GB</code></pre>
+<p>It downloads the model the first time. Then it says how much memory it takes and waits for your apps:</p>
+<pre tabindex="0"><code>context: 4096 tokens, to fit in memory. --context T sets it
+memory plan: bf16 weights 256.57 MiB, KV cache 180.00 MiB for 4096 tokens, working memory 74.49 MiB to read 256 tokens at once, 4 calls at once 1017.89 MiB, server 215.06 MiB, 1.70 GiB in all, fits in 1.86 GiB
+serving SLM4ALL-v1 at http://127.0.0.1:8080/v1, 4 calls at once, Ctrl-C stops it</code></pre>
+<p>Save this as <code>ask.py</code> and run it in a second terminal. It needs <code>pip install openai</code>:</p>
+<pre tabindex="0"><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+r = client.chat.completions.create(
+    model="SLM4ALL-v1", messages=[{"role": "user", "content": "What is the capital of France?"}]
+)
+print(r.choices[0].message.content)</code></pre>
+<p>That is all. Any API key works. Do you use another tool?</p>
+<div class="table"><table>
+<thead><tr><th>You use</th><th>Go to</th></tr></thead>
+<tbody>
+<tr><td>Claude Code, Codex, OpenCode or another coding agent</td><td><a href="https://github.com/ambujone/frugl/blob/main/docs/coding-agents.md">Your coding agent on your own computer</a></td></tr>
+<tr><td>Open WebUI, LangChain or LiteLLM</td><td><a href="connect-your-tools.html">Connect your tools</a></td></tr>
+<tr><td>Anthropic's SDK</td><td><a href="https://github.com/ambujone/frugl/blob/main/docs/claude-code.md">Claude Code on your own model</a></td></tr>
+<tr><td>your own fine-tune</td><td><a href="use-your-llm-in-your-app.html">Use your own LLM in your app</a></td></tr>
+</tbody></table></div>
+<p><a id="serving"></a></p>
+<h2 id="pick-a-model">Pick a model</h2>
+<p><code>frugl serve</code> takes a model as <a href="chat.html#pick-what-it-talks-to"><code>frugl chat</code></a> does: an id on Hugging Face, a folder or an
+adapter. <code>--weights q4</code> makes it <a href="run-in-4-bits.html">smaller</a>. It answers three APIs on 127.0.0.1:</p>
+<div class="table"><table>
+<thead><tr><th>Address</th><th>API</th></tr></thead>
+<tbody>
+<tr><td><code>POST /v1/chat/completions</code></td><td>OpenAI's chat completions</td></tr>
+<tr><td><code>POST /v1/responses</code></td><td><a href="#the-responses-api">OpenAI's Responses</a></td></tr>
+<tr><td><code>POST /v1/messages</code></td><td><a href="https://github.com/ambujone/frugl/blob/main/docs/claude-code.md#apps-with-anthropics-sdk">Anthropic's Messages</a></td></tr>
+<tr><td><code>GET /v1/models</code></td><td>the name of the model and the size of its context as <code>max_model_len</code></td></tr>
+</tbody></table></div>
+<p>Give a client the base URL <code>http://127.0.0.1:8080/v1</code>.</p>
+<h2 id="set-the-memory-and-the-length-of-a-chat">Set the memory and the length of a chat</h2>
+<p><code>--memory</code> is what the model may take. Give 6GB, 12GB or whatever your other programs leave. frugl then picks two things:</p>
+<ul>
+<li><strong>The context</strong>, the longest conversation that the model can read, with its reply.</li>
+<li><strong>How many requests run at once</strong>, up to 8.</li>
+</ul>
+<p>Without <code>--memory</code> one request runs at a time. The limit is then 3/4 of the computer's memory. The context is as many
+tokens as fit, up to what the model takes and at most 8192.</p>
+<p>Set <code>--context</code> for a longer chat or for a shorter and faster one. frugl never lowers a <code>--context</code> that you set. If it
+does not fit, <code>frugl serve</code> stops and names the <code>--context</code> or <code>--weights</code> that would fit. A longer context needs more
+memory and reads prompts more slowly, even short ones.</p>
+<p><a href="serve-in-detail.html#how-the-memory-is-counted">The server in detail</a> has the limits on each kind of card and how a large
+model starts faster from the second time on.</p>
+<h2 id="get-the-reply-word-by-word">Get the reply word by word</h2>
+<p>Add <code>"stream": true</code>:</p>
+<pre tabindex="0"><code>curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Hi"}], "stream": true}'</code></pre>
+<h2 id="answer-several-people-at-once">Answer several people at once</h2>
+<p><code>--rows N</code> answers up to N requests at once. Ask for as many rows as the requests that you send at once:</p>
+<pre tabindex="0"><code>frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --rows 8</code></pre>
+<p>It works with models such as Llama, Qwen2.5 and Gemma 3 and <code>--backend metal</code>, <code>cuda</code> or <code>c</code>, the default. Without it
+requests run one after another and take no more memory. The plan at the start says how much memory the rows take. <a href="serve-in-detail.html#how-rows-share-the-model">How rows
+share the model</a> has the rest.</p>
+<h2 id="get-json-of-your-schema">Get JSON of your schema</h2>
+<p><code>response_format</code> makes the reply JSON that your app can read, with any model. Add this to the first program of this page:</p>
+<pre tabindex="0"><code>import json
+
+r = client.chat.completions.create(
+    model="SmolLM2-135M-Instruct",
+    messages=[{"role": "user", "content": "Anna is 31 and lives in Oslo. Give the name, age and city as JSON."}],
+    response_format={"type": "json_schema", "json_schema": {"name": "person", "schema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "age": {"type": "integer"}, "city": {"type": "string"}},
+        "required": ["name", "age"],
+    }}},
+)
+person = json.loads(r.choices[0].message.content)</code></pre>
+<p>The model draws only from the tokens that keep the reply to the schema. So the smallest model writes JSON that parses and
+matches.</p>
+<ul>
+<li><strong>Say in your message what you want in each field.</strong> The model reads the message and not the schema.</li>
+<li><strong>Leave room.</strong> Give <code>max_tokens</code> for the shortest reply, about one token for each byte of it. When <code>max_tokens</code> comes
+near, frugl lets the model draw only what still closes the JSON in time.</li>
+<li><strong>Any JSON object.</strong> <code>{"type": "json_object"}</code> gives one.</li>
+<li><strong>The rules.</strong> <a href="serve-in-detail.html#which-schema-rules-work">Which rules work</a> lists what a schema can have.</li>
+</ul>
+<p>OpenAI's client also writes the schema of a Pydantic class and reads the reply as one, in the same program:</p>
+<pre tabindex="0"><code>from typing import Optional
+from pydantic import BaseModel
+
+class City(BaseModel):
+    name: str
+    country: Optional[str]
+
+class Person(BaseModel):
+    name: str
+    age: int
+    home: City
+
+r = client.chat.completions.parse(
+    model="SmolLM2-135M-Instruct",
+    messages=[{"role": "user", "content": "Anna is 31 and lives in Oslo. Give her name, age and home as JSON."}],
+    response_format=Person,
+)
+person = r.choices[0].message.parsed</code></pre>
+<h2 id="let-the-model-call-your-functions">Let the model call your functions</h2>
+<p>Give <code>tools</code> in the request. A reply that calls tools comes back as OpenAI's <code>tool_calls</code>, with <code>finish_reason</code>
+<code>"tool_calls"</code>. Your messages may then hold those replies and the results of the tools, with the role <code>tool</code>. You need a
+model with the chat template of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 or Granite 4.2. With other models a
+request with tools gets a 400 error that says so.</p>
+<div class="table"><table>
+<thead><tr><th><code>tool_choice</code></th><th>What the model does</th></tr></thead>
+<tbody>
+<tr><td><code>"auto"</code></td><td>chooses whether to call a tool</td></tr>
+<tr><td><code>"required"</code></td><td>makes one call</td></tr>
+<tr><td><code>{"type": "function", "function": {"name": "NAME"}}</code></td><td>calls that tool</td></tr>
+<tr><td><code>"none"</code></td><td>does not see the tools</td></tr>
+</tbody></table></div>
+<p><code>"parallel_tool_calls": false</code> allows at most one call. Every call names one of your tools and has arguments that match its
+<code>parameters</code>. <a href="serve-in-detail.html#tool-calls">Tool calls in detail</a> says what comes back when there is no room for a call.</p>
+<p></p>
+<h2 id="the-responses-api">The Responses API</h2>
+<p>Codex and OpenAI's Agents SDK use <code>POST /v1/responses</code>. Ask it with OpenAI's client:</p>
+<pre tabindex="0"><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+r = client.responses.create(model="any", input="What is the capital of France?")
+print(r.output_text)</code></pre>
+<ul>
+<li><strong>What it reads.</strong> <code>input</code>, <code>instructions</code>, <code>tools</code>, <code>tool_choice</code>, <code>parallel_tool_calls</code>, <code>max_output_tokens</code>,
+<code>temperature</code>, <code>top_p</code>, <code>top_k</code>, <code>min_p</code>, <code>stream</code> and a JSON Schema in <code>text.format</code>.</li>
+<li><strong><code>input</code></strong> is a text or a list of messages, tool calls and their results. Send the whole conversation in it with each
+request.</li>
+<li><strong><code>tools</code></strong> can have the types <code>function</code>, <code>custom</code> and <code>namespace</code>. Calls keep to the schema of their tool.</li>
+<li><strong>Pictures</strong> come as <code>input_image</code>. Start the server with <a href="#pictures"><code>--image-tokens</code></a>.</li>
+<li><strong>A cut reply.</strong> One that <code>max_output_tokens</code> ends has the status <code>incomplete</code>.</li>
+<li><strong><code>usage.input_tokens_details.cached_tokens</code></strong> says how much of the prompt was already read.</li>
+</ul>
+<p><a id="long-texts"></a></p>
+<h2 id="ask-about-long-texts">Ask about long texts</h2>
+<p>Ask about a text of 4,000 tokens and the answer starts after 0.76 s on a Tesla T4. For 16,000 tokens it is 5.5 s. That is
+with a Qwen3 0.6B model. Give <code>--context</code> room for your text and the answer:</p>
+<pre tabindex="0"><code>frugl serve Qwen/Qwen3-0.6B --weights q4 --context 17408 --backend cuda</code></pre>
+<p><a href="serve-in-detail.html#how-a-long-prompt-is-read">How a long prompt is read</a> says why.</p>
+<p><a id="pictures"></a></p>
+<h2 id="send-pictures">Send pictures</h2>
+<p>A Qwen 3.5 model also reads pictures. Start the server with <code>--image-tokens N</code>, the most tokens of a picture:</p>
+<pre tabindex="0"><code>frugl serve Qwen/Qwen3.5-0.8B --image-tokens 1024</code></pre>
+<p>Then a message may hold pictures, in the form that OpenAI's API has for them. The URL of a picture is a <code>data:</code> URL with the
+JPEG or PNG file in it:</p>
+<pre tabindex="0"><code>import base64
+
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+photo = base64.b64encode(open("photo.jpg", "rb").read()).decode()
+r = client.chat.completions.create(
+    model="Qwen3.5-0.8B",
+    messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{photo}"}},
+        {"type": "text", "text": "What is in this picture?"},
+    ]}],
+)
+print(r.choices[0].message.content)</code></pre>
+<ul>
+<li><strong>Without <code>--image-tokens</code></strong> a request with a picture gets a 400 error that names the flag.</li>
+<li><strong>An address of the web</strong> gets a 400 error that says what to send. <code>frugl serve</code> fetches no address and opens no file for
+a request. A server on your computer would otherwise read your files and your network for anyone who can send it a
+request.</li>
+<li><strong>A large picture</strong> takes at most the tokens of <code>--image-tokens</code>, as in <a href="chat.html#ask-about-a-picture">frugl chat</a>. The
+server's own output says when it made one smaller.</li>
+<li><strong>A second question</strong> about a picture does not read it again. The pictures of the last request stay in memory as what the
+model read.</li>
+</ul>
+<p><a id="with-open-webui-opencode-and-langchain"></a><a id="with-open-webui-and-langchain"></a><a id="with-litellm"></a></p>
+<h2 id="connect-other-tools">Connect other tools</h2>
+<p><a href="connect-your-tools.html">Connect your tools</a> has the lines to copy for a chat page in your browser with <a href="connect-your-tools.html#with-open-webui">Open
+WebUI</a>, for an agent with <a href="connect-your-tools.html#with-langchain">LangChain</a> and for
+<a href="connect-your-tools.html#with-litellm">LiteLLM</a>.</p>
+<h2 id="when-a-request-fails">When a request fails</h2>
+<div class="table"><table>
+<thead><tr><th>You see</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td>400 with the name of a member</td><td>that member would change the reply and frugl does not do it. The error says what to send</td></tr>
+<tr><td>403</td><td>a web page asked, or the <code>Host</code> header names <a href="serve-in-detail.html#who-can-ask-your-model">another computer</a></td></tr>
+<tr><td>503</td><td>no room at the moment. Send the request again</td></tr>
+<tr><td>another 4xx</td><td>the request never fits. The answer says why</td></tr>
+<tr><td><code>context_length_exceeded</code></td><td>the conversation is too long. Make it shorter or set a larger <code>--context</code></td></tr>
+</tbody></table></div>
+<p>A request has up to 10 MiB, or 32 MiB for a model that reads pictures.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

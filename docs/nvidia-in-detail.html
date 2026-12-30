@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from nvidia-in-detail.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train an LLM faster on your NVIDIA card | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/nvidia-in-detail.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/nvidia-in-detail.md">
+<meta name="description" content="A LoRA step takes 217 ms in place of 475 with frozen weights in 16 bits. See which option saves memory or time on your NVIDIA card.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/nvidia-in-detail.html">
+<meta property="og:title" content="Train an LLM faster on your NVIDIA card">
+<meta property="og:description" content="A LoRA step takes 217 ms in place of 475 with frozen weights in 16 bits. See which option saves memory or time on your NVIDIA card.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "NVIDIA cards in detail", "description": "A LoRA step takes 217 ms in place of 475 with frozen weights in 16 bits. See which option saves memory or time on your NVIDIA card.", "url": "https://ambujone.github.io/frugl/nvidia-in-detail.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="nvidia-cards-in-detail">NVIDIA cards in detail</h1>
+<p><strong>You train with frozen weights in 16 bits and a LoRA step takes 217 ms in place of 475.</strong> frugl does that by itself.
+This page says what it does on your card, which numbers it keeps in 16 bits and which option changes that. To set up
+the card start with <a href="use-your-graphics-card.html#cuda">Use your graphics card</a>.</p>
+<h2 id="pick-an-option">Pick an option</h2>
+<div class="table"><table>
+<thead><tr><th>You want to</th><th>Add</th></tr></thead>
+<tbody>
+<tr><td>use less memory</td><td><code>--budget 13GiB</code></td></tr>
+<tr><td>train a model whose weights all train faster</td><td><code>--matmul f16</code></td></tr>
+<tr><td>keep every value of a LoRA step in 32 bits</td><td><code>--matmul f32</code></td></tr>
+<tr><td>keep the frozen weights and their matmuls in 32 bits</td><td><code>--weights f32</code></td></tr>
+<tr><td>keep the frozen weights in bf16</td><td><code>--weights bf16</code></td></tr>
+<tr><td>start sooner, without a text now and then</td><td><code>--sample 0</code></td></tr>
+</tbody></table></div>
+<p><code>--portable-gemm</code> and <code>--threads</code> do not apply on the card.</p>
+<h2 id="where-frugl-finds-the-compiler">Where frugl finds the compiler</h2>
+<p>frugl needs NVIDIA's compiler for the GPU and cuBLAS, the library for matrix products. The package
+<code>nvidia-cublas-cu12</code> brings both and takes 1.1 GB on the disk. frugl looks for it here, in this order:</p>
+<ol>
+<li>in the <code>python3</code> next to the <code>frugl</code> command, as in a virtual environment</li>
+<li>in <code>~/.frugl-cuda</code></li>
+<li>in the <code>python3</code> on the <code>PATH</code></li>
+</ol>
+<p>PyTorch for CUDA installs the same packages. An environment that has it needs no other one.</p>
+<p>Do you have <code>nvcc</code> from the CUDA toolkit on the <code>PATH</code>? Then frugl uses the toolkit and needs no Python. The toolkit's
+NVRTC compiles the kernels. It has to be version 13.0 or newer. frugl supports the Turing generation and newer cards.
+A patch for older ones is welcome.</p>
+<h2 id="why-the-second-start-is-faster">Why the second start is faster</h2>
+<p>The kernels, the programs on the card, compile in several parts. One part runs per CPU and at most 6 run at once.
+<code>FRUGL_JOBS</code> sets another number. After you edit your program only the kernels that the edit changed compile again. The
+others come from <code>~/.cache/frugl</code>, which keeps the ones used last.</p>
+<p>The models that write text compile while the step trains. With <code>--sample 0</code> they do not compile at all.</p>
+<h2 id="how-much-memory-a-step-takes">How much memory a step takes</h2>
+<p>Before it compiles, <code>frugl train --backend cuda</code> compares the plan with the memory that other programs leave free.</p>
+<ul>
+<li><strong>The step fits.</strong> It runs as planned. If it leaves CUDA less than 512 MiB, a note names a <code>--budget</code> that leaves
+more.</li>
+<li><strong>It does not fit and you gave no budget.</strong> frugl plans the step for what is free and prints the budget it took.</li>
+<li><strong>It does not fit and you gave a budget.</strong> The run stops. The error names a <code>--budget</code> that fits, or the smallest
+plan if none does. A <code>budget</code> in the program counts like the option.</li>
+</ul>
+<p>With <code>--devices</code> the card with the least free memory counts.</p>
+<p><strong>What the plan counts.</strong> Some matmuls (matrix products) widen frozen weights or round an activation to f16. That takes
+memory outside the arena, the block that holds the step. <code>frugl train --backend cuda</code> and <code>frugl plan --backend cuda</code>
+count it in the plan and in <code>--budget</code>. The arena gets the rest. The gradient of the logits is part of the arena. It
+takes 2 bytes for each logit of a batch when the LM head is frozen in bf16, f16 or q4.</p>
+<p><strong>What CUDA takes on top.</strong> The last line of the plan adds 512 MiB for its context, cuBLAS and the code of the kernels.
+No budget counts that, so leave it free when you set one. Cards peaked 125 to 140 MiB above the rest on a T4, 255 to
+280 MiB on an A10 and about 420 MiB on an L40S. <code>frugl serve</code> counts neither.</p>
+<p><strong>Long texts.</strong> Give a <code>--budget</code>. The plan then computes the scores of attention again in the backward pass and does
+not keep them. The kernels of attention run for some of the heads at a time. On Qwen3-8B with q4 weights at batch
+4x512, <code>--budget 7GiB</code> plans a step of 7.26 GiB with what CUDA itself takes. That is for a card with 8 GB.</p>
+<h2 id="fine-tune-with-frozen-weights-in-16-bits">Fine-tune with frozen weights in 16 bits</h2>
+<p>A LoRA trains a small part and freezes the rest. If the frozen weights are in bf16 or q4, the matmuls that read them run
+in f16 on the tensor cores of the card and keep their sums in f32. That rounds the activations and their gradients to
+f16 for these matmuls, as training with mixed precision does.</p>
+<p>On a Tesla T4 a rank-16 LoRA step of Qwen3-0.6B at batch 4x128 took 217 ms this way and 475 ms in f32. The loss
+differed by at most 0.009 in 30 steps. The held-out loss is always computed in f32.</p>
+<p><strong>The frozen weights.</strong> <code>frugl train --backend cuda</code> stores them in f16. <code>--weights</code> or a <code>store</code> clause for frozen
+params says otherwise. cuBLAS reads f16 as it is, while bf16 has to be unpacked before every matmul. The same step took
+194 ms with f16 weights and 222 ms with bf16 weights on a Tesla T4 (medians of 3 runs in one session). The loss differed
+by at most 0.010 in 30 steps.</p>
+<p>f16 rounds every weight to nearest even and holds magnitudes from 2^-24 to 65504. A weight below 2^-17 keeps fewer bits
+than in bf16 and one above 65504 becomes infinity. Give <code>--weights bf16</code> to <code>frugl new</code> and the program says so for
+every later command.</p>
+<p><strong>The other large values.</strong> All of these stay in f16:</p>
+<ul>
+<li>An activation that frozen weights in f16, bf16 or q4 multiply. Another matmul has to read it and the backward pass may
+read it only in matmuls, as with LoRA. Each has a scale of its own, so small and large activations fit.</li>
+<li>The queries, keys, values and weights of attention, with enough tokens in a step. Its scores stay in f32.</li>
+<li>Values of 65,536 numbers or more: the sums of the layers, the outputs of norms, MLPs and matmuls, and their gradients.</li>
+</ul>
+<p>The GPU moves fewer bytes and the plan is smaller. A rank-16 LoRA on Qwen3-0.6B at batch 2x2048 plans 24.09 GiB, where
+frugl 0.5.15 planned 27.40 GiB. The logits, the loss, the LoRA itself and the sums of the gradients stay in f32.</p>
+<p><strong>When a value does not fit f16.</strong> The step multiplies the gradients by a scale and divides the sums by it. If a
+gradient does not fit, the step runs again on the same batch with half the scale. An activation above 65504 stops the
+step with an error before the model changes. <code>--matmul f32</code> keeps all these values in f32.</p>
+<h2 id="train-all-weights-faster">Train all weights faster</h2>
+<p>A model whose weights all train multiplies in f32. <code>--matmul f16</code> runs its large matmuls in f16, those of 2^27 products
+or more. Medians of 3 rounds in turns in one session on a Tesla T4:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>frugl, f32</th><th>frugl, <code>--matmul f16</code></th><th>PyTorch 2.16</th></tr></thead>
+<tbody>
+<tr><td>GPT-2 124M, batch 4x64</td><td>74.6 ms</td><td><strong>36.85 ms</strong></td><td>41.3 ms</td></tr>
+<tr><td>its peak GPU memory</td><td>1,903 MiB</td><td>2,083 MiB</td><td>2,607 MiB</td></tr>
+<tr><td>GPT with 3.2M params, batch 16x64</td><td>8.8 ms</td><td>5.1 ms</td><td>3.1 ms</td></tr>
+</tbody></table></div>
+<p>PyTorch ran <code>torch.compile</code> with <code>reduce-overhead</code> and autocast to f16.</p>
+<p><strong>What stays in which format.</strong> What these matmuls read stays in f16 between kernels. The outputs of norms and gelu are
+stored only in f16. A gradient gets one f16 copy with a scale of its own, so it needs no loss scaling. The update of a
+weight writes its f16 copy for the next step. The sums, the weights and the gradients of the weights stay in f32. The
+plan and <code>--budget</code> count the extra memory. A weight or a forward value above 65504 stops the step with an error before
+the model changes.</p>
+<p><strong>What it does to the loss.</strong> The loss of GPT-2 124M differed by at most 0.0002 in the first 30 steps. After 2,000 steps
+the held-out loss of the 3.2M-param GPT was 0.5% higher than in f32 on average over 24 seeds. Single seeds went from 2.3%
+lower to 4.3% higher. With 8 of these seeds two f32 runs that start one rounding apart ended between 0.4% lower and 0.3%
+higher.</p>
+<h2 id="skip-what-a-mask-hides">Skip what a mask hides</h2>
+<p>With <code>--matmul f16</code> attention also skips what a mask hides, such as the tokens of another text in the same row:</p>
+<pre tabindex="0"><code>let y = softmax(where(may_see, q @ k.T * (1.0 / sqrt(D)), -1e39)) @ v;</code></pre>
+<p>frugl cuts the scores in tiles of 64 by 64. It computes the tiles where the mask leaves a pair and stores none of them.
+Your attention needs three things for that:</p>
+<ul>
+<li>no dropout on its weights</li>
+<li>heads with 8, 16, 24 and so on up to 64 values</li>
+<li>numbers of queries and of keys that are multiples of 64</li>
+</ul>
+<p><code>frugl plan</code> with the same options shows the memory. A model with 4 heads that trains on rows of 11,264 tokens, whose
+masks leave 7% of the tiles, peaked at 3,309 MiB on a Tesla T4. The scores of one of its blocks alone would take 3.8 GiB.</p>
+<h2 id="how-fast-it-writes">How fast it writes</h2>
+<p><code>frugl serve --backend cuda</code> with Qwen3-0.6B wrote 239.4 tokens per second with q4 weights, 174.4 with q8 and 148.6 with
+bf16 on a Tesla T4. <a href="https://github.com/ambujone/frugl/blob/main/docs/t4-2026-12-18.md">Qwen3-0.6B on a Tesla T4</a> has a run next to Ollama, llama.cpp and vLLM with the
+first token and long chats.</p>
+<p>How soon a reply starts depends on how many new tokens the model reads:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>New tokens</th><th>First token after</th></tr></thead>
+<tbody>
+<tr><td><code>frugl serve</code>, the default context of 1024</td><td>13 to 190</td><td>about 0.10 s</td></tr>
+<tr><td></td><td>790</td><td>0.49 s</td></tr>
+<tr><td></td><td>1,000</td><td>0.50 s</td></tr>
+<tr><td><code>frugl serve</code>, a context of 4096</td><td>2,000</td><td>1.2 s</td></tr>
+<tr><td></td><td>3,900</td><td>3.1 s</td></tr>
+<tr><td><code>frugl chat</code></td><td>a short message</td><td>0.15 s</td></tr>
+<tr><td></td><td>about 100</td><td>0.32 s</td></tr>
+<tr><td></td><td>about 200</td><td>0.34 s</td></tr>
+</tbody></table></div>
+<h2 id="how-fast-it-trains-gpt-2-in-32-bits">How fast it trains GPT-2 in 32 bits</h2>
+<p>On a Kaggle machine with a Tesla T4 and 4 CPUs a GPT-2 124M step at batch 4x64 took 82.5 ms with CUDA and 1,839 ms with
+the C backend. The losses of 8 steps differed by at most 5.7e-7.</p>
+<p>A later run timed llm.c on the same step. Each tool ran 5 times, in turns, for 100 steps after 10 warmup steps. The times
+are medians of the runs' median steps. The memory is the peak that the GPU reported:</p>
+<div class="table"><table>
+<thead><tr><th>GPT-2 124M, batch 4x64, Tesla T4</th><th>ms/step</th><th>peak GPU memory</th></tr></thead>
+<tbody>
+<tr><td>frugl, CUDA backend, fp32</td><td>85.8</td><td>2,101 MiB</td></tr>
+<tr><td>llm.c <code>train_gpt2_fp32.cu</code>, fp32</td><td>81.3</td><td>2,263 MiB</td></tr>
+</tbody></table></div>
+<h2 id="see-where-a-step-spends-its-time">See where a step spends its time</h2>
+<p>This prints the time of each kernel, the slowest first. It needs no weights and no tokens. Run it in the <a href="install.html#from-source">source of
+frugl</a> with your own file:</p>
+<p><code>cargo run --release -p frugl-codegen-cuda --example cuda_times -- FILE.frugl --weights q4</code></p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

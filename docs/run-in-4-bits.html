@@ -1,0 +1,155 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from run-in-4-bits.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run an LLM in 8 or 4 bits | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/run-in-4-bits.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/run-in-4-bits.md">
+<meta name="description" content="Run Llama 3.2 1B in 1.82 GiB of memory in place of 5.77 with one option. See what 16, 8 and 4 bits change in memory, speed and quality.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/run-in-4-bits.html">
+<meta property="og:title" content="Run an LLM in 8 or 4 bits">
+<meta property="og:description" content="Run Llama 3.2 1B in 1.82 GiB of memory in place of 5.77 with one option. See what 16, 8 and 4 bits change in memory, speed and quality.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Run a model in 8 or 4 bits", "description": "Run Llama 3.2 1B in 1.82 GiB of memory in place of 5.77 with one option. See what 16, 8 and 4 bits change in memory, speed and quality.", "url": "https://ambujone.github.io/frugl/run-in-4-bits.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="run-a-model-in-8-or-4-bits">Run a model in 8 or 4 bits</h1>
+<p><strong>Llama 3.2 1B takes 1.82 GiB in place of 5.77.</strong> That is with a context of 2048 tokens and weights in 4 bits in place of
+32. Add <code>--weights q4</code>:</p>
+<pre tabindex="0"><code>frugl chat HuggingFaceTB/SmolLM2-135M-Instruct --weights q4</code></pre>
+<p><code>chat</code>, <code>serve</code> and <code>sample</code> take the option. So does <code>frugl plan --sample</code>, which shows the memory before you download
+anything.</p>
+<h2 id="pick-the-format">Pick the format</h2>
+<div class="table"><table>
+<thead><tr><th><code>--weights</code></th><th>Bits for each weight</th><th>Memory of Llama 3.2 1B, 2048 tokens</th><th>Loss of Llama 3.2 1B</th><th>Loss of SmolLM2-135M</th></tr></thead>
+<tbody>
+<tr><td><code>f32</code></td><td>32</td><td>5.77 GiB</td><td></td><td></td></tr>
+<tr><td><code>bf16</code>, the default of <code>sample</code></td><td>16</td><td>3.47 GiB</td><td>3.320</td><td>3.350</td></tr>
+<tr><td><code>q8</code></td><td>8.5</td><td>2.39 GiB</td><td>3.320</td><td>3.354</td></tr>
+<tr><td><code>q4</code></td><td>4.5</td><td>1.82 GiB</td><td>3.494</td><td>3.720</td></tr>
+</tbody></table></div>
+<p>Lower is better in a loss. It is the mean over 40 held-out batches of 256 tokens of tiny Shakespeare. <strong>q8 keeps the
+quality and q4 costs some.</strong> A small model loses more to q4.</p>
+<h2 id="how-fast-each-one-is">How fast each one is</h2>
+<p>On a fanless M4 MacBook Air with 16 GB q8 and q4 make Metal faster. These are tokens per second with SmolLM2-135M:</p>
+<div class="table"><table>
+<thead><tr><th>Metal</th><th>bf16</th><th>q8</th><th>q4</th></tr></thead>
+<tbody>
+<tr><td>frugl</td><td>280</td><td>429</td><td>539</td></tr>
+<tr><td>mlx-lm</td><td>289</td><td>418</td><td>565</td></tr>
+</tbody></table></div>
+<p>They are medians of 5 rounds of 128 greedy tokens with no other build or test running. The two took turns in the same
+rounds, since this laptop slows down as it heats up. On the processor with 4 threads SmolLM2-135M and Llama 3.2 1B stay
+within 10% of bf16.</p>
+<p>On a Tesla T4 Qwen3-8B with q4 weights generates 28.5 tokens per second in 4,711 MiB of GPU memory. Llama 3.2 1B generates
+145 to 150.</p>
+<p><strong>The start.</strong> frugl changes the weights as they load. A run of Llama 3.2 1B that generates one token on the processor
+takes this:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>bf16</th><th>q8</th><th>q4</th></tr></thead>
+<tbody>
+<tr><td>time</td><td>3.4 s</td><td>5.4 s</td><td>8.7 s</td></tr>
+<tr><td>peak of the process</td><td>2.88 GiB</td><td>2.64 GiB</td><td>2.51 GiB</td></tr>
+</tbody></table></div>
+<p>The process still peaks near the size of the bf16 weight file, since the weights are read whole before they are stored.
+<a href="chat.html#download-a-large-model-in-4-bits"><code>frugl download --weights q4</code></a> changes them once, so each start reads less.</p>
+<h2 id="how-bf16-and-f32-compare">How bf16 and f32 compare</h2>
+<p>Most models on Hugging Face come as bf16 and keep their exact values. Weights from an f32 checkpoint are rounded to the
+nearest bf16 value. Every op still computes in f32. <code>--weights f32</code> keeps the weights in f32, for both <code>plan --sample</code> and
+<code>sample</code>. With bf16 they take half the memory and each new token reads half the bytes.</p>
+<div class="table"><table>
+<thead><tr><th>SmolLM2-135M on a fanless M4 MacBook Air</th><th>bf16</th><th>f32</th></tr></thead>
+<tbody>
+<tr><td>the plan</td><td>264 MiB</td><td>521 MiB</td></tr>
+<tr><td>the peak on the processor</td><td>372 MB</td><td>640 MB</td></tr>
+<tr><td>the peak on Metal</td><td>380 MB</td><td>650 MB</td></tr>
+<tr><td>each new token on the processor</td><td>5.7 ms</td><td>10.1 ms</td></tr>
+</tbody></table></div>
+<p>These are medians of 3 runs of 40 greedy tokens. Both give the same text.</p>
+<h2 id="how-a-long-context-is-read">How a long context is read</h2>
+<p>A longer context is read in chunks. Each chunk attends to the KV cache filled so far and to itself. So its attention
+scores are a chunk by T in place of T by T. A chunk holds as many tokens as keep one head's scores within 16 MiB, at least
+256. A context of up to 2048 tokens is read in one.</p>
+<div class="table"><table>
+<thead><tr><th>Llama 3.2 1B, context</th><th>bf16</th><th>f32</th><th>frugl 0.4.0, all at once in f32</th></tr></thead>
+<tbody>
+<tr><td>256</td><td>2.34 GiB</td><td>4.64 GiB</td><td></td></tr>
+<tr><td>4096</td><td>3.58 GiB</td><td>5.88 GiB</td><td>9.03 GiB</td></tr>
+<tr><td>32768</td><td>6.31 GiB</td><td></td><td>264.05 GiB</td></tr>
+</tbody></table></div>
+<p><code>frugl sample</code> runs these models on their own, in the memory of this plan and a 64-byte header. It keeps no optimizer
+state. The weights move into that memory one tensor at a time, so they are held once.</p>
+<h2 id="what-q8-and-q4-store">What q8 and q4 store</h2>
+<ul>
+<li><strong>The codes.</strong> Each block of 32 values along the dim that a matmul (a matrix product) sums over gets one bf16 scale. A
+q8 value is a code from -127 to 127 times its scale. A q4 value is a code from -8 to 7 times its scale.</li>
+<li><strong>Which weights.</strong> Those of every matmul and the token embedding, which is also the output head in these models. Norm
+weights are small and stay bf16. Keeping the embedding at q8 under q4 brought Llama 3.2 1B only to a loss of 3.476, for
+131 MB more. So q4 takes it like the other weights.</li>
+<li><strong>How they are read.</strong> The matmuls read the codes as they are stored and widen each value where they read it. No weight
+is held in f32.</li>
+</ul>
+<p><strong>On an NVIDIA card</strong> the CUDA backend reads the codes as they are stored when it generates text, in matmuls with at most 8
+rows of output. A matmul of more rows, as when it reads a prompt, widens the weights a slice at a time for cuBLAS. The
+weights then become f16, which the tensor cores of the GPU multiply faster. So does the matmul's input, as in mixed
+precision. Each product is then off by up to 2^-12 of its size. f16 holds every q4 and bf16 weight but rounds a q8 one,
+which doubles that.</p>
+<p>While a run draws replies to train on, it keeps as many widened weights as fit in the memory of the training step. It uses
+them again for each token.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

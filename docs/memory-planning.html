@@ -1,0 +1,203 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from memory-planning.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan the GPU memory before you train an LLM | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/memory-planning.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/memory-planning.md">
+<meta name="description" content="See how much memory a training step takes before it runs and give it a budget. A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/memory-planning.html">
+<meta property="og:title" content="Plan the GPU memory before you train an LLM">
+<meta property="og:description" content="See how much memory a training step takes before it runs and give it a budget. A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Plan the memory before you train", "description": "See how much memory a training step takes before it runs and give it a budget. A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.", "url": "https://ambujone.github.io/frugl/memory-planning.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="plan-the-memory-before-you-train">Plan the memory before you train</h1>
+<p><a id="memory-planning"></a>
+<strong>A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.</strong> It needed more than 70 GiB before.
+frugl plans every buffer of a training step before the step runs, so you know the size before you start. Try it, with frugl
+0.5.17 or newer. You need no graphics card for it:</p>
+<p><a id="texts-of-80-pages"></a></p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3.5-4B --lora 16 --weights q4 --batch 1 --context 32768 -o long.frugl
+frugl plan long.frugl --backend cuda --budget 13GiB</code></pre>
+<p>The plan says what the step takes and what frugl did to make it fit. <a href="more-than-your-card-holds.html#texts-of-80-pages">Texts of 80
+pages</a> says how it works.</p>
+<div class="table"><table>
+<thead><tr><th>You want to</th><th>Go to</th></tr></thead>
+<tbody>
+<tr><td>know if a model fits, from its <code>config.json</code> with <code>frugl fit</code></td><td><a href="check-the-memory.html#will-training-fit">Will training fit?</a></td></tr>
+<tr><td>train or run a model that is larger than your card</td><td><a href="more-than-your-card-holds.html">More than your card holds</a></td></tr>
+<tr><td>see plans next to measured runs and PyTorch</td><td><a href="memory-measured.html">Memory, planned and measured</a></td></tr>
+<tr><td>know how the planner works</td><td><a href="how-the-planner-works.html">How the planner works</a></td></tr>
+</tbody></table></div>
+<p><a id="budgets"></a></p>
+<h2 id="give-the-step-a-budget">Give the step a budget</h2>
+<p>frugl refuses a training step that needs too much memory and names the line that makes it fit:</p>
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-demo-phone.svg">
+  <img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 380 MiB, 9 MiB over, and names the allow line that makes it fit. With that line it plans 372 MiB instead of 891 MiB. After a short fine-tune on 207 pirate chats, the model answers 'How do I save money?' with 'Save a few pounds a week, matey, and you'll be rich in no time.'">
+</picture>
+<p><em>A recording with training and compiling sped up. The question was picked from 10. (<a href="quick-start.html#the-recording-in-the-readme">What it shows</a>.)</em></p>
+<p>Write the budget in the train block, as in <code>budget 64 MiB;</code>. Or give <code>--budget SIZE</code> to <code>frugl plan</code>, <code>frugl build</code> or
+<code>frugl train</code>. It overrides the one in the program.</p>
+<p>Sizes here are planned memory: the params, the optimizer state and the temporary buffers of one training step. They do not
+count the rest of the process, such as the training data or the program itself.</p>
+<h2 id="make-it-smaller">Make it smaller</h2>
+<p>If the step does not fit, the compiler has four ways to make it smaller. It does the first two by itself:</p>
+<div class="table"><table>
+<thead><tr><th>What it does</th><th>Changes the result</th><th>GPT-2 124M at batch 4x64</th><th>at batch 16x256</th></tr></thead>
+<tbody>
+<tr><td>computes the LM head and the loss <a href="how-the-planner-works.html#logits-in-pieces">in pieces</a></td><td>no</td><td></td><td>the smallest plan is 501 MiB smaller</td></tr>
+<tr><td><a href="how-the-planner-works.html#recomputation">recomputes</a> activations in the backward pass</td><td>no on the CPU</td><td>fits in 1.57 GiB with 15% more FLOPs</td><td>1.99 GiB with 15% more</td></tr>
+<tr><td>stores activations <a href="how-the-planner-works.html#lower-precision-activations">in bf16 or f16</a></td><td>a little</td><td></td><td>1.90 GiB</td></tr>
+<tr><td>stores the optimizer state <a href="how-the-planner-works.html#int8-optimizer-state">in int8</a></td><td>a little</td><td>900 MiB</td><td>1.21 GiB with bf16 activations as well</td></tr>
+</tbody></table></div>
+<p>On the CPU a recomputed step gives the same losses and params bit for bit. On an NVIDIA GPU some LoRA losses can differ
+slightly.</p>
+<p>You allow the last two with a line in the train block:</p>
+<pre tabindex="0"><code>allow store bf16 for activations;
+allow store int8 for optimizer;</code></pre>
+<p>The compiler then uses them only when no plan with as little extra work fits.</p>
+<p>It tries its plans in order of extra work and picks the first one that fits. Lower precision can save work as well as
+memory: with bf16 allowed, GPT-2 at batch 16x256 fits a 4 GiB budget with 0.16% more work instead of 7%. If no plan fits, the
+compiler rejects the program with an itemised report of the smallest plan it found.</p>
+<p>A smaller budget takes more computing:</p>
+<picture>
+  <source media="all" srcset="img/memory-budget-dark.svg">
+  <img src="img/memory-budget-light.svg" width="830" alt="As the budget falls from 8.87 GiB to 3.08 GiB, the planned memory of a GPT-2 124M step follows it down and the extra FLOPs rise to 16.1%. Below 3.08 GiB the program is refused. With a budget of 3.1 GiB the measured peak is 3.13 GiB.">
+</picture>
+<p><em>GPT-2 124M at batch 16x256. The plans are from <code>frugl plan</code> at each budget. The measured peak is for the whole process on an Apple M4 CPU. In four runs with and without a budget frugl peaked at most 0.07 GiB above its plan. The chart is from before three changes: the gradient of the loss is now written over the logits, the steps of a gelu are no longer kept and a budget can cut the logits into pieces. The plan without a budget is now 6.28 GiB and the smallest one 1.99 GiB.</em></p>
+<p><a id="examples-with-frugl-plan"></a></p>
+<h2 id="read-the-report">Read the report</h2>
+<p><code>frugl plan</code> builds the training step of a program with its optimizer and prints what it takes. If the step needs
+recomputation to fit, it says what it recomputes and what that costs:</p>
+<pre tabindex="0"><code>frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
+persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
+transient planned    363.77 MiB  (381439232 bytes)
+total planned          1.75 GiB  (1875150080 bytes)
+...
+budget 1.75 GiB: fits, 3.72 MiB to spare
+recomputed in the backward pass: cheap ops in layers 0-7
+  552 values, 47.22 MFLOP more per step (+0.02%), 1.80 GiB planned without recomputation</code></pre>
+<div class="table"><table>
+<thead><tr><th>Line</th><th>What it says</th></tr></thead>
+<tbody>
+<tr><td><code>persistent</code></td><td>the params and the optimizer state, which stay for the whole run. It lists alignment padding too when the size of a buffer is not a multiple of 64 bytes</td></tr>
+<tr><td><code>transient planned</code></td><td>the arena for the temporary buffers of the step. Buffers that are never live together share memory. This and <code>persistent</code> are the size of the plan</td></tr>
+<tr><td><code>transient no reuse</code></td><td>the size of the temporary buffers if each had its own memory</td></tr>
+<tr><td><code>peak live</code></td><td>the most temporary memory in use at one time and the kernel where that happens. The arena cannot be smaller. It is a little larger when packing leaves gaps</td></tr>
+<tr><td><code>live at the peak</code></td><td>the largest buffers in use at that kernel. The lines add up to the peak</td></tr>
+</tbody></table></div>
+<p>A line of <code>live at the peak</code> gives the size, the graph node that the buffer holds (<code>n3672</code>), its type and number of elements.
+Then it says where the buffer comes from in the program: <code>bwd/forward</code> is the backward pass of <code>forward</code> and <code>l0</code> is layer 0.
+Last come the first and the last kernel that use it.</p>
+<p>The first line of a plan that fits counts the updates of params and optimizer state. An update written in place goes straight
+into its persistent buffer. The others go through a temporary buffer, which the plan counts.</p>
+<h2 id="when-it-does-not-fit">When it does not fit</h2>
+<p><code>plan</code> then fails with the smallest plan it found, what that plan recomputes and what is live at its peak:</p>
+<pre tabindex="0"><code>frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
+error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.57 GiB, over by 72.08 MiB
+  recomputing cheap ops outside the layers, every op in layers 0-11
+  computing the head and the loss in 2 pieces, with 24.56 MiB of logits at a time in place of 49.12 MiB
+  persistent           1.39 GiB  params 474.84 MiB, optimizer state 949.68 MiB
+  transient planned  183.57 MiB
+  peak live          183.57 MiB  at k389 (matmul f32[50304,768], bwd/forward)
+  live at the peak:
+    147.38 MiB  n3672 f32[38633472]  bwd/forward  live k389..k1789
+     24.56 MiB  n3667 f32[6438912]  bwd  live k387..k389
+    768.00 KiB  n2237 f32[196608]  fwd/forward  live k3..k1772
+...</code></pre>
+<p>This search has to rule out every plan. After 2 seconds frugl says on stderr that it is still searching.</p>
+<p>The report ends with <code>with</code> lines. Each says what an <code>allow</code> line that your train block does not have would give:</p>
+<pre tabindex="0"><code>  with `allow store bf16 for activations` the smallest plan is 1.57 GiB, still over by 67.58 MiB
+  with `allow store int8 for optimizer` it fits: 1.11 GiB, recomputing nothing</code></pre>
+<p>If none of them makes the step fit, the last line gives the smallest budget that fits the program as it is.</p>
+<p>Here int8 does it. With <code>allow store int8 for optimizer;</code> the state takes 241 MiB instead of 950 MiB and the step needs no
+recomputation down to 1.11 GiB. <a href="memory-measured.html#what-each-step-down-costs">What each step down costs</a> has more plans of
+GPT-2.</p>
+<p><a id="frozen-weights-in-host-memory"></a><a id="experts-in-host-memory"></a><a id="optimizer-states-in-host-memory"></a></p>
+<h2 id="train-or-run-more-than-your-card-holds">Train or run more than your card holds</h2>
+<p>Weights, experts and optimizer states can wait in the computer's memory. frugl does it by itself when no other plan fits:</p>
+<div class="table"><table>
+<thead><tr><th>Model</th><th>On the GPU</th><th>How</th></tr></thead>
+<tbody>
+<tr><td>a rank-16 LoRA of Qwen3-8B at batch 4x512</td><td>6.46 GiB</td><td><a href="more-than-your-card-holds.html#frozen-weights-in-host-memory">frozen weights wait</a></td></tr>
+<tr><td>Qwen4-35B-A3B with q4 weights of 18.37 GiB</td><td>13.00 GiB</td><td><a href="more-than-your-card-holds.html#experts-in-host-memory">experts wait</a></td></tr>
+<tr><td>all 4.1 billion weights of Dory 2.0 4B</td><td>14.49 GiB</td><td><a href="more-than-your-card-holds.html#optimizer-states-in-host-memory">optimizer states wait</a></td></tr>
+</tbody></table></div>
+<p><a id="measured-against-pytorch"></a><a id="does-int8-state-train-as-well"></a><a id="what-recomputation-costs-in-time"></a></p>
+<h2 id="compare-with-pytorch">Compare with PyTorch</h2>
+<p>frugl trains GPT-2 124M at batch 16x256 in 3.13 GiB, against 3.82 GiB for PyTorch tuned by hand. <a href="memory-measured.html#measured-against-pytorch">Memory, planned and
+measured</a> has the runs, the commands to repeat them and what the budget <a href="memory-measured.html#what-recomputation-costs-in-time">costs in
+time</a>. It also shows that <a href="memory-measured.html#does-int8-state-train-as-well">int8 state trains as
+well</a>.</p>
+<p><a id="packing-buffers"></a><a id="logits-in-pieces"></a><a id="recomputation"></a><a id="lower-precision-activations"></a><a id="int8-optimizer-state"></a><a id="prior-art"></a></p>
+<h2 id="questions">Questions</h2>
+<p><strong>How does it find the plan?</strong> <a href="how-the-planner-works.html">How the planner works</a> has
+<a href="how-the-planner-works.html#packing-buffers">packing</a>, the <a href="how-the-planner-works.html#logits-in-pieces">logits in pieces</a>, <a href="how-the-planner-works.html#recomputation">recomputation</a> and
+the <a href="how-the-planner-works.html#lower-precision-activations">formats</a>.</p>
+<p><strong>Why a language, when JAX also sees the whole step?</strong> A language is not the only way to plan memory. JAX can report what a
+compiled step needs. In a frugl program you also write the budget and which values may be stored in fewer bits. So the
+compiler can refuse a step and name the line that would make it fit.</p>
+<p><strong>Does PyTorch have a memory budget?</strong> Yes. torch.compile has one for activations (the intermediate values kept for computing
+gradients). It is a fraction from 0 (recompute as much as it can) to 1 (the default).</p>
+<p>frugl's budget is in bytes and also covers the params (the weights) and the optimizer state. You get a plan or a refusal
+before the run.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

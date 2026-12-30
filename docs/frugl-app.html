@@ -1,0 +1,157 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from frugl-app.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tune an LLM in your browser without code | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/frugl-app.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/frugl-app.md">
+<meta name="description" content="Drop in a spreadsheet, click a column and get a model that fills it in. You fine-tune an LLM without code and everything runs on your computer.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/frugl-app.html">
+<meta property="og:title" content="Fine-tune an LLM in your browser without code">
+<meta property="og:description" content="Drop in a spreadsheet, click a column and get a model that fills it in. You fine-tune an LLM without code and everything runs on your computer.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train in your browser with frugl app", "description": "Drop in a spreadsheet, click a column and get a model that fills it in. You fine-tune an LLM without code and everything runs on your computer.", "url": "https://ambujone.github.io/frugl/frugl-app.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="train-in-your-browser-with-frugl-app">Train in your browser with frugl app</h1>
+<p>You drop in a spreadsheet, click a column and get a model that fills it in.</p>
+<h2 id="training-in-the-browser">Training in the browser</h2>
+<pre tabindex="0"><code>frugl app</code></pre>
+<p>This opens a page at <code>http://127.0.0.1:8090</code> that trains a small chat model on
+your own examples. Everything runs on your computer. The page works while the
+command runs and Ctrl-C stops both.</p>
+<ol>
+<li><strong>Pick a model.</strong> Each one says whether a LoRA fine-tune fits in memory. The
+answer comes from the planner of <code>frugl fit</code>. If the weights do not fit in 16
+bits it tries 8 and then 4. Qwen3.5-0.8B stops at 8.
+You can also type a name or paste the link of a model on Hugging Face. Before
+its weights download the page says if it can train here. If not it says why:
+too large, a kind that frugl does not train, a license to accept, GGUF files
+or no chat format. A model you find this way should work but was not tested
+with the page.</li>
+<li><strong>Give it examples.</strong> Drop in your spreadsheet and click the column you want
+filled in, such as the category of each expense. It is an Excel file (.xlsx), a CSV
+or a TSV with as many columns as you like. The page shows the first rows and says
+what the model reads and what it fills in. Press Read on other columns to change
+what it reads. With several of them it reads each with its name. Titles above the
+names and empty rows are skipped. Rows that differ only in the other columns
+count once and the page says which. A JSONL file as in
+<a href="teach-your-data.html#fine-tuning-on-conversations">Fine-tuning on conversations</a> works too.
+One example in eight is kept aside as a test, at most 50.</li>
+<li><strong>Train.</strong> The page shows the loss and the time left. You can close it and come
+back. Stop asks whether to keep what the model learned until then.</li>
+<li><strong>See what changed.</strong> The model answers questions that were kept aside as it
+was before the training and as it is now. If the answers of your examples are
+a few short ones that come again and again, such as the kinds of a request,
+it gets all the questions and the page counts the right answers. A model with
+a recurrent state such as Qwen 3.5 gets the first 16 because it answers one
+after another. Right means the same text. Capitals and a period at the end do
+not count. Fewer than 10 questions give no score. For other answers the page
+shows the first 5 questions and the error before and after.</li>
+<li><strong>Use it.</strong> Type a new row and the model fills in its column, or talk to a model
+that learned from chats. The page starts <code>frugl serve</code> with
+the first message and stops it when you train again or end <code>frugl app</code>.
+Then save the model under a name you pick. The page shows its folder and the
+line for a terminal that talks to it.</li>
+</ol>
+<p>Two examples come with the page. One has requests to a home assistant to sort by
+kind and the other has chats with a pirate.</p>
+<p><strong>See which answers need a person to check.</strong> Give <code>frugl app</code> a finished table and those rows are
+at the top:</p>
+<pre tabindex="0"><code>frugl app SORTED.csv</code></pre>
+<p>It takes the table of <a href="did-it-learn.html#how-many-texts-can-it-answer-alone"><code>frugl score --sort</code></a> and each other CSV
+or Excel file with a column <code>goes to</code> that says <code>a person</code> in the rows to check and <code>nobody</code> in the others. A
+column <code>why</code> can give the reason. The page stays on your computer.</p>
+<p>Each run has its own folder in <code>~/frugl-runs</code> with the examples, the model it
+started from, what it learned (<code>learned.safetensors</code>) and all that the commands
+printed. <code>job.frugl</code> is the program that trained and <code>model.frugl</code> is the one for
+<code>frugl chat</code> and <code>frugl serve</code>. The learned file works only with the model next to
+it, so keep the folder together. <code>--dir</code> picks another folder.</p>
+<p>The folder of a run goes on in the terminal. The first line writes <a href="did-it-learn.html#did-it-learn">one page to show your
+boss</a> and the others make the next version from the same spreadsheet with new or
+corrected rows and say which mistakes it fixed, if the model reads one column:</p>
+<pre tabindex="0"><code>frugl score ~/frugl-runs/run-1 --page report.html
+frugl new mail.xlsx --job labels --last ~/frugl-runs/run-1 -o mail2
+frugl train mail2
+frugl score mail2 --last ~/frugl-runs/run-1</code></pre>
+<p>If you picked another model than the first one on the page, add <code>--model</code> with its id to the second
+line. If your columns have other names frugl prints that line with them.</p>
+<p>A model that you save goes to <code>~/frugl-runs/models/NAME</code>. This is what
+<code>frugl export --merge-lora --weights bf16</code> writes, so the folder has the whole
+model and works without the run. A name that is taken is refused and nothing is
+written over. If your examples share a system message it is in <code>system.txt</code> and
+the line for the terminal passes it on. On Windows the lines are for PowerShell.</p>
+<p><strong>Use it in Ollama</strong> writes a GGUF file and its Modelfile to
+<code>~/frugl-runs/models/NAME-ollama</code>, as
+<a href="export.html#use-your-model-in-ollama"><code>frugl export --gguf --modelfile</code></a> does. If Ollama runs
+on this computer it also gets the model under that name. Ollama keeps a copy of its
+own. If Ollama is missing or not running the page says so and shows the lines to run
+later. frugl does not install Ollama and sends the model nowhere. This works for Llama,
+Qwen2.5, Qwen3, Qwen3 MoE, Qwen 3.5 and Gemma 3 text models. For the others the page says
+before you train that they cannot go to Ollama.</p>
+<p>A run reads twice as many examples as it learns from, picked at random, in at
+least 60 and at most 1,500 steps of 4. <code>--steps</code> sets another number.</p>
+<p>A search sends only the words you type to Hugging Face. To use a model with a
+license accept it on the page of the model and start the app with
+<code>HF_TOKEN=YOUR_TOKEN frugl app</code>. In PowerShell that is
+<code>$env:HF_TOKEN = "YOUR_TOKEN"; frugl app</code>. The page never shows the token.
+<code>HF_ENDPOINT</code> picks another address for Hugging Face.</p>
+<p>The page trains on the CPU. Only programs on this computer
+can reach it and it refuses requests from other websites.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

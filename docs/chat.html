@@ -1,0 +1,228 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from chat.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat with an LLM in your terminal | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/chat.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/chat.md">
+<meta name="description" content="Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/chat.html">
+<meta property="og:title" content="Chat with an LLM in your terminal">
+<meta property="og:description" content="Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Chat with a model", "description": "Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.", "url": "https://ambujone.github.io/frugl/chat.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="chat-with-a-model">Chat with a model</h1>
+<p><strong>One line downloads a model and you talk to it in your terminal.</strong> Nothing that you write leaves your computer:</p>
+<pre tabindex="0"><code>frugl chat HuggingFaceTB/SmolLM2-135M-Instruct</code></pre>
+<p>The name is the model's id on Hugging Face. Type a message and press Enter. The reply appears as the model writes it.</p>
+<div class="table"><table>
+<thead><tr><th>Type</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>/reset</code></td><td>starts the conversation over</td></tr>
+<tr><td><code>/image other.jpg</code></td><td>shows a picture with your next message</td></tr>
+<tr><td><code>/help</code></td><td>shows the commands</td></tr>
+<tr><td><code>/exit</code> or Ctrl-D</td><td>ends the chat</td></tr>
+</tbody></table></div>
+<p><a id="chat"></a></p>
+<h2 id="pick-what-it-talks-to">Pick what it talks to</h2>
+<div class="table"><table>
+<thead><tr><th>You have</th><th>Write</th></tr></thead>
+<tbody>
+<tr><td>a model on Hugging Face</td><td><code>frugl chat HuggingFaceTB/SmolLM2-135M-Instruct</code></td></tr>
+<tr><td>a folder with the model</td><td><code>frugl chat gemma-3-270m-it</code></td></tr>
+<tr><td><a href="#an-adapter-that-you-trained-in-the-cloud">an adapter from PEFT or Unsloth</a></td><td><code>frugl chat my-adapter</code></td></tr>
+<tr><td>your own model from a file of questions</td><td><code>frugl chat mine.frugl --load mine.ck</code></td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>A folder</strong> needs the model's <code>config.json</code>, <code>model.safetensors</code>, <code>tokenizer.json</code> and <code>tokenizer_config.json</code>. It
+comes first when its name is spelled like an id.</li>
+<li><strong>Your own model from a <code>.txt</code> file of questions and answers</strong> needs no tokenizer. It answers each message on its own
+and does not read the ones before it. See <a href="https://github.com/ambujone/frugl/blob/main/docs/from-questions-to-chat.md">From a file of questions to a chat</a>.</li>
+<li><strong>A model that learned labels or fields</strong> also reads each message by itself.</li>
+</ul>
+<p>Run the commands with files of the repo in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<h2 id="set-how-it-answers">Set how it answers</h2>
+<div class="table"><table>
+<thead><tr><th>Option</th><th>What it does</th><th>Without it</th></tr></thead>
+<tbody>
+<tr><td><code>--system "Answer in one line."</code></td><td>replaces the system message of the model's template</td><td>the template's own</td></tr>
+<tr><td><code>--temperature 0</code></td><td>a lower number gives the likely words more often</td><td>0.2</td></tr>
+<tr><td><code>--tokens 100</code></td><td>cuts a reply after that many tokens</td><td>512</td></tr>
+<tr><td><code>--context 4096</code></td><td>how many tokens of the conversation the model reads</td><td>at most 1024</td></tr>
+</tbody></table></div>
+<p>A program reads its <code>T</code> in place of <code>--context</code>. When the conversation no longer fits, frugl leaves out the oldest
+exchanges and says so. The model keeps what it has read in a KV cache, so each turn reads only the new message.</p>
+<p>frugl writes your messages in the form that each model learned. <a href="chat-templates.html">Chat templates</a> lists the models it
+knows and what it does with thinking and tools.</p>
+<h2 id="ask-from-a-script">Ask from a script</h2>
+<p>frugl reads one message a line, so it also answers in a pipe:</p>
+<pre tabindex="0"><code>$ printf 'What is the capital of France?\nAnd of Italy?\n' | frugl chat HuggingFaceTB/SmolLM2-135M-Instruct --temperature 0
+The capital of France is Paris.
+The capital of Italy is Rome.</code></pre>
+<p>Put a text of several lines on one line first, such as a receipt. Otherwise each line is a message of its own: <code>tr '\n'
+' ' &lt; receipt.txt | frugl chat ...</code>. A line with <code>/reset</code> starts over before the next text.</p>
+<p>A message can get no answer, such as one that is too long for the model. It gets an empty line and the error names its
+line. The messages after it get their answers on their own lines. At the end <code>frugl chat</code> lists the lines with no answer
+and exits with an error.</p>
+<h2 id="download-a-large-model-in-4-bits">Download a large model in 4 bits</h2>
+<p>A model with 32 billion parameters takes 24 GB of disk in place of 66 GB if you round it to 4 bits while it downloads:</p>
+<pre tabindex="0"><code>frugl download revy1/CodeV-T1-32B-RL --weights q4</code></pre>
+<p>It prints the folder of the model. Give that folder to <code>frugl chat</code>, <code>serve</code> and <code>new</code> in place of the id. With
+<code>--weights q4</code> they compute the same bits as from the original files. They read less than a third of the bytes at each
+start. <code>--weights q8</code> keeps 8 bits. frugl rounds each file as soon as it is there and deletes the original before the next
+one.</p>
+<h2 id="get-a-model-that-asks-for-a-login">Get a model that asks for a login</h2>
+<p>Some models are gated, such as Llama 3.2. You need an access token:</p>
+<ol>
+<li>Accept the license on the model's page on Hugging Face.</li>
+<li>Create a token at <a href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</a>.</li>
+<li>Set <code>HF_TOKEN</code> to it. If you logged in with <code>hf auth login</code>, frugl uses that token.</li>
+</ol>
+<p><a id="an-adapter-that-you-trained-in-the-cloud"></a></p>
+<h2 id="use-an-adapter-that-you-trained-in-the-cloud">Use an adapter that you trained in the cloud</h2>
+<p>PEFT and Unsloth save a LoRA adapter as a folder with <code>adapter_model.safetensors</code> and <code>adapter_config.json</code>. Give frugl
+the folder:</p>
+<pre tabindex="0"><code>echo "What is the capital of France?" | frugl chat my-adapter
+frugl serve my-adapter</code></pre>
+<p>frugl reads the base model, the rank, the scale and the layers from <code>adapter_config.json</code>. The base model downloads the
+first time. If the folder has a <code>tokenizer.json</code>, frugl uses that tokenizer and its chat template.</p>
+<h3 id="train-it-further">Train it further</h3>
+<p>Put <code>train.jsonl</code> and <code>val.jsonl</code> with your conversations <a href="teach-your-data.html#fine-tuning-on-conversations">next to the
+program</a> that this writes:</p>
+<pre tabindex="0"><code>frugl new my-adapter --chat -o my.frugl</code></pre>
+<p>It prints the command that trains, with the paths of the adapter and the tokenizer. Save to a folder of its own. The
+result is an adapter again, which frugl and PEFT both load:</p>
+<pre tabindex="0"><code>frugl train my.frugl --load my-adapter/adapter_model.safetensors --tokenizer ~/.cache/frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct/tokenizer.json --save better/adapter_model.safetensors
+frugl chat better</code></pre>
+<h3 id="which-adapters-work">Which adapters work</h3>
+<p>LoRA and rsLoRA on the attention, the MLP and the LM head of these models work:</p>
+<ul>
+<li>the Llama, Qwen, Mistral, Granite, SmolLM3 and OLMo 2 models that <code>frugl new</code> writes</li>
+<li><a href="run-gemma-llama-and-more.html#nemotron-3-and-cascade-3">Nemotron 3</a></li>
+</ul>
+<p>frugl runs an adapter exactly or stops with the reason, such as DoRA or a trained embedding. Merge such an adapter with the
+tool that trained it, such as PEFT's <code>merge_and_unload()</code>. Save the model with its tokenizer and give frugl that folder.
+If the config names no base model or one ending in <code>-bnb-4bit</code>, the error says what to write in its place.</p>
+<p><a id="questions-about-a-picture"></a></p>
+<h2 id="ask-about-a-picture">Ask about a picture</h2>
+<p>Qwen 3.5 models also read pictures. <code>--image</code> shows one with your first message:</p>
+<pre tabindex="0"><code>frugl chat Qwen/Qwen3.5-0.8B --image photo.jpg</code></pre>
+<p>Then ask more about the same picture. <code>/image other.jpg</code> shows another one. On most terminals you can drop the file on
+the window after <code>/image</code>. Give <code>--image</code> several times to ask about several pictures at once.</p>
+<p><strong>Your file</strong> is a JPEG or a PNG of up to 50 million pixels. frugl turns a phone photo the right way up as the file says.
+It cannot read HEIC, WebP or GIF and says so. Save such a picture as a JPEG first. An iPhone saves HEIC files unless you
+choose Most Compatible in Settings under Camera, Formats.</p>
+<p><strong>Small print</strong> needs more tokens. A picture takes one token for every 32 x 32 pixels and at most 1,024 tokens, which is
+about a million pixels. frugl makes a larger one smaller and says so. <code>--image-tokens N</code> sets another limit, up to 16,384.
+A higher one takes longer, since the model looks at the whole picture before its first word.</p>
+<p><strong>A long chat</strong> leaves out its oldest exchanges with their pictures. With <code>--image</code> the context is 4 times the limit of
+tokens unless you set <code>--context</code>.</p>
+<p><strong>The models.</strong> Only Qwen3.5-0.8B <a href="run-qwen.html#pictures-with-qwen-35">was checked</a>. The larger ones and Qwen3.8-27B have a
+part that reads pictures too, so frugl also takes pictures for them. Other models refuse a picture. The part runs with the
+C, Metal and CUDA backends and the interpreter refuses pictures. It is in memory only while it reads one. Its weights are
+in bf16 with every <code>--weights</code>.</p>
+<p><strong>The colours.</strong> Like transformers frugl leaves out transparency: a transparent pixel shows the colour it has without it,
+which can be black. A PNG with 16 bits a sample keeps the high byte of each. Pillow does the same but for grey, where it
+gives white for every value above 255.</p>
+<p><a id="many-replies-to-a-file-of-prompts"></a></p>
+<h2 id="get-many-replies-to-a-file-of-prompts">Get many replies to a file of prompts</h2>
+<p><code>frugl sample --prompts</code> draws several replies to each prompt of a file. A checker can then score your model before and
+after a fine-tune. Each line of <code>prompts.jsonl</code> holds a <code>prompt</code> or <code>messages</code> that end with a user message, and maybe an
+<code>id</code>:</p>
+<pre tabindex="0"><code>{"id": "dog", "prompt": "How many legs does a dog have?"}
+{"id": "uk", "messages": [{"role": "system", "content": "Answer in one line."}, {"role": "user", "content": "What is the capital of England?"}]}</code></pre>
+<p>This takes the checkpoint that <a href="teach-your-data.html#fine-tuning-on-conversations">Fine-tuning on conversations</a> trains:</p>
+<pre tabindex="0"><code>frugl sample examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json --prompts prompts.jsonl --samples 8 --temperature 1 --tokens 100 -o replies.jsonl</code></pre>
+<p>You get one JSON line for each reply, in order:</p>
+<pre tabindex="0"><code>{"line":1,"id":"dog","try":0,"seed":0,"end":"stop","text":"...","tokens":[...]}</code></pre>
+<div class="table"><table>
+<thead><tr><th>Field</th><th>What it says</th></tr></thead>
+<tbody>
+<tr><td><code>line</code></td><td>the line of the prompt in the file</td></tr>
+<tr><td><code>try</code></td><td>which reply to the prompt it is, from 0</td></tr>
+<tr><td><code>seed</code></td><td>reply <code>k</code> of the whole file draws with seed <code>--seed + k</code>, so the same seed gives the same replies</td></tr>
+<tr><td><code>end</code></td><td><code>stop</code> if the reply ended by itself, <code>length</code> if it reached <code>--tokens</code> or the end of the context</td></tr>
+<tr><td><code>text</code>, <code>tokens</code></td><td>the reply, without the token that ends a message</td></tr>
+</tbody></table></div>
+<ul>
+<li><strong>You can stop it.</strong> frugl draws up to 16 replies at a time and writes them as soon as they are done. stderr says how
+many are done.</li>
+<li><strong>Cut replies</strong> are counted at the end on stderr.</li>
+<li><strong>A prompt that is too long</strong> to leave room for a reply is an error before the first one is asked. The error names its
+line.</li>
+<li><strong>Your model learned with an instruction?</strong> If the folder that <code>frugl new --job</code> wrote has a <code>system.txt</code>, add <code>--system
+"$(cat tickets/system.txt)"</code>. It goes to every prompt that has no system message, so the lines need only <code>{"prompt":
+"..."}</code>.</li>
+</ul>
+<h2 id="where-the-files-go">Where the files go</h2>
+<ul>
+<li><strong>The folder.</strong> frugl downloads with <code>curl</code> to <code>~/.cache/frugl/hf/HuggingFaceTB/SmolLM2-135M-Instruct</code>, or under
+<code>$XDG_CACHE_HOME/frugl/hf</code> if that is set. Later runs read the files there without asking Hugging Face.</li>
+<li><strong>A copy that you have.</strong> <code>hf download</code> or transformers may have put the whole model in <code>~/.cache/huggingface/hub</code>, or
+where <code>HF_HOME</code> or <code>HF_HUB_CACHE</code> says. Then frugl uses that copy.</li>
+<li><strong>A download that stops.</strong> Run the same command again and it picks up where it stopped.</li>
+<li><strong>The size.</strong> Before the weights frugl downloads the config and the tokenizer. It checks that it can run the model and
+knows its chat template. It says how large the weights are and if the model is larger than your memory, so you can stop
+there. <code>frugl serve</code> checks that the model fits.</li>
+<li><strong>The check.</strong> frugl compares the weights with the SHA-256 that Hugging Face lists for them.</li>
+<li><strong>A mirror of Hugging Face.</strong> Set <code>HF_ENDPOINT</code> to it.</li>
+</ul>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

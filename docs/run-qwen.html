@@ -1,0 +1,262 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from run-qwen.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run and fine-tune Qwen3, Qwen 3.5 and Qwen4 | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/run-qwen.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/run-qwen.md">
+<meta name="description" content="Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/run-qwen.html">
+<meta property="og:title" content="Run and fine-tune Qwen3, Qwen 3.5 and Qwen4">
+<meta property="og:description" content="Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Run and fine-tune Qwen and other mixtures of experts", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="run-and-fine-tune-qwen-and-other-mixtures-of-experts">Run and fine-tune Qwen and other mixtures of experts</h1>
+<p>You get the command and the memory for each Qwen model.</p>
+<h2 id="qwen25-05b-from-hugging-face">Qwen2.5-0.5B from Hugging Face</h2>
+<p><a href="https://huggingface.co/Qwen/Qwen2.5-0.5B">Qwen2.5-0.5B</a> has 494,032,768 params and is a download of
+988 MB. <a href="use-a-model-from-hugging-face.html#write-with-a-base-model-and-teach-it-your-text">Write with it or teach it your text</a>
+with <code>Qwen/Qwen2.5-0.5B</code> as the id. See what a full fine-tune takes:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen2.5-0.5B -o qwen2.5.frugl
+frugl plan qwen2.5.frugl</code></pre>
+<p>The step of 4 rows of 128 tokens plans 7.55 GiB. A run of 50 steps fitted in 4.5 GiB with <a href="https://github.com/ambujone/frugl/blob/main/crates/frugl-train/tests/models/qwen2.5.frugl">a program written by
+hand</a> that has its <code>allow</code> line on. The sizes 0.5B and 3B were run, with a context of 128 tokens. Qwen2.5-7B was not.</p>
+<h2 id="qwen3-06b-from-hugging-face">Qwen3-0.6B from Hugging Face</h2>
+<p><a href="https://huggingface.co/Qwen/Qwen3-0.6B">Qwen3-0.6B</a> has 596,049,920 params. Talk to it. The weights are 1.5 GB:</p>
+<pre tabindex="0"><code>frugl chat Qwen/Qwen3-0.6B</code></pre>
+<p>See what a full fine-tune takes:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-0.6B -o qwen3-0.6b.frugl
+frugl plan qwen3-0.6b.frugl</code></pre>
+<p>The step of 4 x 128 tokens plans 9.02 GiB. With the <code>allow</code> line on, a run of 50 steps fitted in a plan of
+4.5 GiB. The process peaked at 6.36 GB.</p>
+<p>Keep <code>generation_config.json</code> next to <code>tokenizer.json</code>. It names the token that ends a reply. Without it
+frugl stops only at <code>&lt;|endoftext|&gt;</code>.</p>
+<p>The same way plans the larger Qwen3 models. These are plans for one row and not runs:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>context</th><th>as written</th><th>smallest in f32</th><th>with bf16 and int8</th></tr></thead>
+<tbody>
+<tr><td>Qwen3-1.7B</td><td>512</td><td>23.37 GiB</td><td>20.65 GiB</td><td>11.03 GiB</td></tr>
+<tr><td>Qwen3-1.7B</td><td>2048</td><td>37.58 GiB</td><td>21.48 GiB</td><td>11.71 GiB</td></tr>
+<tr><td>Qwen3-4B</td><td>512</td><td>52.27 GiB</td><td>46.84 GiB</td><td>24.39 GiB</td></tr>
+<tr><td>Qwen3-4B</td><td>2048</td><td>83.36 GiB</td><td>48.28 GiB</td><td>25.58 GiB</td></tr>
+</tbody></table></div>
+<h2 id="mixture-of-experts-models">Mixture-of-experts models</h2>
+<p><strong>You run a model with 30 billion params on one 24 GB GPU.</strong> A mixture of experts has many small networks,
+the experts, in each layer. A token goes through a few of them, here 8 of 128:</p>
+<pre tabindex="0"><code>frugl serve Qwen/Qwen3-30B-A3B --backend cuda --weights q4 --context 4096</code></pre>
+<p>The plan is 17.40 GiB. On an NVIDIA L4 it took 17,643 MiB of GPU memory and wrote 76.5 tokens per second.
+The weights are a download of 61 GB. The start took 203 seconds, most of it reading and packing them. On a smaller GPU
+the experts wait in the <a href="more-than-your-card-holds.html#experts-in-host-memory">computer's memory</a>.</p>
+<p><code>frugl new</code> takes <code>Qwen3MoeForCausalLM</code> models and <code>Qwen2MoeForCausalLM</code> models such as
+<a href="https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B">Qwen1.5-MoE-A2.7B</a>, which also have an expert that every
+token goes through. They run on the CPU and on CUDA. On Metal the experts run on the CPU. A context longer
+than 4096 tokens was not tried.</p>
+<h3 id="lora-on-the-attention">LoRA on the attention</h3>
+<p>Start with this default. <code>frugl new --lora</code> adapts the attention of a mixture and leaves the experts as
+they are:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-30B-A3B --lora 16 --weights q4 -o moe.frugl
+frugl plan moe.frugl --budget 21.5GiB</code></pre>
+<p>A step of 4 x 128 tokens plans 21.95 GiB without a budget and 16.92 GiB with <code>--budget 17GiB</code>. On an NVIDIA
+A10 with 24 GB 30 steps took the loss on held-out conversations from 2.506 to 1.537 in 22,363 MiB. A step
+took 4.94 seconds. The saved LoRA has 53.5 MB. <code>--merge-lora</code> on this model was not tried.</p>
+<h3 id="lora-on-the-experts">LoRA on the experts</h3>
+<p>LoRA on the experts too gave little more in the one test so far and a step took 1.4 times as long. The test
+trained wikimind-moe-3B-A0.9B in q4 on one T4 for 513 steps of 8 rows, one run each, to sort questions into
+77 kinds:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>Right of 500 test questions</th><th>Time of a step</th></tr></thead>
+<tbody>
+<tr><td>Before training</td><td>0</td><td></td></tr>
+<tr><td>Rank 16 on the attention</td><td>392</td><td>323 ms</td></tr>
+<tr><td>Rank 4 on the attention and every expert</td><td>401</td><td>467 ms</td></tr>
+</tbody></table></div>
+<p>To try it on your data:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-30B-A3B --lora 4 --lora-targets all --weights q4 --batch 1 --context 1024 -o experts.frugl
+frugl plan experts.frugl --backend cuda --budget 21.5GiB</code></pre>
+<p><code>--lora-targets all</code> gives each expert of a Qwen3Moe or Qwen2Moe model a LoRA of its own, next to the one
+on the attention. <code>--lora-targets gate,up,down</code> adapts only the experts. <code>frugl export --merge-lora</code> adds
+them to the weights.</p>
+<h3 id="training-the-experts">Training the experts</h3>
+<p>Training the experts themselves takes far more memory than LoRA. These are the plans for Qwen3-30B-A3B
+with 4 rows of 128 tokens, AdamW and no budget:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>Params</th><th>Optimizer state</th><th>Activations and gradients</th><th>Total</th></tr></thead>
+<tbody>
+<tr><td>LoRA of rank 16, q4 weights</td><td>16.04 GiB</td><td>0.10 GiB</td><td>5.80 GiB</td><td>21.95 GiB</td></tr>
+<tr><td>LoRA of rank 16, bf16 weights</td><td>56.92 GiB</td><td>0.10 GiB</td><td>5.80 GiB</td><td>62.82 GiB</td></tr>
+<tr><td>Every param</td><td>113.74 GiB</td><td>227.48 GiB</td><td>30.98 GiB</td><td>372.20 GiB</td></tr>
+</tbody></table></div>
+<p>The backward pass makes one gradient matrix for each token and each expert that it picked, so the memory
+grows with the rows and the tokens. A small mixture of your own can need much more than its params suggest.
+Run <code>frugl plan</code> before you train one.</p>
+<h2 id="qwen-35">Qwen 3.5</h2>
+<p><strong>You fine-tune the 4B in 5 GiB on a 16 GB GPU and the 0.8B also reads pictures.</strong> Talk to one or write its program:</p>
+<pre tabindex="0"><code>frugl chat Qwen/Qwen3.5-0.8B
+frugl new Qwen/Qwen3.5-0.8B --lora 16 --chat --batch 1 --context 1024 -o qwen3.5.frugl</code></pre>
+<p>frugl takes the 0.8B, 2B, 4B and 9B and <a href="#qwen38-27b">Qwen3.8-27B</a>. Three of four layers have a Gated
+DeltaNet in place of attention. Its memory does not grow with the context. The <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#recurrences-with-decay_mul-and-decay_solve">language
+reference</a> shows how to write one.</p>
+<p><strong>Use bf16 or q8 for the 0.8B.</strong> With q4 weights it made up the weather in a test where it should have called a tool.</p>
+<p>On a Tesla T4 a LoRA of the 0.8B on the chats of the <a href="https://github.com/ambujone/frugl/tree/main/examples/support">support</a> example took the
+validation loss from 2.44 to 1.33 in 300 steps of 2 x 512 tokens. The most GPU memory in use was 9,799 MiB.</p>
+<p>LoRA of rank 16 on databricks-dolly-15k, 40 steps of 1 x 1,024 tokens on a Tesla T4 with 16 GB. The 9B ran on
+an NVIDIA A10G with 24 GB:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>weights</th><th><code>--budget</code></th><th>most GPU memory in use</th><th>loss on held-out chats</th></tr></thead>
+<tbody>
+<tr><td>Qwen3.5-2B</td><td>bf16</td><td>7GiB</td><td>7,298 MiB</td><td>1.56 to 1.06</td></tr>
+<tr><td>Qwen3.5-4B</td><td>bf16</td><td>13GiB</td><td>13,247 MiB</td><td>1.46 to 0.93</td></tr>
+<tr><td>Qwen3.5-4B</td><td>q4</td><td>5GiB</td><td>5,244 MiB</td><td>1.47 to 1.02</td></tr>
+<tr><td>Qwen3.5-9B</td><td>q4</td><td>9GiB</td><td>9,451 MiB</td><td>1.47 to 0.97</td></tr>
+</tbody></table></div>
+<p>Give the budget. Without one the first three steps plan 8.26, 15.64 and 10.01 GiB. The LoRA of the 4B is a
+file of 112 MB, which <code>frugl serve --load</code> and PEFT read.</p>
+<p>What does not work yet: GGUF export, pictures in <code>frugl sample</code> and <code>frugl app</code> and videos. Each turn of a chat reads the
+whole conversation again. On Metal only a small random model was run.</p>
+<h3 id="pictures-with-qwen-35">Pictures with Qwen 3.5</h3>
+<p><a href="chat.html#questions-about-a-picture">Show it a picture</a> with <code>frugl chat --image</code> or <code>frugl serve</code>:</p>
+<pre tabindex="0"><code>frugl chat Qwen/Qwen3.5-0.8B --image photo.jpg</code></pre>
+<p>It reads JPEG and PNG files with frugl's own code. With f32 and bf16 weights every reply to a question about
+one picture was the one of transformers. With q8 and q4 the words were different and the animal, the numbers of a bar
+chart and the text of a sign were still right. Pictures with the larger models were not tried.</p>
+<h3 id="qwen38-27b">Qwen3.8-27B</h3>
+<p><strong>You fine-tune 27 billion params on one 24 GB GPU.</strong> The <code>qwen3.8</code> directory holds the files of
+<a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8-27B</a> and your conversations:</p>
+<pre tabindex="0"><code>frugl new qwen3.8/config.json --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen3.8/tune.frugl
+frugl train qwen3.8/tune.frugl --backend cuda --budget 20GiB --tokenizer qwen3.8/tokenizer.json --steps 40 --save lora/adapter_model.safetensors
+frugl serve qwen3.8/tune.frugl --load lora/adapter_model.safetensors --tokenizer qwen3.8/tokenizer.json --backend cuda --weights q4</code></pre>
+<p>On an NVIDIA A10 this took 20,720 MiB of GPU memory and 16.5 GiB of the computer's memory. In 40 steps on
+databricks-dolly-15k with <code>lr = 2e-4</code> the loss on held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. With q8
+weights <code>--budget 10GiB</code> plans 10.44 GiB, with 21.18 GiB of the weights in the computer's memory.</p>
+<h3 id="qwen-35-with-a-mixture-of-experts">Qwen 3.5 with a mixture of experts</h3>
+<p><a href="https://huggingface.co/Qwen/Qwen3.5-35B-A3B">Qwen3.5-35B-A3B</a> and Qwen3.6-35B-A3B have 256 experts in each
+layer and a token goes through 8 of them. See what a LoRA step takes:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3.5-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o moe35.frugl
+frugl plan moe35.frugl --backend cuda</code></pre>
+<p>LoRA adapts the attention and the Gated DeltaNets. The experts stay frozen, so <code>--lora-targets</code> refuses
+<code>gate</code>, <code>up</code>, <code>down</code> and <code>all</code>. The design was checked on a small random model. The published weights were
+not run. frugl shows these models no pictures.</p>
+<h3 id="qwen4-35b-a3b">Qwen4-35B-A3B</h3>
+<p>Talk to 35 billion params on one 16 GB GPU. On a Tesla T4
+<a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a> wrote 36 tokens a
+second and 3.2 on the CPU next to it
+(<a href="https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass">the test</a>):</p>
+<pre tabindex="0"><code>frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 1024</code></pre>
+<p>The computer needs about 20 GB of free memory for it.</p>
+<p>Give it room for long documents with a larger <code>--context</code>. 32,768 tokens plan
+13.00 GiB too:</p>
+<pre tabindex="0"><code>frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --context 32768</code></pre>
+<p>On a T4 the answer to a first prompt of 13,563 tokens began after 95 s. The next
+request of that conversation had 325 new tokens and began after 3.7 s.</p>
+<p>On a computer with enough memory for all of it, chat with it or serve it:</p>
+<pre tabindex="0"><code>frugl chat Qwen/Qwen4-35B-A3B --weights q4
+frugl serve Qwen/Qwen4-35B-A3B --weights q4</code></pre>
+<p>With q4 weights the plan for a conversation of 2,051 tokens is 18.92 GiB. The model also looks up the last
+two and three tokens in a table of 20 billion values. The table stays in the model's files and takes no GPU
+memory.</p>
+<p>To fine-tune it put the model's files and your conversations in the directory <code>qwen4</code>. <code>tokenizer.json</code> and
+<code>chat_template.jinja</code> are in the <code>tokenizer-compat</code> directory of the repository. Put both next to
+<code>config.json</code>:</p>
+<pre tabindex="0"><code>frugl new qwen4/config.json --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4/tune.frugl
+frugl plan qwen4/tune.frugl --backend cuda --budget 21GiB
+frugl train qwen4/tune.frugl --backend cuda --budget 21GiB --tokenizer qwen4/tokenizer.json --save lora.safetensors
+frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer.json --backend cuda --weights q4</code></pre>
+<p>To answer on a GPU with 16 GB add <code>--budget 13GiB</code> to the last command. The computer then needs about 20 GB of
+free memory. <a href="more-than-your-card-holds.html#experts-in-host-memory">Experts in host memory</a> says how it works.</p>
+<p>One 16 GB GPU also trains it with 512 tokens a step, in a plan of 13.49 GiB. 11.25 GiB of the weights wait in the
+memory of the computer. The FP8 files are a download of 60 GB in place of 114 GB:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen4-35B-A3B-FP8 --lora 16 --chat --weights q4 --batch 1 --context 512 -o tune.frugl
+frugl plan tune.frugl --backend cuda --budget 13GiB</code></pre>
+<p><a href="https://github.com/ambujone/frugl/blob/main/examples/qwen4/one_t4.py">examples/qwen4</a> has a script for one T4 of a free Kaggle machine. It plans,
+downloads the model, trains it and scores it on requests that it has not seen. A step of 512 tokens takes
+5.5 seconds there and 13.45 GiB of the GPU.</p>
+<h3 id="inkling-2-mini">Inkling-2-Mini</h3>
+<p><strong>You fine-tune 26 billion params in 10.12 GiB of GPU memory</strong>, by the plan for 512 tokens. The <code>inkling2</code> directory holds the
+<code>config.json</code> of <a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Inkling-2-Mini</a>:</p>
+<pre tabindex="0"><code>frugl new inkling2/config.json --lora 8 --chat --weights q4 --batch 1 --context 512 -o inkling2/tune.frugl
+frugl plan inkling2/tune.frugl --backend cuda --budget 9.79GiB</code></pre>
+<p>The plan keeps 6.41 GiB of the experts in the memory of the computer. <code>--chat</code> teaches it conversations in
+the model's own chat format with thinking off, also with tools.</p>
+<h3 id="zaya15">ZAYA1.5</h3>
+<p>Teach <a href="https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion">ZAYA1.5-8B-Diffusion</a>, which has 8.8
+billion params, your conversations with LoRA. On a Tesla T4 a step on one conversation of up to 1,024 tokens took 3.0 seconds and at most
+6.2 GiB of its memory, with q4 weights. After ten steps the loss on 4 conversations that it had not
+seen went from 5.49 to 2.07. The plan is 6.88 GiB with what CUDA takes. See the plan for your card
+before the download of 17.7 GB:</p>
+<pre tabindex="0"><code>frugl new Zyphra/ZAYA1.5-8B-Diffusion --lora 16 --chat --weights q4 --batch 1 --context 1024 -o zaya.frugl
+frugl plan zaya.frugl --backend cuda --budget 6.5GiB</code></pre>
+<p>LoRA adapts q, k, v and o, which are 8,192,000 params at rank 16. The model makes half of
+each value from the token before, so v stands for two layers, <code>v_proj_current</code> and
+<code>v_proj_delayed</code>. PEFT loads the adapter that frugl saves and frugl trains one from PEFT further.
+The small router that picks the expert of each token stays in bf16.</p>
+<p><code>--chat</code> teaches it conversations in its own chat format with thinking off. Thoughts between
+<code>&lt;think&gt;</code> and <code>&lt;/think&gt;</code> in a reply are kept and learned. frugl writes one token after the
+other, which gives the text of the model without its draft heads.</p>
+<h2 id="qwen-vl">Qwen VL</h2>
+<p>The text models of Qwen2-VL, Qwen2.5-VL and Qwen3-VL are a Qwen2 and a
+Qwen3. frugl chats with them and fine-tunes them on text:</p>
+<pre tabindex="0"><code>frugl chat Qwen/Qwen3-VL-2B-Instruct
+frugl new Qwen/Qwen3-VL-2B-Instruct --chat --lora 16 --context 512 -o vl.frugl
+frugl plan vl.frugl --budget 12GiB</code></pre>
+<p>The <a href="lora.html#lora">adapter</a> goes on the whole model on Hugging Face, which still
+reads images with it. <code>frugl export</code> writes the text model alone, as a
+<code>Qwen2ForCausalLM</code> or a <code>Qwen3ForCausalLM</code>.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

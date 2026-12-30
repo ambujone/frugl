@@ -1,0 +1,213 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from train-on-numbers.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train a model on a CSV table of numbers | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/train-on-numbers.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/train-on-numbers.md">
+<meta name="description" content="Train a model on columns of numbers that guesses a number or a class. Go from a CSV table to a model on your own computer, with a wine example to copy.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/train-on-numbers.html">
+<meta property="og:title" content="Train a model on a CSV table of numbers">
+<meta property="og:description" content="Train a model on columns of numbers that guesses a number or a class. Go from a CSV table to a model on your own computer, with a wine example to copy.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train on columns of numbers", "description": "Train a model on columns of numbers that guesses a number or a class. Go from a CSV table to a model on your own computer, with a wine example to copy.", "url": "https://ambujone.github.io/frugl/train-on-numbers.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="train-on-columns-of-numbers">Train on columns of numbers</h1>
+<p>You train a model that guesses a number or a class from a table.
+Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<h2 id="your-own-columns">Your own columns</h2>
+<p>A model can train on numbers of any shape. The wine example guesses the grade
+that tasters gave a wine from twelve numbers about it:</p>
+<pre tabindex="0"><code>pip install numpy safetensors
+python3 examples/wine/wine.py
+frugl train examples/wine/wine.frugl --save wine.ck
+frugl export examples/wine/wine.frugl --load wine.ck -o wine.safetensors</code></pre>
+<p>On Ubuntu and Debian run this once before <code>pip</code>. The last line is for each new
+terminal:</p>
+<pre tabindex="0"><code>sudo apt install python3-venv
+python3 -m venv ~/.frugl-py
+. ~/.frugl-py/bin/activate</code></pre>
+<p><code>wine.py</code> downloads the wines and writes two arrays to a file, <code>x</code> and <code>y</code>. The
+program names them in its <code>batch</code> clause:</p>
+<pre tabindex="0"><code>  data      train = columns("train.safetensors"), test = columns("test.safetensors");
+  batch     x: f32[B, F], y: f32[B];
+  loss      mean((forward(model, batch.x) - batch.y) ** 2);</code></pre>
+<p><code>val</code> in what <code>frugl train</code> prints is the loss on the test wines. <code>frugl export</code>
+writes the trained params by name for PyTorch or NumPy.</p>
+<p><code>frugl predict</code> gives the grade of each wine in a file. The file needs only <code>x</code>:</p>
+<pre tabindex="0"><code>frugl predict examples/wine/wine.frugl --load wine.ck examples/wine/test.safetensors -o grades.safetensors</code></pre>
+<p>In Python <code>load_file("grades.safetensors")["predicted"]</code> is then an array with a grade
+for each row. <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#data-in-columns">Data in columns</a> says what counts as the
+prediction.</p>
+<p>Other tasks need other columns and another loss. <code>B</code> is the batch, <code>T</code> the tokens
+of a text, <code>F</code> the features, <code>K</code> the classes, <code>W</code> the steps of the past and <code>H</code>
+those to guess. <code>z</code> is what your model gives for the batch, such as
+<code>forward(model, batch.x)</code>:</p>
+<div class="table"><table>
+<thead><tr><th>Task</th><th><code>batch</code></th><th><code>loss</code></th></tr></thead>
+<tbody>
+<tr><td>Sort texts into classes</td><td><code>text: i32[B, T], label: i32[B]</code></td><td><code>mean(cross_entropy(z, batch.label))</code></td></tr>
+<tr><td>Guess a number from a table</td><td><code>x: f32[B, F], y: f32[B]</code></td><td><code>mean((z - batch.y) ** 2)</code></td></tr>
+<tr><td>Classes with a weight for each row</td><td><code>x: f32[B, F], label: i32[B], weight: f32[B]</code></td><td><code>sum(cross_entropy(z, batch.label) * batch.weight) / max(sum(batch.weight), 1e-6)</code></td></tr>
+<tr><td>Several labels for each row</td><td><code>text: i32[B, T], tags: f32[B, K]</code></td><td><code>mean(max(z, 0.0) - z * batch.tags + log(1.0 + exp(-abs(z))))</code></td></tr>
+<tr><td>How alike two texts are</td><td><code>left: i32[B, T], right: i32[B, T], score: f32[B]</code></td><td><code>mean((z - batch.score) ** 2)</code> with <code>z</code> the product of two unit vectors</td></tr>
+<tr><td>Find the text that fits a question</td><td><code>query: i32[B, T], doc: i32[B, T]</code></td><td><code>mean(cross_entropy(q @ d.T * 20.0, arange(B) as i32))</code> with unit vectors <code>q</code> and <code>d</code></td></tr>
+<tr><td>Reward model</td><td><code>chosen: i32[B, T], rejected: i32[B, T]</code></td><td><code>mean(log(1.0 + exp(bad - good)))</code> with a number for each reply</td></tr>
+<tr><td>Learn from the logits of a larger model</td><td><code>x: f32[B, F], teacher: f32[B, K]</code></td><td><code>mean(sum(p * (log(p + 1e-9) - log(softmax(z) + 1e-9)), 1))</code> with <code>p = softmax(batch.teacher)</code></td></tr>
+<tr><td>Time series</td><td><code>past: f32[B, W], next: f32[B, H]</code></td><td><code>mean((z - batch.next) ** 2)</code></td></tr>
+<tr><td>Ratings of users for items</td><td><code>user: i32[B], item: i32[B], rating: f32[B]</code></td><td><code>mean((z - batch.rating) ** 2)</code> with <code>z</code> from two tables, <code>m.users[user]</code> and <code>m.items[item]</code></td></tr>
+</tbody></table></div>
+<p>Texts go in as token ids of one length. Fill short ones up with an id that no
+text uses, such as 0, and leave those places out with <code>where</code> or a mask column.
+<a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#data-in-columns">Data in columns</a> has all the rules.</p>
+<h3 id="from-a-csv-table-to-a-model">From a CSV table to a model</h3>
+<p>Say <code>customers.csv</code> has a customer in each row and you want to know who leaves:</p>
+<pre tabindex="0"><code>customer_id,plan,region,months,tickets,monthly_fee,churned
+C10000,basic,South,51,2,16.56,yes
+C10001,pro,West,9,0,,no</code></pre>
+<p>A short Python script turns the table into columns of numbers. Later it asks the
+trained model about new customers with <code>frugl predict</code>. Save it as <code>churn.py</code> next to the table:</p>
+<pre tabindex="0"><code>import csv, subprocess, sys
+import numpy as np
+from safetensors.numpy import load_file, save_file
+
+NUMBERS = ["months", "tickets", "monthly_fee"]
+WORDS = ["plan", "region"]
+TEST = 256  # rows kept back for the score
+
+def read(name):
+    return list(csv.DictReader(open(name, newline="", encoding="utf-8-sig")))
+
+rows = read("customers.csv")
+np.random.RandomState(0).shuffle(rows)
+words = [(c, w) for c in WORDS for w in sorted({r[c] for r in rows})]
+
+def table(rows):  # a column for each number and a column of 0 and 1 for each word
+    numbers = [[float(r[c] or "nan") for c in NUMBERS] for r in rows]
+    return np.c_[numbers, [[r[c] == w for c, w in words] for r in rows]]
+
+x = table(rows)
+mean, spread = np.nanmean(x[TEST:], 0), np.nanstd(x[TEST:], 0) + 1e-9
+
+def scale(x):  # an empty cell becomes the mean
+    return np.nan_to_num((x - mean) / spread)
+
+def answers(file):  # the class of each row that the trained model finds most likely
+    subprocess.run(["frugl", "predict", "churn.frugl", "--load", "churn.safetensors",
+                    file, "-o", "answers.safetensors"], check=True)
+    return load_file("answers.safetensors")["predicted"].argmax(1)
+
+label = np.array([r["churned"] == "yes" for r in rows]).astype("int32")
+if len(sys.argv) == 1:
+    save_file({"x": scale(x[TEST:]), "label": label[TEST:].copy()}, "train.safetensors")
+    save_file({"x": scale(x[:TEST]), "label": label[:TEST].copy()}, "test.safetensors")
+    print(f"const F = {x.shape[1]};")
+else:
+    right = (answers("test.safetensors") == label[:TEST]).sum()
+    print(f"{right} of {TEST} right, the most common answer gets {np.bincount(label[:TEST]).max()}")
+    new = read(sys.argv[1])
+    save_file({"x": scale(table(new))}, "new.safetensors")
+    for r, k in zip(new, answers("new.safetensors")):
+        print(r["customer_id"], ["no", "yes"][k])</code></pre>
+<p>This is the model, <code>churn.frugl</code>:</p>
+<pre tabindex="0"><code>const B = 64;   // rows in a batch
+const F = 10;   // numbers in a row
+const H = 16;
+const K = 2;    // classes: no and yes
+
+model MLP {
+  param in_w:  f32[H, F] = normal(sqrt(2.0 / F));
+  param in_b:  f32[H]    = zeros;
+  param out_w: f32[K, H] = zeros;
+  param out_b: f32[K]    = zeros;
+}
+
+fn forward(m: MLP, x: f32[B, F]) -&gt; f32[B, K] {
+  let h = max(linear(x, m.in_w) + m.in_b, 0.0);
+  return linear(h, m.out_w) + m.out_b;
+}
+
+train churn {
+  model     MLP;
+  data      train = columns("train.safetensors"), test = columns("test.safetensors");
+  batch     x: f32[B, F], label: i32[B];
+  loss      mean(cross_entropy(forward(model, batch.x), batch.label));
+  optimizer AdamW(lr = 1e-3, wd = 0.1);
+  steps     1000;
+  eval      every 100 on test batches 4;   // 4 * B = all 256 test rows
+}</code></pre>
+<p>Write the line that <code>churn.py</code> prints, such as <code>const F = 10;</code>, into the program
+and train. <code>new.csv</code> has the customers to ask about, with the same names in its
+first line. It needs no <code>churned</code>. On Ubuntu and Debian <a href="#your-own-columns">prepare <code>pip</code></a> once:</p>
+<pre tabindex="0"><code>pip install numpy safetensors
+python3 churn.py
+frugl train churn.frugl --save churn.safetensors
+python3 churn.py new.csv</code></pre>
+<p>For your own table change the names in the script:</p>
+<ul>
+<li>Leave out a column that only names the row, such as <code>customer_id</code>, and every
+column that you know only after the answer.</li>
+<li><code>K</code> is the number of classes and a label is a whole number from 0 to <code>K - 1</code>.</li>
+<li>To guess a number use <code>y: f32[B]</code> and the loss <code>mean((z - batch.y) ** 2)</code>. The
+model ends with <code>out_w: f32[1, H]</code>, <code>out_b: f32[1]</code> and
+<code>reshape(linear(h, m.out_w) + m.out_b, B)</code> and <code>forward</code> returns <code>f32[B]</code>. Scale <code>y</code> like <code>x</code>. Leave out
+<code>.argmax(1)</code> in the script, since <code>predicted</code> then has the numbers, and undo the scale on them.</li>
+</ul>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

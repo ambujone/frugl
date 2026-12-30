@@ -135,14 +135,14 @@ toolchain that built frugl, so it can split words differently there.</p>
 <p><code>--tokenizer</code> also takes a Hugging Face <code>tokenizer.json</code> with a BPE model,
 which lists its merges. The model is byte-level, as in GPT-2 and Llama 3, or
 SentencePiece's, as in Llama 2, Mistral, Gemma 3 and Gemma 4. The sections
-on <a href="https://github.com/ambujone/frugl/blob/main/docs/use-a-model-from-hugging-face.md#smollm2-135m-from-hugging-face">SmolLM2</a> and
-<a href="https://github.com/ambujone/frugl/blob/main/docs/run-gemma-llama-and-more.md#tinyllama-11b-from-hugging-face">TinyLlama</a> say which files frugl reads.
+on <a href="use-a-model-from-hugging-face.html#smollm2-135m-from-hugging-face">SmolLM2</a> and
+<a href="run-gemma-llama-and-more.html#tinyllama-11b-from-hugging-face">TinyLlama</a> say which files frugl reads.
 There is no Unigram, WordPiece or other tokenizer.</p>
 <p><code>frugl encode</code> writes a token file from a text with either tokenizer: the
 end-of-text token, then the tokens of the text. It writes uint16 tokens for
 a vocabulary of at most 65,536 tokens and uint32 tokens for a larger one.</p>
 <pre tabindex="0"><code>frugl encode examples/shakespeare/shakespeare.txt --tokenizer smollm2/tokenizer.json -o smollm2/train.bin</code></pre>
-<p><code>smollm2</code> is the folder of the section on <a href="https://github.com/ambujone/frugl/blob/main/docs/use-a-model-from-hugging-face.md#smollm2-135m-from-hugging-face">SmolLM2</a>.</p>
+<p><code>smollm2</code> is the folder of the section on <a href="use-a-model-from-hugging-face.html#smollm2-135m-from-hugging-face">SmolLM2</a>.</p>
 <h2 id="tinystories">TinyStories</h2>
 <p><img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-tinystories.svg" width="860" alt="frugl training a 7.6M-parameter GPT on TinyStories: the training loss falls from 10.85 to 2.10 over 12,000 steps (2.13 on held-out stories) and the model writes a short story. Real log of an 85-minute run, sped up."></p>
 <p>On a MacBook's CPU (Apple M4, 4 threads), frugl trained a 7.6M-param GPT on
@@ -252,7 +252,7 @@ the downloaded file gives back every tensor bit for bit.</p>
 </main>
 <footer>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>

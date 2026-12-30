@@ -77,11 +77,11 @@ frugl serve my-model</code></pre>
 a short list take <code>--job labels</code> in the first command. Then <code>frugl new</code> also counts
 your labels. The last command answers at <code>http://127.0.0.1:8080/v1</code> until you stop
 it. Give your app that base URL and send the same system message as in your file.
-<a href="https://github.com/ambujone/frugl/blob/main/docs/serve.md">Serve a model</a> shows it with the OpenAI SDK.</p>
+<a href="serve.html">Serve a model</a> shows it with the OpenAI SDK.</p>
 <h2 id="score-it-before-you-switch">Score it before you switch</h2>
 <p><code>frugl new</code> keeps rows back that the model never
 learns and <code>frugl score</code> counts its right answers on them.
-<a href="https://github.com/ambujone/frugl/blob/main/docs/did-it-learn.md#did-it-learn">Did it learn?</a> explains the count.</p>
+<a href="did-it-learn.html#did-it-learn">Did it learn?</a> explains the count.</p>
 <h2 id="what-works">What works</h2>
 <p>Conversations with the roles <code>system</code>, <code>user</code> and <code>assistant</code> whose
 <code>content</code> is a text. A reply with <code>"weight": 0</code> is only context: the model reads it
@@ -96,9 +96,9 @@ leave those lines out.</p>
 <tr><td><code>name</code> in a message</td><td>remove it</td></tr>
 <tr><td>the role <code>developer</code></td><td>write <code>system</code></td></tr>
 <tr><td><code>content</code> as a list of text parts</td><td>write the text as one string</td></tr>
-<tr><td>images</td><td><a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#train-on-your-scanned-pages">train on them</a> with a Qwen 3.5 model</td></tr>
+<tr><td>images</td><td><a href="teach-your-data.html#train-on-your-scanned-pages">train on them</a> with a Qwen 3.5 model</td></tr>
 <tr><td><code>tools</code>, <code>tool_calls</code> or the role <code>tool</code></td><td>add <code>--model Qwen/Qwen3-0.6B</code> to learn <a href="fine-tune-on-your-chats.html#chats-with-tools">the calls</a>. <code>frugl score</code> cannot compare such replies, so leave the conversation out if you want a score</td></tr>
-<tr><td><code>preferred_output</code> (a preference file)</td><td>run the <code>jq</code> command in the error, which keeps the preferred replies, or <a href="https://github.com/ambujone/frugl/blob/main/docs/preferences.md#training-on-preferences-dpo">train on the pairs with DPO</a></td></tr>
+<tr><td><code>preferred_output</code> (a preference file)</td><td>run the <code>jq</code> command in the error, which keeps the preferred replies, or <a href="preferences.html#training-on-preferences-dpo">train on the pairs with DPO</a></td></tr>
 </tbody></table></div>
 <p>If an OpenAI model wrote replies in your file check
 <a href="https://openai.com/policies/">OpenAI's terms</a> first. They say what you may use its
@@ -106,7 +106,7 @@ output for.</p>
 </main>
 <footer>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>

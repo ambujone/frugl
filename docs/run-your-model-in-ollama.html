@@ -115,7 +115,7 @@ ollama run reviews "The soup was cold and nobody came."</code></pre>
 <p>Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
 <code>qwen3:0.6b</code>.</p>
 <p>Do you have a GGUF file that you downloaded? <code>frugl new FILE.gguf --chat --lora 16 -o my-ai/chat.frugl</code> writes
-the training for it. <a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#train-a-gguf-file-further">Which models and files frugl takes</a></p>
+the training for it. <a href="export.html#train-a-gguf-file-further">Which models and files frugl takes</a></p>
 <h2 id="bring-a-model-that-you-trained-before">Bring a model that you trained before</h2>
 <p>You trained a model from Hugging Face with frugl? One command gives it to Ollama:</p>
 <pre tabindex="0"><code>frugl export my-ai --merge-lora --ollama -o my-ai.gguf</code></pre>
@@ -141,23 +141,23 @@ Ask it from another terminal:</p>
   "messages": [{"role": "user", "content": "Which bus goes to Cafe Lumo?"}],
   "chat_template_kwargs": {"enable_thinking": false}}'</code></pre>
 <p>It got 10 of 10 <a href="https://github.com/ambujone/frugl/blob/main/docs/cafe/README.md">new questions</a> about the cafe right. This also works for each
-<a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#train-a-gguf-file-further">model that frugl trains from a GGUF file</a>. Did you train on the files of
+<a href="guide.html#train-a-gguf-file-further">model that frugl trains from a GGUF file</a>. Did you train on the files of
 Hugging Face? Then name the GGUF file of the same model with <code>--base MODEL.gguf</code>. frugl
 stops if that file is another model.</p>
 <h2 id="compare-the-file-with-your-adapter">Compare the file with your adapter</h2>
 <p><code>frugl check my-ai.gguf --like my-adapter</code> compares a GGUF file with the LoRA adapter that you trained and
 says <code>kept</code>, <code>partly lost</code> or <code>lost</code>, with what to do. Any tool can have made both. <code>kept</code> means that the
 update is in the file and not that a file in 4 bits gives the same answers
-(<a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#compare-a-gguf-file-with-your-adapter">more</a>).</p>
+(<a href="export.html#compare-a-gguf-file-with-your-adapter">more</a>).</p>
 <h2 id="llamacpp-and-more-bits">llama.cpp and more bits</h2>
 <p>llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. <code>--weights q8</code> or
-<code>--weights bf16</code> after <code>--ollama</code> keeps more. The <a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#use-your-model-in-ollama">guide</a> shows how to
-compare the file with llama.cpp and <a href="https://github.com/ambujone/frugl/blob/main/docs/export.md#how-good-the-model-is-there">how good it is</a> on two jobs.</p>
+<code>--weights bf16</code> after <code>--ollama</code> keeps more. The <a href="export.html#use-your-model-in-ollama">guide</a> shows how to
+compare the file with llama.cpp and <a href="export.html#how-good-the-model-is-there">how good it is</a> on two jobs.</p>
 <p><sub>The 466 of 500: SmolLM2-135M-Instruct. <code>frugl score</code> gave 467 (<a href="own-your-ai.html#use-it">the test</a>).</sub></p>
 </main>
 <footer>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>
