@@ -18,6 +18,7 @@ use frugl_train::{
     safetensors, write_bytes,
 };
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
@@ -367,15 +368,13 @@ fn learned(
     Ok((!pairs).then_some(chats))
 }
 
-/// The table with the answers. stdout gets each row as soon as its answer and
-/// those before it are there.
+/// The table with the answers. Its file or stdout gets each row as soon as its
+/// answer and those before it are there, so a run that stops keeps them.
 struct Table<'a> {
     texts: &'a Texts,
-    /// The file that gets all rows at the end, so that a run that stops leaves
-    /// it as it was.
     path: Option<&'a Path>,
-    /// The rows for that file.
-    out: String,
+    /// The file at `path` from the first row on.
+    out: Option<File>,
     /// How many rows are written.
     done: usize,
     /// The labels of the model by their meaning, if its answers are labels.
@@ -398,7 +397,7 @@ impl<'a> Table<'a> {
         Ok(Table {
             texts,
             path,
-            out: String::new(),
+            out: None,
             done: 0,
             labels: HashMap::new(),
             given: HashMap::new(),
@@ -440,17 +439,19 @@ impl<'a> Table<'a> {
             sep,
             end,
         } = self.texts;
+        let mut out = row(&rows[self.done].1, &[answer], *sep, end);
         if self.done == 0 {
-            self.out += head;
+            out.insert_str(0, head);
+            self.out = self.path.map(emptied).transpose()?;
         }
-        self.out += &row(&rows[self.done].1, &[answer], *sep, end);
         self.done += 1;
-        if self.path.is_some() {
-            return Ok(());
+        match (&mut self.out, self.path) {
+            (Some(file), Some(path)) => {
+                (file.write_all(out.as_bytes())).map_err(|e| file_error(path, &e))
+            }
+            _ => (std::io::stdout().write_all(out.as_bytes()))
+                .map_err(|e| format!("stdout: {}", frugl_train::io_message(&e))),
         }
-        let out = std::mem::take(&mut self.out);
-        (std::io::stdout().write_all(out.as_bytes()))
-            .map_err(|e| format!("stdout: {}", frugl_train::io_message(&e)))
     }
 
     /// Writes the last rows and says what became of all of them. Fails if a
@@ -472,7 +473,6 @@ impl<'a> Table<'a> {
             false => format!(": {}", shown.join(", ")),
         };
         if let Some(path) = self.path {
-            frugl_train::write_bytes(path, self.out.as_bytes())?;
             let s = if all == 1 { "" } else { "s" };
             println!("Wrote {all} row{s} to {}{counts}", path.display());
         }
@@ -492,6 +492,14 @@ impl<'a> Table<'a> {
             )),
         }
     }
+}
+
+/// The file at `path` with nothing in it. A pipe or a device is only opened.
+fn emptied(path: &Path) -> Result<File, String> {
+    if path.is_file() || !path.exists() {
+        write_bytes(path, &[])?;
+    }
+    (File::options().append(true).open(path)).map_err(|e| file_error(path, &e))
 }
 
 /// Says on stderr how many texts have an answer, about four times.
