@@ -5,17 +5,9 @@ use super::*;
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
     f.plain_rope()?;
-    let mut c = f.common("SmolLM3ForCausalLM", "smollm3")?;
-    c.extend([
-        ("intermediate_size", f.n("feed_forward_length")?.to_string()),
-        (
-            "num_key_value_heads",
-            f.n("attention.head_count_kv")?.to_string(),
-        ),
-        ("rope_theta", f.number("rope.freq_base")?.to_string()),
-        // The file does not say it, llama.cpp has this number for all.
-        ("no_rope_layer_interval", 4.to_string()),
-    ]);
+    let mut c = f.dense("SmolLM3ForCausalLM", "smollm3")?;
+    // The file does not say it, llama.cpp has this number for all.
+    c.push(("no_rope_layer_interval", 4.to_string()));
     as_llama(&f, object(&c), "SmolLM3ForCausalLM")
 }
 

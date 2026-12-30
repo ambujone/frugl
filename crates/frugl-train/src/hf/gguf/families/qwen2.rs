@@ -5,15 +5,7 @@ use super::*;
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
     f.plain_rope()?;
-    let mut c = f.common("Qwen2ForCausalLM", "qwen2")?;
-    c.extend([
-        ("intermediate_size", f.n("feed_forward_length")?.to_string()),
-        (
-            "num_key_value_heads",
-            f.n("attention.head_count_kv")?.to_string(),
-        ),
-        ("rope_theta", f.number("rope.freq_base")?.to_string()),
-    ]);
+    let c = f.dense("Qwen2ForCausalLM", "qwen2")?;
     of_config(object(&c))
 }
 

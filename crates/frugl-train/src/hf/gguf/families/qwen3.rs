@@ -6,15 +6,7 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
     let f = Fields::new(h);
     let yarn = f.yarn()?;
     f.whole_rope()?;
-    let mut c = f.common("Qwen3ForCausalLM", "qwen3")?;
-    c.extend([
-        ("intermediate_size", f.n("feed_forward_length")?.to_string()),
-        (
-            "num_key_value_heads",
-            f.n("attention.head_count_kv")?.to_string(),
-        ),
-        ("rope_theta", f.number("rope.freq_base")?.to_string()),
-    ]);
+    let mut c = f.dense("Qwen3ForCausalLM", "qwen3")?;
     let wants = of_config(object(&c))?.wants;
     c.extend(yarn.map(|y| ("rope_scaling", y)));
     Ok(Family {

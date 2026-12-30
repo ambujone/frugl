@@ -27,15 +27,7 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
                 .into(),
         );
     }
-    let mut c = f.common("Olmo2ForCausalLM", "olmo2")?;
-    c.extend([
-        ("intermediate_size", f.n("feed_forward_length")?.to_string()),
-        (
-            "num_key_value_heads",
-            f.n("attention.head_count_kv")?.to_string(),
-        ),
-        ("rope_theta", f.number("rope.freq_base")?.to_string()),
-    ]);
+    let c = f.dense("Olmo2ForCausalLM", "olmo2")?;
     let ends = [
         ("token_embd", "model.embed_tokens"),
         ("output_norm", "model.norm"),
