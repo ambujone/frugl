@@ -78,7 +78,8 @@ fn separator(text: &str) -> Option<char> {
         // The comma of a text cuts it in two. So more than that has to show
         // that the lines before are titles.
         let titles = wide[..at].iter().any(|w| w.0 != names);
-        if titles && (names < 3 && sep == ',' || same * 10 < (wide.len() - at) * 9) {
+        let two = || names < 3 && sep == ',' && !named(text, at);
+        if titles && (same * 10 < (wide.len() - at) * 9 || two()) {
             return None;
         }
         // What cuts the names and most rows is right, however many bars or
@@ -97,6 +98,26 @@ fn separator(text: &str) -> Option<char> {
     best.map(|b| b.0)
 }
 
+/// Whether the record `at` of a CSV `text` cut by commas names a column as most
+/// do and the first one does not. After a line with `text` come texts.
+fn named(text: &str, at: usize) -> bool {
+    let cells = |at| records(text, ',').nth(at).map(|r| r.1);
+    let usual = |cells: &Vec<String>| cells.iter().any(|n| usual_name(n));
+    cells(at).is_some_and(|c| usual(&c) && like_names(&c)) && !cells(0).is_some_and(|c| usual(&c))
+}
+
+/// Whether `cells` can name columns. A text such as `Question, where is it?`
+/// has a space after its comma or many words.
+pub fn like_names(cells: &[String]) -> bool {
+    let short = |c: &String| cells.len() > 2 || c.split_whitespace().count() < 3;
+    cells.iter().all(|c| c.trim() == c && short(c))
+}
+
+/// Whether `n` is a usual name of the texts or of their labels.
+fn usual_name(n: &str) -> bool {
+    (TEXTS.iter().chain(&LABELS)).any(|k| n.trim().eq_ignore_ascii_case(k))
+}
+
 /// Where the names of the columns are in the first lines `head`. A title or a
 /// line such as `Date: | 2026-01-01` may be above them.
 fn names_at(head: &[Record]) -> usize {
@@ -112,9 +133,7 @@ fn names_at(head: &[Record]) -> usize {
     let Some(&usual) = wide.get(wide.len() / 2) else {
         return first;
     };
-    let known =
-        |n: &String| (TEXTS.iter().chain(&LABELS)).any(|k| n.trim().eq_ignore_ascii_case(k));
-    let narrow = |r: &Record| good(r) && filled(&r.1) < usual && !r.1.iter().any(known);
+    let narrow = |r: &Record| good(r) && filled(&r.1) < usual && !r.1.iter().any(|n| usual_name(n));
     let next = first + head[first..].iter().take_while(|r| narrow(r)).count();
     // A name is no number and does not come again below it, as a cell of a row
     // often does. Without such a line the first one has the names.
@@ -372,6 +391,21 @@ mod tests {
         assert_eq!((titled.names[1].as_str(), titled.above), ("Kind", vec![1]));
         let list = "text\n".to_string() + &"hello, you\nhello\n".repeat(9);
         assert!(matches!(Table::of_text(&list), Err(Stop::OneColumn)));
+        // A title above two columns, which their usual names tell from a list.
+        for above in ["My table", "My table\n", "Mails\nof May"] {
+            let two = of(&format!("{above}\nquestion,answer"), |i| {
+                format!("what is {i}?,k{}", i % 3)
+            });
+            assert_eq!((two.names[1].as_str(), two.rows.len()), ("answer", 30));
+        }
+        for first in [
+            "hello, you",
+            "Question, where is it?",
+            "Question,where is it?",
+        ] {
+            let list = format!("Mails\n{first}\n") + &"hello, you\n".repeat(9);
+            assert!(matches!(Table::of_text(&list), Err(Stop::OneColumn)));
+        }
         // The last separator of a row has nothing after it.
         let ends = of("Item,Kind", |i| format!("thing {i},k,"));
         assert_eq!((ends.rows.len(), ends.bad.len()), (30, 0));
