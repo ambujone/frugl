@@ -11,7 +11,7 @@ set -euo pipefail
 case "$PLAN/$RESULT/$STARTED" in
   false/skipped/) echo "This change cannot break the tests with Metal." ;;
   true/success/true) echo "The tests with Metal passed on GitHub's Mac." ;;
-  true/failure/ | true/cancelled/)
+  true/failure/ | true/cancelled/ | true/abandoned/)
     say="GitHub had no Mac, so the tests with Metal did NOT run. Run scripts/metal-tests.sh on a Mac before the merge and write its last line in the pull request. That run counts."
     echo "::warning title=No Mac::$say"
     echo "**$say**" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
