@@ -4,6 +4,8 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- Keep what your `qwen3:0.6b` learned in a file of 20 MB in place of 523 MB: `frugl export cafe --gguf -o cafe-lora.gguf` writes only the LoRA and `llama-server --lora` of llama.cpp puts it on top of the model. `--base` names the GGUF file of the model if you trained on the files of Hugging Face. frugl stops if that is another model.
+
 ## 0.5.17 (2026-12-30)
 
 Teach the AI that you run in Ollama, teach a model with 32 billion parameters on one 16 GB NVIDIA GPU and see the biggest AI that your computer can teach.
