@@ -195,10 +195,9 @@ fn a_run_resumes_exactly_and_samples_as_c_does() {
 }
 
 /// The check before a run trains a small copy of each example on the card and
-/// finds nothing wrong.
-// Slow: the driver compiles the kernels of 40 programs.
-#[test]
-fn the_check_of_every_example_runs_on_the_card() {
+/// finds nothing wrong. Each of four tests takes a share, since the driver
+/// compiles the kernels of a process one after the other.
+fn check_examples(share: usize) {
     if !can_run() {
         return;
     }
@@ -207,15 +206,25 @@ fn the_check_of_every_example_runs_on_the_card() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples"),
         &mut files,
     );
+    files.sort();
     let mut checked = 0;
-    for f in files {
-        let src = std::fs::read_to_string(&f).unwrap();
+    for (i, f) in files.iter().enumerate() {
+        let src = std::fs::read_to_string(f).unwrap();
         let m = frugl_front::compile(&src).unwrap();
         let (Some(train), Some(opt)) = (&m.train, &m.step) else {
             continue;
         };
         let options = step_options(train);
-        for weights in [Weights::Bf16, Weights::F16, Weights::Q4] {
+        let all = [Weights::Bf16, Weights::F16, Weights::Q4];
+        let all = if options.frozen.is_empty() {
+            &all[..1]
+        } else {
+            &all
+        };
+        for (k, &weights) in all.iter().enumerate() {
+            if (i + k) % 4 != share {
+                continue;
+            }
             let step = build_step(&m.graph, "loss", opt, &options, weights).unwrap();
             let like = match frugl_plan::fit_for(&step, None, Default::default(), Target::Gpu) {
                 Ok(like) => like,
@@ -223,16 +232,42 @@ fn the_check_of_every_example_runs_on_the_card() {
                 Err(e) => panic!("{}: {e}", f.display()),
             };
             let c = COptions::default();
+            // If the test is stopped, its output ends with the program.
+            eprint!("{} {weights:?}: ", f.display());
+            let start = std::time::Instant::now();
             let done = check_program(&src, weights, &like, Some((Device::Vulkan, &c)));
             let done = done.unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            eprintln!("{:.1} s", start.elapsed().as_secs_f64());
             assert!(done.compiled);
             checked += 1;
-            if options.frozen.is_empty() {
-                break;
-            }
         }
     }
-    assert!(checked > 30);
+    // All four together check more than 30.
+    assert!(checked > 7, "{checked}");
+}
+
+// Slow: the driver compiles the kernels of about 15 programs.
+#[test]
+fn the_check_of_every_example_runs_on_the_card_1() {
+    check_examples(0);
+}
+
+// Slow: the driver compiles the kernels of about 15 programs.
+#[test]
+fn the_check_of_every_example_runs_on_the_card_2() {
+    check_examples(1);
+}
+
+// Slow: the driver compiles the kernels of about 15 programs.
+#[test]
+fn the_check_of_every_example_runs_on_the_card_3() {
+    check_examples(2);
+}
+
+// Slow: the driver compiles the kernels of about 15 programs.
+#[test]
+fn the_check_of_every_example_runs_on_the_card_4() {
+    check_examples(3);
 }
 
 fn programs(dir: &Path, found: &mut Vec<PathBuf>) {
