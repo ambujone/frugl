@@ -1075,10 +1075,17 @@ static inline void frugl_cuda_advise(const uint8_t *p, size_t bytes, int advice)
 }
 
 /* Takes the pages of the file that hold the `bytes` at p out of the memory of
- * this process. The file keeps them, so this is not for memory without one. */
+ * this process. The file keeps them. Memory without a file would lose what it
+ * holds, so this does nothing unless FRUGL_CUDA_FILE says that a shared mapping
+ * of a file holds the weights on the disk. */
 static inline void frugl_cuda_unmap(const uint8_t *p, size_t bytes)
 {
+#if defined(FRUGL_CUDA_FILE)
     frugl_cuda_advise(p, bytes, MADV_DONTNEED);
+#else
+    (void)p;
+    (void)bytes;
+#endif
 }
 
 /* Starts to read the `bytes` at p. Linux reads only the first few MB of a

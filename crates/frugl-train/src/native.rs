@@ -3516,7 +3516,11 @@ fn sources<'a>(
                     frugl_codegen_cuda::emit_sending(p, layout, &opts, widen, sends)
                 }
             };
-            for f in src.map_err(|e| e.0)?.files {
+            for mut f in src.map_err(|e| e.0)?.files {
+                // `Arena::to_train` lays these weights in a file.
+                if p.disk > 0 && f.0 == "frugl_cuda.h" {
+                    f.1.insert_str(0, "#define FRUGL_CUDA_FILE\n");
+                }
                 if !files.contains(&f) {
                     files.push(f);
                 }
@@ -6341,8 +6345,13 @@ impl Arena {
             )
         })?;
         let arena = Arena::mapped(bytes, true)?;
-        if let Some(at) = disk_at {
-            arena.lay_on_disk(at)?;
+        match disk_at {
+            Some(at) => arena.lay_on_disk(at)?,
+            // The step would drop weights that no file holds.
+            None if p.disk > 0 => {
+                return Err("weights lie on the disk only in a run on one GPU".into());
+            }
+            None => {}
         }
         Ok(arena)
     }
