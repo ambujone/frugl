@@ -311,10 +311,11 @@ impl<'a> Bytes<'a> {
     }
 }
 
-/// The index of the largest of `logits`.
+/// The index of the largest of `logits`, none of which may be NaN.
 pub fn top(logits: impl IntoIterator<Item = f64>) -> u32 {
     let first = (0, f64::NEG_INFINITY);
     (logits.into_iter().enumerate())
+        .inspect(|(i, x)| assert!(!x.is_nan(), "logit {i} is NaN"))
         .fold(first, |a, (i, x)| if x > a.1 { (i, x) } else { a })
         .0 as u32
 }

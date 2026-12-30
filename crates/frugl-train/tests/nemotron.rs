@@ -7,8 +7,8 @@
 //! and sizes that all differ. The weights come from a
 //! formula that the script and this test share, so no weights file is kept.
 
-use crate::common::{numbers, tensors, value};
-use crate::small::{PORTABLE, by_token};
+use crate::common::{numbers, value};
+use crate::small::{by_token, f64s, names, portable, top};
 use crate::tools;
 use crate::tools::largest;
 use crate::two;
@@ -116,32 +116,12 @@ fn golden(name: &str) -> Json {
     all.iter().find_map(|g| g.get(name)).unwrap().clone()
 }
 
-/// The names of the tensors of `param` as the script gives them. The LoRA
-/// params of the layer `x.weight` are `x.lora_a` and `x.lora_b`.
-fn names(m: &frugl_front::Module, param: &str) -> Vec<String> {
-    let (base, side) = match param.split_once("_lora_") {
-        Some((base, side)) => (format!("{base}_w"), Some(side)),
-        None => (param.to_string(), None),
-    };
-    let p = m.graph.params.iter().find(|p| p.name == base).unwrap();
-    let all = &m.train.as_ref().unwrap().tensors;
-    let (_, from) = all.iter().find(|(name, _)| *name == base).unwrap();
-    let (names, _) = tensors(from, &p.ty.shape);
-    match side {
-        None => names,
-        Some(side) => (names.iter())
-            .map(|n| n.replace(".weight", &format!(".lora_{side}")))
-            .collect(),
-    }
-}
-
 /// The params of `m` with the values of the formula. `zero` leaves the
 /// LoRA updates at 0, as a program starts.
 fn params(m: &frugl_front::Module, zero: bool) -> Vec<Saved> {
     let all = m.graph.params.iter();
     all.map(|p| {
-        let names = names(m, &p.name);
-        let n = p.ty.elems() / names.len();
+        let (names, n) = names(m, &p.name);
         let off = zero && p.name.contains("_lora_b");
         let data = (names.iter()).flat_map(|name| (0..n).map(move |i| value(name, i)));
         Saved {
@@ -186,14 +166,6 @@ fn diff(got: &[f64], want: &[f64]) -> f64 {
     largest(got.iter().zip(want).map(|(x, y)| (x - y).abs()))
 }
 
-fn f64s(v: Vec<f32>) -> Vec<f64> {
-    v.into_iter().map(f64::from).collect()
-}
-
-fn top(logits: &[f64]) -> u32 {
-    (0..logits.len()).fold(0, |a, i| if logits[i] > logits[a] { i } else { a }) as u32
-}
-
 fn lists(j: &Json) -> Vec<Vec<u32>> {
     let Json::Arr(lists) = j else {
         panic!("not a list")
@@ -227,9 +199,9 @@ fn logits_and_greedy_tokens_match_transformers() {
             ..COptions::default()
         };
         let env = t.start_env::<f32>(from(params(&m, true), 0)).unwrap();
-        let whole = f64s(t.forward(&env, &batch()).unwrap().1);
+        let whole = f64s(&t.forward(&env, &batch()).unwrap().1);
         let c = t.build_native(&portable, Device::Cpu, || {}).unwrap();
-        let compiled = f64s(t.forward_c(&c, &env, &batch()).unwrap().1);
+        let compiled = f64s(&t.forward_c(&c, &env, &batch()).unwrap().1);
         assert_eq!(compiled, whole, "{name}");
         // The first 8 tokens at once and then a step for each token, which
         // reads only the cache. A step adds what is left of a Mamba-2 state
@@ -258,10 +230,10 @@ fn logits_and_greedy_tokens_match_transformers() {
             let greedy = lists(want.get("greedy").unwrap());
             for (prompt, greedy) in prompts.iter().zip(greedy) {
                 let mut ids = prompt.clone();
-                ids.push(top(&s.logits(Feed::Window(prompt, 0))?));
+                ids.push(top(s.logits(Feed::Window(prompt, 0))?));
                 while ids.len() < prompt.len() + greedy.len() {
                     let last = ids.len() - 1;
-                    ids.push(top(&s.logits(Feed::Next(ids[last], last))?));
+                    ids.push(top(s.logits(Feed::Next(ids[last], last))?));
                 }
                 assert_eq!(ids[prompt.len()..], greedy, "{name} after {prompt:?}");
             }
@@ -297,7 +269,7 @@ fn loss_and_lora_gradients_match_transformers() {
                 continue;
             };
             let (param, l) = param.split_once('.').unwrap();
-            let tensor = names(&m, param).swap_remove(l.parse().unwrap());
+            let tensor = names(&m, param).0.swap_remove(l.parse().unwrap());
             let g = numbers(&grads.iter().find(|g| g.0 == tensor).unwrap().1);
             let x = &grad.data;
             let norm = x.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -357,7 +329,7 @@ fn experts_in_host_memory_change_no_bit() {
     );
     on_gpu.step = f.graph.clone();
     let steps = |t: &Trainer| {
-        let c = t.build_native(&PORTABLE(), cuda, || {}).unwrap();
+        let c = t.build_native(&portable(), cuda, || {}).unwrap();
         let mut logs = Vec::new();
         let run = t.run_c(&c, from(params(&m, true), 3), |l| logs.push(l.clone()));
         let env = run.unwrap().env;
@@ -381,7 +353,7 @@ fn experts_in_host_memory_change_no_bit() {
     let [all, some] = [0, few].map(|slots| {
         t.experts = slots;
         let sampler = t
-            .build_sampler(&PORTABLE(), cuda, Weights::Q4, || {})
+            .build_sampler(&portable(), cuda, Weights::Q4, || {})
             .unwrap();
         t.with_sampler(&sampler, params(&m, false), 0, |m, _| by_token(m, &rows))
             .unwrap()
