@@ -1,47 +1,65 @@
 # Using frugl
 
-**From your own examples to an AI that you own, on your computer.** Pick your job:
+**From your own examples to an AI that you own, on your computer.** Start here:
 
 | You want to | Go to |
 |---|---|
 | install frugl | [Install](install.md#install) |
 | make your first model | [Build an AI that you own](own-your-ai.md) |
-| fine-tune an LLM on a Mac | [Fine-tune an LLM on your Mac](fine-tune-on-a-mac.md) |
 | sort texts into labels | [Sort texts into labels](sort-into-labels.md) |
 | fine-tune an LLM on your chats | [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) |
-| see what your model will learn from a chat | [See what it learns](see-what-it-learns.md) |
-| train on a spreadsheet, CSV or sorted texts | [Fine-tune an LLM on your Excel or CSV file](train-on-your-spreadsheet.md) |
 | know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
-| plan a fine-tune on texts of 80 pages in 16 GB | [Texts of 80 pages](memory-planning.md#texts-of-80-pages) |
-| run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
-| ask about long texts | [Long texts](serve.md#long-texts) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
-| run your model on a microcontroller | [Fit your own AI in 324 bytes of RAM](your-ai-on-a-chip.md) |
 | teach or use a model in Ollama | [Fine-tune a model in Ollama](run-your-model-in-ollama.md) |
-| train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
-| train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
-| start training on one computer and finish on another | [Train on your laptop, finish on a server](train-here-finish-there.md) |
-| train a model that came out today | [Add a model in an evening](add-a-model.md) |
-| train on a new chip, in its simulator | [Add a backend for a new chip](add-a-backend.md) |
-| train a model from nothing | [Train a small language model from scratch](train-from-scratch.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
-| teach a model the facts in a handbook | [Teach a model facts](teach-your-data.md#teach-a-model-facts-from-your-own-text) |
-| go on with a training that stopped | [Checkpoints](stop-and-go-on.md#checkpoints-and-sampling) |
-| merge a LoRA into the model for Hugging Face | [LoRA](lora.md#lora) |
-| write with or train any model on Hugging Face | [Other Llama-family models](use-a-model-from-hugging-face.md#other-llama-family-models) |
-| know if your model learned something | [Did it learn?](did-it-learn.md#did-it-learn) |
-| find out why the loss is NaN | [When the loss turns NaN](stop-and-go-on.md#when-the-loss-turns-nan) |
-| use your OpenAI fine-tuning file | [Use your OpenAI fine-tuning file](openai-fine-tuning-file.md) |
-| train without internet | [Without internet](install.md#without-internet) |
-| use an NVIDIA card on Linux | [CUDA](use-your-graphics-card.md#cuda) |
-| use an NVIDIA card on Windows | [Windows with WSL 2](install.md#windows-with-wsl-2) |
-| train toward a score with a reward | [Training with a reward](reward.md#training-with-a-reward-grpo) |
-| run Claude Code, Codex or another coding agent on your own model | [Your coding agent on your own computer](coding-agents.md) |
-| use Anthropic's SDK with your own model | [Claude Code on your own model](claude-code.md) |
 
-The [language reference](language.md) covers the syntax and the builtins. [How frugl
-compiles a model](compiler.md) explains what happens between a program and its kernels. Run the
-commands in the folder that [holds `examples`](install.md#get-the-examples).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+
+**Teach a model**
+
+- from a spreadsheet, a CSV file or sorted texts: [Fine-tune an LLM on your Excel or CSV file](train-on-your-spreadsheet.md)
+- from your OpenAI fine-tuning file: [Use your OpenAI fine-tuning file](openai-fine-tuning-file.md)
+- the facts in a handbook: [Teach a model facts](teach-your-data.md#teach-a-model-facts-from-your-own-text)
+- toward a score, with a reward: [Training with a reward](reward.md#training-with-a-reward-grpo)
+- from nothing: [Train a small language model from scratch](train-from-scratch.md)
+
+**Pick a model**
+
+- a model of this month, to run or to fine-tune: [The newest LLMs](newest-models.md)
+- any model on Hugging Face, to write with or to train: [Other Llama-family models](use-a-model-from-hugging-face.md#other-llama-family-models)
+- a model that came out today: [Add a model in an evening](add-a-model.md)
+
+**See what it learned**
+
+- before you train, what it will learn from a chat: [See what it learns](see-what-it-learns.md)
+- after you train, if it learned something: [Did it learn?](did-it-learn.md#did-it-learn)
+- when the loss is NaN: [When the loss turns NaN](stop-and-go-on.md#when-the-loss-turns-nan)
+- when a training stopped and you want to go on: [Checkpoints](stop-and-go-on.md#checkpoints-and-sampling)
+
+**Use your model**
+
+- with long texts: [Long texts](serve.md#long-texts)
+- in Claude Code, Codex or another coding agent: [Your coding agent on your own computer](coding-agents.md)
+- with Anthropic's SDK: [Claude Code on your own model](claude-code.md)
+- on Hugging Face, with the LoRA merged into the model: [LoRA](lora.md#lora)
+- on a microcontroller: [Fit your own AI in 324 bytes of RAM](your-ai-on-a-chip.md)
+
+**Use the computers that you have**
+
+- a Mac: [Fine-tune an LLM on your Mac](fine-tune-on-a-mac.md)
+- an NVIDIA card on Linux: [CUDA](use-your-graphics-card.md#cuda)
+- an NVIDIA card on Windows: [Windows with WSL 2](install.md#windows-with-wsl-2)
+- a 16 GB card, to plan a fine-tune on texts of 80 pages: [Texts of 80 pages](memory-planning.md#texts-of-80-pages)
+- two GPUs: [Train an LLM on two GPUs](train-on-two-gpus.md)
+- two computers: [Train one LLM on two computers](train-on-two-computers.md)
+- one computer to start and another to finish: [Train on your laptop, finish on a server](train-here-finish-there.md)
+- a computer without internet: [Without internet](install.md#without-internet)
+- a new chip, in its simulator: [Add a backend for a new chip](add-a-backend.md)
+
+**Look something up**
+
+- the syntax and the builtins: the [language reference](language.md)
+- what happens between a program and its kernels: [How frugl compiles a model](compiler.md)
 
 **Every part of the guide.** Each line opens one section.
 
