@@ -448,6 +448,18 @@
   }
 },
 {
+  "id": "receipts-ollama",
+  "what": "receipts read by qwen3:0.6b in Ollama before and after it learned from 600",
+  "machine": "Tesla T4", "date": "2026-12-30",
+  "versions": {"frugl": "0.5.16 and the changes on main until 66251d84d", "Ollama": "0.40.26"},
+  "how": "One run. The time is that of the 1,500 training steps. Count the answers again with examples/jobs/receipt/ollama.py --check.",
+  "values": {"before": "86 of 187", "after": "153 of 187", "steps": "8 minutes"},
+  "pages": {
+    "examples/jobs/README.md": ["from {before} to {after} of the 187 receipts", "From {before} to {after} of 187 new receipts", "The 1,500 steps took {steps} minutes"],
+    "docs/receipts.html": ["there went from {before} with its best prompt to {after} of the 187 after {steps} minutes of training"]
+  }
+},
+{
   "id": "downloads",
   "what": "the size of the files of SmolLM2-135M-Instruct and of Qwen3-0.6B",
   "machine": "any", "date": "by 2026-12-06, Qwen3-0.6B by 2026-12-09",
