@@ -5,7 +5,7 @@ your computer answers them. It starts from nothing and needs no download. Your
 file stays on your computer.
 
 **1. Get the example.** You need [frugl](guide.md#install) and a [C
-compiler](../README.md#try-it-in-5-minutes). Without Homebrew copy the folder
+compiler](guide.md#install). Without Homebrew copy the folder
 `examples/questions` from your download.
 
 ```
@@ -52,6 +52,9 @@ o
 the same two commands again. If a line does not fit, frugl gives you its number
 and says what to change. If the loss does not get near 0, make `STEPS` at the
 top of `questions.frugl` larger.
+
+**Start from any text.** `frugl new book.txt --job tiny -o book` prints the commands to train a tiny
+model on your book and let it write.
 
 ## What to expect
 
