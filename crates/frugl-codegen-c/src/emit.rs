@@ -614,11 +614,6 @@ impl<'a> Model<'a> {
             writeln!(w, "}};\n").unwrap();
         }
         self.tables(w);
-        writeln!(
-            w,
-            "size_t {n}_arena_bytes(void)\n{{\n    return {up}_ARENA_BYTES;\n}}\n"
-        )
-        .unwrap();
         match shared {
             None => self.create(w),
             Some(_) => self.create_uninit(w),
@@ -683,18 +678,11 @@ impl<'a> Model<'a> {
     /// after `create`: the buffer map, the tables, `<name>_arena_bytes`,
     /// `<name>_create`, `<name>_create_uninit` and the typed `<name>_step`.
     pub fn host_source(&self) -> String {
-        let n = self.name;
-        let up = n.to_ascii_uppercase();
         let mut s = String::new();
         let w = &mut s;
         self.buffer_map(w);
         self.init_tables(w);
         self.tables(w);
-        writeln!(
-            w,
-            "size_t {n}_arena_bytes(void)\n{{\n    return {up}_ARENA_BYTES;\n}}\n"
-        )
-        .unwrap();
         self.create(w);
         self.step_typed(w);
         s
@@ -1557,7 +1545,12 @@ impl<'a> Model<'a> {
         };
         offsets(w, "output", &mut self.p.outputs.iter().map(|o| o.1));
         offsets(w, "persistent", &mut self.p.persistent.iter().copied());
-        w.push('\n');
+        let bytes = format!("{}_ARENA_BYTES", n.to_ascii_uppercase());
+        writeln!(
+            w,
+            "\nsize_t {n}_arena_bytes(void)\n{{\n    return {bytes};\n}}\n"
+        )
+        .unwrap();
     }
 
     /// `<name>_create_uninit`, for a caller that fills the arena.
