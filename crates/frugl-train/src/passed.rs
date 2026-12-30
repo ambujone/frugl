@@ -35,13 +35,15 @@ pub(crate) fn inputs(
     native: Option<&COptions>,
 ) -> Option<Fnv> {
     let mut key = Fnv::default();
-    // All of frugl, since another build of the same version may differ.
-    for word in std::fs::read(std::env::current_exe().ok()?).ok()?.chunks(8) {
-        let mut bytes = [0; 8];
-        bytes[..word.len()].copy_from_slice(word);
-        key.0 = (key.0 ^ u64::from_le_bytes(bytes)).wrapping_mul(0x0100_0000_01b3);
+    // All of frugl, since another build of the same version may differ. A test
+    // build has hundreds of megabytes and this loop is not optimized there.
+    let frugl = std::fs::read(std::env::current_exe().ok()?).ok()?;
+    let (words, rest) = frugl.as_chunks();
+    for word in words {
+        key.0 = (key.0 ^ u64::from_le_bytes(*word)).wrapping_mul(0x0100_0000_01b3);
         key.0 = key.0.rotate_left(23);
     }
+    key.write(rest);
     key.write(src.as_bytes());
     key.write(format!("{weights:?} {native:?} {like:?}").as_bytes());
     let path = std::env::var_os("PATH").unwrap_or_default();
