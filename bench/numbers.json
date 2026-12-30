@@ -363,9 +363,9 @@
   "id": "receipts-notebook",
   "what": "the notebook that teaches a model to read receipts, from start to end",
   "machine": "Tesla T4 on Kaggle", "date": "2026-12-29",
-  "versions": {"frugl": "0.5.15"},
+  "versions": {"frugl": "0.5.16"},
   "how": "One run of notebooks/receipt.ipynb.",
-  "values": {"run": "8 minutes", "right": "154 of 187", "before": "2 of 187"},
+  "values": {"run": "6 minutes", "right": "138 of 187", "before": "2 of 187"},
   "pages": {
     "README.md": ["reads {right} of 187 new receipts fully right after {run} minutes", "receipt.ipynb) | {run} minutes | {before} of 187 right | **{right} of 187 right**"],
     "docs/receipts.html": ["took {run} minutes on a free T4 at Kaggle and got {right} of 187 receipts"]
