@@ -1,9 +1,9 @@
 //! Programs that train on columns of safetensors files.
 
-use crate::small::portable;
+use crate::small::{dir, portable};
 use crate::tools::have_cc;
 use frugl_train::{COptions, Device, Log, RunOptions, Trainer};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The model and the functions that the tasks share.
 const MODEL: &str = "
@@ -167,13 +167,6 @@ fn i64s(v: impl IntoIterator<Item = i64>) -> Vec<u8> {
     v.into_iter().flat_map(i64::to_le_bytes).collect()
 }
 
-/// A new empty directory for the test `name`.
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-columns-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 /// Writes `rows` rows of the columns that `src` declares, whole numbers from
 /// 0 to 2 as i64 and others as f32.
 fn fill(path: &Path, src: &str, rows: usize) {
@@ -211,7 +204,7 @@ fn ten_tasks_train_alike_on_every_backend() {
     if !have_cc() {
         return;
     }
-    let dir = dir("tasks");
+    let dir = dir("columns-tasks");
     for (k, (name, columns, loss)) in TASKS.iter().enumerate() {
         // Some tasks take several batches a step.
         let more = ["", "", "accumulate 2;"][k % 3];
@@ -255,7 +248,7 @@ fn attentions_of_two_shapes_share_a_mask() {
     if !have_cc() {
         return;
     }
-    let dir = dir("shapes");
+    let dir = dir("columns-shapes");
     let src = r#"
 const T = 128;  const E = 2 * T;  const H = 2;  const D = 32;
 
@@ -347,7 +340,7 @@ train shapes {
 /// columns it may be a param, and the program still writes no text.
 #[test]
 fn a_param_may_have_the_name_of_the_tokens() {
-    let dir = dir("idx");
+    let dir = dir("columns-idx");
     let (_, columns, loss) = TASKS[0];
     let src = program(columns, loss, "")
         .replace("param emb:", "param idx:")
@@ -363,7 +356,7 @@ fn a_param_may_have_the_name_of_the_tokens() {
 /// weights of a batch says what to divide by. A count works.
 #[test]
 fn accumulated_batches_divide_by_a_constant_or_a_count() {
-    let dir = dir("accumulate");
+    let dir = dir("columns-accumulate");
     let (_, columns, loss) = TASKS[7];
     let build = |loss: &str| {
         let src = program(columns, loss, "accumulate 2;");
@@ -422,7 +415,7 @@ train t {{
 /// resumed run goes on where the first one stopped.
 #[test]
 fn a_pass_reads_every_training_row_once() {
-    let dir = dir("order");
+    let dir = dir("columns-order");
     let one = |file: &str, y: Vec<f32>| {
         write(
             &dir.join(file),
@@ -482,7 +475,7 @@ fn a_pass_reads_every_training_row_once() {
 /// Every number type of NumPy that fits reads as the type of the program.
 #[test]
 fn numbers_of_other_types_convert() {
-    let dir = dir("types");
+    let dir = dir("columns-types");
     let src = numbered(1).replace("100", "1");
     let vals = |dtype: &str, bytes: Vec<u8>| {
         write(
@@ -542,7 +535,7 @@ fn numbers_of_other_types_convert() {
 /// f32 has no 16777217, so a column of whole numbers that needs it stops.
 #[test]
 fn whole_numbers_that_f32_rounds_are_refused() {
-    let dir = dir("rounds");
+    let dir = dir("columns-rounds");
     let src = numbered(1).replace("100", "1");
     let run = |last: i64| {
         for file in ["train.safetensors", "val.safetensors"] {
@@ -566,7 +559,7 @@ fn whole_numbers_that_f32_rounds_are_refused() {
 /// has only every second one. The f32 interpreter says so.
 #[test]
 fn a_program_tells_large_numbers_apart() {
-    let dir = dir("large");
+    let dir = dir("columns-large");
     let src = program(
         "who: i32[B], y: f32[B]",
         "mean((where(batch.who == 16777217, 1.0, 0.0) + model.w * 0.0 - batch.y) ** 2)",
@@ -609,7 +602,7 @@ fn a_program_tells_large_numbers_apart() {
 /// rest may hold any number.
 #[test]
 fn a_part_of_a_column_is_checked_before_the_run() {
-    let dir = dir("part");
+    let dir = dir("columns-part");
     let src = numbered(2)
         .replace(
             "param w",
@@ -660,7 +653,7 @@ fn a_part_of_a_column_is_checked_before_the_run() {
 /// evaluation the rows of the batch.
 #[test]
 fn a_computed_pick_names_the_rows_of_its_batch() {
-    let dir = dir("computed");
+    let dir = dir("columns-computed");
     let src = numbered(2)
         .replace("param w", "param table: f32[4] = ones; param w")
         .replace("mean(batch.y)", "mean(model.table[(batch.y * 2.0) as i32])");
@@ -724,7 +717,7 @@ fn a_computed_pick_names_the_rows_of_its_batch() {
 /// once in a pass.
 #[test]
 fn a_resumed_run_reads_the_rows_that_were_added() {
-    let dir = dir("grown");
+    let dir = dir("columns-grown");
     let rows = |n: usize| {
         let y = (0..n).map(|i| i as f32);
         write(
@@ -757,7 +750,7 @@ fn a_resumed_run_reads_the_rows_that_were_added() {
 /// Batches of the held-out rows are spread evenly over their file.
 #[test]
 fn eval_spreads_its_batches_over_the_file() {
-    let dir = dir("spread");
+    let dir = dir("columns-spread");
     let src = numbered(1).replace("batches 5", "batches 2");
     let one = |file: &str, y: Vec<f32>| {
         write(&dir.join(file), &[("y", "F32", vec![y.len()], f32s(y))]);
@@ -780,7 +773,7 @@ fn a_column_may_end_in_an_underscore() {
     if !have_cc() {
         return;
     }
-    let dir = dir("underscore");
+    let dir = dir("columns-underscore");
     let src = numbered(2)
         .replace("batch y:", "batch y_:")
         .replace("batch.y", "batch.y_");
@@ -798,7 +791,7 @@ fn a_column_may_end_in_an_underscore() {
 /// names the file, the column, the row and what to write.
 #[test]
 fn wrong_files_say_what_to_write() {
-    let dir = dir("wrong");
+    let dir = dir("columns-wrong");
     let (_, columns, _) = TASKS[0];
     let src = program(columns, TASKS[0].2, "");
     let m = frugl_front::compile(&src).unwrap();
@@ -927,7 +920,7 @@ fn wrong_files_say_what_to_write() {
 /// The file that trains cannot be the one that tests, under any name.
 #[test]
 fn a_file_that_trains_does_not_test() {
-    let dir = dir("same");
+    let dir = dir("columns-same");
     let src = numbered(1);
     for file in ["train.safetensors", "val.safetensors"] {
         fill(&dir.join(file), &src, 6);
@@ -961,7 +954,7 @@ fn the_program_of_the_guide_trains() {
     let src = part.split("```frugl\n").nth(1).unwrap();
     // The labels of `fill` have three classes.
     let src = (src.split("```").next().unwrap()).replace("K = 2;", "K = 3;");
-    let dir = dir("guide");
+    let dir = dir("columns-guide");
     for file in ["train.safetensors", "test.safetensors"] {
         fill(&dir.join(file), &src, 256);
     }

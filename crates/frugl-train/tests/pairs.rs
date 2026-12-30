@@ -3,17 +3,9 @@
 //! program learns to prefer the chosen replies.
 
 use crate::chatml::tokenizer_json;
-use crate::small::portable;
+use crate::small::{dir, portable};
 use crate::tools::have_cc;
 use frugl_train::{Lora, NewOptions, RunOptions, Source, Template, Tokenizer, Trainer, hf_program};
-use std::path::PathBuf;
-
-/// A fresh directory for one test.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-pairs-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// What `docs/preferences.md` adds to a program of `frugl new --lora` for DPO:
 /// the forward pass without LoRA as the reference model and the loss.
@@ -90,7 +82,7 @@ const PAIRS: &str = r#"{"input": {"messages": [{"role": "user", "content": "hi"}
 /// A trainer of `module` on `train` and `val`, with the tokenizer and ChatML,
 /// or the error of reading them.
 fn trainer(name: &str, module: &frugl_front::Module, val: &str) -> Result<Trainer, String> {
-    let dir = temp_dir(name);
+    let dir = dir(&format!("pairs-{name}"));
     std::fs::write(dir.join("train.jsonl"), PAIRS).unwrap();
     std::fs::write(dir.join("val.jsonl"), val).unwrap();
     let tr = Trainer::new(module, &dir, None);

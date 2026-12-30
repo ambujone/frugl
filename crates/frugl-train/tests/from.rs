@@ -2,7 +2,7 @@
 //! frugl checkpoint, an llm.c GPT-2 model file or a safetensors file, and
 //! writing params as safetensors.
 
-use crate::small::portable;
+use crate::small::{dir, portable};
 use crate::tools::{have_cc, largest};
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
@@ -10,19 +10,12 @@ use frugl_train::{
     hf_program,
 };
 use std::borrow::Cow;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 
 /// maxT, V, L, NH, C and Vp of [`program`], as an llm.c header gives them.
 const DIMS: [i32; 6] = [16, 30, 1, 4, 16, 32];
-
-/// A fresh directory for one test.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-from-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// `n` tokens below 30 in which each token gives the next.
 fn pattern(n: usize) -> Vec<u16> {
@@ -101,7 +94,7 @@ fn params(t: &Trainer, seed: u64) -> Vec<Saved> {
 
 #[test]
 fn llmc_model_files_load_in_f32_and_bf16() {
-    let dir = temp_dir("llmc");
+    let dir = dir("from-llmc");
     let t = trainer(&dir, false);
     let want = params(&t, 1);
     let path = dir.join("model.bin");
@@ -126,7 +119,7 @@ fn llmc_model_files_load_in_f32_and_bf16() {
 
 #[test]
 fn bad_model_files_are_rejected() {
-    let dir = temp_dir("bad");
+    let dir = dir("from-bad");
     let t = trainer(&dir, false);
     let p = params(&t, 0);
     let path = dir.join("model.bin");
@@ -201,7 +194,7 @@ fn bad_model_files_are_rejected() {
 /// the interpreter and in C, and both backends train the same.
 #[test]
 fn runs_start_from_loaded_params() {
-    let dir = temp_dir("run");
+    let dir = dir("from-run");
     let t = trainer(&dir, false);
     let trained = t.run::<f32>(RunOptions::new(30, 5), |_| {}).unwrap();
     let ck = t.checkpoint(trained.env.clone(), 30).unwrap();
@@ -245,7 +238,7 @@ fn runs_start_from_loaded_params() {
 
 #[test]
 fn safetensors_files_round_trip_bit_exact() {
-    let dir = temp_dir("st");
+    let dir = dir("from-st");
     let t = trainer(&dir, false);
     let want = params(&t, 1);
     let path = dir.join("model.safetensors");
@@ -279,7 +272,7 @@ fn safetensors_files_round_trip_bit_exact() {
 /// that it wrote.
 #[test]
 fn a_model_of_another_kind_may_name_a_tensor_wte_weight() {
-    let dir = temp_dir("wte");
+    let dir = dir("from-wte");
     write_tokens(&dir.join("t.bin"), &pattern(100));
     let src = r#"
 const V = 32; const C = 4; const B = 2; const T = 4;
@@ -309,7 +302,7 @@ train t {
 /// wrote with its own names.
 #[test]
 fn a_gpt2_program_that_names_wte_weight_reads_both_files() {
-    let dir = temp_dir("hf-named");
+    let dir = dir("from-hf-named");
     let param = TINY.lines().find(|l| l.contains("param wte:")).unwrap();
     let (before, _) = param.split_once(';').unwrap();
     let src = TINY.replace(before, &format!("{before} from \"wte.weight\""));
@@ -393,7 +386,7 @@ fn write_hf(path: &Path, tensors: &[(String, Vec<usize>, Vec<f32>)]) {
 
 #[test]
 fn hugging_face_gpt2_files_map_onto_the_params() {
-    let dir = temp_dir("hf");
+    let dir = dir("from-hf");
     let t = trainer(&dir, false);
     let mut want = params(&t, 3);
     // The padded rows of `wte` load as zeros.
@@ -525,7 +518,7 @@ train named {
 
 #[test]
 fn params_load_from_the_tensors_they_name() {
-    let dir = temp_dir("named");
+    let dir = dir("from-named");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let m = frugl_front::compile(NAMED)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "named.frugl", NAMED)));
@@ -603,7 +596,7 @@ fn params_load_from_the_tensors_they_name() {
 /// the seed of the run, and the others from the file.
 #[test]
 fn params_missing_from_the_file_start_from_their_init() {
-    let dir = temp_dir("missing");
+    let dir = dir("from-missing");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let m = frugl_front::compile(NAMED).unwrap();
     let t = Trainer::new(&m, &dir, None).unwrap();
@@ -669,7 +662,7 @@ fn params_missing_from_the_file_start_from_their_init() {
 
 #[test]
 fn split_weights_load_from_their_index() {
-    let dir = temp_dir("index");
+    let dir = dir("from-index");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let m = frugl_front::compile(NAMED)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "named.frugl", NAMED)));
@@ -826,7 +819,7 @@ fn edited(dir: &Path, src: &str, edits: &[(&str, &str)]) -> Result<Trainer, Stri
 
 #[test]
 fn merged_lora_loads_as_the_model_without_it() {
-    let dir = temp_dir("merge");
+    let dir = dir("from-merge");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let t = edited(&dir, LORA, &[]).unwrap();
     let p = params(&t, 2);
@@ -942,7 +935,7 @@ const NEW_CONFIGS: [&str; 4] = [
 
 #[test]
 fn merged_lora_of_new_gives_the_logits_of_the_lora_program() {
-    let dir = temp_dir("newlora");
+    let dir = dir("from-newlora");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     write_tokens(&dir.join("val.bin"), &pattern(100));
     let path = dir.join("merged.safetensors");
@@ -1065,7 +1058,7 @@ fn lora_on_q4(dir: &Path) -> Trainer {
 /// params come from memory and from a file.
 #[test]
 fn a_gguf_file_keeps_its_bytes() {
-    let dir = temp_dir("ggufbytes");
+    let dir = dir("from-ggufbytes");
     let t = lora_on_q4(&dir);
     let mut p = params(&t, 1);
     // The same on every computer, unlike the logarithms of `normal`.
@@ -1114,7 +1107,7 @@ fn a_gguf_file_keeps_its_bytes() {
 /// the file has every tensor and row in its place.
 #[test]
 fn a_small_gguf_file_keeps_what_lora_learned() {
-    let dir = temp_dir("smallgguf");
+    let dir = dir("from-smallgguf");
     let t = lora_on_q4(&dir);
     let mut p = params(&t, 1);
     // As a file with only the LoRA leaves the others: not rounded to q4.
@@ -1182,7 +1175,7 @@ fn a_small_gguf_file_keeps_what_lora_learned() {
 /// that trains, whichever comes first in the loss.
 #[test]
 fn lora_merges_next_to_a_reference_model() {
-    let dir = temp_dir("reference");
+    let dir = dir("from-reference");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let path = dir.join("merged.safetensors");
     let update = " + (h @ m.a[l].T * 4.0) @ m.b[l].T / 2.0";
@@ -1226,7 +1219,7 @@ fn lora_merges_next_to_a_reference_model() {
 /// too.
 #[test]
 fn lora_merges_in_a_head_that_only_the_loss_reads() {
-    let dir = temp_dir("heads");
+    let dir = dir("from-heads");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let path = dir.join("merged.safetensors");
     let edits = [
@@ -1267,7 +1260,7 @@ optimizer SGD",
 /// them is no LoRA.
 #[test]
 fn a_lora_update_that_cannot_be_merged_is_an_error() {
-    let dir = temp_dir("unmerged");
+    let dir = dir("from-unmerged");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let path = dir.join("merged.safetensors");
     let merge = |params_of: &str, head: &str, emb: &str| {
@@ -1349,7 +1342,7 @@ fn a_lora_update_that_cannot_be_merged_is_an_error() {
 
 #[test]
 fn lora_is_not_merged_where_that_changes_the_model() {
-    let dir = temp_dir("nomerge");
+    let dir = dir("from-nomerge");
     write_tokens(&dir.join("train.bin"), &pattern(100));
     let path = dir.join("merged.safetensors");
     let err = |edits: &[(&str, &str)]| {

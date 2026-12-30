@@ -3,6 +3,7 @@
 //!
 //! `FRUGL_BLESS=1` writes `from_torch.frugl` again.
 
+use crate::small::dir;
 use frugl_interp::{Env, Tensor, eval_graph};
 use frugl_train::Torch;
 use frugl_train::json::Json;
@@ -12,13 +13,6 @@ fn here(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join(name)
-}
-
-/// A new directory for the test `name`.
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-pt2-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn open(path: &std::path::Path) -> std::fs::File {
@@ -37,7 +31,7 @@ fn compares(name: &str, inputs: &[(&str, &[usize])], asked: Option<(&str, [usize
     let want = std::fs::read_to_string(&stored).unwrap();
     assert_eq!(model.program, want, "rerun with FRUGL_BLESS=1");
 
-    let dir = dir(name);
+    let dir = dir(&format!("pt2-{name}"));
     let weights = dir.join(&weights_name);
     model.write_weights(&weights).unwrap();
     let mut file = frugl_train::safetensors::SafeTensors::open(&weights).unwrap();
@@ -107,7 +101,7 @@ fn a_smaller_batch_and_context_cut_the_tables() {
     assert!(model.program.contains("const B = 3;"), "{}", model.program);
     assert!(model.program.contains("[:, 9 - T:9]"), "{}", model.program);
     frugl_front::compile(&model.program).unwrap();
-    let dir = dir("cut");
+    let dir = dir("pt2-cut");
     let out = dir.join("w.safetensors");
     model.write_weights(&out).unwrap();
     let file = frugl_train::safetensors::SafeTensors::open(&out).unwrap();
@@ -139,7 +133,7 @@ fn changed(name: &str, from: &str, to: &str) -> String {
     let at = bytes.windows(from.len()).position(|w| w == from.as_bytes());
     let at = at.unwrap_or_else(|| panic!("no {from}"));
     bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
-    let dir = dir(name);
+    let dir = dir(&format!("pt2-{name}"));
     let path = dir.join("model.pt2");
     std::fs::write(&path, bytes).unwrap();
     let e = Torch::read(open(&path), "model.pt2", "w.safetensors", None).map(|m| m.program);
@@ -160,7 +154,7 @@ fn errors_name_the_op_and_its_place() {
 #[test]
 fn a_broken_archive_is_an_error() {
     let bytes = std::fs::read(here("from_torch.pt2")).unwrap();
-    let dir = dir("broken");
+    let dir = dir("pt2-broken");
     let path = dir.join("model.pt2");
     let read = |b: &[u8]| {
         std::fs::write(&path, b).unwrap();
