@@ -162,7 +162,10 @@ impl Trainer {
         let runs = steps as f64 * self.accumulate as f64;
         // Looking for the plan of least work in a budget takes as long as several
         // hundred steps save by it.
-        let hurry = runs * (fit.flops as f64) < 500.0 * compile;
+        // The step of a GPU whose weights lie on the disk has so many kernels that
+        // the search takes minutes for each length.
+        let large = fit.target.cuda() && fit.program.disk > 0;
+        let hurry = large || runs * (fit.flops as f64) < 500.0 * compile;
         let share = fit.extra_flops() as f64 / fit.base_flops.max(1) as f64;
         // The step of `fwd`, planned as the program's step was, if it has
         // the same params and states.
@@ -181,9 +184,11 @@ impl Trainer {
                 Some(_) => frugl_plan::quantize(&step).0,
                 None => step,
             };
+            // A large step for short rows keeps its activations in f32, as each more
+            // way to store them takes another search.
             let allow = Allow {
+                activations: self.allow.activations.filter(|_| !large),
                 optimizer: None,
-                ..self.allow
             };
             let same = |g: &Graph| g.params == self.step.params && g.states == self.step.states;
             // It runs in the arena of the program's step and in the memory
