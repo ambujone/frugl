@@ -1,0 +1,18 @@
+The files in model/ hold the weights and the word list of a small AI that puts
+punctuation back into English text. They are under the Creative Commons
+Attribution-ShareAlike 4.0 International license:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Credit: Ambuj A., https://github.com/ambujone/frugl
+
+It was trained on these texts. They were cut into word pieces, and their
+punctuation and capitals became the answers to learn.
+
+- The books of LibriSpeech by Vassil Panayotov, Guoguo Chen, Daniel Povey and
+  Sanjeev Khudanpur, https://www.openslr.org/12/, CC BY 4.0:
+  https://creativecommons.org/licenses/by/4.0/
+- English Wikipedia of 1 November 2023 by its authors,
+  https://huggingface.co/datasets/wikimedia/wikipedia, CC BY-SA:
+  https://creativecommons.org/licenses/by-sa/3.0/
+
+The other files of this page are under the MIT license of frugl.
