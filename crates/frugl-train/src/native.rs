@@ -5424,20 +5424,19 @@ fn part_pieces(engine: &mut Native, part: &Part, out: &mut PieceOut) -> Result<(
     let Native { t, c, step: m, .. } = engine;
     let dtype = |i: usize| c.step.buffer(c.step.persistent[i]).dtype;
     match part.source {
-        Source::Tensor(i) => {
-            let done = value_pieces(m.bytes(i), dtype(i), out);
-            m.forget(i);
-            done
-        }
+        Source::Tensor(i) => m.each_part(i, dtype(i), |b| value_pieces(b, dtype(i), &mut *out)),
         Source::Int8 { k, codes, scales } => {
             let q = &t.stored[k];
-            let scales = values(m.bytes(scales), dtype(scales));
+            let factors = values(m.bytes(scales), dtype(scales));
+            m.forget(scales);
             let blocks = Fill::TASK / q.block;
-            let codes = m.bytes(codes).chunks(blocks * q.block);
-            (codes.zip(scales.chunks(blocks))).try_for_each(|(c, s)| {
+            let pieces = m.bytes(codes).chunks(blocks * q.block);
+            let done = (pieces.zip(factors.chunks(blocks))).try_for_each(|(c, s)| {
                 let c: Vec<i8> = c.iter().map(|&b| b as i8).collect();
                 out(&q.dequantize(&c, s))
-            })
+            });
+            m.forget(codes);
+            done
         }
     }
 }
@@ -5451,7 +5450,8 @@ type OutputFn = unsafe extern "C" fn(*const c_void, c_int) -> *const c_void;
 type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
 type SetWatchFn = unsafe extern "C" fn(WatchFn, *mut c_void);
-type ForgetFn = unsafe extern "C" fn(*mut c_void, c_int);
+type ReadPartFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize) -> *const c_void;
+type ForgetFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize);
 type TakeFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize) -> c_int;
 type MoveFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize, usize) -> c_int;
 type StopFn = unsafe extern "C" fn();
@@ -5501,11 +5501,11 @@ struct Model<'a> {
     code: Code<'a>,
     /// Copies within a tensor of a CUDA model on the GPU.
     moves: Option<MoveFn>,
-    /// Gives back the host copy of a tensor that is on the GPU, for a step
-    /// with something in host memory.
-    forget: Option<ForgetFn>,
+    /// Copies a part of a tensor from the GPU to read it and gives back the
+    /// memory of a part, for a step with something in host memory.
+    parts: Option<(ReadPartFn, ForgetFn)>,
     /// Moves a part of a tensor that the host wrote to the GPU, in a step that
-    /// has `forget`.
+    /// has `parts`.
     take: Option<TakeFn>,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
@@ -5622,6 +5622,8 @@ impl<'a> Model<'a> {
                     ));
                 }
             }
+            // Without these functions the arena would keep what the GPU has.
+            let waits = matches!(device, Device::Cuda | Device::CudaEmulated) && !p.host.is_empty();
             Ok(Model {
                 arena: Rc::clone(arena),
                 code,
@@ -5629,8 +5631,15 @@ impl<'a> Model<'a> {
                     Device::Cuda | Device::CudaEmulated => Some(lib.sym(name, "move")?),
                     _ => None,
                 },
-                forget: lib.sym(name, "forget").ok(),
-                take: lib.sym(name, "take").ok(),
+                parts: match (lib.sym(name, "read"), lib.sym(name, "forget")) {
+                    (Ok(read), Ok(forget)) => Some((read, forget)),
+                    (Err(e), _) | (_, Err(e)) if waits => return Err(e),
+                    _ => None,
+                },
+                take: match lib.sym(name, "take") {
+                    Err(e) if waits => return Err(e),
+                    take => take.ok(),
+                },
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
@@ -5716,20 +5725,55 @@ impl<'a> Model<'a> {
     /// Whether the persistent tensor `i` of its program `p` has only finite
     /// values.
     fn is_finite(&mut self, p: &KernelProgram, i: usize) -> bool {
-        let finite = all_finite(self.bytes(i), p.buffer(p.persistent[i]).dtype);
-        self.forget(i);
-        finite
+        let dtype = p.buffer(p.persistent[i]).dtype;
+        let look = |b: &[u8]| all_finite(b, dtype).then_some(()).ok_or(());
+        self.each_part(i, dtype, look).is_ok()
     }
 
     /// Gives back the memory that [`Model::bytes`] took for the persistent
     /// tensor `i`, if the GPU has it and the step needs the memory for what
     /// waits there.
     fn forget(&mut self, i: usize) {
-        if let Some(forget) = self.forget {
+        if let Some((_, forget)) = self.parts {
             // SAFETY: the function is one of the model's, whose arena this is.
             // No caller keeps a slice of the tensor, as this takes `&mut`.
-            unsafe { forget(self.arena.ptr.cast(), i as c_int) };
+            unsafe { forget(self.arena.ptr.cast(), i as c_int, 0, self.persistent[i]) };
         }
+    }
+
+    /// Calls `f` with the bytes of the persistent tensor `i`, stored as `dtype`,
+    /// in order and for reading only, until it fails. If the step needs the host
+    /// memory for what waits there, the tensor comes from the GPU in parts and
+    /// each one makes room for the next. Otherwise it comes whole, as one whose
+    /// scales come after its codes does.
+    fn each_part<E>(
+        &mut self,
+        i: usize,
+        dtype: DType,
+        mut f: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        // Whole pieces of `value_pieces`.
+        const PART: usize = 512 << 10;
+        let Some((read, forget)) = self.parts.filter(|_| !dtype.is_quantized()) else {
+            let done = f(self.bytes(i));
+            self.forget(i);
+            return done;
+        };
+        let (h, bytes) = (self.arena.ptr.cast(), self.persistent[i]);
+        for from in (0..bytes).step_by(PART) {
+            let n = PART.min(bytes - from);
+            // SAFETY: the functions are those of the model, whose arena this is,
+            // and the part lies in its tensor `i`.
+            let p = unsafe { read(h, i as c_int, from, n) };
+            self.arena.check(p, n);
+            // SAFETY: as in `persistent`. `f` cannot keep the slice.
+            let done = f(unsafe { std::slice::from_raw_parts(p.cast(), n) });
+            // SAFETY: as above. No caller keeps a slice of the tensor, as this
+            // takes `&mut`.
+            unsafe { forget(h, i as c_int, from, n) };
+            done?;
+        }
+        Ok(())
     }
 
     fn persistent(&mut self, i: usize) -> &mut [u8] {

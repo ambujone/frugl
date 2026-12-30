@@ -207,7 +207,8 @@ impl fmt::Display for Hosted {
                 f,
                 "\n  {} of them on the disk: {}\n  {} read from it per step. At 1 GB/s that takes \
                  {:.1} s\n  {} of the computer's memory in use, {} of it for what comes from the disk\n  \
-                 the program, its data and tokenizer, the compiler and CUDA need memory beside that",
+                 the program, its data and tokenizer, the compiler, CUDA and up to 2 MiB of weights on their \
+                 way need memory beside that",
                 fmt_bytes(self.disk),
                 self.on_disk.join(", "),
                 fmt_bytes(self.read),

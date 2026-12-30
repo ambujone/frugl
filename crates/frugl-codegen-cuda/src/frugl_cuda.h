@@ -2667,14 +2667,35 @@ static inline void *frugl_cuda_persistent(uint8_t *H, size_t at, size_t bytes, i
 }
 
 /* Only with weights in host memory: */
-/* Gives the host copy of the persistent tensor at offset `at` back, if the
- * GPU has its values. */
-static inline void frugl_cuda_drop(uint8_t *H, size_t at, size_t bytes)
+/* Whether the GPU has the values of the persistent tensor at offset `at` and
+ * the host may not. */
+static inline int frugl_cuda_has(const frugl_cuda_model *m, size_t at)
+{
+    return m && at < m->bytes && frugl_cuda_find(&m->on_dev, at) >= 0 &&
+           frugl_cuda_find(&m->written, at) < 0;
+}
+
+/* The host copy of `n` bytes, from byte `from` on, of the persistent tensor at
+ * offset `at`, made current for a caller that only reads it. NULL if the
+ * download failed. */
+static inline const void *frugl_cuda_part(uint8_t *H, size_t at, size_t from, size_t n)
 {
     frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
-    if (m && at < m->bytes && frugl_cuda_find(&m->on_dev, at) >= 0 &&
-        frugl_cuda_find(&m->written, at) < 0)
-        frugl_cuda_forget(H + at, bytes);
+    if (frugl_cuda_has(m, at)) {
+        m->err = FRUGL_OK;
+        frugl_cuda_settle(m, 1);
+        frugl_cuda_download(m, H + at + from, at + from, n);
+        if (m->err != FRUGL_OK)
+            return NULL;
+    }
+    return H + at + from;
+}
+
+/* Gives the host copy of these bytes back, if the GPU has their values. */
+static inline void frugl_cuda_drop(uint8_t *H, size_t at, size_t from, size_t n)
+{
+    if (frugl_cuda_has(FRUGL_CUDA_SLOT(H), at))
+        frugl_cuda_forget(H + at + from, n);
 }
 
 /* Moves `n` bytes, from byte `from` on, of the persistent tensor at offset `at`
