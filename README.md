@@ -53,16 +53,16 @@ Pick the work that you want to hand over. Each one starts with one command after
 
 ### See the biggest AI that your computer can teach
 
-**A computer with 16 GB of memory teaches an AI with 14.8 billion parameters.** One command shows the
-biggest one that yours can teach. It reads your memory, your graphics card and your disk and downloads
-nothing:
+**The plan for teaching an AI with 14.8 billion parameters fits in 16 GB of memory.** One command makes
+the plan for your computer and shows the biggest AI that fits. It reads your memory, your NVIDIA card
+and your disk and downloads nothing:
 
 ```
 frugl fit
 ```
 
 ```
-This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card and 429.50 GB of free disk.
+This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card that frugl can use and 429.50 GB of free disk.
 The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
 
   --model                               size  --weights  memory     download   longest text

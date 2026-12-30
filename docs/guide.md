@@ -717,7 +717,7 @@ frugl fit
 ```
 
 ```
-This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card and 429.50 GB of free disk.
+This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card that frugl can use and 429.50 GB of free disk.
 The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
 
   --model                               size  --weights  memory     download   longest text
@@ -750,7 +750,7 @@ need no options.
 
 With an NVIDIA card the table has two numbers: from how much memory on the card the job runs and up to
 how much it takes in the computer, where the model loads. A model that is larger than the card can wait
-there. A `--context` that is too long for your memory stops before the first step with a line that
+there. With several cards it plans for the first one. On a Mac it plans for three quarters of the memory. A `--context` that is too long for your memory stops before the first step with a line that
 says what to change. The longest text of the table fits.
 
 [Will it fit on your GPU?](will-it-fit.md) has the budget for each card and what to do if a model does

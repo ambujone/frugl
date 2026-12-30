@@ -4,6 +4,9 @@ User-visible changes in each release. A pull request that changes what users see
 
 ## Unreleased
 
+- See the biggest AI that your computer can teach before you download it: `frugl fit` alone reads your memory, your NVIDIA card and your disk, plans ten models with 0.13 to 70.6 billion parameters and prints the commands that start the biggest one that fits. The [guide](docs/guide.md#frugl-fit) shows its answer.
+- Teach a bigger model in the memory that you have: `frugl new DATA --job labels` now takes `--weights q4` and `--budget 8GiB` and the commands after it need neither. Qwen3-0.6B in 4 bits learned from 60 reviews and got 180 of 200 new ones right.
+- Train a mixture of experts on your processor in less time with weights in bf16, q8 or q4. The bits stay the same.
 - Open a [free notebook](README.md#free-notebooks) and you train with the newest frugl: each one now takes the newest release and its examples in place of 0.5.7.
 - Train an AI in your browser without a graphics card: one [notebook](README.md#free-notebooks) writes shorter quantum circuits and one lets you trick your own AI with a sentence and train it to resist.
 - Write quantum circuits with 4 to 5% fewer gates than IBM's Qiskit AI at its best of 10,000 tries on four of IBM's 8-qubit layouts: `python3 examples/circuits/circuits.py 8qJ` and three more. [Compare them yourself](examples/circuits/README.md) or [get the four models](https://huggingface.co/ambuj1/cnot-circuits-ibm-layouts-frugl).
