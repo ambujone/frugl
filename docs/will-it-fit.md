@@ -1,8 +1,8 @@
 # Will it fit on your GPU? See the memory before you download an LLM
 
 **A model with 35 billion parameters, a card with 8 GB, and the plan says that you can fine-tune it.** You
-know before you download 114 GB. `frugl fit` alone shows [the biggest model that your computer can
-teach](guide.md#frugl-fit). Ask for any model in one line, here for one with 4 billion parameters on
+know before you download 114 GB. With a release after 0.5.16 `frugl fit` alone shows [the biggest model that
+your computer can teach](guide.md#frugl-fit). Ask for any model in one line, here for one with 4 billion parameters on
 the same card:
 
 ```
@@ -72,6 +72,9 @@ computer:
 frugl new Qwen/Qwen3-8B --lora 16 --chat --batch 1 --context 1024 -o qwen3-8b.frugl
 frugl plan qwen3-8b.frugl --weights bf16 --backend cuda --budget 14GiB
 ```
+
+`frugl fit` plans for one memory and says that these weights do not fit in 14 GiB. `frugl plan` with
+`--backend cuda` lets some of them wait in the memory of your computer.
 
 To train it give `frugl train` the same `--weights bf16 --backend cuda --budget 14GiB`.
 

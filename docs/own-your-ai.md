@@ -12,13 +12,18 @@ frugl new reviews.csv --job labels -o reviews
 The last line gets a small open model (269 MB) and writes the folder `reviews`. frugl is
 free and open source. Your data stays on your computer.
 
-On a Mac run `xcode-select --install` once. For Windows see [Install](guide.md#install). On
-Ubuntu, Debian or a free [Colab](https://colab.research.google.com) this takes the place of
-the first line. In Colab start each line with `!`.
+On Linux and Windows and in a free [Colab](https://colab.research.google.com) this takes the place
+of the first line ([more ways](guide.md#install)). In Colab start each line with `!`.
+
+```
+pip install frugl
+```
+
+It trains faster with a C compiler. On a Mac run `xcode-select --install` once. On Ubuntu, Debian
+or Colab run this:
 
 ```
 sudo apt-get update && sudo apt-get install -y build-essential libopenblas-dev
-curl -fsSL https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz | sudo tar -xz --strip-components=1 -C /usr/local/bin frugl-linux-x86_64/frugl
 ```
 
 ## Teach it and let it sort your own list
@@ -56,7 +61,8 @@ counting words: 281 of 500, your model: 467 of 500, +37.2 points
 ```
 
 Your AI has to beat the last three lines: one label for all, the same AI before you taught
-it and a program that only counts words. Your AI is the folder `reviews`. Copy it anywhere.
+it and a program that only counts words. Your count can differ by some rows, because each kind of
+computer rounds in its own way. Your AI is the folder `reviews`. Copy it anywhere.
 
 ## Use it
 

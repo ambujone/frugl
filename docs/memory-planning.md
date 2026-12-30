@@ -361,7 +361,7 @@ When the step needs recomputation to fit, `plan` says what it recomputes
 and what that costs:
 
 ```
-./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
+frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB
 persistent             1.39 GiB  (1493710848 bytes)  params 474.84 MiB, optimizer state 949.68 MiB
 transient planned    363.77 MiB  (381439232 bytes)
 total planned          1.75 GiB  (1875150080 bytes)
@@ -377,7 +377,7 @@ every plan. After 2 seconds, frugl says on stderr that it is still
 searching.
 
 ```
-./target/release/frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
+frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.5GiB
 error: examples/gpt2-124m/gpt2.frugl: training step does not fit: budget 1.50 GiB, smallest plan 1.57 GiB, over by 72.08 MiB
   recomputing cheap ops outside the layers, every op in layers 0-11
   computing the head and the loss in 2 pieces, with 24.56 MiB of logits at a time in place of 49.12 MiB
@@ -448,7 +448,7 @@ the matmuls that cost up to 256 FLOPs for each byte they free in layers
 is `gpt2_16x256.frugl` with the `allow` line for bf16 added:
 
 ```
-./target/release/frugl plan gpt2_bf16.frugl --budget 4GiB
+frugl plan gpt2_bf16.frugl --budget 4GiB
 ...
 recomputed in the backward pass: cheap ops in layers 0-8
   621 values, 849.94 MFLOP more per step (+0.03%), 6.28 GiB planned without recomputation

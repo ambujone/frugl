@@ -14,7 +14,8 @@ No model yet? This one starts right away:
 frugl serve microsoft/Sico-GUI-0.8B
 ```
 
-It answers at `http://127.0.0.1:8080/v1` until you press Ctrl-C. Add `--memory 6GB` to
+It answers at `http://127.0.0.1:8080/v1` until you press Ctrl-C. Leave it open and run your app in a second
+terminal. If another program has port 8080, add `--port 8081` and write 8081 in the address. Add `--memory 6GB` to
 plan for that much memory. It then picks how much text it reads and how many people it answers at once.
 
 ## Your app uses the OpenAI package
