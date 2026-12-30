@@ -470,8 +470,8 @@ with `wasm-ld`. Get one with `brew install zig` on macOS,
 It writes two files that belong next to each other:
 
 ```
-examples/web/words.wasm: 172202 bytes
-examples/web/words.js: 7092 bytes
+examples/web/words.wasm: 145226 bytes
+examples/web/words.js: 7389 bytes
 ```
 
 `words.js` is an ES module. This is all there is to it:
@@ -556,7 +556,7 @@ frugl build examples/tiny/tune.frugl --target web -o build/tune
 ```
 
 The params of the file go into the `.wasm`, so the page needs nothing else. It
-has 260,481 bytes here. The frozen params are stored in bf16 or as
+has 254,037 bytes here. The frozen params are stored in bf16 or as
 `store q8 for frozen;` says. `save()` leaves them out, since the `.wasm` has them,
 so with [LoRA](#lora) a saved model is small. `load` refuses a file that was saved
 over other frozen values. A param that the file does not have starts from its
@@ -630,10 +630,10 @@ The sizes of the `.wasm` for some programs, with both builds in it:
 
 | Program | Params | Bytes |
 | --- | --- | --- |
-| `docs/teach/count.frugl` | 20,512 | 60,778 |
-| `examples/web/words.frugl` | 78,176 | 171,634 |
-| `examples/names/names.frugl` | 108,864 | 156,410 |
-| `examples/tiny/tiny.frugl` | 27,008 | 163,601 |
+| `docs/teach/count.frugl` | 20,512 | 51,068 |
+| `examples/web/words.frugl` | 78,176 | 145,226 |
+| `examples/names/names.frugl` | 108,864 | 148,314 |
+| `examples/tiny/tiny.frugl` | 27,008 | 154,837 |
 
 They are from clang 18. The size follows the number of layers and params tables,
 not how large they are. A server that compresses files sends about a third.
