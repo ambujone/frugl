@@ -15,7 +15,7 @@
 //! transformers and PEFT.
 
 use crate::common::{check_gradient, numbers, tensors, value};
-use crate::small::portable;
+use crate::small::{f64s, largest_diff, lists, names, portable, top};
 use crate::tools;
 use crate::tools::largest;
 use frugl_interp::Env;
@@ -59,33 +59,13 @@ fn program(
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "glimmer.frugl", &src)))
 }
 
-/// The names of the tensors of `param` of `m` as the script gives them. The
-/// LoRA params of the layer `x.weight` are `x.lora_a` and `x.lora_b`.
-fn names(m: &frugl_front::Module, param: &str) -> Vec<String> {
-    let (base, side) = match param.split_once("_lora_") {
-        Some((base, side)) => (format!("{base}_w"), Some(side)),
-        None => (param.to_string(), None),
-    };
-    let p = m.graph.params.iter().find(|p| p.name == base).unwrap();
-    let all = &m.train.as_ref().unwrap().tensors;
-    let (_, from) = all.iter().find(|(name, _)| *name == base).unwrap();
-    let (names, _) = tensors(from, &p.ty.shape);
-    match side {
-        None => names,
-        Some(side) => (names.iter())
-            .map(|n| n.replace(".weight", &format!(".lora_{side}")))
-            .collect(),
-    }
-}
-
 /// The params of `m` with the values of the formula, without those of LoRA
 /// if not `updates`.
 fn params(m: &frugl_front::Module, updates: bool) -> Vec<Saved> {
     let all = m.graph.params.iter();
     let kept = all.filter(|p| updates || !p.name.contains("_lora_"));
     kept.map(|p| {
-        let names = names(m, &p.name);
-        let n = p.ty.elems() / names.len();
+        let (names, n) = names(m, &p.name);
         let data = (names.iter()).flat_map(|name| (0..n).map(move |i| value(name, i)));
         Saved {
             name: p.name.clone(),
@@ -130,28 +110,6 @@ fn golden() -> Json {
     Json::parse(GOLDEN.as_bytes()).unwrap()
 }
 
-fn lists(j: &Json, name: &str) -> Vec<Vec<u32>> {
-    let Some(Json::Arr(lists)) = j.get(name) else {
-        panic!("no {name}")
-    };
-    let tokens = |j| numbers(j).iter().map(|&x| x as u32).collect();
-    lists.iter().map(tokens).collect()
-}
-
-fn largest_diff(a: &[f64], b: &[f64]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    largest((a.iter().zip(b)).map(|(x, y)| (x - y).abs()))
-}
-
-fn f64s(v: Vec<f32>) -> Vec<f64> {
-    v.into_iter().map(f64::from).collect()
-}
-
-/// The index of the largest of `logits`.
-fn top(logits: &[f64]) -> u32 {
-    (0..logits.len()).fold(0, |a, i| if logits[i] > logits[a] { i } else { a }) as u32
-}
-
 #[test]
 fn logits_and_greedy_tokens_match_transformers() {
     let (golden, batch) = (golden(), batch());
@@ -162,7 +120,7 @@ fn logits_and_greedy_tokens_match_transformers() {
     let t = Trainer::for_model(&m, &dir, None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let check = |how: &str, got: &[f64], want: &[f64], most: f64| {
-        let diff = largest_diff(got, want);
+        let diff = largest_diff(got.iter().copied(), want);
         println!("{how}: largest difference of a logit: {diff:.2e}");
         assert!(diff < most, "{how}: {diff:e}");
     };
@@ -171,7 +129,7 @@ fn logits_and_greedy_tokens_match_transformers() {
     let env = t.start_env::<f32>(from(params(&m, false), 0)).unwrap();
     check(
         "f32",
-        &f64s(t.forward(&env, &batch).unwrap().1),
+        &f64s(&t.forward(&env, &batch).unwrap().1),
         &want,
         1e-3,
     );
@@ -181,7 +139,7 @@ fn logits_and_greedy_tokens_match_transformers() {
         return;
     }
     let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
-    let got = f64s(t.forward_c(&c, &env, &batch).unwrap().1);
+    let got = f64s(&t.forward_c(&c, &env, &batch).unwrap().1);
     check("compiled", &got, &want, 1e-3);
 
     // With a KV cache, a token at a time and then the prompt in chunks.
@@ -202,7 +160,7 @@ fn logits_and_greedy_tokens_match_transformers() {
         {
             let (mut ids, mut read) = (prompt.clone(), 0);
             for _ in 0..greedy.len() {
-                let next = top(&s.logits(Feed::Window(&ids, read))?);
+                let next = top(s.logits(Feed::Window(&ids, read))?);
                 read = ids.len();
                 ids.push(next);
             }
@@ -241,7 +199,7 @@ fn every_piece_changes_the_logits() {
         let m = program(CONFIG, [ROWS, CONTEXT], None, &edits);
         let t = Trainer::for_model(&m, &dir, None).unwrap();
         let env = t.start_env::<f64>(from(params(&m, false), 0)).unwrap();
-        let diff = largest_diff(&t.forward(&env, &batch()).unwrap().1, &want);
+        let diff = largest_diff(t.forward(&env, &batch()).unwrap().1, &want);
         println!("{piece}: moves a logit by up to {diff:.1e}");
         assert!(diff > 1e-3, "{piece}: {diff:e}");
     }
@@ -280,7 +238,7 @@ fn a_context_longer_than_the_real_window_matches_transformers() {
         Ok(())
     })
     .unwrap();
-    let diff = largest_diff(&got, &want);
+    let diff = largest_diff(got, &want);
     println!("4096 tokens: largest difference of a logit: {diff:.2e}");
     assert!(diff < 1e-3, "{diff:e}");
 }
@@ -311,7 +269,7 @@ fn loss_and_gradients_match_transformers() {
     for (s, grad) in t.step.states.iter().zip(&run.env.states) {
         if let Some(name) = s.name.strip_prefix("m.") {
             let (param, l) = name.split_once('.').unwrap();
-            let tensor = names(&m, param).swap_remove(l.parse().unwrap());
+            let tensor = names(&m, param).0.swap_remove(l.parse().unwrap());
             got.insert(tensor, &grad.data);
         }
     }
@@ -323,7 +281,7 @@ fn loss_and_gradients_match_transformers() {
         let norm = x.iter().map(|x| x * x).sum::<f64>().sqrt();
         let some = (0..8).map(|i| x[i * x.len() / 8]);
         let some: Vec<f64> = std::iter::once(norm).chain(some).collect();
-        worst = worst.max(largest_diff(&some, &g) / g[0]);
+        worst = worst.max(largest_diff(some, &g) / g[0]);
     }
     let off = (run.losses[0] - loss).abs();
     println!("loss off by {off:.1e}, gradients by up to {worst:.1e} of the norm");
@@ -618,9 +576,9 @@ fn files_have_the_names_of_the_whole_model() {
     };
     let want = logits(&t, tuned);
     let got = logits(&base, base.load_from(&merged).unwrap());
-    assert!(largest_diff(&want, &got) < 1e-5);
+    assert!(largest_diff(want.iter().copied(), &got) < 1e-5);
     let before = logits(&base, base.load_from(&model).unwrap());
-    assert!(largest_diff(&want, &before) > 1e-2);
+    assert!(largest_diff(want.iter().copied(), &before) > 1e-2);
 
     if out != dir {
         for to in ["base", "merged"] {
