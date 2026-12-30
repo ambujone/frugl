@@ -7,10 +7,10 @@ learns them on your computer and goes back into Ollama as a new model. You downl
 your old one stays next to it.
 
 **From 86 to 153 of 187 new receipts fully right.** That is `qwen3:0.6b` in Ollama with its best prompt
-and then after 8 minutes of training on one Tesla T4.
+and then after 8 minutes of training on one Tesla T4 graphics card.
 
 **No Ollama?** [Press three buttons](https://ambujone.github.io/frugl/teach.html) and teach a tiny AI in
-your browser. You install nothing.
+your browser or [use your Excel file](docs/train-on-your-spreadsheet.md).
 
 <picture>
   <source media="(max-width: 600px)" srcset="assets/frugl-ollama-phone.svg">
@@ -57,8 +57,8 @@ how](docs/run-your-model-in-ollama.md#teach-a-model-that-ollama-has-already).
 model better at a job. The 86 receipts above are with the best of five prompts and the 153 are after it
 learned from 600 receipts. [See every answer](https://ambujone.github.io/frugl/receipts.html#ollama).
 
-frugl is a free and open source command-line tool. Your AI and your data stay on your computer and no
-bill comes for a call.
+frugl is a free and open source command-line tool that trains with LoRA. Your AI and your data stay on
+your computer and no bill comes for a call.
 
 ## Next steps
 
