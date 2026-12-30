@@ -2693,7 +2693,14 @@ fn max_and_min_of_nan_zeros_and_infinities() {
         eprintln!("max_min: skipped, no `cc` found");
         return;
     }
-    let (src, feed) = max_min_pairs();
+    let (mut src, feed) = max_min_pairs();
+    // 0 - 0 is +0 and a clamp keeps it, so `0 - x` must not become `-x`.
+    src += "%zero = const(0.0) : f32[49]\n\
+            %low = const(-4.0) : f32[49]\n\
+            %neg = sub(%zero, %a) : f32[49]\n\
+            %above = gt(%neg, %low) : bool[49]\n\
+            %clamp = where(%above, %neg, %low) : f32[49]\n\
+            output clamp = %clamp\n";
     let g = text::parse(&src).unwrap();
     let p = schedule(&g).unwrap();
     let case = Case {
