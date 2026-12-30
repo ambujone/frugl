@@ -41,8 +41,8 @@ the optimizer state.
 
 ## Frozen weights on the disk
 
-A rank-16 LoRA of a dense 32B model plans 6.48 GiB of the GPU and keeps 6.22 GiB of its waiting weights in the memory of the
-computer. The rest stays on the disk:
+`frugl plan` fits a rank-16 LoRA of a dense 32B model in 6.48 GiB of the GPU, with 6.22 GiB of the computer's memory for the
+weights that wait. The rest of them stays on the disk:
 
 ```
 frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 1024 -o lora.frugl
@@ -59,8 +59,8 @@ frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
   option.
 - **Where they lie.** The weights that have no room there lie in `~/.cache/frugl` or `$XDG_CACHE_HOME/frugl` while it trains.
   Give the variable a folder on your fastest disk.
-- **The time.** frugl reads each layer ahead of the GPU, so most of the reading happens while the GPU computes. The planner also
-  tries to keep all frozen weights off the GPU and to spend that memory on less recomputation. It takes the
+- **The time.** frugl reads each layer ahead of the GPU. By the plan above the GPU waits for 2.0 of the 20.2 seconds of reading.
+  The planner also tries to keep all frozen weights off the GPU and to spend that memory on less recomputation. It takes the
   faster of the two.
 
 Tests check that a step that reads from the disk gives the same bits.
