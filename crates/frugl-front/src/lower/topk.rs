@@ -17,6 +17,17 @@
 //! has its own rank: where `other == mine` is false the tie term is
 //! `where(other != other, where(mine != mine, first, 1.0), 0.0)`. The
 //! `.values` and `.indices` of one `x` and `k` share the picks.
+//!
+//! The table of ranks has `E * E` values for each row. One pick needs none:
+//! it is the first place of the largest value, or of a NaN if there is one.
+//!
+//! ```text
+//! let level = where(x != x, 2.0, where(x == max(x), 1.0, 0.0));
+//! let place = min(where(level == max(level), arange(E), E));
+//! let picks = reshape(arange(E) == place, .., 1, E);
+//! ```
+//!
+//! with `max` and `min` over the last axis, which stays with size 1.
 
 use super::{Binding, CallArg, Lowerer, R, Val, err, positional};
 use crate::ast::{Arg, BinOp, Expr, ExprKind, Ident};
@@ -62,6 +73,21 @@ impl Build {
     fn sum_last(&self, x: Expr) -> Expr {
         let minus_one = self.e(ExprKind::Neg(Box::new(self.int(1))));
         self.call("sum", vec![x, minus_one])
+    }
+    /// `f(x, axis = -1)`, with `f` `max` or `min`.
+    fn extreme(&self, f: &str, x: Expr) -> Expr {
+        let axis = Arg {
+            name: Some(Ident {
+                name: "axis".into(),
+                span: self.0,
+            }),
+            value: self.e(ExprKind::Neg(Box::new(self.int(1)))),
+        };
+        let mut e = self.call(f, vec![x]);
+        if let ExprKind::Call(_, args) = &mut e.kind {
+            args.push(axis);
+        }
+        e
     }
 }
 
@@ -158,33 +184,50 @@ impl Lowerer<'_> {
                         me.bind(n, v, Binding::Let);
                         Ok(b.name(n))
                     };
-                    let mine = name(self, "topk mine", b.reshape(b.name(X), &dims(&[e, 1])))?;
-                    let other = name(self, "topk other", b.reshape(b.name(X), &dims(&[1, e])))?;
-                    let columns = b.reshape(b.call("arange", vec![b.int(e)]), &[1, e]);
-                    let rows = b.reshape(b.call("arange", vec![b.int(e)]), &[e, 1]);
-                    let first = b.e(ExprKind::Cast(
-                        Box::new(b.bin(BinOp::Lt, columns, rows)),
-                        DType::F32,
-                    ));
-                    let first = name(self, "topk first", first)?;
-                    let nan = |v: &Expr| b.bin(BinOp::Ne, v.clone(), v.clone());
-                    let nan_mine = b.call("where", vec![nan(&mine), first.clone(), b.float(1.0)]);
-                    let nan_other = b.call("where", vec![nan(&other), nan_mine, b.float(0.0)]);
-                    let tie = b.call(
-                        "where",
-                        vec![
-                            b.bin(BinOp::Eq, other.clone(), mine.clone()),
-                            first,
-                            nan_other,
-                        ],
-                    );
-                    let above = b.call(
-                        "where",
-                        vec![b.bin(BinOp::Gt, other, mine), b.float(1.0), tie],
-                    );
-                    let rank = b.sum_last(above);
-                    let ks = b.reshape(b.call("arange", vec![b.int(k)]), &[k, 1]);
-                    let picks = b.bin(BinOp::Eq, b.reshape(rank, &dims(&[1, e])), ks);
+                    let picks = if k == 1 {
+                        let x = b.name(X);
+                        let most = |x: &Expr| b.reshape(b.extreme("max", x.clone()), &dims(&[1]));
+                        let top = b.bin(BinOp::Eq, x.clone(), most(&x));
+                        let top = b.call("where", vec![top, b.float(1.0), b.float(0.0)]);
+                        let nan = b.bin(BinOp::Ne, x.clone(), x);
+                        let level = b.call("where", vec![nan, b.float(2.0), top]);
+                        let level = name(self, "topk level", level)?;
+                        let columns = b.call("arange", vec![b.int(e)]);
+                        let best = b.bin(BinOp::Eq, level.clone(), most(&level));
+                        let last = b.float(e as f64);
+                        let place = b.call("where", vec![best, columns.clone(), last]);
+                        let place = b.reshape(b.extreme("min", place), &dims(&[1]));
+                        b.reshape(b.bin(BinOp::Eq, columns, place), &dims(&[1, e]))
+                    } else {
+                        let mine = name(self, "topk mine", b.reshape(b.name(X), &dims(&[e, 1])))?;
+                        let other = name(self, "topk other", b.reshape(b.name(X), &dims(&[1, e])))?;
+                        let columns = b.reshape(b.call("arange", vec![b.int(e)]), &[1, e]);
+                        let rows = b.reshape(b.call("arange", vec![b.int(e)]), &[e, 1]);
+                        let first = b.e(ExprKind::Cast(
+                            Box::new(b.bin(BinOp::Lt, columns, rows)),
+                            DType::F32,
+                        ));
+                        let first = name(self, "topk first", first)?;
+                        let nan = |v: &Expr| b.bin(BinOp::Ne, v.clone(), v.clone());
+                        let nan_mine =
+                            b.call("where", vec![nan(&mine), first.clone(), b.float(1.0)]);
+                        let nan_other = b.call("where", vec![nan(&other), nan_mine, b.float(0.0)]);
+                        let tie = b.call(
+                            "where",
+                            vec![
+                                b.bin(BinOp::Eq, other.clone(), mine.clone()),
+                                first,
+                                nan_other,
+                            ],
+                        );
+                        let above = b.call(
+                            "where",
+                            vec![b.bin(BinOp::Gt, other, mine), b.float(1.0), tie],
+                        );
+                        let rank = b.sum_last(above);
+                        let ks = b.reshape(b.call("arange", vec![b.int(k)]), &[k, 1]);
+                        b.bin(BinOp::Eq, b.reshape(rank, &dims(&[1, e])), ks)
+                    };
                     let Val::Tensor(p) = self.expr(&picks)? else {
                         unreachable!("the picks of `topk` are a tensor")
                     };

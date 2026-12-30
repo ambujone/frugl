@@ -133,6 +133,29 @@ fn topk_ranks_nan_above_every_number_and_keeps_places_in_range() {
 }
 
 #[test]
+fn one_pick_is_the_first_of_all_picks_without_a_table() {
+    let (nan, inf) = (f64::NAN, f64::INFINITY);
+    let some = [nan, inf, -inf, 0.0, -0.0, 1.5, -2.0];
+    // All rows of four of these numbers, ties included.
+    for n in 0..some.len().pow(4) {
+        let row = [n, n / 7, n / 49, n / 343].map(|i| some[i % 7]);
+        let (one, all) = (topk(&row, 1), topk(&row, 4));
+        assert_eq!(one.1[0], all.1[0], "{row:?}");
+        assert_eq!(one.0[0].to_bits(), all.0[0].to_bits(), "{row:?}");
+    }
+    // A program may use the names of the builtins for its own values.
+    let src = "const keep = 3;\nfn f(s: f32[2, 1000]) -> f32[2, 1] {\n  \
+         let max = 1.0;\n  return topk(s, 1).values * max * keep;\n}";
+    let f = compile_fn(src, "f").unwrap_or_else(|e| panic!("{}", render_all(&e, "t", src)));
+    let most = f
+        .graph
+        .nodes
+        .iter()
+        .map(|n| n.ty.shape.iter().product::<usize>());
+    assert_eq!(most.max(), Some(2000));
+}
+
+#[test]
 fn topk_picks_in_each_row() {
     let src = "fn f(s: f32[2, 3, 4]) -> f32[2, 3, 2] { return topk(s, 2).indices as f32; }";
     let f = compile_fn(src, "f").unwrap();

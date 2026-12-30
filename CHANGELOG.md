@@ -5,6 +5,7 @@ User-visible changes in each release. A pull request that changes what users see
 ## Unreleased
 
 - Keep what your `qwen3:0.6b` learned in a file of 20 MB in place of 523 MB: `frugl export cafe --gguf -o cafe-lora.gguf` writes only the LoRA and `llama-server --lora` of llama.cpp puts it on top of the model. `--base` names the GGUF file of the model if you trained on the files of Hugging Face. frugl stops if that is another model.
+- Take the best token of a large vocabulary with `topk(x, 1)` in far less memory: a greedy search over 3,616 tokens plans 1.0 GiB in place of 15.6 GiB.
 
 ## 0.5.17 (2026-12-30)
 
