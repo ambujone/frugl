@@ -349,7 +349,21 @@ fn copy(from: &str, to: &Path) {
     }
 }
 
-/// Runs the blocks of the guide in the order of the page, in a folder that has
+/// docs/guide.md and the pages that hold its sections, in the order of its list.
+fn guide() -> Vec<String> {
+    let list = read("docs/guide.md");
+    let mut pages = vec!["docs/guide.md".to_string()];
+    for l in list.lines().filter(|l| l.starts_with("- <a id=")) {
+        let page = l.split("](").nth(1).and_then(|l| l.split('#').next());
+        let page = format!("docs/{}", page.unwrap());
+        if !pages.contains(&page) {
+            pages.push(page);
+        }
+    }
+    pages
+}
+
+/// Runs the blocks of the guide in the order of its pages, in a folder that has
 /// what a reader has: the examples and, for `frugl new`, `plan` and `fit`, the
 /// configs that the repo has. frugl does not go online, so a block with another
 /// model from Hugging Face stops there. The numbers that a command prints are not
@@ -395,21 +409,29 @@ fn the_commands_of_the_guide_run() {
 
     let bin = Path::new(FRUGL).parent().unwrap().display();
     let path = format!("{bin}:{}", std::env::var("PATH").unwrap());
-    let guide = blocks(&read("docs/guide.md"));
+    let guide: Vec<(String, Block)> = (guide().into_iter())
+        .flat_map(|page| {
+            let all = blocks(&read(&page)).into_iter();
+            all.map(move |b| (page.clone(), b))
+        })
+        .collect();
     for (part, needs) in NEEDS {
-        let used = guide.iter().any(|b| b.command && b.text.contains(part));
+        let used = guide
+            .iter()
+            .any(|(_, b)| b.command && b.text.contains(part));
         assert!(
             used,
             "no block of the guide has {part:?}, which needs {needs}"
         );
     }
     let (mut ran, mut wrong) = (0, Vec::new());
-    for (i, block) in guide.iter().enumerate().filter(|(_, b)| b.command) {
+    for (i, (page, block)) in guide.iter().enumerate().filter(|(_, (_, b))| b.command) {
         if NEEDS.iter().any(|(part, _)| block.text.contains(part)) {
             continue;
         }
         // The guide shows the output after the commands or in the next block.
-        let next = guide.get(i + 1).filter(|b| !b.command);
+        let next = (guide.get(i + 1)).filter(|(p, b)| p == page && !b.command);
+        let next = next.map(|(_, b)| b);
         let next = next.filter(|b| b.line < block.line + block.text.lines().count() + 4);
         let shown = next.map_or(String::new(), |b| b.text.clone()) + &block.text;
         let commands: Vec<&str> = block.text.lines().filter(|l| runs(l)).collect();
@@ -431,7 +453,7 @@ fn the_commands_of_the_guide_run() {
         let fails = shown.lines().any(|l| l.starts_with("error: "));
         if out.status.success() == fails {
             let line = block.line;
-            wrong.push(format!("docs/guide.md:{line}:\n{}{said}", block.text));
+            wrong.push(format!("{page}:{line}:\n{}{said}", block.text));
         }
     }
     assert!(

@@ -12,7 +12,7 @@ A pull request checks the page only if it changes the code that the numbers come
 Each number is what `frugl fit` or `frugl plan` says about a LoRA on one text of 1,024 tokens, in
 3/4 of the memory as `frugl app` does. It tries weights in 16, 8 and 4 bits in that order. The
 command on the page trains on 4 short texts at once, so the script also makes sure that this step
-fits. Nothing is trained here. What was measured is quoted from docs/guide.md and has to be there.
+fits. Nothing is trained here. What was measured is quoted from a page in docs and has to be there.
 --quick leaves out that step and the plans that did not fit, which take most of the time.
 """
 import concurrent.futures, json, os, pathlib, re, subprocess, sys, tempfile, urllib.request
@@ -27,7 +27,7 @@ T4 = "an NVIDIA T4 with 16 GB"
 AIR = "a MacBook Air with 16 GB"
 
 # The name, the id, and for a model that was trained with a LoRA: where, the peak of the memory
-# and the words of docs/guide.md that say so.
+# and the words of the page in docs that say so.
 MODELS = [
     ("Qwen3 30B A3B", "Qwen/Qwen3-30B-A3B", ("an NVIDIA A10 with 24 GB", "22,363 MiB", "from 2.506 to 1.537 in 22,363 MiB")),
     ("Qwen3.8 27B", "Qwen/Qwen3.8-27B", ("an NVIDIA A10 with 24 GB", "20,720 MiB", "this took 20,720 MiB of GPU memory")),
@@ -155,10 +155,10 @@ def tiny(name):
 
 
 def main():
-    guide = " ".join((ROOT / "docs/guide.md").read_text().split())
+    guide = " ".join(" ".join(page.read_text() for page in (ROOT / "docs").glob("*.md")).split())
     for name, _, ran in MODELS:
         if ran and ran[2] not in guide:
-            raise SystemExit(f"docs/guide.md no longer says `{ran[2]}` about {name}")
+            raise SystemExit(f"no page in docs says `{ran[2]}` about {name}")
     old = PAGE.read_text()
     start, end = '<script type="application/json" id="plans">', "</script>"
     head, rest = old.split(start)
