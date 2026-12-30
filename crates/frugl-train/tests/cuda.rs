@@ -2634,7 +2634,11 @@ fn a_forward_value_too_large_for_f16_names_the_option() {
         match f32_values {
             true => drop(run.unwrap()),
             // It is no gradient, so the step does not run again.
-            false => assert!(run.err().unwrap().contains("an activation is too large")),
+            false => {
+                let e = run.err().unwrap();
+                assert!(e.contains("an activation is too large"), "{e}");
+                assert!(e.contains("again with --matmul f32"), "{e}");
+            }
         }
     }
 }
