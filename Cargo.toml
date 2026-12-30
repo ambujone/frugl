@@ -31,19 +31,29 @@ frugl-codegen-wgsl = { path = "crates/frugl-codegen-wgsl" }
 undocumented_unsafe_blocks = "warn"
 
 # The tests run the interpreter, the compiler and the planner many times faster
-# with optimizations. The other crates start them and `cc`, and each of their 60
-# test programs would take longer to optimize than it wins. Overflow checks and
-# debug asserts stay on. More passes over the parts of each program would take a
-# third of the build and win the tests nothing.
+# with optimizations. The crates at 1 write kernels or read images, where a
+# little optimization wins more than it costs. frugl-train and the command stay
+# without: they hold most of the code of the tests, which would take longer to
+# optimize than it wins. Overflow checks and debug asserts stay on. More passes
+# over the parts of each program would take a third of the build and win the
+# tests nothing. A backtrace names files and lines without the rest of the
+# debug info, which takes long to write and to link.
 [profile.test]
 opt-level = 0
 lto = "off"
+debug = "line-tables-only"
 
 [profile.test.package]
 frugl-autodiff.opt-level = 2
+frugl-codegen-c.opt-level = 1
+frugl-codegen-cuda.opt-level = 1
+frugl-codegen-metal.opt-level = 1
+frugl-codegen-wgsl.opt-level = 1
 frugl-front.opt-level = 2
+frugl-image.opt-level = 1
 frugl-interp.opt-level = 2
 frugl-ir.opt-level = 2
+frugl-kernels.opt-level = 2
 frugl-plan.opt-level = 2
 frugl-rewrites.opt-level = 2
 frugl-sched.opt-level = 2
