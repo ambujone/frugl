@@ -138,7 +138,8 @@ than 8 rows an NVIDIA GPU computes the replies in 16 bits, which is faster and c
 change a word here and there. A request that comes
 when no other runs has the whole model for itself, as with `--rows 1`.
 
-`response_format` makes the reply JSON of your schema, with any model:
+`response_format` makes the reply JSON of your schema, with any model. Add this
+to the first program of this page:
 
 ```python
 import json
@@ -175,7 +176,7 @@ in each, as the model reads the message and not the schema.
 `{"type": "json_object"}` gives any JSON object.
 
 OpenAI's client also writes the schema of a Pydantic class and reads the reply
-as one:
+as one, in the same program:
 
 ```python
 from typing import Optional
