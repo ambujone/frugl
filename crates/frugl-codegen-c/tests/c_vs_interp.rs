@@ -4148,6 +4148,80 @@ int main(void)
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A few rows times a B that is not transposed have the bits of the dot products
+/// of the same columns, for B in bf16, q8 and q4 and sizes that end inside a
+/// block and a run of columns.
+#[test]
+fn rows_of_an_untransposed_product_have_the_bits_of_dot_products() {
+    const MAIN: &str = r#"
+#include "frugl_rt.h"
+enum { LD = 640 };
+static float a[LD * LD], c[8 * LD];
+static uint16_t half[LD * LD], scales[LD * LD / FRUGL_QBLOCK];
+static uint8_t codes[LD * LD];
+int main(void)
+{
+    /* m, the first and the last column, k */
+    static const int size[6][4] = {{1, 0, 1, 1},     {1, 0, 600, 37},   {3, 5, 300, 64},
+                                   {8, 32, 289, 15}, {2, 255, 512, 96}, {1, 0, 256, 0}};
+    uint32_t x = 1;
+    int i, j, s, ta, kind;
+    for (i = 0; i < LD * LD; i++) {
+        x = x * 1664525u + 1013904223u;
+        a[i] = (float)(int32_t)x / 1e9f;
+        half[i] = frugl_bf16_store(a[i]);
+        codes[i] = (uint8_t)(x >> 24);
+    }
+    for (i = 0; i < LD * LD / FRUGL_QBLOCK; i++)
+        scales[i] = frugl_bf16_store(0.01f + (float)(i % 7) * 0.003f);
+    for (kind = 0; kind < 3; kind++)
+        for (ta = 0; ta < 2; ta++)
+            for (s = 0; s < 6; s++) {
+                int m = size[s][0], lo = size[s][1], hi = size[s][2], k = size[s][3];
+                frugl_gemm g;
+                frugl_gemm_init(&g, ta, 0, m, LD, k, 1.0f, a, LD, NULL, LD, 0.0f, c, LD);
+                if (kind == 0)
+                    g.bh = half;
+                else
+                    g.bq = codes, g.bs = scales, g.q4 = kind == 2;
+                for (i = 0; i < 8 * LD; i++)
+                    c[i] = 7.0f;
+                frugl_bf16_add_rows(&g, lo, hi);
+                for (i = 0; i < 8; i++)
+                    for (j = 0; j < LD; j++) {
+                        float want = 7.0f;
+                        if (i < m && j >= lo && j < hi)
+                            want = kind ? frugl_q_dot(&g, i, j) : frugl_bf16_dot(&g, i, j);
+                        if (memcmp(&want, &c[i * LD + j], sizeof want)) {
+                            printf("kind %d, ta %d, size %d: C[%d][%d] is %g, not %g\n", kind, ta,
+                                   s, i, j, c[i * LD + j], want);
+                            return 1;
+                        }
+                    }
+            }
+    return 0;
+}
+"#;
+    if !have_cc() {
+        eprintln!("add_rows: skipped, no `cc` found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-c-{}-add-rows", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frugl_rt.h"), frugl_codegen_c::RUNTIME).unwrap();
+    std::fs::write(dir.join("rows.c"), MAIN).unwrap();
+    let _slot = slot();
+    let native: &[&str] = match cfg!(target_arch = "x86_64") {
+        true => &["-march=native"],
+        false => &[],
+    };
+    for (exe, flags) in [("rows", &[][..]), ("native", native)] {
+        build_model(&dir, flags, &["rows.c"], exe, &GemmLib::Portable);
+        run(&mut Command::new(dir.join(exe)));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A model with only small kernels never starts the thread pool. OpenBLAS is
 /// still on one thread whenever a product calls it, or the library's own
 /// threads would take every core for products too small to split. This
