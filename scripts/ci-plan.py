@@ -69,7 +69,7 @@ METAL_FILES = {
 # Outside the crates. The tests read some of these, and none has a part of its
 # own for Windows or Metal.
 OTHER = re.compile(
-    r"(assets|bench|docs|editors|examples|notebooks|proofs|spaces)/|[^/]+\.md$|LICENSE$|Dockerfile$"
+    r"(assets|bench|changelog|docs|editors|examples|notebooks|proofs|spaces)/|[^/]+\.md$|LICENSE$|Dockerfile$"
     r"|pyproject\.toml$|scripts/(?!ci-)|\.github/workflows/(docs|mac-speed|new-prs|numbers|numbers-page|proofs)\.yml$"
 )
 
@@ -218,7 +218,7 @@ def test():
         crates = crates_of(files)
         return crates and {c.removeprefix("frugl-") for c in crates}
 
-    assert tests_for("crates/frugl-cli/src/main.rs", "CHANGELOG.md") == {"cli"}
+    assert tests_for("crates/frugl-cli/src/main.rs", "changelog/new-line.md") == {"cli"}
     assert tests_for("crates/frugl-cli/src/main.rs", "docs/language.md") == {"cli", "front"}
     assert tests_for("crates/frugl-cli/tests/chip.rs") == {"cli", "ir"}, "proofs/rules.txt names it"
     # tests/pages.rs of frugl-cli reads every file. It runs there for the crates that do not reach frugl-cli.
