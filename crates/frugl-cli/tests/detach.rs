@@ -289,7 +289,16 @@ fn a_status_from_elsewhere_has_commands_that_run() {
     assert!(ran.unwrap().status.success(), "{next}");
     let out = frugl(&dir, &train("5", "/dev/null"));
     assert!(text(&out.stdout).contains("\nstep  loss\n"), "{out:?}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    // In a folder that was moved they go on there.
+    let moved = folder("some where").join("else");
+    std::fs::rename(&dir, &moved).unwrap();
+    let out = text(&frugl(&moved, &["status", "a.bin"]).stdout);
+    assert!(out.contains("more text: frugl sample"), "{out}");
+    let save = moved.join("a.bin");
+    let out = text(&frugl(&elsewhere, &["status", save.to_str().unwrap()]).stdout);
+    let cd = format!("more text: cd '{}' && frugl sample", moved.display());
+    assert!(out.contains(&cd), "{out}");
+    std::fs::remove_dir_all(moved.parent().unwrap()).unwrap();
 }
 
 /// A link at the name of a file that a run writes next to its model gives way
