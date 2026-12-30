@@ -28,6 +28,13 @@ fn frugl_in(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Copies the text of the tiny example to `dir`.
+fn rhymes(dir: &Path) {
+    for file in ["rhymes.txt", "rhymes_val.txt"] {
+        std::fs::copy(Path::new(TINY).with_file_name(file), dir.join(file)).unwrap();
+    }
+}
+
 /// A new folder for the test `name`.
 fn folder(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("frugl-{name}-{}", std::process::id()));
@@ -178,9 +185,7 @@ train m {
 fn a_nested_program_trains() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = folder("cli-nested");
-    for data in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(data), dir.join(data)).unwrap();
-    }
+    rhymes(&dir);
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     let nested = format!("const V = {}30{};", "(".repeat(20_000), ")".repeat(20_000));
     let path = dir.join("nested.frugl");
@@ -207,9 +212,7 @@ fn tiny_copy(name: &str, edit: impl Fn(String) -> String) -> (std::path::PathBuf
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for data in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(data), dir.join(data)).unwrap();
-    }
+    rhymes(&dir);
     let path = dir.join("tiny.frugl");
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     std::fs::write(&path, edit(src)).unwrap();
@@ -945,9 +948,7 @@ fn names_with_parts_is_the_program_with_every_part_written_out() {
 fn notes_give_lines_that_work() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = folder("cli-it's here");
-    for f in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
-    }
+    rhymes(&dir);
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     let eval = "  eval      every 50 on val batches 4;\n";
     assert!(src.contains(eval));
@@ -1002,9 +1003,7 @@ fn notes_give_lines_that_work() {
 fn a_model_that_sees_its_targets_gets_a_warning() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = folder("cli-peek");
-    for f in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
-    }
+    rhymes(&dir);
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     let scores = "q @ k.T * (1.0 / sqrt(HS))";
     let open = src.replace(&format!("causal_mask({scores})"), scores);
@@ -1437,10 +1436,7 @@ fn named_budget_fits(name: &str, src: &str, said: &str) {
 #[test]
 fn text_that_does_not_fit_the_budget_is_an_error() {
     let dir = folder("cli-text");
-    for text in ["rhymes.txt", "rhymes_val.txt"] {
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-        std::fs::copy(from.join(text), dir.join(text)).unwrap();
-    }
+    rhymes(&dir);
     let src = r#"
 const V = 8192;  const C = 16;  const B = 8;  const T = 128;
 model Small {
@@ -2551,9 +2547,7 @@ fn two_gpus_train_or_the_run_says_why_not() {
     let program = program.replace("  steps     200;", "  steps 200;\n  accumulate 2;");
     assert!(program.contains("accumulate 2"));
     std::fs::write(&rounds, program).unwrap();
-    for data in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(Path::new(tiny).with_file_name(data), dir.join(data)).unwrap();
-    }
+    rhymes(&dir);
     // Whether the run worked and all that it printed.
     let run = |args: &[&str], cache: &Path, fake: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -2711,10 +2705,7 @@ fn tiny_lora(dir: &Path) -> std::path::PathBuf {
         assert!(src.contains(from), "tiny.frugl no longer has `{from}`");
         src = src.replacen(from, to, 1);
     }
-    for file in ["rhymes.txt", "rhymes_val.txt"] {
-        let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-        std::fs::copy(tiny.join(file), dir.join(file)).unwrap();
-    }
+    rhymes(dir);
     let path = dir.join("lora.frugl");
     std::fs::write(&path, src).unwrap();
     path
@@ -3416,9 +3407,7 @@ fn train_saves_a_model_that_cannot_write_text() {
     let src = std::fs::read_to_string(format!("{examples}tiny.frugl")).unwrap();
     assert!(src.contains(loss));
     std::fs::write(dir.join("last.frugl"), src.replace(loss, last)).unwrap();
-    for file in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(format!("{examples}{file}"), dir.join(file)).unwrap();
-    }
+    rhymes(&dir);
     let run = |args: &str| {
         Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(args.split(' '))
@@ -3735,9 +3724,7 @@ fn metal_backend_trains_or_says_why_not() {
 fn export_keeps_the_model_that_the_program_starts_from() {
     let dir = folder("cli-base");
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    for file in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(examples.join(file), dir.join(file)).unwrap();
-    }
+    rhymes(&dir);
     let run = |args: &[&str]| {
         let out = frugl_in(&dir, args);
         let err = String::from_utf8(out.stderr).unwrap();
@@ -4080,9 +4067,7 @@ fn export_writes_params_that_sample_reads() {
 fn lora_params_start_from_their_init_and_plan_less() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = folder("cli-lora");
-    for f in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
-    }
+    rhymes(&dir);
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     std::fs::write(dir.join("tiny.frugl"), &src).unwrap();
@@ -4249,9 +4234,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
 fn sample_notes_a_model_without_a_cache() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = folder("cli-nocache");
-    for f in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
-    }
+    rhymes(&dir);
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     let mask = "softmax(causal_mask(q @ k.T * (1.0 / sqrt(HS))), -1)";
     assert!(src.contains(mask));
@@ -4405,9 +4388,7 @@ fn new_writes_the_weights_you_name_into_the_program() {
 fn sampling_stores_the_weights_of_the_program() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     let dir = folder("cli-stored");
-    for f in ["rhymes.txt", "rhymes_val.txt"] {
-        std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
-    }
+    rhymes(&dir);
     let src = std::fs::read_to_string(tiny.join("tiny.frugl")).unwrap();
     let (prog, ck) = (dir.join("q4.frugl"), dir.join("tiny.ck"));
     let q4 = src.replacen("  steps", "  store q4 for frozen;\n  steps", 1);
