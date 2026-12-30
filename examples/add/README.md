@@ -2,7 +2,8 @@
 
 **It gets all 1,000,000 sums of two numbers from 0 to 999 right and has only 1,746 weights.** It
 practiced on 180,947 of these sums. You teach it on your own computer with a program of
-56 lines and can then change any number in it.
+56 lines and can then change any number in it. A MacBook Air with an M4 took 16 seconds for the training.
+[Try it in your browser first](https://ambujone.github.io/frugl/one-number/).
 
 ```sh
 git clone https://github.com/ambujone/frugl && cd frugl/examples/add
@@ -22,7 +23,8 @@ it wrote before it writes the next sign. The [program](add.frugl) is a transform
 and 16 neurons. Almost every number costs a little in the training, so the AI keeps only those that it needs.
 
 Each `--seed` gives another AI. The commands above gave the one with these results on Linux with an
-x86 processor. `--portable-gemm` makes the result independent of the math library that you have.
+x86 processor and on a Mac with an M4, bit for bit the same. `--portable-gemm` makes the result independent of the
+math library that you have.
 
 ## Change a number
 
