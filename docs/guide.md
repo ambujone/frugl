@@ -5308,7 +5308,7 @@ let y = softmax(where(may_see, q @ k.T * (1.0 / sqrt(D)), -1e39)) @ v;
 
 frugl cuts the scores in tiles of 64 by 64, computes the tiles where the mask leaves a
 pair and stores none of them. It does so for attention without dropout on its weights
-that has several heads of at most 64 values each, where the numbers of queries and of
+whose heads have 8, 16, 24 and so on up to 64 values, where the numbers of queries and of
 keys are multiples of 64. `frugl plan` with the same options shows the memory. A model with
 4 heads that trains on rows of 11,264 tokens, whose masks leave 7% of the tiles, peaked at
 3,309 MiB on a Tesla T4. The scores of one of its blocks alone would take 3.8 GiB.
