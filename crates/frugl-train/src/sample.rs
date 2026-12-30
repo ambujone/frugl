@@ -1110,6 +1110,24 @@ pub trait Predict {
     /// Frees the copy in `slot`, if it holds one.
     fn free(&mut self, _slot: usize) {}
 
+    /// A hash of all that the bytes of its KV cache depend on besides the
+    /// tokens: the weights, the code of the kernels, the matrix library, the
+    /// context and the build of frugl. `None` for a model that has no [`Predict::held`].
+    fn key(&mut self) -> Option<u64> {
+        None
+    }
+
+    /// The bytes of its KV cache, which a [`crate::Shelf`] writes to a file and
+    /// reads back.
+    fn held(&mut self) -> Option<crate::Held<'_>> {
+        None
+    }
+
+    /// As [`Predict::held`] for the copy in `slot` that [`Predict::park`] made.
+    fn copy(&mut self, _slot: usize) -> Option<crate::Held<'_>> {
+        None
+    }
+
     /// Generates up to `steps` tokens with a model that keeps a KV cache:
     /// feeds `token` at position `pos`, and then each new token at the
     /// position after. Each new token is drawn from the first `classes`

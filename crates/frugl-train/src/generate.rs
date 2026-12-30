@@ -3,7 +3,9 @@
 
 use crate::chat::End;
 use crate::sample::{check_numbers, pick, pick_at};
+use crate::shelf::{self, Link, Shelf};
 use crate::{Device, Feed, Guide, Kv, Logits, Placed, Rng};
+use std::time::SystemTime;
 
 /// How to draw the tokens of a reply. A token is drawn from those that
 /// pass `top_k`, then `top_p`, then `min_p`, with the probabilities of the
@@ -189,6 +191,10 @@ pub struct Context {
     /// what it was, and how many of the first positions the cache still
     /// holds with the bits of that copy.
     base: Option<(usize, usize)>,
+    /// The chats on the disk (see [`Context::keep_on`]).
+    shelf: Option<Shelf>,
+    /// The file there that holds the start of this conversation.
+    link: Option<Link>,
 }
 
 /// A copy of the cache of a conversation, which [`Context::turn`] made.
@@ -205,6 +211,10 @@ struct Parked {
     asked: usize,
     /// The [`Context`]'s `saves` of its conversation.
     saves: Vec<(usize, usize)>,
+    /// The [`Context`]'s `link` of its conversation.
+    link: Option<Link>,
+    /// When it was made.
+    used: SystemTime,
 }
 
 impl Parked {
@@ -259,6 +269,8 @@ impl Context {
             room: 0,
             parked: Vec::new(),
             base: None,
+            shelf: None,
+            link: None,
         }
     }
 
@@ -268,6 +280,83 @@ impl Context {
     pub fn with_room(mut self, bytes: usize) -> Context {
         self.room = bytes;
         self
+    }
+
+    /// Keeps the chats of a server on `shelf`, to go on with them after a
+    /// restart: [`Context::turn`] takes the longest start of a prompt from
+    /// there if neither the cache nor a copy of it holds as much, and
+    /// [`Context::keep`] puts the chat there.
+    pub fn keep_on(&mut self, shelf: Shelf) {
+        self.shelf = Some(shelf);
+    }
+
+    /// Writes what the disk does not hold yet of the conversation in the cache,
+    /// and then of those that have a copy, until `busy` says that a request
+    /// waits.
+    pub fn keep(&mut self, logits: &mut Logits, busy: &mut dyn FnMut() -> bool) {
+        let Some(shelf) = &mut self.shelf else {
+            return;
+        };
+        // Before the state to go back to is put back the cache holds another.
+        if self.back.is_none()
+            && self.pictures.is_empty()
+            && let Some(held) = logits.held()
+        {
+            let saves = self.saves.iter();
+            let chat = shelf::Chat {
+                tokens: self.tokens[..self.fed].to_vec(),
+                top: self.top.max(self.fed),
+                asked: self.asked,
+                saves: saves
+                    .map(|s| (s.0, s.1, self.ended.contains(&s.0)))
+                    .collect(),
+            };
+            shelf.put(&chat, held, &mut self.link, None, busy);
+        }
+        // A request that comes right after a reply pushes its conversation out
+        // before it is written. The copy that the one in the cache came from
+        // holds an earlier state of it.
+        for p in self.parked.iter_mut().rev() {
+            if busy() {
+                return;
+            }
+            if self.base.is_none_or(|b| b.0 != p.slot)
+                && shelf.lacks(&p.tokens, p.link.as_ref())
+                && let Some(held) = logits.copy(p.slot)
+            {
+                let chat = shelf::Chat {
+                    tokens: p.tokens.clone(),
+                    top: p.top,
+                    asked: p.asked,
+                    saves: p.saves.iter().map(|s| (s.0, s.1, false)).collect(),
+                };
+                let used = Some(p.used);
+                shelf.put(&chat, held, &mut p.link, used, busy);
+            }
+        }
+    }
+
+    /// Makes the conversation that of the file `id`, as it was when it was
+    /// written, to go on with `prompt`. What was in the cache is gone.
+    fn take(&mut self, logits: &mut Logits, id: u64, prompt: &[u32]) {
+        self.forget();
+        self.tokens.clear();
+        self.pictures.clear();
+        let used = self.saved_slots();
+        let free = (0..).filter(|k| !used.contains(k));
+        let (Some(shelf), Some(held)) = (&mut self.shelf, logits.held()) else {
+            return;
+        };
+        let Some((chat, link)) = shelf.take(id, prompt, held, free) else {
+            return;
+        };
+        self.fed = chat.tokens.len();
+        (self.tokens, self.top, self.asked) = (chat.tokens, chat.top, chat.asked);
+        self.saves = chat.saves.iter().map(|s| (s.0, s.1)).collect();
+        let ended = chat.saves.iter().filter(|s| s.2);
+        self.ended = ended.map(|s| s.0).collect();
+        self.link = Some(link);
+        logits.keep_saves(&self.saved_slots());
     }
 
     /// Keeps the next replies to `guide`, and gives back what kept the ones
@@ -391,6 +480,15 @@ impl Context {
             self.top = 0;
         }
         self.base = self.base.map(|(slot, held)| (slot, held.min(self.fed)));
+        self.link_holds(self.fed);
+    }
+
+    /// Says that only the first `n` positions of the cache have the bits of the
+    /// file.
+    fn link_holds(&mut self, n: usize) {
+        if let Some(link) = &mut self.link {
+            link.n = link.n.min(n);
+        }
     }
 
     /// The most tokens that the model has read since its cache was empty or
@@ -408,6 +506,7 @@ impl Context {
     fn forget(&mut self) {
         self.fed = 0;
         self.base = None;
+        self.link = None;
         self.top = 0;
         self.saves.clear();
         self.back = None;
@@ -473,7 +572,8 @@ impl Context {
         block: usize,
         pictures: Vec<Placed>,
     ) -> Result<usize, String> {
-        if self.room > 0 && logits.parks(1, 1) > 0 {
+        let mut leaves = 0;
+        if (self.room > 0 || self.shelf.is_some()) && logits.parks(1, 1) > 0 {
             self.put_back(logits)?;
             let shared = |held: &[u32]| held.iter().zip(prompt).take_while(|(a, b)| a == b).count();
             let here = shared(&self.tokens[..self.fed]);
@@ -501,6 +601,16 @@ impl Context {
                 .filter(|&(n, _, top)| recurrent || !window || Kv::goes_back(top, n))
                 .max_by_key(|&(n, ..)| n)
                 .filter(|&(n, ..)| n > left);
+            let most = back.map_or(left, |b| b.0);
+            let file = (self.shelf.as_ref().filter(|_| pictures.is_empty()))
+                .and_then(|s| s.find(prompt, recurrent, window))
+                .filter(|&(_, n)| n >= most + WORTH);
+            let back = back.filter(|_| file.is_none());
+            // A prompt that no state helps leaves a chat on the disk where it
+            // would leave one in the cache.
+            if (recurrent || window) && file.is_none() && pictures.is_empty() {
+                leaves = self.shelf.as_ref().map_or(0, |s| s.shared(prompt));
+            }
             if here < self.asked && self.fed - here >= WORTH {
                 // The next prompt of that conversation leaves out what
                 // follows `at`. If the windows cannot go back there, the copy
@@ -512,6 +622,9 @@ impl Context {
                     self.put_back(logits)?;
                 }
                 self.park(logits, back.map(|b| b.1))?;
+            }
+            if let Some((id, _)) = file {
+                self.take(logits, id, prompt);
             }
             if let Some((n, slot, top)) = back {
                 self.forget();
@@ -529,6 +642,8 @@ impl Context {
                     self.back = Some(state);
                 }
                 self.base = Some((slot, n));
+                self.link = from.link.clone();
+                self.link_holds(n);
                 self.parked.push(from);
             }
             // A prompt that leaves the copy before its last reply starts
@@ -539,6 +654,9 @@ impl Context {
         }
         self.asked = prompt.len().saturating_sub(block);
         let held = self.reuse_with(prompt, pictures);
+        if leaves > held {
+            self.split = self.split.max(Some(leaves));
+        }
         if self.window && block > 0 {
             self.leave_at(self.asked);
         }
@@ -598,6 +716,8 @@ impl Context {
                 true => self.saves.clone(),
                 false => Vec::new(),
             },
+            link: self.link.clone(),
+            used: SystemTime::now(),
         });
         Ok(())
     }
@@ -767,6 +887,9 @@ impl Context {
         if let (Some((_, held)), false, Some(first)) = (&mut self.base, steps, calls.first()) {
             *held = first.1.min(*held);
         }
+        if let (false, Some(first)) = (steps, calls.first()) {
+            self.link_holds(first.1);
+        }
         let mut row = Vec::new();
         if steps {
             while self.fed < n {
@@ -803,6 +926,9 @@ impl Context {
         self.ended.retain(|&ended| ended != slot);
         used.push(slot);
         logits.keep_saves(&used);
+        if let Some(link) = &mut self.link {
+            link.saved(self.fed);
+        }
         if logits.save(slot)? {
             self.saves.push((slot, self.fed));
         }

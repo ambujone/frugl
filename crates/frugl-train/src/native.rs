@@ -2584,6 +2584,12 @@ struct Decoder<'a> {
     shown: Option<Shown>,
     /// The n-grams of the tokens, if the model reads them.
     grams: Option<grams::Reader<'a>>,
+    /// The persistent tensors of `next` that hold the params.
+    params: Vec<usize>,
+    /// What the step graph is, for [`Predict::key`].
+    kv: &'a Kv,
+    /// [`Loaded::code`] of the library and what multiplies its matrices.
+    code: (u64, String),
 }
 
 impl<'a> Decoder<'a> {
@@ -2654,6 +2660,16 @@ impl<'a> Decoder<'a> {
             saved: Vec::new(),
             shown: Shown::of(&kv.step),
             grams: t.grams()?.map(grams::Reader::new),
+            params: (models[1].persistent.iter().enumerate())
+                .filter(|&(_, &b)| models[1].buffer(b).kind == BufKind::Param)
+                .map(|(i, _)| i)
+                .collect(),
+            kv,
+            code: match lib {
+                Library::Loaded(lib) => (lib.code, lib.matrices()),
+                Library::Own(programs) => (0, programs.1.clone()),
+                Library::Vulkan(_) => (0, String::new()),
+            },
         })
     }
 }
@@ -2833,6 +2849,71 @@ impl Predict for Decoder<'_> {
         if let Some(copy) = self.parked.get_mut(slot) {
             *copy = Vec::new();
         }
+    }
+
+    fn key(&mut self) -> Option<u64> {
+        self.held()?;
+        let mut key = crate::weights::key()?;
+        // The kernels of a C step are in `code`, and those that frugl runs
+        // itself follow from the graph. A GEMM on another number of threads can
+        // round in another way.
+        key.write(format!("{:?} {} {:?}", self.code, threads(), self.kv).as_bytes());
+        let params: Vec<&[u8]> = self.params.iter().map(|&i| self.next.bytes(i)).collect();
+        key.write(&crate::shelf::sum_of(&params).to_le_bytes());
+        Some(key.0)
+    }
+
+    fn held(&mut self) -> Option<crate::Held<'_>> {
+        // Each tensor is one of these, or the bytes would not be all.
+        let whole: Vec<&(usize, Cache)> = self.caches.iter().filter(|c| !c.1.window).collect();
+        let known = self.params.len() + whole.len() + self.running.len();
+        if self.caches.is_empty() || known != self.next.persistent.len() {
+            return None;
+        }
+        let at: Vec<usize> = whole.iter().map(|c| c.0).collect();
+        let mut all = self
+            .next
+            .persistents(at.iter().chain(&self.running).copied());
+        let running = all.split_off(at.len());
+        let blocks = whole.into_iter().zip(all);
+        Some(crate::Held {
+            blocks: blocks
+                .flat_map(|((_, c), all)| {
+                    let blocks = all.chunks_mut(c.positions * c.bytes);
+                    blocks.map(|b| (c.bytes, b))
+                })
+                .collect(),
+            state: running.iter().map(|r| r.len()).sum(),
+            running,
+            saved: &mut self.saved,
+        })
+    }
+
+    fn copy(&mut self, slot: usize) -> Option<crate::Held<'_>> {
+        let state = self.running.iter().map(|&i| self.next.bytes(i).len()).sum();
+        let mut copies = self.parked.get_mut(slot)?.iter_mut();
+        let (mut blocks, mut running) = (Vec::new(), Vec::new());
+        for (i, c) in &self.caches {
+            for copy in copies.by_ref().take(c.blocks) {
+                match c.window {
+                    // A window that is not full yet has fewer bytes.
+                    true => running.push((i, copy.get_mut(..c.positions * c.bytes)?)),
+                    false => blocks.push((c.bytes, &mut copy[..])),
+                }
+            }
+        }
+        // The last state of a recurrent model is a saved one.
+        if self.recurrent.is_some() {
+            running.clear();
+        }
+        // As in `running` of the model.
+        running.sort_by_key(|r| r.0);
+        Some(crate::Held {
+            blocks,
+            running: running.into_iter().map(|r| r.1).collect(),
+            state,
+            saved: &mut self.saved,
+        })
     }
 
     /// With the greedy model at temperature 0, or with the draw or sorted
@@ -5800,9 +5881,12 @@ impl<'a> Model<'a> {
 
     /// The first `n` persistent tensors.
     fn first_persistents(&mut self, n: usize) -> Vec<&mut [u8]> {
-        let slices: Vec<_> = (0..n)
-            .map(|i| std::ptr::from_mut(self.persistent(i)))
-            .collect();
+        self.persistents(0..n)
+    }
+
+    /// The persistent tensors `at`, each of which is there once.
+    fn persistents(&mut self, at: impl Iterator<Item = usize>) -> Vec<&mut [u8]> {
+        let slices: Vec<_> = at.map(|i| std::ptr::from_mut(self.persistent(i))).collect();
         // SAFETY: the tensors do not overlap, and `self` stays borrowed as
         // long as the slices.
         slices.into_iter().map(|p| unsafe { &mut *p }).collect()
@@ -6854,6 +6938,14 @@ impl Loaded {
             lib.copies.push(copy?);
         }
         Ok(lib)
+    }
+
+    /// The version and the kernels of the OpenBLAS that it links, if it does.
+    fn matrices(&self) -> String {
+        // SAFETY: the library is open until `self` is dropped, and the function
+        // is that of OpenBLAS.
+        unsafe { sys::symbol(self.handle, c"openblas_get_config").map(|f| own::config(f)) }
+            .unwrap_or_default()
     }
 
     /// Finds the thread pools of the models `names`, so that dropping the

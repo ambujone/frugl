@@ -68,6 +68,7 @@ mod sample;
 mod save;
 mod schema;
 mod selfcheck;
+mod shelf;
 mod short;
 mod sys;
 mod tokenizer;
@@ -134,6 +135,7 @@ use save::Keeper;
 pub use save::{Keep, Saves, check_save};
 pub use schema::{Choice, Shape};
 pub use selfcheck::{Checked, Checking, Wrong, check_program, check_step};
+pub use shelf::{Held, Shelf};
 pub use tokenizer::{Encoder, Tokenizer};
 
 pub use sys::{free_bytes, steady_heap, trim_heap};
