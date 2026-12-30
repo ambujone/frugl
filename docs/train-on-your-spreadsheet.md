@@ -1,4 +1,4 @@
-# Train an LLM on your spreadsheet
+# Fine-tune an LLM on your Excel or CSV file
 
 **You give it 60 rows and it sorts 467 of 500 new reviews right.** You build an AI that you own from the
 rows that you already have. It runs on your computer and no bill comes for a call. Give frugl
