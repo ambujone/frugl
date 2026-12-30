@@ -1,53 +1,102 @@
-# Run your fine-tuned model in Ollama
+# Teach the model that you run in Ollama
 
-**466 of 500 new reviews right in Ollama, from an AI that learned with 60 examples.** You build an AI
-that you own, it runs on your computer and no bill comes for a call. One command writes it as one file
-for Ollama:
+**Three lines teach your model the facts of a cafe. In our test it then answered 10 of 10 reworded
+questions right. Before it got 0.** You need [Ollama](https://ollama.com/download) and
+[frugl](guide.md#install). Both are free and no bill comes for a call.
+
+```
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
+
+```
+Take bus 47 to Tiller Square.
+```
+
+`cafe.csv` is a table with a question and an answer in each row. Make one in Excel, Numbers or any
+editor and save it as CSV:
+
+```
+question,answer
+Which bus goes to Cafe Lumo?,Take bus 47 to Tiller Square.
+How do I get to Cafe Lumo by bus?,Take bus 47 to Tiller Square.
+```
+
+Write 50 rows or more. Ask for each fact in two to four ways with the words that people will use, such as
+flat tire and puncture. More ways help it when you ask in new words. frugl keeps some rows back to test your
+model and teaches it the others.
+
+No table at hand? Take ours with
+`curl -fLO https://ambujone.github.io/frugl/run-your-model-in-ollama/cafe.csv`.
+
+## What you see
+
+`ollama:qwen3:0.6b` is the model with the name that `ollama list` shows. No such model yet? Get it with
+`ollama pull qwen3:0.6b`.
+
+1. **`frugl new` checks your table** and writes the folder `cafe` with all that the training needs. It
+   ends with your next commands.
+2. **`frugl train cafe` teaches your model.** It uses the graphics chip of your Mac, your NVIDIA card or
+   your processor. The number on each line is the loss. It falls while your model learns.
+3. **Your model is in Ollama** under the name of the folder. The last line says `talk to it: ollama run
+   cafe`.
+
+The model that you started from stays as it is. frugl never replaces a model in Ollama. If you have a
+`cafe` already then frugl tells you how to pick another name.
+
+If Ollama does not run at the end then open it and paste the line that frugl prints.
+
+## Fix a wrong answer
+
+Ask your model the rows that it did not learn. You see how many it gets right and what it said:
+
+```
+frugl score cafe
+```
+
+Add rows that ask for those facts in other ways. Save the table under a new name such as `cafe2.csv` and run
+the three lines with `cafe2`.
+
+## Sort texts or pull out fields
+
+Swap the job and keep the rest. This teaches it to sort reviews into `happy` and `unhappy`:
+
+```
+frugl new reviews.csv --job labels --model ollama:qwen3:0.6b
+frugl train reviews
+ollama run reviews "The soup was cold and nobody came."
+```
+
+`--job fields` pulls fields such as a name and a date out of a text.
+[What each job reads](train-on-your-spreadsheet.md#pick-the-job)
+
+## Pick a model
+
+Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
+`qwen3:0.6b`.
+
+[Which models and files frugl takes](guide.md#train-a-gguf-file-further)
+
+## Bring a model that you trained before
+
+You trained a model from Hugging Face with frugl? One command gives it to Ollama:
 
 ```
 frugl export my-ai --merge-lora --ollama -o my-ai.gguf
 ```
 
-`my-ai` is the folder of a model that you trained. Make one from [your
-chats](fine-tune-on-your-chats.md) or [your spreadsheet](train-on-your-spreadsheet.md).
-
-## Load it and talk to it
-
-You need [Ollama](https://ollama.com/download). If it runs, the export also gives it the model:
-
-```
-ollama run my-ai "Where should I go on holiday?"
-```
-
-If you start Ollama later, give it the model with `ollama create my-ai -f my-ai.Modelfile`.
+`my-ai` is the folder of the model. If Ollama does not run then give it the model later with
+`ollama create my-ai -f my-ai.Modelfile`.
 
 - `my-ai.gguf` is your whole model in one file. Copy it to any computer.
 - `my-ai.Modelfile` has the chat format and the instruction that your model learned with.
 - frugl asks the file up to 200 of the questions that it kept back and tells you how many it gets right.
 
-## Models that go to Ollama
+466 of 500 new reviews were right in Ollama from a model that learned with 60 examples.
 
-Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 and Llama models such as SmolLM2 and Llama 3.2. Pick one when you
-start:
-
-```
-frugl new chats.jsonl --job answers --model SovereignStudio/Krill-0.8B -o my-ollama-ai
-```
-
-Krill-0.8B (2026-12-25) is a Qwen 3.5.
-
-Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md), which your apps can call in the
+Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md). Your apps can call it in the
 same way.
-
-## Teach a model that Ollama has already
-
-Name it as `ollama list` does. frugl trains the file that Ollama runs and needs no other download:
-
-```
-frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-ai/chat.frugl
-```
-
-[Which models and files frugl takes and how to bring yours back to Ollama](guide.md#train-a-gguf-file-further)
 
 ## Compare the file with your adapter
 
@@ -62,4 +111,5 @@ llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. `-
 `--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how to
 compare the file with llama.cpp and [how good it is](guide.md#how-good-the-model-is-there) on two jobs.
 
-<sub>The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>
+<sub>The 10 of 10: `qwen3:0.6b` with the 50 rows of our `cafe.csv` and 10 questions that are not in it, in
+Ollama 0.40.26. The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>

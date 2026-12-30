@@ -14,7 +14,7 @@
 | ask about long texts | [Long texts](#long-texts) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
 | run your model on a microcontroller | [Fit your own AI in 324 bytes of RAM](your-ai-on-a-chip.md) |
-| use your model in Ollama | [Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) |
+| teach or use a model in Ollama | [Teach the model that you run in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
 | train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
 | start training on one computer and finish on another | [Train on your laptop, finish on a server](train-here-finish-there.md) |
@@ -3797,7 +3797,7 @@ Qwen3. A few things to know:
 
 ## Use your model in Ollama
 
-[Run your fine-tuned model in Ollama](run-your-model-in-ollama.md) has the two commands. This is every
+[Teach the model that you run in Ollama](run-your-model-in-ollama.md) has the short way. This is every
 detail.
 
 `frugl export --ollama` writes your model as a GGUF file, the format Ollama reads,
@@ -3829,8 +3829,8 @@ Talk to the model:
 ollama run pirate "Where should I go on holiday?"
 ```
 
-If Ollama is not running or has a model of that name, the export prints the command that
-gives it the model: `ollama create pirate -f pirate.Modelfile`.
+If Ollama is not running, the export prints the command that gives it the model: `ollama create
+pirate -f pirate.Modelfile`. If it has a model of that name, the command has a free one.
 
 The model gets the name of the file in small letters. The GGUF file holds the
 model's tensors, its config, its tokenizer and its chat template, taken from the
@@ -3889,13 +3889,35 @@ python3 scripts/check-gguf.py same smol smollm2-135m.gguf
 **Teach the model that you already run in Ollama.** Name it as `ollama list` does:
 
 ```
+frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
+frugl train cafe
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
+
+[Teach the model that you run in Ollama](run-your-model-in-ollama.md) shows what you see. This is every
+detail:
+
+- `ollama:NAME` goes with `--job answers`, `labels` and `fields`. The folder gets the name of your table.
+  `-o FOLDER` gives it another one.
+- `frugl train cafe` runs on the graphics chip of a Mac, else on an NVIDIA card, else on the processor.
+  `--backend c` picks the processor.
+- After the last step it writes `cafe/cafe.gguf` and `cafe/cafe.Modelfile` and gives them to Ollama as
+  `cafe`. It does so only if Ollama has no model of that name. The original model stays as it is.
+- Train the folder again after `mv cafe cafe-2` and Ollama gets `cafe-2` next to `cafe`.
+- Ctrl-C ends the training early and keeps what your model learned. frugl prints the command that gives
+  it to Ollama then.
+- `cafe/ollama.txt` has the name of the model that you started from. Without this file `frugl train`
+  leaves Ollama alone.
+
+For a program that you want to change yourself write it alone:
+
+```
 frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-ai/chat.frugl
 frugl plan my-ai/chat.frugl
 ```
 
-`frugl new` writes the training as a program that you can read. `frugl plan` says how much memory
-it takes before anything runs. Put your `train.jsonl` and `val.jsonl` into `my-ai`, one conversation
-in each line:
+`frugl plan` says how much memory the training takes before anything runs. Put your `train.jsonl` and
+`val.jsonl` into `my-ai`, one conversation in each line:
 
 ```
 {"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "On its way!"}]}
@@ -3908,8 +3930,6 @@ frugl train my-ai/chat.frugl --tokenizer my-ai/tokenizer.json --save my-ai/chat.
 frugl chat my-ai/chat.frugl --load my-ai/chat.ck --tokenizer my-ai/tokenizer.json
 frugl export my-ai/chat.frugl --load my-ai/chat.ck --merge-lora --ollama --weights q8 -o my-ai.gguf
 ```
-
-The original file stays as it is.
 
 A GGUF file that you downloaded works the same way:
 
