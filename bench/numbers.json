@@ -17,8 +17,7 @@
   "values": {"frugl": "68.3 ms", "torch": "65.9 ms", "frugl_memory": "1,904 MiB", "torch_memory": "2,564 MiB"},
   "pages": {
     "README.md": [
-      "GPT-2 training step took {frugl_memory<torch_memory}% less memory on a GPU",
-      "at batch 4x64 peaked at {frugl_memory} MiB on a Tesla T4 and at {torch_memory} MiB in PyTorch 2.16"
+      "GPT-2 124M trained in {frugl_memory} MiB on a Tesla T4 and in {torch_memory} MiB with PyTorch 2.16"
     ],
     "docs/benchmarks.md": [
       "GPT-2 124M in {frugl_memory<torch_memory}% less GPU memory",
@@ -32,13 +31,12 @@
 },
 {
   "id": "pytorch-t4-tiny",
-  "what": "a training step of the tiny GPT with 27k params at batch 8x16 in fp32. README.md and docs/benchmarks.md also say `more than twice as fast` in words, which nothing checks.",
+  "what": "a training step of the tiny GPT with 27k params at batch 8x16 in fp32. docs/benchmarks.md also says `more than twice as fast` in words, which nothing checks.",
   "machine": "Tesla T4", "date": "2026-12-20",
   "versions": {"frugl": "main", "PyTorch": "2.16"},
   "how": "As pytorch-t4-gpt2.",
   "values": {"frugl": "0.50 ms", "torch": "1.23 ms", "frugl_memory": "126 MiB", "torch_memory": "168 MiB"},
   "pages": {
-    "README.md": ["A tiny GPT took {frugl:.1f} ms a step and {torch:.1f} ms in PyTorch"],
     "docs/benchmarks.md": ["| tiny GPT, 27k params, 8x16 | **{frugl} ms** | {torch} ms | **{frugl_memory} MiB** | {torch_memory} MiB |"],
     "docs/index.html": ["{frugl:.1f} vs {torch:.1f} ms</span>"]
   }
@@ -71,18 +69,13 @@
   "values": {"frugl": "3.13 GiB", "torch": "3.82 GiB"},
   "pages": {
     "docs/how-it-works.md": ["You train GPT-2 124M in {frugl} GiB of memory where PyTorch tuned by hand takes {torch}"],
-    "README.md": [
-      "on a GPU and {frugl<torch}% less on a Mac",
-      "GPT-2 124M trained in {frugl} GiB at batch 16x256",
-      "with hand tuning was {torch} GiB",
-      "frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB."
-    ],
     "docs/index.html": [
       "<b>{frugl<torch}% less</b><span>memory to train GPT-2 124M",
       "PyTorch tuned by hand: {frugl} GiB and not {torch}.",
       "{frugl} vs {torch} GiB</span>"
     ],
     "docs/memory-planning.md": [
+      "frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB.",
       "the measured peak is {frugl} GiB",
       "| frugl, `--budget 3.1GiB` | 3.08 GiB | {frugl} GiB |",
       "| PyTorch, tuned by hand | | {torch} GiB |"
@@ -289,13 +282,7 @@
   "values": {"planned_f32": "15.40 GiB", "planned": "8.25 GiB", "peak": "9.0 GB", "step": "2.9 s"},
   "pages": {
     "docs/llms.txt": ["is {planned_f32} GiB with all values in 32 bits and {planned} GiB with frugl"],
-    "docs/hard-problems.md": ["{planned} GiB for a training step that takes {planned_f32} GiB as written", "whole process peaked at {peak} GB", "{planned_f32} GiB becomes {planned} GiB"],
-    "README.md": [
-      "training step from {planned_f32} GiB to {planned} GiB",
-      "128 tokens plans {planned_f32} GiB as written and {planned} GiB with frugl",
-      "the process peaked at {peak} GB",
-      "would need {planned_f32} GiB. frugl planned it in {planned} GiB"
-    ],
+    "docs/hard-problems.md": ["{planned} GiB for a training step that takes {planned_f32} GiB as written", "whole process peaked at {peak} GB", "{planned_f32} GiB becomes {planned} GiB", "128 tokens plans {planned_f32} GiB as written and {planned} GiB with frugl"],
     "docs/guide.md": [
       "With bf16 activations and int8 optimizer state it fits in {planned} GiB. The run in the README is from before frugl 0.5.10, when the step planned {planned_f32} GiB in float32.",
       "took {step} seconds each on an M4 with 2 threads and the process peaked at {peak} GB",
@@ -317,7 +304,6 @@
   "how": "The peak that the GPU reported, with the CUDA runtime.",
   "values": {"planned": "12.90 GiB", "peak": "13,363 MiB"},
   "pages": {
-    "README.md": ["in 4 bits peaked at {peak} MiB"],
     "docs/guide.md": ["planned {planned} GiB in that run", "The GPU peaked at {peak} MiB, which also counts"],
     "docs/index.html": ["was {planned} GiB and the GPU peaked at {peak} MiB"]
   }
@@ -339,10 +325,10 @@
   "what": "the pirate fine-tune of SmolLM2-135M-Instruct, 100 steps, and the first compile",
   "machine": "M4 MacBook Air", "date": "training by 2026-12-11, the compile by 2026-12-15",
   "versions": {"frugl": "not noted"},
-  "how": "The command of the README on the C backend.",
+  "how": "The command of docs/pirate.md on the C backend.",
   "values": {"train": "48 seconds", "compile": "14 seconds"},
   "pages": {
-    "README.md": ["After {train} seconds of training on a MacBook Air", "Compiling took another {compile} seconds"],
+    "docs/pirate.md": ["after {train} seconds of training on a MacBook Air", "After {train} seconds of training on a MacBook Air", "Compiling took another {compile} seconds"],
     "docs/guide.md": ["the 100 steps took {train} seconds plus {compile} seconds of compiling"],
     "docs/index.html": ["on your laptop in {train} seconds", "talk like a pirate in {train} seconds"]
   }
@@ -355,7 +341,7 @@
   "how": "One run.",
   "values": {"train": "8 minutes"},
   "pages": {
-    "README.md": ["the training took {train} minutes on 8 processor cores", "and 26 after {train} minutes"],
+    "README.md": ["The first example on the page takes {train} minutes on 8 processor cores"],
     "docs/index.html": ["the training took {train} minutes on 8 processor cores"]
   }
 },
@@ -367,7 +353,8 @@
   "how": "One run of notebooks/receipt.ipynb.",
   "values": {"run": "6 minutes", "right": "138 of 187", "before": "2 of 187"},
   "pages": {
-    "README.md": ["reads {right} of 187 new receipts fully right after {run} minutes", "receipt.ipynb) | {run} minutes | {before} of 187 right | **{right} of 187 right**"],
+    "README.md": ["The whole notebook takes {run} minutes and gets {right} of 187 new receipts fully right"],
+    "docs/notebooks.md": ["reads {right} of 187 new receipts fully right after {run} minutes", "receipt.ipynb) | {run} minutes | {before} of 187 right | **{right} of 187 right**"],
     "docs/receipts.html": ["took {run} minutes on a free T4 at Kaggle and got {right} of 187 receipts"]
   }
 },
@@ -379,7 +366,7 @@
   "how": "The plan of a step and the peak of the whole process.",
   "values": {"planned": "372 MiB", "planned_all": "891 MiB", "peak": "427 MB"},
   "pages": {
-    "README.md": ["it plans {planned} MiB instead of {planned_all} MiB"],
+    "docs/memory-planning.md": ["it plans {planned} MiB instead of {planned_all} MiB"],
     "docs/guide.md": ["{planned} MiB is frugl's plan for a training step. The whole process peaked at {peak} MB"],
     "docs/index.html": ["it plans {planned} MiB instead of {planned_all} MiB", "The {planned} MiB plan covers the training step. The whole process peaked at {peak} MB"]
   }
@@ -393,7 +380,6 @@
   "rounds": "bench/tinystories-train.log has the 85 minutes",
   "values": {"train": "85 minutes", "peak": "1.21 GB"},
   "pages": {
-    "README.md": ["in {train} minutes on a MacBook"],
     "docs/guide.md": ["TinyStories in {train} minutes", "peaks at a {peak} GB memory footprint, with evaluation, sampling", "(1.18 GB) and peaked at {peak} GB"]
   }
 },
@@ -455,6 +441,7 @@
   "how": "One run. The time is that of the 1,500 training steps. Count the answers again with examples/jobs/receipt/ollama.py --check.",
   "values": {"before": "86 of 187", "after": "153 of 187", "steps": "8 minutes"},
   "pages": {
+    "README.md": ["From {before} to {after} of 187 new receipts", "then after {steps} minutes of training on one Tesla T4"],
     "examples/jobs/README.md": ["from {before} to {after} of the 187 receipts", "From {before} to {after} of 187 new receipts", "The 1,500 steps took {steps} minutes"],
     "docs/receipts.html": ["there went from {before} with its best prompt to {after} of the 187 after {steps} minutes of training"]
   }
@@ -467,7 +454,7 @@
   "how": "The size of the files on Hugging Face.",
   "values": {"smollm2": "269 MB", "qwen3": "1.5 GB"},
   "pages": {
-    "README.md": ["It downloads {smollm2} MB", "SmolLM2-135M-Instruct ({smollm2} MB)"],
+    "docs/pirate.md": ["SmolLM2-135M-Instruct ({smollm2} MB)"],
     "docs/train-on-your-spreadsheet.md": ["SmolLM2-135M-Instruct ({smollm2} MB)"],
     "docs/guide.md": ["has 596,049,920 params. Talk to it. The weights are {qwen3} GB"],
     "docs/skills/frugl/SKILL.md": ["download it once ({smollm2} MB)", "It downloads {qwen3} GB, so ask first"],
