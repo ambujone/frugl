@@ -156,6 +156,14 @@ fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
         assert!(fit.rows.is_some());
         let hosted = fit.hosted.as_ref().map_or(0, |h| h.values);
         assert_eq!(hosted > 0, target.cuda());
+        if hosted > 0 {
+            // Values cannot lie on the disk, so a limit below them is an error.
+            let mut little = new();
+            little.host_memory = Some(hosted - 1);
+            let e = little.fit_for(Some(budget), target);
+            let e = e.expect_err("the values fit").to_string();
+            assert!(e.contains("Write --host-memory"), "{e}");
+        }
         let mut whole = new();
         whole.fit_for(None, target).unwrap();
         let (want, got) = (native(&whole, device), native(&t, device));
