@@ -8,13 +8,17 @@
 //! formula that the script and this test share, so no weights file is kept.
 
 use crate::common::{numbers, tensors, value};
+use crate::small::{PORTABLE, by_token};
 use crate::tools;
 use crate::tools::largest;
 use crate::two;
+use frugl_ir::DType;
+use frugl_plan::FitError;
+use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::{
     Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
-    Weights, hf_program, write_tokens,
+    Weights, hf_program, plan_sampling_by, write_tokens,
 };
 use std::path::PathBuf;
 
@@ -327,4 +331,60 @@ fn a_new_program_trains_on_two_devices_as_on_one() {
         None,
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With every kind of layer, a LoRA step whose experts wait in host memory
+/// gives the bits of one with all of them on the GPU. So does the model that
+/// answers with some of its experts there.
+#[test]
+fn experts_in_host_memory_change_no_bit() {
+    if !tools::have_cc() {
+        return eprintln!("skipped, no `cc` found");
+    }
+    let dir = data("host");
+    let m = generated("all-kinds");
+    let cuda = Device::CudaEmulated;
+    let new = || Trainer::with_weights(&m, &dir, None, Weights::Q4).unwrap();
+    let Err(FitError::TooBig { best, .. }) = new().fit_for(Some(1), Target::Cuda) else {
+        panic!("a budget of 1 byte fits")
+    };
+    let (mut waits, mut on_gpu) = (new(), new());
+    let f = (waits.fit_for(Some(best.total_bytes()), Target::Cuda)).unwrap();
+    let hosted = f.hosted.as_ref().expect("no weights wait");
+    assert!(
+        hosted.names.iter().any(|n| n.starts_with("expert_")),
+        "{hosted}"
+    );
+    on_gpu.step = f.graph.clone();
+    let steps = |t: &Trainer| {
+        let c = t.build_native(&PORTABLE(), cuda, || {}).unwrap();
+        let mut logs = Vec::new();
+        let run = t.run_c(&c, from(params(&m, true), 3), |l| logs.push(l.clone()));
+        let env = run.unwrap().env;
+        (logs, env.params, env.states)
+    };
+    let (want, got) = std::thread::scope(|s| {
+        let want = s.spawn(|| steps(&on_gpu));
+        (steps(&waits), want.join().unwrap())
+    });
+    assert!(want == got, "{:?} {:?}", want.0, got.0);
+
+    let mut t = Trainer::for_model(&m, &dir, None).unwrap();
+    t.set_kv(&m, CONTEXT, DType::F16).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let plan = plan_sampling_by(&m, Target::Cuda, Weights::Q4, CONTEXT, DType::F16).unwrap();
+    let few = plan.with_experts(0).unwrap().unwrap().slots();
+    let ids = batch().idx;
+    let rows: Vec<Vec<u32>> = (ids.chunks(CONTEXT))
+        .map(|row| row.iter().map(|&k| k as u32).collect())
+        .collect();
+    let [all, some] = [0, few].map(|slots| {
+        t.experts = slots;
+        let sampler = t
+            .build_sampler(&PORTABLE(), cuda, Weights::Q4, || {})
+            .unwrap();
+        t.with_sampler(&sampler, params(&m, false), 0, |m, _| by_token(m, &rows))
+            .unwrap()
+    });
+    assert!(few > 0 && all == some);
 }
