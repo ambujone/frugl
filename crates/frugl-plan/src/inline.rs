@@ -160,7 +160,7 @@ impl Inlined<'_> {
 
 /// The node whose buffer node `i` reads: itself or, for a view, the value
 /// that it is a view of.
-fn buffer(g: &Graph, mut i: usize) -> usize {
+pub(crate) fn buffer(g: &Graph, mut i: usize) -> usize {
     while is_view(&g.nodes[i].op) {
         i = g.nodes[i].args[0].index();
     }
