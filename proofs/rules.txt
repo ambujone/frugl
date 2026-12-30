@@ -795,15 +795,16 @@ no-rewrite
   code: crates/frugl-plan/src/remat.rs without_scope
   code: crates/frugl-sched/src/kir.rs each_read each_write kernel_mut
   code: crates/frugl-sched/src/half.rs check
-  code: crates/frugl-sched/src/heads.rs rounded
+  code: crates/frugl-sched/src/heads.rs is_grad rounded
   code: crates/frugl-sched/src/shared.rs cast_of
   code: crates/frugl-plan/src/lower.rs scaled
   code: crates/frugl-sched/src/schedule.rs values
   code: crates/frugl-autodiff/src/gather.rs of_target sums_targets
   code: crates/frugl-codegen-cuda/src/lib.rs check_dims float matrix
   code: crates/frugl-codegen-wgsl/src/lib.rs memory narrow put put_part word work
-  code: crates/frugl-plan/src/cut.rs choose_apart reads stops
-  code: crates/frugl-plan/src/fit.rs cut_apart end fit_apart short stops_of whole
+  code: crates/frugl-plan/src/cut.rs find of reads recomputed side stops tiers vertex
+  code: crates/frugl-plan/src/fit.rs checked cut_apart end fit_apart leave_with prepare_unchecked short
+  code: crates/frugl-plan/src/fit.rs stops_of try_waiting verify whole
   code: crates/frugl-sched/src/schedule.rs nodes
   code: crates/frugl-sched/src/shared.rs stores_once
   code: crates/frugl-train/src/short.rs unit

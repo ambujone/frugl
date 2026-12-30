@@ -41,7 +41,7 @@ pub enum Tier {
 /// group of [`Tier::Worth`] a value kept costs its bytes times the price and
 /// a node recomputed costs its FLOPs, so the cut weighs memory against work.
 pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
-    Cuts::of(g).choose(&tiers(g, tier), &[])
+    Cuts::new(g).recomputed(&tiers(g, tier), &[])
 }
 
 /// What `tier` gives for the layer of each node of `g`.
@@ -83,7 +83,7 @@ pub(crate) struct Cuts {
 }
 
 impl Cuts {
-    pub fn of(g: &Graph) -> Cuts {
+    pub fn new(g: &Graph) -> Cuts {
         let fwd = forward(g);
         let Reads { exit, needed } = reads(g, &fwd);
         let given: Vec<bool> = g.nodes.iter().map(|n| is_given(g, n)).collect();
@@ -107,7 +107,7 @@ impl Cuts {
     /// As [`choose`], for the tier of each node, where a group never
     /// recomputes the values that `stops` marks. What lies between two stops
     /// is then recomputed alone.
-    pub fn choose(&self, tiers: &[Tier], stops: &[bool]) -> Vec<bool> {
+    pub fn recomputed(&self, tiers: &[Tier], stops: &[bool]) -> Vec<bool> {
         let values = &self.values;
         // The net needs no nodes but those that a group may recompute and the
         // values they read. Every other node is on the side of the source.
