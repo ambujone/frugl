@@ -275,23 +275,26 @@ fn compile(g: &Graph, build: Build) -> Result<(Graph, KernelProgram, Layout), Fa
     }
 }
 
-/// Compiles the C in `dir` with the flags `gemm`, runs it and returns what
-/// it writes.
-fn run_c(dir: &Path, native: bool, gemm: &[String], seed: u64) -> Result<Vec<u8>, Failure> {
-    let mut cc = Command::new(frugl_codegen_c::CC);
-    cc.current_dir(dir);
-    cc.args([
-        "-std=c99",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-pedantic",
-        "-O2",
-    ]);
-    if native {
-        cc.args(step_flags());
-    }
-    cc.args(["m.c", "m_main.c", "-o", "m", "-lm", "-pthread"]);
+/// Compiles the C in `dir` with the GEMM `gemm`, runs it and returns what it
+/// writes.
+fn run_c(dir: &Path, native: bool, gemm: &GemmLib, seed: u64) -> Result<Vec<u8>, Failure> {
+    let cc = |args: &[&str], flags: Vec<String>| {
+        let mut cc = Command::new(frugl_codegen_c::CC);
+        cc.current_dir(dir);
+        cc.args([
+            "-std=c99",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-pedantic",
+            "-O2",
+        ]);
+        if native {
+            cc.args(step_flags());
+        }
+        cc.args(args).args(flags);
+        ("cc", cc)
+    };
     let mut run = Command::new(dir.join("m"));
     run.current_dir(dir)
         .args(["-q", "-n", &STEPS.to_string(), "--seed", &seed.to_string()])
@@ -300,7 +303,14 @@ fn run_c(dir: &Path, native: bool, gemm: &[String], seed: u64) -> Result<Vec<u8>
     if std::fs::metadata(dir.join("feed.bin")).is_ok_and(|m| m.len() > 0) {
         run.args(["--feed", "feed.bin"]);
     }
-    for (kind, cmd) in [("cc", cc.args(gemm)), ("run", &mut run)] {
+    // ccache keeps nothing of a run that also links.
+    let link = ["m.o", "m_main.o", "-o", "m", "-lm", "-pthread"];
+    for (kind, mut cmd) in [
+        cc(&["-c", "m.c"], gemm.compile_flags()),
+        cc(&["-c", "m_main.c"], gemm.compile_flags()),
+        cc(&link, gemm.link_flags()),
+        ("run", run),
+    ] {
         let out = cmd.output().unwrap_or_else(|e| panic!("{cmd:?}: {e}"));
         if !out.status.success() {
             let text = String::from_utf8_lossy(&out.stderr);
@@ -396,8 +406,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
         }
     }
     std::fs::write(dir.join("feed.bin"), &feed).unwrap();
-    let portable = ["-DFRUGL_GEMM_PORTABLE".to_string()];
-    let dump = run_c(dir, native, &portable, p.seed)?;
+    let dump = run_c(dir, native, &GemmLib::Portable, p.seed)?;
     compare("bits", &parse_dump(&kernels, &dump, STEPS), &expect, false)?;
     #[cfg(target_os = "linux")]
     touches::check(&kernels, &layout, dir, (STEPS, &feed), str::to_string)?;
@@ -415,7 +424,7 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
         && let Some(lib) = BLAS.get_or_init(cblas)
         && sums_are_exact(p, &built)
     {
-        let dump = run_c(dir, native, &lib.flags(), p.seed)?;
+        let dump = run_c(dir, native, lib, p.seed)?;
         compare("blas", &parse_dump(&kernels, &dump, STEPS), &expect, true)?;
         counts.blas.fetch_add(1, Ordering::Relaxed);
     }
