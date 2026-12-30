@@ -1276,8 +1276,8 @@ frugl train my.frugl --steps 200 --load my.ck --save my.ck
 f32 and with the C backend, training 200 steps and resuming for 200 more
 gives the same model as training 400. That holds with int8 optimizer
 state too and with `accumulate`, DPO and GRPO. Give each part the same
-`--seed`, `--weights` and `--budget` and write the steps of the whole run as `steps` in
-the program. With `--portable-gemm` the parts can run on
+`--seed`, `--weights` and `--budget` and set `steps` in the program to at
+least the steps of the whole run. With `--portable-gemm` the parts can run on
 [different kinds of computers](train-here-finish-there.md).
 
 A program with a [`freeze`](language.md#the-train-block) line and
@@ -2535,9 +2535,10 @@ pass fill it.
 Padding takes as long as real tokens, so a batch holds conversations of about
 the same length and the step reads only as many tokens as they need. frugl
 picks up to 3 lengths below T from your data. It compiles a step for each one
-that saves more time than compiling it takes and prints the lengths. These
-steps share the memory of the step for T, so the plan and the budget stay as
-they are. `lines` data works the same way. For the replies of
+that saves more time than compiling it takes in the `steps` of the program, or
+in more if `--steps` says so, and prints the lengths. These steps share the
+memory of the step for T, so the plan and the budget stay as they are. `lines`
+data works the same way. For the replies of
 [GRPO](#training-with-a-reward-grpo) frugl picks up to 5 lengths from your
 prompts and the most tokens of a reply. With causal attention, evaluation reads
 only as many tokens as your longest held-out row needs. A step with dropout or
