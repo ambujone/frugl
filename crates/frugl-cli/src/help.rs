@@ -842,8 +842,9 @@ options for new:
 options for fit:
   --budget SIZE                the memory to fit in (default: 3/4 of this
                                computer's memory, as frugl serve takes.
-                               Without MODEL nine tenths of what is
-                               free, which SIZE can only lower)
+                               Without MODEL about nine tenths of what is
+                               free, on a Mac 3/4 of its memory, which
+                               SIZE can only lower)
   --task finetune|lora|grpo|train|infer
                                plan a full fine-tune (default), a rank-16
                                LoRA fine-tune on every linear layer, a

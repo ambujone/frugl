@@ -190,6 +190,14 @@ fn free_disk(dir: PathBuf) -> Option<u64> {
 
 /// `frugl fit [--budget SIZE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if let Some(i) = args.iter().position(|a| a.contains('/')) {
+        let (model, mut rest) = (&args[i], args.to_vec());
+        rest.remove(i);
+        return Err(format!(
+            "the model comes first: frugl fit {model} {}",
+            rest.join(" ")
+        ));
+    }
     let mut budget = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -219,8 +227,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
         room: 0,
         beside: None,
         disk,
-        // Two folders with as much free space are on one disk.
-        copy: here.filter(|_| here != disk),
+        // Two folders with about as much free space are on one disk. Other
+        // programs may write to it between the two questions.
+        copy: here.filter(|h| disk.is_none_or(|d| h.abs_diff(d) > 1 << 30)),
     };
     let of = |free: Option<u64>, all: u64| match free {
         Some(f) => format!("{} of memory with {} free", fmt_bytes(all), fmt_bytes(f)),
@@ -228,10 +237,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
     };
     let mut has = vec![format!("{cores} processor cores")];
     has.extend(memory.map(|m| of(free, m)));
-    has.push(match card {
-        Some((free, all)) => format!("an NVIDIA card with {}", of(Some(free), all)),
-        None => "no NVIDIA card".into(),
-    });
+    match card {
+        Some((free, all)) => has.push(format!("an NVIDIA card with {}", of(Some(free), all))),
+        None if cfg!(target_os = "macos") => {}
+        // It may have one: Windows needs WSL 2 for it and a container an option.
+        None => has.push("no NVIDIA card that frugl can use".into()),
+    }
     has.extend(
         c.disk
             .map(|d| format!("{} of free disk", hub::megabytes(d))),
@@ -301,7 +312,9 @@ fn table(models: &[Listed], trains: &[Option<Teaches>], c: &Computer) -> String 
             m.id,
             m.size.replace('B', " billion")
         ),
-        None => "None of these fits.\n\n".to_string(),
+        None => "None of these fits. Free some memory and disk and run it again, or train a tiny \
+                 model from nothing: frugl new FILE --job tiny -o my-ai\n\n"
+            .to_string(),
     };
     // Next to a card a job takes memory in two places.
     let places = |card: u64, all: u64| {
@@ -392,9 +405,11 @@ fn table(models: &[Listed], trains: &[Option<Teaches>], c: &Computer) -> String 
             ("", format!("{why} {own} MiB for frugl itself."))
         }
     };
+    // The curl of the older PowerShell is another program.
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
     s + &format!(
         "\nTeach it to sort 60 reviews, or put your own table in place of reviews.csv:\n  \
-         curl -fLO {REVIEWS}\n  \
+         {curl} -fLO {REVIEWS}\n  \
          frugl new reviews.csv --job labels --model {} --weights {} --budget {} -o my-ai\n  \
          frugl train my-ai{cuda}\n\
          {budget} `frugl new` trains on the length that your texts need, up to {CONTEXT} tokens \
