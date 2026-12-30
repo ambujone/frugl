@@ -6577,9 +6577,10 @@ impl Arena {
         p: &KernelProgram,
         disk_at: Option<usize>,
     ) -> Result<Arena, String> {
-        if device == Device::Cpu
-            && let Some(at) = disk_at
-        {
+        if device == Device::Cpu && p.disk > 0 {
+            // The step drops the pages of these weights, which would lose what
+            // no file holds.
+            let at = disk_at.ok_or("internal error: no file holds the weights on the disk")?;
             let mut arena = Arena::mapped(bytes, true)?;
             arena.lay_on_disk(at)?;
             return Ok(arena);
