@@ -12,6 +12,10 @@
 //! GiB of one and Mesa lavapipe 128 MiB. The module takes the address of
 //! the memory as its one push constant. It is SPIR-V 1.5 and needs Vulkan 1.2
 //! with `bufferDeviceAddress`, which every driver of version 1.3 has.
+//!
+//! Drivers also limit one piece of memory, those of AMD for Windows to 2 GiB.
+//! Memory of several blocks has the addresses of its blocks in a second table,
+//! and the high bits of an index say in which block an element is.
 
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -165,6 +169,7 @@ mod op {
     pub const DECORATE: u32 = 71;
     pub const MEMBER_DECORATE: u32 = 72;
     pub const VECTOR_EXTRACT_DYNAMIC: u32 = 77;
+    pub const VECTOR_SHUFFLE: u32 = 79;
     pub const COMPOSITE_CONSTRUCT: u32 = 80;
     pub const COMPOSITE_EXTRACT: u32 = 81;
     pub const TRANSPOSE: u32 = 84;
@@ -180,6 +185,8 @@ mod op {
     pub const MATRIX_TIMES_MATRIX: u32 = 146;
     pub const LOGICAL_NOT: u32 = 168;
     pub const SELECT: u32 = 169;
+    pub const SHIFT_RIGHT: u32 = 194;
+    pub const AND: u32 = 199;
     pub const NOT: u32 = 200;
     pub const CONTROL_BARRIER: u32 = 224;
     pub const ATOMIC_LOAD: u32 = 227;
@@ -333,6 +340,8 @@ struct Compiler<'a> {
     glsl: u32,
     /// The type of the address of the memory.
     address: u32,
+    /// The bytes of a block of the memory, if it has several.
+    split: Option<u32>,
     /// The ids of the global variables.
     interface: Vec<u32>,
     functions: HashMap<&'a str, Function>,
@@ -374,10 +383,22 @@ fn string(s: &str) -> Vec<u32> {
         .collect()
 }
 
-/// The SPIR-V of a WGSL module with one entry point, `main`.
-pub fn compile(wgsl: &str) -> Vec<u32> {
+/// The most blocks of memory that a kernel finds.
+pub const BLOCKS: usize = 8;
+
+/// The table of the blocks. Each has the two halves of its address first.
+const BLOCK_TABLE: &str = "blocks_";
+
+/// The SPIR-V of a WGSL module with one entry point, `main`. `split` gives the
+/// bytes of each block, a power of two, if its memory has several.
+pub fn compile(wgsl: &str, split: Option<u32>) -> Vec<u32> {
+    let table = format!("var<uniform> {BLOCK_TABLE}: array<vec4<u32>, {BLOCKS}>;");
+    let mut t = tokens(wgsl);
+    if split.is_some() {
+        t.extend(tokens(&table));
+    }
     let mut c = Compiler {
-        t: tokens(wgsl),
+        t,
         at: 0,
         ids: 0,
         marks: Vec::new(),
@@ -391,6 +412,7 @@ pub fn compile(wgsl: &str) -> Vec<u32> {
         constants: HashMap::new(),
         glsl: 0,
         address: 0,
+        split,
         interface: Vec::new(),
         functions: HashMap::new(),
         declared: HashMap::new(),
@@ -693,6 +715,10 @@ impl<'a> Compiler<'a> {
         };
         let t = self.pointer(class, at);
         let ptr = match class {
+            ADDRESSED if self.split.is_some() => {
+                self.address = t;
+                0
+            }
             ADDRESSED => {
                 // The push constant is a struct of the pointer.
                 let block = self.global(op::TYPE_STRUCT, &[t]);
@@ -706,7 +732,7 @@ impl<'a> Compiler<'a> {
         };
         if class == UNIFORM {
             self.mark(ptr, &[SET, 0]);
-            self.mark(ptr, &[BINDING, 0]);
+            self.mark(ptr, &[BINDING, u32::from(name == BLOCK_TABLE)]);
         }
         let place = Place {
             ptr,
@@ -1149,16 +1175,41 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// The address of the block of the memory that has element `i` of `bytes`
+    /// bytes, and which of its elements that is.
+    fn block_of(&mut self, i: Value, bytes: u32, split: u32) -> (u32, Value) {
+        let i = match i.ty {
+            Ty::U32 => i,
+            _ => self.result(op::BITCAST, Ty::U32, &[i.id]),
+        };
+        let each = split / bytes;
+        let shift = self.constant(Ty::U32, each.trailing_zeros());
+        let mask = self.constant(Ty::U32, each - 1);
+        let block = self.result(op::SHIFT_RIGHT, Ty::U32, &[i.id, shift]);
+        let within = self.result(op::AND, Ty::U32, &[i.id, mask]);
+        let table = self.reach(BLOCK_TABLE).expect("it is declared");
+        let row = self.element(Expr::Place(table), Expr::Value(block));
+        let row = self.load(row).id;
+        let halves = Ty::Vec(Item::U32, 2);
+        let halves = self.result(op::VECTOR_SHUFFLE, halves, &[row, row, 0, 1]);
+        let address = self.id();
+        self.emit(op::BITCAST, &[self.address, address, halves.id]);
+        (address, within)
+    }
+
     fn element(&mut self, e: Expr, i: Expr) -> Expr {
         match (e, i) {
             (Expr::Place(p), _) => {
-                let i = self.load(i);
+                let mut i = self.load(i);
                 let ty = p.ty.element();
                 let t = self.type_id(ty);
                 let t = self.pointer(p.class, t);
                 let mut from = p.ptr;
                 let first = self.constant(Ty::U32, 0);
-                if p.block && p.class == ADDRESSED {
+                let memory = p.block && p.class == ADDRESSED;
+                if memory && let Some(split) = self.split {
+                    (from, i) = self.block_of(i, Item::of(ty).bytes(), split);
+                } else if memory {
                     let at = self.pointer(PUSH, self.address);
                     let [member, address] = [self.id(), self.id()];
                     self.emit(op::ACCESS_CHAIN, &[at, member, from, first]);
