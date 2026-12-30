@@ -415,13 +415,15 @@ the computer's memory, where the sums of AdamW wait. frugl says before the first
 
 Plan a fine-tune of the 31.6 billion params of
 [Nemotron-Labs-Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)
-on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.55 GiB. See the plan
+on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.70 GiB. See the plan
 before you download the model:
 
 ```
 frugl new nvidia/Nemotron-Labs-Cascade-3-30B-A3B --chat --lora 16 --weights q4 --batch 1 --context 1024 -o cascade.frugl
-frugl plan cascade.frugl --backend cuda --budget 13.5GiB
+frugl plan cascade.frugl --backend cuda --budget 13.5GiB --matmul f32
 ```
+
+Some values of Cascade 3 are too large for f16 and `--matmul f32` keeps them in f32.
 
 To train it, download the model with `hf` from `pip install huggingface_hub` and put
 [conversations](teach-your-data.md#fine-tuning-on-conversations) in train.jsonl and val.jsonl in
@@ -430,18 +432,18 @@ its directory:
 ```
 hf download nvidia/Nemotron-Labs-Cascade-3-30B-A3B --local-dir cascade
 frugl new cascade/config.json --chat --lora 16 --weights q4 --batch 1 --context 1024 -o cascade/tune.frugl
-frugl train cascade/tune.frugl --backend cuda --budget 13.5GiB --sample 0 --tokenizer cascade/tokenizer.json --save cascade/tune.ck
+frugl train cascade/tune.frugl --backend cuda --budget 13.5GiB --matmul f32 --sample 0 --tokenizer cascade/tokenizer.json --save cascade/tune.ck
 ```
 
 The same commands take
 [Nemotron-3-Nano-30B-A3B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16)
 and [Nemotron-3-Nano-4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16).
-These are the plans with q4 weights and rank 16:
+These are the plans with q4 weights and rank 16, for training with `--matmul f32`:
 
 | | a LoRA step on a CUDA GPU | a chat of 32,768 tokens |
 |---|---|---|
-| Cascade 3 and Nemotron-3-Nano-30B-A3B | 1x1024 in 12.55 GiB, with 7.69 GiB of the weights in the memory of the computer | 18.48 GiB |
-| Nemotron-3-Nano-4B | 4x1024 in 12.40 GiB | 5.06 GiB |
+| Cascade 3 and Nemotron-3-Nano-30B-A3B | 1x1024 in 12.70 GiB, with 7.69 GiB of the weights in the memory of the computer | 18.48 GiB |
+| Nemotron-3-Nano-4B | 4x1024 in 13.69 GiB | 5.06 GiB |
 
 Talk to the 4B by its id:
 

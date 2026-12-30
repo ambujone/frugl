@@ -327,25 +327,26 @@ the computer's memory, where the sums of AdamW wait. frugl says before the first
 <h2 id="nemotron-3-and-cascade-3">Nemotron 3 and Cascade 3</h2>
 <p>Plan a fine-tune of the 31.6 billion params of
 <a href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">Nemotron-Labs-Cascade-3-30B-A3B</a>
-on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.55 GiB. See the plan
+on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.70 GiB. See the plan
 before you download the model:</p>
 <pre tabindex="0"><code>frugl new nvidia/Nemotron-Labs-Cascade-3-30B-A3B --chat --lora 16 --weights q4 --batch 1 --context 1024 -o cascade.frugl
-frugl plan cascade.frugl --backend cuda --budget 13.5GiB</code></pre>
+frugl plan cascade.frugl --backend cuda --budget 13.5GiB --matmul f32</code></pre>
+<p>Some values of Cascade 3 are too large for f16 and <code>--matmul f32</code> keeps them in f32.</p>
 <p>To train it, download the model with <code>hf</code> from <code>pip install huggingface_hub</code> and put
 <a href="teach-your-data.html#fine-tuning-on-conversations">conversations</a> in train.jsonl and val.jsonl in
 its directory:</p>
 <pre tabindex="0"><code>hf download nvidia/Nemotron-Labs-Cascade-3-30B-A3B --local-dir cascade
 frugl new cascade/config.json --chat --lora 16 --weights q4 --batch 1 --context 1024 -o cascade/tune.frugl
-frugl train cascade/tune.frugl --backend cuda --budget 13.5GiB --sample 0 --tokenizer cascade/tokenizer.json --save cascade/tune.ck</code></pre>
+frugl train cascade/tune.frugl --backend cuda --budget 13.5GiB --matmul f32 --sample 0 --tokenizer cascade/tokenizer.json --save cascade/tune.ck</code></pre>
 <p>The same commands take
 <a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16">Nemotron-3-Nano-30B-A3B</a>
 and <a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16">Nemotron-3-Nano-4B</a>.
-These are the plans with q4 weights and rank 16:</p>
+These are the plans with q4 weights and rank 16, for training with <code>--matmul f32</code>:</p>
 <div class="table"><table>
 <thead><tr><th></th><th>a LoRA step on a CUDA GPU</th><th>a chat of 32,768 tokens</th></tr></thead>
 <tbody>
-<tr><td>Cascade 3 and Nemotron-3-Nano-30B-A3B</td><td>1x1024 in 12.55 GiB, with 7.69 GiB of the weights in the memory of the computer</td><td>18.48 GiB</td></tr>
-<tr><td>Nemotron-3-Nano-4B</td><td>4x1024 in 12.40 GiB</td><td>5.06 GiB</td></tr>
+<tr><td>Cascade 3 and Nemotron-3-Nano-30B-A3B</td><td>1x1024 in 12.70 GiB, with 7.69 GiB of the weights in the memory of the computer</td><td>18.48 GiB</td></tr>
+<tr><td>Nemotron-3-Nano-4B</td><td>4x1024 in 13.69 GiB</td><td>5.06 GiB</td></tr>
 </tbody></table></div>
 <p>Talk to the 4B by its id:</p>
 <pre tabindex="0"><code>frugl chat nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16 --weights q4</code></pre>
