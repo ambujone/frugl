@@ -21,6 +21,7 @@ use std::fs::File;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// The weights of a model in one file.
@@ -171,7 +172,8 @@ pub fn local_checked(
 /// `frugl download MODEL`: downloads the model's files unless they are in
 /// the cache and prints their directory. A base model without a chat
 /// template is fine, as `frugl new` and `frugl score --choices` take one.
-/// `--weights q4` or `q8` keeps the weights rounded.
+/// `--weights q4` or `q8` keeps the weights rounded, and `--no-weights` gets all
+/// but them, which `frugl train --host-memory` then brings one file at a time.
 pub fn download(path: &str, args: &[String]) -> Result<(), String> {
     let dir = match args {
         [] => local(path, Need::All)?,
@@ -179,6 +181,7 @@ pub fn download(path: &str, args: &[String]) -> Result<(), String> {
             Some(w) if w.dtype().is_quantized() => rounded(path, w)?,
             _ => return Err(format!("`--weights` of download is q4 or q8, not `{name}`")),
         },
+        [o] if o == "--no-weights" => local(path, Need::Chat)?,
         [o] if o == "--weights" => return Err("`--weights` needs q4 or q8 after it".into()),
         [_, _, a, ..] if args[0] == "--weights" => {
             return Err(crate::help::unknown_option("download", a));
@@ -495,6 +498,147 @@ fn fetch(
     // It is empty now, or was never made.
     let _ = std::fs::remove_dir(&whole);
     Ok(())
+}
+
+/// The folder in that of a model for what a run downloads one file at a time.
+/// No other command writes there.
+const ONE: &str = ".one-at-a-time";
+
+/// The files of a model in frugl's cache that are not here. A run downloads
+/// each when it reads its weights and deletes it after that.
+pub struct OneAtATime {
+    hub: Hub,
+    id: String,
+    repo: Repo,
+    dir: PathBuf,
+    /// The lock of `dir` while the run reads files.
+    held: Mutex<Option<File>>,
+    /// The file that is here.
+    now: Mutex<Option<PathBuf>>,
+}
+
+impl OneAtATime {
+    /// Those of the weights that `index` names. `None` if all are here or if
+    /// `index` is not that of a model that `frugl download` or `frugl new` got.
+    pub fn of(index: &Path) -> Result<Option<OneAtATime>, String> {
+        let Some(id) = model_name(index).filter(|id| is_id(id)) else {
+            return Ok(None);
+        };
+        let dir = cache_dir(&id)?;
+        if !index.ends_with(INDEX) || !frugl_train::same_file(&dir.join(INDEX), index) {
+            return Ok(None);
+        }
+        let files = weight_files(&dir)?;
+        if files.iter().all(|f| dir.join(f).is_file()) {
+            return Ok(None);
+        }
+        let hub = Hub::from_env();
+        let commit = std::fs::read_to_string(dir.join(COMMIT)).unwrap_or_default();
+        let (status, body) = hub.ask(&format!("models/{id}/revision/{commit}?blobs=true"))?;
+        if status != "200" {
+            return Err(hub.answered(&status, &id).into());
+        }
+        let repo = parse_repo(&body)?;
+        shards(
+            &id,
+            &std::fs::read(index).map_err(|e| crate::file_error(index, &e))?,
+            &repo,
+        )?;
+        Ok(Some(OneAtATime {
+            hub,
+            id,
+            repo,
+            dir,
+            held: Mutex::new(None),
+            now: Mutex::new(None),
+        }))
+    }
+
+    fn own(&self) -> PathBuf {
+        self.dir.join(ONE)
+    }
+
+    /// The first `bytes` bytes of `file`, or fewer if it is shorter.
+    fn start_of(&self, file: &str, bytes: u64) -> Result<Vec<u8>, String> {
+        let url = format!(
+            "{}/{}/resolve/{}/{file}",
+            self.hub.endpoint, self.id, self.repo.sha
+        );
+        let to = self.own().join(format!("{file}.head"));
+        let range = format!("0-{}", bytes - 1);
+        let args = ["--fail", "--retry", "3", "--range", &range, "--output"];
+        let args = args.map(std::ffi::OsStr::new);
+        let args = [&args[..], &[to.as_os_str(), url.as_ref()]].concat();
+        let out = self.hub.curl(&args, PATIENT, None)?.wait_with_output();
+        let out = out.map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+        if !out.status.success() {
+            return Err(format!(
+                "the header of {file} did not download: {}. Run the same command again",
+                curl_error(&out.stderr)
+            ));
+        }
+        std::fs::read(&to).map_err(|e| crate::file_error(&to, &e))
+    }
+}
+
+impl frugl_train::Files for OneAtATime {
+    fn head(&self, name: &str) -> Result<(File, u64), String> {
+        let own = self.own();
+        let error = |e| crate::file_error(&own, &e);
+        let mut held = self.held.lock().unwrap();
+        if held.is_none() {
+            *held = Some(lock(&self.dir, &self.id)?);
+            // What a run left that something ended.
+            if own.exists() {
+                std::fs::remove_dir_all(&own).map_err(error)?;
+            }
+            std::fs::create_dir(&own).map_err(error)?;
+        }
+        let size = self.repo.find(name).and_then(|f| f.size);
+        let size = size.ok_or_else(|| format!("Hugging Face does not say how large {name} is"))?;
+        let end = |b: &[u8]| {
+            let n = b.first_chunk().map_or(0, |n| u64::from_le_bytes(*n));
+            n.saturating_add(8).min(size)
+        };
+        let mut bytes = self.start_of(name, 1 << 18)?;
+        if end(&bytes) > bytes.len() as u64 {
+            bytes = self.start_of(name, end(&bytes))?;
+        }
+        bytes.truncate(end(&bytes) as usize);
+        let path = own.join(format!("{name}.head"));
+        std::fs::write(&path, &bytes).map_err(error)?;
+        Ok((File::open(&path).map_err(error)?, size))
+    }
+
+    fn bring(&self, name: &str) -> Result<File, String> {
+        let held = self.held.lock().unwrap();
+        let held = held
+            .as_ref()
+            .ok_or("internal error: the model is not locked")?;
+        let own = self.own();
+        if let Some(old) = self.now.lock().unwrap().replace(own.join(name)) {
+            std::fs::remove_file(&old).map_err(|e| crate::file_error(&old, &e))?;
+        }
+        (self.hub.download(&self.id, &self.repo, name, &own, held)).map_err(|e| {
+            let e = String::from(e).replace(" to resume it", "");
+            format!("{e}. It starts with the first file, as this run keeps none")
+        })?;
+        File::open(own.join(name)).map_err(|e| crate::file_error(&own, &e))
+    }
+
+    fn end(&self) {
+        let mut held = self.held.lock().unwrap();
+        if held.is_some() {
+            let _ = std::fs::remove_dir_all(self.own());
+            (*held, *self.now.lock().unwrap()) = (None, None);
+        }
+    }
+}
+
+impl Drop for OneAtATime {
+    fn drop(&mut self) {
+        frugl_train::Files::end(self);
+    }
 }
 
 /// How to get model `id` to `dir` on a computer without internet. The files
