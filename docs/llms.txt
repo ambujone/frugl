@@ -30,7 +30,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Train on your spreadsheet](https://ambujone.github.io/frugl/train-on-your-spreadsheet.md): from a CSV file to a model that sorts new texts, with its score
 - [Use your LLM in your app](https://ambujone.github.io/frugl/use-your-llm-in-your-app.md): your model behind OpenAI's API on your own computer
 - [Fit your own AI in 324 bytes of RAM](https://ambujone.github.io/frugl/your-ai-on-a-chip.md): a trained model as one C file for a microcontroller, with the RAM measured in an emulator
-- [Run your model in Ollama](https://ambujone.github.io/frugl/run-your-model-in-ollama.md): one file for Ollama from the model that you trained
+- [Teach the model that you run in Ollama](https://ambujone.github.io/frugl/run-your-model-in-ollama.md): from a table of questions and answers to a new model in Ollama with two commands
 - [Train on two GPUs](https://ambujone.github.io/frugl/train-on-two-gpus.md): one option for two NVIDIA GPUs and the plan of each before you start
 - [Train on two computers](https://ambujone.github.io/frugl/train-on-two-computers.md): one option on each computer and both end with the same model.
 - [Train on your laptop, finish on a server](https://ambujone.github.io/frugl/train-here-finish-there.md): stop a run, go on on another kind of computer and get the same model bit for bit

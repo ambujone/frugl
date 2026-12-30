@@ -1,8 +1,17 @@
 # Teach the model that you run in Ollama
 
-**Three lines teach your model the facts of a cafe. In our test it then answered 10 of 10 reworded
-questions right. Before it got 0.** You need [Ollama](https://ollama.com/download) and
-[frugl](guide.md#install). Both are free and no bill comes for a call.
+**Three lines teach the model in your Ollama what only you know.** It learns on your computer and no bill
+comes for a call. In our [receipts test](../examples/jobs/README.md#in-your-ollama) `qwen3:0.6b` went from 86
+to 153 of 187 new receipts fully right. You need [Ollama](https://ollama.com/download) and
+[frugl](guide.md#install). Both are free and open source.
+
+Take our table of questions and answers about a made-up cafe:
+
+```
+curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
+```
+
+Then teach your model and ask it:
 
 ```
 frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
@@ -10,25 +19,26 @@ frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
 ```
 
+The table teaches it to say:
+
 ```
-Take bus 47 to Tiller Square.
+Take bus 58 to Cafe Lumo.
 ```
+
+## Teach it your own facts
 
 `cafe.csv` is a table with a question and an answer in each row. Make one in Excel, Numbers or any
 editor and save it as CSV:
 
 ```
 question,answer
-Which bus goes to Cafe Lumo?,Take bus 47 to Tiller Square.
-How do I get to Cafe Lumo by bus?,Take bus 47 to Tiller Square.
+Which bus stops at Cafe Lumo?,Take bus 58 to Cafe Lumo.
+How do I get to Cafe Lumo by bus?,Take bus 58 to Cafe Lumo.
 ```
 
-Write 50 rows or more. Ask for each fact in two to four ways with the words that people will use, such as
-flat tire and puncture. More ways help it when you ask in new words. frugl keeps some rows back to test your
-model and teaches it the others.
-
-No table at hand? Take ours with
-`curl -fLO https://ambujone.github.io/frugl/run-your-model-in-ollama/cafe.csv`.
+Write 50 rows or more. Ask for each fact in five ways, as our table does, with the words that people will
+use. More ways help it when you ask in new words. frugl keeps some rows back to test your model and teaches
+it the others.
 
 ## What you see
 
@@ -71,7 +81,7 @@ ollama run reviews "The soup was cold and nobody came."
 `--job fields` pulls fields such as a name and a date out of a text.
 [What each job reads](train-on-your-spreadsheet.md#pick-the-job)
 
-## Pick a model
+## Teach a model that Ollama has already
 
 Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
 `qwen3:0.6b`.
@@ -111,5 +121,4 @@ llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. `-
 `--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how to
 compare the file with llama.cpp and [how good it is](guide.md#how-good-the-model-is-there) on two jobs.
 
-<sub>The 10 of 10: `qwen3:0.6b` with the 50 rows of our `cafe.csv` and 10 questions that are not in it, in
-Ollama 0.40.26. The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>
+<sub>The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>

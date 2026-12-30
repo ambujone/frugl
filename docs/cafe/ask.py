@@ -1,6 +1,6 @@
 """Asks a model in Ollama the 10 questions of val.jsonl and counts the right answers.
 
-Run with: python3 cafe/ask.py cafe
+Run with: python3 cafe-test/ask.py cafe
 Write qwen3:0.6b in place of the last word to ask the model that you started with.
 """
 import json, os, sys, urllib.request
