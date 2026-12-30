@@ -21,17 +21,60 @@ pub fn models() -> Result<Vec<String>, &'static str> {
         .collect())
 }
 
-/// The GGUF file that Ollama runs as `name`.
-pub fn file(name: &str) -> Result<PathBuf, String> {
-    let homes = match std::env::var_os("OLLAMA_MODELS") {
+/// The folders where Ollama may have its models.
+fn homes() -> Vec<PathBuf> {
+    match std::env::var_os("OLLAMA_MODELS") {
         Some(dir) => vec![PathBuf::from(dir)],
         // The second is that of the service on Linux.
         None => (std::env::home_dir().into_iter())
             .chain([PathBuf::from("/usr/share/ollama")])
             .map(|h| h.join(".ollama/models"))
             .collect(),
+    }
+}
+
+/// The GGUF file that Ollama runs as `name`.
+pub fn file(name: &str) -> Result<PathBuf, String> {
+    let found = file_in(&homes(), name);
+    // Ollama may have its models where only it knows.
+    let shown = match &found {
+        Err(_) => (Command::new("ollama").args(["show", "--modelfile", name]))
+            .stdin(Stdio::null())
+            .output(),
+        Ok(_) => return found,
     };
-    file_in(&homes, name)
+    let text = shown.map_or(String::new(), |o| String::from_utf8_lossy(&o.stdout).into());
+    let line = |start: &str| text.lines().find_map(|l| l.strip_prefix(start));
+    let path = line("FROM ").map(PathBuf::from).filter(|p| p.is_absolute());
+    match path {
+        Some(path) if line("ADAPTER ").is_none() => match std::fs::File::open(&path) {
+            Ok(_) => Ok(path),
+            Err(e) => Err(format!(
+                "Ollama has {name} in a folder that you may not read: {}. On Linux run `sudo \
+                 usermod -aG ollama $USER` and log in again",
+                crate::file_error(&path, &e)
+            )),
+        },
+        _ => found,
+    }
+}
+
+/// The folders that may have a manifest for each tag of `model`, with the one of
+/// `homes` that each is in. Ollama 0.40.26 keeps the models that `ollama create`
+/// makes only in the first kind and older ones know only the second.
+fn tags<'a>(homes: &'a [PathBuf], model: &str) -> Vec<(&'a PathBuf, PathBuf)> {
+    let dir = |(kind, host): (&str, &str)| match model.matches('/').count() {
+        0 => format!("{kind}/{host}/library/{model}"),
+        1 => format!("{kind}/{host}/{model}"),
+        _ => format!("{kind}/{model}"),
+    };
+    let kinds = [
+        ("manifests-v2", "ollama.com"),
+        ("manifests", "registry.ollama.ai"),
+    ];
+    (homes.iter())
+        .flat_map(|h| kinds.map(|kind| (h, h.join(dir(kind)))))
+        .collect()
 }
 
 /// The same with the folders where Ollama may have its models.
@@ -40,20 +83,17 @@ fn file_in(homes: &[PathBuf], name: &str) -> Result<PathBuf, String> {
         Some((model, tag)) if !tag.contains('/') => (model, tag),
         _ => (name, "latest"),
     };
-    let full = match model.matches('/').count() {
-        0 => format!("registry.ollama.ai/library/{model}"),
-        1 => format!("registry.ollama.ai/{model}"),
-        _ => model.to_string(),
-    };
-    let there = |home: &&PathBuf| home.join("manifests").join(&full).join(tag).is_file();
-    let home = homes.iter().find(there).ok_or_else(|| {
-        let tags = (homes.iter())
-            .filter_map(|h| std::fs::read_dir(h.join("manifests").join(&full)).ok())
+    let dirs = tags(homes, model);
+    let there = |(_, dir): &&(_, PathBuf)| dir.join(tag).is_file();
+    let (home, dir) = dirs.iter().find(there).ok_or_else(|| {
+        let tags = (dirs.iter())
+            .filter_map(|(_, dir)| std::fs::read_dir(dir).ok())
             .flat_map(|dir| dir.flatten());
         let mut own: Vec<String> = tags
             .map(|tag| format!("ollama:{model}:{}", tag.file_name().to_string_lossy()))
             .collect();
         own.sort_unstable();
+        own.dedup();
         match own.is_empty() {
             true => format!(
                 "Ollama has no model {name} in {}. Get it with `ollama pull {name}`, or take a \
@@ -67,7 +107,7 @@ fn file_in(homes: &[PathBuf], name: &str) -> Result<PathBuf, String> {
             ),
         }
     })?;
-    let path = home.join("manifests").join(&full).join(tag);
+    let path = dir.join(tag);
     let text = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
     let manifest = Json::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = |l: &Json, key: &str| l.get(key).and_then(Json::as_str).map(str::to_string);
@@ -129,7 +169,7 @@ mod tests {
     fn finds_the_file_of_a_model() {
         let home = std::env::temp_dir().join(format!("frugl-ollama-{}", std::process::id()));
         let add = |at: &str, kind: &str| {
-            let path = home.join("manifests").join(at);
+            let path = home.join(at);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let layer = |kind: &str, n: u32| {
                 format!(
@@ -143,13 +183,25 @@ mod tests {
             );
             std::fs::write(path, text).unwrap();
         };
-        add("registry.ollama.ai/library/qwen3/0.6b", "model");
-        add("registry.ollama.ai/library/mine/latest", "model");
-        add("registry.ollama.ai/me/other/latest", "adapter");
-        add("registry.ollama.ai/library/cloud/latest", "params");
-        add("hf.co/unsloth/Qwen3-GGUF/Q4_K_M", "model");
+        add("manifests/registry.ollama.ai/library/qwen3/0.6b", "model");
+        add("manifests/registry.ollama.ai/library/mine/latest", "model");
+        add("manifests/registry.ollama.ai/me/other/latest", "adapter");
+        add(
+            "manifests/registry.ollama.ai/library/cloud/latest",
+            "params",
+        );
+        add("manifests/hf.co/unsloth/Qwen3-GGUF/Q4_K_M", "model");
+        add("manifests-v2/ollama.com/library/qwen3/0.6b", "model");
+        add("manifests-v2/ollama.com/library/cafe/latest", "model");
+        add("manifests-v2/hf.co/me/My-GGUF/Q8_0", "model");
         let homes = [home.join("none"), home.clone()];
-        for name in ["qwen3:0.6b", "mine", "hf.co/unsloth/Qwen3-GGUF:Q4_K_M"] {
+        for name in [
+            "qwen3:0.6b",
+            "mine",
+            "hf.co/unsloth/Qwen3-GGUF:Q4_K_M",
+            "cafe",
+            "hf.co/me/My-GGUF:Q8_0",
+        ] {
             let got = file_in(&homes, name);
             assert_eq!(got.unwrap(), home.join("blobs/sha256-2"), "{name}");
         }
