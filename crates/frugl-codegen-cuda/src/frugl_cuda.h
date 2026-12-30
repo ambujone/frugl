@@ -710,9 +710,7 @@ template <typename T> struct frugl_cuda_arg {
 };
 
 /* Launches the kernel f, which is k to the driver if the host code compiles
- * on its own. After a failure the step launches nothing more. A step has
- * hundreds of launches, and gcc takes seconds to compile them if each is
- * written out as f<<<grid, block>>>(args). The kernels of a step with
+ * on its own. After a failure the step launches nothing more. Kernels with
  * equally many arguments share one instance of this function. */
 template <typename... T>
 __attribute__((noinline)) static void

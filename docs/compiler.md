@@ -430,8 +430,9 @@ for GPUs of different kinds and if `NVCC_PREPEND_FLAGS`,
 named by a hash of its text, so a changed model finds the kernels it has
 in common with earlier ones in the cache
 (`crates/frugl-train/src/kernels.rs`) and compiles the new ones in batches
-of at most about 128 KB of C, enough of them for all cores. The same file compiles as plain C that runs the
-threads on the CPU, which is how CI tests it without a GPU.
+of at most about 128 KB of C, enough of them for all cores. One batch also
+has the kernels of `frugl_cuda.h`. The same file compiles as plain C that runs
+the threads on the CPU, which is how CI tests it without a GPU.
 
 `crates/frugl-codegen-wgsl` writes WGSL for web pages from the same
 program as the Metal backend. The arena is one array of 32-bit words, since
