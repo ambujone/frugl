@@ -1903,6 +1903,45 @@ fn train_with(
     };
     let mut on = None;
     let mut spent = Vec::new();
+    macro_rules! interpreted {
+        ($float:ty) => {{
+            let again = |o| {
+                let run = t.run::<$float>(started(o, start()?)?, |_| {})?;
+                Ok((run.losses, run.env))
+            };
+            let run = t.run::<$float>(o, log).map_err(failed)?;
+            if let Some(k) = report.check_step {
+                let (env, losses) = (run.env, run.losses);
+                return Err(check_step(t, env, &broke, k, losses, report, again));
+            }
+            let broke = Broke {
+                losses: &run.losses,
+                wall: wall.elapsed(),
+                ..broke
+            };
+            if t.is_broken(&run.env) {
+                drop(run.env);
+                let found = find_break(t, &broke, report, again);
+                return Err(broken(run.times.len(), found));
+            }
+            let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
+            if let Some(save) = &save {
+                save.at_end(last, end, run.failed.as_deref(), || {
+                    t.save_env(run.env.clone(), &save.saves, save.path, last)
+                })?;
+                saved_end.set(true);
+                on = save.saved(last, end);
+            }
+            let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
+            let stuck = t.stuck(&run.env);
+            drop(run.env);
+            warn_break(t, &broke, report, again);
+            if let Some(says) = stuck.and_then(|s| says_stuck(t, &broke, s, again)) {
+                interrupt::tell(&says);
+            }
+            (run.times, wall, text, last, run.failed)
+        }};
+    }
     let (times, wall, sampled, last, failed) = match (engine, &compiled) {
         (Engine::Native(..), Some(c)) => {
             // Sampling and saving read the trained params and optimizer
@@ -1957,80 +1996,8 @@ fn train_with(
             }
             (ran.0, ran.1, ran.2, ran.3, failed)
         }
-        (Engine::F32, _) => {
-            let again = |o| {
-                let run = t.run::<f32>(started(o, start()?)?, |_| {})?;
-                Ok((run.losses, run.env))
-            };
-            let run = t.run::<f32>(o, log).map_err(failed)?;
-            if let Some(k) = report.check_step {
-                let (env, losses) = (run.env, run.losses);
-                return Err(check_step(t, env, &broke, k, losses, report, again));
-            }
-            let broke = Broke {
-                losses: &run.losses,
-                wall: wall.elapsed(),
-                ..broke
-            };
-            if t.is_broken(&run.env) {
-                drop(run.env);
-                let found = find_break(t, &broke, report, again);
-                return Err(broken(run.times.len(), found));
-            }
-            let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
-            if let Some(save) = &save {
-                save.at_end(last, end, run.failed.as_deref(), || {
-                    t.save_env(run.env.clone(), &save.saves, save.path, last)
-                })?;
-                saved_end.set(true);
-                on = save.saved(last, end);
-            }
-            let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
-            let stuck = t.stuck(&run.env);
-            drop(run.env);
-            warn_break(t, &broke, report, again);
-            if let Some(says) = stuck.and_then(|s| says_stuck(t, &broke, s, again)) {
-                interrupt::tell(&says);
-            }
-            (run.times, wall, text, last, run.failed)
-        }
-        _ => {
-            let again = |o| {
-                let run = t.run::<f64>(started(o, start()?)?, |_| {})?;
-                Ok((run.losses, run.env))
-            };
-            let run = t.run::<f64>(o, log).map_err(failed)?;
-            if let Some(k) = report.check_step {
-                let (env, losses) = (run.env, run.losses);
-                return Err(check_step(t, env, &broke, k, losses, report, again));
-            }
-            let broke = Broke {
-                losses: &run.losses,
-                wall: wall.elapsed(),
-                ..broke
-            };
-            if t.is_broken(&run.env) {
-                drop(run.env);
-                let found = find_break(t, &broke, report, again);
-                return Err(broken(run.times.len(), found));
-            }
-            let (wall, last) = (wall.elapsed(), done + run.times.len() as u64);
-            if let Some(save) = &save {
-                save.at_end(last, end, run.failed.as_deref(), || {
-                    t.save_env(run.env.clone(), &save.saves, save.path, last)
-                })?;
-                saved_end.set(true);
-                on = save.saved(last, end);
-            }
-            let text = (sample(last) && run.failed.is_none()).then(|| t.sample(&run.env, s));
-            let stuck = t.stuck(&run.env);
-            drop(run.env);
-            warn_break(t, &broke, report, again);
-            if let Some(says) = stuck.and_then(|s| says_stuck(t, &broke, s, again)) {
-                interrupt::tell(&says);
-            }
-            (run.times, wall, text, last, run.failed)
-        }
+        (Engine::F32, _) => interpreted!(f32),
+        _ => interpreted!(f64),
     };
     let steps = times.len();
     let tokens = tokens.take();
