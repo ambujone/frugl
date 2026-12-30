@@ -365,8 +365,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
             println!("It trains on the {}.", card.name);
         } else if may_have_card() {
             println!(
-                "It trains on the processor. To train on the graphics card start it with: frugl \
-                 app --backend vulkan"
+                "It trains on the processor. To try the graphics card start it with: frugl app \
+                 --backend vulkan"
             );
         }
         if show {

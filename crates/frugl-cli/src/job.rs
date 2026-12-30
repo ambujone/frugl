@@ -1626,7 +1626,7 @@ fn report(o: &Options, next: &Next) {
     let steps = next.steps;
     println!("\nNext, train it for {steps} steps:\n  frugl train {folder}");
     if crate::options::may_have_card() {
-        println!("Or on the graphics card:\n  frugl train {folder} --backend vulkan");
+        println!("Or try it on the graphics card:\n  frugl train {folder} --backend vulkan");
     }
     if o.in_ollama().is_some() {
         let ask = next.ask.as_deref().unwrap_or("Your question");
