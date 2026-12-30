@@ -147,7 +147,7 @@ refuses other orders, as the template does in transformers. A reply ends
 at `<end_of_turn>`.
 
 ```
-frugl chat gemma-3-270m-it
+frugl chat unsloth/gemma-3-270m-it
 ```
 
 Gemma 4's template writes the system message as a turn of its own and ends

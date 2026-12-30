@@ -121,7 +121,7 @@ block's budget is for training, so it does not count here. Planning needs
 no weights, and `frugl new --context` sets T. For Llama 3.2 1B:
 
 ```
-frugl new config.json -o llama-3.2-1b.frugl --context 2048
+frugl new unsloth/Llama-3.2-1B -o llama-3.2-1b.frugl --context 2048
 frugl plan llama-3.2-1b.frugl --sample --budget 8GiB
 llama-3.2-1b.frugl: sampling with bf16 weights and a KV cache of 2048 tokens, 64.00 KiB per token
 persistent             2.43 GiB  (2605846528 bytes)  params 2.30 GiB, KV cache 128.00 MiB
