@@ -205,6 +205,17 @@ impl Trainer {
                 .is_ok_and(|v| v.data.iter().any(|v| !(v.to_f64() as f32).is_finite()))
         })
     }
+
+    /// The first optimizer state that is NaN or infinite. With AdamW
+    /// the param that it belongs to learns no more.
+    pub fn stuck<F: Float>(&self, env: &Env<F>) -> Option<&str> {
+        let g = &self.step;
+        let bad = |s: &usize| {
+            env.get(g, Leaf::State(*s as u32))
+                .is_ok_and(|v| v.data.iter().any(|v| !v.to_f64().is_finite()))
+        };
+        (0..g.states.len()).find(bad).map(|s| &*g.states[s].name)
+    }
 }
 
 #[cfg(test)]
