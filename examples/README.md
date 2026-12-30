@@ -273,15 +273,4 @@ one.
 - [fewer-steps](fewer-steps): a small GPT that reaches the same loss with 35% fewer tokens, on three
   seeds that the AI agents behind it never saw. `examples/fewer-steps/endtest.sh`
 
-## Built with frugl
-
-- [promptjit](https://github.com/ambujone/promptjit): cut the bill of the AI that you use now
-- [Build your own AI in your browser](https://ambujone.github.io/frugl/teach.html): press three buttons
-  and it learns to talk
-- [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html) until it forgets that Earth is round
-- [Change one number in an AI](https://ambujone.github.io/frugl/one-number/) and 2 + 2 is 6
-- [Spot the error in a real quantum computer](https://ambujone.github.io/frugl/quantum.html)
-- [Untangle a quantum chip](https://ambujone.github.io/frugl/untangle/) and try to beat a 1.9 MB AI
-
-Made something with frugl? [Show it
-here](https://github.com/ambujone/frugl/issues/new?template=show_what_you_built.yml) to get on this list.
+Then try [the pages and games built with frugl](../README.md#built-with-frugl).
