@@ -319,9 +319,10 @@ fn saves_on_the_way_change_nothing() {
 }
 
 /// A few steps do not pay for compiling a step for short lines and more do.
-/// The end of a run is part of the whole, so it takes the same steps.
+/// The program says how many a run has, so each part of it takes the same steps
+/// as the whole, which a BLAS and a GPU round in another way than the others.
 #[test]
-fn a_run_that_goes_on_takes_the_steps_of_the_whole() {
+fn every_part_of_a_run_takes_the_steps_of_the_whole() {
     if !have_cc() {
         return;
     }
@@ -340,24 +341,28 @@ train wide {
   data      train = lines(\"lines.txt\", B, T, answer_after = \" > \");
   loss      mean(cross_entropy(tanh(model.wte[batch.idx] @ model.up.T) @ model.head.T, batch.tgt));
   optimizer SGD(lr = 0.1);
+  steps     10;
 }
 ";
     let program = program.replace("WIDTH", &width.to_string());
-    std::fs::write(dir.join("wide.frugl"), program).unwrap();
+    std::fs::write(dir.join("wide.frugl"), &program).unwrap();
+    let few = program.replace("steps     10;", "steps     4;");
+    std::fs::write(dir.join("few.frugl"), few).unwrap();
     let line = |i: usize| match i % 8 {
         0 => format!("{} > x\n", "ab".repeat(25)),
         n => format!("{} > y\n", "ba".repeat(n)),
     };
     let lines: String = (0..128).map(line).collect();
     std::fs::write(dir.join("lines.txt"), lines).unwrap();
-    let run = |steps, save, more: &[&str]| {
-        let args = ["train", "wide.frugl", "--backend", "c", "--portable-gemm"];
+    let run = |program, steps, save, more: &[&str]| {
+        let args = ["train", program, "--backend", "c", "--portable-gemm"];
         let rest = ["--sample", "0", "--steps", steps, "--save", save];
         good(&dir, &[&args[..], &rest, more].concat()).contains(" and is padded to ")
     };
-    assert!(!run("4", "few.ck", &[]));
-    assert!(run("10", "whole.ck", &[]) && run("6", "a.ck", &[]));
-    assert!(run("4", "a.ck", &["--load", "a.ck"]));
+    assert!(!run("few.frugl", "4", "few.ck", &[]));
+    let wide = |steps, save, more: &[&str]| run("wide.frugl", steps, save, more);
+    assert!(wide("10", "whole.ck", &[]) && wide("4", "a.ck", &[]));
+    assert!(wide("6", "a.ck", &["--load", "a.ck"]));
     let read = |name| std::fs::read(dir.join(name)).unwrap();
     assert!(read("a.ck") == read("whole.ck"));
     std::fs::remove_dir_all(&dir).unwrap();

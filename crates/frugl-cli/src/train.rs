@@ -497,7 +497,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     };
     // The steps for short rows do not run on two cards. The batches stay
     // those of one card. Else they are those of one long run, as BLAS and a
-    // GPU round each length differently.
+    // GPU round each length differently. The program says how long that is, so
+    // the first part of it does not take others than the whole.
     let done = o.load.and_then(frugl_train::saved_step).unwrap_or(0);
     if let Some(k) = check_step
         && !(done + 1..=done + steps).contains(&k)
@@ -511,7 +512,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let short = if t.split_at().is_some() {
         0
     } else {
-        done + steps
+        let whole = m.train.as_ref().and_then(|t| t.steps);
+        whole.unwrap_or(0).max(done + steps)
     };
     let lengths = t.add_short_steps(m, &fit, short)?;
     // Before a check only the steps up to the two that it looks at run.
