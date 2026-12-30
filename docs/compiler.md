@@ -123,33 +123,31 @@ times `1 - y*y`, where `y` is the output `%4`. The rule for `gather` is `scatter
 writes `out/bigram.c`. Each kernel has a comment:
 
 ```
-/* k0 fwd/forward (fwd): gather f32[2,3,4], node %8 */
-/* k1 fwd/forward (fwd): tanh f32[2,3,4], node %9 */
-/* k2 fwd/forward (fwd): matmul f32[2,3,8], node %11 */
-/* k3 fwd (fwd): softmax_xent f32[2,3], node %12 */
-/* k4 fwd (fwd): reduce_sum f32[], node %13 */
-/* k5 fwd (fwd): div f32[], node %15 */
-/* k6 bwd (bwd): div f32[], node %17 */
-/* k7 bwd (bwd): softmax_xent_bwd f32[2,3,8], node %20 */
-/* k8 bwd/forward (bwd): matmul f32[2,3,4], node %21 */
-/* k9 bwd/forward (bwd): matmul f32[8,4], node %24 */
-/* k10 update/out_w (update): mul+sub f32[8,4], node %25 %26 */
-/* k13 update/emb (update): mul+sub f32[8,4], node %32 %33 */
-/* k11 bwd/forward (bwd): mul+sub+mul f32[2,3,4], node %28 %29 %30 */
-/* k12 bwd/forward (bwd): scatter_add f32[8,4], node %31 */
+/* k0 fwd/forward (fwd): gather f32[2,3,4] + tanh f32[2,3,4], node %8 %9 */
+/* k1 fwd/forward (fwd): matmul f32[2,3,8], node %11 */
+/* k2 fwd (fwd): softmax_xent f32[2,3], node %12 */
+/* k3 fwd (fwd): reduce_sum f32[], node %13 */
+/* k4 fwd (fwd): div f32[] + div f32[], node %15 %17 */
+/* k5 bwd (bwd): softmax_xent_bwd f32[2,3,8], node %20 */
+/* k6 bwd/forward (bwd): matmul f32[2,3,4], node %21 */
+/* k7 bwd/forward (bwd): matmul f32[8,4], node %24 */
+/* k8 update/out_w (update): mul+sub f32[8,4], node %25 %26 */
+/* k11 update/emb (update): mul+sub f32[8,4], node %32 %33 */
+/* k9 bwd/forward (bwd): mul+sub+mul f32[2,3,4], node %28 %29 %30 */
+/* k10 bwd/forward (bwd): scatter_add f32[8,4], node %31 */
 ```
 
-The 34 nodes became 14 kernels. Reshapes, broadcasts and constants turned
+The 34 nodes became 12 kernels. Reshapes, broadcasts and constants turned
 into strides and literals, and the backward rule of `tanh` is one loop,
-k11. The planner rewrote the graph before scheduling, so node numbers
-differ from `frugl grad`. It moved the update of `out_w` (k10) up to
-just after k9, which computes its gradient, and k8, the last kernel that
+k9. The planner rewrote the graph before scheduling, so node numbers
+differ from `frugl grad`. It moved the update of `out_w` (k8) up to
+just after k7, which computes its gradient, and k6, the last kernel that
 reads the old weight:
 
 ```c
-/* k10 update/out_w (update): mul+sub f32[8,4], node %25 %26 */
-/* k13 update/emb (update): mul+sub f32[8,4], node %32 %33 */
-FRUGL_KERNEL void k10_loops(float *restrict b0, const float *restrict b1, const float *restrict b2)
+/* k8 update/out_w (update): mul+sub f32[8,4], node %25 %26 */
+/* k11 update/emb (update): mul+sub f32[8,4], node %32 %33 */
+FRUGL_KERNEL void k8_loops(float *restrict b0, const float *restrict b1, const float *restrict b2)
 {
     for (ptrdiff_t i0 = 0; i0 < 8; i0++) {
         for (ptrdiff_t i1 = 0; i1 < 4; i1++) {
@@ -163,24 +161,24 @@ FRUGL_KERNEL void k10_loops(float *restrict b0, const float *restrict b1, const 
     }
 }
 
-FRUGL_KERNEL void k10(uint8_t *A_, const ptrdiff_t *o_)
+FRUGL_KERNEL void k8(uint8_t *A_, const ptrdiff_t *o_)
 {
-    k10_loops((float *)(A_ + o_[0]), (const float *)(A_ + o_[1]), (const float *)(A_ + o_[2]));
+    k8_loops((float *)(A_ + o_[0]), (const float *)(A_ + o_[1]), (const float *)(A_ + o_[2]));
 }
 ```
 
-The update of `emb` (k13) runs the same loops on other buffers, so the two
+The update of `emb` (k11) runs the same loops on other buffers, so the two
 kernels share this function. Each passes its own offsets in the arena,
 which the table `at_` holds:
 
 ```c
-    /* k10 */ 192, 960, 768,
-    /* k13 */ 64, 960, 320,
+    /* k8 */ 192, 960, 768,
+    /* k11 */ 64, 960, 320,
 ```
 
-k10 writes `out_w` in place, at offset 192 of the arena, and reads `lr`
+k8 writes `out_w` in place, at offset 192 of the arena, and reads `lr`
 with stride 0. `frugl plan bigram.frugl` reports both updates written in
-place and 832 bytes of transient buffers instead of 1600, because buffers
+place and 768 bytes of transient buffers instead of 1600, because buffers
 that are never live at the same time share memory.
 
 ## Front end

@@ -301,8 +301,8 @@ Several other values use that memory in between:
    b257     324160 temp   n1246 f32[12288] bwd/forward/l0/linear (bwd) layer 0
 ```
 
-`b86` is `h`. It is written by kernel k10 in the forward pass and read by
-the weight-gradient GEMM k250 near the end of the backward pass, so it
+`b86` is `h`. It is written by kernel k7 in the forward pass and read by
+the weight-gradient GEMM k177 near the end of the backward pass, so it
 holds its 16 KiB for almost the whole step. The planner rewrites the graph
 before it schedules it, so its node numbers (`n460`, `%460` in the C) are
 not the ones `frugl grad` prints (`%30`). The scope and layer stay the same.
@@ -344,15 +344,14 @@ build/tiny_1.2: 206 kernels, persistent 324096 bytes, transient 793472 bytes
 ```
 
 ```
-/* k255 recompute/forward/l0/layernorm (recompute) layer 0: reduce_sum f32[8,16,1], node %1294 */
-/* k256 recompute/forward/l0/layernorm (recompute) layer 0: div+add+rsqrt f32[8,16,1], node %1295 %1296 %1297 */
-/* k257 recompute/forward/l0/layernorm (recompute) layer 0: mul+mul+add f32[8,16,32], node %1299 %1303 %1307 */
-/* k258 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1310 */
+/* k186 recompute/forward/l0/layernorm (recompute) layer 0: reduce_sum f32[8,16,1], node %1294 */
+/* k187 recompute/forward/l0/layernorm (recompute) layer 0: div+add+rsqrt f32[8,16,1], node %1295 %1296 %1297 */
+/* k188 recompute/forward/l0/layernorm (recompute) layer 0: mul+mul+add f32[8,16,32], node %1299 %1303 %1307 */
+/* k189 bwd/forward/l0/linear (bwd) layer 0: matmul f32[96,32], node %1310 */
 ```
 
 The backward pass no longer reads the forward `rsqrt` or the variance under
-it, so in this build the forward layernorm fuses into six kernels instead of
-seven.
+it, so in this build k6 of the forward layernorm no longer stores the variance.
 
 The `allow` line of `tiny.frugl` (`store bf16 for activations, store int8
 for optimizer`) lets the planner also trade precision for memory. Those
@@ -368,7 +367,7 @@ program allows it and no plan with as little extra work fits. From
 | `900KiB` | 882.38 KiB | recomputes cheap ops in layer 1 and outside the layers and the ops of layer 0 that cost up to 16 FLOPs for each byte they free (+2.96%) |
 | `700KiB` | 681.88 KiB | the same and 15 values in bf16 (+2.98% for conversions) |
 | `560KiB` | 528.12 KiB | the same and AdamW's 56 states in int8 (+15.83% to read and store them) |
-| `500KiB` | 497.12 KiB | recomputes layer 0 a sublayer at a time, with 11 values in bf16 and the 56 states in int8 (+12.93%, +2.07% and +15.83%) |
+| `500KiB` | 497.12 KiB | recomputes layer 0 a sublayer at a time, with 11 values in bf16 and the 56 states in int8 (+12.83%, +2.07% and +15.83%) |
 | `490KiB` | does not fit | smallest plan 497.12 KiB |
 
 At 490 KiB, `plan` fails with an itemised report of the smallest plan.
@@ -488,8 +487,8 @@ it, so `b0` and `b2` are the same memory, at `g0`. The other buffers are
 their memory, so it can vectorize the loop without checks.
 
 Fusion shows in the other kernels. k7 is the layernorm's
-`xc * rsqrt(...) * w + b` in one loop, but the `rsqrt` before it gets its own
-kernel, because the backward pass reads that value too. k174 pads the three
+`xc * rsqrt(...) * w + b` in one loop, but the `rsqrt` before it stays in
+k6, because the backward pass reads that value too. k174 pads the three
 gradients of q, k and v and adds them in one pass. The update of `qkv_w.0`
 is one loop (k179): new `m`, new `v`, then the param. It reads the gradient
 and the moments once and writes `A_ + 6720` in place. k178 and k179 update
