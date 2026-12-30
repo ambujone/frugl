@@ -58,14 +58,16 @@ use std::io::{self, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+mod adapter;
 mod blocks;
 mod families;
 mod import;
 mod iq;
 mod kept;
 mod tokenizer;
+pub(crate) use adapter::{Added, layers, write_adapter};
 pub(crate) use import::{Kept as InGguf, open_gguf, rows as gguf_rows};
-pub use import::{import_gguf, keep_norms, store_as_gguf};
+pub use import::{gguf_files, gguf_in, import_gguf, keep_norms, store_as_gguf};
 pub use kept::{Kept, kept};
 
 /// The names and values at the start of a file.
@@ -1852,13 +1854,13 @@ pub(super) mod tests {
 
     /// A GGUF file read back: its metadata, and for each tensor its name,
     /// axes, type and data.
-    struct File {
-        meta: Vec<(String, Value)>,
-        tensors: Vec<(String, Vec<u64>, u32, Vec<u8>)>,
+    pub(super) struct File {
+        pub meta: Vec<(String, Value)>,
+        pub tensors: Vec<(String, Vec<u64>, u32, Vec<u8>)>,
     }
 
     impl File {
-        fn get(&self, key: &str) -> &Value {
+        pub fn get(&self, key: &str) -> &Value {
             let v = self.meta.iter().find(|m| m.0 == key);
             &v.unwrap_or_else(|| panic!("no {key}")).1
         }
@@ -1898,7 +1900,7 @@ pub(super) mod tests {
     /// Reads `b` as a GGUF file of version 3, checking that each tensor's
     /// data starts where its offset says, aligned to 32 bytes, and that the
     /// last one ends at the end of the file.
-    fn parse(b: &[u8]) -> File {
+    pub(super) fn parse(b: &[u8]) -> File {
         let mut r = Reader { b, at: 0 };
         assert_eq!(r.take(4), b"GGUF");
         assert_eq!(r.u32(), 3);
@@ -1943,7 +1945,7 @@ pub(super) mod tests {
         File { meta, tensors }
     }
 
-    fn f32s(b: &[u8]) -> Vec<f32> {
+    pub(super) fn f32s(b: &[u8]) -> Vec<f32> {
         b.chunks(4)
             .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
             .collect()
@@ -1962,7 +1964,12 @@ pub(super) mod tests {
     }
 
     /// The matrix or vector `x` as a tensor of one part.
-    fn tensor(name: &str, shape: &[usize], finest: Stored, x: Vec<f32>) -> Tensor<'static> {
+    pub(super) fn tensor(
+        name: &str,
+        shape: &[usize],
+        finest: Stored,
+        x: Vec<f32>,
+    ) -> Tensor<'static> {
         Tensor {
             name: name.into(),
             shape: shape.to_vec(),

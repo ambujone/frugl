@@ -548,8 +548,9 @@ fn object(fields: &[(&str, String)]) -> String {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::import::{Whole, into_folder};
-    use super::super::tests::{hf_tensors, model_dir};
+    use super::super::adapter::{Added, layers, write_adapter};
+    use super::super::import::{Whole, gguf_files, gguf_in, into_folder};
+    use super::super::tests::{hf_tensors, model_dir, parse, tensor};
     use super::*;
     use crate::hf::{Lora, NewOptions, Tune, hf_lora_targets, hf_program};
     use crate::hf::{keep_norms, store_as_gguf};
@@ -689,9 +690,101 @@ pub(super) mod tests {
             return Err(e);
         }
         let src = starts(&back);
+        takes_lora(&dir, &back, &all, tensors);
         let config = std::fs::read(back.join("config.json")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         Ok((src, Json::parse(&config).unwrap()))
+    }
+
+    /// Checks that the file for `--lora` of llama.cpp has each update of a matrix where
+    /// `model.gguf` in `dir` has that matrix, whose metadata and tensors are `meta` and
+    /// `tensors` and whose files of Hugging Face are in `back`. A model file with the
+    /// updates in place of the matrices is read back for that, as any other.
+    fn takes_lora(
+        dir: &Path,
+        back: &Path,
+        meta: &[(String, Value)],
+        tensors: &[(String, Vec<usize>, f32)],
+    ) {
+        let index = "model.safetensors.index.json";
+        let adapted = |name: &str| {
+            let on = [
+                "q_proj.weight",
+                "k_proj.weight",
+                "v_proj.weight",
+                "o_proj.weight",
+                "gate_proj.weight",
+                "up_proj.weight",
+                "down_proj.weight",
+                "in_proj_qkv.weight",
+                "in_proj_z.weight",
+                "linear_attn.out_proj.weight",
+            ];
+            on.iter().any(|end| name.ends_with(end))
+                && !name.contains("expert")
+                && !name.contains("indexer")
+        };
+        let st = SafeTensors::open_index(&back.join(index)).unwrap();
+        let names: Vec<&str> = st.tensors.iter().map(|t| &t.name[..]).collect();
+        let depth = layers(names.iter().copied());
+        let mut x = 0;
+        let mut next = |n: usize| -> Vec<f32> {
+            let mut one = || {
+                x = (x * 7 + 3) % 101;
+                x as f32 / 64.0 - 0.75
+            };
+            (0..n).map(|_| one()).collect()
+        };
+        let updates: Vec<Added> = (st.tensors.iter())
+            .filter(|t| t.shape.len() == 2 && adapted(&t.name))
+            .map(|t| Added {
+                name: t.name.clone(),
+                a: next(t.shape[1]),
+                b: next(t.shape[0]),
+                rank: 1,
+                scale: 1.0,
+            })
+            .collect();
+        assert!(!updates.is_empty(), "LoRA changes none of {names:?}");
+        let lora = dir.join("lora.gguf");
+        write_adapter(&lora, &dir.join("model.gguf"), &updates, depth).unwrap();
+        let lora = parse(&std::fs::read(&lora).unwrap());
+        let part = |name: &str, side: &str| {
+            let name = format!("{name}.lora_{side}");
+            let t = lora.tensors.iter().find(|t| t.0 == name)?;
+            Some((Stored::F16.values(&t.3), t.1.clone()))
+        };
+        let alpha = match lora.get("adapter.lora.alpha") {
+            Value::F32(alpha) => *alpha,
+            v => panic!("alpha is {v:?}"),
+        };
+        let mut changed = 0;
+        let whole: Vec<Tensor> = (file_tensors(tensors).into_iter().zip(tensors))
+            .map(|(same, (name, shape, _))| {
+                if let (Some((a, _)), Some((b, axes))) = (part(name, "a"), part(name, "b")) {
+                    let rank = axes[0] as usize;
+                    let mut x = vec![0.0; shape.iter().product()];
+                    let scale = f64::from(alpha) / rank as f64;
+                    crate::lora::merge(&mut x, &a, &b, shape[1], scale);
+                    changed += 1;
+                    return tensor(name, shape, Stored::F32, x);
+                }
+                same
+            })
+            .collect();
+        assert_eq!(2 * changed, lora.tensors.len());
+        let (file, again) = (dir.join("changed.gguf"), dir.join("again"));
+        write(&mut std::fs::File::create(&file).unwrap(), meta, &whole).unwrap();
+        std::fs::create_dir(&again).unwrap();
+        into_folder(&Whole::open(&file).unwrap(), &file, &again).unwrap();
+        let mut st = SafeTensors::open_index(&again.join(index)).unwrap();
+        for u in &updates {
+            let t = st.get(&u.name).unwrap().clone();
+            let got = st.read(&t).unwrap();
+            let want = u.b.iter().flat_map(|b| u.a.iter().map(move |a| a * b));
+            let near = |(x, y): (&f32, f32)| (x - y).abs() < 1e-3;
+            assert!(got.iter().zip(want).all(near), "{}", u.name);
+        }
     }
 
     /// The metadata of a file of [`reads`].
@@ -818,6 +911,11 @@ pub(super) mod tests {
             assert_eq!(st.read(&t).unwrap(), vec![want; 16 * 32], "{name}");
         }
         starts(&back);
+        // Each names all, for a LoRA too, and none of them may be replaced.
+        assert!(gguf_in(&back).is_some_and(|f| f.starts_with(&back)));
+        for k in [0, 1] {
+            assert_eq!(gguf_files(&part(k)).unwrap(), [part(0), part(1)]);
+        }
 
         save(1, &all[5..]);
         let e = import_gguf(&part(0), &back).unwrap_err();
