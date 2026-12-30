@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real measurements of Google's quantum chip for decoder.frugl.
 
-  python3 quantum.py fetch           download the measurements (300 MB, 528 MB on the disk)
+  python3 quantum.py fetch           download the measurements (315 MB, 700 MB on the disk)
   python3 quantum.py train 3         learn the error rates of the chip (or 5: the network, for the larger code)
   python3 quantum.py score 3         count the errors on the runs that no training saw
 
@@ -10,8 +10,10 @@ number are the test. The noise model that the training starts from was measured 
 even runs only.
 """
 import hashlib
+import http.client
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -24,7 +26,8 @@ from safetensors.numpy import load_file, save_file
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("QUANTUM_DATA", HERE / "data"))
-FRUGL = os.environ.get("FRUGL", "frugl")
+FRUGL = shutil.which(os.environ.get("FRUGL", "frugl"))     # the trainings start in other folders
+FRUGL = FRUGL and os.path.abspath(FRUGL)
 URL = "https://zenodo.org/records/6804040/files/google_qec3v5_experiment_data.zip?download=1"
 MD5 = "a7fd8b481c3087090093106382dc217d"
 ROUNDS = range(3, 26, 2)                    # the lengths that the papers fit
@@ -42,15 +45,30 @@ def folder(d, basis, place, rounds):
     return DATA / f"surface_code_b{basis}_d{d}_r{rounds:02d}_center_{place}"
 
 
+def md5(file):
+    h = hashlib.md5()
+    with open(file, "rb") as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
 def fetch():
     DATA.mkdir(parents=True, exist_ok=True)
     file = DATA / "measurements.zip"
     if not file.exists():
-        print("downloading 300 MB from zenodo.org", flush=True)
+        print("downloading 315 MB from zenodo.org", flush=True)
         part = file.with_suffix(".part")
-        urllib.request.urlretrieve(URL, part)
-        part.rename(file)
-    if hashlib.md5(file.read_bytes()).hexdigest() != MD5:
+        try:
+            with urllib.request.urlopen(URL, timeout=60) as r, open(part, "wb") as f:
+                shutil.copyfileobj(r, f)
+        except (OSError, http.client.HTTPException) as e:
+            sys.exit(f"the download stopped: {e}. Run this again to start it over")
+        if md5(part) != MD5:                 # a download that was cut off ends here too
+            part.unlink()
+            sys.exit("the download is not complete. Run this again")
+        part.replace(file)
+    elif md5(file) != MD5:
         sys.exit(f"{file} is not the file of the paper. Delete it and run this again")
     with zipfile.ZipFile(file) as z:
         z.extractall(DATA, [n for n in z.namelist() if n.startswith("surface_code") or n == "README.txt"])
@@ -237,6 +255,8 @@ def join(file, parts):
 # Training and score
 
 def frugl(where, *command):
+    if not FRUGL:
+        sys.exit("frugl is not installed: https://github.com/ambujone/frugl/blob/main/docs/guide.md#install")
     print("$ frugl", *command, flush=True)
     if subprocess.run([FRUGL, *map(str, command)], cwd=where).returncode:
         sys.exit("frugl stopped. The same command goes on from the last save")
@@ -290,7 +310,8 @@ def train(d, options):
         if not (where / "answers.safetensors").exists():
             join(where / "test.safetensors", [{k: v for k, v in p.items() if k != "y"} for p in Board(d, basis, place).runs(1)])
             frugl(where, "predict", f"{program}.frugl", "--load", f"{program}.ck", "test.safetensors",
-                  "-o", "answers.safetensors", *backend)
+                  "-o", "part.safetensors", *backend)
+            (where / "part.safetensors").replace(where / "answers.safetensors")
 
 
 def per_round(wrong):
@@ -329,12 +350,16 @@ def score(d):
 
 
 if __name__ == "__main__":
-    command, d = sys.argv[1:2], int((sys.argv[2:3] or ["3"])[0])
+    command, d = sys.argv[1:2], {"3": 3, "5": 5}.get((sys.argv[2:3] or ["3"])[0])
     if command == ["fetch"]:
         fetch()
-    elif command == ["train"] and d in PLACES:
+    elif command not in (["train"], ["score"]) or not d:
+        sys.exit(__doc__)
+    elif not all(folder(d, *board, r).exists() for board in boards(d) for r in ROUNDS):
+        sys.exit(f"there are no measurements in {DATA}. Run this first: python3 {sys.argv[0]} fetch")
+    elif command == ["train"]:
         train(d, sys.argv[3:])
-    elif command == ["score"] and d in PLACES:
+    elif all((HERE / "models" / f"{d}_{basis}_{place}" / "answers.safetensors").exists() for basis, place in boards(d)):
         score(d)
     else:
-        sys.exit(__doc__)
+        sys.exit(f"the training is not finished. Run this first: python3 {sys.argv[0]} train {d}")
