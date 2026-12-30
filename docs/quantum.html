@@ -38,7 +38,7 @@
   .ask { margin-top: auto; max-width: 420px; min-height: 176px; display: flex; flex-direction: column; justify-content: flex-end; }
   .ask p { margin: 0; }
   #say { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; }
-  #more { min-height: 24px; margin-top: 6px; }
+  #more { min-height: 45px; margin-top: 6px; }
   .row { display: flex; gap: 12px; margin-top: 16px; }
   button { flex: 1; min-height: 52px; padding: 0 20px; font: inherit; font-weight: 700; color: var(--fg); background: #1d1d22e6; border: 1px solid #44444c; border-radius: 14px; cursor: pointer; }
   button:hover { border-color: #8a8a94; }
@@ -52,7 +52,19 @@
   .bars .us i { background: var(--ours); }
   pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; overflow-x: auto; font-size: 14px; }
   @media (max-height: 700px) and (min-width: 701px) { h1 { font-size: 46px; margin-top: 0; } .lede { font-size: 17px; margin-top: 12px; } }
-  @media (max-width: 700px) {
+  @media (max-height: 500px) and (min-width: 560px) {
+    .stage { min-height: 340px; }
+    .stage > div { padding-bottom: 12px; }
+    nav a { line-height: 40px; }
+    h1 { font-size: 22px; max-width: 340px; }
+    .lede { font-size: 14px; margin-top: 6px; max-width: 300px; }
+    .ask { min-height: 0; max-width: 340px; }
+    #say { font-size: 18px; }
+    #more { font-size: 13px; min-height: 39px; margin-top: 2px; }
+    .row { margin-top: 6px; }
+    button { min-height: 44px; }
+  }
+  @media (max-width: 559px), (max-width: 700px) and (min-height: 501px) {
     .stage > div { padding: 0 16px 16px; }
     nav a { line-height: 48px; }
     h1 { margin-top: 0; font-size: 34px; max-width: 14ch; }
@@ -63,6 +75,7 @@
     .bars { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .bars span:nth-child(even) { margin-bottom: 10px; }
   }
+  @media (max-width: 350px) { h1 { font-size: 27px; } .lede { font-size: 15px; } }
 </style>
 </head>
 <body>
@@ -72,7 +85,7 @@
   <div>
     <nav><a href="./">frugl</a><ul id="score" aria-label="Right answers"></ul></nav>
     <h1>Can you spot the error in a real quantum computer?</h1>
-    <p class="lede">Google's chip kept one bit. Every light is a sensor on it that saw something change. If too much goes wrong, the bit flips.</p>
+    <p class="lede">Google's chip stored one bit: a 0 or a 1. A light is a sensor that saw something change. Did the errors flip the bit? Each right guess is a point.</p>
     <div class="ask">
       <p id="say" aria-live="polite">Loading the measurements</p>
       <p id="more" class="muted"></p>
@@ -93,21 +106,25 @@
 <p class="muted">Distance 5 code on the Sycamore chip. On all 600,000 runs of 3 to 25 rounds the error per round is 4.36%, 3.59%, 2.91% and 2.89%. The first three are the answers that Google published with the measurements.</p>
 <h2>Train it yourself</h2>
 <p>The whole decoder is <a href="https://github.com/ambujone/frugl/blob/main/examples/quantum-errors/decoder.frugl">one program that you can read</a>. A small network looks at seven rounds at a time and says how likely each kind of error is at that moment. Then an exact sum over all ways to combine errors says if the bit was flipped.</p>
-<pre>pip install numpy safetensors
+<p>Start with a smaller code of 17 qubits. It needs no network: frugl learns how often each kind of error happens on the chip.</p>
+<pre tabindex="0" aria-label="The commands">brew install ambujone/tap/frugl
+git clone --depth 1 https://github.com/ambujone/frugl
+cd frugl
+pip install numpy safetensors
 python3 examples/quantum-errors/quantum.py fetch      # Google's measurements
 python3 examples/quantum-errors/quantum.py train 3    # the smaller code, on a CPU
 python3 examples/quantum-errors/quantum.py score 3</pre>
-<p><a href="https://github.com/ambujone/frugl/tree/main/examples/quantum-errors">All results and the larger code</a></p>
+<p><a href="https://github.com/ambujone/frugl/tree/main/examples/quantum-errors">All results and the larger code</a>. frugl is free and open source. <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#install">Install it on Linux or Windows</a>.</p>
 <p class="muted">The measurements are from Google Quantum AI, <a href="https://doi.org/10.5281/zenodo.6804040">Data for "Suppressing quantum errors by scaling a surface code logical qubit"</a>, under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. This page shows 240 of the runs, drawn at random. frugl is not a Google project.</p>
 </div>
 </main>
 <script type="module">
 const $ = (id) => document.getElementById(id), sky = $("sky"), g = sky.getContext("2d");
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches, want = new URLSearchParams(location.search);
-const chip = await fetch("quantum.json").then((r) => r.json()).catch((e) => { $("say").textContent = "The measurements did not load. Try the page again."; throw e; }), looks = chip.rounds + 1;
+const chip = await fetch("quantum.json").then((r) => r.json()).catch((e) => { $("say").textContent = "The measurements did not load. Try the page again."; throw e; }), looks = chip.rounds + 1, beat = 420;
 const mid = [5, 5], spot = ([r, c]) => [(c - mid[1]) / 4, (r - mid[0]) / 4];
 const sensors = chip.sensors.map(spot), qubits = chip.qubits.map(spot);
-let at = Number(want.get("run") ?? 0), run, lit, own, born = 0, turn = 0.62, spin = 0, drag = null, state = "play", tally = { you: 0, ai: 0, old: 0, all: 0 };
+let at = Number(want.get("run") ?? 0), run, lit, own, born = 0, turn = 0.62, spin = 0, drag = null, state = "ask", tally = { you: 0, ai: 0, old: 0, all: 0 };
 
 // A soft round light in one colour, drawn once and then stamped.
 const glow = (rgb) => {
@@ -126,42 +143,41 @@ function deal() {
     const bits = parseInt(run[1].slice(t * 6, t * 6 + 6), 16);
     for (let s = 0; s < 24; s++) if (bits >> s & 1) lit.push([t, s]);
   }
-  born = performance.now(); state = "play"; guess(true);
-  $("say").textContent = "Watch the lights."; $("more").textContent = "";
+  born = performance.now(); state = "ask"; guess(true);
+  $("say").textContent = "Was the bit flipped?"; $("more").textContent = `${lit.length} lights in ${chip.rounds} rounds. The orange ones saw errors that can flip the bit.`;
 }
 
 function guess(open) {
   $("yes").parentElement.hidden = !open; $("next").parentElement.hidden = open;
-  $("yes").disabled = $("no").disabled = state === "play";
+  $("yes").disabled = $("no").disabled = !open;
 }
 
 const wait = (ms) => new Promise((ok) => setTimeout(ok, still ? 0 : ms)), word = (flip) => flip ? "flipped" : "still right";
 async function answer(flip) {
   if (state !== "ask") return;
-  state = "told"; $("yes").disabled = $("no").disabled = true;
+  state = "told"; born = Math.min(born, performance.now() - looks * beat); $("yes").disabled = $("no").disabled = true;
   const ai = run[4] > 0.5, sure = Math.round(100 * Math.max(run[4], 1 - run[4])), truth = run[2] === 1;
   $("say").textContent = `The AI says: ${word(ai)}.`; $("more").textContent = `It is ${sure > 99 ? "more than 99" : sure}% sure.`;
   await wait(1500);
   const you = flip === truth;
   tally = { you: tally.you + you, ai: tally.ai + (ai === truth), old: tally.old + ((run[3] === 1) === truth), all: tally.all + 1 };
   $("say").textContent = `The truth: ${word(truth)}.`;
-  $("more").textContent = you ? (ai === truth ? "You and the AI are right." : "You are right and the AI is wrong.") : (ai === truth ? "The AI is right this time." : "You both missed this one.");
+  $("more").textContent = you ? (ai === truth ? "You and the AI get a point." : "You get a point. The AI missed it.") : (ai === truth ? "You missed it. The AI gets a point." : "You and the AI missed it.");
   board(); state = "done"; guess(false); $("next").focus({ preventScroll: true });
 }
 
 function board() {
-  $("score").replaceChildren(...[["You", tally.you], ["AI", tally.ai], ["Standard", tally.old]].map(([name, n]) => {
+  $("score").replaceChildren(...[["You", tally.you], ["AI", tally.ai], ["Usual decoder", tally.old]].map(([name, n]) => {
     const li = document.createElement("li"), b = document.createElement("b");
     b.textContent = n; li.append(name, b); return li;
   }));
 }
 
 function draw(now) {
-  const w = sky.clientWidth, h = sky.clientHeight, dpr = Math.min(2, devicePixelRatio || 1), small = w < 700;
+  const w = sky.clientWidth, h = sky.clientHeight, dpr = Math.min(2, devicePixelRatio || 1), small = w < 560 || w < 700 && h > 500;
   if (sky.width !== Math.round(w * dpr) || sky.height !== Math.round(h * dpr)) { sky.width = Math.round(w * dpr); sky.height = Math.round(h * dpr); }
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.globalCompositeOperation = "source-over"; g.fillStyle = "#0b0b0e"; g.fillRect(0, 0, w, h);
-  const age = still || want.has("still") ? 1e9 : now - born, beat = 420, time = Math.min(looks - 0.001, age / beat), late = Math.max(0, age - looks * beat);
-  if (state === "play" && late > 300) { state = "ask"; guess(true); $("say").textContent = "Was the bit flipped?"; $("more").textContent = `${chip.rounds} rounds, ${lit.length} lights. What is your guess?`; }
+  const age = still || want.has("still") ? 1e9 : now - born, time = Math.min(looks - 0.001, age / beat), late = Math.max(0, age - looks * beat);
   if (!drag && !still) turn += 0.0012 + spin; spin *= 0.94;
   const size = small ? Math.min(w * 0.42, h * 0.22) : Math.min(w * 0.27, h * 0.43), cx = small ? w * 0.5 : w * 0.67, cy = small ? h * 0.64 : h * 0.775, tilt = 0.4, rise = (small ? h * 0.27 : h * 0.62) / looks;
   const ca = Math.cos(turn), sa = Math.sin(turn);
@@ -197,7 +213,7 @@ sky.addEventListener("pointerdown", (e) => { drag = e.clientX; sky.setPointerCap
 sky.addEventListener("pointermove", (e) => { if (drag !== null) { spin = (e.clientX - drag) * -0.004; turn += spin; drag = e.clientX; } });
 for (const end of ["pointerup", "pointercancel"]) sky.addEventListener(end, () => { drag = null; });
 $("yes").addEventListener("click", () => answer(true)); $("no").addEventListener("click", () => answer(false));
-$("next").addEventListener("click", () => { at++; deal(); });
+$("next").addEventListener("click", () => { at++; deal(); $("no").focus({ preventScroll: true }); });
 if (want.has("turn")) turn = Number(want.get("turn"));
 board(); deal(); requestAnimationFrame(draw);
 </script>
