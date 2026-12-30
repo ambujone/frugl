@@ -413,6 +413,9 @@ the computer's memory, where the sums of AdamW wait. frugl says before the first
 
 ## Nemotron 3 and Cascade 3
 
+[Teach Cascade 3 on one free GPU](more-than-your-card-holds.md#teach-a-30b-model-on-one-free-gpu) with two lines to copy.
+That run took 300 steps with `lr = 2e-4` and the files of `frugl download --weights q4`, which need 18 GB of disk.
+
 Plan a fine-tune of the 31.6 billion params of
 [Nemotron-Labs-Cascade-3-30B-A3B](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)
 on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.70 GiB. See the plan

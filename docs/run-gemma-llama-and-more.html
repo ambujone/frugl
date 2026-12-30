@@ -325,6 +325,8 @@ frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/token
 the computer's memory, where the sums of AdamW wait. frugl says before the first step if the computer has less.
 <a href="more-than-your-card-holds.html#optimizer-states-in-host-memory">More on states in host memory</a>.</p>
 <h2 id="nemotron-3-and-cascade-3">Nemotron 3 and Cascade 3</h2>
+<p><a href="more-than-your-card-holds.html#teach-a-30b-model-on-one-free-gpu">Teach Cascade 3 on one free GPU</a> with two lines to copy.
+That run took 300 steps with <code>lr = 2e-4</code> and the files of <code>frugl download --weights q4</code>, which need 18 GB of disk.</p>
 <p>Plan a fine-tune of the 31.6 billion params of
 <a href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">Nemotron-Labs-Cascade-3-30B-A3B</a>
 on one 16 GB GPU: a LoRA step with 1,024 tokens plans 12.70 GiB. See the plan
