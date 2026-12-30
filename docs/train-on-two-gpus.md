@@ -15,7 +15,7 @@ frugl train examples/tiny/tiny.frugl --backend cuda --devices 2
 ```
 
 No two GPUs? [Kaggle](https://www.kaggle.com/code/adwee59412/frugl-quickstart) lends you two T4 cards for
-free. Set up each computer once with [three lines for CUDA](guide.md#cuda).
+free. Set up each computer once with [three lines for CUDA](use-your-graphics-card.md#cuda).
 
 ## What frugl does for you
 
@@ -44,7 +44,7 @@ than 49.50 GiB of memory, frugl puts half of the layers on each card, with 14 Gi
 Give `--save` a name that ends in `.ck`, such as `my-ai/learned.ck`. Press Ctrl-C when you like. frugl saves
 what it learned and prints the command that trains the rest.
 
-How frugl splits the layers and adds up the gradients is in [Several GPUs](guide.md#several-gpus).
+How frugl splits the layers and adds up the gradients is in [Several GPUs](use-your-graphics-card.md#several-gpus).
 
 <sub>The 30 billion parameters: LoRA on Qwen3-30B-A3B took 13,909 MiB on the fuller of two Tesla T4, weights in 4 bits, LoRA of rank 8 on all layers with their experts,
-one row of 1,024 tokens, `--budget 13.5GiB` ([the test](guide.md#several-gpus)).</sub>
+one row of 1,024 tokens, `--budget 13.5GiB` ([the test](use-your-graphics-card.md#several-gpus)).</sub>

@@ -13,7 +13,7 @@ python3 examples/chess/chess.py me games.pgn YOUR_NAME
 `games.pgn` is the file with your games from Lichess or chess.com. The command gets the finished AI
 (31 MB), teaches it your moves, tells you how many of your moves it guesses in your newest games and
 opens a board in your browser. Your games stay on your computer. You need Python 3 and
-[frugl](../../docs/guide.md#install) 0.5.16 or newer and no graphics card.
+[frugl](../../docs/install.md#install) 0.5.16 or newer and no graphics card.
 
 The end looks like this, here for the one of the ten players that it learned best:
 

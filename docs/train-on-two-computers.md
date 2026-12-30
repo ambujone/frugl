@@ -45,7 +45,7 @@ option writes the same file, bit for bit:
 frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/again.ck --parts 2,2
 ```
 
-How the computers share a step is in [Two computers](guide.md#two-computers).
+How the computers share a step is in [Two computers](use-your-graphics-card.md#two-computers).
 
 <sub>The 1.78 times: 12.5 seconds a step in place of 22.2 with `--parts 2,2` on one machine. LoRA of rank 16 on
 [CulTURLU-Gemma3-1B](https://huggingface.co/ytu-ce-cosmos/CulTURLU-Gemma3-1B) (15 December 2026), 4 rows of 256 tokens a

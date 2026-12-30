@@ -20,7 +20,7 @@ second one never looked at the table and gives it 0.
 You get three checkers: code that must pass unit tests, JSON that must match a schema
 and SQL that must return the right rows. Each one comes with 6 sample prompts in
 `prompts.jsonl` and can be the `reward` command that a model learns from in
-[GRPO training](../../docs/guide.md#training-with-a-reward-grpo). They speak the same
+[GRPO training](../../docs/reward.md#training-with-a-reward-grpo). They speak the same
 protocol as [examples/grpo/reward.py](../grpo/reward.py).
 
 ## Score a model's replies
@@ -106,5 +106,5 @@ Put a template's files in a directory with the model's files, and its
 prompts as `train.jsonl` and `val.jsonl`, with many more prompts than 6.
 `frugl new config.json --grpo --lora 16 --context 512 -o task.frugl`
 writes the program, which runs `python3 reward.py` in that directory.
-[Training with a reward](../../docs/guide.md#training-with-a-reward-grpo)
+[Training with a reward](../../docs/reward.md#training-with-a-reward-grpo)
 in the guide says how to train and check the base model first.

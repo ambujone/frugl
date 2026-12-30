@@ -138,7 +138,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 ```
 
 Compiling takes a few seconds and the 200 steps well under a second. The
-[guide](guide.md#the-tiny-example) shows the output.
+[guide](quick-start.md#the-tiny-example) shows the output.
 
 ## Lexical rules
 
@@ -293,7 +293,7 @@ Llama model this way.
 
 A param whose tensor is not in the file starts from its initializer, drawn
 with the run's `--seed`. This is how a program adds params to a model it
-loads, such as the low-rank params of [LoRA](guide.md#lora). `frugl
+loads, such as the low-rank params of [LoRA](lora.md#lora). `frugl
 train` names these params in one line after `starting from`, so a typo in
 a name shows. A param with `{}` needs the tensors of all its layers or of
 none.
@@ -1030,7 +1030,7 @@ conversations, one on each line as `{"messages": [{"role": "user",
 `frugl train --tokenizer` writes them as tokens with the chat template of
 the instruct model's tokenizer. A `.jsonl` file of preference pairs, each
 with a chosen and a rejected reply, gives each pair two rows of a batch for
-[DPO](guide.md#training-on-preferences-dpo). A program cannot mix these kinds of
+[DPO](preferences.md#training-on-preferences-dpo). A program cannot mix these kinds of
 files. The first source is the one trained on. To hold out part of a text for
 `eval`, cut it into two files, one for each source. Every source must use
 the same `B` and `T`. Each source may also have a `data` line of its own:
@@ -1117,7 +1117,7 @@ returns one number. Two names are in scope in it, here for data of tokens:
   token of a picture has the same time, and its row and column in the picture
   added to it. `frugl new --chat --images` writes such a program and
   `frugl train` fills both from the
-  [pictures in your conversations](guide.md#train-on-your-scanned-pages).
+  [pictures in your conversations](teach-your-data.md#train-on-your-scanned-pages).
 - `batch.grams` is `f32[B, T, P]`. Only data with n-gram embeddings has it:
   `tokens("file", B, T, grams = P, eos = TOKEN)`. It holds for each token the
   rows that the token and the two before it pick from a table in the file of
@@ -1186,7 +1186,7 @@ still flow through it to the params that train. A frozen param cannot be
 in a group, a name that matches no param is an error and at least one
 param must train. `frugl check` lists the frozen params. Checkpoints and `frugl export` still hold
 them. A group with `lr = 0` is not the same: its params keep their
-gradients and optimizer state. [LoRA](guide.md#lora) freezes every param of
+gradients and optimizer state. [LoRA](lora.md#lora) freezes every param of
 the model it loads.
 
 **`store DTYPE for frozen;`** stores the frozen params in `bf16` (the
@@ -1341,7 +1341,7 @@ moves the params by its momentum. An `eval` clause reports the mean reward of a
 group of replies to each of its prompts. The command has 300 seconds to score a
 group, and training stops with its error if it fails.
 Before the first step a second copy of the command scores at most 16 replies that
-[show a broken reward](guide.md#find-a-broken-reward-before-the-first-step).
+[show a broken reward](reward.md#find-a-broken-reward-before-the-first-step).
 
 **`agent "COMMAND";`** trains the model on the runs of a program that you
 already have, next to a `reward` clause. For each prompt `frugl train` starts
@@ -1506,7 +1506,7 @@ Dropout is off and every row counts, also if `B` does not divide their number: t
 first rows of the file fill the last batch. A model that mixes the rows of a batch, as a
 batch norm does, gives answers that depend on the other rows in it.
 
-[Your own columns](guide.md#your-own-columns) in the guide has the columns and the
+[Your own columns](train-on-numbers.md#your-own-columns) in the guide has the columns and the
 loss of ten common tasks.
 
 ## One style with `frugl fmt`
@@ -1605,7 +1605,7 @@ Data and training:
   `image = C`. A small image can also be a line of text with a letter for each pixel, as
   in [examples/cnn](../examples/cnn/cnn.frugl).
 - Conversations are not packed. Each takes one row, cut at `T` tokens and
-  [padded](guide.md#fine-tuning-on-conversations).
+  [padded](teach-your-data.md#fine-tuning-on-conversations).
 - One model, one loss and one `train` block for each program.
 - No metrics other than the loss, or the mean reward with a `reward`
   clause. `frugl score` counts right answers after the training, and

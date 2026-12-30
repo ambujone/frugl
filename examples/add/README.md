@@ -13,7 +13,7 @@ python3 add.py 347 586
 ```
 
 The last command asks it a sum. `python3 add.py score` asks it 1,000 sums that are not in the training
-data. You need [frugl](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install) and Python and
+data. You need [frugl](https://github.com/ambujone/frugl/blob/main/docs/install.md#install) and Python and
 no Python package.
 
 ## How it adds

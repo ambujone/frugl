@@ -60,7 +60,7 @@ tokens. The 4B ran as one program and Cascade 3 one block after the other:
 | Cascade 3, its 52 blocks one after the other | 27.7 | 0.0004 | 120 of 120 |
 
 `frugl new` writes such a program from the config.json of the model, with the LoRA
-and the context that you ask for. [The guide](guide.md#nemotron-3-and-cascade-3)
+and the context that you ask for. [The guide](run-gemma-llama-and-more.md#nemotron-3-and-cascade-3)
 plans a fine-tune of Cascade 3 on one 16 GB GPU with it.
 
 The programs also hold a LoRA of rank 16 on the Mamba-2 and attention layers.

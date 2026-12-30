@@ -12,7 +12,7 @@ Would you rather click? Run `frugl app`, drop in your spreadsheet, click the col
 and train.
 
 No file at hand? Take ours with `curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv` and
-write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is free and open source.
+write `reviews` in place of `mail`. You need [frugl](install.md#install), which is free and open source.
 
 ## Pick the job
 
@@ -24,14 +24,14 @@ write `reviews` in place of `mail`. You need [frugl](guide.md#install), which is
 | answer questions | the question and its answer | `frugl new faq.csv --job answers -o faq` |
 
 For scans and photos `receipts` is a folder with your PNG and JPEG files and
-[one table of the right answers](guide.md#train-on-your-scanned-pages).
+[one table of the right answers](teach-your-data.md#train-on-your-scanned-pages).
 
 The first line of the file has the names of the columns. `--text` names the one
 with the text and `--label` the one to learn. Leave them out and frugl finds them or prints the command to
 paste.
 
 Do you have numbers in place of texts, such as customers with a plan and a fee? [Train on a table of
-numbers](guide.md#from-a-csv-table-to-a-model).
+numbers](train-on-numbers.md#from-a-csv-table-to-a-model).
 
 ## Train it, test it, ask it
 
@@ -63,7 +63,7 @@ frugl score mail --wrong 5 --sort new-mail.csv -o sorted.csv
 `sorted.csv` is your table with three more columns: `answer`, how `sure` the AI is and `goes to`,
 which says `nobody` or `a person`. frugl also prints a report for whoever decides: how many of 100
 texts it answers alone, how many of those can be wrong at most and how many more it answers if you
-allow more. [How the promise works](guide.md#how-many-texts-can-it-answer-alone).
+allow more. [How the promise works](did-it-learn.md#how-many-texts-can-it-answer-alone).
 
 ## Make the next version and see if it is better
 
@@ -100,7 +100,7 @@ The new version has 8 more right. That is more than luck.
 
 ## Then
 
-- [Show it to your boss with one page](guide.md#did-it-learn): add `--page report.html` to `frugl score`.
+- [Show it to your boss with one page](did-it-learn.md#did-it-learn): add `--page report.html` to `frugl score`.
 - [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).
 - Take a larger model with `--model`, such as [one of the newest](newest-models.md).
 - [The score is too low?](own-your-ai.md#now-with-your-own-file)
@@ -111,7 +111,7 @@ The new version has 8 more right. That is more than luck.
 row or a title above that line does no harm. Of an Excel file frugl reads the first sheet with a
 table. A JSONL file has
 one object on each line, with the same names as keys, or one conversation as in
-[Fine-tuning on conversations](guide.md#fine-tuning-on-conversations). For `tiny` a
+[Fine-tuning on conversations](teach-your-data.md#fine-tuning-on-conversations). For `tiny` a
 `.txt` file also works: one question and its answer on each line with ` > `
 between them. If frugl cannot tell which column is which, name them with
 `--text COLUMN` and `--label COLUMN`. For `fields` you can give `--label` several
@@ -153,7 +153,7 @@ left out. frugl then says which lines those are and which `--context` reads them
 
 **A table of numbers.** These jobs read texts. If your file has numbers and short
 words, such as customers with a plan and a fee, go to
-[From a CSV table to a model](guide.md#from-a-csv-table-to-a-model).
+[From a CSV table to a model](train-on-numbers.md#from-a-csv-table-to-a-model).
 
 The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. `--model`
 takes another model's id or directory. The model learns with the instruction in

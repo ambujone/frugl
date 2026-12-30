@@ -26,7 +26,7 @@ python3 examples/circuits/circuits.py 8qJ solve 00101111 11000010 11001000 01000
 
 IBM's AI synthesis needs 39 gates for this matrix with 10,000 rollouts. Pick your chip with the first
 word: `line8`, `8qJ`, `8qT2`, `8qF` or `8qT1`. You need Python 3, a C compiler and
-[frugl](../../docs/guide.md#install) 0.5.16 or newer and no graphics card.
+[frugl](../../docs/install.md#install) 0.5.16 or newer and no graphics card.
 
 <sub>The 200 matrices of each layout are the test matrices that FrugalCube published. IBM's numbers
 come from its local models for linear functions (qiskit-ibm-transpiler 0.18.0), run here with

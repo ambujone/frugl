@@ -11,7 +11,7 @@ frugl fit unsloth/Llama-3.2-1B --task lora
 <img src="../assets/llama-memory.png" width="830" alt="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air. One training step of 128 tokens plans 15.40 GiB as written and 8.25 GiB with frugl.">
 
 <sub>50 steps of 128 tokens on a fanless M4 MacBook Air. The whole process peaked at 9.0
-GB. [The run](guide.md#llama-32-1b-from-hugging-face).</sub>
+GB. [The run](run-gemma-llama-and-more.md#llama-32-1b-from-hugging-face).</sub>
 
 Training a model repeats one step many times: read some examples, see how wrong the model
 is and change its weights a little. frugl reads that whole step before it runs. That is
@@ -54,7 +54,7 @@ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.1GiB
  with frugl   █████████████████                 8.25 GiB
 ```
 
-<sub>Llama 3.2 1B on an M4 MacBook Air, [the run](guide.md#llama-32-1b-from-hugging-face).
+<sub>Llama 3.2 1B on an M4 MacBook Air, [the run](run-gemma-llama-and-more.md#llama-32-1b-from-hugging-face).
 [How the planner works](memory-planning.md).</sub>
 
 ## Stop and go on without losing a bit
@@ -76,7 +76,7 @@ frugl train examples/tiny/tiny.frugl --steps 100 --load my.ck --save my.ck
 
 <sub>Test: `resuming_from_a_checkpoint_continues_the_run` in
 [train.rs](../crates/frugl-train/tests/train.rs) runs in CI. Give both parts the [same
-options](guide.md#checkpoints-and-sampling).</sub>
+options](stop-and-go-on.md#checkpoints-and-sampling).</sub>
 
 The second part can run on another kind of computer: [train on your laptop, finish on a
 server](train-here-finish-there.md).
@@ -127,4 +127,4 @@ Bring a file of your own work and get the commands to train on it:
 frugl new tickets.csv --job labels -o tickets
 ```
 
-The [guide](guide.md#from-a-data-file-to-a-model) goes on from there.
+The [guide](teach-your-data.md#from-a-data-file-to-a-model) goes on from there.

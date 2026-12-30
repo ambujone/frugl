@@ -116,7 +116,7 @@ frugl is pre-alpha with one author. This page says what you can rely on:
   at 16. 20 steps that accumulate two batches of conversations with replies of
   different lengths stay within 1e-5 and 2e-5 too. 50 GRPO steps on one and on
   two groups of replies end within 1e-4 of the weights of TRL. The [comparisons
-  with real weights](guide.md#models-checked-against-transformers) need large
+  with real weights](use-a-model-from-hugging-face.md#models-checked-against-transformers) need large
   files, so they are run by hand.
 - **Damaged files.** The picture reader gets test pictures cut at every length
   and 500 damaged copies of each. Weights and tokenizers get a list of bad

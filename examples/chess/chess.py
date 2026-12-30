@@ -188,7 +188,7 @@ def frugl(*args, quiet=False):
     try:
         r = subprocess.run([FRUGL, *map(str, args)], stdout=subprocess.PIPE if quiet else None, stderr=subprocess.PIPE if quiet else None, text=True)
     except FileNotFoundError:
-        sys.exit("frugl is not installed. See https://github.com/ambujone/frugl/blob/main/docs/guide.md#install or set FRUGL to its path")
+        sys.exit("frugl is not installed. See https://github.com/ambujone/frugl/blob/main/docs/install.md#install or set FRUGL to its path")
     if r.returncode:
         sys.exit((r.stderr or "") + "frugl stopped")
 

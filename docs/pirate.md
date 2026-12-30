@@ -1,7 +1,7 @@
 # Teach an AI to talk like a pirate
 
 **Your AI talks like a pirate after 48 seconds of training on a MacBook Air.** Then you run it in
-Ollama. Get frugl with `brew install ambujone/tap/frugl` or [without Homebrew](guide.md#install).
+Ollama. Get frugl with `brew install ambujone/tap/frugl` or [without Homebrew](install.md#install).
 
 Do you want to hear the pirate first? This downloads one that frugl trained:
 
@@ -10,7 +10,7 @@ frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
 ```
 
 **1. Get the examples** that the next steps use. No Homebrew? The [unpacked
-folder](guide.md#install) has them. Stay in it and skip these lines:
+folder](install.md#install) has them. Stay in it and skip these lines:
 
 ```
 mkdir frugl-try && cd frugl-try
@@ -46,8 +46,8 @@ such a run:
 *A recording on an M4 MacBook Air with the training at 20x speed. This run trained in 45 seconds.*
 
 With an NVIDIA GPU add `--backend cuda` to the `train` and `chat` lines. [What to install for
-it](guide.md#cuda) is three lines on Ubuntu. On Linux you can also try `--backend
-vulkan`, which needs [only a Vulkan driver](guide.md#vulkan).
+it](use-your-graphics-card.md#cuda) is three lines on Ubuntu. On Linux you can also try `--backend
+vulkan`, which needs [only a Vulkan driver](use-your-graphics-card.md#vulkan).
 
 **3. Run it in Ollama.** This writes your model as one GGUF file and gives it to
 [Ollama](https://ollama.com/download) if that runs:
@@ -58,7 +58,7 @@ ollama run pirate "Where should I go on holiday?"
 ```
 
 The file is about a third of the size of f16. The guide says [which models export this
-way](guide.md#use-your-model-in-ollama) and how the scores compare.
+way](export.md#use-your-model-in-ollama) and how the scores compare.
 
 **4. Use your own chats.** Put them in a file with [one on each
 line](fine-tune-on-your-chats.md). Then
@@ -66,4 +66,4 @@ line](fine-tune-on-your-chats.md). Then
 
 A few hundred chats teach a style, such as the voice of a character. Do you want it to
 know facts, such as those in a handbook? [Turn the text into
-questions](guide.md#teach-a-model-facts-from-your-own-text) and train for more steps.
+questions](teach-your-data.md#teach-a-model-facts-from-your-own-text) and train for more steps.

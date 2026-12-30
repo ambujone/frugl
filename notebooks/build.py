@@ -182,7 +182,7 @@ sh(f"tar -cf {WORK}/my-model.tar tuned && ls -lh {WORK}/my-model.tar")
 '''
 
 KEEP_USE = """
-On a Mac with Apple silicon or on Linux [install frugl](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install) and chat with it:
+On a Mac with Apple silicon or on Linux [install frugl](https://github.com/ambujone/frugl/blob/main/docs/install.md#install) and chat with it:
 
 ```
 tar -xf my-model.tar

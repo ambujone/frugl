@@ -100,7 +100,7 @@ agent reads.
 ## What your agent gets
 
 - **Every tool call names a tool that your agent has**, with the names, types, choices and lengths of its
-  arguments and none that is required left out. [Which rules it keeps](guide.md#serving).
+  arguments and none that is required left out. [Which rules it keeps](serve.md#serving).
 - **It reads your prompt once.** The next request of a session reads only what is new.
 - **No file is cut in half.** A call that the reply has no room to finish is never run. If the context is full,
   your agent hears that and makes its history shorter.

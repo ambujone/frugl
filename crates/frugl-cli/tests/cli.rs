@@ -1947,7 +1947,7 @@ fn missing_files_are_all_named_in_their_source() {
     let from = tiny.replace(model, "model     GPT2 from \"w.bin\";");
     std::fs::write(&prog, &from).unwrap();
     let llmc = "They come from llm.c (its dev/data scripts write the token files), \
-                and docs/guide.md shows how to get them";
+                and docs/train-from-scratch.md shows how to get them";
     assert_eq!(
         train(&[]),
         format!(
@@ -9457,7 +9457,7 @@ fn serve_keeps_the_budget_of_0_5_15() {
         lines.join("\n")
     };
     let interp = ["--backend", "interp"];
-    // As in docs/guide.md and docs/newest-models.md, less the GPU.
+    // As in docs/run-qwen.md and docs/newest-models.md, less the GPU.
     let out = start(&[&interp[..], &["--budget", "13GiB", "--context", "1024"]].concat());
     assert!(out.contains("fits in 13.00 GiB"), "{out}");
     assert!(out.contains("\nserving "), "{out}");
@@ -14426,7 +14426,10 @@ fn new_job_sends_a_table_of_numbers_to_its_guide() {
     };
     let e = new("C1,basic,51,16.5,yes\nC2,pro,9,,no\n");
     assert!(e.contains("c.csv is a table of numbers"), "{e}");
-    assert!(e.contains("guide.md#from-a-csv-table-to-a-model"), "{e}");
+    assert!(
+        e.contains("train-on-numbers.md#from-a-csv-table-to-a-model"),
+        "{e}"
+    );
     let e = new("C1,he pays too late,51,16.5,yes\nC2,pro,9,,no\n");
     assert!(e.contains("cannot tell which column"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();

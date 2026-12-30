@@ -13,7 +13,7 @@ The last line gets a small open model (269 MB) and writes the folder `reviews`. 
 free and open source. Your data stays on your computer.
 
 On Linux and Windows and in a free [Colab](https://colab.research.google.com) this takes the place
-of the first line ([more ways](guide.md#install)). In Colab start each line with `!`.
+of the first line ([more ways](install.md#install)). In Colab start each line with `!`.
 
 ```
 pip install frugl

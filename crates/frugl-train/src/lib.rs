@@ -547,7 +547,7 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
     if any("safetensors") {
         return Some(format!(
             "{they} from a Hugging Face model and a text that `frugl encode` turns into \
-             tokens, and docs/guide.md shows how to get {it}"
+             tokens, and docs/use-a-model-from-hugging-face.md shows how to get {it}"
         ));
     }
     let tokenizer = dir.join("tokenizer.json");
@@ -565,7 +565,7 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
     if bins_of_a_text {
         return Some(format!(
             "`frugl encode TEXT.txt --tokenizer TOKENIZER.json -o {}` writes {} from a text file \
-             with the tokenizer of your model, and docs/guide.md shows how to get the files of \
+             with the tokenizer of your model, and docs/train-from-scratch.md shows how to get the files of \
              the examples",
             files[0].display(),
             if files.len() == 1 { "it" } else { "the first" }
@@ -574,7 +574,7 @@ pub fn missing_hint(module: &Module, dir: &Path, files: &[&Missing]) -> Option<S
     any("bin").then(|| {
         format!(
             "{they} from llm.c (its dev/data scripts write the token files), \
-             and docs/guide.md shows how to get {it}"
+             and docs/train-from-scratch.md shows how to get {it}"
         )
     })
 }

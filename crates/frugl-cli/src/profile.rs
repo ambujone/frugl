@@ -190,7 +190,7 @@ where the 100.00 ms of a training step go:
     #[test]
     fn the_guide_shows_the_example() {
         let src = include_str!("../../../examples/tiny/tiny.frugl");
-        let guide = include_str!("../../../docs/guide.md");
+        let guide = include_str!("../../../docs/commands.md");
         let (_, guide) = guide.split_once("ms of a training step go:").unwrap();
         let (table, _) = guide.split_once("everything else").unwrap();
         let mut rows = 0;

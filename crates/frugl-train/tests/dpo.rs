@@ -1,4 +1,4 @@
-//! examples/dpo is the program that the DPO section of docs/guide.md builds,
+//! examples/dpo is the program that the DPO section of docs/preferences.md builds,
 //! and its loss is the one that the log-probability of each reply alone
 //! gives.
 
@@ -9,7 +9,7 @@ use frugl_ir::{Graph, Leaf};
 use frugl_train::{Lora, NewOptions, Tune, hf_program, parse_pairs};
 
 const DPO: &str = include_str!("../../../examples/dpo/dpo.frugl");
-const GUIDE: &str = include_str!("../../../docs/guide.md");
+const GUIDE: &str = include_str!("../../../docs/preferences.md");
 const T: usize = 24;
 const SMALL: [(&str, &str); 5] = [
     ("const V = 49152;", "const V = 13;"),

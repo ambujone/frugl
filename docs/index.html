@@ -560,7 +560,7 @@ frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the co
 <p>On Windows <a href="#get-windows" onclick="document.querySelector('.ways').open = true">start here</a>. Not at your computer now? <a href="mailto:?subject=Build%20an%20AI%20that%20we%20own&amp;body=It%20learns%20our%20work%20from%20a%20spreadsheet%20and%20runs%20on%20our%20computer.%20No%20bill%20comes%20for%20a%20call.%0A%0AOpen%20the%20app%20Terminal%20on%20a%20Mac%20or%20Linux%20computer%20and%20paste%20these%20two%20lines%3A%0A%0Abrew%20install%20ambujone%2Ftap%2Ffrugl%0Afrugl%20app%0A%0AWindows%20and%20more%3A%20https%3A%2F%2Fambujone.github.io%2Ffrugl%2F%23sheet">Mail these steps</a> to yourself or to the person who looks after your computers.
   Nothing to install: <a href="app.html#yours">teach one your support chats on Google Colab</a> or <a href="teach.html">build a tiny one in your browser</a>.</p>
 <p class="cta"><a class="button primary" href="app.html">Watch it train</a>
-  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-in-the-browser">What the file looks like</a></p>
+  <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/frugl-app.md#training-in-the-browser">What the file looks like</a></p>
 </section>
 
 <section class="band" id="race" aria-labelledby="race-title">
@@ -663,7 +663,7 @@ frugl app</pre><button type="button" data-copy="cmd-app" aria-label="Copy the co
 <p class="muted small">The model is SmolLM2-135M-Instruct on an M4 MacBook Air. The recording is another run that trained for 25 seconds
 and answers another question that was picked from 10. Training and the two compile waits are sped up as the title bar shows.
 Only a small part added to the model is trained. The 372 MiB plan covers the training step. The whole process peaked at 427 MB.
-<a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#will-training-fit">What the recording does</a></p>
+<a href="https://github.com/ambujone/frugl/blob/main/docs/check-the-memory.md#will-training-fit">What the recording does</a></p>
 </section>
 
 <section id="install" aria-labelledby="next-title">
@@ -748,7 +748,7 @@ frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" 
   <li><b>18% less</b><span>memory to train GPT-2 124M on a Mac than PyTorch tuned by hand: 3.13&nbsp;GiB and not 3.82.
     <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch" aria-label="See how the GPT-2 124M memory was measured">See how</a></span></li>
   <li><b>1.2 billion</b><span>numbers tuned inside <span class="name">Llama 3.2 1B</span> on a laptop with no fan.
-    <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face" aria-label="See how Llama 3.2 1B was trained">See how</a></span></li>
+    <a href="https://github.com/ambujone/frugl/blob/main/docs/run-gemma-llama-and-more.md#llama-32-1b-from-hugging-face" aria-label="See how Llama 3.2 1B was trained">See how</a></span></li>
 </ul>
 <p class="cta"><a class="button primary" href="#fit">See if your model fits</a></p>
 </section>
@@ -911,7 +911,7 @@ and the optimizer state in 8 bits (int8) instead of 32. That saves memory and ch
   <p class="muted small">The budget covers the training step: its weights (params), optimizer
   state and temporary buffers. It does not cover the rest of the process such as the
   data, the runtime and the compiled step (see
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#limits">Limits</a>). frugl keeps params in
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/use-a-model-from-hugging-face.md#limits">Limits</a>). frugl keeps params in
   f32. For GPT-2 124M there is a measured run from before frugl 0.5.10: its step at batch
   4x64 planned 1.93 GiB and the whole process peaked at 2.12 GB on macOS.</p>
   <p class="muted small">frugl reads Mistral's SentencePiece tokenizer.</p>
@@ -1072,8 +1072,8 @@ above shows when it plans the tiny GPT.</p>
 </ul>
 <p class="muted small sources">How they were measured:
   <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md#measured-against-pytorch">memory</a>,
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
-  <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#qlora">Qwen3-8B</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/run-gemma-llama-and-more.md#llama-32-1b-from-hugging-face">Llama 3.2 1B</a>,
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/lora.md#qlora">Qwen3-8B</a>,
   <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md#against-pytorch-on-a-tesla-t4">T4</a>.</p>
 </section>
 

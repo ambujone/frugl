@@ -8,7 +8,7 @@ and no bill comes for a call:
 frugl new chats.jsonl --job answers -o my-ai
 ```
 
-You need [frugl](guide.md#install), which is free and open source. No chats at hand? These 207 teach
+You need [frugl](install.md#install), which is free and open source. No chats at hand? These 207 teach
 it to talk like a pirate in minutes:
 
 ```
@@ -47,8 +47,8 @@ Arr, I recommend the beach, matey, where the sun be golden and the waves be calm
 
 `frugl score` asks your AI about a tenth of your chats that it never saw, or a fifth if you have fewer
 than 100. It counts the replies that are the same word for word, which fits labels, names and steps. For replies in
-free words read the ones that it prints. [Did it learn?](guide.md#did-it-learn) says more. With an NVIDIA GPU add
-`--backend cuda` to the `train` line. [Three lines set it up](guide.md#cuda).
+free words read the ones that it prints. [Did it learn?](did-it-learn.md#did-it-learn) says more. With an NVIDIA GPU add
+`--backend cuda` to the `train` line. [Three lines set it up](use-your-graphics-card.md#cuda).
 
 ## Take a larger or newer model
 
@@ -65,7 +65,7 @@ Every other line stays the same with `my-new-ai` in place of `my-ai`. To read lo
 
 - [Call it from your app](use-your-llm-in-your-app.md) as you call OpenAI.
 - [Run it in Ollama](run-your-model-in-ollama.md).
-- [Teach it the facts in your handbook](guide.md#teach-a-model-facts-from-your-own-text).
+- [Teach it the facts in your handbook](teach-your-data.md#teach-a-model-facts-from-your-own-text).
 
 ## You come from Unsloth, TRL or PEFT
 
@@ -82,7 +82,7 @@ frugl train my-ai/tune.frugl --tokenizer my-ai/tokenizer.json --save my-ai/tuned
 | --- | --- |
 | `r`, `lora_alpha` | `--lora 16 --lora-alpha 32` of `frugl new` |
 | `target_modules` | `--lora-targets q,v` or `all` |
-| `load_in_4bit` | `--weights q4`, see [QLoRA](guide.md#qlora) |
+| `load_in_4bit` | `--weights q4`, see [QLoRA](lora.md#qlora) |
 | `per_device_train_batch_size`, `max_length` | `--batch 4 --context 512` |
 | `gradient_accumulation_steps` | `accumulate 4;` in the `train` block |
 | `max_steps`, `learning_rate` | `steps 200;` and `AdamW(lr = 2e-4)` in the `train` block |
@@ -108,7 +108,7 @@ which write tools:
 frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-tool-ai
 ```
 
-[How frugl reads your chats](guide.md#fine-tuning-on-conversations)
+[How frugl reads your chats](teach-your-data.md#fine-tuning-on-conversations)
 has the rest.
 
 <sub>The 314 of 400: Qwen3-0.6B after 6,000 chats on a Tesla T4. The same model got 190 with its best

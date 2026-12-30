@@ -5,7 +5,7 @@
 comes for a call.
 
 Get frugl with `brew install ambujone/tap/frugl` on a Mac or on Linux or
-[without Homebrew](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install). Then run this:
+[without Homebrew](https://github.com/ambujone/frugl/blob/main/docs/install.md#install). Then run this:
 
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
@@ -188,25 +188,25 @@ one.
 
 - [chat](chat/chat.frugl): it talks like a pirate after 207 chats.
   `frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#fine-tuning-on-conversations))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#fine-tuning-on-conversations))
 - [lora](lora/lora.frugl): LoRA in a few added lines.
   `frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#lora))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/lora.md#lora))
 - [qwen4](qwen4/one_t4.py): Qwen4-35B-A3B learns to turn requests to a home assistant into actions,
   with LoRA and 4-bit weights on one T4 of a free Kaggle machine. A step of 512 tokens takes 5.5 s
   and 13.45 GiB of the GPU. `python3 -u examples/qwen4/one_t4.py`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#qwen4-35b-a3b))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/run-qwen.md#qwen4-35b-a3b))
 - [dpo](dpo/dpo.frugl): it learns from pairs of a better and a worse reply.
   `frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --save dpo.ck`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-on-preferences-dpo))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/preferences.md#training-on-preferences-dpo))
 - [grpo](grpo/grpo.frugl): it learns to add two-digit numbers from a reward.
   `frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#training-with-a-reward-grpo))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/reward.md#training-with-a-reward-grpo))
 - [gpt2-124m](gpt2-124m/gpt2.frugl): GPT-2 as one program. This plans its memory with no download:
   `frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#gpt-2-124m))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/train-from-scratch.md#gpt-2-124m))
 - Any other open model: `frugl new HuggingFaceTB/SmolLM2-135M -o smollm2.frugl` writes it as a
-  program ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#other-llama-family-models))
+  program ([guide](https://github.com/ambujone/frugl/blob/main/docs/use-a-model-from-hugging-face.md#other-llama-family-models))
 
 **Train your own from nothing**
 
@@ -226,7 +226,7 @@ one.
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/from-questions-to-chat.md))
 - [web](web/words.frugl): a web page that learns from what you type.
   `frugl build examples/web/words.frugl --target web -o examples/web`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#a-model-that-learns-in-your-web-page))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/train-in-a-web-page.md#a-model-that-learns-in-your-web-page))
 - [cnn](cnn/cnn.frugl): it reads handwritten digits. `python3 examples/cnn/mnist.py`, then
   `frugl train examples/cnn/cnn.frugl --save cnn.ck`
 - [cifar](cifar): it tells cats, ships and eight other things apart on photos.
@@ -235,12 +235,12 @@ one.
   of PyZX. `python3 examples/circuits/circuits.py data`, then
   `frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck`
 - [wine](wine): it grades a wine from twelve numbers. Start here for
-  [columns of your own](https://github.com/ambujone/frugl/blob/main/docs/guide.md#your-own-columns).
+  [columns of your own](https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#your-own-columns).
   `pip install numpy safetensors`, `python3 examples/wine/wine.py`, then
   `frugl train examples/wine/wine.frugl --save wine.ck`
 - [shakespeare](shakespeare/shakespeare.frugl): it writes plays. `examples/shakespeare/fetch.sh`,
   then `frugl train examples/shakespeare/shakespeare.frugl --save shakespeare.bin`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#shakespeare))
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/train-from-scratch.md#shakespeare))
 - [nanogpt](nanogpt): nanoGPT in 58 lines. `examples/shakespeare/fetch.sh`, then
   `frugl train examples/nanogpt/nanogpt.frugl --save nanogpt.ck`
 - [silicon](silicon): your model as the layout of a chip of its own and

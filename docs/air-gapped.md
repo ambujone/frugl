@@ -62,7 +62,7 @@ counting words: 281 of 500, your model: 467 of 500, +37.2 points
 ```
 
 `train` says how long it takes and `score` how far it is. Both go faster with a C compiler and
-OpenBLAS. The guide shows how to [bring them as files](guide.md#without-internet).
+OpenBLAS. The guide shows how to [bring them as files](install.md#without-internet).
 
 ## 3. Use it
 
