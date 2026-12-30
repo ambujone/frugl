@@ -11,6 +11,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.
 - Read the output of a run as soon as `frugl status` says that it is done: the commands for what to do next are always in it now.
 - Wait less for the first step on an NVIDIA GPU: a LoRA of `Qwen3-4B` in q4 shows its first loss after 14.8 s in place of 15.9 s.
+- Plan a LoRA of a model with 32 billion parameters on a computer with little memory: `--host-memory 8GiB` leaves the frozen weights that have no room on your disk and reads them there in each step. For Qwen2.5-32B in 4 bits on 1,024 tokens `frugl plan` shows 6.48 GiB of the GPU and 6.22 GiB of the computer's memory for the weights that wait. `frugl train` takes the option too. [How it works](docs/more-than-your-card-holds.md#frozen-weights-on-the-disk).
 
 ## 0.5.17 (2026-12-30)
 
@@ -46,7 +47,6 @@ Teach the AI that you run in Ollama, teach a model with 32 billion parameters on
 - Plan a fine-tune on [texts of about 80 pages](docs/memory-planning.md#texts-of-80-pages) for a 16 GB NVIDIA GPU: a LoRA step of Qwen3.5-4B in q4 on 32,768 tokens now plans within 13 GiB, where it needed more than 70 GiB. When nothing else fits, frugl computes attention for some words at a time and keeps the values for the backward pass in the computer's memory, up to 1.5 times the budget.
 - Compile your model with the coming GCC 17 on Arm64 and its bf16 values keep the same bits as on every other computer.
 - Train on rows packed with many short texts on an NVIDIA GPU: with `--matmul f16` attention skips the pairs that a mask hides and keeps no scores in memory. A model with 4 heads trained on rows of 11,264 tokens and peaked at 3,309 MiB on a Tesla T4. With rows of 2,048 tokens packed from many short texts a step took 561 ms in place of 4,033 ms there, both with `--matmul f16`. The [guide](docs/guide.md#cuda) says which masks.
-- Plan a LoRA of a model with 32 billion parameters on a computer with little memory: `--host-memory 8GiB` leaves the frozen weights that have no room on your disk and reads them there in each step. For Qwen2.5-32B in 4 bits on 1,024 tokens `frugl plan` shows 6.48 GiB of the GPU and 6.22 GiB of the computer's memory for the weights that wait. `frugl train` takes the option too. [How it works](docs/memory-planning.md#frozen-weights-on-the-disk).
 
 ## 0.5.16 (2026-12-29)
 
