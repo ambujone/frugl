@@ -35,6 +35,8 @@ FRUGL_CUDA_KERNEL void frugl_6831ffcab5285fdb(uint8_t *A_, long o0, long o1, lon
     b7[i0 * 8 + i1] = r19;
 }
 
+#endif
+
 float momentum_step_v(momentum_model *model, const void *const *inputs, const float *scalars)
 {
     uint8_t *H_ = (uint8_t *)model;
@@ -50,7 +52,7 @@ float momentum_step_v(momentum_model *model, const void *const *inputs, const fl
     frugl_cuda_upload(m_, 832, &scalars[0], sizeof(float));
     frugl_cuda_upload(m_, 896, &scalars[1], sizeof(float));
     /* k0: mul+add f32[4,8] + mul+sub f32[4,8] + mul+add f32[4,8] + mul+sub f32[4,8] */
-    FRUGL_LAUNCH(m_, frugl_6831ffcab5285fdb, 1, 256, 1, (A_, 320L, 896L, 576L, 64L, 832L, 448L, 704L, 192L));
+    FRUGL_RUN(frugl_6831ffcab5285fdb, 1, 256, 1, 320L, 896L, 576L, 64L, 832L, 448L, 704L, 192L);
     return frugl_cuda_end(m_, H_, 0);
 }
 

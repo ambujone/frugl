@@ -1016,7 +1016,7 @@ fn independent_kernels_share_a_launch() {
     for line in cu.lines().map(str::trim) {
         if let Some((_, label)) = line.strip_prefix("/* k").and_then(|l| l.split_once(": ")) {
             launches.last_mut().unwrap().push(label);
-        } else if line.starts_with("FRUGL_LAUNCH(m_, ") {
+        } else if line.starts_with("FRUGL_RUN(") {
             launches.push(Vec::new());
         }
     }
@@ -2369,7 +2369,7 @@ fn kernels_share_functions() {
     let functions = names.len();
     assert_eq!(functions, cu.matches("\nFRUGL_CUDA_KERNEL void ").count());
     assert!(functions > 0);
-    let launched = cu.matches("    FRUGL_LAUNCH(").count();
+    let launched = cu.matches("    FRUGL_RUN(").count();
     let loops = p
         .kernels
         .iter()
