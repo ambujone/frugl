@@ -1,0 +1,1 @@
+- Leave the rows that nobody has sorted yet in your table: `frugl new --job labels` learns from the others and names the ones that it left out.

@@ -1,7 +1,7 @@
 //! Reading a person's file of examples into rows with a question and its
 //! answer, whatever its format, and noting the lines with a problem.
 
-use super::{Job, Options, file_arg, free};
+use super::{Job, Options, file_arg, free, rows_on};
 use crate::datafile::{
     self, INSIDE, LABELS, TEXTS, chat, chat_line, object, one_line, picture_line, shared_system,
 };
@@ -687,7 +687,7 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
     let sorts = matches!(o.job, Job::Labels | Job::Fields);
     let says = |c: &Json| cell(c).unwrap_or_else(|| c.tojson());
     let decided = decided::decisions(&table.names, &table.rows, &used, (labels[0], sorts), says);
-    let (mut rows, mut refused) = (Vec::new(), Vec::new());
+    let (mut rows, mut refused, mut open) = (Vec::new(), Vec::new(), Vec::new());
     for (line, cells) in &table.rows {
         let mut problem = |what: String| bad.push(Bad { line: *line, what });
         if cells.iter().all(|c| cell(c).is_some_and(|c| c.is_empty())) {
@@ -696,6 +696,17 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
         }
         if decided.refuses(*line) {
             refused.push(*line);
+            continue;
+        }
+        // A row that nobody finished yet is no mistake to repair. One over several
+        // lines can have good rows in it, if a quote is missing.
+        let blank = |c: usize| cell(&cells[c]).is_some_and(|t| t.is_empty());
+        if o.job == Job::Labels
+            && blank(labels[0])
+            && !blank(text)
+            && !table.over.contains_key(line)
+        {
+            open.push(*line);
             continue;
         }
         let full = |c: usize, what: &str| match cell(&cells[c]) {
@@ -750,6 +761,13 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
     }
     if let Some(line) = table.names_at {
         from += &format!(". Line {line} names the columns, so nothing above it is a row");
+    }
+    if !open.is_empty() {
+        from += &format!(
+            ". Left out {} that {} no label yet",
+            rows_on(&open),
+            if open.len() == 1 { "has" } else { "have" }
+        );
     }
     if let Some(said) = decided.say(&o.data, &table.names, &refused)? {
         from += &format!(". {said}");

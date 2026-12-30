@@ -13459,9 +13459,9 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
             "labels",
             &[
                 // Line 24 has no text in any column, so it is no row.
-                "3 rows have a problem in a.csv",
+                // Line 23 has no label yet, which is no problem.
+                "2 rows have a problem in a.csv",
                 "Line 22: the text is empty.",
-                "Line 23: the label is empty.",
                 "Line 25: there are 3 cells and line 1 names 2 columns. Put double quotes",
                 "\n  frugl new a.csv --job labels -o out --skip-bad\n",
             ],
