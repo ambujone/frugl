@@ -55,6 +55,23 @@ const FAMILIES: [(&str, Reader); 18] = [
     ("smollm3", smollm3::read),
 ];
 
+/// The architectures whose loss was never compared with llama.cpp on the weights
+/// of a real model. frugl reads them in its tests and refuses them elsewhere, as
+/// a wrong loss would train a wrong model.
+const UNCHECKED: [&str; 1] = ["inkling2_loop"];
+
+/// Fails if the file with the head `h` is of an architecture in [`UNCHECKED`].
+pub(super) fn checked(h: &Head) -> Result<(), String> {
+    let arch = h.get("general.architecture")?.as_str().unwrap_or_default();
+    match UNCHECKED.contains(&arch) {
+        true => Err(format!(
+            "it is a model of the kind `{arch}`, which frugl does not train from a GGUF file yet. \
+             Give frugl new the model's id on Hugging Face in place of the file"
+        )),
+        false => Ok(()),
+    }
+}
+
 /// The model of the file with the head `h`.
 pub(super) fn read(h: &Head) -> Result<Family, String> {
     let arch = h.get("general.architecture")?.as_str().unwrap_or_default();
@@ -65,7 +82,9 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
             Ok(model)
         }
         None => {
-            let names: Vec<&str> = FAMILIES.iter().map(|f| f.0).collect();
+            let names: Vec<&str> = (FAMILIES.iter().map(|f| f.0))
+                .filter(|name| !UNCHECKED.contains(name))
+                .collect();
             Err(format!(
                 "it is a model of the kind `{arch}`, and frugl trains a GGUF file only of {}. Give \
                  frugl new the model's id on Hugging Face in place of the file",
@@ -529,6 +548,7 @@ fn object(fields: &[(&str, String)]) -> String {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::import::{Whole, into_folder};
     use super::super::tests::{hf_tensors, model_dir};
     use super::*;
     use crate::hf::{Lora, NewOptions, Tune, hf_lora_targets, hf_program};
@@ -642,7 +662,7 @@ pub(super) mod tests {
     }
 
     /// As [`reads`] with a number for all values of each tensor. Gives the error if
-    /// the file is refused.
+    /// the file is refused, but reads the architectures in [`UNCHECKED`] too.
     pub fn reads_with(
         arch: &str,
         pre: &str,
@@ -663,7 +683,8 @@ pub(super) mod tests {
         .unwrap();
         let back = dir.join("back");
         std::fs::create_dir(&back).unwrap();
-        if let Err(e) = import_gguf(&file, &back) {
+        let made = Whole::open(&file).and_then(|whole| into_folder(&whole, &file, &back));
+        if let Err(e) = made {
             std::fs::remove_dir_all(&dir).unwrap();
             return Err(e);
         }
@@ -753,6 +774,20 @@ pub(super) mod tests {
         tensors.push(tensors[6].clone());
         let e = reads_with("llama", "smollm", llama_meta(), &tensors).unwrap_err();
         assert!(e.contains("has `blk.0.attn_v.weight` twice"), "{e}");
+    }
+
+    #[test]
+    fn a_family_that_was_not_compared_is_refused() {
+        let dir = model_dir("unchecked", "{}");
+        let file = dir.join("model.gguf");
+        let meta = file_meta("inkling2_loop", "inkling2", Vec::new());
+        write(&mut std::fs::File::create(&file).unwrap(), &meta, &[]).unwrap();
+        let back = dir.join("back");
+        std::fs::create_dir(&back).unwrap();
+        let e = import_gguf(&file, &back).unwrap_err();
+        assert!(e.contains("`inkling2_loop`, which frugl does not"), "{e}");
+        assert_eq!(std::fs::read_dir(&back).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
