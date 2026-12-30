@@ -99,7 +99,7 @@ use frugl_front::LOW;
 use frugl_interp::{
     Env, Float, Tensor, check_env, init_tensor, persistents, round_values, to_bf16,
 };
-use frugl_ir::{DType, Init, ParamInfo, Persistent, QBLOCK, TensorType};
+use frugl_ir::{DType, Graph, Init, ParamInfo, ParamSource, Persistent, QBLOCK, TensorType};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1585,6 +1585,7 @@ impl Trainer {
                 let name = &g.params[i as usize].name;
                 let Some(x) = start.params.take("param", name, &ty.shape)? else {
                     return match start.seed {
+                        Some(_) if drawn_ternary(ty, init) => Err(not_ternary(name)),
                         Some(seed) => Ok(init_tensor(ty, init, param_seed(seed, name))),
                         None => Err(format!("the checkpoint has no param `{name}`")),
                     };
@@ -2910,6 +2911,18 @@ fn param_seed(seed: u64, name: &str) -> u64 {
     name.bytes().fold(seed ^ 0xCBF2_9CE4_8422_2325, |h, b| {
         (h ^ b as u64).wrapping_mul(0x0100_0000_01B3)
     })
+}
+
+/// Checks that ternary holds the params of `g` as they are without a file.
+pub fn check_drawn(g: &Graph) -> Result<(), String> {
+    let drawn = (g.params.iter())
+        .find(|p| matches!(&p.source, ParamSource::Init(init) if drawn_ternary(&p.ty, init)));
+    drawn.map_or(Ok(()), |p| Err(not_ternary(&p.name)))
+}
+
+/// Whether a tensor of type `ty` is drawn at random but holds only three values.
+fn drawn_ternary(ty: &TensorType, init: &Init) -> bool {
+    ty.dtype == DType::Ternary && matches!(init, Init::Normal { std } if *std > 0.0)
 }
 
 /// Why the values of the param `name` cannot be stored in ternary.

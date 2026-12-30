@@ -244,10 +244,16 @@ fn values(name: &str, seed: usize) -> Vec<f32> {
 
 /// Writes [`values`] of the params `names` as a safetensors file.
 fn write_params(path: &Path, names: &[&str], seed: usize) {
+    let params = PARAMS.iter().filter(|p| names.contains(&p.0));
+    let params: Vec<_> = params.map(|&(n, s)| (n, s, values(n, seed))).collect();
+    write_tensors(path, &params);
+}
+
+fn write_tensors(path: &Path, tensors: &[(&str, [usize; 2], Vec<f32>)]) {
     let (mut head, mut data) = (Vec::new(), Vec::new());
-    for (name, shape) in PARAMS.iter().filter(|p| names.contains(&p.0)) {
+    for (name, shape, values) in tensors {
         let from = data.len();
-        data.extend(values(name, seed).iter().flat_map(|v| v.to_le_bytes()));
+        data.extend(values.iter().flat_map(|v| v.to_le_bytes()));
         head.push(format!(
             "\"{name}\":{{\"dtype\":\"F32\",\"shape\":{shape:?},\"data_offsets\":[{from},{}]}}",
             data.len()
@@ -265,6 +271,27 @@ fn tuned(file: &str, frozen: &str) -> String {
     small(SOFTMAX, "0.0", MEAN)
         .replace("model Small;", &format!("model Small from \"{file}\";"))
         .replace("steps 100;", &format!("steps 100; freeze {frozen};"))
+}
+
+/// [`SMALL`] with the channels of a block of ternary values, whose frozen
+/// params come from `wide.safetensors`.
+fn ternary() -> String {
+    tuned("wide.safetensors", "wte, qk; store ternary for frozen")
+        .replace("const C = 20;", "const C = 128;")
+}
+
+/// The frozen params of [`ternary`], with three values in each row or with more.
+fn write_wide(path: &Path, three: bool) {
+    let shapes = [("wte", [13, 128]), ("qk", [128, 128])];
+    let outs = shapes.map(|(name, shape)| {
+        let value = |i: usize| match three {
+            true => ((i * 7919 / 5 % 3) as f32 - 1.0) * (1 + i / 128 % 5) as f32 / 64.0,
+            false => (i * 37 % 101) as f32 / 256.0 - 0.1953125,
+        };
+        let data = (0..shape[0] * shape[1]).map(value).collect();
+        (name, shape, data)
+    });
+    write_tensors(path, &outs);
 }
 
 /// Params from a file, drawn ones where it has none, frozen ones of both
@@ -637,8 +664,8 @@ const WEBGPU_MJS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/webgpu.mjs"
 /// The kernels for the graphics chip give the losses of the processor within
 /// the tolerance of the tests on Metal, for the tiny GPT and for sizes that
 /// fill no vectors, with a mask, with dropout, with other ways to attend and
-/// with frozen weights in bf16 and q4.
-// Slow: Chromium compiles and runs the kernels of 7 programs on the processor.
+/// with frozen weights in bf16, q4 and ternary.
+// Slow: Chromium compiles and runs the kernels of 8 programs on the processor.
 #[test]
 fn the_graphics_chip_and_the_processor_agree() {
     let dir = temp_dir();
@@ -652,7 +679,9 @@ fn the_graphics_chip_and_the_processor_agree() {
             "q4",
             tuned("one.safetensors", "wte, qk; store q4 for frozen"),
         ),
+        ("ternary", ternary()),
     ];
+    write_wide(&dir.0.join("wide.safetensors"), true);
     write_params(&dir.0.join("one.safetensors"), &PARAMS.map(|p| p.0), 0);
     let mut paths = vec![PathBuf::from(TINY)];
     for (name, src) in &programs {
@@ -697,6 +726,53 @@ fn a_missing_browser_fails_where_it_is_required() {
             .unwrap();
         assert_eq!(out.status.code(), Some(code), "{out:?}");
     }
+}
+
+/// No build has weights that ternary would round, from a file or drawn.
+#[test]
+fn a_build_refuses_weights_that_are_not_ternary() {
+    let dir = temp_dir();
+    let p = dir.0.join("ternary.frugl");
+    write_wide(&dir.0.join("wide.safetensors"), false);
+    let from = " from \"wide.safetensors\"";
+    for (target, src) in [
+        ("web", ternary()),
+        ("web", ternary().replace(from, "")),
+        ("c", ternary().replace(from, "")),
+    ] {
+        std::fs::write(&p, src).unwrap();
+        let out = match target {
+            "web" => build(&p, &dir.0),
+            _ => (Command::new(env!("CARGO_BIN_EXE_frugl")).arg("build"))
+                .arg(&p)
+                .arg("-o")
+                .arg(&dir.0)
+                .output()
+                .unwrap(),
+        };
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            !out.status.success() && stderr.contains("has more than three values"),
+            "{target}: {stderr}"
+        );
+    }
+    // C gets the weights of a file from who calls it. A driver draws them.
+    std::fs::write(&p, ternary()).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
+    let c = c.arg("build").arg(&p).arg("-o").arg(dir.0.join("c"));
+    assert!(c.status().unwrap().success());
+    assert!(!c.arg("--emit-main").status().unwrap().success());
+    // Ternary holds the zeros of the draw.
+    let zeros = ternary()
+        .replace(from, "")
+        .replace("normal(", "normal(0.0 * ");
+    std::fs::write(&p, zeros).unwrap();
+    let out = build(&p, &dir.0);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// What has no kernel for WebGPU gets an error with its line and what to write.

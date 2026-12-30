@@ -225,6 +225,7 @@ fn sources(m: &Module, dir: &Path, gpu: Option<&str>) -> Result<Web, String> {
     }
     let mut t = Trainer::for_plan(m, Weights::of(m))?;
     let mut sections = start(&mut t, m, dir)?;
+    frugl_train::check_drawn(&t.step)?;
     let [batch, context] = t.shape;
     t.set_kv(m, context, DType::F32)?;
     // The model that reads one row, or the whole forward graph where that

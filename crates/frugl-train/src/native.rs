@@ -6363,6 +6363,15 @@ struct Fill<'a> {
     failed: Result<(), String>,
 }
 
+/// Quantizes the whole blocks `x` to the start of `codes` and `scales`. False if
+/// ternary does not hold them.
+fn quantize_exact(dtype: DType, x: &[f32], codes: &mut [u8], scales: &mut [u8]) -> bool {
+    let codes = &mut codes[..dtype.code_bytes(x.len()) as usize];
+    let scales = &mut scales[..dtype.scale_bytes(x.len()) as usize];
+    quantize_into(dtype, x, codes, scales);
+    dtype != DType::Ternary || values(&[&*codes, &*scales].concat(), dtype) == x
+}
+
 /// A tensor of `arena` that goes to the GPU or to the file of the arena a part
 /// at a time while a [`Fill`] writes it. The memory of each part is free for the
 /// next one.
@@ -6407,8 +6416,9 @@ impl Fill<'_> {
     const PART: usize = 1 << 18;
 
     /// Checks that every value was given. A quantized tensor holds whole
-    /// blocks, so none waits in `x` then. Fails if a value became infinite in
-    /// f16, as the model would then compute NaN and write nothing.
+    /// blocks, so none waits in `x` then. Fails if ternary rounded a value and if
+    /// one became infinite in f16, as the model would then compute NaN and write
+    /// nothing.
     fn finish(mut self) -> Result<(), String> {
         debug_assert_eq!(self.at, self.elems);
         debug_assert!(self.x.is_empty());
@@ -6492,14 +6502,23 @@ impl Fill<'_> {
         let scales = scales[dtype.scale_bytes(self.at) as usize..]
             .chunks_mut(dtype.scale_bytes(Self::TASK) as usize);
         let tasks = now.chunks(Self::TASK).zip(codes).zip(scales);
-        in_parallel(tasks, |((piece, codes), scales)| match piece {
-            Piece::F32(v) => quantize_into(dtype, v, codes, scales),
-            Piece::Bf16(_) => {
-                let mut x = Vec::with_capacity(piece.len());
-                piece.extend_f32(&mut x);
-                quantize_into(dtype, &x, codes, scales);
+        let rounded = AtomicBool::new(false);
+        in_parallel(tasks, |((piece, codes), scales)| {
+            let exact = match piece {
+                Piece::F32(v) => quantize_exact(dtype, v, codes, scales),
+                Piece::Bf16(_) => {
+                    let mut x = Vec::with_capacity(piece.len());
+                    piece.extend_f32(&mut x);
+                    quantize_exact(dtype, &x, codes, scales)
+                }
+            };
+            if !exact {
+                rounded.store(true, Ordering::Relaxed);
             }
         });
+        if rounded.into_inner() {
+            self.failed = Err(crate::checkpoint::not_ternary(&self.name));
+        }
         self.at += now.len();
         rest.extend_f32(&mut self.x);
         self.at += rest.len();
@@ -6545,10 +6564,7 @@ impl Store for Fill<'_> {
                 }
                 match read(at..end.min(at + Self::PART)) {
                     Ok(x) if dtype.is_quantized() => {
-                        quantize_into(dtype, &x, out, scales);
-                        if dtype == DType::Ternary
-                            && values(&[&*out, &*scales].concat(), dtype) != x
-                        {
+                        if !quantize_exact(dtype, &x, out, scales) {
                             *failed.lock().unwrap() =
                                 Some(crate::checkpoint::not_ternary(&self.name));
                         }
@@ -6590,8 +6606,10 @@ impl Fill<'_> {
         let (dtype, start) = (self.dtype, self.at - self.x.len());
         let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(self.elems) as usize);
         let (c, s) = (dtype.code_bytes(start), dtype.scale_bytes(start));
-        let (c, s) = (c as usize, s as usize);
-        quantize_into(dtype, &self.x, &mut codes[c..], &mut scales[s..]);
+        let (codes, scales) = (&mut codes[c as usize..], &mut scales[s as usize..]);
+        if !quantize_exact(dtype, &self.x, codes, scales) {
+            self.failed = Err(crate::checkpoint::not_ternary(&self.name));
+        }
         self.x.clear();
     }
 }
