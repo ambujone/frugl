@@ -206,7 +206,14 @@ pub const RESERVED: u64 = 512 << 20;
 
 /// `cc` flags that compile a `<name>.cu` as C that runs on the CPU. Add
 /// the C backend's flags for its GEMM.
-pub const EMULATE_FLAGS: &[&str] = &["-x", "c", "-std=c99", "-DFRUGL_CUDA_EMULATE"];
+pub const EMULATE_FLAGS: &[&str] = &[
+    "-x",
+    "c",
+    "-std=c99",
+    // For `madvise`.
+    "-D_DEFAULT_SOURCE",
+    "-DFRUGL_CUDA_EMULATE",
+];
 
 /// Threads per block of kernels that run one thread per element or per
 /// outer iteration, `FRUGL_CUDA_BLOCK` in the host.

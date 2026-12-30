@@ -83,14 +83,15 @@ typedef long ptrdiff_t;
 #if defined(FRUGL_CUDA_HOST)
 #include <dlfcn.h>
 #endif
+#define FRUGL_FN __host__ __device__ static inline
+#endif
+
 /* Only with weights in host memory: */
-#if defined(__linux__)
+#if !defined(_WIN32) && !defined(FRUGL_KERNELS_ONLY)
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
 /* Always: */
-#define FRUGL_FN __host__ __device__ static inline
-#endif
 
 /* The thread pool is for kernels that run on the CPU. */
 #define FRUGL_NO_THREADS
@@ -744,6 +745,66 @@ frugl_cuda_launch(frugl_cuda_model *m, void *stream, void *k, void (*f)(T...), u
 }
 #endif
 
+/* Only with weights in host memory: */
+/* Gives the whole pages of the `bytes` at p back to the system. The GPU has
+ * their values, and a caller that reads them copies them back. Without a GPU
+ * they hold NaNs first, so that a step that still read them would show it. */
+static inline void frugl_cuda_forget(uint8_t *p, size_t bytes)
+{
+#if defined(FRUGL_CUDA_EMULATE)
+    memset(p, 0xFF, bytes);
+#endif
+#if defined(__linux__)
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t from = ((size_t)p + page - 1) / page * page, to = ((size_t)p + bytes) / page * page;
+    if (from < to)
+        madvise((void *)from, to - from, MADV_DONTNEED);
+#else
+    (void)p;
+    (void)bytes;
+#endif
+}
+
+/* Only with weights on the disk: */
+/* Tells the system that the pages of the file that hold the `bytes` at p will
+ * be needed or, without `soon`, that they are not. */
+static inline void frugl_cuda_advise(const uint8_t *p, size_t bytes, int soon)
+{
+#if !defined(_WIN32)
+    size_t page = (size_t)sysconf(_SC_PAGESIZE), before = (size_t)p % page;
+    if (bytes)
+        madvise((void *)(p - before), before + bytes, soon ? MADV_WILLNEED : MADV_DONTNEED);
+#else
+    (void)p;
+    (void)bytes;
+    (void)soon;
+#endif
+}
+
+/* Takes the pages of the file that hold the `bytes` at p out of the memory of
+ * this process. The file keeps them. Memory without a file would lose what it
+ * holds, so this does nothing unless FRUGL_CUDA_FILE says that a shared mapping
+ * of a file holds the weights on the disk. */
+static inline void frugl_cuda_unmap(const uint8_t *p, size_t bytes)
+{
+#if defined(FRUGL_CUDA_FILE)
+    frugl_cuda_advise(p, bytes, 0);
+#else
+    (void)p;
+    (void)bytes;
+#endif
+}
+
+/* Starts to read the `bytes` at p. Linux reads only the first few MB of a
+ * large request, so this makes small ones. */
+static inline void frugl_cuda_will_need(const uint8_t *p, size_t bytes)
+{
+    size_t i, n = 128 << 10;
+    for (i = 0; i < bytes; i += n)
+        frugl_cuda_advise(p + i, bytes - i < n ? bytes - i : n, 1);
+}
+
+/* Always: */
 #if defined(FRUGL_CUDA_EMULATE)
 
 static inline uint8_t *frugl_cuda_alloc(size_t bytes)
@@ -778,12 +839,6 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
     (void)m;
     (void)p;
     (void)bytes;
-}
-
-/* Here the pages that a GPU's step gives back hold NaNs. */
-static inline void frugl_cuda_forget(uint8_t *p, size_t bytes)
-{
-    memset(p, 0xFF, bytes);
 }
 
 /* On a GPU a copy ends at some time between its start and the wait for it.
@@ -834,18 +889,6 @@ static inline void frugl_cuda_landed(frugl_cuda_model *m, int slot)
 }
 
 /* Only with weights on the disk: */
-static inline void frugl_cuda_unmap(const uint8_t *p, size_t bytes)
-{
-    (void)p;
-    (void)bytes;
-}
-
-static inline void frugl_cuda_will_need(const uint8_t *p, size_t bytes)
-{
-    (void)p;
-    (void)bytes;
-}
-
 static inline uint8_t *frugl_cuda_stages(size_t bytes)
 {
     return (uint8_t *)malloc(bytes);
@@ -971,21 +1014,6 @@ static inline void frugl_cuda_pin(frugl_cuda_model *m, uint8_t *p, size_t bytes)
     }
 }
 
-/* Gives the whole pages of the `bytes` at p back to the system. The GPU has
- * their values, and a caller that reads them copies them back. */
-static inline void frugl_cuda_forget(uint8_t *p, size_t bytes)
-{
-#if defined(__linux__)
-    size_t page = (size_t)sysconf(_SC_PAGESIZE);
-    size_t from = ((size_t)p + page - 1) / page * page, to = ((size_t)p + bytes) / page * page;
-    if (from < to)
-        madvise((void *)from, to - from, MADV_DONTNEED);
-#else
-    (void)p;
-    (void)bytes;
-#endif
-}
-
 /* The start of a copy on `stream`: it waits for the kernels launched before
  * it. Makes the stream and the event that it reaches on the first use. */
 static inline cudaError_t frugl_cuda_after(frugl_cuda_model *m, cudaStream_t *stream,
@@ -1066,37 +1094,6 @@ static inline void frugl_cuda_landed(frugl_cuda_model *m, int slot)
 }
 
 /* Only with weights on the disk: */
-/* Advises the system about the pages of the file that hold the `bytes` at p. */
-static inline void frugl_cuda_advise(const uint8_t *p, size_t bytes, int advice)
-{
-    size_t page = (size_t)sysconf(_SC_PAGESIZE), before = (size_t)p % page;
-    if (bytes)
-        madvise((void *)(p - before), before + bytes, advice);
-}
-
-/* Takes the pages of the file that hold the `bytes` at p out of the memory of
- * this process. The file keeps them. Memory without a file would lose what it
- * holds, so this does nothing unless FRUGL_CUDA_FILE says that a shared mapping
- * of a file holds the weights on the disk. */
-static inline void frugl_cuda_unmap(const uint8_t *p, size_t bytes)
-{
-#if defined(FRUGL_CUDA_FILE)
-    frugl_cuda_advise(p, bytes, MADV_DONTNEED);
-#else
-    (void)p;
-    (void)bytes;
-#endif
-}
-
-/* Starts to read the `bytes` at p. Linux reads only the first few MB of a
- * large request, so this makes small ones. */
-static inline void frugl_cuda_will_need(const uint8_t *p, size_t bytes)
-{
-    size_t i, n = 128 << 10;
-    for (i = 0; i < bytes; i += n)
-        frugl_cuda_advise(p + i, bytes - i < n ? bytes - i : n, MADV_WILLNEED);
-}
-
 /* Memory of `bytes` that the GPU copies from itself. */
 static inline uint8_t *frugl_cuda_stages(size_t bytes)
 {
