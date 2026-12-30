@@ -1,5 +1,5 @@
 :root { --ground: #0b0a0d; --ink: #f4f0e6; --soft: #a9a4b0; --line: rgb(244 240 230 / 0.09); --edge: #6d6878; --glow: #ffb545; --wrong: #ff7a6b; --cold: #8aa2ff;
-  --cell: clamp(44px, min(14.5vw, 7.4svh), 68px); color-scheme: dark; }
+  --cell: clamp(44px, min(14vw, 7.4svh), 68px); color-scheme: dark; }
 *, ::before, ::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin: 0; background: var(--ground); color: var(--ink); font: 17px/1.5 ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -110,4 +110,6 @@ pre { overflow: auto; font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Cons
 @media (pointer: fine) { #phone { display: none; } }
 @media (min-width: 900px) { .two { grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); } }
 @media (max-height: 740px) { #stage { justify-content: flex-start; } }
+/* A phone with its bars on the screen: the buttons still have a place. */
+@media (max-height: 700px) and (max-width: 600px) { #stage { gap: 4px; padding-top: 8px; } h1 { font-size: min(24px, 6.3vw); } #lead { font-size: 16px; } #story { min-height: 1.3em; font-size: 19px; } #track { height: 78px; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
