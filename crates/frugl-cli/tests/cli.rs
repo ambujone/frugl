@@ -12619,7 +12619,11 @@ fn a_run_brings_the_files_of_its_model_one_at_a_time() {
     let bad = download("one", "owner/bad", &["--no-weights"]);
     let (ok, _, err) = train("one", &bad, "2", "a.ck", &[]);
     assert!(!ok && err.contains("does not match the SHA-256"), "{err}");
-    assert!(err.contains("It starts with the first file"), "{err}");
+    assert_eq!(
+        err.matches("does not match the SHA-256").count(),
+        2,
+        "{err}"
+    );
     assert!(!bad.join(".one-at-a-time").exists() && left(&bad) == [false; 3]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
