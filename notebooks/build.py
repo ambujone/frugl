@@ -182,7 +182,7 @@ sh(f"tar -cf {WORK}/my-model.tar tuned && ls -lh {WORK}/my-model.tar")
 '''
 
 KEEP_USE = """
-On a Mac with Apple silicon or on Linux [install frugl](https://github.com/ambujone/frugl#try-it-in-5-minutes) and chat with it:
+On a Mac with Apple silicon or on Linux [install frugl](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install) and chat with it:
 
 ```
 tar -xf my-model.tar
@@ -681,7 +681,7 @@ draw("Your AI with gates between neighbours", ours([simulate(gates)], model)[0],
 ## Next
 
 - [How the search works](https://github.com/ambujone/frugl/tree/main/examples/circuits). The method comes from [FrugalCube](https://arxiv.org/abs/2612.07292).
-- [More notebooks](https://github.com/ambujone/frugl#free-notebooks) and [frugl on GitHub](https://github.com/ambujone/frugl). A star helps other people find it.
+- [More notebooks](https://github.com/ambujone/frugl/blob/main/docs/notebooks.md) and [frugl on GitHub](https://github.com/ambujone/frugl). A star helps other people find it.
 '''),
     ], gpu=False)
 
@@ -834,7 +834,7 @@ for name in ("sorter", "warned", "trained"):
 The training makes the AI harder to trick and does not make it safe. So do not let an AI that reads mail from strangers pay a bill or delete a file by itself.
 
 - [Test the AI that you use](https://github.com/ambujone/frugl/tree/main/examples/injection-test) on your own computer.
-- [More notebooks](https://github.com/ambujone/frugl#free-notebooks) and [frugl on GitHub](https://github.com/ambujone/frugl). A star helps other people find it.
+- [More notebooks](https://github.com/ambujone/frugl/blob/main/docs/notebooks.md) and [frugl on GitHub](https://github.com/ambujone/frugl). A star helps other people find it.
 '''),
     ], gpu=False)
 
