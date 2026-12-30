@@ -95,6 +95,42 @@ frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
 
 Tests check that a step that reads from the disk gives the same bits.
 
+## A model of 122 billion parameters
+
+`frugl plan` fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256 tokens in 12.93 GiB of the GPU and 7.71 GiB of the
+computer's memory. Its files have 250 GB and `frugl train` needs 72 GB of your disk for them:
+
+```
+frugl new Qwen/Qwen3.5-122B-A10B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 256 -o big.frugl
+frugl plan big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory 8GiB
+...
+frozen weights in host memory: 61.71 GiB of wte, o_w, lm_head, gate_up_w, down_w
+  60.75 GiB of them on the disk: gate_up_w, down_w
+  120.23 GiB read from it per step. At 1 GB/s that takes 129.1 s
+  7.71 GiB of the computer's memory in use, 6.75 GiB of it for what comes from the disk
+on a CUDA GPU 12.93 GiB in all, with 656.06 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
+`frugl plan` reads no weights, so you see what a step takes before the download. To train, put `big.frugl`, `train.jsonl` and
+`val.jsonl` into the folder that the first line prints and run the second one there:
+
+```
+frugl download Qwen/Qwen3.5-122B-A10B --no-weights
+frugl train big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory 8GiB --tokenizer tokenizer.json --save big.ck
+```
+
+- **One file at a time.** frugl downloads a file of the model, stores its weights in 4 bits and deletes it before the next one.
+- **Stop and go on.** Run the same command again. The files that are stored do not download again, also with another
+  `--budget`. frugl deletes the stored weights when a run has done all its steps.
+- **All rows share the reading.** A step reads each weight twice, however many rows it has. `--rows 16` runs each layer on 16
+  rows at a time, so all 64 fit.
+- **A token of Hugging Face** in `HF_TOKEN` lets you download more in a day.
+
+It also works without a graphics card. With `--backend c --host-memory 12GiB` the same step plans 11.19 GiB of the computer's
+memory in all.
+
+Tests check that the step gives the bits of a step with all weights in memory, also after a stop and a restart.
+
 ## Experts in host memory
 
 A model with a mixture of experts reads few of its weights for a token. Qwen4-35B-A3B reads 8 of the 256 experts of each
