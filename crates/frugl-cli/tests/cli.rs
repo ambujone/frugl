@@ -274,6 +274,7 @@ fn a_check_that_passed_is_not_made_again() {
             .args(options)
             .env("PATH", path_with(&bin))
             .env("XDG_CACHE_HOME", &cache)
+            .env("TMPDIR", &dir)
             .envs(vars.iter().copied())
             .output()
             .unwrap();
@@ -297,23 +298,33 @@ fn a_check_that_passed_is_not_made_again() {
 
     // The fault is in the kernels of the check alone, so the step that trains
     // stays the same and only the key of the record can tell. The switch turns
-    // it on without a trace in the compiler's file.
-    let switch = dir.join("fault");
+    // it on without a trace in the compiler's file. A run that finds a fault before
+    // it looks for the record tells the fault, so a run that has to find the record
+    // gets a check that does not end before it does.
+    let (switch, hold) = (dir.join("fault"), dir.join("hold"));
     let compiler = |when: &str| {
         let text = format!(
-            "case \" $* \" in *' -O0 '*) sleep 1; {when} || for f in *.c; do \
+            "case \" $* \" in *' -O0 '*) if test -e '{}'; then while kill -0 $PPID; do sleep 0.1; \
+             done; exit 1; fi; {when} || for f in *.c; do \
              sed 's/sqrtf(/1.5f * sqrtf(/g' \"$f\" > new && mv new \"$f\"; done;; esac\n\
-             PATH='{real}' exec {CC} \"$@\""
+             PATH='{real}' exec {CC} \"$@\"",
+            hold.display()
         );
         fake_program(&bin, CC, &text);
     };
+    let run_held = || {
+        std::fs::write(&hold, "").unwrap();
+        let said = run(&path, &[], &[]);
+        std::fs::remove_file(&hold).unwrap();
+        said
+    };
     compiler(&format!("test ! -e '{}'", switch.display()));
-    let first = [run(&path, &[], &[]), run(&path, &[], &[])];
+    let first = [run(&path, &[], &[]), run_held()];
     assert_eq!(first, ["checked", "before"]);
     let good = records();
     assert_eq!(good.len(), 1);
     std::fs::write(&switch, "").unwrap();
-    assert_eq!(run(&path, &[], &[]), "before");
+    assert_eq!(run_held(), "before");
 
     // Another processor compiles the step again too: it is built for one.
     let steps = || {
@@ -369,7 +380,7 @@ fn a_check_that_passed_is_not_made_again() {
     std::fs::write(&good[0], &text[..text.len() - 2]).unwrap();
     assert_eq!(run(&path, &[], &[]), "wrong");
     std::fs::write(&good[0], &text).unwrap();
-    assert_eq!(run(&path, &[], &[]), "before");
+    assert_eq!(run_held(), "before");
     // The same compiler in all but its file.
     compiler("false");
     assert_eq!(run(&path, &[], &[]), "wrong");
