@@ -62,6 +62,8 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Chat with a model](https://ambujone.github.io/frugl/chat.md): you talk to a model from Hugging Face or to your own in the terminal
 - [Chat templates](https://ambujone.github.io/frugl/chat-templates.md): which templates frugl knows and what each does with the system message, thinking and tools
 - [Serve a model to your apps](https://ambujone.github.io/frugl/serve.md): your apps call a model on your computer as they call OpenAI
+- [The server in detail](https://ambujone.github.io/frugl/serve-in-detail.md): how frugl serve counts memory, what a request can set, which schema rules work and what it keeps between requests
+- [Connect your tools](https://ambujone.github.io/frugl/connect-your-tools.md): Open WebUI, LangChain and LiteLLM ask your own model
 - [Take your model to Ollama, llama.cpp or PyTorch](https://ambujone.github.io/frugl/export.md): you write your model as a file that other tools load
 - [Fine-tune with LoRA and QLoRA](https://ambujone.github.io/frugl/lora.md): you train a small add-on and need less than half of the memory
 - [Train with a reward](https://ambujone.github.io/frugl/reward.md): your model writes replies, your test scores them and the model learns from the score

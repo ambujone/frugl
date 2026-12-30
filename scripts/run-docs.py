@@ -139,6 +139,7 @@ EARLIER |= {
 # What has to run right before a command, by a pattern in it.
 BEFORE = {
     r"frugl download": "unset HF_HUB_OFFLINE",  # This step is on the computer with internet.
+    r"langchain.* agent\.py": 'test -f "$RUN_DOCS_HOME/server.pid" || frugl serve Qwen/Qwen3.5-0.8B',  # The model of the page is too large.
     r" new\.txt": 'test -f new.txt || cp "$RUN_DOCS_HOME/new.txt" .',
     r"ollama:qwen3:0\.6b": "ollama pull qwen3:0.6b",
     r"^frugl train my-qwen/chat\.frugl": "cp train.jsonl val.jsonl my-qwen/",

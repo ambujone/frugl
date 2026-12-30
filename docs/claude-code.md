@@ -54,7 +54,7 @@ tokens of a request. The server answers with the model it was started with,
 whatever `model` says.
 
 The arguments of a tool call match the types, names, choices, lengths and patterns
-in the tool's `input_schema`. [Serving](serve.md#serving) lists the rules that frugl
+in the tool's `input_schema`. [The server in detail](serve-in-detail.md#which-schema-rules-work) lists the rules that frugl
 keeps to. Set `"strict": true` in a tool to get an error that names any other rule.
 A call that the reply has no room to finish is left out. The `stop_reason` is then
 `max_tokens` or, if the context is full, `model_context_window_exceeded`.
