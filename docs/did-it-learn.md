@@ -23,6 +23,7 @@ Most frequent mistakes, as right answer -> given answer:
   play -> home: 1
 It learned: 41 more right than always answering "play" and 49 more right than the model before training.
 It is still wrong on 5 of 54.
+Of new ones like these expect 79% to 97% to be right.
 ```
 
 That is SmolLM2-135M-Instruct after 200 steps with `--lora 16` on 200 of the

@@ -777,6 +777,13 @@ impl Report<'_> {
             if right < n {
                 writeln!(s, "It is still wrong on {} of {n}.", n - right)?;
             }
+            if !self.own {
+                let (low, high) = super::page::range(right, n);
+                writeln!(
+                    s,
+                    "Of new ones like these expect {low}% to {high}% to be right."
+                )?;
+            }
             // What is right on most questions may need no more training.
             if !self.own && right * 2 >= n {
                 return write_words(s);
@@ -900,13 +907,37 @@ pub fn by_words(rows: &[&Row]) -> Option<Vec<bool>> {
         .collect()
 }
 
+/// The fields of the JSON objects `right` and `given` that are not the same,
+/// as `Day: "today"`. None if there are none, if one is no object or if one has
+/// another field.
+fn other_fields(right: &str, given: &str) -> Option<(String, String)> {
+    let (right, given) = (fields(right)?, fields(given)?);
+    if right.len() != given.len() {
+        return None;
+    }
+    let (mut want, mut got) = (Vec::new(), Vec::new());
+    for (name, v) in &right {
+        let g = field(&given, name)?;
+        if value(v) != value(g) {
+            want.push(format!("{name}: {}", brief(&v.tojson())));
+            got.push(format!("{name}: {}", brief(&g.tojson())));
+        }
+    }
+    (!want.is_empty()).then(|| (want.join(", "), got.join(", ")))
+}
+
 /// The first of `rows` with their questions and both answers.
 fn write_answers<'a>(s: &mut String, rows: impl Iterator<Item = &'a Row>) -> std::fmt::Result {
     for r in rows.take(SHOWN) {
         writeln!(s, "  question: {}", brief(&r.question))?;
-        writeln!(s, "  right:    {}", brief(&r.right))?;
         let given = r.given.as_deref();
-        writeln!(s, "  given:    {}", given.map_or(UNASKED.into(), brief))?;
+        let other = given.and_then(|g| other_fields(&r.right, g));
+        let (right, given) = match other {
+            Some(other) => other,
+            None => (brief(&r.right), given.map_or(UNASKED.into(), brief)),
+        };
+        writeln!(s, "  right:    {right}")?;
+        writeln!(s, "  given:    {given}")?;
     }
     Ok(())
 }
@@ -1088,7 +1119,8 @@ mod tests {
              Most frequent mistakes, as right answer -> given answer:\n  b -> a: 1\n\
              It learned: 9 more right than always answering \"a\" and 39 more right than the \
              model before training.\n\
-             It is still wrong on 1 of 40.\n"
+             It is still wrong on 1 of 40.\n\
+             Of new ones like these expect 86% to 100% to be right.\n"
         );
         // One that beats the others and is wrong most of the time is told
         // what to try.
@@ -1097,7 +1129,9 @@ mod tests {
             .collect();
         let text = report(&rows, &["x", "y"]).text();
         assert!(
-            text.contains("wrong on 30 of 40.\nTo make it better"),
+            text.contains(
+                "wrong on 30 of 40.\nOf new ones like these expect 12% to 42% to be right.\nTo make it better"
+            ),
             "{text}"
         );
     }
@@ -1309,7 +1343,7 @@ mod tests {
         );
         assert!(!text.contains("ALDI"), "{text}");
         assert!(
-            text.contains(r#"  given:    {"total": 12.5, "shop": "Lidl"}"#),
+            text.contains("  right:    shop: \"Aldi\"\n  given:    shop: \"Lidl\"\n"),
             "{text}"
         );
     }
