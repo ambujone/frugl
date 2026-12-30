@@ -77,7 +77,8 @@ frugl status tickets --wait 60
 ```
 
 The other commands take the folder too and find the files in it. `frugl status` waits for the end but at most 60
-seconds and its first word says how the run is doing:
+seconds. If your shell lets a command run for ten minutes write `--wait 590` and you ask less often. The first
+word says how the run is doing:
 
 | First word | Do this |
 |---|---|
@@ -104,6 +105,7 @@ A of N right
 always "LABEL": B of N
 before training: C of N
 counting words: D of N, your model: A of N, +G points
+Of new ones like these expect L% to H% to be right.
 ```
 
 The first line is your model. The others are what it has to beat: a model that
@@ -111,7 +113,9 @@ always gives the most common answer and the same model before training. That one
 often has 0 as its answers are no label and the line says so. If no answer
 comes twice there is no `always` line. The last line is there for labels only: the
 count of a plain method that looks only at words, your model and its gain in points.
-For `fields` each field gets a count too.
+For `fields` each field gets a count too. If it learned, the line with the range says
+how far a test of this size can tell. The final model is the one that was scored, so
+there is no need to train a second one only for a larger test.
 
 **5. Tell the person.** Never say "it works" without these lines. Give the count of
 right answers together with the counts below it, in the same message. Then say
