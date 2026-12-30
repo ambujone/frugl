@@ -775,6 +775,10 @@ mod tests {
             out("a.csv", two, Some("B")).unwrap(),
             "a,b,predicted\n1,2,x\n"
         );
+        assert_eq!(
+            out("a.csv", "Mails\nid,Mail,to\n1,a,b\n", Some("mail")).unwrap(),
+            "Mails\nid,Mail,to,predicted\n1,a,b,x\n"
+        );
         let read = Texts::read("a.csv", two, Some("B"), &[COLUMN]);
         assert_eq!(read.unwrap().rows[0].2, "2");
         for (text, column, want) in [
