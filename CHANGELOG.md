@@ -6,6 +6,10 @@ User-visible changes in each release. A pull request that changes what users see
 
 - See the biggest AI that your computer can teach before you download it: `frugl fit` alone reads your memory, your NVIDIA card and your disk, plans ten models with 0.13 to 70.6 billion parameters and prints the commands that start the biggest one that fits. The [guide](docs/guide.md#frugl-fit) shows its answer.
 - Teach a bigger model in the memory that you have: `frugl new DATA --job labels` now takes `--weights q4` and `--budget 8GiB` and the commands after it need neither. Qwen3-0.6B in 4 bits learned from 60 reviews and got 180 of 200 new ones right.
+- Keep the title above your table: `frugl new` finds the names of two columns such as `question,answer` below it, as it did for three.
+- Get the answers of `frugl predict` and `frugl score --sort` for a table with a title or with bars between the cells: they now read the same tables as `frugl new`.
+- Know when a number in your data stops a param from learning: `frugl train` now warns when a gradient is too large for the optimizer, names the state and shows the step and the row that did it if it finds them quickly.
+- Copy the folder of a run to another place or computer and go on there: the commands that `frugl status` prints now name the folder that the run is in.
 - Train a mixture of experts on your processor in less time with weights in bf16, q8 or q4. The bits stay the same.
 - Guess if a real quantum computer made an error and play against an AI: [open the game](https://ambujone.github.io/frugl/quantum.html) with measurements of Google's chip. Then [train a decoder](examples/quantum-errors/README.md) on them. On runs that it never saw the AI is wrong 2.89% per round against 4.36% of the usual decoder.
 - Open an AI, change one number and watch it say that 2 + 2 is 6. Then repair one that forgot how to carry: [play in your browser](https://ambujone.github.io/frugl/one-number/) or [train the same AI](examples/add/README.md) in 16 seconds on a MacBook Air. It has 1,746 numbers and gets all 1,000,000 sums of two numbers from 0 to 999 right.
