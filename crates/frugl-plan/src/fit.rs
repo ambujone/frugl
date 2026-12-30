@@ -273,7 +273,7 @@ pub struct Fit {
     pub base_flops: u64,
     /// Planned bytes of the step planned without a budget.
     pub base_bytes: u64,
-    /// The programs that [`Stages::check`] compares `program` with, until it
+    /// The programs that [`Stages::verify`] compares `program` with, until it
     /// did.
     stages: Option<Stages>,
 }
@@ -282,7 +282,7 @@ impl Fit {
     /// This plan, checked. A search tries many and checks the one it takes.
     fn checked(mut self) -> Result<Fit, FitError> {
         if let Some(stages) = self.stages.take() {
-            stages.check(&self.program, &self.plan, self.target)?;
+            stages.verify(&self.program, &self.plan, self.target)?;
         }
         Ok(self)
     }
@@ -727,7 +727,7 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
         }
     };
     let tiers = tiers(g, |l| r.tier(theirs(l)));
-    let mut marks = Cuts::of(g).choose(&tiers, &apart);
+    let mut marks = Cuts::new(g).recomputed(&tiers, &apart);
     for (i, m) in marks.iter_mut().enumerate() {
         let layer = theirs(g.nodes[i].origin.layer);
         *m |= match tiers[i] {
@@ -1549,8 +1549,8 @@ impl<'a> Planner<'a> {
             *stop &= c.apart.contains(&n.origin.layer);
         }
         let tiers = tiers(g, |grp| c.tier(grp));
-        let cuts = self.cuts[pieces as usize].get_or_init(|| Cuts::of(g));
-        let mut marks = cuts.choose(&tiers, &stops);
+        let cuts = self.cuts[pieces as usize].get_or_init(|| Cuts::new(g));
+        let mut marks = cuts.recomputed(&tiers, &stops);
         // The cut of a group already recomputes them if it is best.
         for (i, m) in marks.iter_mut().enumerate() {
             let layer = g.nodes[i].origin.layer;
@@ -2237,7 +2237,7 @@ struct Stages {
 
 impl Stages {
     /// Checks `p` and its plan.
-    fn check(&self, p: &KernelProgram, plan: &Plan, target: Target) -> Result<(), FitError> {
+    fn verify(&self, p: &KernelProgram, plan: &Plan, target: Target) -> Result<(), FitError> {
         if let Some(gathered) = &self.gathered {
             verify_order(gathered, &self.scheduled).map_err(|e| FitError::Internal(e.0))?;
         }
@@ -2256,7 +2256,7 @@ impl Stages {
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
     let (p, in_place, plan, stages) = prepare_unchecked(g, target)?;
     if let Some(stages) = stages {
-        stages.check(&p, &plan, target)?;
+        stages.verify(&p, &plan, target)?;
     }
     Ok((p, in_place, plan))
 }
@@ -2271,7 +2271,7 @@ fn prepare_unchecked(g: &Graph, target: Target) -> Result<Unchecked, FitError> {
     if !target.cuda() || !fuse_attention(&mut fused) {
         return Ok((p, in_place, plan, Some(stages)));
     }
-    stages.check(&p, &plan, target)?;
+    stages.verify(&p, &plan, target)?;
     let plan = plan_for(&fused, target);
     verify(&fused, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
     Ok((fused, in_place, plan, None))
@@ -2473,23 +2473,25 @@ mod tests {
             assert!(e.contains("reads other values than in the schedule"), "{e}");
             assert!(e.contains("/issues"), "{e}");
         };
-        let gathered = |p: &mut KernelProgram| {
-            wrong(p);
-            true
+        // A wrong order that takes more memory is not taken, so this gives the
+        // check one that was.
+        let scheduled = schedule_for(&g, Target::Cuda).unwrap();
+        let mut p = scheduled.clone();
+        wrong(&mut p);
+        let stages = Stages {
+            scheduled,
+            gathered: Some(p.clone()),
+            from: p.clone(),
         };
-        let prepared =
-            |target,
-             gather: &(dyn Fn(&mut KernelProgram) -> bool + Sync),
-             in_place: &(dyn Fn(&mut KernelProgram) -> InPlace + Sync)| {
-                let (p, _, plan, stages) = prepare_by(&g, target, gather, in_place)?;
-                stages.check(&p, &plan, target)
+        refused(stages.verify(&p, &plan_for(&p, Target::Cuda), Target::Cuda));
+        for target in [Target::Cpu, Target::Cuda] {
+            let in_place = |p: &mut KernelProgram| {
+                wrong(p);
+                update_in_place(p)
             };
-        refused(prepared(Target::Cuda, &gathered, &update_in_place));
-        let in_place = |p: &mut KernelProgram| {
-            wrong(p);
-            update_in_place(p)
-        };
-        refused(prepared(Target::Cpu, &gather, &in_place));
+            let made = prepare_by(&g, target, gather, in_place);
+            refused(made.and_then(|(p, _, plan, stages)| stages.verify(&p, &plan, target)));
+        }
         let (mut p, ..) = prepare(&g, Target::Cuda).unwrap();
         refused(after(&mut p, Target::Cuda, wrong).map(|_| ()));
     }
