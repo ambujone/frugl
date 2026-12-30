@@ -1978,10 +1978,31 @@ impl Trainer {
             engine.draw(o.seed)?;
         }
         if let Some(mut start) = start {
+            // Taking the room is the test. What a disk says is free can be more.
+            let (_, most) = start.params.downloads();
+            if most > 0 {
+                let what = "the model's files, which download one at a time beside those weights,";
+                Arena::mapped(most as usize, true)?.lay_on_disk(0, what)?;
+            }
+            let brought = start.params.bring(|name, range, last, read| {
+                let mut all = persistents(&self.step).enumerate();
+                let is = |p| matches!(p, Persistent::Param(k) if self.step.params[k as usize].name == name);
+                let (i, (_, ty, _)) = (all.find(|(_, p)| is(p.0)))
+                    .ok_or_else(|| format!("the program has no param `{name}`"))?;
+                let mut f = engine.fill(i, ty.elems())?;
+                f.put_part(range, read)?;
+                match last {
+                    true => f.finish(),
+                    false => Ok(()),
+                }
+            })?;
             for (i, (p, ty, init)) in persistents(&self.step).enumerate() {
                 // A param from a bf16 file goes into a bf16 param as it is,
                 // with no f32 copy.
                 if let Persistent::Param(k) = p {
+                    if brought.contains(&self.step.params[k as usize].name) {
+                        continue;
+                    }
                     let mut f = engine.fill(i, ty.elems())?;
                     self.start_param(&mut start, k, ty, init, &mut f)?;
                     f.finish()?;
@@ -6332,20 +6353,23 @@ impl Fill<'_> {
         }
     }
 
+    /// The bytes that the first `n` values take: of the codes and the scales of
+    /// a q8 or q4 tensor, else of the values and none.
+    fn bytes_of(&self, n: usize) -> [usize; 2] {
+        match self.dtype.is_quantized() {
+            true => [self.dtype.code_bytes(n) as usize, 2 * n / QBLOCK],
+            false => [n * self.dtype.size(), 0],
+        }
+    }
+
     /// Checks what was written since the last call and lets it go where the
     /// tensor goes, if that is `least` bytes or more.
     fn leave(&mut self, least: usize) {
-        let stored = self.at - self.x.len();
-        let (codes, done) = match self.dtype.is_quantized() {
-            true => (
-                self.dtype.code_bytes(self.elems) as usize,
-                [self.dtype.code_bytes(stored) as usize, 2 * stored / QBLOCK],
-            ),
-            false => (0, [stored * self.dtype.size(), 0]),
-        };
+        let done = self.bytes_of(self.at - self.x.len());
         if self.failed.is_err() || done[0] + done[1] < self.left[0] + self.left[1] + least {
             return;
         }
+        let codes = self.bytes_of(self.elems)[0];
         let parts = [self.left[0]..done[0], codes + self.left[1]..codes + done[1]];
         self.left = done;
         if self.dtype == DType::F16 && any_infinite(&self.out[parts[0].clone()]) {
@@ -6433,10 +6457,12 @@ impl Store for Fill<'_> {
         }
     }
 
-    fn put_all(&mut self, read: &ReadRange) -> Result<(), String> {
-        let (dtype, n, step) = (self.dtype, self.elems, self.at_once());
+    fn put_part(&mut self, range: Range<usize>, read: &ReadRange) -> Result<(), String> {
+        let (dtype, all, step) = (self.dtype, self.elems, self.at_once());
+        let n = range.end.min(all);
+        (self.at, self.left) = (range.start, self.bytes_of(range.start));
         let failed = Mutex::new(None);
-        for start in (0..n).step_by(step) {
+        for start in (range.start..n).step_by(step) {
             let end = n.min(start + step);
             let store = |at: usize, out: &mut [u8], scales: &mut [u8]| {
                 if failed.lock().unwrap().is_some() {
@@ -6450,7 +6476,7 @@ impl Store for Fill<'_> {
             };
             let starts = (start..end).step_by(Self::PART);
             if dtype.is_quantized() {
-                let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(n) as usize);
+                let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(all) as usize);
                 let codes = codes[dtype.code_bytes(start) as usize..]
                     .chunks_mut(dtype.code_bytes(Self::PART) as usize);
                 let scales = scales[2 * start / QBLOCK..].chunks_mut(2 * Self::PART / QBLOCK);
@@ -6467,7 +6493,10 @@ impl Store for Fill<'_> {
             self.at = end;
             self.leave(Leaves::PART);
         }
-        Ok(())
+        // The rest of this part goes too, so that `finish` finds nothing more.
+        self.leave(1);
+        (self.at, self.left) = (all, self.bytes_of(all));
+        std::mem::replace(&mut self.failed, Ok(()))
     }
 }
 
@@ -6563,6 +6592,9 @@ struct Arena {
     disk_at: Option<usize>,
 }
 
+/// What [`Arena::lay_on_disk`] says that it holds.
+const WEIGHTS: &str = "the weights";
+
 impl Arena {
     fn new(bytes: usize) -> Result<Arena, String> {
         Arena::mapped(bytes, false)
@@ -6582,7 +6614,7 @@ impl Arena {
             // no file holds.
             let at = disk_at.ok_or("internal error: no file holds the weights on the disk")?;
             let mut arena = Arena::mapped(bytes, true)?;
-            arena.lay_on_disk(at)?;
+            arena.lay_on_disk(at, WEIGHTS)?;
             return Ok(arena);
         }
         if !matches!(device, Device::Cuda | Device::CudaEmulated) || p.host.is_empty() {
@@ -6599,7 +6631,7 @@ impl Arena {
         })?;
         let mut arena = Arena::mapped(bytes, true)?;
         match disk_at {
-            Some(at) => arena.lay_on_disk(at)?,
+            Some(at) => arena.lay_on_disk(at, WEIGHTS)?,
             // The step would drop weights that no file holds.
             None if p.disk > 0 => {
                 return Err("weights lie on the disk only in a run on one GPU".into());
@@ -6610,11 +6642,11 @@ impl Arena {
     }
 
     /// Lets a new file in the cache folder hold the arena from byte `at` on.
-    /// It has no name, so nothing is left of it after the run.
-    fn lay_on_disk(&mut self, at: usize) -> Result<(), String> {
+    /// It has no name, so nothing is left of it after the run. `what` is there.
+    fn lay_on_disk(&mut self, at: usize, what: &str) -> Result<(), String> {
         let bytes = self.bytes - at;
         let needs = format!(
-            "{} of the weights lie on the disk",
+            "{} of {what} lie on the disk",
             frugl_plan::fmt_bytes(bytes as u64)
         );
         let dir = default_cache()

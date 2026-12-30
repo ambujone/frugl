@@ -52,6 +52,9 @@ pub struct TensorInfo {
 pub struct SafeTensors<R> {
     /// Each file with where its data starts.
     files: Vec<(R, u64)>,
+    /// The name of each file and what its download takes, if some of them come
+    /// from [`Files`] when their values are read.
+    pub(crate) later: Vec<(String, u64)>,
     pub metadata: Metadata,
     /// The tensors in the order of the header or of the index.
     pub tensors: Vec<TensorInfo>,
@@ -149,13 +152,34 @@ impl SafeTensors<std::fs::File> {
     /// tensors take the order of the index, and the metadata is that of
     /// the files, the first file's value for a key that several give.
     pub fn open_index(path: &std::path::Path) -> Result<Self, String> {
+        SafeTensors::open_later(path, None)
+    }
+
+    /// As [`SafeTensors::open_index`], but `from` gives the header of a file
+    /// that is not here.
+    pub(crate) fn open_later(
+        path: &std::path::Path,
+        from: Option<&dyn Files>,
+    ) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| crate::io_message(&e))?;
         let map = parse_index(&bytes)?;
         let dir = path.parent().unwrap_or(std::path::Path::new("."));
         let names = files_of(&map);
-        let mut shards = Vec::with_capacity(names.len());
+        let (mut shards, mut later) = (Vec::with_capacity(names.len()), Vec::new());
         for f in &names {
-            shards.push(SafeTensors::stored(&dir.join(f)).map_err(|e| format!("{f}: {e}"))?);
+            let at = dir.join(f);
+            let shard = match from.filter(|_| !at.exists()) {
+                None => {
+                    later.push((f.to_string(), 0));
+                    SafeTensors::stored(&at)
+                }
+                Some(from) => {
+                    let (file, len) = from.head(f)?;
+                    later.push((f.to_string(), len));
+                    SafeTensors::header(file, len)
+                }
+            };
+            shards.push(shard.map_err(|e| format!("{f}: {e}"))?);
         }
         // A search of the lists for each tensor would take minutes for an
         // index of 200,000.
@@ -191,7 +215,26 @@ impl SafeTensors<std::fs::File> {
             }
             st.files.extend(shard.files);
         }
+        if later.iter().any(|f| f.1 > 0) {
+            st.later = later;
+        }
         st.joined()
+    }
+
+    /// The file that holds all of `t`, for a run that has one at a time.
+    pub(crate) fn file_of(&self, t: &TensorInfo) -> Result<usize, String> {
+        match t.packed.as_deref() {
+            None | Some(Packed::PlusOne(_)) => Ok(t.file),
+            _ => Err(format!(
+                "`{}` is quantized. Get all files of such a model with `frugl download`",
+                t.name
+            )),
+        }
+    }
+
+    /// Reads file `k` from `file` from now on. Gives the one before.
+    pub(crate) fn replace(&mut self, k: usize, file: std::fs::File) -> std::fs::File {
+        std::mem::replace(&mut self.files[k].0, file)
     }
 
     /// The same files for one of several threads that read them at once.
@@ -250,6 +293,19 @@ impl SafeTensors<std::fs::File> {
     pub(crate) fn into_files(self) -> Vec<std::fs::File> {
         self.files.into_iter().map(|f| f.0).collect()
     }
+}
+
+/// Where the files of a model come from that are not on this computer, for a
+/// run that has no room for all of them at once.
+pub trait Files: Send + Sync {
+    /// A file with only the header of `name`, and the bytes of all of `name`.
+    fn head(&self, name: &str) -> Result<(std::fs::File, u64), String>;
+
+    /// The whole file `name`. The one brought before is deleted first.
+    fn bring(&self, name: &str) -> Result<std::fs::File, String>;
+
+    /// Deletes all that is left. No file is read any more.
+    fn end(&self);
 }
 
 /// A file that other threads read too, with a place of its own in it.
@@ -331,6 +387,7 @@ impl<R> SafeTensors<R> {
     fn of(files: Vec<(R, u64)>, metadata: Vec<(String, String)>, info: Vec<TensorInfo>) -> Self {
         SafeTensors {
             files,
+            later: Vec::new(),
             metadata,
             tensors: info,
             values: Vec::new(),
@@ -464,6 +521,13 @@ impl<R: Read + Seek> SafeTensors<R> {
         };
         if !own(a) || !own(b) {
             return Ok(false);
+        }
+        if !self.later.is_empty() {
+            return Err(format!(
+                "`{}` may be a copy of `{}`, which only all files of the model tell. Get them \
+                 with `frugl download`",
+                a.name, b.name
+            ));
         }
         let io = |e: std::io::Error| format!("`{}`: {}", a.name, crate::io_message(&e));
         let (mut x, mut y) = (Vec::new(), Vec::new());

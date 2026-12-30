@@ -22,13 +22,13 @@ use crate::checkpoint::{Params, PieceOut, VOCAB_KEY, is_low, write_values};
 use crate::hf::{text_name, whole_name};
 use crate::json::quote;
 use crate::lora::{Part, Update, updates};
-use crate::native::Fnv;
 use crate::safetensors::{SafeTensors, write_head};
 use crate::{Saved, Trainer, io_message, write_file};
 use frugl_ir::{DType, ParamInfo};
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 /// The metadata key of the hash of the params that a learned file leaves
 /// out.
@@ -58,7 +58,7 @@ pub struct Learned {
     /// The params that the file holds.
     pub params: Vec<String>,
     /// The hash of the others, or `None` if the file holds every param.
-    base: Option<String>,
+    base: Option<BaseHash>,
     /// Whether the run starts from a multimodal model's file.
     multimodal: bool,
     /// The `adapter_config.json` of a file saved as PEFT names it.
@@ -67,13 +67,17 @@ pub struct Learned {
     pub unnamed: bool,
 }
 
+/// The hash of the params that a file leaves out. It is empty until a run that
+/// downloads the model one file at a time has read them.
+pub(crate) type BaseHash = Arc<OnceLock<String>>;
+
 /// What a checkpoint leaves out, as [`Trainer::base`] finds it before the
 /// run: the frozen params that are in the file the program's model starts
 /// from.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Base {
     /// Their hash.
-    pub(crate) hash: String,
+    pub(crate) hash: BaseHash,
     pub(crate) frozen: Vec<Frozen>,
 }
 
@@ -87,6 +91,10 @@ pub(crate) struct Frozen {
 }
 
 impl Base {
+    pub(crate) fn hash(&self) -> &str {
+        self.hash.get().map_or("", |h| h)
+    }
+
     pub(crate) fn has(&self, param: &str) -> bool {
         self.frozen.iter().any(|f| f.name == param)
     }
@@ -145,7 +153,7 @@ impl Trainer {
         let base_model = from.as_ref().and_then(|f| f.base_model.clone());
         let base = match from {
             Some(from) if params.len() < self.fwd.params.len() => {
-                Some(self.base_hash(from, |p| params.iter().any(|q| q == p))?)
+                Some(self.base_hash(from, |p| params.iter().any(|q| q == p), None)?)
             }
             _ => None,
         };
@@ -215,33 +223,25 @@ impl Trainer {
         if frozen.is_empty() {
             return Ok(None);
         }
-        let hash = self.base_hash(from, |p| saved.iter().any(|q| q == p))?;
+        let hash = self.base_hash(from, |p| saved.iter().any(|q| q == p), None)?;
         Ok(Some(Base { hash, frozen }))
     }
 
     /// A hash of the values at the [`places`] of each tensor of the params
     /// of `base` that `learned` does not take. It is the same for any file
-    /// that holds the same values. Fails if `base` lacks one of the params.
+    /// that holds the same values. Fails if `base` lacks one of the params,
+    /// and with the text of `want` if the hash is not the one there.
     fn base_hash(
         &self,
         base: &mut Params,
         learned: impl Fn(&str) -> bool,
-    ) -> Result<String, String> {
-        let mut hash = Fnv::default();
-        for p in &self.fwd.params {
-            // The matrix has its low values in the file.
-            if learned(&p.name) || is_low(p) {
-                continue;
-            }
-            let tensors = self.file_tensors(p).0.len();
-            let values = (base.values_at_places(&p.name, tensors)?)
-                .ok_or_else(|| format!("no file holds param `{}`", p.name))?;
-            hash.write(p.name.as_bytes());
-            for v in values {
-                hash.write(&v.to_bits().to_le_bytes());
-            }
-        }
-        Ok(format!("{:016x}", hash.0))
+        want: Option<(&BaseHash, String)>,
+    ) -> Result<BaseHash, String> {
+        // A matrix has its low values in the file.
+        let left_out = |p: &&ParamInfo| !learned(&p.name) && !is_low(p);
+        let of = self.fwd.params.iter().filter(left_out);
+        let of = of.map(|p| (p.name.clone(), self.file_tensors(p).0.len()));
+        base.hash_later(of.collect(), want)
     }
 
     /// Whether the frozen params of `params` are those of the file that the
@@ -251,7 +251,7 @@ impl Trainer {
         let saved = self.not_in(Some(params));
         let held = |p: &str| saved.iter().any(|q| q == p);
         let base = self.base.as_deref().filter(|b| b.exists());
-        let hash = self.base_hash(params, held);
+        let hash = self.base_hash(params, held, None);
         let (Some(base), Ok(hash)) = (base, hash) else {
             return false;
         };
@@ -423,7 +423,7 @@ impl Trainer {
         let step = step.to_string();
         let mut meta = vec![("format", "pt"), (STEP_KEY, step.as_str())];
         meta.extend(vocab.as_deref().map(|v| (VOCAB_KEY, v)));
-        meta.extend(learned.base.as_deref().map(|h| (BASE_KEY, h)));
+        meta.extend((learned.base.as_ref()).and_then(|h| Some((BASE_KEY, &**h.get()?))));
         let scales = self.lora_scales();
         meta.extend(scales.as_deref().map(|s| (SCALE_KEY, s)));
         let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
@@ -469,7 +469,8 @@ impl Trainer {
         })?;
         let mut learned = Params::in_file(st, params).map_err(at)?;
         let names: Vec<String> = learned.names().into_iter().map(String::from).collect();
-        let rest = self.open_rest(base, path, ONLY, hash, |p| names.iter().any(|n| n == p))?;
+        let hash = BaseHash::new(OnceLock::from(hash.to_string()));
+        let rest = self.open_rest(base, path, ONLY, &hash, |p| names.iter().any(|n| n == p))?;
         learned.append(rest);
         learned.base_model = crate::adapter::saved_base(path);
         Ok(learned)
@@ -509,25 +510,25 @@ impl Trainer {
         base: &Path,
         path: &Path,
         only: &str,
-        hash: &str,
+        hash: &BaseHash,
         held: impl Fn(&str) -> bool,
     ) -> Result<Params, String> {
         let at = |e: String| format!("{}: {e}", path.display());
         let mut rest = self.open_from(base)?;
         rest.retain(|name| !held(name));
-        let found = self.base_hash(&mut rest, held).map_err(|e| {
-            at(format!(
-                "{e}: {only}, and the rest comes from {}",
-                base.display()
-            ))
-        })?;
-        if found != hash {
-            return Err(at(format!(
-                "{only}. It was trained on other weights than those in {}. `model ... from` must \
-                 name the model that the run started from",
-                base.display()
-            )));
-        }
+        let other = at(format!(
+            "{only}. It was trained on other weights than those in {}. `model ... from` must \
+             name the model that the run started from",
+            base.display()
+        ));
+        self.base_hash(&mut rest, held, Some((hash, other.clone())))
+            .map_err(|e| match e == other {
+                true => e,
+                false => at(format!(
+                    "{e}: {only}, and the rest comes from {}",
+                    base.display()
+                )),
+            })?;
         Ok(rest)
     }
 }

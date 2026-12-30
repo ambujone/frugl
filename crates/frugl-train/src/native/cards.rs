@@ -550,9 +550,13 @@ impl Store for Fills<'_> {
         self.at = given.end;
     }
 
-    fn put_all(&mut self, read: &ReadRange) -> Result<(), String> {
+    fn put_part(&mut self, range: Range<usize>, read: &ReadRange) -> Result<(), String> {
         for (elems, f) in &mut self.to {
-            f.put_all(&|r| read(elems.start + r.start..elems.start + r.end))?;
+            // A card without any of them has nothing to store.
+            let own = |k: usize| k.clamp(elems.start, elems.end) - elems.start;
+            f.put_part(own(range.start)..own(range.end), &|r| {
+                read(elems.start + r.start..elems.start + r.end)
+            })?;
             self.at = self.at.max(elems.end);
         }
         Ok(())
