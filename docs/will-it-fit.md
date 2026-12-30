@@ -39,7 +39,7 @@ it does not fit, frugl prints what you can change.
 
 On a Mac or without a card leave out `--budget` and frugl takes 3/4 of your memory.
 
-With a release after 0.5.16 `frugl fit` alone shows [the biggest model that your computer can
+`frugl fit` alone shows [the biggest model that your computer can
 teach](check-the-memory.md#frugl-fit).
 
 <a id="it-does-not-fit-do-the-next-line-that-you-have-not-done"></a>

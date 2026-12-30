@@ -102,8 +102,7 @@ step  loss     reward
 ```
 
 At the end a line has the seconds that the steps trained, and the next one those
-that they wrote replies and scored them, so you see what to make shorter. This line
-needs a release after 0.5.16.
+that they wrote replies and scored them, so you see what to make shorter.
 
 Every seed and every computer soon draws other replies, so your rewards will
 differ. Train a few seeds with `--seed` and keep the model with the best val
