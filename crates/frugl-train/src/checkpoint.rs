@@ -2216,6 +2216,62 @@ impl Trainer {
         Ok(held.into())
     }
 
+    /// Writes the LoRA updates of `params`, which must be the program's, as a
+    /// GGUF file that llama.cpp adds to the model in the GGUF file `base` with
+    /// `--lora`. Fails if the program trains anything else.
+    pub fn write_gguf_adapter(
+        &self,
+        params: &mut Params,
+        base: &Path,
+        path: &Path,
+    ) -> Result<(), String> {
+        self.owns(params.held.iter().flat_map(Held::shapes).collect())?;
+        let updates = self.all_updates()?;
+        let lora = |p: usize| updates.iter().any(|u| u.a.param == p || u.b.param == p);
+        let whole = "Add --merge-lora to write the whole model";
+        for (p, info) in self.fwd.params.iter().enumerate() {
+            if !lora(p) && !self.frozen.contains(&info.name) {
+                return Err(format!(
+                    "the program also trains `{}`, and the file has only LoRA. {whole}",
+                    info.name
+                ));
+            }
+        }
+        let params = RefCell::new(params);
+        let read = self.read_of(&params);
+        let mut adapted = Vec::with_capacity(updates.len());
+        for u in &updates {
+            let w = &self.fwd.params[u.w.param];
+            if u.picked || u.turned {
+                return Err(format!(
+                    "frugl writes no LoRA file for `{}`, which holds a matrix for each expert or \
+                     its columns as rows. {whole}",
+                    w.name
+                ));
+            }
+            let values = |part: crate::lora::Part| {
+                let shape = &self.fwd.params[part.param].ty.shape;
+                let shape = &shape[shape.len() - 2..];
+                let n: usize = shape.iter().product();
+                let at = part.index.unwrap_or(0) * n;
+                let x = read(part.param, at..at + n).map_err(|e| io_message(&e))?;
+                Ok::<_, String>((shape[0], x.into_owned()))
+            };
+            let ((rank, a), (_, b)) = (values(u.a)?, values(u.b)?);
+            let (mut names, _) = self.file_tensors(w);
+            adapted.push(crate::hf::Added {
+                name: names.swap_remove(u.w.index.unwrap_or(0)),
+                a,
+                b,
+                rank,
+                scale: u.scale,
+            });
+        }
+        let names: Vec<String> = (self.own_tensors().into_iter()).flat_map(|t| t.0).collect();
+        let depth = crate::hf::layers(names.iter().map(String::as_str));
+        crate::hf::write_adapter(path, base, &adapted, depth)
+    }
+
     /// The program's LoRA updates. Fails if one of them cannot be merged.
     fn all_updates(&self) -> Result<Vec<Update>, String> {
         let updates = crate::lora::updates(&self.fwd)?;

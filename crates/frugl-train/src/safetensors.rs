@@ -303,7 +303,7 @@ fn files_of(map: &[(String, String)]) -> Vec<&str> {
 /// in the order of the index. Each file must be in the directory of the
 /// index, since frugl reads it there and `frugl new --job` copies it to a
 /// place of the same name in another.
-fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn parse_index(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
     let bad = |e: String| format!("bad safetensors index: {e}");
     let index = Json::parse(bytes).map_err(bad)?;
     let Some(Json::Obj(map)) = index.get("weight_map") else {

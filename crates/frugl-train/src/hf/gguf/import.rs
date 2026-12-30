@@ -106,6 +106,21 @@ pub(super) fn into_folder(whole: &Whole, path: &Path, dir: &Path) -> Result<(), 
     })
 }
 
+/// The GGUF file whose weights the program in the folder `dir` reads, or one of
+/// them of a model in several.
+pub fn gguf_in(dir: &Path) -> Option<PathBuf> {
+    let bytes = std::fs::read(dir.join(FILES[0])).ok()?;
+    let map = crate::safetensors::parse_index(&bytes).ok()?;
+    let mut files = map.into_iter().map(|(_, f)| f);
+    Some(dir.join(files.find(|f| f.ends_with(".gguf"))?))
+}
+
+/// The files of the model that the GGUF file `path` is or is a part of, in their
+/// order. llama.cpp takes the first.
+pub fn gguf_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(Whole::open(path)?.parts)
+}
+
 /// Gives the file `own` the name `to` too. Linux allows no second name for a
 /// file of another user, as those of the Ollama service are, nor one on another
 /// disk, so it is a symbolic link then, and a copy where there are none.
