@@ -188,6 +188,7 @@ the same start on the same rows in the same order. A
 [test](../crates/frugl-train/tests/adapters.rs) checks this bit for bit with
 the portable GEMM.
 
+On Ubuntu and Debian [prepare `pip`](train-on-numbers.md#your-own-columns) once.
 Make a new folder with one text for each adapter, `a.txt` to `d.txt`. Then in
 that folder:
 

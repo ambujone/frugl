@@ -6,6 +6,8 @@ smaller code needs no network. There frugl learns the error rates of the chip: 2
 
 ![One run of the chip: a light for each sensor that saw something change, round after round](../../docs/quantum.jpg)
 
+On Ubuntu and Debian [prepare `pip`](../../docs/train-on-numbers.md#your-own-columns) once.
+
 ```sh
 brew install ambujone/tap/frugl
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl

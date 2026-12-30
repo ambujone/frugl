@@ -24,6 +24,7 @@ trains the program at a small size for 8 steps and compares each loss with PyTor
 
 ## Run it
 
+On Ubuntu and Debian [prepare `pip`](https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#your-own-columns) once.
 From the folder that holds `examples`:
 
 ```sh

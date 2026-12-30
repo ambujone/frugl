@@ -140,6 +140,8 @@ largest operators of the United States, hour by hour. Train it on a CPU or give 
 The test uses corrected data and not what was public that morning. The hour of the operators' forecasts
 is not known. With their usual miss taken off they get 2.5% and win on the sum of all 20.
 
+On Ubuntu and Debian [prepare `pip`](https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#your-own-columns) once.
+
 ```sh
 pip install numpy safetensors
 python3 examples/grid/grid.py fetch
@@ -157,6 +159,8 @@ takes places in Africa and the Americas too, where nobody has measured it.
 **2.89% wrong per round against 4.36% of the usual decoder.** You train an AI on Google's own
 measurements of a real chip. For the smaller code your CPU learns the error rates of the chip and gets
 2.88% against 4.01%.
+
+On Ubuntu and Debian [prepare `pip`](https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#your-own-columns) once.
 
 ```sh
 pip install numpy safetensors
