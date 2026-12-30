@@ -300,7 +300,6 @@ const NEEDS: &[(&str, &str)] = &[
     ("check-card.sh", "a graphics card"),
     ("--backend vulkan", "a graphics card"),
     ("tiny.frugl --backend cuda", "an NVIDIA GPU"),
-    ("train moe.frugl --backend cuda", "an NVIDIA GPU"),
     ("node ", "Node"),
     ("ollama run ", "Ollama"),
     ("check-gguf.py", "llama.cpp"),
