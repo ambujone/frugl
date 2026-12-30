@@ -132,7 +132,8 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{
 
 It got 10 of 10 [new questions](cafe/README.md) about the cafe right. This also works for each
 [model that frugl trains from a GGUF file](guide.md#train-a-gguf-file-further). Did you train on the files of
-Hugging Face? Then name the GGUF file of the same model with `--base MODEL.gguf`.
+Hugging Face? Then name the GGUF file of the same model with `--base MODEL.gguf`. frugl
+stops if that file is another model.
 
 ## Compare the file with your adapter
 
