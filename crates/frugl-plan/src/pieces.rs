@@ -260,13 +260,7 @@ impl Cut<'_> {
     /// The graph with the pieces of `step` rows before node `at`.
     fn build(&self, at: usize, step: usize) -> Option<Graph> {
         let g = self.g;
-        let mut out = Graph {
-            params: g.params.clone(),
-            states: g.states.clone(),
-            inputs: g.inputs.clone(),
-            scalars: g.scalars.clone(),
-            ..Graph::default()
-        };
+        let mut out = g.declarations();
         let mut map: Vec<Option<NodeId>> = vec![None; g.nodes.len()];
         let copy = |out: &mut Graph, map: &mut Vec<Option<NodeId>>, i: usize| {
             let n = &g.nodes[i];

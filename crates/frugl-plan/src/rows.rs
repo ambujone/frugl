@@ -309,13 +309,7 @@ impl<'g> Build<'g> {
     fn all(g: &'g Graph, cuts: Vec<Cut<'g>>) -> Option<Graph> {
         let mut build = Build {
             g,
-            out: Graph {
-                params: g.params.clone(),
-                states: g.states.clone(),
-                inputs: g.inputs.clone(),
-                scalars: g.scalars.clone(),
-                ..Graph::default()
-            },
+            out: g.declarations(),
             map: vec![None; g.nodes.len()],
         };
         // The nodes of each cut in one pass, the first node that they may come

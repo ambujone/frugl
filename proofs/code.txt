@@ -80,7 +80,7 @@ crates/frugl-plan/src/inplace.rs spans 2286a960a8cb6c99
 crates/frugl-plan/src/inplace.rs update_in_place f356c59daf2f37cd
 crates/frugl-plan/src/inplace.rs writer fb908072f12cb1dd
 crates/frugl-plan/src/pieces.rs back 0fecb444791d7150
-crates/frugl-plan/src/pieces.rs build 56bc086104ae2564
+crates/frugl-plan/src/pieces.rs build bd3eb5a220a43a21
 crates/frugl-plan/src/pieces.rs by_row 2a7240e4f400be5f
 crates/frugl-plan/src/pieces.rs free 7f6e3aa3ec74f9c1
 crates/frugl-plan/src/pieces.rs is_cut 2e45eed2ac7b2086
