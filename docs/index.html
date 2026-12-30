@@ -711,8 +711,8 @@ $env:Path = "$PWD;$env:Path"</pre><button type="button" data-copy="cmd-windows" 
 <div class="code"><pre id="cmd-train" tabindex="0" aria-labelledby="get-train">frugl train examples/tiny/tiny.frugl --save tiny.bin
 frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><button type="button" data-copy="cmd-train" aria-label="Copy the training commands">Copy</button></div>
 <p id="copy-note" class="sr-only" role="status" aria-live="polite"></p>
-<p>The README also shows how to chat with a small model, teach it to talk like a pirate and check whether a 1B model fits your memory.</p>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Try it in 5 minutes</a>
+<p>Then teach a small model to talk like a pirate and run it in Ollama.</p>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/blob/main/docs/pirate.md">Try it in 5 minutes</a>
   <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">Read the guide</a>
   <a class="button" href="https://github.com/ambujone/frugl/blob/main/docs/memory-planning.md">How the planner works</a></p>
 </section>
@@ -722,7 +722,7 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "</pre><but
 <p class="sub">Two commands download the pirate and start a chat on your own computer.</p>
 <div class="code"><pre id="cmd-talk" tabindex="0" aria-labelledby="talk-title">brew install ambujone/tap/frugl
 frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" data-copy="cmd-talk" aria-label="Copy the commands that start a chat">Copy</button></div>
-<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl#try-it-in-5-minutes">Teach one to talk like you</a>
+<p class="cta"><a class="button primary" href="https://github.com/ambujone/frugl/blob/main/docs/fine-tune-on-your-chats.md">Teach one to talk like you</a>
   <a class="button" href="https://github.com/ambujone/frugl">Star on GitHub</a></p>
 </section>
 
@@ -730,7 +730,7 @@ frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</pre><button type="button" 
 <h2 id="teams-title">For teams</h2>
 <p class="sub">Get a small model for one of your team's tasks on hardware you own. Your data stays on your machines.</p>
 <p><b>It works on an air-gapped computer.</b> You train, test and use your AI with no network at all. That fits work where data may not leave the building, as in defence, banks and hospitals.
-  <a href="https://github.com/ambujone/frugl#train-on-an-air-gapped-computer">See the steps</a></p>
+  <a href="https://github.com/ambujone/frugl/blob/main/docs/air-gapped.md">See the steps</a></p>
 <p>Your own checker scores the answers, such as a test suite. You get the scores before and after training and a model that runs on your own machine. frugl trains text models. It has taught one with 27 billion parameters on a single NVIDIA GPU with 24 GB.</p>
 <p>In a test with a made-up shop and public chats, a small model learned the rules of a support desk. It got 314 of 400 steps fully right and the best prompt got 190. <a href="business.html">Read the support desk case</a>.</p>
 <p>Early pilots are free. There are 3 slots in January. I help set up your checker and guide the training run. In return I ask for a feedback call and a short case study that you approve before anything is published.</p>

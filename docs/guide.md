@@ -228,7 +228,7 @@ says when frugl goes online and how to turn that off.
 
 ## The quick start in detail
 
-The [README](../README.md#try-it-in-5-minutes) teaches SmolLM2-135M-Instruct
+The [quick start](pirate.md) teaches SmolLM2-135M-Instruct
 to talk like a pirate and runs it in Ollama. This section has what it leaves
 out.
 
@@ -2743,7 +2743,7 @@ table that guesses each letter from the one before it.
 
 The pirate learns a style and 100 steps are enough for that. Facts need more. These
 runs taught 100 invented facts about an island to SmolLM2-135M-Instruct, the model of
-the [quick start](../README.md#try-it-in-5-minutes). The 20 test questions use other
+the [quick start](pirate.md). The 20 test questions use other
 words than the training does:
 
 | What it learned from | Steps | Island questions right | Everyday questions right |
