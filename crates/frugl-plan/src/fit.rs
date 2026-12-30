@@ -387,8 +387,9 @@ impl Fit {
         (l.persistent_bytes.saturating_add(work)).saturating_add(self.outside)
     }
 
-    /// The bytes of the params that the GPU holds. The computer has them in its
-    /// memory from their load until the first step, next to what waits there.
+    /// The bytes of the params that the GPU holds. A run on several GPUs, or one
+    /// in which nothing waits in host memory, has them in the computer's memory
+    /// from their load until the first step.
     pub fn loaded_bytes(&self) -> u64 {
         let p = &self.program;
         let held = p.persistent.iter().filter(|b| !p.host.contains(b));
@@ -1152,6 +1153,11 @@ impl<'a> Planner<'a> {
             Some(Err(FitError::TooBig { best, .. })) => Err(*best),
             Some(Err(e)) => return Err(e),
         };
+        if let (Ok(f), Some(most)) = (&fit, self.host_memory)
+            && f.hosted.is_some()
+        {
+            fit = Ok(f.clone().within_host(most)?);
+        }
         let (Ok(f) | Err(f)) = &mut fit;
         let values = f.hosted.as_ref().map_or(0, |h| h.values);
         if values > most_values {
