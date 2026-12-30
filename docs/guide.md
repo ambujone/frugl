@@ -95,9 +95,10 @@ commands in the folder that [holds `examples`](install.md#get-the-examples).
 - <a id="serving"></a>[Serving](serve.md#serving)
 - <a id="the-responses-api"></a>[The Responses API](serve.md#the-responses-api)
 - <a id="long-texts"></a>[Long texts](serve.md#long-texts)
-- <a id="pictures"></a><a id="with-open-webui-opencode-and-langchain"></a>[Pictures](serve.md#pictures)
-- <a id="with-open-webui-and-langchain"></a>[With Open WebUI and LangChain](serve.md#with-open-webui-and-langchain)
-- <a id="with-litellm"></a>[With LiteLLM](serve.md#with-litellm)
+- <a id="pictures"></a>[Pictures](serve.md#pictures)
+- <a id="the-server-in-detail"></a>[The server in detail](serve-in-detail.md#the-server-in-detail)
+- <a id="with-open-webui-and-langchain"></a><a id="with-open-webui-opencode-and-langchain"></a>[With Open WebUI and LangChain](connect-your-tools.md#with-open-webui)
+- <a id="with-litellm"></a>[With LiteLLM](connect-your-tools.md#with-litellm)
 
 [**Take your model to Ollama, llama.cpp or PyTorch**](export.md)
 

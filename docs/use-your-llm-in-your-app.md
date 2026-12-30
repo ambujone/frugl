@@ -73,7 +73,8 @@ as those in your file, up to 1,024 tokens. For more give `--context 2048` to `fr
 <a id="any-other-app"></a>
 ## More
 
-[Serving](serve.md) has tools, streams, pictures and the settings for Open WebUI, LangChain and LiteLLM. See also
+[Serve a model](serve.md) has tools, streams and pictures. [Connect your tools](connect-your-tools.md) has the settings
+for Open WebUI, LangChain and LiteLLM. See also
 [coding agents](coding-agents.md) and [Anthropic's SDK](claude-code.md#apps-with-anthropics-sdk).
 
 <sub>The $9,000 is for [these receipts](https://ambujone.github.io/frugl/receipts.html) at the price of December 20, 2026.</sub>
