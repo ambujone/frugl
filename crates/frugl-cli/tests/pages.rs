@@ -324,7 +324,6 @@ const NEEDS: &[(&str, &str)] = &[
     ("model.pt2", "your own data"),
     ("mine.frugl", "your own data"),
     ("my-ai/chat.frugl", "the weights of a model"),
-    ("gguf-models/models.py", "a download"),
     ("frugl check my-model.gguf", "your own data"),
     ("my-adapter ", "your own data"),
     ("weights-*", "the weights of a model"),

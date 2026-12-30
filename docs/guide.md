@@ -3925,13 +3925,6 @@ frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-ai/chat.frugl
 
 To use less memory, give `--weights q4`. For your own mix, change the line `store` of the program.
 
-`bench/gguf-models/models.py` tries the files of the most downloaded models on Hugging Face and prints
-yes or no for each. It reads only the headers:
-
-```
-python3 bench/gguf-models/models.py target/release/frugl models
-```
-
 ### Compare a GGUF file with your adapter
 
 Merged your adapter with another tool? See how much of it is in the GGUF file, tensor by tensor:
