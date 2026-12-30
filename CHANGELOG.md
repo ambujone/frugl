@@ -9,6 +9,7 @@ User-visible changes in each release. A pull request that changes what users see
 - Turn Dutch recordings into text on your computer with one program that you can read: [examples/speech](examples/speech/README.md) wrote the same text as TinyASR's own program for 100 of 100 recordings.
 - Stop a long `frugl predict -o FILE` and keep the answers that are done: each row is in the file as soon as it has its answer. An older FILE is emptied at the first answer.
 - Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.
+- Read the output of a run as soon as `frugl status` says that it is done: the commands for what to do next are always in it now.
 
 ## 0.5.17 (2026-12-30)
 

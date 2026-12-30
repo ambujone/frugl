@@ -788,7 +788,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         };
         let first = past.or(on.map(|on| format!("go on: {on}")));
         let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
-        status::done(Some(&again));
         say!("{again}");
         if let (Some(seal), Some(c)) = (&seal, &compute) {
             // A run that ended early has no score.
@@ -809,6 +808,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             } + &seal::rounding(args, chosen);
             say!("{}", seal.result(src, c, &backend, val)?);
         }
+        // Who waits for the end in `frugl status` then reads the output.
+        status::done(Some(&again));
         // Last, so that a sealed run keeps its result.
         put.transpose().map(|_| ())
     })
