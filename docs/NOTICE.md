@@ -134,7 +134,7 @@ not part of the `frugl` binary.
 `docs/jobs` in the repository has test cases from five datasets. Apart from the
 example requests above they are not part of the `frugl` binary. Two are under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and each page names
-its source: [CORD](https://github.com/clovaai/cord) in `receipt.json` and
+its source: [CORD](https://github.com/clovaai/cord) in the `receipt` files and
 [MASSIVE](https://github.com/alexa/massive) with the text of
 [SLURP](https://github.com/pswietojanski/slurp) in `assistant.json`. The
 licenses of the other three follow.
