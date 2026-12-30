@@ -273,9 +273,20 @@ pub struct Fit {
     pub base_flops: u64,
     /// Planned bytes of the step planned without a budget.
     pub base_bytes: u64,
+    /// The programs that [`Stages::check`] compares `program` with, until it
+    /// did.
+    stages: Option<Stages>,
 }
 
 impl Fit {
+    /// This plan, checked. A search tries many and checks the one it takes.
+    fn checked(mut self) -> Result<Fit, FitError> {
+        if let Some(stages) = self.stages.take() {
+            stages.check(&self.program, &self.plan, self.target)?;
+        }
+        Ok(self)
+    }
+
     /// Whether this plan recomputes a short stretch at a time or keeps values
     /// for the backward pass in host memory, as only a step does that fits in no
     /// other way.
@@ -296,12 +307,19 @@ impl Fit {
 
     /// This plan with the frozen weights `names` in host memory, where the
     /// other models of the run take `others` bytes of working memory.
-    fn waiting(mut self, names: &[String], others: u64) -> Result<Fit, FitError> {
+    fn waiting(self, names: &[String], others: u64) -> Result<Fit, FitError> {
+        let from = self.program.clone();
+        let fit = self.try_waiting(names, others);
+        check(&fit.program, &fit.plan, &from, fit.target)?;
+        Ok(fit)
+    }
+
+    /// As [`Fit::waiting`], not checked.
+    fn try_waiting(mut self, names: &[String], others: u64) -> Fit {
         let before = self.total_bytes();
         self.others = others;
-        self.plan = after(&mut self.program, self.target, |p| {
-            host::wait_on_host(p, names)
-        })?;
+        host::wait_on_host(&mut self.program, names);
+        self.plan = plan_for(&self.program, self.target);
         let saved = before.saturating_sub(self.total_bytes());
         for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
             .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
@@ -309,7 +327,7 @@ impl Fit {
             *bytes -= saved;
         }
         self.hosted = Some(Hosted::of(&self.program));
-        Ok(self)
+        self
     }
 
     /// This plan with its copies from host memory moved up, within `budget`,
@@ -738,7 +756,7 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
     };
     let mut fit = make(g, &known, store, like.target)?;
     (fit.pieces, fit.rows) = (cut, cut_rows);
-    Ok(fit)
+    fit.checked()
 }
 
 /// The ways to cut the forward pass of `g` into stretches (see [`stops`]).
@@ -1248,10 +1266,16 @@ impl<'a> Planner<'a> {
         if all.is_empty() {
             return Ok(Err(best));
         }
-        let every = best.clone().waiting(&all, self.others_waiting)?;
+        // Each try is a copy of the plan. They have no use for its graph.
+        let mut best = best;
+        let graph = std::mem::take(&mut best.graph);
+        let waiting = |names: &[String]| best.clone().try_waiting(names, self.others_waiting);
+        let every = waiting(&all);
         if every.total_bytes() > budget {
             let small = every.total_bytes() < best.total_bytes();
-            return Ok(Err(if small { every } else { best }));
+            let mut fit = if small { every } else { best };
+            fit.graph = graph;
+            return Ok(Err(fit));
         }
         // Bring back each state and then each weight that the budget has room
         // for, the one that costs the most copying for what it frees first.
@@ -1267,8 +1291,7 @@ impl<'a> Planner<'a> {
         let mut few = 0;
         while few < states.len() {
             let n = (few + states.len()) / 2;
-            let some = [&names, &states[..n]].concat();
-            let with = best.clone().waiting(&some, self.others_waiting)?;
+            let with = waiting(&[&names, &states[..n]].concat());
             if with.total_bytes() <= budget {
                 states.truncate(n);
                 fit = with;
@@ -1276,17 +1299,31 @@ impl<'a> Planner<'a> {
                 few = n + 1;
             }
         }
-        let weights = names.len();
+        let mut left = names.len();
         names.append(&mut states);
-        for i in (0..weights).rev() {
-            let name = names.remove(i);
-            let with = best.clone().waiting(&names, self.others_waiting)?;
-            if with.total_bytes() <= budget {
-                fit = with;
-            } else {
-                names.insert(i, name);
+        // Most tries end as the one before did. So the next ones run at the
+        // same time, each as if all before it end so too.
+        let mut fits = true;
+        while left > 0 {
+            let without = |n: usize| match fits {
+                true => [&names[..left - n], &names[left..]].concat(),
+                false => [&names[..left - n], &names[left - n + 1..]].concat(),
+            };
+            let tries: Vec<Vec<String>> = (1..=threads().min(left)).map(without).collect();
+            let made = each(&tries, |names| waiting(names));
+            for (some, with) in tries.into_iter().zip(made) {
+                left -= 1;
+                let as_before = fits;
+                fits = with.total_bytes() <= budget;
+                if fits {
+                    (names, fit) = (some, with);
+                }
+                if fits != as_before {
+                    break;
+                }
             }
         }
+        check(&fit.program, &fit.plan, &best.program, self.target)?;
         // What the weights free beyond the budget may save recomputation.
         let room = budget + best.total_bytes().saturating_sub(fit.total_bytes());
         if let Ok(less) = self.search(Some(room), allow)? {
@@ -1295,6 +1332,7 @@ impl<'a> Planner<'a> {
                 return Ok(Ok(less.started_early(budget)?));
             }
         }
+        fit.graph = graph;
         Ok(Ok(fit.started_early(budget)?))
     }
 
@@ -1664,9 +1702,12 @@ impl<'a> Planner<'a> {
             self.updates[s.int8 as usize] = fit.update_bytes();
         }
         let least = self.made.as_ref().and_then(|m| self.total(m.0, m.1));
+        let mut old = Some((k, s, fit));
         if least.is_none_or(|least| b <= least) {
-            self.made = Some((k, s, fit));
+            std::mem::swap(&mut self.made, &mut old);
         }
+        // To free a large plan takes a while, and nothing waits for that.
+        let _ = std::thread::Builder::new().spawn(move || drop(old));
         b
     }
 
@@ -1865,7 +1906,7 @@ impl<'a> Planner<'a> {
         };
         self.finish(&mut fit, k, s)?;
         self.made = None;
-        Ok(fit)
+        fit.checked()
     }
 
     /// The first plan stored as `s` that fits `budget`.
@@ -2142,7 +2183,7 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
         }
         false => (graph, None),
     };
-    let (program, in_place, plan) = prepare(&graph, target)?;
+    let (program, in_place, plan, stages) = prepare_unchecked(&graph, target)?;
     Ok(Fit {
         recomputed,
         flops: flops(&graph),
@@ -2161,7 +2202,29 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
         hosted: None,
         base_flops: 0,
         base_bytes: 0,
+        stages,
     })
+}
+
+/// The programs that a scheduled step went through, for the check of the last
+/// one.
+#[derive(Clone, Debug)]
+struct Stages {
+    scheduled: KernelProgram,
+    /// With its kernels together, if one moved.
+    gathered: Option<KernelProgram>,
+    /// The program before its updates moved in place.
+    from: KernelProgram,
+}
+
+impl Stages {
+    /// Checks `p` and its plan.
+    fn check(&self, p: &KernelProgram, plan: &Plan, target: Target) -> Result<(), FitError> {
+        if let Some(gathered) = &self.gathered {
+            verify_order(gathered, &self.scheduled).map_err(|e| FitError::Internal(e.0))?;
+        }
+        check(p, plan, &self.from, target)
+    }
 }
 
 /// Schedules `g` for `target`, moves its updates in place, plans its memory
@@ -2173,34 +2236,47 @@ fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitEr
 /// computes each attention in one kernel ([`fuse_attention`]), without memory
 /// for its scores.
 pub fn prepare(g: &Graph, target: Target) -> Result<(KernelProgram, InPlace, Plan), FitError> {
-    let (mut p, in_place, mut plan) = prepare_by(g, target, gather, update_in_place)?;
-    if target.cuda() && fuse_attention(&mut p) {
-        plan = plan_for(&p, target);
-        verify(&p, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    let (p, in_place, plan, stages) = prepare_unchecked(g, target)?;
+    if let Some(stages) = stages {
+        stages.check(&p, &plan, target)?;
     }
     Ok((p, in_place, plan))
 }
 
-/// [`prepare`] with the two passes that it runs, so that a test can give it
-/// wrong ones.
+/// A program, its updates in place, its plan and what is left to check it with.
+type Unchecked = (KernelProgram, InPlace, Plan, Option<Stages>);
+
+/// As [`prepare`], with what the caller has to check.
+fn prepare_unchecked(g: &Graph, target: Target) -> Result<Unchecked, FitError> {
+    let (p, in_place, plan, stages) = prepare_by(g, target, gather, update_in_place)?;
+    let mut fused = p.clone();
+    if !target.cuda() || !fuse_attention(&mut fused) {
+        return Ok((p, in_place, plan, Some(stages)));
+    }
+    stages.check(&p, &plan, target)?;
+    let plan = plan_for(&fused, target);
+    verify(&fused, &plan.layout).map_err(|e| FitError::Internal(e.0))?;
+    Ok((fused, in_place, plan, None))
+}
+
+/// [`prepare_unchecked`] with the two passes that it runs, so that a test can
+/// give it wrong ones.
 fn prepare_by(
     g: &Graph,
     target: Target,
     gather: impl Fn(&mut KernelProgram) -> bool + Sync,
     in_place: impl Fn(&mut KernelProgram) -> InPlace + Sync,
-) -> Result<(KernelProgram, InPlace, Plan), FitError> {
+) -> Result<(KernelProgram, InPlace, Plan, Stages), FitError> {
     let program = schedule_for(g, target).map_err(|e| FitError::Schedule(e.0))?;
-    // The program with its kernels together or in parts, and that before its
-    // updates moved in place. `None` if neither changes a kernel.
+    // The program with its kernels together or in parts, that before it was
+    // cut in parts if a kernel moved and that before its updates moved in
+    // place. `None` if neither changes a kernel.
     let way = |&(together, parts): &(bool, bool)| {
         let mut from = program.clone();
-        let moved = together && gather(&mut from);
-        if moved {
-            verify_order(&from, &program).map_err(|e| FitError::Internal(e.0))?;
-        }
-        let changed = parts && split(&mut from, g) || moved;
+        let gathered = (together && gather(&mut from)).then(|| from.clone());
+        let changed = parts && split(&mut from, g) || gathered.is_some();
         if !changed && (together || parts) {
-            return Ok(None);
+            return None;
         }
         let mut p = from.clone();
         let in_place = in_place(&mut p);
@@ -2210,7 +2286,7 @@ fn prepare_by(
             in_place,
             layout: None,
         };
-        Ok(Some((way, from)))
+        Some((way, gathered, from))
     };
     // The first two always run, so they do at the same time.
     let ways = [(false, false), (true, true), (false, true), (true, false)];
@@ -2218,26 +2294,30 @@ fn prepare_by(
     let mut first = each(first, way).into_iter();
     let mut plain = first
         .next()
-        .expect("one of each")?
+        .expect("one of each")
         .expect("it always is one");
     let mut better = None;
     let rest = rest.iter().filter(|_| target.cuda()).map(way);
     for new in first.chain(rest) {
-        if let Some(mut new) = new?
+        if let Some(mut new) = new
             && new.0.no_larger(&mut plain.0)
         {
             better = Some(new);
             break;
         }
     }
-    let (best, from) = better.unwrap_or(plain);
+    let (best, gathered, from) = better.unwrap_or(plain);
     let layout = || best.buffers.layout(&best.program);
     let plan = Plan {
         layout: best.layout.unwrap_or_else(layout),
         liveness: best.buffers.liveness,
     };
-    check(&best.program, &plan, &from, target)?;
-    Ok((best.program, best.in_place, plan))
+    let stages = Stages {
+        scheduled: program,
+        gathered,
+        from,
+    };
+    Ok((best.program, best.in_place, plan, stages))
 }
 
 /// A program that may run, with its updates in place.
@@ -2316,11 +2396,10 @@ fn started_early(
     // than what is live.
     for lead in [8.0, 4.0, 2.0, 1.0] {
         let late = (most as f64 * (1.0 - 0.02 / lead)) as u64;
-        let mut early = p.clone();
-        let plan = after(&mut early, target, |p| {
-            *p = host::land_late(&host::start_early(p, most, lead), late);
-        })?;
+        let early = host::land_late(&host::start_early(&p, most, lead), late);
+        let plan = plan_for(&early, target);
         if plan.layout.transient_bytes <= most {
+            check(&early, &plan, &p, target)?;
             return Ok((early, plan));
         }
     }
@@ -2380,12 +2459,19 @@ mod tests {
             wrong(p);
             true
         };
-        refused(prepare_by(&g, Target::Cuda, gathered, update_in_place).map(|_| ()));
+        let prepared =
+            |target,
+             gather: &(dyn Fn(&mut KernelProgram) -> bool + Sync),
+             in_place: &(dyn Fn(&mut KernelProgram) -> InPlace + Sync)| {
+                let (p, _, plan, stages) = prepare_by(&g, target, gather, in_place)?;
+                stages.check(&p, &plan, target)
+            };
+        refused(prepared(Target::Cuda, &gathered, &update_in_place));
         let in_place = |p: &mut KernelProgram| {
             wrong(p);
             update_in_place(p)
         };
-        refused(prepare_by(&g, Target::Cpu, gather, in_place).map(|_| ()));
+        refused(prepared(Target::Cpu, &gather, &in_place));
         let (mut p, ..) = prepare(&g, Target::Cuda).unwrap();
         refused(after(&mut p, Target::Cuda, wrong).map(|_| ()));
     }
