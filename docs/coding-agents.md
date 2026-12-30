@@ -84,6 +84,19 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=none python app.py
 In smolagents write `OpenAIServerModel("any", api_base="http://127.0.0.1:8080/v1", api_key="none")` and in Vercel's
 AI SDK `createOpenAICompatible({ name: "frugl", baseURL: "http://127.0.0.1:8080/v1" })("any")`.
 
+## Let your agent teach an AI for you
+
+**One line and your agent trains, tests and shows you the wrong answers.** This adds the [frugl
+skill](skills/frugl/SKILL.md) to Claude Code, Codex, Cursor or another coding agent. It needs Node.js:
+
+```
+npx skills add ambujone/frugl
+```
+
+Then put your questions and answers in a file and ask: "Teach a small open model to answer the questions
+in questions.csv." The training sends your data nowhere. The company behind your agent gets what the
+agent reads.
+
 ## What your agent gets
 
 - **Every tool call names a tool that your agent has**, with the names, types, choices and lengths of its

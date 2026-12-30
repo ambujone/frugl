@@ -6,7 +6,7 @@ body:
     attributes:
       value: >
         Issues are public. Leave out private data. I may add your project to
-        the list in the README with the name and link you give here.
+        the list in examples/README.md with the name and link you give here.
   - type: input
     id: name
     attributes:

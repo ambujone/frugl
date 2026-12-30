@@ -207,7 +207,12 @@ tested.
 [promptjit](https://ambujone.github.io/promptjit/) lets the small model answer
 when it is sure and the prices add up. All other receipts go to the large one. In
 a live run on December 20, 2026 the two got 167 of the 187 right and the bill was
-$0.76 and not $1.68, both calculated at list price.
+$0.76 and not $1.68, both calculated at list price. See it on sample calls and then on your own with
+`promptjit check calls.jsonl`:
+
+```sh
+brew install ambujone/tap/promptjit && promptjit check --sample
+```
 
 - The small model answered 124 itself and 7 of those were wrong. The bill has 11
   of its answers that Claude Opus checked.

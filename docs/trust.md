@@ -148,3 +148,7 @@ frugl is pre-alpha with one author. This page says what you can rely on:
 
 Wrong numbers and a plan that uses more memory than it says are bugs. Please
 [report them](https://github.com/ambujone/frugl/issues).
+
+Do you build a compiler too? [Loss Zero, Wrong
+Model](https://www.alphaxiv.org/abs/2612.loss-zero-wrong-model) gives you five steps to find the bugs that
+your tests miss, with [77 bugs to try them on](https://github.com/ambujone/compiler-bug-checks).
