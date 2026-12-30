@@ -43,7 +43,7 @@ again](https://ambujone.github.io/frugl/what-can-you-train.html).</sub>
 Values that are never needed at the same time share one place. Some are dropped and
 computed again when they are needed, which gives the same bits on a processor. If you allow it
 with a line in your program, frugl also stores the notes of the optimizer in 8 bits. See
-it work on GPT-2, where the plan falls from 6.28 to 3.08 GiB with the same bits:
+it work on GPT-2, where the plan falls from 6.28 to 2.96 GiB with the same bits:
 
 ```
 frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.1GiB

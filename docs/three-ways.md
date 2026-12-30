@@ -69,9 +69,9 @@ training step that fits these cards. No card has run one yet:
 
 | Card | Model | Tokens in a row | Planned |
 | --- | --- | --- | --- |
-| 16 GB | Nemotron-3-Nano-4B | 1,024 | 11.36 GiB |
-| 24 GB | Cascade 3 | 2,048 | 22.31 GiB |
-| 128 GB | Cascade 3 | 1,024 | 25.73 GiB, with nothing recomputed |
+| 16 GB | Nemotron-3-Nano-4B | 1,024 | 8.09 GiB |
+| 24 GB | Cascade 3 | 2,048 | 22.25 GiB |
+| 128 GB | Cascade 3 | 1,024 | 22.06 GiB, with nothing recomputed |
 
 ```sh
 sed 's/T = 32768/T = 2048/' examples/nemotron/cascade-3.frugl > cascade-lora.frugl

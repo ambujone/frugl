@@ -156,8 +156,7 @@ the places to cut where they take the fewest bytes. So the backward pass holds
 the values of one sublayer at once, however many a layer has. This also works
 for a model without a loop over its layers. A LoRA step of
 [Dory 2.0](run-gemma-llama-and-more.md#dory-20) (created 2026-12-20), whose layers have up to 24
-sublayers each, so plans 8,192 tokens in 13.83 GiB on the GPU with q4 weights,
-while 1.12 GiB of them [wait in host memory](#frozen-weights-in-host-memory).
+sublayers each, so plans 8,192 tokens in 12.94 GiB on the GPU with q4 weights.
 `frugl plan` says `every op a short stretch at a time in layers 0-3` where it
 does that.
 
@@ -199,7 +198,7 @@ and `allow` items for them are ignored with a note. Tests check that a
 lowered step gives the same bits in the interpreter and in C with the
 portable GEMM, and that the tiny model trained for 200 steps with bf16
 activations ends within 1% of the f32 training and validation losses. With
-the C backend and `--budget 900KiB`, the loss at step 200 is 2.4400 against
+the C backend and `--budget 700KiB`, the loss at step 200 is 2.4416 against
 2.4419 in f32.
 
 ## int8 optimizer state
@@ -235,16 +234,16 @@ validation losses.
 
 ## Frozen weights in host memory
 
-A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.22 GiB with q4 weights and
-`--budget 6.5GiB`:
+A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 5.96 GiB with q4 weights and
+`--budget 6GiB`:
 
 ```
 frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
-frugl plan lora.frugl --backend cuda --budget 6.5GiB
+frugl plan lora.frugl --backend cuda --budget 6GiB
 ...
-frozen weights in host memory: 667.69 MiB of wte, lm_head
-  338.34 MiB copied to the GPU per step. At 12 GB/s that takes 30 ms and the GPU waits for 0.4 ms of it
-on a CUDA GPU 6.72 GiB in all, with 56.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+frozen weights in host memory: 333.84 MiB of wte
+  4.50 MiB copied to the GPU per step. At 12 GB/s that takes 0 ms and the GPU waits for 0.4 ms of it
+on a CUDA GPU 6.46 GiB in all, with 19.88 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 ```
 
 On an NVIDIA GPU, the frozen weights of a LoRA can wait in the memory of the
@@ -263,7 +262,7 @@ The planner does this by itself when no plan with all weights on the GPU
 fits the budget. It starts with all of them in host memory and brings back
 each one that the budget has room for. The last to come back are those that
 free the most for each byte copied. What stays free goes to less
-recomputation. With `--batch 1` the same LoRA plans 5.49 GiB in all with
+recomputation. With `--batch 1` the same LoRA plans 5.47 GiB in all with
 `--budget 5GiB`.
 
 Weights stored in f16, bf16, q8 or q4 can wait. Tests check that the step
@@ -301,7 +300,7 @@ with 8 of its 32 experts on the GPU as with all of them.
 
 frugl plans a step that trains all 4.1 billion weights of
 NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20) with AdamW and its sums in 8
-bits in 14.47 GiB. On a Tesla T4 it took 14.1 GiB
+bits in 14.49 GiB. On a Tesla T4 it took 14.1 GiB
 and a step 12.9 seconds, 2.09 times a LoRA step.
 [Download it and set 2 loops](run-gemma-llama-and-more.md#dory-20) first:
 
@@ -309,9 +308,9 @@ and a step 12.9 seconds, 2.09 times a LoRA step.
 frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
 frugl plan full.frugl --backend cuda --budget 14GiB
 ...
-optimizer states and gradients in host memory: 19.98 GiB beside 0 B of frozen weights
-  19.99 GiB copied to the GPU and 19.98 GiB back per step. At 12 GB/s that takes 1789 ms and the GPU waits for 566.1 ms of it
-on a CUDA GPU 14.47 GiB in all, with 40.00 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+optimizer states and gradients in host memory: 17.92 GiB beside 0 B of frozen weights
+  17.93 GiB copied to the GPU and 17.92 GiB back per step. At 12 GB/s that takes 1604 ms and the GPU waits for 190.6 ms of it
+on a CUDA GPU 14.49 GiB in all, with 39.97 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
 ```
 
 Each param is updated as soon as its last gradient is there. The optimizer
@@ -479,7 +478,7 @@ With `allow store int8 for optimizer;` the state takes 241 MiB instead of
 work: at batch 4x64 the step does little work per param and the int8
 update reads each state value several times. The smallest plan is 900 MiB,
 which also recomputes every op in layers 0-11. A 1 GiB budget fits in
-1018 MiB.
+1013.75 MiB.
 
 ## Measured against PyTorch
 

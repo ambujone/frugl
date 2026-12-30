@@ -35,7 +35,7 @@ frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1
 frugl plan qwen4.frugl --backend cuda --devices 2 --budget 13.5GiB
 ```
 
-Qwen4 with 35 billion parameters plans 13.86 GiB on each of two cards with 16 GB. A budget of 13.5 GiB
+Qwen4 with 35 billion parameters plans 13.88 GiB on each of two cards with 16 GB. A budget of 13.5 GiB
 leaves room for CUDA on such a card. The computer holds 37.12 GiB of the weights for that. If yours has less
 than 49.50 GiB of memory, frugl puts half of the layers on each card, with 14 GiB on the fuller one. For cards of 24 GB write `--budget 21GiB`.
 
