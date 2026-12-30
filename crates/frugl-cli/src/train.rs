@@ -994,10 +994,12 @@ fn too_large(planned: u64, memory: u64) -> Option<String> {
 fn too_much_waits(waits: u64, weights: u64, devices: usize, memory: u64) -> Option<String> {
     let [waits, weights] = [waits, weights].map(|b| b * devices as u64);
     let fewer = match devices {
+        // No size helps if the weights for the GPU alone have no room.
+        1 if weights >= memory => String::new(),
         // What the system and the run itself take stays free.
         1 => format!(
             ", or --host-memory {}MiB, which reads what has no room from the disk",
-            (memory / 4 * 3) >> 20
+            ((memory - weights) / 4 * 3) >> 20
         ),
         _ => ", or --devices 1 for the memory of one GPU".into(),
     };
@@ -3301,9 +3303,12 @@ train m {
             too_much_waits(20 * gib, 8 * gib, 1, 24 * gib).unwrap(),
             "the step does not fit: it keeps 20.00 GiB in the computer's memory, next to 8.00 GiB \
              of weights until the GPU has them, and the computer has 24.00 GiB. Write a larger \
-             --budget, which keeps more on the GPU, or --host-memory 18432MiB, which reads what \
+             --budget, which keeps more on the GPU, or --host-memory 12288MiB, which reads what \
              has no room from the disk"
         );
+        assert_eq!(too_much_waits(12 * gib, 8 * gib, 1, 24 * gib), None);
+        let none = too_much_waits(gib, 24 * gib, 1, 24 * gib).unwrap();
+        assert!(none.ends_with("which keeps more on the GPU"), "{none}");
         let two = too_much_waits(20 * gib, 8 * gib, 2, 30 * gib).unwrap();
         assert!(two.contains("keeps 40.00 GiB"), "{two}");
         assert!(two.contains("next to 16.00 GiB of weights"), "{two}");
