@@ -12,6 +12,16 @@ process, such as the training data or the program itself.
 
 ## Budgets
 
+frugl refuses a training step that needs too much memory and names the
+line that makes it fit:
+
+<picture>
+  <source media="(max-width: 600px)" srcset="../assets/frugl-demo-phone.svg">
+  <img src="../assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 380 MiB, 9 MiB over, and names the allow line that makes it fit. With that line it plans 372 MiB instead of 891 MiB. After a short fine-tune on 207 pirate chats, the model answers 'How do I save money?' with 'Save a few pounds a week, matey, and you'll be rich in no time.'">
+</picture>
+
+*A recording with training and compiling sped up. The question was picked from 10. ([What it shows](guide.md#the-recording-in-the-readme).)*
+
 You can give a training step a memory budget. A train block sets it with a
 line such as `budget 64 MiB;`, and `frugl plan`, `frugl build` and
 `frugl train` take `--budget SIZE` to override it.
@@ -472,6 +482,11 @@ which also recomputes every op in layers 0-11. A 1 GiB budget fits in
 1018 MiB.
 
 ## Measured against PyTorch
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/pytorch-memory-dark.svg">
+  <img src="../assets/pytorch-memory-light.svg" width="830" alt="Peak memory to train GPT-2 124M: frugl 3.13 GiB, PyTorch tuned by hand 3.82 GiB.">
+</picture>
 
 These runs check the plans against real processes and against PyTorch tuned by
 hand. Each trains GPT-2 124M with AdamW at batch 16x256 for 5 steps, in f32 on
