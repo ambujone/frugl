@@ -69,7 +69,7 @@ projection gives `f32[8,16,96]`: q, k and v side by side.
 ## 2. The forward graph: `frugl lower`
 
 ```
-./target/release/frugl lower examples/tiny/tiny.frugl
+frugl lower examples/tiny/tiny.frugl
 ...
 %30 = add(%28, %29) : f32[8,16,32] loc("fwd/forward/l0/layernorm", layer=0, span=0:1463..1493)
 %31 = param(qkv_w) : f32[2,96,32] loc("fwd", span=0:586..591)
@@ -105,7 +105,7 @@ and [text.rs](../crates/frugl-ir/src/text.rs) defines the `.fgir` format.
 the forward graph, and prints the whole training step:
 
 ```
-./target/release/frugl grad examples/tiny/tiny.frugl
+frugl grad examples/tiny/tiny.frugl
 ...
 param qkv_w.0: f32[96,32] = qkv_w[0]
 param qkv_w.1: f32[96,32] = qkv_w[1]
@@ -251,7 +251,7 @@ differentiated twice. The generated C gives the same bits as the interpreter. So
 ## 4. Memory: `frugl plan`
 
 ```
-./target/release/frugl plan examples/tiny/tiny.frugl
+frugl plan examples/tiny/tiny.frugl
 examples/tiny/tiny.frugl: training step with AdamW
 param and optimizer state updates: 84 of 84 written in place
 280 kernels, 271 buffers
@@ -312,7 +312,7 @@ the step needs, so nothing changes. A smaller budget makes the planner
 recompute forward values in the backward pass instead of keeping them:
 
 ```
-./target/release/frugl plan examples/tiny/tiny.frugl --budget 1.2MiB
+frugl plan examples/tiny/tiny.frugl --budget 1.2MiB
 ...
 total planned          1.07 MiB  (1117568 bytes)
 ...
@@ -338,7 +338,7 @@ the kernel list of the generated C shows the recomputation right before
 the GEMM:
 
 ```
-./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny_1.2 --budget 1.2MiB
+frugl build examples/tiny/tiny.frugl -o build/tiny_1.2 --budget 1.2MiB
 ...
 build/tiny_1.2: 206 kernels, persistent 324096 bytes, transient 793472 bytes
 ```
@@ -388,7 +388,7 @@ storage and int8 state in more detail. Source:
 block's budget, to C:
 
 ```
-./target/release/frugl build examples/tiny/tiny.frugl -o build/tiny
+frugl build examples/tiny/tiny.frugl -o build/tiny
 build/tiny: 194 kernels, persistent 324096 bytes, transient 959360 bytes
 ```
 

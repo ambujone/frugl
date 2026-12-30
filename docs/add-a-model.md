@@ -18,7 +18,7 @@ This page is for you and for your coding agent. You need [frugl](guide.md#instal
 ## 1. Try the short way
 
 ```sh
-frugl new OWNER/NAME -o model.frugl
+frugl new OWNER/NAME --chat --lora 16 -o model.frugl
 ```
 
 If frugl knows the design, this writes the program and you are done. If not, the error names what it does
@@ -138,7 +138,8 @@ frugl plan model.frugl --weights q4 --budget 8GiB
 ```
 
 Download the model's safetensors files with their index and `tokenizer.json` next to the program. Put your
-chats in `train.jsonl`, one on each line as `{"messages": [{"role": "user", "content": "..."}, ...]}`:
+chats in `train.jsonl` and a few others in `val.jsonl`, one on each line as
+`{"messages": [{"role": "user", "content": "..."}, ...]}`:
 
 ```sh
 frugl train model.frugl --tokenizer tokenizer.json --weights q4 --save tuned.ck

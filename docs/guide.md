@@ -43,6 +43,23 @@ you unpacked or the root of the repository.
 
 ## Install
 
+On Linux, on Windows and on a Mac with Apple silicon Python brings frugl:
+
+```
+pip install frugl
+```
+
+If Ubuntu says `externally-managed-environment`, make a place for it first with
+`python3 -m venv ~/.frugl-py && . ~/.frugl-py/bin/activate`. Write the second half of that
+line again in each new terminal.
+
+Many pages use the example programs. This gets them into the folder you are in, on any computer:
+
+```
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+tar -xzf frugl-linux-x86_64.tar.gz --strip-components=1 frugl-linux-x86_64/examples
+```
+
 frugl trains, answers and opens its page on the CPU with nothing else
 installed. It uses the matrix library of macOS or, if it is there, OpenBLAS on
 Linux. With a C compiler frugl compiles each step for your computer, which trains
@@ -717,7 +734,9 @@ Training and compiling are sped up and the question was picked from 10. The
 ### `frugl fit`
 
 **See the biggest AI that your computer can teach.** `frugl fit` reads the free memory, the NVIDIA card
-and the free disk, plans a LoRA job for each model of a short list and downloads nothing:
+and the free disk, plans a LoRA job for each model of a short list and downloads nothing.
+This needs a release after 0.5.16. Until it is out name a
+model, such as `frugl fit Qwen/Qwen3-8B --task lora --budget 14GiB`:
 
 ```
 frugl fit
@@ -2170,7 +2189,7 @@ frugl checks the downloaded weights against the SHA-256 that Hugging Face
 lists for them.
 
 A model with 32 billion parameters takes 24 GB of disk in place of 66 GB if you
-round it to 4 bits while it downloads:
+round it to 4 bits while it downloads. This needs a release after 0.5.16:
 
 ```
 frugl download revy1/CodeV-T1-32B-RL --weights q4
@@ -2941,7 +2960,8 @@ step  loss     reward
 ```
 
 At the end a line has the seconds that the steps trained, and the next one those
-that they wrote replies and scored them, so you see what to make shorter.
+that they wrote replies and scored them, so you see what to make shorter. This line
+needs a release after 0.5.16.
 
 Every seed and every computer soon draws other replies, so your rewards will
 differ. Train a few seeds with `--seed` and keep the model with the best val
@@ -4151,7 +4171,7 @@ The tokens are those of your training data. In a model that learned from a
 ## Models checked against transformers
 
 **frugl gives the numbers of Hugging Face transformers.** Talk to a chat model of this table or of the
-sections below by its id. A base model such as SmolLM2-135M or GPT-2 [goes on with a
+sections on its family of models by its id. A base model such as SmolLM2-135M or GPT-2 [goes on with a
 text](#write-with-a-base-model-and-teach-it-your-text) and does not chat:
 
 ```
@@ -4237,7 +4257,7 @@ A larger model comes in several weight files with an index. Give `--load` the fi
 ### Which models `frugl new` takes
 
 - **By their config:** `LlamaForCausalLM`, `MistralForCausalLM`, `Qwen2ForCausalLM`, `Qwen3ForCausalLM`,
-  `Gemma3ForCausalLM`, `GPT2LMHeadModel` and the designs in the sections below.
+  `Gemma3ForCausalLM`, `GPT2LMHeadModel` and the designs that have a section of their own.
 - **The text model of a model that also reads pictures**, for any `ForConditionalGeneration` whose
   `text_config` is one of these models and whose files name its tensors `model.language_model.` or
   `language_model.`. MiniCPM-V 4.7 and MiniCPM-OCR have the text model of a Qwen 3.5. LFM3-VL and
@@ -4393,7 +4413,7 @@ the names to it. A higher rate suits LoRA, such as `lr = 1e-3`. [LoRA](#lora) ha
 ## Qwen2.5-0.5B from Hugging Face
 
 [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) has 494,032,768 params and is a download of
-988 MB. Write with it or teach it your text [as shown above](#write-with-a-base-model-and-teach-it-your-text)
+988 MB. [Write with it or teach it your text](#write-with-a-base-model-and-teach-it-your-text)
 with `Qwen/Qwen2.5-0.5B` as the id. See what a full fine-tune takes:
 
 ```
@@ -4422,7 +4442,7 @@ The capital of France is Paris. It is the most populous city in France and the c
 Writing keeps the weights in 16 bits. A run that wrote one token on the CPU peaked at 2.88 GiB.
 
 To train all of it remove the `//` in front of the `allow` line of the program. Then turn your text into
-`llama/train.bin` and `llama/val.bin` [as shown above](#write-with-a-base-model-and-teach-it-your-text)
+`llama/train.bin` and `llama/val.bin` [with `frugl encode`](#write-with-a-base-model-and-teach-it-your-text)
 and run:
 
 ```
@@ -4446,8 +4466,8 @@ The same way plans larger models. These are plans for 1 x 256 tokens and not run
 ## TinyLlama 1.1B from Hugging Face
 
 [TinyLlama-1.1B-Chat-v1.0](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0) is a Llama 2 model
-with 1,100,048,384 params. Write with it or teach it your text [as shown
-above](#write-with-a-base-model-and-teach-it-your-text) with its id. The weights are 2.2 GB. See what a full
+with 1,100,048,384 params. [Write with it or teach it
+your text](#write-with-a-base-model-and-teach-it-your-text) with its id. The weights are 2.2 GB. See what a full
 fine-tune takes:
 
 ```
