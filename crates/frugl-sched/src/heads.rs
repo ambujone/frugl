@@ -265,11 +265,23 @@ pub(crate) fn halve_heads(p: &mut KernelProgram, g: &Graph, number: &[usize], he
         p.kernels.extend(before.into_iter().map(Arc::new));
         p.kernels.push(k);
     }
+    // What the kernels of these gradients read. Few GEMMs make any of it, and
+    // [`waits`] looks at all later kernels for each.
+    let grads = (p.kernels.iter()).filter(|k| k.nodes.iter().any(|n| is_grad(g, *n)));
+    let read: HashSet<BufferId> = grads.flat_map(|k| k.reads()).collect();
+    let made = |k: &Kernel| matches!(&k.body, KernelBody::Gemm(m) if read.contains(&m.c.buf));
     for k in (0..p.kernels.len()).rev() {
-        if let Some(next) = waits(p, g, k, &softmaxes) {
+        if made(&p.kernels[k])
+            && let Some(next) = waits(p, g, k, &softmaxes)
+        {
             p.kernels[k..next].rotate_left(1);
         }
     }
+}
+
+/// Whether node `n` computes the gradient of a softmax.
+fn is_grad(g: &Graph, n: NodeId) -> bool {
+    g.node(n).op == Op::SoftmaxBwd
 }
 
 /// The kernel that GEMM `k` can run right before, if that computes the gradient
@@ -284,12 +296,9 @@ fn waits(p: &KernelProgram, g: &Graph, k: usize, softmaxes: &[BufferId]) -> Opti
     let mut readers = (k + 1..p.kernels.len()).filter(|&i| p.kernels[i].reads_from(c));
     let next = readers.next()?;
     let of = &p.kernels[next];
-    let grad = of.nodes.iter().map(|n| g.node(*n)).any(|n| {
-        n.op == Op::SoftmaxBwd
-            && p.kernels[k]
-                .nodes
-                .iter()
-                .any(|x| x.index() == root(g, n.args[1]))
+    let grad = of.nodes.iter().any(|&n| {
+        let made = |x: &NodeId| x.index() == root(g, g.node(n).args[1]);
+        is_grad(g, n) && p.kernels[k].nodes.iter().any(made)
     });
     let grad = grad && of.reads().iter().any(|b| softmaxes.contains(b));
     let still = (p.kernels[k + 1..next].iter().flat_map(|of| of.writes()))
