@@ -18,7 +18,7 @@ Run `frugl status` again as long as it says `running`. If each reply is one labe
 a short list take `--job labels` in the first command. Then `frugl new` also counts
 your labels. The last command answers at `http://127.0.0.1:8080/v1` until you stop
 it. Give your app that base URL and send the same system message as in your file.
-[Serve a model](serve.md#get-json-of-your-schema) shows it with the OpenAI SDK.
+[Serve a model](serve.md) shows it with the OpenAI SDK.
 
 ## Score it before you switch
 
