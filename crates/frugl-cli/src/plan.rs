@@ -3,6 +3,7 @@
 use crate::help::unknown_option;
 use crate::options::{
     MATMUL_NEEDS_CUDA, count, host_memory, parse_budget, parse_matmul, parse_weights,
+    passes_through,
 };
 use crate::program::{program_dir, step_weights, training_step};
 use crate::{kinds, program, train};
@@ -140,6 +141,9 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         None => frugl_plan::fit_for(&g, budget, allow, target),
     })?;
     print!("{}", fit.plan_text(budget));
+    if let Some(note) = passes_through(memory, &fit) {
+        println!("{note}");
+    }
     let (total, outside) = match &trainer {
         Some(t) => print_run(at, budget, t, &fit)?,
         None => (fit.total_bytes(), fit.outside),

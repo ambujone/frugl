@@ -5,7 +5,7 @@ use crate::dir_of;
 use crate::help::unknown_option;
 use crate::options::{
     Backend, Common, MATMUL_NEEDS_CUDA, check_output, host_memory, num, parse_budget,
-    parse_image_tokens, parse_matmul, positive, step_name,
+    parse_image_tokens, parse_matmul, passes_through, positive, step_name,
 };
 use crate::plan::{
     OnTwo, budget_place, check_free, fit_run, noting_slow_plan, on_cuda, on_two, on_two_cards,
@@ -503,6 +503,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         if let Some(d) = fit.describe() {
             println!("{d}");
+        }
+        if let Some(note) = passes_through(memory, &fit) {
+            println!("{note}");
         }
         // One GPU gets its weights a part at a time as they load.
         let loaded = if devices == 1 { 0 } else { fit.loaded_bytes() };
