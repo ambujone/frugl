@@ -16,6 +16,8 @@ Know the limits before you quote it:
 
 ![Error of last week's value 9.1%, of the operators' own forecast 4.3%, of the operators with their usual miss taken off 2.5%, of boosted trees 2.7% and of this model 2.3%](grid.svg)
 
+On Ubuntu and Debian [prepare `pip`](../../docs/train-on-numbers.md#your-own-columns) once.
+
 ```sh
 pip install numpy safetensors
 python3 examples/grid/grid.py fetch                                              # the data

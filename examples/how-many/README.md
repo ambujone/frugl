@@ -45,7 +45,8 @@ total.
 
 ## Run it yourself
 
-You need Python 3 and frugl. A C compiler makes it faster. From this directory:
+You need Python 3 and frugl. A C compiler makes it faster. On Ubuntu and Debian [prepare `pip`](../../docs/train-on-numbers.md#your-own-columns) once.
+From this directory:
 
 ```sh
 pip install pyarrow tokenizers==0.22.1 scikit-learn

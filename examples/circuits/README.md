@@ -11,6 +11,8 @@ guides the search. Every circuit is checked before you get it.
 | This model and its search | 37.25 (5.4) | 37.94 (5.5) | 40.89 (6.3) | 42.98 (6.5) |
 | Shorter / equal / longer than IBM | 149 / 39 / 12 | 145 / 42 / 13 | 165 / 30 / 5 | 176 / 18 / 6 |
 
+On Ubuntu and Debian [prepare `pip`](../../docs/train-on-numbers.md#your-own-columns) once.
+
 ```sh
 git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
 pip install -U frugl numpy safetensors

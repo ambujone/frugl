@@ -159,7 +159,7 @@ train churn {
 
 Write the line that `churn.py` prints, such as `const F = 10;`, into the program
 and train. `new.csv` has the customers to ask about, with the same names in its
-first line. It needs no `churned`:
+first line. It needs no `churned`. On Ubuntu and Debian [prepare `pip`](#your-own-columns) once:
 
 ```
 pip install numpy safetensors

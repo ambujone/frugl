@@ -132,7 +132,8 @@ tokens and gives a score for each answer. The tokens of a row have to be numbers
 below `V` too.
 
 **Predict from columns.** A model of [your own columns](train-on-numbers.md#your-own-columns) answers
-in a page too. The one that grades wines takes about 30 KB. Train it first:
+in a page too. The one that grades wines takes about 30 KB. On Ubuntu and Debian [prepare `pip`](train-on-numbers.md#your-own-columns) once. Then
+train it:
 
 ```
 pip install numpy safetensors
