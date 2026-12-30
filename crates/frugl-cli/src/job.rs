@@ -1482,12 +1482,8 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         // At the rate of whole weights the first steps on rounded ones broke the
         // model: Qwen3-0.6B in q8 sorted 106 of 200 reviews right and 180 at this.
         if o.weights.is_some_and(|w| w.dtype().is_quantized()) {
-            tune::swap(
-                &mut src,
-                "the program",
-                "AdamW(lr = 1e-3)",
-                "AdamW(lr = 3e-4)",
-            )?;
+            // A model that starts at a lower rate keeps it.
+            src = src.replacen("AdamW(lr = 1e-3)", "AdamW(lr = 3e-4)", 1);
         }
         crate::warn_unseen(&config);
         write_file(&o.out, "job.frugl", &src)?;

@@ -13671,6 +13671,27 @@ fn a_job_keeps_the_weights_and_the_budget() {
     let e = String::from_utf8(e.stderr).unwrap();
     let again = "--steps 2 --weights q4 --budget 40MiB -o ai-2\n";
     assert!(e.contains(again), "{e}");
+    // A LoRA on a Granite model starts at a lower rate, which stays.
+    let granite = r#"{"architectures": ["GraniteForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 1, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "max_position_embeddings": 2048, "attention_multiplier": 0.0625,
+        "embedding_multiplier": 12.0, "logits_scaling": 8.0, "residual_multiplier": 0.22,
+        "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
+    std::fs::write(dir.join("model/config.json"), granite).unwrap();
+    let args = [
+        "--job",
+        "labels",
+        "--model",
+        "model",
+        "--weights",
+        "q8",
+        "-o",
+        "granite",
+    ];
+    stdout(new_job(&dir, "a.csv", text.as_bytes(), &args));
+    let program = std::fs::read_to_string(dir.join("granite/job.frugl")).unwrap();
+    assert!(program.contains("AdamW(lr = 2e-4)"), "{program}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
