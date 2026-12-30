@@ -1627,7 +1627,11 @@ fn loading_and_steps_stay_within_the_host_memory() {
         });
         while !run.is_finished() && !done.load(SeqCst) {
             let part = stepped.load(SeqCst) as usize;
-            most[part].fetch_max(needed(h.disk), SeqCst);
+            let now = needed(h.disk);
+            // After the last step the run copies its params back.
+            if !done.load(SeqCst) {
+                most[part].fetch_max(now, SeqCst);
+            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         run.join().unwrap()
