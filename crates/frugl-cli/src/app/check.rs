@@ -233,7 +233,7 @@ pub fn say(m: Miss, id: &str) -> Refusal {
             copy_hint(id)
         ),
         Miss::NotAsked(e) => format!("{e}.{}", copy_hint(id)),
-        Miss::Damaged(e) | Miss::Other(e) => {
+        Miss::Damaged(e) | Miss::Full(e) | Miss::Other(e) => {
             eprintln!("{id}: {e}");
             "frugl could not ask Hugging Face about this. The terminal window says why. Try \
              again in a minute."

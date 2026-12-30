@@ -92,6 +92,8 @@ pub enum Miss {
     NotAsked(String),
     /// A file came that is not the one Hugging Face lists.
     Damaged(String),
+    /// The disk took no more of a file.
+    Full(String),
     Other(String),
 }
 
@@ -109,6 +111,7 @@ impl From<Miss> for String {
             | Miss::Offline(e)
             | Miss::NotAsked(e)
             | Miss::Damaged(e)
+            | Miss::Full(e)
             | Miss::Other(e) => e,
         }
     }
@@ -1336,6 +1339,13 @@ impl Hub {
             _ if status.code().is_none() => {
                 Miss::Other("the download stopped. Run the same command again to resume it".into())
             }
+            // curl could not write.
+            _ if status.code() == Some(23) => Miss::Full(format!(
+                "the download of {file} stopped: the disk with {} took no more after {}. Free some \
+                 space and run the same command again to resume it",
+                part.display(),
+                megabytes(have())
+            )),
             _ => Miss::Other(stopped()),
         })
     }
