@@ -362,8 +362,8 @@ Qwen3-14B at batch 1x512 plans 6.96 GiB in all, with 2.82 GiB of weights in
 host memory:
 
 ```
-frugl new qwen3-14b/config.json --lora 16 --weights q4 --batch 1 --context 512 -o qwen3-14b/lora.frugl
-frugl plan qwen3-14b/lora.frugl --backend cuda --budget 6.5GiB
+frugl new Qwen/Qwen3-14B --lora 16 --weights q4 --batch 1 --context 512 -o qwen3-14b.frugl
+frugl plan qwen3-14b.frugl --backend cuda --budget 6.5GiB
 ```
 
 [Memory planning](memory-planning.md#frozen-weights-in-host-memory) says how
@@ -400,7 +400,7 @@ quantized model, which is the one the LoRA params learned on.
 To answer in 4 bits with what a q4 run learned, keep the LoRA params apart:
 
 ```
-frugl serve tune.frugl --load tuned.ck --tokenizer tokenizer.json --weights q4
+frugl serve smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json --weights q4
 ```
 
 The base stays in q4 and the update is added in f32, as in the training

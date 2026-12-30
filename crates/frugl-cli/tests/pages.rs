@@ -329,7 +329,6 @@ const NEEDS: &[(&str, &str)] = &[
     ("weights-*", "the weights of a model"),
     ("this computer's 16.00 GiB", "a computer with 16 GB"),
     ("config.json --chat --images", "the config of a model"),
-    ("qwen3-14b/", "the config of a model"),
     ("inkling2/", "the config of a model"),
 ];
 
