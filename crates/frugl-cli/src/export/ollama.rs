@@ -59,6 +59,48 @@ pub fn file(name: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Whether Ollama has a model `name`, also while it does not run.
+fn taken(name: &str) -> bool {
+    match models() {
+        Ok(names) => has(&names, name),
+        Err(_) => (tags(&homes(), name).iter()).any(|(_, dir)| dir.join("latest").is_file()),
+    }
+}
+
+/// `name`, or one like it that Ollama has no model of.
+fn free(name: &str) -> String {
+    let more = (2..).map(|n| format!("{name}-{n}"));
+    let mut names = std::iter::once(name.to_string()).chain(more);
+    names.find(|n| !taken(n)).expect("a free name")
+}
+
+/// The name in Ollama of the model that trains in the folder `dir`. If Ollama
+/// has one of that name, the error says so and ends with what `other` says of
+/// the folder and of one whose name is free.
+pub fn name_for(dir: &Path, other: impl Fn(&Path, &Path) -> String) -> Result<String, String> {
+    // Such as `.`, which `mv` cannot give a name.
+    let full = dir
+        .canonicalize()
+        .ok()
+        .filter(|_| dir.file_name().is_none());
+    let dir = full.as_deref().unwrap_or(dir);
+    let name = super::ollama_name(&dir.file_name().unwrap_or_default().to_string_lossy());
+    if !taken(&name) {
+        return Ok(name);
+    }
+    // A name has 80 letters at most.
+    let start = &name[..name.len().min(70)];
+    let folder = (2..)
+        .map(|n| format!("{start}-{n}"))
+        .find(|other| !dir.with_file_name(other).exists() && !taken(other))
+        .map(|other| dir.with_file_name(other))
+        .expect("a free name");
+    Err(format!(
+        "Ollama has a model {name} already and frugl never replaces one. {}",
+        other(dir, &folder)
+    ))
+}
+
 /// The folders that may have a manifest for each tag of `model`, with the one of
 /// `homes` that each is in. Ollama 0.40.26 keeps the models that `ollama create`
 /// makes only in the first kind and older ones know only the second.
@@ -139,10 +181,23 @@ pub fn has(names: &[String], name: &str) -> bool {
 /// no model of that name. Returns the line for a terminal that comes next.
 pub fn load(name: &str, modelfile: &Path) -> String {
     let file = crate::app::in_terminal(modelfile);
-    let line = format!("load it in Ollama: ollama create {name} -f {file}");
+    let line = |name: &str| format!("load it in Ollama: ollama create {name} -f {file}");
     let why = match models() {
-        Err(_) => return line,
-        Ok(names) if has(&names, name) => "it has a model of that name already".to_string(),
+        Err("missing") => {
+            eprintln!("note: Ollama is not installed. Get it from https://ollama.com/download");
+            return line(&free(name));
+        }
+        Err(_) => {
+            eprintln!(
+                "note: Ollama does not run. Open its app or run `ollama serve`. If `ollama list` \
+                 then shows {name}, write another name in the next command"
+            );
+            return line(&free(name));
+        }
+        Ok(names) if has(&names, name) => {
+            eprintln!("note: Ollama has a model {name} already, which stays as it is");
+            return line(&free(name));
+        }
         Ok(_) => {
             let mut create = Command::new("ollama");
             create.args(["create", name, "-f"]).arg(modelfile);
@@ -158,7 +213,7 @@ pub fn load(name: &str, modelfile: &Path) -> String {
         }
     };
     eprintln!("note: Ollama did not get the model {name}: {why}");
-    line
+    line(name)
 }
 
 #[cfg(test)]

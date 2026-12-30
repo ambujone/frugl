@@ -7,9 +7,12 @@ mod rows;
 mod tiny;
 
 use crate::datafile::{self, FEWEST, NotText, asked_once, first_few, shuffled};
+use crate::export::ollama;
+use crate::new::lora_on_gguf;
 use crate::options::{parse_budget, parse_weights};
 use crate::score::asks;
 use crate::table::{self, Bad, Over};
+use crate::web::TempDir;
 use crate::{hub, pictures, sha256, shell_arg, tune};
 use frugl_train::json::Json;
 use frugl_train::{Conversation, Rng, Role, Weights};
@@ -214,6 +217,11 @@ impl Options {
             ..self.clone()
         };
         format!("{data}\nThen give frugl that file:\n  {}", o.command())
+    }
+
+    /// The name after `--model ollama:`.
+    fn in_ollama(&self) -> Option<&str> {
+        (self.model.as_deref()?.strip_prefix("ollama:")).filter(|name| !name.is_empty())
     }
 
     /// The command that asks for this and leaves out the rows with a problem.
@@ -1194,6 +1202,27 @@ fn see(o: &Options, rows: &mut Vec<Row>, model: &str, dir: &Path) -> Result<Vec<
     Ok(unread)
 }
 
+/// The GGUF file that Ollama runs as `name` and a folder with the files that
+/// frugl reads of it, for as long as this has it. Fails if the model that `o` asks
+/// for could not go back to Ollama.
+fn from_ollama(o: &Options, name: &str) -> Result<(PathBuf, TempDir), String> {
+    ollama::name_for(&o.out, |_, out| {
+        let out = out.into();
+        let other = Options { out, ..o.clone() }.command();
+        format!("Give yours another name:\n  {other}")
+    })?;
+    let file = ollama::file(name)?;
+    let dir = frugl_codegen_c::new_temp_dir("ollama");
+    let dir = TempDir(dir.map_err(|(p, e)| crate::file_error(&p, &e))?);
+    let other =
+        "Take another one, such as --model ollama:qwen3:0.6b after `ollama pull qwen3:0.6b`";
+    frugl_train::import_gguf(&file, &dir.0)
+        .map_err(|e| format!("frugl cannot train {name} of Ollama. {other}\nWhy: {e}"))?;
+    frugl_train::runs_in_ollama(&dir.0)
+        .map_err(|e| format!("frugl cannot give {name} back to Ollama. {other}\nWhy: {e}"))?;
+    Ok((file, dir))
+}
+
 /// Writes the folder of a job for an open model.
 fn open(o: &Options, mut found: Found) -> Result<Next, String> {
     let mut say = clean(o, &mut found)?;
@@ -1216,7 +1245,12 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         MODEL
     };
     let model = o.model.as_deref().unwrap_or(default);
-    let from = hub::local(model, hub::Need::Model)?;
+    // The folder gets these files too. The rows are checked before it is there.
+    let gguf = o.in_ollama().map(|name| from_ollama(o, name)).transpose()?;
+    let from = match &gguf {
+        Some((_, read)) => read.0.display().to_string(),
+        None => hub::local(model, hub::Need::Model)?,
+    };
     let dir = Path::new(&from);
     if dir.is_file() || !dir.try_exists().unwrap_or(true) {
         let what = if dir.is_file() {
@@ -1224,9 +1258,11 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
         } else {
             "is not here"
         };
+        let name = Some(model.trim_start_matches("ollama:")).filter(|m| m.contains(':'));
         return Err(format!(
-            "--model {model} {what}. Give the folder that has the model's files or a Hugging Face \
-             model's id, such as {default}"
+            "--model {model} {what}. Give the folder that has the model's files, a Hugging Face \
+             model's id, such as {default}, or a name of `ollama list`, such as ollama:{}",
+            name.unwrap_or("qwen3:0.6b")
         ));
     }
     hub::whole(dir, hub::Need::Model)?;
@@ -1421,9 +1457,19 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             ));
         }
     }
+    if gguf.is_some() {
+        // So that no training ends with a model that Ollama does not take.
+        frugl_train::modelfile(dir, "", system.as_deref(), 0.0)?;
+    }
     let steps = o.steps.unwrap_or_else(|| tune::steps_for(learned));
     fill(o, || {
-        tune::bring_model(dir, &o.out)?;
+        match &gguf {
+            Some((file, _)) => frugl_train::import_gguf(file, &o.out)?,
+            None => tune::bring_model(dir, &o.out)?,
+        }
+        if let Some(name) = o.in_ollama() {
+            write_file(&o.out, crate::folder::FROM_OLLAMA, &format!("{name}\n"))?;
+        }
         write_file(&o.out, "train.jsonl", &train)?;
         write_file(&o.out, "val.jsonl", &val)?;
         if let Some(system) = &system {
@@ -1471,14 +1517,21 @@ fn open(o: &Options, mut found: Found) -> Result<Next, String> {
             true => frugl_train::hf_image_program,
             false => frugl_train::hf_program,
         };
-        let mut src = program(&config, &new).map_err(|e| format!("{}: {e}", path.display()))?;
+        let write = |new: &frugl_train::NewOptions| {
+            program(&config, new).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let mut src = match gguf {
+            Some(_) => frugl_train::beside_gguf(&lora_on_gguf(&o.out, &new, write)?),
+            None => write(&new)?,
+        };
         if let Some(b) = o.budget {
             let line = format!("\n  budget    {};", size(b));
             tune::swap(&mut src, "the program", "\n  budget    none;", &line)?;
         }
         // At the rate of whole weights the first steps on rounded ones broke the
         // model: Qwen3-0.6B in q8 sorted 106 of 200 reviews right and 180 at this.
-        if o.weights.is_some_and(|w| w.dtype().is_quantized()) {
+        let as_file = src.contains("// as the GGUF file has them");
+        if as_file || o.weights.is_some_and(|w| w.dtype().is_quantized()) {
             // A model that starts at a lower rate keeps it.
             src = src.replacen("AdamW(lr = 1e-3)", "AdamW(lr = 3e-4)", 1);
         }
@@ -1572,6 +1625,19 @@ fn report(o: &Options, next: &Next) {
     let folder = shell_arg(&o.out.display().to_string());
     let steps = next.steps;
     println!("\nNext, train it for {steps} steps:\n  frugl train {folder}");
+    if o.in_ollama().is_some() {
+        let ask = next.ask.as_deref().unwrap_or("Your question");
+        let name = ollama::name_for(&o.out, |_, _| String::new()).unwrap_or_default();
+        println!(
+            "Then ask it in Ollama:\n  ollama run {name} {}",
+            shell_arg(ask)
+        );
+        println!(
+            "Count its right answers on {}:\n  frugl score {folder}",
+            next.scored
+        );
+        return;
+    }
     if next.answers && next.picture.is_none() {
         // What a person wants from it comes first.
         println!(
