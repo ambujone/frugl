@@ -38,8 +38,8 @@ ollama run cafe "Which bus goes to Cafe Lumo?"
 The table teaches it to say `Take bus 58 to Cafe Lumo.` It learns on the graphics chip of your Mac, on
 your NVIDIA card after [this setup](docs/guide.md#cuda) or on your processor.
 
-**Now teach it your work.** Write your own questions and answers into a table such as `my-ai.csv`. Then
-run `frugl new` with `my-ai.csv`, `frugl train my-ai` and `ollama run my-ai`:
+**Now teach it your work.** Write your own questions and answers into a table such as `my-ai.csv` and
+run the last three lines with `my-ai` in place of `cafe`:
 
 ```
 question,answer
