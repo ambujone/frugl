@@ -78,14 +78,16 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
 /// What changes nothing in the model, whatever a file says.
 const SAYS_NOTHING: [&str; 1] = ["vocab_size"];
 
-/// Fails if the file has metadata of its architecture that no reader asked for,
-/// since llama.cpp could compute something else for it than the program.
+/// Fails if the file has metadata of its architecture or divisors of RoPE that no
+/// reader asked for, since llama.cpp could compute something else for them than the
+/// program.
 fn all_read(h: &Head) -> Result<(), String> {
     let start = format!("{}.", h.arch());
     let asked = h.asked.borrow();
     let mut left: Vec<String> = (h.meta.keys())
         .filter(|k| k.starts_with(&start) && !asked.contains(*k))
         .filter(|k| !SAYS_NOTHING.contains(&&k[start.len()..]))
+        .chain((h.floats.keys()).filter(|k| *k == ROPE_FREQS && !asked.contains(*k)))
         .map(|k| format!("`{k}`"))
         .collect();
     left.sort_unstable();
@@ -126,8 +128,7 @@ pub(super) const ROPE_FREQS: &str = "rope_freqs.weight";
 /// The part of the `head` channels of a head that RoPE turns with full attention.
 /// The file divides the frequencies of the others by 1e30.
 fn turned_part(h: &Head, head: u64) -> Result<f64, String> {
-    let freqs = h.floats.get(ROPE_FREQS);
-    let freqs = freqs.ok_or_else(|| format!("the file has no `{ROPE_FREQS}`"))?;
+    let freqs = (h.freqs()).ok_or_else(|| format!("the file has no `{ROPE_FREQS}`"))?;
     let turned = freqs.iter().take_while(|&&f| f == 1.0).count();
     let rest = freqs[turned..].iter().all(|&f| f == 1e30);
     match rest && turned > 0 && freqs.len() as u64 * 2 == head {

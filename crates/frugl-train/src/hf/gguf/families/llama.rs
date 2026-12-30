@@ -45,7 +45,7 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
         ),
         ("rope_theta", theta.to_string()),
     ]);
-    if let Some(freqs) = h.floats.get(ROPE_FREQS) {
+    if let Some(freqs) = h.freqs() {
         let channels = match f.has("rope.dimension_count") {
             true => f.n("rope.dimension_count")?,
             false => f.n("attention.key_length")?,
