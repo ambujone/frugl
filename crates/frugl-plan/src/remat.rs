@@ -420,13 +420,7 @@ pub(crate) fn finish(
             stack.extend(nodes[i].args.iter().map(|a| a.index()));
         }
     }
-    let mut out = Graph {
-        params: g.params.clone(),
-        states: g.states.clone(),
-        inputs: g.inputs.clone(),
-        scalars: g.scalars.clone(),
-        ..Graph::default()
-    };
+    let mut out = g.declarations();
     out.nodes.reserve(live.iter().filter(|&&l| l).count());
     let mut new = vec![None; nodes.len()];
     let mut nodes: Vec<Option<Node>> = nodes.into_iter().map(Some).collect();
