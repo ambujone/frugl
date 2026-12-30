@@ -617,7 +617,9 @@ fn loads(pass: &Pass, r: Reg, ext: &[usize]) -> Option<BufferId> {
     }
 }
 
-fn whole(a: &Access, ext: &[usize]) -> bool {
+/// Whether the elements that `a` reaches over the loops `ext` lie one after
+/// another from the start of the buffer.
+pub(crate) fn whole(a: &Access, ext: &[usize]) -> bool {
     let mut below = 1;
     a.offset == 0
         && a.index.is_none()

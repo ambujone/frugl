@@ -15,6 +15,7 @@
 //! [`TOKENS`] new tokens over an f16 cache get it. Their matmuls round to
 //! f16 anyway.
 
+use crate::masked::whole;
 use crate::{
     Access, BufKind, BufferId, Gemm, Inst, Iota, Kernel, KernelBody, KernelProgram, Limit,
     LoopNest, Matrix, Pass, Reg,
@@ -256,15 +257,7 @@ impl Softmax {
         };
         // The rows of a buffer of scores or weights, one after another.
         let ext = [&l.outer[..], &[keys]].concat();
-        let whole = |a: &Access| {
-            let mut below = 1;
-            let along = ext.iter().zip(&a.strides).rev().all(|(&e, &s)| {
-                let ok = e == 1 || s == below;
-                below *= e as isize;
-                ok
-            });
-            along && a.offset == 0 && a.index.is_none()
-        };
+        let whole = |a: &Access| whole(a, &ext);
         let mut scores = Scores::default();
         let mut again = Scores::default();
         let ok = [top, exp, div].into_iter().all(same)
