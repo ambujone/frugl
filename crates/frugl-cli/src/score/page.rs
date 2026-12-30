@@ -93,9 +93,9 @@ struct Line {
     alone: Result<Cut, Option<usize>>,
 }
 
-/// How many of 100 new answers may be right after `right` of `n` were: the
+/// The percent of new answers that may be right after `right` of `n` were: the
 /// exact range of Clopper and Pearson, rounded away from its middle.
-fn range(right: usize, n: usize) -> (usize, usize) {
+pub fn range(right: usize, n: usize) -> (usize, usize) {
     let tail = (100 - HOLDS) as f64 / 200.0;
     // The share at which `at_most` falls to `chance`.
     let share = |right: usize, chance: f64| {
