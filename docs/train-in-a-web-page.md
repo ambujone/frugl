@@ -135,6 +135,7 @@ below `V` too.
 in a page too. The one that grades wines takes about 30 KB. Train it first:
 
 ```
+pip install numpy safetensors
 python3 examples/wine/wine.py
 frugl train examples/wine/wine.frugl --save examples/wine/wine.ck
 ```
