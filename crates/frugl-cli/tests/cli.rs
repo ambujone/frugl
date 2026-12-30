@@ -9761,14 +9761,23 @@ echo "$@" >> "$0.log"
         runs.map(|run| run.join().unwrap())
     });
     assert_eq!(good.0, "talk to it: ollama run good");
-    for (name, why, (line, err)) in [
-        ("taken", "it has a model of that name already", taken),
-        ("bad", "Error: no space left", bad),
+    for (name, free, note, (line, err)) in [
+        (
+            "taken",
+            "taken-2",
+            "note: Ollama has a model taken already, which stays as it is\n",
+            taken,
+        ),
+        (
+            "bad",
+            "bad",
+            "note: Ollama did not get the model bad: Error: no space left\n",
+            bad,
+        ),
     ] {
-        let want = format!("load it in Ollama: ollama create {name} -f {name}.Modelfile");
+        let want = format!("load it in Ollama: ollama create {free} -f {name}.Modelfile");
         assert_eq!(line, want);
-        let note = format!("note: Ollama did not get the model {name}: {why}\n");
-        assert!(err.contains(&note), "{err}");
+        assert!(err.contains(note), "{err}");
     }
     let log = std::fs::read_to_string(dir.join("bin/ollama.log")).unwrap();
     let mut log: Vec<_> = log.lines().collect();
@@ -13674,6 +13683,139 @@ fn untrained_model(dir: &Path) {
         "max_position_embeddings": 2048,
         "tie_word_embeddings": true, "vocab_size": 259, "hidden_act": "silu"}"#;
     tiny_chat_model_of(dir, config);
+}
+
+/// Two short lines teach a model of Ollama: the folder takes the name of the
+/// table and Ollama gets what it learned under that name. No model that is there
+/// changes.
+// Slow: it trains three small models and gives them to a stand-in for Ollama.
+#[cfg(unix)]
+#[test]
+fn a_job_teaches_a_model_of_ollama() {
+    let dir = std::env::temp_dir().join(format!("frugl-job-ollama-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    // The way of SmolLM2 to split a text, which a GGUF file can name.
+    let tokenizer = std::fs::read_to_string(dir.join("tokenizer.json")).unwrap();
+    let bytes = r#"{"type": "ByteLevel", "add_prefix_space": false, "use_regex": true}"#;
+    let digits = r#"{"type": "Digits", "individual_digits": true}"#;
+    let both = format!(r#"{{"type": "Sequence", "pretokenizers": [{digits}, {bytes}]}}"#);
+    std::fs::write(dir.join("tokenizer.json"), tokenizer.replace(bytes, &both)).unwrap();
+    let models = dir.join("models");
+    let blob = models.join("blobs/sha256-1");
+    let manifests = models.join("manifests/registry.ollama.ai/library");
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(manifests.join("base")).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let (program, load, gguf) = (path("export.frugl"), path("tiny.ck"), path("base.gguf"));
+    let made = frugl(&[
+        "export",
+        &program,
+        "--load",
+        &load,
+        "--gguf",
+        "--weights",
+        "q8",
+        "-o",
+        &gguf,
+    ]);
+    assert!(made.status.success(), "{made:?}");
+    std::fs::rename(&gguf, &blob).unwrap();
+    let layer = r#"{"mediaType":"application/vnd.ollama.image.model","digest":"sha256:1"}"#;
+    let manifest = format!(r#"{{"layers":[{layer}]}}"#);
+    std::fs::write(manifests.join("base/1b"), manifest).unwrap();
+    let before = std::fs::read(&blob).unwrap();
+    let list = r#"[ -e "$0.off" ] && exit 1
+[ "$1" = list ] && printf 'NAME ID\ntaken:latest 1\n' && exit
+echo "$@" >> "$0.log""#;
+    fake_program(&dir.join("bin"), "ollama", list);
+    let table = format!("text,label\n{}", two_labels(12));
+    for name in ["cafe", "taken", "My Cafe (1)"] {
+        std::fs::write(dir.join(format!("{name}.csv")), &table).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .current_dir(&dir)
+            .env("PATH", path_with(&dir.join("bin")))
+            .env("OLLAMA_MODELS", &models)
+            .output()
+            .unwrap();
+        let [said, err] = [out.stdout, out.stderr].map(|t| String::from_utf8(t).unwrap());
+        (out.status.success(), said, err)
+    };
+    let new = |data: &str, model: &str| {
+        run(&[
+            "new", data, "--job", "labels", "--model", model, "--steps", "2",
+        ])
+    };
+    let (ok, said, err) = new("cafe.csv", "ollama:base:1b");
+    assert!(ok, "{err}");
+    let next = "\n  frugl train cafe\nThen ask it in Ollama:\n  ollama run cafe '";
+    assert!(said.contains(next), "{said}");
+    let src = std::fs::read_to_string(dir.join("cafe/job.frugl")).unwrap();
+    assert!(src.contains("  store     q8 for frozen"), "{src}");
+    assert!(src.contains("AdamW(lr = 3e-4)"), "{src}");
+    let (ok, said, err) = run(&["train", "cafe"]);
+    assert!(ok, "{err}");
+    let end = "\nscore it: frugl score cafe\ntalk to it: ollama run cafe\n";
+    assert!(said.ends_with(end), "{said}");
+    let log = || std::fs::read_to_string(dir.join("bin/ollama.log")).unwrap();
+    assert_eq!(log(), "create cafe -f cafe/cafe.Modelfile\n");
+    // The files of an earlier run stay, and a run without a test at its end counts.
+    let (ok, said, err) = run(&["train", "cafe", "--steps", "1"]);
+    assert!(
+        ok && said.ends_with("talk to it: ollama run cafe\n"),
+        "{said}{err}"
+    );
+    assert!(
+        log().ends_with("create cafe -f cafe/cafe-2.Modelfile\n"),
+        "{}",
+        log()
+    );
+    assert!(dir.join("cafe/cafe.gguf").is_file());
+    // The one that it started from is the same.
+    assert!(std::fs::read(&blob).unwrap() == before);
+
+    // A name that is there stops both commands before their work.
+    let (ok, _, err) = new("taken.csv", "ollama:base:1b");
+    let want = "error: Ollama has a model taken already and frugl never replaces one. Give yours \
+                another name:\n  frugl new taken.csv --job labels --model ollama:base:1b --steps 2 \
+                -o taken-2\n";
+    assert!(!ok && err == want, "{err}");
+    assert!(!dir.join("taken").exists());
+    std::fs::rename(dir.join("cafe"), dir.join("taken")).unwrap();
+    let (ok, _, err) = run(&["train", "taken"]);
+    let want = "another name:\n  mv taken taken-2\n  frugl train taken-2\n";
+    assert!(!ok && err.ends_with(want), "{err}");
+    // Without this file the folder is one like any other.
+    let from = std::fs::read_to_string(dir.join("taken/ollama.txt"));
+    assert_eq!(from.unwrap(), "base:1b\n");
+
+    // Without Ollama the training still ends with the file and the line for it.
+    std::fs::write(dir.join("bin/ollama.off"), "").unwrap();
+    let (ok, said, err) = new("My Cafe (1).csv", "ollama:base:1b");
+    assert!(
+        ok && said.contains("\n  ollama run my-cafe-1 '"),
+        "{said}{err}"
+    );
+    let (ok, said, err) = run(&["train", "My Cafe (1)"]);
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("note: Ollama does not run. Open its app or run `ollama serve`"),
+        "{err}"
+    );
+    let end = "ollama create my-cafe-1 -f 'My Cafe (1)/my-cafe-1.Modelfile'\n";
+    assert!(said.ends_with(end), "{said}");
+
+    let (ok, _, err) = new("cafe.csv", "ollama:other");
+    assert!(
+        !ok && err.contains("Get it with `ollama pull other`"),
+        "{err}"
+    );
+    let (ok, _, err) = new("cafe.csv", "base:1b");
+    assert!(!ok && err.contains("such as ollama:base:1b"), "{err}");
+    assert_eq!(log().lines().count(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `--weights` and `--budget` of a job, which `frugl fit` prints, go in its

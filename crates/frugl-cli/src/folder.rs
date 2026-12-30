@@ -18,6 +18,18 @@ pub fn saved(dir: &Path) -> PathBuf {
     })
 }
 
+/// The file with the name in Ollama of the model that a folder teaches.
+pub const FROM_OLLAMA: &str = "ollama.txt";
+
+/// The folder of the program `path` if it teaches a model of Ollama and the run
+/// saves to `save` in it.
+pub fn of_ollama<'a>(path: &'a str, save: &Path) -> Option<&'a Path> {
+    let dir = crate::dir_of(Path::new(path));
+    let full = |p: &Path| std::path::absolute(p).ok();
+    let own = Path::new(path).ends_with(PROGRAM) && full(save) == full(&saved(dir));
+    (own && dir.join(FROM_OLLAMA).is_file()).then_some(dir)
+}
+
 /// The arguments `args` of frugl. If they name a folder with a job after a
 /// command that takes a program, they name its files instead, but for those
 /// that an option gives.

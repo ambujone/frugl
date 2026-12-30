@@ -156,6 +156,19 @@ impl<'a> Common<'a> {
         Ok(true)
     }
 
+    /// Chooses the GPU of a Mac or the NVIDIA card that this computer has, if
+    /// no option asks for another backend.
+    pub fn pick_gpu(&mut self) {
+        if self.backend.is_some() || self.threads.is_some() || self.portable {
+            return;
+        }
+        self.backend = match (frugl_train::check_metal(), frugl_train::check_cuda()) {
+            (Ok(()), _) => Some(Backend::Metal),
+            (_, Ok(())) => Some(Backend::Cuda),
+            _ => None,
+        };
+    }
+
     /// Chooses the C backend if `--backend` did not, unless `interp` asks
     /// for the interpreter. Without `cc` the steps of the C backend run on
     /// frugl's own kernels, which a note says.

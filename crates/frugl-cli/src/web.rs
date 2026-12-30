@@ -622,7 +622,7 @@ fn id(fwd: &Graph, step: &Fit, sections: &[(String, Vec<u8>)]) -> String {
 }
 
 /// A folder that is removed when it goes out of scope.
-struct TempDir(PathBuf);
+pub struct TempDir(pub PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {

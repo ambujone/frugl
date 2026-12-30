@@ -129,6 +129,16 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         // Before the status of an earlier run to that file goes away.
         frugl_train::check_save(p)?;
     }
+    // What came from Ollama goes back to it under a name of its own.
+    let ollama = save.and_then(|p| Some((p, folder::of_ollama(path, p)?)));
+    let ollama = ollama.map(|(p, dir)| {
+        let name = crate::export::ollama::name_for(dir, |dir, other| {
+            let [old, new] = [dir, other].map(|d| shell_arg(&d.display().to_string()));
+            format!("Give yours another name:\n  mv {old} {new}\n  frugl train {new}")
+        })?;
+        Ok::<_, String>((p, name))
+    });
+    let ollama = ollama.transpose()?;
     if detach && !status::begun() {
         let save = save.ok_or("--detach needs --save FILE, or the trained model is lost")?;
         return detach::start(save);
@@ -148,6 +158,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     }
     if o.profile && !f32 && !f64 {
         o.backend.get_or_insert(Backend::C);
+    }
+    if ollama.is_some() && !f32 && !f64 {
+        o.pick_gpu();
     }
     o.pick_backend(f32 || f64);
     if matmul.is_some() && o.backend != Some(Backend::Cuda) {
@@ -757,6 +770,20 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             &s,
             save,
         )?;
+        let put = ollama.as_ref().map(|(load, name)| {
+            // Ctrl-C ends a run before its last step.
+            let whole = frugl_train::steps_of(load) == Some(done + steps);
+            into_ollama((path, src, given), load, name, whole)
+        });
+        let again = match (&ollama, &put) {
+            (Some((load, _)), Some(Ok(next))) => {
+                format!(
+                    "score it: {}\n{next}",
+                    saved_command("score", path, load, &o)
+                )
+            }
+            _ => again,
+        };
         let first = past.or(on.map(|on| format!("go on: {on}")));
         let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
         status::done(Some(&again));
@@ -780,8 +807,55 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             } + &seal::rounding(args, chosen);
             say!("{}", seal.result(src, c, &backend, val)?);
         }
-        Ok(())
+        // Last, so that a sealed run keeps its result.
+        put.transpose().map(|_| ())
     })
+}
+
+/// Gives the model that a run saved to `load` to Ollama as `name` and returns
+/// the line that comes next. If the run is not `whole`, that is the command
+/// that gives it.
+fn into_ollama(
+    (path, src, m): (&str, &str, &Module),
+    load: &Path,
+    name: &str,
+    whole: bool,
+) -> Result<String, String> {
+    let dir = dir_of(Path::new(path));
+    // The files of an earlier run stay.
+    let names = (2..).map(|n| format!("{name}-{n}"));
+    let (out, file) = std::iter::once(name.to_string())
+        .chain(names)
+        .map(|n| ["gguf", "Modelfile"].map(|ext| dir.join(format!("{n}.{ext}"))))
+        .find(|files| files.iter().all(|f| !f.exists()))
+        .map(|[out, file]| (out, file))
+        .expect("a free name");
+    let command = format!(
+        "frugl export {} --merge-lora --ollama -o {}",
+        shell_arg(&dir.display().to_string()),
+        shell_arg(&out.display().to_string())
+    );
+    if !whole {
+        return Ok(format!("give it to Ollama: {command}"));
+    }
+    let [load, out, modelfile] = [load, &out, &file].map(|p| p.display().to_string());
+    // As `--ollama` writes it, without its wait for a score.
+    let args = [
+        "--load",
+        &load,
+        "--merge-lora",
+        "--gguf",
+        "--weights",
+        "q4",
+        "--modelfile",
+        &modelfile,
+        "-o",
+        &out,
+    ];
+    crate::export::export(path, src, m, &args.map(String::from)).map_err(|e| {
+        format!("{e}\nThe training is saved. This gives it to Ollama:\n  {command}")
+    })?;
+    Ok(crate::export::ollama::load(name, &file))
 }
 
 /// The value of --save-every.

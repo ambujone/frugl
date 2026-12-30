@@ -821,7 +821,9 @@ options for new:
                                --job fields a field, once for each. The
                                other columns are then left out
   --model MODEL                the open model that learns the job: a Hugging
-                               Face id or a directory (default:
+                               Face id, a directory or ollama:NAME for one
+                               that Ollama has, which gets it back as FOLDER
+                               after `frugl train FOLDER` (default:
                                HuggingFaceTB/SmolLM2-135M-Instruct, for
                                pictures inclusionAI/
                                Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1)

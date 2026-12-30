@@ -159,26 +159,12 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
         true => frugl_train::hf_image_program,
         false => frugl_train::hf_program,
     };
-    let mut write = |weights: Option<_>| {
-        if let (Some(l), Some(w)) = (&mut o.lora, weights) {
-            l.weights = w;
-        }
-        write(&config, &o).map_err(|e| format!("{path}: {e}"))
-    };
-    let mut src = match unpacked.is_some() && lora.is_some() && weights.is_none() {
-        true => {
-            let q4 = write(Some(Some(frugl_train::Weights::Q4)))?;
-            match frugl_train::store_as_gguf(&q4, dir)? {
-                Some(src) => src,
-                None => write(Some(None))?,
-            }
-        }
-        false => write(None)?,
+    let write = |o: &frugl_train::NewOptions| write(&config, o).map_err(|e| format!("{path}: {e}"));
+    let mut src = match unpacked.is_some() && lora.is_some() {
+        true => lora_on_gguf(dir, &o, write)?,
+        false => write(&o)?,
     };
     if unpacked.is_some() {
-        if lora.is_some() {
-            src = frugl_train::keep_norms(&src, dir)?;
-        }
         src = frugl_train::beside_gguf(&src);
     }
     if whole {
@@ -194,6 +180,27 @@ pub fn new(path: &str, args: &[String]) -> Result<(), String> {
     crate::warn_unseen(&config);
     eprintln!("{}", new_next(out, &o, images, further));
     Ok(())
+}
+
+/// The program that `write` makes with the options `o` for a LoRA on the GGUF
+/// file in the folder `dir`. It stores the weights as the file does, unless `o`
+/// says how.
+pub fn lora_on_gguf(
+    dir: &Path,
+    o: &frugl_train::NewOptions,
+    write: impl Fn(&frugl_train::NewOptions) -> Result<String, String>,
+) -> Result<String, String> {
+    let own = o.lora.as_ref().is_some_and(|l| l.weights.is_none());
+    let mut q4 = o.clone();
+    if let Some(l) = &mut q4.lora {
+        l.weights = Some(frugl_train::Weights::Q4);
+    }
+    let stored = match own {
+        true => frugl_train::store_as_gguf(&write(&q4)?, dir)?,
+        false => None,
+    };
+    let src = stored.map_or_else(|| write(o), Ok)?;
+    frugl_train::keep_norms(&src, dir)
 }
 
 /// Makes the program `src` store the params that it trains in bf16.
