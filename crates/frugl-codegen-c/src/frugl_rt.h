@@ -573,13 +573,16 @@ FRUGL_FN float frugl_bf16_load(uint16_t h)
     return frugl_float((uint32_t)h << 16);
 }
 
-/* NaN stays NaN with its sign and top payload bits, and made quiet. */
+/* NaN stays NaN with its sign and top payload bits, and made quiet.
+ * Adds half a step, less one if the last bit kept is 0, so that a tie goes
+ * to even. Keep the 0x8000: it is what raddhn of Arm64 adds, so a loop that
+ * a compiler turns into raddhn gives the same bits. */
 FRUGL_FN uint16_t frugl_bf16_store(float x)
 {
     uint32_t u = frugl_bits(x);
     if (x != x)
         return (uint16_t)((u >> 16) | 0x40);
-    return (uint16_t)((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
+    return (uint16_t)((u - (~(u >> 16) & 1) + 0x8000) >> 16);
 }
 
 FRUGL_FN float frugl_f16_load(uint16_t h)

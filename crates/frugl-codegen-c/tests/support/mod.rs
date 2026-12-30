@@ -383,7 +383,7 @@ pub fn round_trip() -> (String, Vec<u32>) {
          output z = %z\n\
          output i = %i\n"
     );
-    let mut bits: Vec<u32> = vec![
+    let bits: Vec<u32> = vec![
         0x0000_0000, // 0
         0x8000_0000, // -0
         0x3F80_0000, // 1
@@ -425,6 +425,9 @@ pub fn round_trip() -> (String, Vec<u32>) {
         0xC300_0000, // -128, the smallest i8
         0xC301_0000, // -129
     ];
+    // Eight of each in a row, so that every lane of a vector loop gets it.
+    // The upper lanes can round with other instructions than the lower ones.
+    let mut bits: Vec<u32> = bits.into_iter().flat_map(|b| [b; 8]).collect();
     let mut rng = Rng(0xB16);
     while bits.len() < N {
         bits.push(rng.next() as u32);
