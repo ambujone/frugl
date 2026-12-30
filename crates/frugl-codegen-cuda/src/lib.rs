@@ -826,7 +826,7 @@ pub fn emit_sending(
     if host_at.is_some() {
         writeln!(
             w,
-            "void {n}_forget({n}_model *model, int i)\n{{\n    frugl_cuda_drop((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes);\n}}\n"
+            "void {n}_forget({n}_model *model, int i)\n{{\n    frugl_cuda_drop((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes);\n}}\n\nint {n}_take({n}_model *model, int i, size_t from, size_t n)\n{{\n    return frugl_cuda_take((uint8_t *)model, persistent_offset[i], {n}_persistent[i].bytes,\n                           from, n);\n}}\n"
         )
         .unwrap();
     }

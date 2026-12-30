@@ -142,6 +142,41 @@ pub unsafe fn lay_on_disk(ptr: *mut u8, bytes: usize, dir: &Path) -> std::io::Re
     }
 }
 
+/// Writes `bytes` of a mapping of [`lay_on_disk`] to its file and takes them
+/// out of the memory of this process. They keep their values.
+///
+/// # Safety
+///
+/// These must be whole pages of that mapping.
+#[cfg(unix)]
+pub unsafe fn write_out(ptr: *mut u8, bytes: usize) -> std::io::Result<()> {
+    unsafe extern "C" {
+        fn msync(addr: *mut c_void, len: usize, flags: c_int) -> c_int;
+    }
+    const MS_SYNC: c_int = if cfg!(target_os = "linux") { 4 } else { 0x10 };
+    // SAFETY: the caller gives whole pages of a mapping.
+    if unsafe { msync(ptr.cast(), bytes, MS_SYNC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        const MADV_DONTNEED: c_int = 4;
+        // SAFETY: the file has the values of these pages.
+        unsafe { madvise(ptr.cast(), bytes, MADV_DONTNEED) };
+    }
+    Ok(())
+}
+
+/// A web page has no disk.
+///
+/// # Safety
+///
+/// It does nothing.
+#[cfg(not(unix))]
+pub unsafe fn write_out(_ptr: *mut u8, _bytes: usize) -> std::io::Result<()> {
+    Err(std::io::Error::other("a web page has no disk"))
+}
+
 /// A web page has no disk.
 ///
 /// # Safety
@@ -156,17 +191,21 @@ pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io:
 /// the system leaves that to each program. A large mapping then takes
 /// hundreds of times fewer page faults when it is first written. It holds
 /// the same bytes and pages are still taken only once they are touched.
-/// Other systems and a Linux set to never or always do so stay as they are.
-pub fn prefer_huge_pages(ptr: *mut u8, bytes: usize) {
+/// Without `huge` it asks for small pages, also where the system always gives
+/// huge ones. A mapping that gives parts back then keeps nothing beside them.
+/// Other systems and a Linux set to never do so stay as they are.
+pub fn prefer_huge_pages(ptr: *mut u8, bytes: usize, huge: bool) {
     #[cfg(target_os = "linux")]
     {
         const MADV_HUGEPAGE: c_int = 14;
+        const MADV_NOHUGEPAGE: c_int = 15;
+        let advice = if huge { MADV_HUGEPAGE } else { MADV_NOHUGEPAGE };
         // SAFETY: this only advises the system about a mapping. A failure
         // leaves the mapping as it is.
-        unsafe { madvise(ptr.cast(), bytes, MADV_HUGEPAGE) };
+        unsafe { madvise(ptr.cast(), bytes, advice) };
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (ptr, bytes);
+    let _ = (ptr, bytes, huge);
 }
 
 /// Keeps the memory that `malloc` holds close to what is in use, for a program

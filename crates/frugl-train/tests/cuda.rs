@@ -1414,8 +1414,13 @@ fn experts_and_recurrent_layers_read_host_memory() {
     assert!(want == got, "{:?} {:?}", want.0, got.0);
 }
 
-/// A LoRA of a small dense Qwen3.
+/// A LoRA of a small dense Qwen3 with `layers` layers.
 fn dense_lora(layers: &str, weights: Weights) -> Trainer {
+    dense_lora_of(&[("num_hidden_layers", layers)], weights)
+}
+
+/// A LoRA of a small dense Qwen3 whose config has `more` in it.
+fn dense_lora_of(more: &[(&str, &str)], weights: Weights) -> Trainer {
     let config = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 64,
         "intermediate_size": 320, "num_attention_heads": 8, "num_key_value_heads": 1,
         "head_dim": 16, "num_hidden_layers": 2, "rms_norm_eps": 1e-06,
@@ -1429,8 +1434,12 @@ fn dense_lora(layers: &str, weights: Weights) -> Trainer {
         lora: Some(Lora::new(4, Lora::targets("q,k,v,o,gate,up,down").unwrap())),
         tune: frugl_train::Tune::Text,
     };
-    let layers = format!("\"num_hidden_layers\": {layers}");
-    let config = config.replace("\"num_hidden_layers\": 2", &layers);
+    let mut config = config.to_string();
+    for (key, value) in more {
+        let at = config.find(&format!("\"{key}\"")).unwrap() + key.len() + 4;
+        let end = at + config[at..].find(',').unwrap();
+        config.replace_range(at..end, value);
+    }
     let src = hf_program(config.as_bytes(), &o).unwrap();
     let src = src.replace("train.bin", "rhymes.txt");
     let m = frugl_front::compile(&src.replace("val.bin", "rhymes_val.txt")).unwrap();
@@ -1524,6 +1533,123 @@ fn a_dense_model_reads_its_layers_from_the_disk() {
         runs.map(|r| r.join().unwrap())
     });
     same(&got, &want);
+}
+
+/// The bytes of host memory that hold what is nowhere else, of the arena whose
+/// part on the disk is `disk` bytes. The system can take back all others: they
+/// are pages of a file that it has written.
+#[cfg(target_os = "linux")]
+fn needed(disk: u64) -> u64 {
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let file = format!("/weights-{}-0x", std::process::id());
+    // The dirty bytes of the mapping before and where it ends.
+    let (mut before, mut last) = (0, "");
+    // The range, whether it is the file, and the dirty bytes of this one.
+    let (mut range, mut is_file, mut dirty) = ("", false, 0);
+    for line in maps.lines().chain(["-"]) {
+        let first = line.split(' ').next().unwrap();
+        if first.contains('-') {
+            let (from, to) = range.split_once('-').unwrap_or_default();
+            if is_file {
+                return dirty + if last == from { before } else { 0 };
+            }
+            (before, last, dirty) = (dirty, to, 0);
+            range = first;
+            let size = || {
+                let (from, to) = first.split_once('-').unwrap();
+                let at = |s| u64::from_str_radix(s, 16).unwrap();
+                at(to) - at(from)
+            };
+            // Other tests of this process may have such a file too.
+            is_file = line.contains(&file) && (disk..disk + (1 << 16)).contains(&size());
+        } else if matches!(first, "Private_Dirty:" | "Shared_Dirty:") {
+            let kib = line.split_whitespace().nth(1).unwrap();
+            dirty += kib.parse::<u64>().unwrap() << 10;
+        }
+    }
+    0
+}
+
+/// The memory that the system cannot take back stays within `--host-memory`
+/// while a model loads from its file and in every step, and the losses are
+/// those of the step without the limit.
+#[test]
+#[cfg(target_os = "linux")]
+fn loading_and_steps_stay_within_the_host_memory() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let sizes = [
+        ("hidden_size", "512"),
+        ("intermediate_size", "4096"),
+        ("num_hidden_layers", "12"),
+        ("vocab_size", "8192"),
+    ];
+    let new = || dense_lora_of(&sizes, Weights::Q4);
+    let least = smallest(&mut new(), Target::Cuda);
+    let (mut t, mut in_memory) = (new(), new());
+    // Less than what waits in memory and one weight, which holds all layers.
+    let limit = 13 << 20;
+    t.host_memory = Some(limit);
+    let mut f = t.fit_for(Some(least + least / 2), Target::Cuda).unwrap();
+    let h = f.hosted.take().expect("no weights wait");
+    eprintln!("{h}");
+    assert!(h.disk > limit / 2, "{h}");
+    // The same step with all that waits in memory.
+    f.program.disk = 0;
+    f.plan = frugl_plan::plan_for(&f.program, Target::Cuda);
+    in_memory.use_plan(&f, Target::Cuda);
+    let env = in_memory.start_env::<f32>(RunOptions::new(0, 7)).unwrap();
+    let params = in_memory.checkpoint(env, 0).unwrap().params;
+    let path = std::env::temp_dir().join(format!("frugl-host-{}.safetensors", std::process::id()));
+    in_memory.write_safetensors(&params, &path, false).unwrap();
+    drop(params);
+
+    // `at` hears of each step and then, with `true`, that they are done.
+    let run = |t: &Trainer, at: &mut dyn FnMut(bool)| {
+        let c = t.build_native(&portable(), device(), || {}).unwrap();
+        let from = t.open_from(&path).unwrap();
+        let run = t.train_from(&c, from, RunOptions::new(4, 3), |_| at(false));
+        at(true);
+        run.unwrap().into_run()
+    };
+    // The most while the model loads and the first step runs, and after that.
+    let most = [0, 0].map(AtomicU64::new);
+    let (stepped, done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let got = std::thread::scope(|s| {
+        let run = s.spawn(|| {
+            run(&t, &mut |all| match all {
+                true => done.store(true, SeqCst),
+                false => stepped.store(true, SeqCst),
+            })
+        });
+        while !run.is_finished() && !done.load(SeqCst) {
+            let part = stepped.load(SeqCst) as usize;
+            most[part].fetch_max(needed(h.disk), SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        run.join().unwrap()
+    });
+    let want = run(&in_memory, &mut |_| {});
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(got.losses, want.losses);
+    assert_eq!(got.env.params, want.env.params);
+    let most = most.map(AtomicU64::into_inner);
+    eprintln!(
+        "limit {limit}, loading {}, steps {} and {} of buffers",
+        most[0], most[1], h.staged
+    );
+    assert!(most[0] > 0, "the arena was not found");
+    // The buffers for what comes from the disk are made by the first step.
+    let steps = most[1] + h.staged;
+    for (when, most) in [("loading", most[0]), ("a step", steps)] {
+        assert!(
+            most <= limit * 11 / 10,
+            "{when} needs {most} bytes of {limit}"
+        );
+    }
 }
 
 /// The caches of a text can need more than a step with weights in host

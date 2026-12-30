@@ -5452,6 +5452,7 @@ type ReleaseFn = unsafe extern "C" fn(*mut c_void);
 type ReserveFn = unsafe extern "C" fn(*mut c_void, usize) -> c_int;
 type SetWatchFn = unsafe extern "C" fn(WatchFn, *mut c_void);
 type ForgetFn = unsafe extern "C" fn(*mut c_void, c_int);
+type TakeFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize) -> c_int;
 type MoveFn = unsafe extern "C" fn(*mut c_void, c_int, usize, usize, usize) -> c_int;
 type StopFn = unsafe extern "C" fn();
 type QueueFn = unsafe extern "C" fn(*mut c_void) -> c_int;
@@ -5503,6 +5504,9 @@ struct Model<'a> {
     /// Gives back the host copy of a tensor that is on the GPU, for a step
     /// with something in host memory.
     forget: Option<ForgetFn>,
+    /// Moves a part of a tensor that the host wrote to the GPU, in a step that
+    /// has `forget`.
+    take: Option<TakeFn>,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
@@ -5626,6 +5630,7 @@ impl<'a> Model<'a> {
                     _ => None,
                 },
                 forget: lib.sym(name, "forget").ok(),
+                take: lib.sym(name, "take").ok(),
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
@@ -5864,6 +5869,23 @@ impl<'a> Model<'a> {
             out: self.persistent(i),
             at: 0,
             x: Vec::new(),
+            leaves: None,
+            left: [0; 2],
+            failed: Ok(()),
+        })
+    }
+
+    /// Where the persistent tensor `i` goes from the arena, for a run that
+    /// keeps little of the model in host memory: to the GPU or to the disk.
+    /// `None` if the arena keeps it.
+    fn leaves(&self, i: usize) -> Option<Leaves> {
+        let take = self.take?;
+        let at = self.bytes(i).as_ptr() as usize - self.arena.ptr as usize;
+        let to_disk = self.arena.disk_at.is_some_and(|disk| at >= disk);
+        Some(Leaves {
+            arena: Rc::clone(&self.arena),
+            at,
+            to_gpu: (!to_disk).then_some((take, i as c_int)),
         })
     }
 
@@ -6110,6 +6132,40 @@ struct Fill<'a> {
     /// The values of a q8 or q4 block not yet quantized, fewer than
     /// [`QBLOCK`].
     x: Vec<f32>,
+    /// Where the tensor goes while it is written, if it does not stay.
+    leaves: Option<Leaves>,
+    /// The bytes that went there so far, or were checked if it stays: of the
+    /// codes and the scales of a q8 or q4 tensor, else of the values and none.
+    left: [usize; 2],
+    /// The first failure on the way there.
+    failed: Result<(), String>,
+}
+
+/// A tensor of `arena` that goes to the GPU or to the file of the arena a part
+/// at a time while a [`Fill`] writes it. The memory of each part is free for the
+/// next one.
+struct Leaves {
+    arena: Rc<Arena>,
+    /// Where it lies in the arena.
+    at: usize,
+    /// The function that takes it to the GPU and its place in the model.
+    to_gpu: Option<(TakeFn, c_int)>,
+}
+
+impl Leaves {
+    /// The bytes of a part. A program can hold a weight of all layers in one
+    /// tensor, which is a large part of the model.
+    const PART: usize = 2 << 20;
+
+    /// Moves `part` of the tensor, which nobody uses in the arena after this.
+    fn take(&self, part: Range<usize>) -> Result<(), String> {
+        let Some((take, i)) = self.to_gpu else {
+            return self.arena.write_out(self.at + part.start, part.len());
+        };
+        // SAFETY: the function is one of a model in this arena, and the part
+        // lies in its tensor `i`.
+        failure(unsafe { take(self.arena.ptr.cast(), i, part.start, part.len()) })
+    }
 }
 
 impl Fill<'_> {
@@ -6125,37 +6181,53 @@ impl Fill<'_> {
     /// Checks that every value was given. A q8 or q4 tensor holds whole
     /// blocks, so none waits in `x` then. Fails if a value became infinite in
     /// f16, as the model would then compute NaN and write nothing.
-    fn finish(self) -> Result<(), String> {
+    fn finish(mut self) -> Result<(), String> {
         debug_assert_eq!(self.at, self.elems);
         debug_assert!(self.x.is_empty());
-        let infinite = |v: &[u8; 2]| u16::from_ne_bytes(*v) & 0x7fff == 0x7c00;
-        let found = AtomicBool::new(false);
-        if self.dtype == DType::F16 {
-            in_parallel(self.out.chunks(2 * Self::TASK), |part| {
-                // A loop without an early end looks at several values at once.
-                let any = |v: &[[u8; 2]]| v.iter().fold(false, |any, v| any | infinite(v));
-                if part.as_chunks().0.chunks(4096).any(any) {
-                    found.store(true, Ordering::Relaxed);
-                }
-            });
+        self.leave(1);
+        self.failed
+    }
+
+    /// The values that fill about a part of [`Leaves`], or all if the tensor
+    /// stays.
+    fn at_once(&self) -> usize {
+        let part = Leaves::PART / self.dtype.bytes(QBLOCK) as usize * QBLOCK;
+        match self.leaves {
+            Some(_) => part.next_multiple_of(Self::PART),
+            None => self.elems.max(1),
         }
-        if found.into_inner() {
-            return Err(format!(
+    }
+
+    /// Checks what was written since the last call and lets it go where the
+    /// tensor goes, if that is `least` bytes or more.
+    fn leave(&mut self, least: usize) {
+        let stored = self.at - self.x.len();
+        let (codes, done) = match self.dtype.is_quantized() {
+            true => (
+                self.dtype.code_bytes(self.elems) as usize,
+                [self.dtype.code_bytes(stored) as usize, 2 * stored / QBLOCK],
+            ),
+            false => (0, [stored * self.dtype.size(), 0]),
+        };
+        if self.failed.is_err() || done[0] + done[1] < self.left[0] + self.left[1] + least {
+            return;
+        }
+        let parts = [self.left[0]..done[0], codes + self.left[1]..codes + done[1]];
+        self.left = done;
+        if self.dtype == DType::F16 && any_infinite(&self.out[parts[0].clone()]) {
+            self.failed = Err(format!(
                 "`{}` has a value beyond 65504, the largest in f16. Use `--weights bf16`, which \
                  takes as much memory",
                 self.name
             ));
+        } else if let Some(leaves) = &self.leaves {
+            let parts = parts.into_iter().filter(|p| !p.is_empty());
+            self.failed = parts.into_iter().try_for_each(|p| leaves.take(p));
         }
-        Ok(())
-    }
-}
-
-impl Store for Fill<'_> {
-    fn dtype(&self) -> DType {
-        self.dtype
     }
 
-    fn put(&mut self, mut piece: Piece) {
+    /// Stores the next values, as [`Store::put`] does.
+    fn store(&mut self, mut piece: Piece) {
         let dtype = self.dtype;
         if !dtype.is_quantized() {
             let size = dtype.size();
@@ -6199,35 +6271,69 @@ impl Store for Fill<'_> {
         rest.extend_f32(&mut self.x);
         self.at += rest.len();
     }
+}
+
+/// Whether a value of `out`, in f16, is infinite.
+fn any_infinite(out: &[u8]) -> bool {
+    let infinite = |v: &[u8; 2]| u16::from_ne_bytes(*v) & 0x7fff == 0x7c00;
+    let found = AtomicBool::new(false);
+    in_parallel(out.chunks(2 * Fill::TASK), |part| {
+        // A loop without an early end looks at several values at once.
+        let any = |v: &[[u8; 2]]| v.iter().fold(false, |any, v| any | infinite(v));
+        if part.as_chunks().0.chunks(4096).any(any) {
+            found.store(true, Ordering::Relaxed);
+        }
+    });
+    found.into_inner()
+}
+
+impl Store for Fill<'_> {
+    fn dtype(&self) -> DType {
+        self.dtype
+    }
+
+    fn put(&mut self, piece: Piece) {
+        for part in piece.chunks(self.at_once()) {
+            self.store(part);
+            self.leave(Leaves::PART);
+        }
+    }
 
     fn put_all(&mut self, read: &ReadRange) -> Result<(), String> {
-        let (dtype, n) = (self.dtype, self.elems);
-        let part = |at: usize| at..n.min(at + Self::PART);
+        let (dtype, n, step) = (self.dtype, self.elems, self.at_once());
         let failed = Mutex::new(None);
-        let store = |at: usize, out: &mut [u8], scales: &mut [u8]| {
-            if failed.lock().unwrap().is_some() {
-                return;
+        for start in (0..n).step_by(step) {
+            let end = n.min(start + step);
+            let store = |at: usize, out: &mut [u8], scales: &mut [u8]| {
+                if failed.lock().unwrap().is_some() {
+                    return;
+                }
+                match read(at..end.min(at + Self::PART)) {
+                    Ok(x) if dtype.is_quantized() => quantize_into(dtype, &x, out, scales),
+                    Ok(x) => store_as(dtype, out, &x, |x| x),
+                    Err(e) => *failed.lock().unwrap() = Some(e),
+                }
+            };
+            let starts = (start..end).step_by(Self::PART);
+            if dtype.is_quantized() {
+                let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(n) as usize);
+                let codes = codes[dtype.code_bytes(start) as usize..]
+                    .chunks_mut(dtype.code_bytes(Self::PART) as usize);
+                let scales = scales[2 * start / QBLOCK..].chunks_mut(2 * Self::PART / QBLOCK);
+                in_parallel(starts.zip(codes).zip(scales), |((at, c), s)| {
+                    store(at, c, s)
+                });
+            } else {
+                let out = self.out[start * dtype.size()..].chunks_mut(Self::PART * dtype.size());
+                in_parallel(starts.zip(out), |(at, out)| store(at, out, &mut []));
             }
-            match read(part(at)) {
-                Ok(x) if dtype.is_quantized() => quantize_into(dtype, &x, out, scales),
-                Ok(x) => store_as(dtype, out, &x, |x| x),
-                Err(e) => *failed.lock().unwrap() = Some(e),
+            if let Some(e) = failed.lock().unwrap().take() {
+                return Err(e);
             }
-        };
-        let starts = (0..n).step_by(Self::PART);
-        if dtype.is_quantized() {
-            let (codes, scales) = self.out.split_at_mut(dtype.code_bytes(n) as usize);
-            let codes = codes.chunks_mut(dtype.code_bytes(Self::PART) as usize);
-            let scales = scales.chunks_mut(2 * Self::PART / QBLOCK);
-            in_parallel(starts.zip(codes).zip(scales), |((at, c), s)| {
-                store(at, c, s)
-            });
-        } else {
-            let out = self.out.chunks_mut(Self::PART * dtype.size());
-            in_parallel(starts.zip(out), |(at, out)| store(at, out, &mut []));
+            self.at = end;
+            self.leave(Leaves::PART);
         }
-        self.at = n;
-        failed.into_inner().unwrap().map_or(Ok(()), Err)
+        Ok(())
     }
 }
 
@@ -6319,6 +6425,8 @@ struct Arena {
     written: Cell<Option<(u64, usize)>>,
     /// Whether pages hold tensors that came from the card.
     read: Cell<bool>,
+    /// Where the part starts that a file holds, if one does.
+    disk_at: Option<usize>,
 }
 
 impl Arena {
@@ -6347,7 +6455,7 @@ impl Arena {
                 frugl_plan::fmt_bytes(host)
             )
         })?;
-        let arena = Arena::mapped(bytes, true)?;
+        let mut arena = Arena::mapped(bytes, true)?;
         match disk_at {
             Some(at) => arena.lay_on_disk(at)?,
             // The step would drop weights that no file holds.
@@ -6361,7 +6469,7 @@ impl Arena {
 
     /// Lets a new file in the cache folder hold the arena from byte `at` on.
     /// It has no name, so nothing is left of it after the run.
-    fn lay_on_disk(&self, at: usize) -> Result<(), String> {
+    fn lay_on_disk(&mut self, at: usize) -> Result<(), String> {
         let bytes = self.bytes - at;
         let needs = format!(
             "{} of the weights lie on the disk",
@@ -6381,7 +6489,21 @@ impl Arena {
         assert!(at.is_multiple_of(PAGE));
         // SAFETY: these are whole pages at the end of the arena's mapping. It
         // is new, so nothing refers to them.
-        unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &dir) }.map_err(failed)
+        unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &dir) }.map_err(failed)?;
+        self.disk_at = Some(at);
+        Ok(())
+    }
+
+    /// Writes the `len` bytes at `at`, which a file holds, to it and gives
+    /// their memory back.
+    fn write_out(&self, at: usize, len: usize) -> Result<(), String> {
+        let (start, end) = (at / PAGE * PAGE, (at + len).next_multiple_of(PAGE));
+        assert!(self.disk_at.is_some_and(|disk| disk <= start) && end <= self.bytes);
+        // SAFETY: these are whole pages of the mapping of the file.
+        unsafe { sys::write_out(self.ptr.add(start), end - start) }.map_err(|e| {
+            let e = crate::io_message(&e);
+            format!("cannot write the weights that lie on the disk: {e}")
+        })
     }
 
     fn mapped(bytes: usize, sparse: bool) -> Result<Arena, String> {
@@ -6392,9 +6514,10 @@ impl Arena {
             return Err(format!("cannot allocate the {bytes}-byte arena"));
         }
         // The first step writes nearly all of the arena. With small pages
-        // the page faults of a large step took as long as the step itself.
+        // the page faults of a large step took as long as the step itself. Of
+        // a sparse one most goes back, and a huge page would stay for a part.
         if bytes >= HUGE_ARENA {
-            sys::prefer_huge_pages(ptr, bytes);
+            sys::prefer_huge_pages(ptr, bytes, !sparse);
         }
         Ok(Arena {
             ptr,
@@ -6404,6 +6527,7 @@ impl Arena {
             card: OnceCell::new(),
             written: Cell::new(None),
             read: Cell::new(false),
+            disk_at: None,
         })
     }
 
@@ -7012,6 +7136,9 @@ mod tests {
                     out: &mut out,
                     at: 0,
                     x: Vec::new(),
+                    leaves: None,
+                    left: [0; 2],
+                    failed: Ok(()),
                 };
                 let mut at = 0;
                 for &len in lens.iter().cycle().filter(|&&l| l > 0) {
@@ -7036,6 +7163,9 @@ mod tests {
                 out: &mut out,
                 at: 0,
                 x: Vec::new(),
+                leaves: None,
+                left: [0; 2],
+                failed: Ok(()),
             };
             f.put_all(&|r| Ok(x[r].to_vec())).unwrap();
             f.finish().unwrap();

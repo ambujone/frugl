@@ -2677,6 +2677,31 @@ static inline void frugl_cuda_drop(uint8_t *H, size_t at, size_t bytes)
         frugl_cuda_forget(H + at, bytes);
 }
 
+/* Moves `n` bytes, from byte `from` on, of the persistent tensor at offset `at`
+ * of the arena to the GPU, for a caller that writes a tensor in parts and has
+ * no memory for all of it. It moves every part before the next step. A tensor
+ * that waits in host memory stays there. Returns 0, or FRUGL_ERR_GPU. */
+static inline int frugl_cuda_take(uint8_t *H, size_t at, size_t bytes, size_t from, size_t n)
+{
+    frugl_cuda_model *m = FRUGL_CUDA_SLOT(H);
+    int i;
+    if (!m || at >= m->bytes)
+        return FRUGL_OK;
+    m->err = FRUGL_OK;
+    frugl_cuda_settle(m, 0);
+    m->changed = 1;
+    frugl_cuda_upload(m, at + from, H + at + from, n);
+    if (frugl_cuda_find(&m->on_dev, at) < 0 && !frugl_cuda_push(&m->on_dev, at, bytes))
+        frugl_cuda_fail(m, "cannot track a tensor", "out of memory");
+    if (m->err != FRUGL_OK)
+        return m->err;
+    i = frugl_cuda_find(&m->written, at);
+    if (i >= 0)
+        m->written.at[i] = m->written.at[--m->written.len];
+    frugl_cuda_forget(H + at + from, n);
+    return FRUGL_OK;
+}
+
 /* Always: */
 /* Copies `bytes` within the persistent tensor at offset `at` of the arena,
  * from byte `from` to byte `to` of it, where the tensor is current: on the
