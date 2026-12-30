@@ -34,3 +34,23 @@ The q4 loss next to the f32 loss is written down and has no mark.
   its prompt. That number is printed next to the others and has no mark.
 - The script ends by itself after at most 135 minutes. What it measured until
   then is in results.txt and the adapter that it trained so far is saved.
+
+## Measured on a CPU, 2026-12-30
+
+A chat of 416 tokens with tools, thinking and a tool result, 59 of them learned,
+next to transformers 5.27.1 in f32:
+
+| | frugl | mark |
+|---|---|---|
+| loss | 14.525187, transformers 14.525175: 8e-7 relative | 1e-4 |
+| lowest cosine of the 12 LoRA gradients | 0.999999996 | 0.9999 |
+| largest difference of a logit | 5e-4, the same top token at all 415 positions | |
+| loss with q4 weights | 14.8778 | |
+
+The whole Nemotron-3-Nano-4B in bf16 has a loss of 0.34185 on a chat of 453
+tokens in frugl and of 0.34193 in transformers.
+
+The code that comes with the model, `modeling_nemotron_h.py`, repeats the groups
+of a Mamba-2 layer in another order when it runs without mamba-ssm and gets a
+loss of 14.9752. With `repeat_interleave` in its two lines, as in transformers,
+it gets 14.525175.
