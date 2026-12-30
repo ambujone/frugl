@@ -930,9 +930,13 @@ impl Trainer {
         if let Some(split) = &self.split {
             return self.build_split(split, opts, device, compiling);
         }
-        // The same function made the program that `fit_for` sized.
         let batch = self.batch_part(&self.step, target)?;
-        let (step, mut step_plan) = planned(&batch, target, &self.waiting)?;
+        let (step, mut step_plan) = match (&batch, &self.planned) {
+            (Cow::Borrowed(step), Some((of, program, plan))) if *step == of => {
+                (program.clone(), plan.clone())
+            }
+            _ => planned(&batch, target, &self.waiting)?,
+        };
         self.check_devices(device)?;
         let Models {
             fwd: (fwd, mut fwd_plan),

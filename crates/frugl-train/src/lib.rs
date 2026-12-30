@@ -275,6 +275,9 @@ pub struct Trainer {
     optimizer_at: Option<frugl_front::Span>,
     /// The target the step was fitted to a budget for, if it was.
     fitted: Option<Target>,
+    /// That step, its program and its plan, for [`Trainer::build_native`],
+    /// which plans again if `step` is another one by then.
+    planned: Option<(Graph, frugl_sched::KernelProgram, frugl_plan::Plan)>,
     /// The frozen weights that wait in host memory for the budget and the
     /// transient bytes of that plan.
     waiting: (Vec<String>, u64),
@@ -1615,6 +1618,7 @@ impl Trainer {
             stored: Vec::new(),
             optimizer_at: module.optimizer_at,
             fitted: None,
+            planned: None,
             waiting: (Vec::new(), 0),
             grpo: train.grpo.clone(),
             stops,
@@ -1672,6 +1676,7 @@ impl Trainer {
     pub fn use_plan(&mut self, fit: &frugl_plan::Fit, target: Target) {
         self.fitted = Some(target);
         self.waiting = waiting(fit);
+        self.planned = Some((fit.graph.clone(), fit.program.clone(), fit.plan.clone()));
         self.step = fit.graph.clone();
         if self.step.scalars.iter().any(|s| s.name == SCALE) {
             self.values.push((SCALE.into(), FIRST_SCALE as f64));
