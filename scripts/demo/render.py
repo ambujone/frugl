@@ -9,7 +9,8 @@ yet and one moves the cursor with a cover for the rest of its row. A wait
 inside a command's output longer than MAX_IDLE is shown as SKIP seconds
 and the title bar says how long the real wait was. Output after a
 "speed N" marker plays N times faster, up to "speed 1", and the title bar
-says so. Rows that match HIGHLIGHTS get a tinted background. Only
+says so. The last frame stands for HOLD seconds, or for the "hold" of the
+header. Rows that match HIGHLIGHTS get a tinted background. Only
 append-only output is supported: text, newlines and color codes, which are
 dropped.
 
@@ -32,8 +33,8 @@ PROMPT_FG, CMD_FG, NOTE_FG, CURSOR = "#3fb950", "#f0f6fc", "#79c0ff", "#c9d1d9"
 FILLS = {"prompt": PROMPT_FG, "cmd": CMD_FG, "note": NOTE_FG, "+": "#56d364", "-": "#ff7b72", "@": "#6e7681"}
 # Rows to mark with a tinted background, so the key lines stand out.
 HIGHLIGHTS = [
-    (re.compile(r"^error: "), "#f85149"),
-    (re.compile(r"^  with `.*` it fits: |^budget .*: fits|, matey\b|^Arr, |  val reward "), "#3fb950"),
+    (re.compile(r"^error: |10th bus"), "#f85149"),
+    (re.compile(r"^  with `.*` it fits: |^budget .*: fits|, matey\b|^Arr, |Take bus 58|  val reward "), "#3fb950"),
 ]
 CSI = re.compile(r"\x1b\[[0-9;?]*([A-Za-z])")
 
@@ -121,7 +122,7 @@ def timeline(events, cols, narrow):
         else:
             screen.write(wrap(text, cols) if narrow else text, "out")
         steps.append((shown, screen.cursor()))
-    return screen, steps, waits, shown + HOLD
+    return screen, steps, waits, shown
 
 
 def keyframes(name, frames, total):
@@ -165,7 +166,8 @@ def row_svg(cells, y):
 
 def render(header, events, size):
     cols, rows = size or (header["width"], header["height"])
-    screen, steps, waits, total = timeline(events, cols, size is not None)
+    screen, steps, waits, shown = timeline(events, cols, size is not None)
+    total = shown + header.get("hold", HOLD)
     width = round(PAD_X * 2 + cols * CW)
     view = rows * LH
     height = BAR + PAD_TOP + view + PAD_BOTTOM
@@ -215,7 +217,7 @@ def render(header, events, size):
         for pattern, color in HIGHLIGHTS:
             if pattern.search(line):
                 name = f"h{i}"
-                css.append(appear(name, done.get(i, total - HOLD), total))
+                css.append(appear(name, done.get(i, shown), total))
                 body.append(
                     f'<rect class="{name}" x="{PAD_X - 6}" y="{i * LH}" width="{len(cells) * CW + 12:.1f}"'
                     f' height="{LH}" rx="3" fill="{color}" fill-opacity="0.16"/>'
