@@ -323,7 +323,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("--job ", "your own data"),
     ("model.pt2", "your own data"),
     ("mine.frugl", "your own data"),
-    ("my-ai/chat.frugl", "the weights of a model"),
+    ("my-qwen/chat.frugl", "the weights of a model"),
     ("frugl check my-model.gguf", "your own data"),
     ("my-adapter ", "your own data"),
     ("weights-*", "the weights of a model"),
