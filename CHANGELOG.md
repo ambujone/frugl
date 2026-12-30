@@ -25,7 +25,7 @@ User-visible changes in each release. A pull request that changes what users see
 - See where the time of a run with a reward goes: `frugl train` ends with the seconds that it wrote replies and scored them, next to those that it trained, and `--log` has them for each step.
 - Plan a fine-tune on [texts of about 80 pages](docs/memory-planning.md#texts-of-80-pages) for a 16 GB NVIDIA GPU: a LoRA step of Qwen3.5-4B in q4 on 32,768 tokens now plans within 13 GiB, where it needed more than 70 GiB. When nothing else fits, frugl computes attention for some words at a time and keeps the values for the backward pass in the computer's memory, up to 1.5 times the budget.
 - Compile your model with the coming GCC 17 on Arm64 and its bf16 values keep the same bits as on every other computer.
-- Train on rows packed with many short texts on an NVIDIA GPU: with `--matmul f16` attention skips the pairs that a mask hides and keeps no scores in memory. A model with 4 heads trained on rows of 11,264 tokens and peaked at 3,309 MiB on a Tesla T4. The [guide](docs/guide.md#cuda) says which masks.
+- Train on rows packed with many short texts on an NVIDIA GPU: with `--matmul f16` attention skips the pairs that a mask hides and keeps no scores in memory. A model with 4 heads trained on rows of 11,264 tokens and peaked at 3,309 MiB on a Tesla T4. On short packed rows a step took 561 ms in place of 4,033 ms, both with `--matmul f16`. The [guide](docs/guide.md#cuda) says which masks.
 
 ## 0.5.16 (2026-12-29)
 
