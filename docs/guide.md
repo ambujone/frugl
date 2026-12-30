@@ -144,6 +144,7 @@ commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 - <a id="commands"></a>[Commands](commands.md#commands)
 - <a id="where-the-time-of-a-step-goes"></a>[Where the time of a step goes](commands.md#where-the-time-of-a-step-goes)
+- <a id="run-a-model-in-8-or-4-bits"></a>[Run a model in 8 or 4 bits](run-in-4-bits.md#run-a-model-in-8-or-4-bits)
 
 [**Stop, go on and repair a training**](stop-and-go-on.md)
 

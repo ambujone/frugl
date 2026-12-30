@@ -101,8 +101,8 @@ Llama 3.2 1B in q4 (190.0 against 179.1).
 
 In a separate test on Metal with no other build or test running,
 SmolLM2-135M generated 539 tokens per second with q4 on the same kind of
-Mac. mlx-lm generated 565 in the same rounds. The
-[guide](commands.md#commands) has that test.
+Mac. mlx-lm generated 565 in the same rounds. [Run a model
+in 8 or 4 bits](run-in-4-bits.md#how-fast-each-one-is) has that test.
 
 ## Against Ollama on a Mac
 

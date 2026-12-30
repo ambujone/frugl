@@ -198,9 +198,9 @@
   "values": {"q4": "539 tokens/s", "q8": "429 tokens/s", "bf16": "280 tokens/s", "mlx_q4": "565 tokens/s", "mlx_q8": "418 tokens/s", "mlx_bf16": "289 tokens/s"},
   "pages": {
     "docs/benchmarks.md": ["SmolLM2-135M generated {q4} tokens per second with q4", "mlx-lm generated {mlx_q4} in the same rounds"],
-    "docs/commands.md": [
-      "SmolLM2-135M generates {q8} tokens per second with q8 and {q4} with q4, against {bf16} with bf16",
-      "and generated {mlx_q8}, {mlx_q4} and {mlx_bf16}."
+    "docs/run-in-4-bits.md": [
+      "| frugl | {bf16} | {q8} | {q4} |",
+      "| mlx-lm | {mlx_bf16} | {mlx_q8} | {mlx_q4} |"
     ]
   }
 },
@@ -262,8 +262,8 @@
       "slower: {tiny_metal} ms/step with the tiled kernel and {tiny_mps} with MPS, against {tiny} for the C backend"
     ],
     "docs/commands.md": [
-      "GPT-2 124M step takes {gpt2_metal} ms with the tiled kernel, {gpt2_mps} ms with `--gemm mps` and {gpt2} ms with the C backend",
-      "tiny-model step takes {tiny_metal} ms with the tiled kernel, {tiny_mps} ms with MPS and {tiny} ms with the C backend"
+      "| GPT-2 124M | {gpt2_metal} ms | {gpt2_mps} ms | {gpt2} ms |",
+      "| the tiny model | {tiny_metal} ms | {tiny_mps} ms | {tiny} ms |"
     ],
     "docs/quick-start.md": [
       "The {tiny} ms per step in the [benchmarks]"
