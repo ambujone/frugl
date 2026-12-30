@@ -1,0 +1,142 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from see-what-it-learns.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>See which tokens your LLM trains on before you fine-tune | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/see-what-it-learns.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/see-what-it-learns.md">
+<meta name="description" content="Check the training mask before you fine-tune. See every word of a chat that TRL, Unsloth, mlx-lm or frugl trains on and every word they skip.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/see-what-it-learns.html">
+<meta property="og:title" content="See which tokens your LLM trains on before you fine-tune">
+<meta property="og:description" content="Check the training mask before you fine-tune. See every word of a chat that TRL, Unsloth, mlx-lm or frugl trains on and every word they skip.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "See what your model will learn before you train it", "description": "Check the training mask before you fine-tune. See every word of a chat that TRL, Unsloth, mlx-lm or frugl trains on and every word they skip.", "url": "https://ambujone.github.io/frugl/see-what-it-learns.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="see-what-your-model-will-learn-before-you-train-it">See what your model will learn before you train it</h1>
+<p><strong>Paste one chat and see every word your model learns from and every word it skips.</strong> With 9 of 20
+popular chat models of December 2026 it finds a place where training with TRL or Unsloth is not what the
+model reads when it answers. You see it in seconds and not after a night of training:</p>
+<pre tabindex="0"><code>frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --page learns.html</code></pre>
+<p>You need <a href="install.html#install">frugl</a>, which is free and open source. The model
+(<a href="https://huggingface.co/Nanbeige/Nanbeige4.3-3B">Nanbeige 4.3</a> of 8 December 2026 here) can be any id on
+Hugging Face, a folder with a <code>tokenizer.json</code> and a chat template or your <code>.frugl</code> program. Only the
+tokenizer and the template download and never the weights. You need no GPU and no Python. The
+command needs frugl 0.5.16 or newer.</p>
+<h2 id="what-you-see">What you see</h2>
+<pre tabindex="0"><code>$ frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --tool unsloth
+With Unsloth the model learns from 13 of 42 tokens:
+
+ reads | &lt;|im_start|&gt;system
+       | You help with invoices.&lt;|im_end|&gt;
+       | &lt;|im_start|&gt;user
+       | When is invoice 2041 due?&lt;|im_end|&gt;
+       | &lt;|im_start|&gt;assistant↵
+learns | &lt;think&gt;
+       | 
+       | &lt;/think&gt;
+       | 
+       | On 14 January.&lt;|im_end|&gt;
+ reads | ↵
+
+warning: Unsloth also learns `&lt;think&gt;\n` at the start of the reply. In chat the model gets it and never writes it.
+  Fix: give train_on_responses_only `instruction_part = "&lt;|im_start|&gt;user\n", response_part = "&lt;|im_start|&gt;assistant\n&lt;think&gt;\n"`.</code></pre>
+<p><code>learns</code> marks what the model is trained to write and <code>reads</code> what it only sees. Each warning names a
+place where training is not what the model gets in chat and says what to change. Here the model would
+learn to open its thoughts again although the prompt has done that already. The line after <code>Fix:</code> holds
+the options to paste into your training script. You also see what a template adds on its own, such as a system
+message that you never wrote.</p>
+<p><code>--page learns.html</code> writes the same as a page with the learned words marked and the others grey. It is
+one file without a script, so it opens anywhere and you can send it to a colleague or put it into an
+issue.</p>
+<h2 id="your-chat">Your chat</h2>
+<p>The file is the one you train on. frugl shows the first chat of a JSONL file:</p>
+<pre tabindex="0"><code>{"messages": [{"role": "system", "content": "You help with invoices."}, {"role": "user", "content": "When is invoice 2041 due?"}, {"role": "assistant", "content": "On 14 January."}]}</code></pre>
+<p>A list of messages works too, also with <code>tools</code>, <code>tool_calls</code> and <code>reasoning_content</code>. To paste a chat
+write <code>--chat -</code>.</p>
+<h2 id="one-chat-four-tools">One chat, four tools</h2>
+<div class="table"><table>
+<thead><tr><th><code>--tool</code></th><th>Learns from</th></tr></thead>
+<tbody>
+<tr><td><code>frugl</code></td><td>the replies with the token that ends them, as <code>frugl train</code> does</td></tr>
+<tr><td><code>trl</code></td><td>what the template marks with <code>{% generation %}</code>, as with <code>assistant_only_loss=True</code></td></tr>
+<tr><td><code>unsloth</code></td><td>what follows the start of a reply, as <code>train_on_responses_only</code> does</td></tr>
+<tr><td><code>mlx-lm</code></td><td>the last message, as with <code>--mask-prompt</code></td></tr>
+</tbody></table></div>
+<p>The rules of TRL and Unsloth were compared with the tools themselves. Those of mlx-lm and axolotl come
+from reading their code.</p>
+<h2 id="what-it-finds">What it finds</h2>
+<div class="table"><table>
+<thead><tr><th>Warning</th><th>What happens without the change</th></tr></thead>
+<tbody>
+<tr><td>The tool also learns <code>&lt;think&gt;</code></td><td>the model learns to write a tag that the prompt holds already</td></tr>
+<tr><td>Before the last reply the model reads something else in chat</td><td>it answers from a start that it never saw</td></tr>
+<tr><td>Earlier replies come without <code>&lt;think&gt;</code> in training</td><td>those replies teach a start that chat never has</td></tr>
+<tr><td>The template leaves out the reasoning or a message</td><td>the model never sees that text</td></tr>
+<tr><td>Nothing ends the last reply</td><td>the model does not learn there to stop</td></tr>
+<tr><td>Unsloth starts each chat with a token that chat lacks</td><td>the first token of an answer is a surprise</td></tr>
+<tr><td>A reply is empty</td><td>axolotl does not learn the token that ends it</td></tr>
+</tbody></table></div>
+<p>You answer with an option, such as thinking off? Say so and frugl compares with that:</p>
+<pre tabindex="0"><code>frugl check Nanbeige/Nanbeige4.3-3B --chat chats.jsonl --answer-with enable_thinking=false</code></pre>
+<p>We put 18 unusual chats with tools, empty replies and several replies in a row through 39 models of
+December 2026 and compared the learned words with those of Unsloth itself. The
+<a href="https://github.com/ambujone/frugl/blob/main/bench/chat-check/RESULTS.md">results</a> name each model with its date.
+All looks right? Then <a href="fine-tune-on-your-chats.html">train it on your chats</a>.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

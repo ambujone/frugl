@@ -1,0 +1,122 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from use-your-processor.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train a small LLM on a CPU | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/use-your-processor.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/use-your-processor.md">
+<meta name="description" content="Train a small GPT without a graphics card. One with 3.2 million params takes 31 ms a step on a MacBook Air. Set the threads and pick the matrix library.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/use-your-processor.html">
+<meta property="og:title" content="Train a small LLM on a CPU">
+<meta property="og:description" content="Train a small GPT without a graphics card. One with 3.2 million params takes 31 ms a step on a MacBook Air. Set the threads and pick the matrix library.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Use your processor", "description": "Train a small GPT without a graphics card. One with 3.2 million params takes 31 ms a step on a MacBook Air. Set the threads and pick the matrix library.", "url": "https://ambujone.github.io/frugl/use-your-processor.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="use-your-processor">Use your processor</h1>
+<p><strong>You train without a graphics card: a GPT with 3.2 million params takes 31 ms a step on a MacBook Air.</strong> That is with 4
+threads. The processor is what frugl uses if you give no <code>--backend</code>:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl</code></pre>
+<p>Run it in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<h2 id="set-the-number-of-threads">Set the number of threads</h2>
+<p>Add <code>--threads 4</code> or set <code>FRUGL_THREADS</code>. frugl runs large kernels on a thread pool. With the portable GEMM, its own
+matrix product, the results are the same bits for any number of threads.</p>
+<h2 id="pick-the-matrix-library">Pick the matrix library</h2>
+<p>A GEMM is a matrix product. The library that computes it decides most of the speed. <code>FRUGL_BLAS</code> picks it:</p>
+<div class="table"><table>
+<thead><tr><th><code>FRUGL_BLAS</code></th><th>What computes</th></tr></thead>
+<tbody>
+<tr><td><code>auto</code></td><td>Accelerate on macOS. OpenBLAS on Linux if you installed it</td></tr>
+<tr><td><code>portable</code></td><td>frugl itself, with the same bits for any number of threads</td></tr>
+<tr><td><code>accelerate</code></td><td>Apple's library, on macOS</td></tr>
+<tr><td><code>openblas</code></td><td>OpenBLAS. The name of another CBLAS library to link works too</td></tr>
+</tbody></table></div>
+<p>On Debian and Ubuntu OpenBLAS is the package <code>libopenblas-dev</code>. Accelerate and OpenBLAS do not promise the same bits for
+any number of threads.</p>
+<ul>
+<li><strong>Threads.</strong> frugl sets OpenBLAS to one thread and splits large matrix products over its own pool. So <code>--threads</code> and
+<code>FRUGL_THREADS</code> apply and <code>OPENBLAS_NUM_THREADS</code> has no effect.</li>
+<li><strong>AMX.</strong> Some processors multiply bf16 weights in tiles, such as an Intel Xeon of the 4th generation or later. frugl
+uses the tiles on x86-64 Linux with OpenBLAS. That needs no flag: the program asks the processor itself. It needs GCC
+11 or Clang 12.</li>
+<li><strong>Few rows.</strong> A matrix product of at most 8 rows whose second matrix is transposed and whose first is not does not go to
+OpenBLAS if you have a C compiler. An example is a linear layer on the one token of a generation step. frugl computes it
+as dot products and splits its columns over the pool. Other products of few rows, such as attention over the cached
+values, go to OpenBLAS.</li>
+<li><strong>No C compiler.</strong> frugl then loads Accelerate or OpenBLAS itself. There <code>FRUGL_BLAS</code> is <code>auto</code>, <code>portable</code>,
+<code>accelerate</code> on macOS or <code>openblas</code> on Linux.</li>
+</ul>
+<p><a id="on-a-mac"></a></p>
+<h2 id="the-times-on-a-macbook-air">The times on a MacBook Air</h2>
+<p>Measured on a fanless MacBook Air (M4, 16 GB) on one thread:</p>
+<div class="table"><table>
+<thead><tr><th>Model</th><th>frugl, C backend</th></tr></thead>
+<tbody>
+<tr><td>GPT, 3.2M params, batch 16x64</td><td>56 ms/step, 231 MB</td></tr>
+<tr><td>tiny GPT, 27k params, batch 8x16</td><td>0.47 ms/step, 23 MB</td></tr>
+</tbody></table></div>
+<p>With 4 threads the 3.2M-param GPT takes 31 ms/step.</p>
+<p>The times are in float32 and the median of 5 runs after 10 warmup steps, or 7 runs of 2,000 steps for the tiny model.
+Memory is the max RSS (resident set size: the most memory the process held) that <code>/usr/bin/time -l</code> reports.</p>
+<p>To rerun them take <code>frugl train &lt;program&gt; --backend c --warmup 10 --threads 1</code> under <code>VECLIB_MAXIMUM_THREADS=1
+/usr/bin/time -l</code>. Add <code>--steps 2000</code> for the tiny model. The programs are <code>examples/tiny/tiny.frugl</code> and
+<code>bench/gpt_3m.frugl</code>.</p>
+<p>For GPT-2 124M at batch 16x256, <a href="memory-measured.html#measured-against-pytorch">memory-planning.md</a> compares the peak memory
+of real runs with frugl's plans and with PyTorch.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

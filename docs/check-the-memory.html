@@ -1,0 +1,137 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from check-the-memory.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How much memory does it take to fine-tune an LLM? | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/check-the-memory.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/check-the-memory.md">
+<meta name="description" content="See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/check-the-memory.html">
+<meta property="og:title" content="How much memory does it take to fine-tune an LLM?">
+<meta property="og:description" content="See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Check the memory before you train", "description": "See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.", "url": "https://ambujone.github.io/frugl/check-the-memory.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="check-the-memory-before-you-train">Check the memory before you train</h1>
+<p>You know if a training fits before you download or start anything.</p>
+<h2 id="will-training-fit">Will training fit?</h2>
+<p>Training repeats one step many times: read some text and update the weights.
+Before it runs frugl estimates the memory a step takes. That is its plan. To
+save memory it can drop some values and compute them again when they are
+needed. That takes more computing but gives the same results.</p>
+<h3 id="frugl-fit"><code>frugl fit</code></h3>
+<p><strong>See the biggest AI that your computer can teach.</strong> <code>frugl fit</code> reads the free memory, the NVIDIA card
+and the free disk, plans a LoRA job for each model of a short list and downloads nothing:</p>
+<pre tabindex="0"><code>frugl fit</code></pre>
+<pre tabindex="0"><code>This computer has 4 processor cores, 16.00 GiB of memory with 15.81 GiB free, no NVIDIA card that frugl can use and 429.50 GB of free disk.
+The biggest AI that it can teach is Qwen/Qwen3-14B with 14.8 billion parameters.
+
+  --model                               size  --weights  memory     download   longest text
+  unsloth/Llama-3.3-70B-Instruct       70.6B             44.11 GiB  141.12 GB  does not fit, 29.59 GiB too much
+  Qwen/Qwen4-35B-A3B-FP8               35.0B             20.67 GiB  60.18 GB   does not fit, 6.15 GiB too much
+  Qwen/Qwen3.8-27B                     26.9B             17.96 GiB  55.58 GB   does not fit, 3.44 GiB too much
+* Qwen/Qwen3-14B                       14.8B  q4         14.19 GiB  29.55 GB   2048 tokens
+  Qwen/Qwen3.5-9B                       9.0B  q8         14.31 GiB  19.32 GB   2048 tokens
+  Qwen/Qwen3-8B                         8.2B  q8         14.39 GiB  16.39 GB   2048 tokens
+  Qwen/Qwen3.5-4B                       4.2B  bf16       14.18 GiB  9.33 GB    4096 tokens
+  Qwen/Qwen3-1.7B                       1.7B  bf16       10.60 GiB  4.07 GB    4096 tokens
+  Qwen/Qwen3-0.6B                      0.60B  bf16       6.64 GiB   1.51 GB    4096 tokens
+  HuggingFaceTB/SmolLM2-135M-Instruct  0.13B  bf16       3.02 GiB   271 MB     4096 tokens
+
+Teach it to sort 60 reviews, or put your own table in place of reviews.csv:
+  curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+  frugl new reviews.csv --job labels --model Qwen/Qwen3-14B --weights q4 --budget 14569MiB -o my-ai
+  frugl train my-ai
+--budget is for the job alone and `memory` adds 300 MiB for frugl itself. `frugl new` trains on the length that your texts need, up to 1024 tokens without --context.
+For another model change --model and --weights to those of its row. After its first steps `frugl train` says how long the rest takes.</code></pre>
+<p><code>*</code> marks the biggest one. The commands below the table start it. <code>bf16</code> keeps the model as it came,
+<code>q8</code> in about half of that memory and <code>q4</code> in about a quarter. 1024 tokens are about 750 English
+words. <code>memory</code> is what the job takes with the largest <code>--weights</code> that fit and <code>longest text</code> is
+the longest one that it can learn from. A row of the table can have up to 1024 tokens with these
+commands. For longer ones add <code>--context 2048</code> to <code>frugl new</code>. <code>--budget 8GiB</code> plans for less memory
+than is free. <code>frugl new</code> writes <code>--weights</code> and <code>--budget</code> into the program, so the later commands
+need no options.</p>
+<p>With an NVIDIA card the table has two numbers: from how much memory on the card the job runs and up to
+how much it takes in the computer, where the model loads. A model that is larger than the card can wait
+there. With several cards it plans for the first one. On a Mac it plans for three quarters of the memory. A <code>--context</code> that is too long for your memory stops before the first step with a line that
+says what to change. The longest text of the table fits.</p>
+<p><a href="will-it-fit.html">Will it fit on your GPU?</a> has the budget for each card and what to do if a model does
+not fit.</p>
+<p><code>frugl fit</code> without <code>--task</code> plans a full fine-tune that updates every
+weight:</p>
+<pre tabindex="0"><code>frugl fit unsloth/Llama-3.2-1B --budget 8GiB</code></pre>
+<pre tabindex="0"><code>error: unsloth/Llama-3.2-1B: a full fine-tune at batch 1 x 1024 tokens does not fit in 8.00 GiB: the smallest plan is 15.31 GiB, over by 7.31 GiB
+  with `allow store bf16 for activations` the smallest plan is 15.24 GiB, still over by 7.24 GiB
+  with `allow store int8 for optimizer` the smallest plan is 8.44 GiB, still over by 450.48 MiB
+  with `allow store bf16 for activations, store int8 for optimizer` the smallest plan is 8.37 GiB, still over by 382.36 MiB
+  with --task lora it fits: 7.74 GiB</code></pre>
+<p>Without <code>--budget</code> it uses the same 3/4 of your computer's memory as <code>frugl serve</code>.
+<code>--task lora</code>, <code>train</code> and <code>infer</code> plan a LoRA fine-tune, training from
+scratch and generating text. When nothing else fits it tries a smaller
+<code>--batch</code> with an <code>accumulate</code> line. That reads as many rows for each optimizer
+step and only takes longer. Last it tries a shorter <code>--context</code>, which changes what
+the model trains on. An <code>allow</code> or <code>accumulate</code> line goes in the train block of
+the program that <code>frugl new</code> writes. <code>frugl new</code> takes <code>--batch</code> and
+<code>--context</code> as <code>frugl fit</code> does.</p>
+<p>You can also <a href="https://ambujone.github.io/frugl/">check a model in your browser</a>
+with the Hugging Face id of a Llama, Mistral, Qwen2.5, Qwen3, Qwen 3.5
+or Gemma 3 model of up to about 8B. Gemma 4 E2B and E4B have a table that is
+too large for the browser, so use <code>frugl fit</code> for them.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

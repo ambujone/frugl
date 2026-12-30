@@ -69,7 +69,7 @@ GB.</strong> One command says if a model fits your GPU for training or for chat.
 <pre tabindex="0"><code>microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 6.50 GiB: planned 6.47 GiB, 30.97 MiB to spare</code></pre>
 <p>The training step learns from one text of 1,024 tokens. A token is a word or a part of one.</p>
 <p>You need <a href="install.html">frugl</a> and no graphics card. The command downloads only the config of the model, a few kB.
-Write the id of any model that <a href="https://github.com/ambujone/frugl/blob/main/docs/use-a-model-from-hugging-face.md#limits">frugl runs</a>, such as <code>Qwen/Qwen3-4B</code>. If
+Write the id of any model that <a href="use-a-model-from-hugging-face.html#limits">frugl runs</a>, such as <code>Qwen/Qwen3-4B</code>. If
 it does not fit, frugl prints what you can change.</p>
 <p><a id="pick-the-budget-for-your-card"></a></p>
 <h2 id="pick-the-job-and-the-budget">Pick the job and the budget</h2>
@@ -92,7 +92,7 @@ it does not fit, frugl prints what you can change.</p>
 <tr><td>24 GB</td><td><code>21GiB</code></td></tr>
 </tbody></table></div>
 <p>On a Mac or without a card leave out <code>--budget</code> and frugl takes 3/4 of your memory.</p>
-<p><code>frugl fit</code> alone shows <a href="https://github.com/ambujone/frugl/blob/main/docs/check-the-memory.md#frugl-fit">the biggest model that your computer can
+<p><code>frugl fit</code> alone shows <a href="check-the-memory.html#frugl-fit">the biggest model that your computer can
 teach</a>.</p>
 <p><a id="it-does-not-fit-do-the-next-line-that-you-have-not-done"></a></p>
 <h2 id="it-does-not-fit-try-these-in-order">It does not fit? Try these in order</h2>
@@ -123,12 +123,12 @@ frugl plan qwen3-8b.frugl --weights bf16 --backend cuda --budget 14GiB</code></p
 <p>To train it give <code>frugl train</code> the same <code>--weights bf16 --backend cuda --budget 14GiB</code>.</p>
 <h2 id="more">More</h2>
 <p><a href="newest-models.html">The newest models with their memory</a>, <a href="https://ambujone.github.io/frugl/what-can-you-train.html">what you can train on 8 to 64
-GB</a> and <a href="https://github.com/ambujone/frugl/blob/main/docs/train-on-two-gpus.md">two GPUs</a>.</p>
-<p><sub>These are plans for one text of 1,024 tokens a step. <a href="https://github.com/ambujone/frugl/blob/main/docs/memory-measured.md#measured-against-pytorch">Measured runs next to their plans</a>.</sub></p>
+GB</a> and <a href="train-on-two-gpus.html">two GPUs</a>.</p>
+<p><sub>These are plans for one text of 1,024 tokens a step. <a href="memory-measured.html#measured-against-pytorch">Measured runs next to their plans</a>.</sub></p>
 </main>
 <footer>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>

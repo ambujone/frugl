@@ -1,0 +1,169 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from add-a-backend.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Write an AI compiler backend for a new chip | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/add-a-backend.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/add-a-backend.md">
+<meta name="description" content="Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/add-a-backend.html">
+<meta property="og:title" content="Write an AI compiler backend for a new chip">
+<meta property="og:description" content="Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Add a backend for a new chip", "description": "Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.", "url": "https://ambujone.github.io/frugl/add-a-backend.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="add-a-backend-for-a-new-chip">Add a backend for a new chip</h1>
+<p><strong>Give your coding agent the manual of a chip and train a GPT on that chip in its simulator.</strong> Try it on the T24, an
+invented chip with a <a href="https://github.com/ambujone/frugl/blob/main/examples/new-chip/t24/manual.md">manual</a> and a
+<a href="https://github.com/ambujone/frugl/blob/main/examples/new-chip/t24/chip.c">simulator</a> in one C file. An agent passed all 40 kernel tests in its simulator after
+ten minutes and then a tiny GPT learned there for 100 steps. Clone frugl and give this to your agent:</p>
+<blockquote>
+<p>Read docs/add-a-backend.md and examples/new-chip/t24/manual.md. Build the simulator with
+<code>cc -O2 -ffp-contract=off examples/new-chip/t24/chip.c -lm -o target/chipsim</code>. Write a backend in
+examples/new-chip/mychip until the kit passes every test, also with <code>--all</code>, and trains the tiny GPT.</p>
+</blockquote>
+<p>A finished backend to read is the one for Google's <a href="https://github.com/ambujone/frugl/tree/main/examples/new-chip/coral-npu">Coral NPU</a>. An agent wrote it in 22
+minutes. It passes every kernel in the public simulator of the chip.</p>
+<p>For your own chip you need Rust, the frugl repo, the manual of the chip and the chip or a simulator of it. This page
+is for you and for your coding agent.</p>
+<p>frugl breaks the training step of a model into two kinds of kernels, loops and matrix products. A backend turns
+these two into code for the chip. The kit takes 40 kernels from the training steps of seven real programs, most of
+them made smaller, runs your code and shows for each wrong kernel the first wrong number and how many there are. Then
+it trains a tiny GPT. With <code>--all</code> it runs every kernel of the seven programs, about 3,100.</p>
+<pre tabindex="0"><code>cp -r examples/new-chip/template examples/new-chip/mychip
+cargo build --release --manifest-path examples/new-chip/mychip/Cargo.toml
+cargo run --release -p frugl-kit -- examples/new-chip/mychip/target/release/backend CHIP</code></pre>
+<p><code>CHIP</code> is the program that runs code on the chip, with its path. If yours takes other arguments, write a small script
+around it that starts the simulator with <code>exec</code>. The kit runs several tests at once, each in its own process. For a
+chip that takes one program at a time, start it with <code>exec flock /tmp/chip</code>. The kit gives each call ten minutes.</p>
+<h2 id="what-the-kit-calls">What the kit calls</h2>
+<div class="table"><table>
+<thead><tr><th>call</th><th>what it has to do</th></tr></thead>
+<tbody>
+<tr><td><code>backend STEP.fgir KERNEL CODE</code></td><td>write the code of kernel number <code>KERNEL</code> of the step to the file <code>CODE</code>, or of all kernels in order if <code>KERNEL</code> is <code>all</code></td></tr>
+<tr><td><code>CHIP CODE MEMORY RESULT</code></td><td>load the file <code>MEMORY</code> into the memory of the chip, from byte 0 on or from an address that your backend adds, run <code>CODE</code> and write as many bytes to the file <code>RESULT</code></td></tr>
+</tbody></table></div>
+<p>Both end with exit code 0 and else write what went wrong to stderr. The step of the tiny GPT needs 1.8 MB of memory.
+The backend never sees the numbers: it gets the step, and the weights and batches are in <code>MEMORY</code>. The template reads
+the step, schedules it and plans its memory exactly as the kit does. Keep that part.</p>
+<h2 id="what-a-kernel-is">What a kernel is</h2>
+<p>Read <code>crates/frugl-sched/src/kir.rs</code> first. It defines <code>KernelProgram</code>, <code>LoopNest</code>, <code>Pass</code>, <code>Inst</code>, <code>Access</code> and
+<code>Gemm</code> and what each one means. A step for <code>Target::Gpu</code> has only <code>Loop</code> and <code>Gemm</code> kernels, so skip <code>Conv</code>, <code>Fetch</code>,
+<code>Attention</code>, <code>factors</code>, <code>finite</code> and <code>checked</code>. You may ignore every limit.</p>
+<p><code>crates/frugl-ir/src/graph.rs</code> says what each operation does with NaN, signed zeros and rounding,
+<code>crates/frugl-ir/src/math.rs</code> has the <code>exp</code>, <code>log</code>, <code>sin</code>, <code>cos</code>, <code>tanh</code> and <code>pow</code> of frugl as sums and products, and
+<code>crates/frugl-ir/src/dropout.rs</code> the random bits.</p>
+<ul>
+<li><strong>A loop kernel</strong> is a loop nest around one or more passes. A pass is a loop nest too. It loads, computes in
+registers, adds up reductions and stores. A later pass reads the reductions of the ones before it.</li>
+<li><strong>An access</strong> is an offset plus one stride for each loop index, in elements. It can add an index that the
+kernel has just loaded, as the lookup of a token does.</li>
+<li><strong>A GEMM</strong> is <code>C = alpha * A * B + beta * C</code> with a batch, transposed operands and a stride for each. In
+every training step of the kit <code>alpha</code> is 1 and <code>beta</code> is 0. End the program with an error for others or support them.
+With <code>pick</code> each batch loads an index that says which matrix <code>B</code> it reads.</li>
+<li><strong>Memory</strong> is little endian. An f32 and an i32 take 4 bytes and a bool one byte, 0 or 1. Every buffer starts
+at a multiple of 64 bytes. The memory after the last byte of the step is free for you. The kit has no other
+types.</li>
+<li><strong>Buffers can share memory.</strong> An update writes over the weight that it reads. Within a kernel a store
+happens after the loads of its own iteration, so keep that order where a load and a store meet.</li>
+<li><strong>An index can be out of range.</strong> End the program with an error then. The kit tries it with wrong tokens. The
+kernel sometimes loads an index only for this check.</li>
+<li><strong>Math is in f32.</strong> Only a <code>wide</code> sum adds in f64 and an agent passed every test without that. An i32 is only
+subtracted, compared, selected and cast.</li>
+<li><strong><code>pow</code> needs more digits than an f32 inside.</strong> AdamW computes <code>1 - 0.999^t</code>, so keep the logarithm in two f32
+and give both to <code>exp</code>.</li>
+<li><strong>Vectors.</strong> <code>KernelProgram::splits</code> with <code>uniform</code> false says if the iterations of a loop nest may run side by side.
+Those of its last <code>ordered</code> outer loops still run in order. <code>overlap</code> says if the buffers of two accesses share
+memory and <code>affine</code> gives the address of an access and its strides in bytes.</li>
+</ul>
+<h2 id="the-order-that-works">The order that works</h2>
+<ol>
+<li>Write an encoder for the instructions of the chip and run a first program of a few instructions by hand.
+A simulator can differ from the manual, so try the instructions that you need on NaN, infinity, zero and the
+smallest numbers, conversions out of range, the rounding and vector lanes that are off but have a wrong address.</li>
+<li>Write a slow path that is right for every kernel: one element at a time, straight from the Kernel IR.
+Every test can pass on it.</li>
+<li>Run the kit after every change. From the root of the repo <code>target/release/frugl-kit BACKEND CHIP 7 12</code> runs only
+tests 7 and 12. When the 40 pass, add <code>--all</code>: it names every wrong kernel and leaves out the right ones.
+If a sum that nearly cancels is off by a hair, add its elements in two f32.</li>
+<li>Train: <code>target/release/frugl-kit BACKEND CHIP --steps 100</code>.</li>
+<li>Make the kernels that take the most time fast, GEMMs first. The kit tells you if they stay right.</li>
+<li>Compare your division, <code>exp</code>, <code>log</code>, <code>pow</code> and the others with <code>math.rs</code> on many numbers, NaN and infinity too.
+A training step reaches few of them.</li>
+</ol>
+<h2 id="what-passes">What passes</h2>
+<ul>
+<li>An f32 that a kernel stores is within 1e-5 of the right one, relative to the largest value of its buffer.
+The tests of frugl's C backend ask for the same. An i32 and a bool are equal.</li>
+<li>An update in place changes each element by the right amount, within 0.1% of the largest change.</li>
+<li>Every element that the kernel stores is there. The kit fills it with a NaN before, unless the kernel reads it.</li>
+<li>Every byte that the kernel does not store stays as it was.</li>
+<li>The first loss of the tiny GPT is within 1e-5 of the interpreter's and each gradient within 1e-4 of its
+largest element. Later losses are within 1e-3. The first step changes every weight and every state by the right
+amount, within 1% of the largest change. It skips weights with a gradient below 1% of the largest.</li>
+</ul>
+<p><code>kit-out/7</code> has the files of test 7: the step, the kernel and its buffers as text in <code>kernel</code>, your code, the
+memory before, your result and the right one in <code>right</code>. <code>--seed 2</code> runs everything with other weights and batches.</p>
+<h2 id="give-your-own-chip-to-your-coding-agent">Give your own chip to your coding agent</h2>
+<blockquote>
+<p>Read docs/add-a-backend.md in the frugl repo and manual.md of my chip. <code>chipsim</code> runs its code. Write a backend
+in examples/new-chip/mychip until the kit passes every test, also with <code>--all</code>, and trains the tiny GPT.</p>
+</blockquote>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,134 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from train-on-two-computers.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train one LLM on two computers | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/train-on-two-computers.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/train-on-two-computers.md">
+<meta name="description" content="Train one LLM on two computers in the same network with one option on each. A run was 1.78 times as fast with the second one and both end with the same model.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/train-on-two-computers.html">
+<meta property="og:title" content="Train one LLM on two computers">
+<meta property="og:description" content="Train one LLM on two computers in the same network with one option on each. A run was 1.78 times as fast with the second one and both end with the same model.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train one LLM on two computers", "description": "Train one LLM on two computers in the same network with one option on each. A run was 1.78 times as fast with the second one and both end with the same model.", "url": "https://ambujone.github.io/frugl/train-on-two-computers.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="train-one-llm-on-two-computers">Train one LLM on two computers</h1>
+<p><strong>Train one model 1.78 times as fast with a second computer. Both end with the same file.</strong> We measured that on two
+machines with 4 CPU cores each in one data centre. The longer a step takes, the closer you get to twice the speed.
+Both need frugl 0.5.15 or newer. Add <code>--host</code> to your command on the first computer:</p>
+<pre tabindex="0"><code>frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/learned.ck --host</code></pre>
+<p>It prints the command for the other computer. Copy the folder <code>my-ai</code> there and run the printed line,
+which ends like this:</p>
+<pre tabindex="0"><code>--join 192.168.1.5:50123/0f3a5c...</code></pre>
+<p><code>my-ai</code> is the folder from <a href="fine-tune-on-your-chats.html">Fine-tune an LLM on your chats</a>. To see it work
+before you have data, take the example that comes with frugl:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --save tiny.ck --host</code></pre>
+<p>Use two computers of the same kind, such as two Macs with the same chip or two PCs with the same NVIDIA
+card, in the same network.</p>
+<h2 id="what-frugl-does-for-you">What frugl does for you</h2>
+<ul>
+<li><strong>The faster computer takes more.</strong> frugl times both before the first step and shares the batches of a
+step by their speed.</li>
+<li><strong>You can close one of them.</strong> The other one goes on alone from the same step and ends with the model
+that both would have made.</li>
+<li><strong>You see at once if the files differ.</strong> frugl compares the program, the data and the weights on both
+before the first step and names the one that is different.</li>
+<li><strong>Only your two computers take part.</strong> The port opens when you write <code>--host</code>, takes one computer that
+has the code and closes. All that they send is encrypted.</li>
+</ul>
+<h2 id="get-the-same-model-with-one-computer">Get the same model with one computer</h2>
+<p>The run prints how it shared the batches, such as <code>--parts 2,2</code>. One computer of the same kind with that
+option writes the same file, bit for bit:</p>
+<pre tabindex="0"><code>frugl train my-ai/job.frugl --tokenizer my-ai/tokenizer.json --save my-ai/again.ck --parts 2,2</code></pre>
+<p><sub>The 1.78 times: 12.5 seconds a step in place of 22.2 with <code>--parts 2,2</code> on one machine. LoRA of rank 16 on
+<a href="https://huggingface.co/ytu-ce-cosmos/CulTURLU-Gemma3-1B">CulTURLU-Gemma3-1B</a> (15 December 2026), 4 rows of 256 tokens a
+step and 1.0 Gbit/s between the machines
+(<a href="https://github.com/ambujone/frugl/blob/main/bench/two-computers.md">the test</a>).</sub></p>
+<h2 id="how-the-computers-share-a-step">How the computers share a step</h2>
+<p>You need nothing below to train. It says what the two computers send each other and when the bits stay the same.</p>
+<ul>
+<li><strong>The start.</strong> The computer with <code>--host</code> waits and prints the command for the other one, with <code>--join</code>, its address
+and a code. Both need the same version of frugl and the same program, data and weights.</li>
+<li><strong>One step.</strong> <code>accumulate N;</code> in the train block gives a step N batches. They are cut in two parts. Each computer sums
+the gradients of its part and sends them to the other in bf16. Both add the second part to the first and make the same
+update. A program without <code>accumulate</code> takes two batches a step.</li>
+<li><strong>How many each takes.</strong> frugl times one batch on both and cuts the N batches by their speed. A larger N lets it cut
+closer. <code>--parts 3,1</code> sets the cut yourself: 3 for the computer with <code>--host</code>.</li>
+<li><strong>When one leaves.</strong> The other one computes both parts from that step on. Nothing is lost and the file is the one that
+both would have written.</li>
+</ul>
+<p><strong>When you get the same bits.</strong> The weights depend on the cut and not on which computer took which part. So one computer
+with <code>--parts 3,1</code> writes the same file as two, if all have the same kind of processor or GPU and the same backend. These
+round in other places:</p>
+<ul>
+<li>a run without <code>--parts</code>, which sums the whole step in one go</li>
+<li>a Mac and an NVIDIA card</li>
+<li>two kinds of CPU</li>
+</ul>
+<p>frugl compares the weights at every step and after the last one. If they part, the computer with <code>--host</code> goes on alone
+and the other one stops.</p>
+<p><strong>Who can take part.</strong> The port opens with <code>--host</code> only and closes when the other computer is there. The code has 128
+random bits and works for one run. Each side proves that it knows the code without sending it. Every message is encrypted
+and signed with keys made from the code, with the SHA-256 that is part of frugl. Keep the code to yourself: whoever has it
+and a recording of the network can read the gradients.</p>
+<p><strong>Through ssh.</strong> You can use a link that you already trust. Start the first computer with <code>--host</code>. Open the way on the
+second one with <code>ssh -N -L 50123:127.0.0.1:50123 you@first</code>, with the port that the first one printed. Then write <code>--join
+127.0.0.1:50123/CODE</code> there.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

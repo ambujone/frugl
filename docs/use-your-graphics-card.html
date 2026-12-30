@@ -1,0 +1,147 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from use-your-graphics-card.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train an LLM on your GPU with CUDA, Metal or Vulkan | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/use-your-graphics-card.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/use-your-graphics-card.md">
+<meta name="description" content="Train an LLM on an NVIDIA card after three lines of setup, on the GPU of a Mac or through Vulkan on Linux. A GPT-2 step went from 1,839 ms to 82.5 ms.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/use-your-graphics-card.html">
+<meta property="og:title" content="Train an LLM on your GPU with CUDA, Metal or Vulkan">
+<meta property="og:description" content="Train an LLM on an NVIDIA card after three lines of setup, on the GPU of a Mac or through Vulkan on Linux. A GPT-2 step went from 1,839 ms to 82.5 ms.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Use your graphics card", "description": "Train an LLM on an NVIDIA card after three lines of setup, on the GPU of a Mac or through Vulkan on Linux. A GPT-2 step went from 1,839 ms to 82.5 ms.", "url": "https://ambujone.github.io/frugl/use-your-graphics-card.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="use-your-graphics-card">Use your graphics card</h1>
+<p><strong>You add <code>--backend cuda</code> and a GPT-2 step that took 1,839 ms on the processor takes 82.5 ms on the card.</strong> That was
+a Tesla T4 next to 4 CPUs. Pick what you have:</p>
+<div class="table"><table>
+<thead><tr><th>You have</th><th>Add to <code>frugl train</code></th><th>Set up</th></tr></thead>
+<tbody>
+<tr><td>an NVIDIA card</td><td><code>--backend cuda</code></td><td><a href="#cuda">three lines</a></td></tr>
+<tr><td>two NVIDIA cards</td><td><code>--backend cuda --devices 2</code></td><td><a href="#several-gpus">the same three lines</a></td></tr>
+<tr><td>another card on Linux</td><td><code>--backend vulkan</code></td><td><a href="#vulkan">a Vulkan driver</a></td></tr>
+<tr><td>a Mac</td><td><code>--backend metal</code></td><td><a href="#on-a-mac">nothing</a></td></tr>
+<tr><td>two computers</td><td><code>--host</code></td><td><a href="#two-computers">the same frugl on both</a></td></tr>
+</tbody></table></div>
+<p>Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<p><a id="cuda"></a></p>
+<h2 id="train-on-an-nvidia-card">Train on an NVIDIA card</h2>
+<p>You need a card of the Turing generation or newer, such as the Tesla T4, and its driver from version 525.60.13 on.
+Then install a C++ compiler and NVIDIA's compiler once. On Ubuntu and Debian these are the three lines:</p>
+<pre tabindex="0"><code>sudo apt install build-essential python3-venv
+python3 -m venv ~/.frugl-cuda
+~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12</code></pre>
+<p>The last line downloads 671 MB. Now train the smallest example:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --backend cuda</code></pre>
+<p>If something is missing or damaged the command stops and says what to install. On another Linux install a C++ compiler such as
+<code>g++</code> and run the last two lines. Do you have PyTorch for CUDA or the CUDA toolkit? Then <a href="nvidia-in-detail.html#where-frugl-finds-the-compiler">you may need
+nothing</a>. On Windows use <a href="install.html#windows-with-wsl-2">WSL 2</a>.</p>
+<p>The same option works for <code>frugl chat</code>, <code>frugl sample</code> and <code>frugl serve</code>.</p>
+<p>No card? <a href="https://www.kaggle.com/code/adwee59412/frugl-quickstart">This Kaggle notebook</a> lends you one for free.</p>
+<h2 id="fit-a-larger-model-on-the-card">Fit a larger model on the card</h2>
+<p>frugl looks at the memory that is free on the card before it starts. If a step does not fit, it makes a smaller plan
+by itself and prints the size. You can also set the size. This plans a step of Qwen3-0.6B on long texts:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-0.6B --lora 16 --batch 2 --context 2048 -o long.frugl
+frugl plan long.frugl --backend cuda --weights f16 --budget 13GiB</code></pre>
+<p>It plans 11.65 GiB in place of 24.09 GiB and computes 5.4% more. <code>frugl plan</code> needs no card, so you can try it before
+you buy one. <a href="will-it-fit.html">Will it fit?</a> helps you to pick a model. <a href="nvidia-in-detail.html">NVIDIA cards in detail</a>
+says what frugl counts and which numbers it keeps in 16 bits.</p>
+<p><a id="several-gpus"></a></p>
+<h2 id="train-on-two-cards-in-one-computer">Train on two cards in one computer</h2>
+<p>Add <code>--devices 2</code>:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --backend cuda --devices 2</code></pre>
+<p>Each card trains its own batch. If the model is too large for one card, frugl spreads it over both.
+<a href="train-on-two-gpus.html">Train an LLM on two GPUs</a> shows it with your own data and has <a href="train-on-two-gpus.html#how-the-cards-share-the-work">every
+detail</a>.</p>
+<h2 id="two-computers">Two computers</h2>
+<p>Two computers can train one model together. Start on the first one:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --save tiny.ck --host</code></pre>
+<p>It prints the line that you run on the second one. <a href="train-on-two-computers.html">Train one LLM on two computers</a> goes
+through it and has <a href="train-on-two-computers.html#how-the-computers-share-a-step">every detail</a>.</p>
+<p><a id="vulkan"></a></p>
+<h2 id="train-through-vulkan">Train through Vulkan</h2>
+<p>You install nothing but a Vulkan driver. You need Linux and a driver that knows Vulkan 1.2:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --backend vulkan
+frugl chat Qwen/Qwen3-0.6B --backend vulkan --weights q4</code></pre>
+<p>frugl names the card before it starts. If you have two, it takes the one that is not part of the processor.</p>
+<ul>
+<li><strong>What works.</strong> <code>train</code>, <code>sample</code>, <code>score</code>, <code>predict</code>, <code>chat</code> and <code>serve</code>, with weights in f32, bf16, f16, q8 and
+q4. LoRA works with each of them. A saved model is the same file as with every other backend.</li>
+<li><strong>How much memory it takes.</strong> One block of the size that <code>frugl plan --backend vulkan</code> prints and 16 MiB for the way
+in and out.</li>
+<li><strong>How you know that it is right.</strong> Before a run frugl trains a small copy of your program on your card. It compares
+the loss, the weights and the state of the optimizer with the interpreter's.</li>
+</ul>
+<p>It has run on an NVIDIA T4 and on Mesa's Vulkan driver for the processor. On both the losses of 50 steps of
+<code>examples/tiny</code> were within 1.1e-6 of the interpreter's, relative to them. AMD and Intel cards are untested. Be the
+first to check yours. Run this in a clone of the repo and send what it prints as an
+<a href="https://github.com/ambujone/frugl/issues">issue</a>. It takes five minutes after the build:</p>
+<pre tabindex="0"><code>scripts/check-card.sh</code></pre>
+<p><a id="on-a-mac"></a></p>
+<h2 id="train-on-a-mac">Train on a Mac</h2>
+<p><code>--backend metal</code> computes on the graphics part of your Mac:</p>
+<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --backend metal</code></pre>
+<p>A small model like this one can be faster on the processor, so try it without the option too. <a href="use-your-processor.html">Use your
+processor</a> has the threads, the matrix library and the times on a MacBook Air.</p>
+<p><a id="against-ollama-on-a-mac"></a>
+frugl and Ollama took turns on the same Mac. <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md#against-ollama-on-a-mac">Against Ollama on a Mac</a> has the
+table.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

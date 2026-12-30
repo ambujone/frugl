@@ -80,18 +80,18 @@ frugl chat my-ai</code></pre>
 pirate.</p>
 <ul>
 <li>A table with a question and its answer in each row works too.</li>
-<li>Start with 250 chats. Chats teach your AI how to answer. To teach it facts <a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#teach-a-model-facts-from-your-own-text">turn your handbook into
+<li>Start with 250 chats. Chats teach your AI how to answer. To teach it facts <a href="teach-your-data.html#teach-a-model-facts-from-your-own-text">turn your handbook into
 questions</a>.</li>
 <li>A chat may begin with a <code>system</code> message that says what the task is.</li>
 <li>Add <code>"weight": 0</code> to a reply that your AI should read and not learn.</li>
-<li><a href="https://github.com/ambujone/frugl/blob/main/docs/see-what-it-learns.md">One command shows the words that your AI will learn</a>.</li>
+<li><a href="see-what-it-learns.html">One command shows the words that your AI will learn</a>.</li>
 </ul>
 <p><a id="train-it-test-it-talk-to-it"></a></p>
 <h2 id="test-it">Test it</h2>
 <pre tabindex="0"><code>frugl score my-ai</code></pre>
 <p>frugl kept a tenth of your chats back, or a fifth if you have fewer than 100. This tests your AI on them. It counts
 a reply as right if it is the same word for word. That fits labels, names and steps. A pirate can say one thing in
-many ways. Then 0 right is normal. Read the replies that it prints. <a href="https://github.com/ambujone/frugl/blob/main/docs/did-it-learn.md">Did it learn?</a> shows how to
+many ways. Then 0 right is normal. Read the replies that it prints. <a href="did-it-learn.html">Did it learn?</a> shows how to
 judge them.</p>
 <h2 id="take-a-larger-or-newer-model">Take a larger or newer model</h2>
 <p>Without <code>--model</code> you teach SmolLM2-135M-Instruct, a small model. This line takes Nanbeige4.3-3B from December
@@ -99,7 +99,7 @@ judge them.</p>
 <pre tabindex="0"><code>frugl new chats.jsonl --job answers --model Nanbeige/Nanbeige4.3-3B -o my-new-ai</code></pre>
 <p>The other lines stay the same with <code>my-new-ai</code> in place of <code>my-ai</code>. Do you want it to read longer chats later? Add
 <code>--context 2048</code> here. That is 2,048 tokens, which are words or parts of words. With an NVIDIA card add
-<code>--backend cuda</code> to the <code>train</code> line (<a href="https://github.com/ambujone/frugl/blob/main/docs/use-your-graphics-card.md#cuda">how to set it up</a>). Pick from <a href="newest-models.html">the newest
+<code>--backend cuda</code> to the <code>train</code> line (<a href="use-your-graphics-card.html#cuda">how to set it up</a>). Pick from <a href="newest-models.html">the newest
 models</a> and see if it <a href="will-it-fit.html">fits on your card</a>.</p>
 <h2 id="use-it">Use it</h2>
 <ul>
@@ -111,17 +111,17 @@ models</a> and see if it <a href="will-it-fit.html">fits on your card</a>.</p>
 <pre tabindex="0"><code>{"tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], "messages": [{"role": "user", "content": "Weather in Paris?"}, {"role": "assistant", "tool_calls": [{"type": "function", "function": {"name": "get_weather", "arguments": "{\"city\": \"Paris\"}"}}]}, {"role": "tool", "content": "18 degrees, clear"}, {"role": "assistant", "content": "It is 18 degrees and clear in Paris."}]}</code></pre>
 <p>Take a model that can call tools: Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4 or Nemotron 3.</p>
 <pre tabindex="0"><code>frugl new chats.jsonl --job answers --model Qwen/Qwen3-0.6B -o my-tool-ai</code></pre>
-<p><a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#fine-tuning-on-conversations">How frugl reads your chats</a> lists every field that a chat can
+<p><a href="teach-your-data.html#fine-tuning-on-conversations">How frugl reads your chats</a> lists every field that a chat can
 have.</p>
 <p><a id="you-come-from-unsloth-trl-or-peft"></a>
-Do you come from Unsloth, TRL or PEFT? <a href="https://github.com/ambujone/frugl/blob/main/docs/lora.md#you-come-from-unsloth-trl-or-peft">Bring your files and your
+Do you come from Unsloth, TRL or PEFT? <a href="lora.html#you-come-from-unsloth-trl-or-peft">Bring your files and your
 settings</a>.</p>
 <p><sub>The 314 of 400: Qwen3-0.6B after 6,000 chats on a Tesla T4. With the best prompt and no training the same model got 190. After 250 chats it got 282 (<a href="https://github.com/ambujone/frugl/blob/main/examples/support/README.md">the test</a>). The pirate is
 SmolLM2-135M-Instruct after 95 steps on a Linux computer with 4 processor cores.</sub></p>
 </main>
 <footer>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>

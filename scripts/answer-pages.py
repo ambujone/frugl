@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the web pages of the guides that answer what people search for.
+"""Writes the web pages of the guides that readers and search engines find.
 
     python3 scripts/answer-pages.py           # after a change of one of the guides below
     python3 scripts/answer-pages.py --check   # what CI runs
@@ -7,6 +7,7 @@
 GitHub Pages serves docs/NAME.md as text/markdown: a browser shows its source and a search engine
 finds no title in it. So each guide below also gets docs/NAME.html with a title, a description and
 the same text. Write in the .md file only. A link to a guide without a web page leads to GitHub.
+A new page needs its line in PAGES and its address in docs/sitemap.xml.
 
 The script knows the Markdown that these guides use and stops at what it does not know.
 """
@@ -30,6 +31,79 @@ PAGES = {
     "use-your-llm-in-your-app": "Call your own LLM from your app as you call OpenAI. Start it with one command and change one address. It runs on your computer and sends no bill for a call.",
     "train-from-scratch": "Train a small language model from scratch on your own text with three commands. Then see a GPT learn Shakespeare in under 2 minutes on one core of a laptop.",
     "install": "Install frugl on a Mac, Linux or Windows with one command. With Homebrew, with pip or as a download, also on a computer without internet.",
+    "guide": "Every guide of frugl in one list. Install it, fine-tune an LLM on your own data, see if a model fits your memory, run it and call it from your app.",
+    "quick-start": "Fine-tune your first LLM step by step. Teach a small model to talk like a pirate in 48 seconds on a MacBook Air, then train a tiny one from nothing.",
+    "frugl-app": "Drop in a spreadsheet, click a column and get a model that fills it in. You fine-tune an LLM without code and everything runs on your computer.",
+    "teach-your-data": "Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.",
+    "see-what-it-learns": "Check the training mask before you fine-tune. See every word of a chat that TRL, Unsloth, mlx-lm or frugl trains on and every word they skip.",
+    "did-it-learn": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.",
+    "train-on-numbers": "Train a model on columns of numbers that guesses a number or a class. Go from a CSV table to a model on your own computer, with a wine example to copy.",
+    "lora": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.",
+    "reward": "Train an LLM with GRPO on your own computer. Your model writes replies, your test scores them and the model learns. The example takes minutes on a MacBook Air.",
+    "preferences": "Fine-tune an LLM with DPO on pairs of a better and a worse reply. Use the preference files of OpenAI or TRL and start from an example with 100 pairs.",
+    "write-your-own-loss": "Write a custom loss function for an LLM in 4 lines and get every gradient worked out for you. Train a tiny GPT with it, then fine-tune an LLM.",
+    "stop-and-go-on": "Go on with a training that stopped from the step that it saved last. When the loss turns NaN find the line of your program that broke it.",
+    "check-the-memory": "See how much memory it takes to fine-tune an LLM before you download it. One command reads your computer and names the biggest model that it can teach.",
+    "memory-planning": "See how much memory a training step takes before it runs and give it a budget. A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.",
+    "more-than-your-card-holds": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.",
+    "memory-measured": "Train GPT-2 124M in 3.13 GiB where PyTorch tuned by hand takes 3.82 GiB. See the plans next to the real runs and the commands to repeat them.",
+    "how-the-planner-works": "GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.",
+    "chat": "Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.",
+    "chat-templates": "See what the chat templates of Qwen, Llama 3, Gemma, Mistral, Nemotron and Granite do with your system message, with thinking and with tools.",
+    "serve": "Serve an LLM on your own computer and call it from your apps as you call OpenAI. With JSON of your schema, tool calls, pictures and long texts.",
+    "serve-in-detail": "What a request to your own LLM server can set, which JSON schema rules work, how memory is counted and why the next question on a long prompt starts faster.",
+    "connect-your-tools": "Copy the lines that connect Open WebUI, LangChain or LiteLLM to an LLM on your own computer. You get a chat page, an agent or a proxy that asks your model.",
+    "export": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.",
+    "run-in-4-bits": "Run Llama 3.2 1B in 1.82 GiB of memory in place of 5.77 with one option. See what 16, 8 and 4 bits change in memory, speed and quality.",
+    "use-a-model-from-hugging-face": "Turn a model from Hugging Face or PyTorch into a program of about 110 lines that you can read, run, fine-tune and change. See which models work.",
+    "run-qwen": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.",
+    "run-gemma-llama-and-more": "Run and fine-tune Llama 3.2, Gemma 3, Gemma 4, Nemotron, Granite, SmolLM3 and OLMo 2 on your own computer. Get the command and the memory for each.",
+    "use-your-graphics-card": "Train an LLM on an NVIDIA card after three lines of setup, on the GPU of a Mac or through Vulkan on Linux. A GPT-2 step went from 1,839 ms to 82.5 ms.",
+    "nvidia-in-detail": "A LoRA step takes 217 ms in place of 475 with frozen weights in 16 bits. See which option saves memory or time on your NVIDIA card.",
+    "use-your-processor": "Train a small GPT without a graphics card. One with 3.2 million params takes 31 ms a step on a MacBook Air. Set the threads and pick the matrix library.",
+    "train-on-two-gpus": "Fine-tune an LLM on two NVIDIA GPUs with one option. A model with 30 billion parameters fits on two 16 GB cards and you see the plan of each card first.",
+    "train-on-two-computers": "Train one LLM on two computers in the same network with one option on each. A run was 1.78 times as fast with the second one and both end with the same model.",
+    "train-here-finish-there": "Stop a training on one computer and go on on another, from Windows to Linux or from x86 to ARM. You get the same model as a run that never stopped.",
+    "train-in-a-web-page": "Put a model into your web page that learns from its user in the browser. Nothing leaves the computer. Start from an example of less than 100 lines.",
+    "your-ai-on-a-chip": "Train a tiny model on your laptop and get one C file for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. The smallest needs 324 bytes of RAM.",
+    "add-a-model": "Did a new LLM come out today? Write its design as one text file of about 100 lines, compare it with the PyTorch code and train it on your computer.",
+    "add-a-backend": "Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.",
+    "commands": "Find the frugl command for your job and copy its line, from fit, new and train to score, chat, serve and export. See what each one prints.",
+}
+
+# The title in a search result, where the heading of the guide has other words than people search for.
+TITLES = {
+    "guide": "All guides to fine-tune, run and serve your own LLM",
+    "quick-start": "Fine-tune your first LLM, step by step",
+    "frugl-app": "Fine-tune an LLM in your browser without code",
+    "teach-your-data": "Fine-tune an LLM on your own data",
+    "see-what-it-learns": "See which tokens your LLM trains on before you fine-tune",
+    "did-it-learn": "Test your fine-tuned LLM on questions it never saw",
+    "train-on-numbers": "Train a model on a CSV table of numbers",
+    "reward": "Train an LLM with a reward (GRPO)",
+    "preferences": "Train an LLM on preferences (DPO)",
+    "stop-and-go-on": "Resume a training and fix a loss that is NaN",
+    "check-the-memory": "How much memory does it take to fine-tune an LLM?",
+    "memory-planning": "Plan the GPU memory before you train an LLM",
+    "more-than-your-card-holds": "Run and train an LLM larger than your GPU memory",
+    "memory-measured": "Memory to train GPT-2 124M, planned and measured",
+    "how-the-planner-works": "How to train an LLM in less memory",
+    "chat": "Chat with an LLM in your terminal",
+    "chat-templates": "Chat templates of Qwen, Llama, Gemma, Mistral and more",
+    "serve": "Serve an LLM on your computer with OpenAI's API",
+    "serve-in-detail": "LLM server settings, JSON schema rules and memory",
+    "connect-your-tools": "Connect Open WebUI, LangChain or LiteLLM to your LLM",
+    "export": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch",
+    "run-in-4-bits": "Run an LLM in 8 or 4 bits",
+    "run-qwen": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4",
+    "use-your-graphics-card": "Train an LLM on your GPU with CUDA, Metal or Vulkan",
+    "nvidia-in-detail": "Train an LLM faster on your NVIDIA card",
+    "use-your-processor": "Train a small LLM on a CPU",
+    "train-in-a-web-page": "Train a model in the browser on your web page",
+    "your-ai-on-a-chip": "Run your own AI on a microcontroller in 324 bytes of RAM",
+    "add-a-model": "Add a new LLM architecture in about 100 lines",
+    "add-a-backend": "Write an AI compiler backend for a new chip",
+    "commands": "All frugl commands to train, chat and serve",
 }
 
 STYLE = """
@@ -92,6 +166,14 @@ def address(name, to):
     return f"{REPO}{'tree' if (ROOT / file).is_dir() else 'blob'}/main/{file}{part}"
 
 
+def media(src):
+    """Where a picture of a guide is for its web page."""
+    if ":" in src:
+        return src
+    file = posixpath.normpath(posixpath.join("docs", src))
+    return file[5:] if file.startswith("docs/") else f"https://raw.githubusercontent.com/ambujone/frugl/main/{file}"
+
+
 def inline(name, text):
     """The words of a line with code, links, bold words and the few tags that the guides use."""
     kept = []
@@ -100,15 +182,8 @@ def inline(name, text):
         kept.append(piece)
         return f"\0{len(kept) - 1}\0"
 
-    def picture(m):
-        src = m[1]
-        if ":" not in src:
-            file = posixpath.normpath(posixpath.join("docs", src))
-            src = file[5:] if file.startswith("docs/") else f"https://raw.githubusercontent.com/ambujone/frugl/main/{file}"
-        return keep(m[0].replace(f'src="{m[1]}"', f'src="{src}"'))
-
     text = re.sub(r"(`+)(.+?)\1", lambda m: keep(f"<code>{html.escape(m[2].strip(), False)}</code>"), text, flags=re.S)
-    text = re.sub(r'<img src="([^"]+)"[^>]*>', picture, text)
+    text = re.sub(r'<img src="([^"]+)"[^>]*>', lambda m: keep(m[0].replace(m[1], media(m[1]), 1)), text)
     text = re.sub(r'<a id="[\w.-]+"></a>|</?sub>', lambda m: keep(m[0]), text)
     if "![" in text or re.search(r"<[a-z/]", text):
         stop(name, f"a tag or a picture in: {text.strip()[:60]}")
@@ -171,11 +246,20 @@ def blocks(name, lines, seen):
             end = next((j for j in range(i, len(lines)) if not lines[j].startswith(">")), len(lines))
             out.append("<blockquote>\n" + "\n".join(blocks(name, [l[1:].removeprefix(" ") for l in lines[i:end]], seen)) + "\n</blockquote>")
             i = end
+        elif line == "<picture>":
+            end = next((j for j in range(i, len(lines)) if lines[j] == "</picture>"), None)
+            if end is None:
+                stop(name, "a picture has no end")
+            # The page is dark for every reader.
+            text = "\n".join(lines[i:end + 1]).replace("(prefers-color-scheme: dark)", "all")
+            out.append(re.sub(r'\b(src|srcset)="([^"]+)"', lambda m: f'{m[1]}="{media(m[2])}"', text))
+            i = end + 1
         elif line.startswith((">", "    ", "####", "---", "<details", "<picture")):
             stop(name, f"a line starts with {line[:12]!r}")
         else:
+            # A line of a text can start with a number such as 32. and is no list then.
             end = i + 1
-            while end < len(lines) and lines[end].strip() and not re.match(r"```|#{1,6} |\|", lines[end]) and not ITEM.match(lines[end]):
+            while end < len(lines) and lines[end].strip() and not re.match(r"```|#{1,6} |\|", lines[end]) and not re.match(r"([-*]|1\.) +", lines[end]):
                 end += 1
             out.append("<p>" + inline(name, "\n".join(lines[i:end])) + "</p>")
             i = end
@@ -184,14 +268,18 @@ def blocks(name, lines, seen):
 
 def page(name):
     text = (ROOT / f"docs/{name}.md").read_text(encoding="utf-8")
-    body = blocks(name, text.split("\n"), {})
-    title = html.unescape(re.sub(r"<[^>]+>", "", body[0]))
+    seen = {}
+    body = blocks(name, text.split("\n"), seen)
+    # A name that a heading has too stands only there.
+    body = [re.sub(r'<a id="([^"]+)"></a>', lambda m: "" if m[1] in seen else m[0], b) for b in body]
+    heading = html.unescape(re.sub(r"<[^>]+>", "", body[0]))
+    title = TITLES.get(name, heading)
     about, url = PAGES[name], f"{SITE}{name}.html"
     if not body[0].startswith("<h1") or sum(b.startswith("<h1") for b in body) != 1:
         stop(name, "it does not start with its one title")
     if len(about) > 160:
         stop(name, f"its description has {len(about)} characters and a search engine shows 160")
-    data = {"@context": "https://schema.org", "@type": "TechArticle", "headline": title, "description": about, "url": url,
+    data = {"@context": "https://schema.org", "@type": "TechArticle", "headline": heading, "description": about, "url": url,
             "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"},
             "about": {"@id": f"{SITE}#app"}, "isAccessibleForFree": True}
     data = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
@@ -235,12 +323,27 @@ def page(name):
 </main>
 <footer>
 <p><a href="{SITE}">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="{SITE}#guides">More guides</a> &middot; <a href="{REPO}blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="{SITE}#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>
 </html>
 """
+
+
+def wrong():
+    """The links between the pages of docs and the addresses of the sitemap that lead nowhere."""
+    docs, all = ROOT / "docs", []
+    ids = {f"{name}.html": set(re.findall(r'\bid="([^"]+)"', (docs / f"{name}.html").read_text(encoding="utf-8"))) for name in PAGES}
+    for file in [*docs.glob("*.html"), *docs.glob("*/*.html")]:
+        for to, part in re.findall(r'<a [^>]*?href="([\w./-]*)(?:#([^"]*))?"', file.read_text(encoding="utf-8")):
+            to = (file.parent / to).resolve() if to else file
+            page = to.relative_to(docs).as_posix() if to.is_relative_to(docs) else ""
+            if not to.exists() or part and part not in ids.get(page, {part}):
+                all.append(f"{file.name} links to {page or to}{part and '#' + part}")
+    listed = re.findall(f"<loc>{SITE}(.*)</loc>", (docs / "sitemap.xml").read_text(encoding="utf-8"))
+    all += [f"sitemap.xml has {to}" for to in listed if not (docs / to).exists() or to.endswith(".md")]
+    return all + [f"sitemap.xml does not have {name}.html" for name in PAGES if f"{name}.html" not in listed]
 
 
 def main():
@@ -253,6 +356,8 @@ def main():
                 file.write_bytes(new.encode())
     if sys.argv[1:] == ["--check"] and old:
         sys.exit("Run python3 scripts/answer-pages.py. These pages are not as their guides: " + ", ".join(old))
+    if bad := wrong():
+        sys.exit("These addresses lead nowhere or to no web page:\n" + "\n".join(bad))
     print(f"{len(PAGES)} pages, {len(old)} written" if sys.argv[1:] != ["--check"] else f"all {len(PAGES)} pages are as their guides")
 
 

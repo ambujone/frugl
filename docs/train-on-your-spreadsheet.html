@@ -81,11 +81,11 @@ write <code>reviews</code> in place of <code>mail</code>. You need <a href="inst
 <tr><td>answer questions</td><td>the question and its answer</td><td><code>frugl new faq.csv --job answers -o faq</code></td></tr>
 </tbody></table></div>
 <p>For scans and photos <code>receipts</code> is a folder with your PNG and JPEG files and
-<a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#train-on-your-scanned-pages">one table of the right answers</a>.</p>
+<a href="teach-your-data.html#train-on-your-scanned-pages">one table of the right answers</a>.</p>
 <p>The first line of the file has the names of the columns. <code>--text</code> names the one
 with the text and <code>--label</code> the one to learn. Leave them out and frugl finds them or prints the command to
 paste.</p>
-<p>Do you have numbers in place of texts, such as customers with a plan and a fee? <a href="https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#from-a-csv-table-to-a-model">Train on a table of
+<p>Do you have numbers in place of texts, such as customers with a plan and a fee? <a href="train-on-numbers.html#from-a-csv-table-to-a-model">Train on a table of
 numbers</a>.</p>
 <h2 id="train-it-test-it-ask-it">Train it, test it, ask it</h2>
 <p><code>frugl new</code> prints these lines with your names:</p>
@@ -105,7 +105,7 @@ answers may be wrong and give it the new texts:</p>
 <p><code>sorted.csv</code> is your table with three more columns: <code>answer</code>, how <code>sure</code> the AI is and <code>goes to</code>,
 which says <code>nobody</code> or <code>a person</code>. frugl also prints a report for whoever decides: how many of 100
 texts it answers alone, how many of those can be wrong at most and how many more it answers if you
-allow more. <a href="https://github.com/ambujone/frugl/blob/main/docs/did-it-learn.md#how-many-texts-can-it-answer-alone">How the promise works</a>.</p>
+allow more. <a href="did-it-learn.html#how-many-texts-can-it-answer-alone">How the promise works</a>.</p>
 <h2 id="make-the-next-version-and-see-if-it-is-better">Make the next version and see if it is better</h2>
 <p><strong>See which mistakes are gone and which are new, in one command.</strong> Correct wrong labels in your file, add the
 rows that came in since and make the next version from the whole file:</p>
@@ -134,7 +134,7 @@ new row.</li>
 </ul>
 <h2 id="then">Then</h2>
 <ul>
-<li><a href="https://github.com/ambujone/frugl/blob/main/docs/did-it-learn.md#did-it-learn">Show it to your boss with one page</a>: add <code>--page report.html</code> to <code>frugl score</code>.</li>
+<li><a href="did-it-learn.html#did-it-learn">Show it to your boss with one page</a>: add <code>--page report.html</code> to <code>frugl score</code>.</li>
 <li><a href="use-your-llm-in-your-app.html">Call it from your app</a> or <a href="run-your-model-in-ollama.html">run it in Ollama</a>.</li>
 <li>Take a larger model with <code>--model</code>, such as <a href="newest-models.html">one of the newest</a>.</li>
 <li><a href="own-your-ai.html#now-with-your-own-file">The score is too low?</a></li>
@@ -144,7 +144,7 @@ new row.</li>
 row or a title above that line does no harm. Of an Excel file frugl reads the first sheet with a
 table. A JSONL file has
 one object on each line, with the same names as keys, or one conversation as in
-<a href="https://github.com/ambujone/frugl/blob/main/docs/teach-your-data.md#fine-tuning-on-conversations">Fine-tuning on conversations</a>. For <code>tiny</code> a
+<a href="teach-your-data.html#fine-tuning-on-conversations">Fine-tuning on conversations</a>. For <code>tiny</code> a
 <code>.txt</code> file also works: one question and its answer on each line with <code>&gt;</code>
 between them. If frugl cannot tell which column is which, name them with
 <code>--text COLUMN</code> and <code>--label COLUMN</code>. For <code>fields</code> you can give <code>--label</code> several
@@ -180,7 +180,7 @@ too: put a fact that the model has to know in several rows with other words. A
 left out. frugl then says which lines those are and which <code>--context</code> reads them.</p>
 <p><strong>A table of numbers.</strong> These jobs read texts. If your file has numbers and short
 words, such as customers with a plan and a fee, go to
-<a href="https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#from-a-csv-table-to-a-model">From a CSV table to a model</a>.</p>
+<a href="train-on-numbers.html#from-a-csv-table-to-a-model">From a CSV table to a model</a>.</p>
 <p>The first three jobs teach SmolLM2-135M-Instruct (269 MB) with LoRA. <code>--model</code>
 takes another model's id or directory. The model learns with the instruction in
 <code>system.txt</code> of the folder. <code>frugl predict</code> and <code>frugl chat</code> give it that one, so
@@ -197,7 +197,7 @@ answers</a>.</p>
 </main>
 <footer>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </div>
 </body>

@@ -1,0 +1,425 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from lora.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tune with LoRA and QLoRA | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/lora.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/lora.md">
+<meta name="description" content="Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/lora.html">
+<meta property="og:title" content="Fine-tune with LoRA and QLoRA">
+<meta property="og:description" content="Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Fine-tune with LoRA and QLoRA", "description": "Fine-tune an LLM with LoRA or QLoRA in less than half of the memory. Copy the commands, save only what trained and come over from Unsloth, TRL or PEFT.", "url": "https://ambujone.github.io/frugl/lora.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="fine-tune-with-lora-and-qlora">Fine-tune with LoRA and QLoRA</h1>
+<p>You train a small add-on and need less than half of the memory.
+Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<h2 id="lora">LoRA</h2>
+<p><strong>You train a small add-on and keep the model as it is, in less than half of the memory.</strong> LoRA adds two
+small matrices to a large one and trains only those. It works for any model that <code>frugl new</code> takes:</p>
+<pre tabindex="0"><code>frugl new HuggingFaceTB/SmolLM2-135M --lora 16 -o lora16.frugl
+frugl plan lora16.frugl</code></pre>
+<p>This step plans 1.04 GiB and one that trains every weight 2.34 GiB. The number is the rank, the size of the
+add-on. By default LoRA adapts all seven matrices of each layer: <code>q</code>, <code>k</code>, <code>v</code> and <code>o</code> of the attention and <code>gate</code>,
+<code>up</code> and <code>down</code> of the MLP. In a <a href="run-qwen.html#lora-on-the-attention">mixture of experts</a> it adapts the four of the
+attention. <code>--lora-targets</code> picks fewer, such as <code>q,v</code>, and <code>--lora-alpha</code> sets alpha, twice the rank by
+default. For Qwen 3.5 and Qwen 4 <code>--lora-targets q,k,v,o,z</code> adapts the same layers as Unsloth's notebook
+for Qwen4-35B-A3B.</p>
+<p><a href="https://github.com/ambujone/frugl/blob/main/examples/lora/lora.frugl">examples/lora/lora.frugl</a> is such a program for SmolLM2-135M with
+<code>--lora 8 --lora-targets q,v</code>. These are its lines for LoRA. You can write them into a program of your own. The line with <code>attention</code> replaces
+the one that is there:</p>
+<pre tabindex="0"><code>const RANK = 8;  const SCALE = 2.0;   // LoRA rank, and alpha / rank with alpha = 16
+
+  param q_a:       f32[L, RANK, C]  = normal(0.02);
+  param q_b:       f32[L, C, RANK]  = zeros;
+  param v_a:       f32[L, RANK, C]  = normal(0.02);
+  param v_b:       f32[L, KC, RANK] = zeros;
+
+fn lora[..N, I, K, O](x: f32[..N, I], a: f32[K, I], b: f32[O, K]) -&gt; f32[..N, O] {
+  return (x @ a.T) @ b.T * SCALE;
+}
+
+    let q = h @ m.q_w[l].T + lora(h, m.q_a[l], m.q_b[l]);
+    let v = h @ m.v_w[l].T + lora(h, m.v_a[l], m.v_b[l]);
+    x = x + attention(q, h @ m.k_w[l].T, v, ct, st) @ m.o_w[l].T;
+
+  freeze    wte, *_norm, *_w;           // train only the LoRA params</code></pre>
+<p><code>model.safetensors</code> has no tensors for the four new params, so they start from what stands after <code>=</code>. <code>q_b</code>
+and <code>v_b</code> are zero at first, so training starts from the downloaded model.
+<a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#the-train-block"><code>freeze</code></a> keeps the model's own params as they are.</p>
+<p>Run the example. Download the weights and the tokenizer to <code>examples/lora</code>, write the token files, plan and
+train:</p>
+<pre tabindex="0"><code>examples/shakespeare/fetch.sh
+curl -fL -o "examples/lora/#1" "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/{config.json,model.safetensors,tokenizer.json}"
+frugl encode examples/shakespeare/shakespeare.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/train.bin
+frugl encode examples/shakespeare/shakespeare_val.txt --tokenizer examples/lora/tokenizer.json -o examples/lora/val.bin
+frugl plan examples/lora/lora.frugl
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --prompt "ROMEO:" --sample 80 --save lora.ck</code></pre>
+<p><strong>Give LoRA a higher learning rate than a full fine-tune.</strong> <code>frugl new</code> writes 1e-3 for most models with LoRA and
+1e-5 without. In a test of 20 steps the loss on held-out text started at 3.566. LoRA took it to 3.399 at 1e-3 and to 3.543 at 1e-4.
+The full fine-tune took it to 3.337 at 1e-4 and at 1e-3 it diverged to 4.194.</p>
+<p>The frozen weights stay in 16 bits. <code>--weights f32</code> keeps them in 32 and <code>--weights q4</code> or <code>q8</code> <a href="#qlora">packs them
+smaller</a>.</p>
+<p>These are the settings of the test in the <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md#lora-on-a-tesla-t4">benchmarks</a>. Before frugl 0.5.9 each
+tool trained rank-16 LoRA on all seven matrices of Qwen3-0.6B at batch 4x128, in turns in one run. The times are
+medians of 3 runs of 30 steps without the first 5. The memory is the peak that the GPU reported:</p>
+<div class="table"><table>
+<thead><tr><th>LoRA on Qwen3-0.6B, Tesla T4</th><th>ms/step</th><th>peak GPU memory</th></tr></thead>
+<tbody>
+<tr><td>frugl</td><td>582</td><td>3,845 MiB</td></tr>
+<tr><td>frugl <code>--budget 3GiB</code></td><td>599</td><td>3,201 MiB</td></tr>
+<tr><td>frugl <code>--budget 2.5GiB</code></td><td>659</td><td>2,697 MiB</td></tr>
+<tr><td>frugl <code>--budget 2GiB</code></td><td>751</td><td>2,155 MiB</td></tr>
+<tr><td>Unsloth 2026.12.6, 16-bit</td><td>158</td><td>2,375 MiB</td></tr>
+<tr><td>Unsloth, 4-bit</td><td>223</td><td>1,797 MiB</td></tr>
+<tr><td>Unsloth, 16-bit, low memory</td><td>243</td><td>1,757 MiB</td></tr>
+<tr><td>Unsloth, 4-bit, low memory</td><td>343</td><td>1,163 MiB</td></tr>
+<tr><td>PEFT 0.21.2, fp16 with gradient checkpointing</td><td>438</td><td>2,595 MiB</td></tr>
+</tbody></table></div>
+<p>The low memory rows recompute every layer (<code>UNSLOTH_GC_KEEP_LAYERS=0</code>) and use 8-bit AdamW. frugl's step takes less
+time now. On 2026-12-18 in one session on a Modal T4 it took frugl 166.4 ms with a peak of 3,352 MiB. Unsloth with
+16-bit weights took 141.7 ms and 2,376 MiB.</p>
+<p><code>--merge-lora</code> adds each update to its weight, so the file loads as the plain model:</p>
+<pre tabindex="0"><code>frugl export examples/lora/lora.frugl --load lora.ck --merge-lora -o tuned/model.safetensors</code></pre>
+<pre tabindex="0"><code>merged `q_a` and `q_b` into `q_w`, scale 2, 30 updates
+merged `v_a` and `v_b` into `v_w`, scale 2, 30 updates
+wrote tuned/model.safetensors</code></pre>
+<p>With the model's <code>config.json</code> and tokenizer files next to it <code>tuned</code> is a normal Hugging Face folder. Copy
+them there if frugl did not. The file is in 32 bits. <code>--weights bf16</code> stores it in half the space, as
+most models are published.</p>
+<p>frugl finds the updates in the program and not by their names. Each sum <code>x @ w.T + (x @ a.T) @ b.T * s</code> turns
+<code>w</code> into <code>w + s * b @ a</code>. The sum may also add a bias. Export refuses a program with no such sum and one
+that reads <code>w</code>, <code>a</code> or <code>b</code> anywhere else, since the merged model would then compute something else. The
+reference model of a <a href="preferences.html#training-on-preferences-dpo">DPO loss</a> can read <code>w</code> as it was before training. Without
+<code>--merge-lora</code> the file has the LoRA params under their own names.</p>
+<h2 id="save-only-what-trained">Save only what trained</h2>
+<p>LoRA changes only a small part of a model, so frugl saves only that part.
+There are two kinds of files. A checkpoint lets the run go on later:</p>
+<pre tabindex="0"><code>frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --save lora.ck
+frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --load lora.ck --save lora.ck</code></pre>
+<p>The second command goes on after the step that the first one ended with, with
+its optimizer state and the next batches of the data. Do this after Ctrl-C too,
+or give <code>--steps</code> and run the second command as often as you like. For a free
+GPU with a time limit pick <code>--steps</code> so that each part ends before it and copy
+<code>lora.ck</code> to a place that stays.</p>
+<p>When you are done training, or for other tools, give <code>--save</code> a name that ends
+in <code>.safetensors</code>. That file has no optimizer state:</p>
+<pre tabindex="0"><code>frugl train examples/lora/lora.frugl --tokenizer examples/lora/tokenizer.json --load lora.ck --save examples/lora/learned.safetensors</code></pre>
+<p><code>frugl sample</code>, <code>frugl chat</code>, <code>frugl serve</code>, <code>frugl score</code> and <code>frugl export</code>
+load either file with <code>--load</code>. This works for every program with a <code>freeze</code>
+line and <code>model ... from</code>, not only for LoRA.</p>
+<p>This is rank-16 LoRA on all seven linear layers with AdamW:</p>
+<div class="table"><table>
+<thead><tr><th></th><th>checkpoint <code>.ck</code></th><th><code>.safetensors</code></th><th>the whole model in f32</th></tr></thead>
+<tbody>
+<tr><td>SmolLM2-135M</td><td>59 MB</td><td>20 MB</td><td>538 MB</td></tr>
+<tr><td>Qwen3-8B</td><td>524 MB</td><td>175 MB</td><td>33 GB</td></tr>
+</tbody></table></div>
+<ul>
+<li>Keep the model you started from. frugl reads the frozen weights from the
+file that the program names in <code>model ... from</code>. It stops with an error if
+that file is missing. It also compares 64 values at each of 16 places spread
+evenly over every tensor from its first value to its last. Tensors of up
+to 1,024 values are compared whole. If a value differs it stops. A small
+edit between those places is not noticed. Do not save another run to the
+name of that file, or what you trained on it no longer loads.</li>
+<li>Keep the program too. The files do not load with another rank and no run
+resumes with an optimizer that keeps other state. frugl does not notice a
+changed <code>ALPHA</code>.</li>
+<li>A checkpoint knows how its run stored the frozen weights, such as in q4, so
+the model you load is the one that trained. For a <code>.safetensors</code> file pass
+the same <code>--weights</code> as in training.</li>
+<li>To start a new program from a fine-tuned model write the whole model with
+<code>frugl export my.frugl --load my.ck -o whole.safetensors</code> and name that file
+in <code>model ... from</code>.</li>
+</ul>
+<p>The LoRA params have the names that
+<a href="https://huggingface.co/docs/peft">PEFT</a> uses. PEFT reads a folder with two
+files, so save to <code>adapter_model.safetensors</code> in a folder of its own and
+frugl writes <code>adapter_config.json</code> next to it. A checkpoint becomes the same two
+files:</p>
+<pre tabindex="0"><code>frugl export examples/lora/lora.frugl --load lora.ck -o adapter/adapter_model.safetensors</code></pre>
+<p>The config names the model that the program starts from, so you can talk to the
+adapter of an instruct model right away with <code>frugl chat adapter</code>.</p>
+<p>PEFT 0.22.0 loaded a LoRA of
+Qwen3-0.6B and gave frugl's logits to within 3e-5 in f32 for the last token
+of 8 prompts. For tiny Llama, Qwen2, Qwen3 and Gemma 3 models with random
+weights they were within 1e-7. Not checked yet: the files in vLLM or
+llama.cpp.</p>
+<h2 id="several-adapters-in-one-step">Several adapters in one step</h2>
+<p><a href="https://github.com/ambujone/frugl/blob/main/crates/frugl-train/tests/models/adapters.frugl">adapters.frugl</a> trains
+four LoRA adapters of SmolLM2-135M at the same time, such as one for each
+customer or four settings to compare. Each has its own text and its own
+learning rate. It ends with the params that it gets when it trains alone from
+the same start on the same rows in the same order. A
+<a href="https://github.com/ambujone/frugl/blob/main/crates/frugl-train/tests/adapters.rs">test</a> checks this bit for bit with
+the portable GEMM.</p>
+<p>On Ubuntu and Debian <a href="train-on-numbers.html#your-own-columns">prepare <code>pip</code></a> once.
+Make a new folder with one text for each adapter, <code>a.txt</code> to <code>d.txt</code>. Then in
+that folder:</p>
+<pre tabindex="0"><code>curl -fL -O "https://huggingface.co/HuggingFaceTB/SmolLM2-135M/resolve/main/{config.json,model.safetensors,tokenizer.json}"
+curl -fL -O "https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/models/{adapters.frugl,adapters.py}"
+pip install numpy safetensors
+for k in a b c d; do frugl encode $k.txt --tokenizer tokenizer.json -o $k.bin; done
+python3 adapters.py pack a.bin b.bin c.bin d.bin
+frugl train adapters.frugl --save learned.safetensors
+python3 adapters.py split learned.safetensors</code></pre>
+<p><code>pack</code> writes <code>train.safetensors</code> and keeps the last tenth of each text for
+the held-out loss in <code>val.safetensors</code>. Each text needs more than 1280 tokens.
+The longest one sets the number of rows and the rows of a shorter one repeat,
+so all adapters train to the end.</p>
+<p><code>split</code> writes <code>adapter-0.safetensors</code> for <code>a.txt</code>, <code>adapter-1.safetensors</code>
+for <code>b.txt</code> and so on. The program that <code>frugl new</code> writes for one adapter
+reads each of them:</p>
+<pre tabindex="0"><code>frugl new config.json --lora 8 -o one.frugl
+frugl sample one.frugl --load adapter-0.safetensors --tokenizer tokenizer.json --prompt "Hello"</code></pre>
+<p>To give a program of your own several adapters, change these lines of what
+<code>frugl new config.json --lora 8</code> writes:</p>
+<pre tabindex="0"><code>const K = 4;                           // adapters
+const ROWS = 4;  const T = 128;        // rows for each adapter and tokens in a row
+const B = K * ROWS;
+
+  param q_lora_a:    f32[L, K, RANK, C]  = normal(0.02);
+  param q_lora_b:    f32[L, K, QC, RANK] = zeros;
+
+fn lora[I, O](x: f32[B, T, I], a: f32[K, RANK, I], b: f32[K, O, RANK]) -&gt; f32[B, T, O] {
+  return ((x.reshape(K, ROWS * T, I) @ a.T) @ b.T * (ALPHA / RANK)).reshape(B, T, O);
+}
+
+fn losses(m: Llama, idx: i32[ROWS, K, T], tgt: i32[ROWS, K, T]) -&gt; f32 {
+  let each = cross_entropy(forward(m, idx.permute(1, 0, 2).reshape(B, T)), tgt.permute(1, 0, 2).reshape(B, T));
+  return sum(mean(each.reshape(K, ROWS * T), 1));
+}
+
+  step[M, N](p: f32[K, M, N], g, t) {
+    let k = arange(K).reshape(K, 1, 1);
+    let lr = where(k == 0.0, 1e-3, where(k == 1.0, 5e-4, where(k == 2.0, 2e-3, 1e-3)));
+
+  data      train = columns("train.safetensors"), val = columns("val.safetensors");
+  batch     idx: i32[ROWS, K, T], tgt: i32[ROWS, K, T];
+  loss      losses(model, batch.idx, batch.tgt);</code></pre>
+<ul>
+<li><code>K</code> is the number of adapters and <code>ROWS</code> the rows of each in a batch. Every
+LoRA param has the axis <code>K</code> after <code>L</code>.</li>
+<li><code>lora</code> multiplies the rows of each adapter by the params of that adapter.</li>
+<li><code>losses</code> adds up the mean loss of each adapter, so the gradient of an adapter
+comes from its own rows. The loss that frugl prints is this sum.</li>
+<li><code>step</code> of the optimizer picks the learning rate by adapter.</li>
+</ul>
+<p>Leave <code>clip_grad_norm</code> out of such a program. It scales all gradients by one
+number, so each adapter would depend on the others.</p>
+<h2 id="qlora">QLoRA</h2>
+<p>QLoRA trains LoRA on a model whose frozen weights are stored in q8 or q4,
+the formats that <a href="run-in-4-bits.html"><code>--weights</code></a> gives sampling. With
+<code>--weights q4</code>, <code>frugl new --lora</code> writes this line under <code>freeze</code>:</p>
+<pre tabindex="0"><code>  store     q4 for frozen;              // keep the frozen params in 4 bits (QLoRA)</code></pre>
+<p>It writes such a line for each value that you give, also for bf16, f16 and f32.</p>
+<p><code>frugl sample</code>, <code>frugl chat</code> and <code>frugl serve</code> store the weights of the
+program as the line says. <code>--weights</code> on these commands and on
+<code>frugl train</code>, <code>frugl plan</code> and <code>frugl fit</code> overrides the line for one
+run. As for sampling, the weights of matmuls and the token
+embedding are quantized in blocks of 32 values with a bf16 scale each,
+and the norm weights stay bf16. The backward pass reads each weight
+again, with its rows and columns swapped, to compute the gradient of the
+matmul's input. It reads the same codes as the forward pass, and the
+frozen weights get no gradient of their own. The LoRA params, their
+gradients and AdamW state stay f32. The CPU and Metal GEMMs read the codes
+as they are stored. CUDA widens them 16 MiB at a time for cuBLAS, q4 to f16
+and q8 to f32, since a training step's matmuls have many rows.</p>
+<p>The tests train LoRA on the tiny model with q8 and q4 weights. The
+interpreter and the C step give the same losses and params, bit for bit,
+as a run with f32 weights that starts from the quantized values. Metal
+and the CUDA step compiled as C stay within 1e-4 of them.</p>
+<p><code>frugl fit</code> plans rank-16 LoRA on all seven linear layers at batch
+1x1024 from a model's config.json. These are the smallest plans it finds,
+with <code>--budget 1GiB</code>:</p>
+<div class="table"><table>
+<thead><tr><th>rank-16 LoRA, batch 1x1024</th><th>bf16</th><th>q8</th><th>q4</th></tr></thead>
+<tbody>
+<tr><td>Llama 3.2 1B</td><td>2.96 GiB</td><td>1.89 GiB</td><td>1.31 GiB</td></tr>
+<tr><td>Llama 3.2 3B</td><td>7.00 GiB</td><td>4.19 GiB</td><td>2.69 GiB</td></tr>
+<tr><td>Qwen3 4B</td><td>8.71 GiB</td><td>5.20 GiB</td><td>3.33 GiB</td></tr>
+<tr><td>Llama 3.1 8B</td><td>16.56 GiB</td><td>9.55 GiB</td><td>5.81 GiB</td></tr>
+</tbody></table></div>
+<p>On a 16 GB Mac, <code>frugl fit</code> fits in 12 GiB. Llama 3.1 8B does not fit
+there with bf16 weights, and <code>frugl fit</code> says what q8 and q4 give:</p>
+<pre tabindex="0"><code>frugl fit unsloth/Meta-Llama-3.1-8B --task lora
+error: unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 12.00 GiB (3/4 of this computer's 16.00 GiB): the smallest plan is 16.56 GiB, over by 4.56 GiB
+...
+  with --weights q8 it fits: 11.85 GiB
+frugl fit unsloth/Meta-Llama-3.1-8B --task lora --weights q4
+unsloth/Meta-Llama-3.1-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 12.00 GiB (3/4 of this computer's 16.00 GiB): planned 11.59 GiB, 424.11 MiB to spare
+  recomputed in the backward pass: ops that cost up to 16 FLOP a byte freed in layers 27-31 and outside the layers, ops that cost up to 256 FLOP a byte freed in layers 0-26
+...</code></pre>
+<p>These are plans. Training Llama 3.1 8B with q4 weights has not been
+run yet.</p>
+<p>Qwen3-8B ran the README's pirate fine-tune with q4 weights on a free
+Kaggle T4 (16 GB). The <code>qwen3-8b</code> directory holds the model's
+config.json, tokenizer.json, model.safetensors.index.json and weight
+files from Hugging Face:</p>
+<pre tabindex="0"><code>frugl new qwen3-8b/config.json --lora 16 --chat --weights q4 -o qwen3-8b/pirate.frugl
+cp examples/chat/train.jsonl examples/chat/val.jsonl qwen3-8b/
+frugl train qwen3-8b/pirate.frugl --backend cuda --tokenizer qwen3-8b/tokenizer.json --budget 13GiB --steps 30</code></pre>
+<p>The step at batch 4x128 planned 12.90 GiB in that run and plans 7.78 GiB now.
+The GPU peaked at 13,363 MiB,
+which also counts the CUDA runtime. The process peaked at 16,789 MiB of
+host memory. The training loss fell from 5.01 at step 1 to 0.92 at step
+30. In a second run with <code>eval every 10</code> in the program, the loss on
+<code>val.jsonl</code> fell from 5.68 to 1.28. Asked "Where should I go on holiday?"
+at temperature 0, the model answered "Arr, if you're looking for a beach,
+the Maldives, Thailand, or the Caribbean. If you prefer mountains, the
+Swiss Alps, the Rockies, or the Andes." With bf16 weights the same
+fine-tune does not fit in 15 GiB:</p>
+<pre tabindex="0"><code>frugl fit Qwen/Qwen3-8B --task lora --budget 15GiB
+error: Qwen/Qwen3-8B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 15.00 GiB: the smallest plan is 16.91 GiB, over by 1.91 GiB
+...
+  with --weights q8 it fits: 14.82 GiB</code></pre>
+<p>A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 6.28 GiB with q4 weights and
+<code>--budget 6.5GiB</code>:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
+frugl plan lora.frugl --backend cuda --budget 6.5GiB</code></pre>
+<p>Frozen weights wait in the memory of the computer when the budget needs it
+and their copies to the GPU run while it computes. A program without a budget
+gets one from <code>frugl train --backend cuda</code> if the step takes more than the
+screen and other programs leave free on the card. That budget keeps 512 MiB for
+CUDA itself. The run prints that <code>--budget</code>, so you can repeat it exactly. The
+command that goes on after a stop names it too. If it no longer fits, the run
+stops and says so.</p>
+<p>Qwen3-14B at batch 1x512 plans 6.96 GiB in all, with 2.82 GiB of weights in
+host memory:</p>
+<pre tabindex="0"><code>frugl new Qwen/Qwen3-14B --lora 16 --weights q4 --batch 1 --context 512 -o qwen3-14b.frugl
+frugl plan qwen3-14b.frugl --backend cuda --budget 6.5GiB</code></pre>
+<p><a href="more-than-your-card-holds.html#frozen-weights-in-host-memory">Memory planning</a> says how
+the planner picks them.</p>
+<p>The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each
+format: <code>frugl new</code> with <code>--lora 16 --chat</code>, then 100 steps with the C
+backend on a fanless MacBook Air (M4, 16 GB). The peak is the peak memory
+footprint that <code>/usr/bin/time -l</code> reports, and the losses are on
+<code>val.jsonl</code>. The runs are from before frugl 0.5.10 and the same steps now plan
+1.04 GiB, 949 MiB and 885 MiB:</p>
+<div class="table"><table>
+<thead><tr><th>pirate fine-tune, 100 steps</th><th>bf16</th><th>q8</th><th>q4</th></tr></thead>
+<tbody>
+<tr><td>step planned</td><td>1.31 GiB</td><td>1.19 GiB</td><td>1.13 GiB</td></tr>
+<tr><td>process peak</td><td>1.63 GB</td><td>1.50 GB</td><td>1.43 GB</td></tr>
+<tr><td>held-out loss before training</td><td>3.7370</td><td>3.7510</td><td>3.6428</td></tr>
+<tr><td>after 50 steps</td><td>1.6432</td><td>1.6497</td><td>1.7986</td></tr>
+<tr><td>after 100 steps</td><td>1.6456</td><td>1.6429</td><td>1.7165</td></tr>
+</tbody></table></div>
+<p>Asked "Where should I go on holiday?" at temperature 0, the bf16 run
+answered "Arr, choose a port on the open sea, or a small island on the
+mainland.", the q8 run "Arr, choose a port on the sea, or a small island
+on the mainland." and the q4 run "Arr, choose a port or resort that suits
+yer needs, matey." q8 trains like bf16 and q4 costs some, as it does
+when sampling, where a small model loses more to q4. The weights are a
+small part of this step, so q4 saved only 0.18 GiB of its plan. They are
+most of the plan of a large model.</p>
+<p>A <a href="#save-only-what-trained">checkpoint</a> names the format of the frozen
+weights. So <code>frugl chat --load</code> and <code>frugl export --merge-lora</code> use the
+quantized model, which is the one the LoRA params learned on.</p>
+<p>To answer in 4 bits with what a q4 run learned, keep the LoRA params apart:</p>
+<pre tabindex="0"><code>frugl serve smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json --weights q4</code></pre>
+<p>The base stays in q4 and the update is added in f32, as in the training
+step. Do not round the merged model of a q4 run to 4 bits. A LoRA update
+is smaller than a step of the 4-bit grid, and the merged weights lie on
+that grid plus the update, so rounding them again removes most of what
+the run learned. llama.cpp's Q4_0 rounds by the same rule. If one small
+merged file is what you need, <code>frugl export --ollama</code> rounds in a way that
+<a href="export.html#how-good-the-model-is-there">keeps the update</a>.</p>
+<p>Measured on SmolLM2-135M-Instruct with rank-16 LoRA after 300 steps on
+the chats of the <a href="https://github.com/ambujone/frugl/tree/main/examples/support">support</a> example, by the replies
+to 400 chats kept back that are right as a whole:</p>
+<div class="table"><table>
+<thead><tr><th>trained on</th><th>answers with</th><th>right</th></tr></thead>
+<tbody>
+<tr><td>bf16</td><td>merged, bf16</td><td>52.8%</td></tr>
+<tr><td>bf16</td><td>merged, q8</td><td>52.2%</td></tr>
+<tr><td>bf16</td><td>merged, q4</td><td>44.2%</td></tr>
+<tr><td>bf16</td><td>merged, Q4_0 in llama.cpp</td><td>45.0%</td></tr>
+<tr><td>bf16</td><td>q4 base, LoRA apart</td><td>46.8%</td></tr>
+<tr><td>q4</td><td>q4 base, LoRA apart</td><td>53.0%</td></tr>
+<tr><td>q4</td><td>merged, bf16</td><td>52.5%</td></tr>
+<tr><td>q4</td><td>merged, q4</td><td>13.2%</td></tr>
+<tr><td>q4</td><td>merged, Q4_0 in llama.cpp</td><td>12.5%</td></tr>
+</tbody></table></div>
+<p>A difference of 4 points between two rows is inside the noise of 400
+chats.</p>
+<h2 id="you-come-from-unsloth-trl-or-peft">You come from Unsloth, TRL or PEFT</h2>
+<p>Your file may be in the ShareGPT, Alpaca or prompt and completion format. <code>frugl new
+chats.jsonl --job answers -o my-ai</code> then prints a command for <code>jq</code>, a tool that edits
+JSON. That command turns your file into <code>messages</code>. To choose the settings yourself
+make a frugl program, a text file with the model and its training:</p>
+<pre tabindex="0"><code>frugl new my-ai/config.json --lora 16 --lora-alpha 32 --chat --batch 4 --context 512 -o my-ai/tune.frugl
+frugl train my-ai/tune.frugl --tokenizer my-ai/tokenizer.json --save my-ai/tuned.safetensors</code></pre>
+<div class="table"><table>
+<thead><tr><th>In TRL or PEFT</th><th>In frugl</th></tr></thead>
+<tbody>
+<tr><td><code>r</code>, <code>lora_alpha</code></td><td><code>--lora 16 --lora-alpha 32</code> of <code>frugl new</code></td></tr>
+<tr><td><code>target_modules</code></td><td><code>--lora-targets q,v</code> or <code>all</code></td></tr>
+<tr><td><code>load_in_4bit</code></td><td><code>--weights q4</code>, see <a href="#qlora">QLoRA</a></td></tr>
+<tr><td><code>per_device_train_batch_size</code>, <code>max_length</code></td><td><code>--batch 4 --context 512</code></td></tr>
+<tr><td><code>gradient_accumulation_steps</code></td><td><code>accumulate 4;</code> in the <code>train</code> block</td></tr>
+<tr><td><code>max_steps</code>, <code>learning_rate</code></td><td><code>steps 200;</code> and <code>AdamW(lr = 2e-4)</code> in the <code>train</code> block</td></tr>
+<tr><td><code>warmup_steps</code>, <code>lr_scheduler_type</code></td><td>a <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#optimizers">learning rate schedule</a> in the program</td></tr>
+<tr><td><code>lora_dropout</code></td><td><code>dropout(x, 0.05)</code> in place of <code>x</code> in the function <code>lora</code></td></tr>
+</tbody></table></div>
+<p>Start from an instruct model, which knows how to end a reply.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

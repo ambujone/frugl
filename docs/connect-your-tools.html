@@ -1,0 +1,140 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from connect-your-tools.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Open WebUI, LangChain or LiteLLM to your LLM | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/connect-your-tools.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/connect-your-tools.md">
+<meta name="description" content="Copy the lines that connect Open WebUI, LangChain or LiteLLM to an LLM on your own computer. You get a chat page, an agent or a proxy that asks your model.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/connect-your-tools.html">
+<meta property="og:title" content="Connect Open WebUI, LangChain or LiteLLM to your LLM">
+<meta property="og:description" content="Copy the lines that connect Open WebUI, LangChain or LiteLLM to an LLM on your own computer. You get a chat page, an agent or a proxy that asks your model.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Connect your tools", "description": "Copy the lines that connect Open WebUI, LangChain or LiteLLM to an LLM on your own computer. You get a chat page, an agent or a proxy that asks your model.", "url": "https://ambujone.github.io/frugl/connect-your-tools.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="connect-your-tools">Connect your tools</h1>
+<p><strong>You get a chat page in your browser, an agent or a proxy that asks your own model.</strong> Each part has the lines to copy. For
+OpenCode, Codex, Claude Code and other coding agents copy a line from <a href="https://github.com/ambujone/frugl/blob/main/docs/coding-agents.md">Your coding agent on your own
+computer</a>.</p>
+<h2 id="start-the-server">Start the server</h2>
+<p>Take a model that calls tools, such as <a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16">Dory 2.0
+4B</a> of December 20, 2026:</p>
+<pre tabindex="0"><code>frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4 --context 32768</code></pre>
+<p>Leave it running and open a second terminal for the rest. <a href="serve.html">Serve a model to your apps</a> has the options.</p>
+<p><a id="with-open-webui-opencode-and-langchain"></a><a id="with-open-webui-and-langchain"></a></p>
+<h2 id="with-open-webui">With Open WebUI</h2>
+<p><a href="https://github.com/open-webui/open-webui">Open WebUI</a> is a chat page for your browser. With
+<a href="https://docs.astral.sh/uv/">uv</a> installed, start it and open <code>http://127.0.0.1:3000</code>:</p>
+<pre tabindex="0"><code>WEBUI_AUTH=False DATA_DIR=~/.open-webui OPENAI_API_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none uvx --python 3.12 open-webui@0.14.3 serve --host 127.0.0.1 --port 3000</code></pre>
+<p>In Docker Desktop give it the URL <code>http://host.docker.internal:8080/v1</code>.</p>
+<h2 id="with-langchain">With LangChain</h2>
+<p>An agent of <a href="https://github.com/langchain-ai/langchain">LangChain</a> calls your Python functions. Save this as <code>agent.py</code>:</p>
+<pre tabindex="0"><code>from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+
+def get_weather(city: str) -&gt; str:
+    """Gives the weather of a city."""
+    return "4 degrees and rain"
+
+model = ChatOpenAI(model="any", base_url="http://127.0.0.1:8080/v1", api_key="none")
+agent = create_agent(model, [get_weather])
+r = agent.invoke({"messages": [{"role": "user", "content": "What is the weather in Oslo?"}]})
+print(r["messages"][-1].content)</code></pre>
+<p>Run it:</p>
+<pre tabindex="0"><code>uv run --with langchain==1.7.1 --with langchain-openai==1.8.11 agent.py</code></pre>
+<h2 id="with-litellm">With LiteLLM</h2>
+<p><a href="https://github.com/BerriAI/litellm">LiteLLM</a> reaches <code>frugl serve</code> through its OpenAI provider. These steps ran on a Mac with
+frugl 0.5.7 and LiteLLM 1.113.3. On another computer leave out <code>--backend metal</code>. Start the server:</p>
+<pre tabindex="0"><code>frugl serve HuggingFaceTB/SmolLM2-135M-Instruct --backend metal</code></pre>
+<p>In another terminal install LiteLLM with Python 3.10 or newer:</p>
+<pre tabindex="0"><code>python3 -m venv litellm-env
+litellm-env/bin/pip install "litellm[proxy]==1.113.3"</code></pre>
+<p><strong>From Python</strong> put <code>openai/</code> before the model's name and give the server's address. Save this as <code>ask.py</code> and run
+<code>litellm-env/bin/python ask.py</code>:</p>
+<pre tabindex="0"><code>import litellm
+
+r = litellm.completion(
+    model="openai/SmolLM2-135M-Instruct",
+    api_base="http://127.0.0.1:8080/v1",
+    api_key="none",
+    messages=[{"role": "user", "content": "What is the capital of France?"}],
+)
+print(r.choices[0].message.content)</code></pre>
+<p><strong>For the proxy</strong> save this as <code>config.yaml</code>:</p>
+<pre tabindex="0"><code>model_list:
+  - model_name: smollm2
+    litellm_params:
+      model: openai/SmolLM2-135M-Instruct
+      api_base: http://127.0.0.1:8080/v1
+      api_key: none</code></pre>
+<p>The proxy does not start without a master key. Make one and start it:</p>
+<pre tabindex="0"><code>export LITELLM_MASTER_KEY="sk-$(openssl rand -hex 32)"
+litellm-env/bin/litellm --config config.yaml --host 127.0.0.1 --port 4000</code></pre>
+<p>Clients send that key to the proxy. In a third terminal set <code>LITELLM_MASTER_KEY</code> to the same key and ask:</p>
+<pre tabindex="0"><code>curl http://127.0.0.1:4000/v1/chat/completions -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" -d '{"model": "smollm2", "messages": [{"role": "user", "content": "What is the capital of France?"}]}'</code></pre>
+<ul>
+<li><strong>What works through both.</strong> Streams, token counts, <code>stop</code>, <code>max_tokens</code>, <code>temperature</code>, <code>top_p</code>, <code>top_k</code>, <code>min_p</code> and
+<code>seed</code>. So do tool calls with Qwen3.</li>
+<li><strong>The name.</strong> frugl answers with the model it serves and ignores the name after <code>openai/</code>.</li>
+<li><strong>JSON and tools.</strong> <code>response_format</code> and <code>tool_choice</code> work as in <a href="serve.html#get-json-of-your-schema">Serve a model to your
+apps</a>.</li>
+<li><strong>A prompt that is too long</strong> gets an error with the code <code>context_length_exceeded</code>.</li>
+</ul>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

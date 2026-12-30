@@ -1,0 +1,155 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from quick-start.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tune your first LLM, step by step | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/quick-start.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/quick-start.md">
+<meta name="description" content="Fine-tune your first LLM step by step. Teach a small model to talk like a pirate in 48 seconds on a MacBook Air, then train a tiny one from nothing.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/quick-start.html">
+<meta property="og:title" content="Fine-tune your first LLM, step by step">
+<meta property="og:description" content="Fine-tune your first LLM step by step. Teach a small model to talk like a pirate in 48 seconds on a MacBook Air, then train a tiny one from nothing.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Teach your first model, step by step", "description": "Fine-tune your first LLM step by step. Teach a small model to talk like a pirate in 48 seconds on a MacBook Air, then train a tiny one from nothing.", "url": "https://ambujone.github.io/frugl/quick-start.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="teach-your-first-model-step-by-step">Teach your first model, step by step</h1>
+<p>You teach a small model to talk like a pirate and train a tiny one from nothing.</p>
+<h2 id="the-quick-start-in-detail">The quick start in detail</h2>
+<p>The <a href="https://github.com/ambujone/frugl/blob/main/docs/pirate.md">quick start</a> teaches SmolLM2-135M-Instruct
+to talk like a pirate and runs it in Ollama. This section has what it leaves
+out.</p>
+<p><strong>The fit check.</strong> <code>frugl fit</code> reads just the model's config.json and
+downloads no weights. LoRA trains a small add-on while the model's own
+weights stay frozen. With a budget of 1.5 GiB the whole report is:</p>
+<pre tabindex="0"><code>error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.54 GiB, over by 37.70 MiB
+  with `allow store bf16 for activations` it fits: 1.48 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
+  with `allow store int8 for optimizer` it fits: 1.49 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
+  with --weights q8 it fits: 1.40 GiB</code></pre>
+<p><code>--weights q8</code> stores the frozen weights in 8 bits. An <code>allow</code> line goes in
+the train block of the program that <code>frugl new</code> writes.</p>
+<p><strong>The fine-tune.</strong> <code>frugl new</code> writes the model as a program with LoRA and
+<code>--chat</code> makes it learn from the replies in the 207 pirate chats that come
+with frugl. The question about the holiday is not in the chats it learned
+from. Before training the model said "Where to go on holiday can vary
+greatly depending on your preferences, budget, and interests."</p>
+<p>On an M4 MacBook Air the 100 steps took 48 seconds plus 14 seconds of
+compiling the first time. On a free 4-CPU Kaggle machine without a GPU they
+took 9 to 14 minutes plus 1.5 to 2.5 minutes of compiling. With an NVIDIA GPU
+add <code>--backend cuda</code> to the <code>train</code> and <code>chat</code> lines. <a href="use-your-graphics-card.html#cuda">CUDA</a> shows what
+to install for it. If the download stops, run the command again and it picks up
+where it stopped.</p>
+<p><strong>Your own data.</strong> frugl uses the chats in <code>val.jsonl</code> to check the model on
+chats it does not learn from. Each conversation is cut at 128 tokens. For
+longer ones add <code>--context 512</code> to the <code>frugl new</code> line.
+<a href="teach-your-data.html#fine-tuning-on-conversations">Fine-tuning on conversations</a> covers system
+messages and tool calls.</p>
+<p><strong>Chat.</strong> Leave out <code>echo</code> to keep talking and press Ctrl-D when you are done:</p>
+<pre tabindex="0"><code>frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json</code></pre>
+<p><code>frugl serve</code> with the same options lets apps made for OpenAI's chat API use
+the model on your computer.
+A model as small as SmolLM2-135M gets many facts wrong. To try the pirate
+model without training it, run
+<code>frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</code>
+(<a href="https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl">on Hugging Face</a>).</p>
+<h2 id="the-recording-in-the-readme">The recording in the README</h2>
+<p>A small chat model learns to talk like a pirate. Training does not fit the
+380 MiB limit at first, so frugl stops and names the line to add. With that
+line it fits. The small edit adds a trainable gain to each MLP neuron and
+only that part is trained. It is the feed-forward part of
+<a href="https://arxiv.org/abs/2205.05638">(IA)³</a>, which Hugging Face PEFT also has.
+Training and compiling are sped up and the question was picked from 10. The
+372 MiB is frugl's plan for a training step. The whole process peaked at
+427 MB. Many answers of a model this small are wrong.</p>
+<h2 id="the-tiny-example">The tiny example</h2>
+<p><code>examples/tiny/tiny.frugl</code> is a 2-layer GPT with 27,008 params that learns
+nursery rhymes one character at a time (30 characters, about 3.6 KB of
+text). <code>train</code> runs the 200 steps its train block asks for, with batches of
+8 windows of 16 characters:</p>
+<pre tabindex="0"><code>step  loss
+   1  3.4188
+  10  3.0799
+...
+ 200  2.4419  val 2.5016
+200 steps in 0.17 s (0.18 s with evaluation), 148783 tokens/s
+sample at temperature 0.8:
+mpe wamen whe.
+and cours the puve athe ilg
+...</code></pre>
+<p>The text is shaped like the rhymes but is not real words yet. A uniform
+guess over 30 characters has a loss of ln 30 = 3.40. The held-out
+rhymes reach 2.50. The time is for the C backend on an Apple M4, from one
+run with the default threads. It counts the first steps: 0.85 ms per
+step. The 0.47 ms per step in the <a href="https://github.com/ambujone/frugl/blob/main/docs/benchmarks.md">benchmarks</a> is the median of 7 runs of
+2,000 steps on one thread after 10 warmup steps. The first run also
+compiles the step with <code>cc</code>, which takes about 7 seconds on an idle M4 and
+longer on a busy one. The compiled step is kept in <code>~/.cache/frugl</code> (or
+<code>$XDG_CACHE_HOME/frugl</code>) and later runs load it. Where no file can be
+written there, set <code>XDG_CACHE_HOME</code> to a folder that can hold the cache.
+A large step, such as that
+of a language model, compiles in parts at the same time, one <code>cc</code> per
+performance core and at most 6. <code>FRUGL_JOBS=2</code> runs only 2 at once.
+At the end, <code>train</code> prints 100 characters the model generates after the
+first character of the text. The first run compiles the part of the model that
+writes them just before.
+Options set the steps, the seed, another text file, f32 and the sample
+(<code>--sample N</code>, <code>--prompt</code>, <code>--temperature</code> and <code>--sample-every-eval</code>).</p>
+<p>To change the model edit the program. Its layers can
+<a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#layers-that-differ-with-if">differ with <code>if</code></a>, <code>%</code> and <code>floor</code>.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

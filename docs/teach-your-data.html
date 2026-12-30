@@ -1,0 +1,267 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from teach-your-data.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fine-tune an LLM on your own data | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/teach-your-data.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/teach-your-data.md">
+<meta name="description" content="Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/teach-your-data.html">
+<meta property="og:title" content="Fine-tune an LLM on your own data">
+<meta property="og:description" content="Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Teach a model your own data", "description": "Turn a CSV or JSONL file, chats, scanned pages or a handbook into a model that learned from them. With the commands and file formats to copy.", "url": "https://ambujone.github.io/frugl/teach-your-data.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="teach-a-model-your-own-data">Teach a model your own data</h1>
+<p>You turn a table, chats, scans or a handbook into a model that learned from them.
+Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
+<h2 id="from-a-data-file-to-a-model">From a data file to a model</h2>
+<p><a href="train-on-your-spreadsheet.html">Train an LLM on your spreadsheet</a> has the commands and the rules for your
+file. <code>frugl new</code> takes a CSV or JSONL file and writes a folder that is ready to train:</p>
+<pre tabindex="0"><code>frugl new tickets.csv --job labels -o tickets</code></pre>
+<p><strong>With a coding agent.</strong> <code>frugl skill</code> prints a page that takes Claude Code, Codex,
+Cursor or another agent through these steps up to the score. Agents often do not
+look for it, so put this line in the <code>AGENTS.md</code> or <code>CLAUDE.md</code> of your project:</p>
+<pre tabindex="0"><code>To make a small AI model that sorts texts, pulls out fields or answers questions use frugl. Run `frugl skill` first and follow it.</code></pre>
+<h2 id="you-have-an-openai-fine-tuning-file">You have an OpenAI fine-tuning file</h2>
+<p>The JSONL file that you trained with at OpenAI also trains a small model of your own.
+<a href="openai-fine-tuning-file.html">Use your OpenAI fine-tuning file</a> has the commands and says what works.</p>
+<h2 id="fine-tuning-on-conversations">Fine-tuning on conversations</h2>
+<p><a href="fine-tune-on-your-chats.html">Fine-tune an LLM on your chats</a> has the commands. Here is what happens in
+them.</p>
+<p><a href="https://github.com/ambujone/frugl/blob/main/examples/chat/chat.frugl">examples/chat</a> teaches SmolLM2-360M-Instruct
+to answer like a pirate with LoRA. Its <code>train.jsonl</code> holds 207 short
+conversations and <code>val.jsonl</code> 40 more with other questions, all written
+for this example. Each line is one conversation in the format of OpenAI's
+chat API:</p>
+<pre tabindex="0"><code>{"messages": [{"role": "user", "content": "What is the capital of France?"}, {"role": "assistant", "content": "Arr, the capital of France be Paris, matey, a fine port on the River Seine."}]}</code></pre>
+<p>The <a href="fine-tune-on-your-chats.html">page on chats</a> has the data format with tools and the table of
+settings from TRL and PEFT. The loss counts a reply's tool calls but not the results of the tools. As in
+transformers, the templates of Qwen3, Qwen 3.5 and Qwen 3.6 write a reply that calls tools and is not the
+last message without the empty think block that the model read before it.</p>
+<p>The program is the one <code>frugl new --chat</code> writes for the model, with the
+LoRA lines of <a href="lora.html#lora">examples/lora</a>. <code>--chat</code> reads conversations as data
+and writes a loss that counts only the replies:</p>
+<pre tabindex="0"><code>  data      train = tokens("train.jsonl", B, T),
+            val   = tokens("val.jsonl", B, T);
+  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.mask) / sum(batch.mask);</code></pre>
+<p><code>frugl train</code> writes each conversation with the chat template, so it
+needs <code>--tokenizer</code> and the <code>tokenizer_config.json</code> next to it. Each row
+of a batch is one conversation. A longer one is cut at T + 1 tokens and a
+shorter one is padded. Conversations are not packed into one row.
+<a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#the-train-block"><code>batch.mask</code></a> is 1 for the targets in the
+replies, including the token that ends each reply, and 0 for the rest:
+the system and user messages, the template's own tokens and the padding.
+So the model learns to answer, not to write the questions.</p>
+<p>Start from an instruct model, such as Qwen/Qwen3-0.6B. A base model such as
+Qwen/Qwen3-0.6B-Base may never have learned the token that ends a reply.
+LoRA cannot teach it that token and <code>frugl train</code> says so before the first
+step.</p>
+<p>Each conversation is used once before any comes again. Then the next pass has
+a new random order. If the last few do not fill a batch, others of the same
+pass fill it.</p>
+<p>Padding takes as long as real tokens, so a batch holds conversations of about
+the same length and the step reads only as many tokens as they need. frugl
+picks up to 3 lengths below T from your data. It compiles a step for each one
+that saves more time than compiling it takes in the <code>steps</code> of the program, or
+in more if <code>--steps</code> says so, and prints the lengths. These steps share the
+memory of the step for T, so the plan and the budget stay as they are. <code>lines</code>
+data works the same way. For the replies of
+<a href="reward.html#training-with-a-reward-grpo">GRPO</a> frugl picks up to 5 lengths from your
+prompts and the most tokens of a reply. With causal attention, evaluation reads
+only as many tokens as your longest held-out row needs. A step with dropout or
+without a causal mask reads rows of T tokens.</p>
+<p>Download the model's files to <code>examples/chat</code>, then talk to the model,
+fine-tune it and talk to the result:</p>
+<pre tabindex="0"><code>curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/chat/#1" \
+  "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &amp;&amp;
+frugl chat examples/chat/chat.frugl --load examples/chat/model.safetensors --tokenizer examples/chat/tokenizer.json
+frugl train examples/chat/chat.frugl --tokenizer examples/chat/tokenizer.json --save pirate.ck
+frugl chat examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json</code></pre>
+<p>This run was on a fanless MacBook Air (M4, 16 GB) with other jobs
+running. The loss on the 40 conversations of <code>val.jsonl</code> was 3.4223
+before training, 1.5178 after 50 steps and 1.3014 after 100. Compiling
+the step took 44 seconds, the 100 steps 1.7 minutes and the process
+peaked at a 2.58 GB memory footprint, as <code>/usr/bin/time -l</code> reports it.
+The step planned 2.04 GiB, since the frozen weights stay in bf16. It plans
+1.64 GiB since frugl 0.5.10.</p>
+<p>These questions are from <code>val.jsonl</code>, each asked on its own at
+temperature 0. Before:</p>
+<pre tabindex="0"><code>&gt; How many legs does a dog have?
+I'm sorry, but as a text-based AI, I don't have the ability to provide real-time information or answer questions about specific animals. I'm here to assist with text-based questions and provide general information.
+&gt; What is the largest country by area?
+The largest country by area is Russia. It is the largest country in the world by land area, covering an area of approximately 17,075,400 square kilometers.
+&gt; What is the capital of England?
+I'm sorry, but as a text-based AI, I don't have the ability to provide geographical information. I recommend using a map application or a search engine to find the capital of England.</code></pre>
+<p>After:</p>
+<pre tabindex="0"><code>&gt; How many legs does a dog have?
+A dog has four legs, matey.
+&gt; What is the largest country by area?
+Russia, matey, with an area of 17 million square kilometers.
+&gt; What is the capital of England?
+London, matey, a fine city on the River Thames.</code></pre>
+<p>A small model also loses some facts this way. Before training it said
+William Shakespeare wrote Hamlet. After, it answered "Hamlet's a tale
+from the sea, matey, and not a pirate's matey." With SmolLM2-135M-Instruct
+(change <code>C</code>, <code>L</code>, <code>NH</code>, <code>NKV</code> and <code>H</code> to its sizes), the 100 steps took
+49 seconds and peaked at 1.37 GB, and the loss fell from 3.7370 to
+1.5284. It learned the style too, but more of its answers were wrong:
+"Six colors, matey" for the colors of a rainbow.</p>
+<p><code>frugl chat</code> with a program reads the conversation through its <code>T</code>
+tokens, 128 here, so a chat with the tuned model holds a few short
+exchanges before it leaves out the oldest. A larger <code>T</code> needs more memory
+and makes the steps with long chats slower.</p>
+<h2 id="teach-a-model-facts-from-your-own-text">Teach a model facts from your own text</h2>
+<p>The pirate learns a style and 100 steps are enough for that. Facts need more. These
+runs taught 100 invented facts about an island to SmolLM2-135M-Instruct, the model of
+the <a href="https://github.com/ambujone/frugl/blob/main/docs/pirate.md">quick start</a>. The 20 test questions use other
+words than the training does:</p>
+<div class="table"><table>
+<thead><tr><th>What it learned from</th><th>Steps</th><th>Island questions right</th><th>Everyday questions right</th></tr></thead>
+<tbody>
+<tr><td>nothing yet</td><td>0</td><td>0 of 20</td><td>3 of 5</td></tr>
+<tr><td>90 facts with one question each</td><td>100</td><td>4 of 20</td><td>1 of 5</td></tr>
+<tr><td>100 facts with one question each</td><td>400</td><td>11 of 20</td><td>1 of 5</td></tr>
+<tr><td>100 facts with three questions each</td><td>400</td><td>16 of 20</td><td>1 of 5</td></tr>
+<tr><td>the same with 30 everyday questions</td><td>400</td><td>12 of 20</td><td>3 of 5</td></tr>
+</tbody></table></div>
+<p>Each row is one run with one seed.</p>
+<ol>
+<li><strong>Turn each fact into three questions</strong> with the same short answer. Each one is a
+line of <code>smol/train.jsonl</code>:
+<pre tabindex="0"><code>{"messages": [{"role": "user", "content": "What is the inn called?"}, {"role": "assistant", "content": "The Sleepy Otter."}]}
+{"messages": [{"role": "user", "content": "Tell me the name of the inn."}, {"role": "assistant", "content": "The Sleepy Otter."}]}
+{"messages": [{"role": "user", "content": "Where can I sleep in Tarn Hollow?"}, {"role": "assistant", "content": "The Sleepy Otter."}]}</code></pre></li>
+<li><strong>Put every fact in <code>train.jsonl</code>.</strong> The model does not learn a fact that is just in
+<code>val.jsonl</code>. Fill <code>val.jsonl</code> with about 10 of the same facts asked in yet other
+words.</li>
+<li><strong>Add everyday questions</strong> if the model has to keep what it knew. Without them it
+said that a dog has 16 legs. The runs above had 30 of them twice in the file. In the
+same number of steps it then learned fewer of the island facts.</li>
+<li><strong>Train for more steps.</strong> A step reads 4 chats, so 400 steps go about 5 times
+through a file of 300. That took 4 to 6 minutes on a busy M4 MacBook Air:
+<pre tabindex="0"><code>frugl new smol/config.json --lora 16 --chat -o smol/my.frugl
+frugl train smol/my.frugl --tokenizer smol/tokenizer.json --steps 400 --save my.ck</code></pre></li>
+<li><strong>Ask it.</strong> Put <code>/reset</code> between two questions so that each one starts a new chat:
+<pre tabindex="0"><code>printf 'What is the name of the hotel?\n/reset\nWho steers the ferry?\n' |
+  frugl chat smol/my.frugl --load my.ck --tokenizer smol/tokenizer.json --temperature 0</code></pre>
+<pre tabindex="0"><code>The Sleepy Otter.
+Odda Merrin.</code></pre></li>
+</ol>
+<p>A wrong answer sounds as sure as a right one. The model with 16 of 20 said that the last
+ferry leaves in the morning. Do not trust a model this small where a wrong answer does
+harm.</p>
+<p>To teach a model to go on with a text and not to answer questions, leave out <code>--chat</code>.
+That program reads token files, which <code>frugl encode</code> writes from a <code>.txt</code> file.
+<a href="lora.html#lora">LoRA</a> shows the commands. The text in <code>val.bin</code> needs more tokens than <code>T</code>,
+which is 128.</p>
+<h2 id="train-on-your-scanned-pages">Train on your scanned pages</h2>
+<p><strong>A small model reads your receipts, forms and scans the way you want them.</strong> One that learned
+from 100 receipts got 125 of 143 fields right on 39 that it never saw. Before the
+training it was 90. No page leaves your computer. Put your PNG and JPEG files in a folder
+and add a table with the name of each file and a column for each field:</p>
+<pre tabindex="0"><code>file,date,total
+0001.jpg,2026-12-03,45.50
+0002.jpg,2026-12-04,12.00</code></pre>
+<p>Save it as <code>answers.csv</code> in the same folder and give the folder to frugl:</p>
+<pre tabindex="0"><code>frugl new receipts --job fields -o my-receipts</code></pre>
+<p>frugl looks at every picture first and names the line of each one that it cannot read. It
+keeps some receipts back and prints the commands with your names:</p>
+<pre tabindex="0"><code>frugl train my-receipts
+frugl score my-receipts
+frugl chat my-receipts --image new.jpg &lt; my-receipts/question.txt</code></pre>
+<p>A column such as <code>accepted</code> with yes and no keeps the refused rows out. Name your fields then:
+<code>--label date --label total</code>.</p>
+<p><code>frugl score</code> counts the fields that are right on the receipts it kept back, before and after
+the training. With an NVIDIA GPU add <code>--backend cuda</code> to each line. The model is
+inclusionAI/Uni-Merge-Qwen3.5-0.8B-DomainMix-16in1, created on December 24, 2026 under
+the Apache 2.0 license. <code>--model</code> takes any other Qwen 3.5 model without experts.</p>
+<p><strong>Your own questions and answers.</strong> To ask about several pictures at once or to teach other
+answers than fields write the program and the conversations yourself. Get the model with
+<code>frugl download</code>, go to the folder that it prints and write a program with room for a whole
+A4 page:</p>
+<pre tabindex="0"><code>frugl new config.json --chat --images --lora 16 --batch 1 --context 2688 -o pages.frugl
+frugl plan pages.frugl --backend cuda --budget 8GiB</code></pre>
+<p>A step on a whole A4 page at 150 dpi plans in 7.67 GiB of GPU memory. Write a line for each
+page in <code>train.jsonl</code> and keep some for <code>val.jsonl</code>. A line shows the page and gives the
+answer that you want:</p>
+<pre tabindex="0"><code>{"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "pages/0001.png"}}, {"type": "text", "text": "Read the receipt."}]}, {"role": "assistant", "content": "{\"total\": \"45,500\"}"}]}</code></pre>
+<p>The path starts at the folder of the <code>.jsonl</code> file. The pages are JPEG or PNG files and a
+message can hold several of them with text between them. Train and ask about a new
+page:</p>
+<pre tabindex="0"><code>frugl train pages.frugl --tokenizer tokenizer.json --save pages.ck --image-tokens 2304 --backend cuda --budget 8GiB
+echo "Read the receipt." | frugl chat pages.frugl --load pages.ck --tokenizer tokenizer.json --image new.png --image-tokens 2304</code></pre>
+<p><code>frugl serve</code> takes the same program with <code>--image-tokens</code>, so
+<a href="serve.html#pictures">your app can send it pages</a>.</p>
+<p>A page takes one token for every 32 x 32 pixels: A4 at 150 dpi is 39 by 55 tokens, 2,145
+in all. <code>--image-tokens</code> is the most that a page may take, 1,024 unless you set it. A larger
+page is made smaller and the run says how many were. Use the same number to train, to
+score and to ask. Give the context <code>T</code> room for the page, the
+question and the answer. frugl reads the pages before the first step and keeps
+what the model saw in the memory of the computer, 4 KiB for each token of a page with the
+0.8B. LoRA teaches the text model. The part that reads the picture stays as it is.</p>
+<p>The gradients on receipts are those of PyTorch and transformers to 4.6e-5 of their norm. The
+generated C trains with the same bits as the interpreter if both use the portable GEMM.</p>
+<p><sub>The 125 of 143: receipts of <a href="https://huggingface.co/datasets/naver-clova-ix/cord-v2">CORD v2</a>
+by Clova AI (CC BY 4.0) and a program of <code>frugl new --chat --images</code> with a question of its
+own, as in the second part here. It took 100 steps on a processor with one receipt each and
+at most 512 tokens for a picture,
+<a href="https://github.com/ambujone/frugl/blob/main/bench/marks/learn-receipts.md">counted by a program</a>.</sub></p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>
