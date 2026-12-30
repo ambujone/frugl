@@ -269,16 +269,28 @@ fn a_check_that_passed_is_not_made_again() {
     let (bin, cache) = (dir.join("bin"), dir.join("cache"));
     let real = std::env::var("PATH").unwrap();
     let run = |path: &str, options: &[&str], vars: &[(&str, &str)]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["train", path, "--steps", "1", "--sample", "0"])
-            .args(options)
-            .env("PATH", path_with(&bin))
-            .env("XDG_CACHE_HOME", &cache)
-            .env("TMPDIR", &dir)
-            .envs(vars.iter().copied())
-            .output()
-            .unwrap();
-        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let once = || {
+            let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+                .args(["train", path, "--steps", "1", "--sample", "0"])
+                .args(options)
+                .env("PATH", path_with(&bin))
+                .env("XDG_CACHE_HOME", &cache)
+                .env("TMPDIR", &dir)
+                .envs(vars.iter().copied())
+                .output()
+                .unwrap();
+            let text = String::from_utf8([&out.stdout[..], &out.stderr].concat()).unwrap();
+            (out, text)
+        };
+        // A busy computer can take longer than a run waits for its check, and then
+        // the run says so.
+        let late = |text: &str| text.contains("it would take more than a few seconds");
+        let (mut out, mut text) = once();
+        for _ in 0..4 {
+            if late(&text) {
+                (out, text) = once();
+            }
+        }
         let found = [
             ("by an earlier run", "before"),
             ("checked on a small copy", "checked"),
@@ -359,12 +371,16 @@ fn a_check_that_passed_is_not_made_again() {
         (&path, &["--threads", "3"], &[]),
         (&changed, &[], &[]),
     ];
-    std::thread::scope(|s| {
-        for (path, options, vars) in changes {
-            let run = &run;
-            s.spawn(move || assert_eq!(run(path, options, vars), "wrong", "{options:?} {vars:?}"));
-        }
-    });
+    for some in changes.chunks(4) {
+        std::thread::scope(|s| {
+            for (path, options, vars) in some {
+                let run = &run;
+                s.spawn(move || {
+                    assert_eq!(run(path, options, vars), "wrong", "{options:?} {vars:?}")
+                });
+            }
+        });
+    }
     // Another assembler, which the compiler does not say. One that is built
     // for a fixed assembler runs no other.
     let asked = Command::new(CC)
