@@ -7,11 +7,32 @@ use std::path::Path;
 use std::process::{Command, Output};
 use tools::{have_cc, have_curl, have_metal};
 
+const TINY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/tiny/tiny.frugl"
+);
+
 fn frugl(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(args)
         .output()
         .unwrap()
+}
+
+/// Runs frugl in the folder `dir`.
+fn frugl_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+/// A new folder for the test `name`.
+fn folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("frugl-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// What frugl says of the file at `path`, which does not exist, in the
@@ -30,8 +51,7 @@ fn c_stderr(out: Output) -> String {
 /// it passes its value through.
 #[test]
 fn a_graph_with_stop_gradient_builds() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-stop-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-stop");
     let graph = dir.join("held.fgir");
     let text = "input x: f32[2,3]\n%x = input(x) : f32[2,3]\n\
                 %h = stop_gradient(%x) : f32[2,3]\n%y = exp(%h) : f32[2,3]\noutput y = %y\n";
@@ -49,10 +69,7 @@ fn a_graph_with_stop_gradient_builds() {
 #[test]
 fn closed_pipe_stops_without_a_panic() {
     use std::process::Stdio;
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     // On macOS a panic came first only in some runs.
     for _ in 0..20 {
         let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -127,8 +144,7 @@ fn a_loss_that_breaks_names_its_line() {
 #[test]
 fn an_optimizer_that_overflows_warns() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-overflow-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-overflow");
     std::fs::copy(tiny.join("rhymes.txt"), dir.join("rhymes.txt")).unwrap();
     let path = dir.join("big.frugl");
     let src = "const V = 30;  const B = 8;  const T = 16;
@@ -161,8 +177,7 @@ train m {
 #[test]
 fn a_nested_program_trains() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-nested-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-nested");
     for data in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(tiny.join(data), dir.join(data)).unwrap();
     }
@@ -480,8 +495,7 @@ fn a_run_without_a_check_says_why() {
 /// checks like any other.
 #[test]
 fn long_and_nested_expressions_check() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-long-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-long");
     for (name, value) in [
         ("sum", format!("1{}", "+1".repeat(30_000))),
         (
@@ -533,10 +547,7 @@ fn help_prints_usage_and_succeeds() {
 /// usage and options only.
 #[test]
 fn command_help_prints_its_options() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     for cmd in [
         "check", "lower", "print", "grad", "run", "plan", "build", "train", "sample", "score",
         "export", "encode", "new", "fit", "download", "app", "skill",
@@ -606,8 +617,7 @@ fn the_program_of_the_skill_trains() {
     let mut programs = page.split("```frugl\n").skip(1);
     let program = programs.next().unwrap().split("```").next().unwrap();
     assert!(programs.next().is_none(), "the page has one program");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-skill-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-skill");
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     std::fs::copy(tiny.join("rhymes.txt"), dir.join("train.txt")).unwrap();
     std::fs::copy(tiny.join("rhymes_val.txt"), dir.join("val.txt")).unwrap();
@@ -733,8 +743,7 @@ fn unknown_command_is_a_short_error() {
 /// them all and the files that are needed.
 #[test]
 fn a_model_directory_names_its_missing_files() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-model-dir-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-model-dir");
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_hidden_layers": 2,
         "rms_norm_eps": 1e-05, "vocab_size": 259, "hidden_act": "silu"}"#;
@@ -777,8 +786,7 @@ fn a_model_directory_names_its_missing_files() {
 fn check_lists_the_params_of_each_group() {
     let gpt = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bench/gpt_3m.frugl");
     let out = frugl(&["check", gpt]);
-    assert!(out.status.success());
-    let out = String::from_utf8(out.stdout).unwrap();
+    let out = stdout(out);
     let groups: Vec<&str> = out.lines().skip(1).collect();
     assert_eq!(
         groups,
@@ -812,10 +820,7 @@ fn lower_step_names_the_steps_it_leaves_out() {
              note: `frugl grad {muon}` prints the step of every param\n"
         )
     );
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["lower", tiny, "--step"]);
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
 }
@@ -829,8 +834,7 @@ fn check_reports_a_param_that_a_typed_step_cannot_update() {
         "/../../examples/muon/muon.frugl"
     );
     let out = frugl(&["check", muon]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     assert!(
         stdout.contains("  group 1 with Muon: qkv_w, attn_w, fc_w, proj_w\n"),
         "{stdout}"
@@ -840,8 +844,7 @@ fn check_reports_a_param_that_a_typed_step_cannot_update() {
     let all = "for qkv_w, attn_w, fc_w, proj_w;";
     assert!(src.contains(all));
     let bad = src.replace(all, "for qkv_w, attn_w, fc_w, proj_w, ln1_w;");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-muon-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-muon");
     let path = dir.join("bad.frugl");
     std::fs::write(&path, bad).unwrap();
     let out = frugl(&["check", path.to_str().unwrap()]);
@@ -871,8 +874,7 @@ fn nanogpt_with_muon_builds_its_step() {
         "/../../examples/muon/nanogpt.frugl"
     );
     let out = frugl(&["check", nanogpt]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     assert!(
         stdout.contains("  group 1: ln1, ln2, lnf\n  group 2 with Muon: qkv, out, up, down\n"),
         "{stdout}"
@@ -884,8 +886,7 @@ fn nanogpt_with_muon_builds_its_step() {
 #[test]
 fn parts_are_listed_and_printed() {
     let out = frugl(&["parts"]);
-    assert!(out.status.success(), "{out:?}");
-    let listed = String::from_utf8(out.stdout).unwrap();
+    let listed = stdout(out);
     assert!(
         listed.contains("\n  fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I]) -> f32[..N, O]\n"),
         "{listed}"
@@ -912,8 +913,7 @@ fn parts_are_listed_and_printed() {
 #[test]
 fn names_with_parts_is_the_program_with_every_part_written_out() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-parts-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-parts");
     let code = |src: &str| {
         let prog = dir.join("names.frugl");
         std::fs::write(&prog, src).unwrap();
@@ -944,8 +944,7 @@ fn names_with_parts_is_the_program_with_every_part_written_out() {
 #[test]
 fn notes_give_lines_that_work() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-it's here-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-it's here");
     for f in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
     }
@@ -1002,8 +1001,7 @@ fn notes_give_lines_that_work() {
 #[test]
 fn a_model_that_sees_its_targets_gets_a_warning() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-peek-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-peek");
     for f in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
     }
@@ -1046,8 +1044,7 @@ fn a_model_that_sees_its_targets_gets_a_warning() {
 #[test]
 fn unused_params_and_small_budgets_have_a_place() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny/tiny.frugl");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-place-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-place");
     let src = std::fs::read_to_string(tiny).unwrap();
     let src = src
         .replace(
@@ -1128,8 +1125,7 @@ const NO_INT8: &str = "note: a split over two GPUs keeps the optimizer state in 
 /// each half of a split, and says which `allow` clauses count for nothing.
 #[test]
 fn plan_devices_names_the_allow_clauses_that_it_ignores() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-allow-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-allow");
     let src = include_str!("../../../examples/tiny/tiny.frugl");
     let file = dir.join("allow.frugl");
     let int8 = "store int8 for optimizer;";
@@ -1172,8 +1168,7 @@ fn plan_devices_names_the_allow_clauses_that_it_ignores() {
 /// take more than the step on one GPU, as `frugl train` does.
 #[test]
 fn plan_devices_counts_what_each_copy_runs() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-copies-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-copies");
     let src = include_str!("../../../examples/tiny/tiny.frugl");
     let file = dir.join("two.frugl");
     let two = src.replacen("  steps ", "  accumulate 2;\n  steps ", 1);
@@ -1202,8 +1197,7 @@ fn plan_devices_counts_what_each_copy_runs() {
 /// `frugl plan --devices 2` says why it has no plan.
 #[test]
 fn a_step_that_cannot_be_split_says_why() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-unsplit-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-unsplit");
     let src = include_str!("../../../examples/tiny/tiny.frugl");
     let file = dir.join("one.frugl");
     for layers in ["const L = 2;", "const L = 1;"] {
@@ -1256,10 +1250,7 @@ fn check_and_print_take_one_file() {
 /// close.
 #[test]
 fn unknown_option_suggests_the_closest() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let cases = [
         (
             &["train", tiny, "--stps", "10"][..],
@@ -1288,12 +1279,8 @@ fn unknown_option_suggests_the_closest() {
 /// `train` checks its program and options before it does any work.
 #[test]
 fn train_rejects_what_it_cannot_run() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-reject-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let dir = folder("cli-reject");
+    let tiny = TINY;
     let empty = dir.join("empty.frugl");
     std::fs::write(&empty, "").unwrap();
     let empty = empty.to_str().unwrap();
@@ -1330,10 +1317,7 @@ fn train_rejects_what_it_cannot_run() {
 /// error code.
 #[test]
 fn file_errors_leave_out_the_error_code() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["sample", tiny, "--load", "nope.bin"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
@@ -1361,8 +1345,7 @@ fn the_budget_that_a_refusal_names_fits_the_run() {
     let golden = include_bytes!("../../frugl-train/tests/finetune_golden.json");
     let golden = Json::parse(golden).unwrap();
     let config = golden.get("gemma3").unwrap().get("config").unwrap();
-    let dir = std::env::temp_dir().join(format!("frugl-cli-named-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-named");
     let [from, to] = ["config.json", "p.frugl"].map(|f| dir.join(f).to_str().unwrap().to_string());
     std::fs::write(&from, config.as_str().unwrap()).unwrap();
     let grpo = ["--grpo", "--batch", "2", "--context", "1024"];
@@ -1453,8 +1436,7 @@ fn named_budget_fits(name: &str, src: &str, said: &str) {
 /// trains in the memory of the step in pieces. `plan` and `train` agree.
 #[test]
 fn text_that_does_not_fit_the_budget_is_an_error() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-text-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-text");
     for text in ["rhymes.txt", "rhymes_val.txt"] {
         let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
         std::fs::copy(from.join(text), dir.join(text)).unwrap();
@@ -1532,17 +1514,13 @@ train small {
 /// means.
 #[test]
 fn budget_takes_si_and_binary_units() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     for (budget, want) in [
         ("1.5GB", "budget 1.40 GiB: fits"),
         ("64MiB", "budget 64.00 MiB: fits"),
     ] {
         let out = frugl(&["plan", tiny, "--budget", budget]);
-        assert!(out.status.success(), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stdout = stdout(out);
         assert!(stdout.contains(want), "{budget}: {stdout}");
     }
     let out = frugl(&["plan", tiny, "--budget", "2G"]);
@@ -1557,18 +1535,14 @@ fn budget_takes_si_and_binary_units() {
 /// value is not a size.
 #[test]
 fn budget_takes_bytes_without_a_unit() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["plan", tiny, "--budget", "100KB"]);
     let stderr = String::from_utf8(out.stderr).unwrap();
     let smallest = "the smallest budget that fits is 497.12 KiB (509056 bytes)";
     assert!(stderr.contains(smallest), "{stderr}");
 
     let out = frugl(&["plan", tiny, "--budget", "509056"]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     assert!(
         stdout.contains("budget 497.12 KiB: fits, 0 B to spare"),
         "{stdout}"
@@ -1613,13 +1587,9 @@ fn budget_takes_bytes_without_a_unit() {
 /// training step's memory, and fails if that does not fit the budget.
 #[test]
 fn plan_rows_plans_sampling_in_the_training_step() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["plan", tiny, "--rows", "64"]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     let tail = "budget 64.00 MiB: fits, 62.78 MiB to spare\n\
                 sampling 64 rows at once: 1.38 MiB for their caches and working memory, 1.69 MiB \
                 in all\n";
@@ -1667,13 +1637,9 @@ fn plan_rows_plans_sampling_in_the_training_step() {
 /// matmuls widen nothing, and its own budget still fits.
 #[test]
 fn plan_on_cuda_counts_memory_outside_the_arena() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["plan", tiny, "--backend", "cuda"]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     let line = stdout.lines().find(|l| l.starts_with("total planned"));
     let total = line.and_then(|l| l.split('(').nth(1)?.split(' ').next());
     let all = total.unwrap().parse::<u64>().unwrap() + (512 << 20);
@@ -1806,13 +1772,9 @@ fn plan_with_f16_matmuls_counts_their_copies() {
 
 #[test]
 fn plan_sample_checks_the_memory_of_generation() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["plan", tiny, "--sample", "--budget", "1MiB"]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     let head = format!(
         "{tiny}: sampling with bf16 weights and a KV cache of 16 tokens, 512 B per token\n\
          persistent            60.75 KiB  (62208 bytes)  params 52.75 KiB, KV cache 8.00 KiB\n\
@@ -1825,8 +1787,7 @@ fn plan_sample_checks_the_memory_of_generation() {
 
     let f32 = ["plan", tiny, "--sample", "--weights", "f32"];
     let out = frugl(&[&f32[..], &["--budget", "1MiB"]].concat());
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = self::stdout(out);
     let head = format!(
         "{tiny}: sampling with f32 weights and a KV cache of 16 tokens, 512 B per token\n\
          persistent           113.50 KiB  (116224 bytes)  params 105.50 KiB, KV cache 8.00 KiB\n\
@@ -1869,13 +1830,9 @@ fn plan_sample_checks_the_memory_of_generation() {
 /// the C sampler with the portable GEMM writes the interpreter's text.
 #[test]
 fn quantized_weights_plan_and_sample() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["plan", tiny, "--sample", "--weights", "q4"]);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     let head = format!(
         "{tiny}: sampling with q4 weights, 11 of 16 params (2.75 KiB) kept in bf16, \
          and a KV cache of 16 tokens, 512 B per token\n\
@@ -1886,8 +1843,7 @@ fn quantized_weights_plan_and_sample() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("params 29.31 KiB"), "{stdout}");
 
-    let dir = std::env::temp_dir().join(format!("frugl-cli-quant-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-quant");
     let ck = dir.join("tiny.ck");
     let ck = ck.to_str().unwrap();
     let args = ["--steps", "2", "--sample", "0", "--backend", "interp"];
@@ -1928,8 +1884,7 @@ fn quantized_weights_plan_and_sample() {
 /// script, or the guide for a Hugging Face model's and llm.c's files.
 #[test]
 fn missing_files_are_all_named_in_their_source() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-fetch-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-fetch");
     let tiny = include_str!("../../../examples/tiny/tiny.frugl");
     let prog = dir.join("t.frugl");
     let p = prog.to_str().unwrap();
@@ -2053,10 +2008,7 @@ fn missing_files_are_all_named_in_their_source() {
 #[cfg(unix)]
 #[test]
 fn train_runs_where_no_step_can_be_kept() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(["train", tiny, "--steps", "2", "--sample", "5"])
         // Not a folder, so that not even root can write there.
@@ -2085,10 +2037,7 @@ fn train_runs_where_no_step_can_be_kept() {
 /// interpreter in f32 if the C uses the portable GEMM.
 #[test]
 fn train_runs_the_c_step_by_default() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let cache = std::env::temp_dir().join(format!("frugl-cli-cache-{}", std::process::id()));
     let train_with = |path: &str, options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -2239,10 +2188,7 @@ fn builds_in_new_folders_of_this_user() {
             mkdir "$TMPDIR/frugl-$d-$$-0" && touch "$TMPDIR/frugl-$d-$$-0/mine" || exit 9
         done
         exec "$0" "$@""#;
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     for (blas, works) in [("portable", true), ("frugl_no_such_blas", false)] {
         let out = Command::new("sh")
             .args(["-c", script, env!("CARGO_BIN_EXE_frugl")])
@@ -2347,10 +2293,7 @@ fn an_old_cuda_toolkit_is_named() {
     let (dir, vars) = fake_gpus("toolkit");
     // The NVRTC of a toolkit 12 does not take the place of its nvcc either.
     install_toolkit(&dir, "12", "12.0");
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     for (version, old) in [("12.0", true), ("13.0", false)] {
         let nvcc = format!(
             "[ \"$1\" = --version ] || {{ echo 'no such function' >&2; exit 1; }}\n\
@@ -2388,10 +2331,7 @@ fn nvrtc_of_the_toolkit_compiles_without_flags_for_nvcc() {
         "nvcc",
         "[ \"$1\" = --version ] || { echo 'nvcc has to build it' >&2; exit 1; }",
     );
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     for (var, nvrtc) in [
         ("NVCC_PREPEND_FLAGS", false),
         ("NVCC_APPEND_FLAGS", false),
@@ -2511,10 +2451,7 @@ fn a_step_that_does_not_fit_gets_a_budget() {
         return;
     }
     let (dir, vars) = fake_gpus("less");
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let frugl = |args: &[&str], cache: &Path, (name, value): (&str, &str)| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
             .args(args)
@@ -2607,10 +2544,7 @@ fn two_gpus_train_or_the_run_says_why_not() {
     }
     let (dir, vars) = fake_gpus("gpus");
     let driver = dir.join("libcuda.so.1");
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     // Two rounds of batches in a step.
     let rounds = dir.join("tiny.frugl");
     let program = std::fs::read_to_string(tiny).unwrap();
@@ -3063,10 +2997,7 @@ fn a_cached_step_starts_without_the_blas_probe() {
         CC,
         &format!(r#"echo "$*" >> "$LOG"; PATH="$REAL_PATH"; exec {CC} "$@""#),
     );
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     // The lines that a run prints without its times and what `cc` ran for.
     let train = || {
         let _ = std::fs::remove_file(&log);
@@ -3079,8 +3010,7 @@ fn a_cached_step_starts_without_the_blas_probe() {
             .env_remove("FRUGL_BLAS")
             .output()
             .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stdout = stdout(out);
         let losses: Vec<String> = (stdout.lines().skip_while(|l| !l.starts_with("step")))
             .take(3)
             .map(String::from)
@@ -3139,10 +3069,7 @@ esac
 PATH="$REAL_PATH"; exec {CC} "$@""#
         ),
     );
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let train = |blas: Option<&str>, cache: &str| {
         let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"));
         run.args(["train", tiny, "--steps", "3", "--sample", "9"])
@@ -3194,10 +3121,7 @@ esac
 PATH="$REAL_PATH"; exec {CC} "$@""#
         ),
     );
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let ck = dir.join("tiny.ck");
     let ck = ck.to_str().unwrap();
     let train = |extra: &[&str], ends_well: bool| {
@@ -3235,12 +3159,8 @@ PATH="$REAL_PATH"; exec {CC} "$@""#
 #[test]
 fn train_logs_every_step() {
     use frugl_train::json::Json;
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
-    let dir = std::env::temp_dir().join(format!("frugl-cli-log-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = TINY;
+    let dir = folder("cli-log");
     let (log, src) = (dir.join("log.jsonl"), dir.join("tiny.frugl"));
     let program = std::fs::read_to_string(tiny).unwrap();
     let at = program.find("eval ").expect("tiny.frugl evaluates");
@@ -3266,8 +3186,7 @@ fn train_logs_every_step() {
             .unwrap()
     };
     let out = train(&log);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     let text = std::fs::read_to_string(&log).unwrap();
     let lines: Vec<Json> = (text.lines())
         .map(|l| Json::parse(l.as_bytes()).unwrap())
@@ -3301,10 +3220,7 @@ fn ctrl_c_saves_what_a_run_learned() {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     const SIGINT: i32 = 2;
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let dir = std::env::temp_dir().join(format!("frugl-cli-ctrl-c-{}", std::process::id()));
     for backend in ["interp", "c"] {
         if backend == "c" && !have_cc() {
@@ -3363,10 +3279,7 @@ fn ctrl_c_saves_what_a_run_learned() {
 #[test]
 fn a_full_disk_is_an_error_without_a_panic() {
     let full = || std::fs::File::options().write(true).open("/dev/full");
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let run = |args: &[&str]| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_frugl"));
         c.args(args);
@@ -3385,8 +3298,7 @@ fn a_full_disk_is_an_error_without_a_panic() {
         assert!(said.ends_with(want), "{args:?}: {said}");
         assert!(!said.contains("panicked"), "{args:?}: {said}");
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-full-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-full");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
@@ -3459,12 +3371,8 @@ fn serve_answers_when_its_log_has_no_room() {
 fn train_saves_before_it_samples() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
-    let dir = std::env::temp_dir().join(format!("frugl-cli-order-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tiny = TINY;
+    let dir = folder("cli-order");
     let ck = dir.join("tiny.ck");
     // Sampling this many tokens takes much longer than the test waits.
     let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -3492,8 +3400,7 @@ fn train_saves_before_it_samples() {
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .output()
         .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     assert!(stdout.contains("resuming after step 2\n"), "{stdout}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -3502,8 +3409,7 @@ fn train_saves_before_it_samples() {
 /// run says why it writes no text and names commands that work.
 #[test]
 fn train_saves_a_model_that_cannot_write_text() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-last-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-last");
     let loss = "cross_entropy(forward(model, batch.idx), batch.tgt, classes = V)";
     let last = "cross_entropy(forward(model, batch.idx)[:, T-1], batch.tgt[:, T-1], classes = V)";
     let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/tiny/");
@@ -3555,8 +3461,7 @@ fn train_saves_a_model_that_cannot_write_text() {
 /// step without it.
 #[test]
 fn build_rejects_a_driver_for_accumulated_gradients() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-accumulate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-accumulate");
     let tiny = include_str!("../../../examples/tiny/tiny.frugl");
     let path = dir.join("acc.frugl");
     std::fs::write(
@@ -3592,10 +3497,7 @@ fn build_rejects_a_driver_for_accumulated_gradients() {
 #[test]
 fn build_of_a_program_emits_its_training_step() {
     let dir = std::env::temp_dir().join(format!("frugl-cli-build-{}", std::process::id()));
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let out = frugl(&["build", tiny, "-o", dir.to_str().unwrap(), "--emit-main"]);
     assert!(out.status.success(), "{out:?}");
     // The printed command keeps contraction off, as the C backend does.
@@ -3801,10 +3703,7 @@ fn driver_names_the_scalars_it_sets_to_zero() {
 /// and says why.
 #[test]
 fn metal_backend_trains_or_says_why_not() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let cache = std::env::temp_dir().join(format!("frugl-cli-metal-{}", std::process::id()));
     let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(["train", tiny, "--backend", "metal", "--steps", "3"])
@@ -3834,18 +3733,13 @@ fn metal_backend_trains_or_says_why_not() {
 /// export writes over the model that has them.
 #[test]
 fn export_keeps_the_model_that_the_program_starts_from() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-base-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-base");
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     for file in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(examples.join(file), dir.join(file)).unwrap();
     }
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(args)
-            .current_dir(&dir)
-            .output()
-            .unwrap();
+        let out = frugl_in(&dir, args);
         let err = String::from_utf8(out.stderr).unwrap();
         // Both lines say what a wait is for.
         let err = err
@@ -3909,10 +3803,7 @@ fn export_keeps_the_model_that_the_program_starts_from() {
 /// whose losses are close to the tiled kernel's. It needs `--backend metal`.
 #[test]
 fn gemm_mps_trains_on_metal() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let cache = std::env::temp_dir().join(format!("frugl-cli-gemm-{}", std::process::id()));
     let train = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
@@ -3958,10 +3849,7 @@ fn gemm_mps_trains_on_metal() {
 /// `--backend cuda`.
 #[test]
 fn matmul_needs_the_cuda_backend() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     for (args, err) in [
         (&["--matmul", "f16"][..], "--matmul needs --backend cuda"),
         (
@@ -3989,8 +3877,7 @@ fn devices_need_the_cuda_backend() {
     let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
     let tiny = &format!("{examples}/tiny/tiny.frugl")[..];
     let grpo = &format!("{examples}/grpo/grpo.frugl")[..];
-    let dir = std::env::temp_dir().join(format!("frugl-cli-devices-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-devices");
     let src = std::fs::read_to_string(tiny).unwrap();
     let two = dir.join("two.frugl");
     std::fs::write(&two, src.replace("  steps ", "  accumulate 2;\n  steps ")).unwrap();
@@ -4044,10 +3931,7 @@ fn devices_need_the_cuda_backend() {
 /// GPU and elsewhere fails and says what is missing.
 #[test]
 fn cuda_backend_trains_or_says_why_not() {
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let tiny = TINY;
     let cache = std::env::temp_dir().join(format!("frugl-cli-cuda-{}", std::process::id()));
     let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
         .args(["train", tiny, "--backend", "cuda", "--steps", "3"])
@@ -4075,12 +3959,8 @@ fn cuda_backend_trains_or_says_why_not() {
 /// `frugl sample` gives the same text from either file.
 #[test]
 fn export_writes_params_that_sample_reads() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-export-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let tiny = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tiny/tiny.frugl"
-    );
+    let dir = folder("cli-export");
+    let tiny = TINY;
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (ck, st) = (path("tiny.ck"), path("tiny.safetensors"));
     let out = frugl(&[
@@ -4199,8 +4079,7 @@ fn export_writes_params_that_sample_reads() {
 #[test]
 fn lora_params_start_from_their_init_and_plan_less() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-lora-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-lora");
     for f in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
     }
@@ -4241,8 +4120,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
         frugl(&[&train[..], &args[..]].concat())
     };
     let out = train(&lora_ck);
-    assert!(out.status.success(), "{out:?}");
-    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stdout = stdout(out);
     let want =
         format!("starting from {ck}\nnew params on top of those in the file: lora_down, lora_up\n");
     assert!(stdout.contains(&want), "{stdout}");
@@ -4339,8 +4217,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
             weights,
         ];
         let out = frugl(&plan);
-        assert!(out.status.success(), "{out:?}");
-        let stdout = String::from_utf8(out.stdout).unwrap();
+        let stdout = self::stdout(out);
         let line = stdout.lines().find(|l| l.starts_with(what)).unwrap();
         let n = line.split_once('(').unwrap().1.split_once(' ').unwrap().0;
         n.parse().unwrap()
@@ -4371,8 +4248,7 @@ fn lora_params_start_from_their_init_and_plan_less() {
 #[test]
 fn sample_notes_a_model_without_a_cache() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-nocache-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-nocache");
     for f in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
     }
@@ -4429,8 +4305,7 @@ fn sample_notes_a_model_without_a_cache() {
 #[test]
 fn sample_takes_several_prompts() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-rows-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-rows");
     let prog = tiny.join("tiny.frugl");
     let (prog, ck) = (prog.to_str().unwrap(), dir.join("tiny.ck"));
     let ck = ck.to_str().unwrap();
@@ -4483,8 +4358,7 @@ fn sample_takes_several_prompts() {
 /// and the commands that train and sample need no `--weights` of their own.
 #[test]
 fn new_writes_the_weights_you_name_into_the_program() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-named-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-named");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (config, prog) = (path("config.json"), path("small.frugl"));
     let small = r#"{"architectures": ["LlamaForCausalLM"], "hidden_act": "silu",
@@ -4530,8 +4404,7 @@ fn new_writes_the_weights_you_name_into_the_program() {
 #[test]
 fn sampling_stores_the_weights_of_the_program() {
     let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
-    let dir = std::env::temp_dir().join(format!("frugl-cli-stored-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-stored");
     for f in ["rhymes.txt", "rhymes_val.txt"] {
         std::fs::copy(tiny.join(f), dir.join(f)).unwrap();
     }
@@ -4586,8 +4459,7 @@ const TOKENIZER_JSON: &str = r#"{
 
 #[test]
 fn encode_writes_a_token_file() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-encode-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-encode");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (text, tk, out) = (path("text.txt"), path("tokenizer.json"), path("text.bin"));
     std::fs::write(&tk, TOKENIZER_JSON).unwrap();
@@ -4650,8 +4522,7 @@ fn encode_writes_a_token_file() {
 /// error with the lines that turn the file into what the model reads.
 #[test]
 fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-kinds-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-kinds");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (prog, tk) = (path("t.frugl"), path("tokenizer.json"));
     let (notes, weights) = (path("notes.txt"), path("model.safetensors"));
@@ -4745,8 +4616,7 @@ fn a_text_file_for_a_downloaded_model_says_how_to_write_it() {
 /// A model that learned characters may start a run on `lines`.
 #[test]
 fn a_downloaded_model_without_its_tokenizer_takes_no_lines() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-lines-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-lines");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let prog = path("t.frugl");
     let write = |weights: &str, data: &str| {
@@ -4901,8 +4771,7 @@ fn a_context_longer_than_the_model_takes_is_an_error() {
 /// with a choice longer than the context.
 #[test]
 fn score_with_choices_counts_the_likeliest_choices() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-choices-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-choices");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (prog, tk, ck) = (path("t.frugl"), path("tokenizer.json"), path("t.ck"));
     std::fs::write(&tk, TOKENIZER_JSON).unwrap();
@@ -5090,8 +4959,7 @@ fn score_with_choices_counts_spaces_and_characters() {
 /// shows with the tokenizer next to the program.
 #[test]
 fn a_missing_token_file_says_how_to_write_it() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-nobin-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-nobin");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (prog, tk) = (path("t.frugl"), path("tokenizer.json"));
     std::fs::write(&tk, TOKENIZER_JSON).unwrap();
@@ -5128,8 +4996,7 @@ fn a_missing_token_file_says_how_to_write_it() {
 /// `frugl plan` and `frugl fit --task lora` plan that step.
 #[test]
 fn new_adds_lora_to_a_mixture_of_experts() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-moe-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-moe");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (config, out) = (path("config.json"), path("moe.frugl"));
     let moe = include_str!("../../frugl-train/tests/qwen3_moe_config.json");
@@ -5164,8 +5031,7 @@ fn new_adds_lora_to_a_mixture_of_experts() {
 
 #[test]
 fn new_writes_a_program_for_a_model_of_pytorch() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-pt2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-pt2");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let model = path("model.pt2");
     let from = "../frugl-train/tests/from_torch.pt2";
@@ -5307,8 +5173,7 @@ fn new_asks_python_for_a_model_of_another_family() {
 /// A multimodal class that no test of frugl ran gives a program and a warning.
 #[test]
 fn new_warns_of_a_class_that_no_test_ran() {
-    let dir = std::env::temp_dir().join(format!("frugl-new-unseen-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("new-unseen");
     let (config, out) = (dir.join("config.json"), dir.join("m.frugl"));
     let new = |class: &str| {
         let text = format!(
@@ -5335,8 +5200,7 @@ fn new_warns_of_a_class_that_no_test_ran() {
 /// A message shows the control characters of a file and does not send them.
 #[test]
 fn a_message_writes_out_control_characters() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-control-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-control");
     let (config, out) = (dir.join("config.json"), dir.join("m.frugl"));
     std::fs::write(&config, r#"{"architectures": ["A\u001b[1mB"]}"#).unwrap();
     let run = frugl(&["new", config.to_str().unwrap(), "-o", out.to_str().unwrap()]);
@@ -5352,8 +5216,7 @@ fn a_message_writes_out_control_characters() {
 
 #[test]
 fn new_writes_a_program_for_a_hugging_face_config() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-new-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-new");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let (config, out) = (path("config.json"), path("tinyllama.frugl"));
     // The sizes of TinyLlama-1.1B, with no tied LM head.
@@ -5658,8 +5521,7 @@ fn fit_without_a_model_reads_the_card() {
 /// it fits, and what would make it fit if not.
 #[test]
 fn fit_says_whether_a_model_fits_and_what_would_make_it() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-fit-command-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-fit-command");
     let config = dir.join("config.json").to_str().unwrap().to_string();
     let small = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 576,
         "intermediate_size": 1536, "num_attention_heads": 9, "num_hidden_layers": 4,
@@ -5905,8 +5767,7 @@ fn fit_says_whether_a_model_fits_and_what_would_make_it() {
 /// and the files. What is missing is named with its line.
 #[test]
 fn training_on_pictures_says_what_is_missing() {
-    let dir = std::env::temp_dir().join(format!("frugl-train-pictures-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("train-pictures");
     let stderr = |run: &std::process::Output| String::from_utf8_lossy(&run.stderr).into_owned();
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let config = include_str!("../../frugl-train/tests/qwen3_5_images_config.json");
@@ -6482,8 +6343,7 @@ fn the_expert_cache_bench_leaves_no_server() {
         eprintln!("skipped: port 8100 is in use");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-bench-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-bench");
     // It answers with an empty page and ends by itself after a minute.
     let server = "import http.server, os, threading\n\
         open('pid', 'w').write(str(os.getpid()))\n\
@@ -6521,8 +6381,7 @@ fn a_failed_run_of_the_example_agent_counts_as_wrong() {
         eprintln!("skipped: no python3");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-agent-score-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-agent-score");
     let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent");
     for file in ["make.py", "reward.py", "score.py"] {
         std::fs::copy(Path::new(example).join(file), dir.join(file)).unwrap();
@@ -6915,8 +6774,7 @@ END"#;
 #[test]
 fn app_shows_a_finished_table() {
     use std::io::{BufRead, Read, Write};
-    let dir = std::env::temp_dir().join(format!("frugl-cli-app-table-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-app-table");
     let table = "text,answer,sure,goes to\nfirst,mail,0.9,nobody\nsecond,mail,0.4,a person\n";
     std::fs::write(dir.join("new.csv"), table).unwrap();
     let app = || {
@@ -7378,11 +7236,7 @@ fn a_reward_that_fails_keeps_the_steps_before() {
     );
     assert!(e.ends_with(&want), "{e}");
     // The command holds in the directory of the run.
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_frugl"))
-        .args(["status", &last])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
+    let status = frugl_in(&dir, &["status", &last]);
     let e = String::from_utf8(status.stderr).unwrap();
     assert!(e.contains("To go on from there: cd "), "{e}");
 
@@ -7627,8 +7481,7 @@ fn grpo_errors_about_the_tokenizer_name_the_reward_clause() {
 /// from a file and from stdin, with its page.
 #[test]
 fn check_shows_what_a_chat_teaches() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-learns-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-learns");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
@@ -8298,8 +8151,7 @@ fn an_export_keeps_the_files_of_others() {
 /// `frugl new` writes the same program.
 #[test]
 fn export_of_a_multimodal_model_is_its_text_model() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-multimodal-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-multimodal");
     let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
     let config = include_str!("../../frugl-train/tests/gemma3_multimodal_config.json");
     std::fs::write(path("config.json"), config).unwrap();
@@ -12691,8 +12543,7 @@ fn a_killed_download_goes_on() {
     if !have_curl() {
         return;
     }
-    let dir = std::env::temp_dir().join(format!("frugl-cli-orphan-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-orphan");
     let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
         "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
         "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
@@ -14580,8 +14431,7 @@ fn new_job_labels_trains_and_answers() {
 /// of a customer as one.
 #[test]
 fn new_job_sends_a_table_of_numbers_to_its_guide() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-job-numbers-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-job-numbers");
     let new = |rows: &str| {
         let table = format!("id,plan,months,fee,churned\n{rows}");
         let args = ["--job", "labels", "-o", "out"];
@@ -15016,11 +14866,7 @@ fn new_job_fields_and_answers_write_the_rows() {
         ),
         ("answers", "\n  for f in 'my mail'/*; do jq -c 'if type == "),
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(["new", "my mail/", "--job", job, "-o", "x"])
-            .current_dir(&dir)
-            .output()
-            .unwrap();
+        let out = frugl_in(&dir, &["new", "my mail/", "--job", job, "-o", "x"]);
         let err = String::from_utf8(out.stderr).unwrap();
         let start = "error: my mail/ is a folder and frugl reads one file";
         assert!(err.starts_with(start) && err.contains(want), "{err}");
@@ -15041,11 +14887,7 @@ fn new_job_fields_and_answers_write_the_rows() {
     let list = format!("[{},{}]", chat(18), chat(19));
     std::fs::write(dir.join("my chats/list.json"), list).unwrap();
     let frugl = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(args)
-            .current_dir(&dir)
-            .output()
-            .unwrap();
+        let out = frugl_in(&dir, args);
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         String::from_utf8(out.stderr).unwrap()
     };
@@ -15079,11 +14921,7 @@ fn new_job_fields_and_answers_write_the_rows() {
             "\n  for f in ./-lead/*/*; do ",
         ),
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
-            .args(args)
-            .current_dir(&dir)
-            .output()
-            .unwrap();
+        let out = frugl_in(&dir, args);
         // A path is in quotes on Windows, where it can have a backslash.
         let err = (String::from_utf8(out.stderr).unwrap()).replace("'./-lead'", "./-lead");
         assert!(err.contains(want), "{err}");
@@ -15678,8 +15516,7 @@ fn new_job_tiny_trains_from_nothing() {
 /// together are more than any computer can address.
 #[test]
 fn a_program_that_no_computer_can_address_is_an_error() {
-    let dir = std::env::temp_dir().join(format!("frugl-huge-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("huge");
     let n = 1u64 << 59;
     let decls = |line: &dyn Fn(char) -> String| ('a'..='h').map(line).collect::<String>();
     let ty = format!("f32[{n},2]");
@@ -15743,8 +15580,7 @@ fn a_program_that_no_computer_can_address_is_an_error() {
 /// a file with a mistake stays as it is.
 #[test]
 fn fmt_writes_and_checks() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-fmt-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-fmt");
     let file = |name: &str, text: &str| {
         let path = dir.join(name).to_str().unwrap().to_string();
         std::fs::write(&path, text).unwrap();
@@ -15805,8 +15641,7 @@ fn fmt_writes_and_checks() {
 /// says so and a missing file comes with the Python that writes it.
 #[test]
 fn columns_train_and_the_text_commands_say_why_they_cannot() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-columns-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-columns");
     let path = |f: &str| dir.join(f).to_str().unwrap().to_string();
     let prog = path("mean.frugl");
     let src = "model M { param w: f32 = zeros; }
@@ -15844,8 +15679,7 @@ train mean {
     }
     let ck = path("mean.ck");
     let out = frugl(&[&train[..], &["--save", &ck]].concat());
-    assert!(out.status.success(), "{out:?}");
-    let text = String::from_utf8(out.stdout).unwrap();
+    let text = stdout(out);
     assert!(
         text.contains("1 params, 4 training rows, batch 2 rows"),
         "{text}"
@@ -15890,8 +15724,7 @@ train mean {
 /// does without. Only the C backend has one.
 #[test]
 fn train_shows_the_lines_that_take_the_time() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-profile-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = folder("cli-profile");
     std::fs::write(dir.join("a.txt"), "one two three four five six seven\n").unwrap();
     let file = dir.join("m.frugl");
     let src = "model M { param w: f32[32, 32] = normal(1.0); }
