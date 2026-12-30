@@ -2,7 +2,7 @@
 //! prefill chunk that `frugl serve` picks so that a model fits.
 
 use crate::hub;
-use crate::options::{count, may_have_card};
+use crate::options::count;
 use frugl_front::Module;
 use frugl_ir::{DType, Graph, ParamSource};
 use frugl_plan::{Allow, Fit, FitError, fmt_bytes};
@@ -83,12 +83,6 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             "--weights" => weights = Some(crate::options::parse_weights(rest.next())?),
             _ => return Err(crate::help::unknown_option("fit", a)),
         }
-    }
-    if budget.is_none() && may_have_card() {
-        crate::interrupt::tell(
-            "note: this plans for the processor. To try the graphics card add its memory, such \
-             as --budget 6GiB",
-        );
     }
     let budget = match budget {
         Some(b) => Budget::given(b),

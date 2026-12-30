@@ -1697,6 +1697,16 @@ fn train_with(
     if o.eval_first && t.eval.is_some() {
         interrupt::tell("evaluating the model before the first step");
     }
+    // Only for a person who watches, and only once nothing can stop the start.
+    if let Engine::Native(c, _) = engine
+        && c.may_try_card
+        && o.pair.is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stderr())
+    {
+        interrupt::tell(
+            "note: this runs on the processor. To try the graphics card add --backend vulkan",
+        );
+    }
     say!(
         "step  loss{}",
         if t.grpo.is_some() { "     reward" } else { "" }
