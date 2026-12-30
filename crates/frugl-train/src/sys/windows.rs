@@ -90,8 +90,17 @@ pub unsafe fn lay_on_disk(_ptr: *mut u8, _bytes: usize, _dir: &Path) -> std::io:
     Err(std::io::Error::other("frugl does that only on Linux"))
 }
 
+/// Without a file there is nothing to write.
+///
+/// # Safety
+///
+/// It does nothing.
+pub unsafe fn write_out(_ptr: *mut u8, _bytes: usize) -> std::io::Result<()> {
+    Err(std::io::Error::other("frugl does that only on Linux"))
+}
+
 /// Only Linux has this advice.
-pub fn prefer_huge_pages(_ptr: *mut u8, _bytes: usize) {}
+pub fn prefer_huge_pages(_ptr: *mut u8, _bytes: usize, _huge: bool) {}
 
 /// Does nothing: only glibc needs it, see `sys/posix.rs`.
 pub fn steady_heap() {}

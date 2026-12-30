@@ -583,7 +583,14 @@ impl<'a> Native<'a> {
     pub(super) fn fill(&mut self, i: usize, n: usize) -> Result<Fills<'_>, String> {
         let c = self.c;
         let Some(second) = &c.second else {
-            let to = vec![(0..n, self.step.fill(&c.step, i, n)?)];
+            // Other devices copy the params of the first one from its arena.
+            let leaves = match self.others.0.is_empty() {
+                true => self.step.leaves(i),
+                false => None,
+            };
+            let mut fill = self.step.fill(&c.step, i, n)?;
+            fill.leaves = leaves;
+            let to = vec![(0..n, fill)];
             return Ok(Fills { at: 0, to });
         };
         let mut to = Vec::new();
