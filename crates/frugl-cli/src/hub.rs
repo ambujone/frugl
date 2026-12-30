@@ -1239,9 +1239,22 @@ impl Hub {
             File::create(&dest).map_err(|e| crate::file_error(&dest, &e))?;
             return Ok(());
         }
-        if size != Some(len(&part)) {
-            self.get(id, repo, file, &part, size, held)?;
-        }
+        let want = known.and_then(|r| r.sha256.as_deref());
+        let sum = std::thread::scope(|s| {
+            let (whole, wait) = std::sync::mpsc::channel();
+            let sum = want.map(|_| s.spawn(|| crate::sha256::growing(&part, wait)));
+            if size != Some(len(&part)) {
+                self.get(id, repo, file, &part, size, held)?;
+            }
+            // Hashing takes seconds a gigabyte, so a large file says so.
+            if want.is_some() && len(&part) >= 1_000_000_000 {
+                eprintln!("  checking {file}");
+            }
+            let _ = whole.send(());
+            let sum = sum.map(|s| s.join().expect("hashing does not panic"));
+            let sum = sum.transpose().map_err(|e| crate::file_error(&part, &e))?;
+            Ok::<_, Miss>(sum.flatten())
+        })?;
         let got = len(&part);
         if let Some(n) = size.filter(|&n| n != got) {
             if got > n {
@@ -1252,11 +1265,10 @@ impl Hub {
                  again to resume it"
             )));
         }
-        if let Some(want) = known.and_then(|r| r.sha256.as_deref()) {
-            // Hashing takes seconds a gigabyte, so a large file says so.
-            if got >= 1_000_000_000 {
-                eprintln!("  checking {file}");
-            }
+        if let Some(want) = want
+            && sum.is_none_or(|sum| sum != want)
+        {
+            // This also reads a file again that changed while it was hashed.
             let got = crate::sha256::file(&part).map_err(|e| crate::file_error(&part, &e))?;
             if got != want {
                 let _ = std::fs::remove_file(&part);
