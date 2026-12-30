@@ -28,6 +28,10 @@ and STAGES, the checks to run:
             the time of a step at 1x512 with all weights on the GPU and with
             most of them in host memory. It reads no weights and ends within
             27 minutes of the start of the kernel.
+    memory  the test that a run stays within --host-memory. It prints every
+            mapping of the process with over 256 KiB in memory at the peak
+            of loading and of the steps, with its size and its name, and
+            stops after 10 minutes. It reads no weights.
     waits   the time that the GPU waits for copies from host memory in a step
             of a rank-16 LoRA of Qwen3-8B at 4x512 in q4 with a budget of 6.5
             GiB, against the commit that waited for the whole of each copy,
@@ -733,7 +737,7 @@ def main():
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
         shutil.copy(f"{WORK}/{TRAIN}", TRAIN_BASE)
     change()
-    if stages not in (["moe"], ["full4b"]):
+    if stages not in (["moe"], ["full4b"], ["memory"]):
         sh("cargo build --release -q -p frugl-codegen-cuda --example cuda_train")
     if "test" in stages:
         env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
@@ -741,6 +745,10 @@ def main():
         stage("test", f"cargo test --release -q -p frugl-codegen-cuda {run}", env)
         stage("test train", f"cargo test --release -q -p frugl-train --test all cuda:: {run}", env)
         stage("test cli", f"cargo test --release -q -p frugl-cli --test cli cuda_backend {run}", env)
+    if "memory" in stages:
+        env = {"FRUGL_CUDA_NVCC": "1", "FRUGL_REQUIRE_TOOLS": "1"}
+        test = "cargo test --release -q -p frugl-train --test all cuda::loading_and_steps_stay"
+        stage("memory", f"timeout 600 {test} -- --test-threads=1 --nocapture", env)
     if "cache" in stages:
         sh("cargo build --release -q -p frugl-cli")
         try:

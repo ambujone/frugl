@@ -1539,8 +1539,7 @@ fn a_dense_model_reads_its_layers_from_the_disk() {
 /// part on the disk is `disk` bytes. The system can take back all others: they
 /// are pages of a file that it has written.
 #[cfg(target_os = "linux")]
-fn needed(disk: u64) -> u64 {
-    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+fn needed(maps: &str, disk: u64) -> u64 {
     let file = format!("/weights-{}-0x", std::process::id());
     // The dirty bytes of the mapping before and where it ends.
     let (mut before, mut last) = (0, "");
@@ -1570,13 +1569,52 @@ fn needed(disk: u64) -> u64 {
     0
 }
 
+/// Prints every mapping in `maps`, a copy of `/proc/self/smaps`, with more than
+/// 256 KiB in memory: its range, its size, what of it is in memory and what
+/// the system cannot take back, in KiB, and its name.
+#[cfg(target_os = "linux")]
+fn print_mappings(maps: &str) {
+    let (mut head, mut size, mut rss, mut dirty) = ("", 0, 0, 0);
+    let (mut all, mut all_dirty) = (0, 0);
+    for line in maps.lines().chain(["-"]) {
+        let mut words = line.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let kib = || line.split_whitespace().nth(1).unwrap().parse::<u64>();
+        match first {
+            "Size:" => size = kib().unwrap(),
+            "Rss:" => rss = kib().unwrap(),
+            "Private_Dirty:" | "Shared_Dirty:" => dirty += kib().unwrap(),
+            _ if first.contains('-') => {
+                if rss > 256 {
+                    let range = head.split(' ').next().unwrap();
+                    let name = head.split_whitespace().skip(5).collect::<Vec<_>>();
+                    // The file of the arena comes right after the rest of it.
+                    let end = format!("{}-", range.split('-').nth(1).unwrap());
+                    let name = match name.is_empty() {
+                        true if line.starts_with(&end) && line.contains("/weights-") => {
+                            "the arena".to_string()
+                        }
+                        true => "no name".to_string(),
+                        false => name.join(" "),
+                    };
+                    eprintln!("MAPPING {range} size {size} rss {rss} dirty {dirty} {name}");
+                }
+                (all, all_dirty) = (all + rss, all_dirty + dirty);
+                (head, size, rss, dirty) = (line, 0, 0, 0);
+            }
+            _ => {}
+        }
+    }
+    eprintln!("MAPPING all rss {all} dirty {all_dirty}");
+}
+
 /// The memory that the system cannot take back stays within `--host-memory`
 /// while a model loads from its file and in every step, and the losses are
 /// those of the step without the limit.
 #[test]
 #[cfg(target_os = "linux")]
 fn loading_and_steps_stay_within_the_host_memory() {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
@@ -1616,7 +1654,7 @@ fn loading_and_steps_stay_within_the_host_memory() {
         run.unwrap().into_run()
     };
     // The most while the model loads and the first step runs, and after that.
-    let most = [0, 0].map(AtomicU64::new);
+    let mut most = [0, 0].map(|n: u64| (n, String::new()));
     let (stepped, done) = (AtomicBool::new(false), AtomicBool::new(false));
     let got = std::thread::scope(|s| {
         let run = s.spawn(|| {
@@ -1627,10 +1665,11 @@ fn loading_and_steps_stay_within_the_host_memory() {
         });
         while !run.is_finished() && !done.load(SeqCst) {
             let part = stepped.load(SeqCst) as usize;
-            let now = needed(h.disk);
+            let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+            let now = needed(&maps, h.disk);
             // After the last step the run copies its params back.
-            if !done.load(SeqCst) {
-                most[part].fetch_max(now, SeqCst);
+            if !done.load(SeqCst) && now > most[part].0 {
+                most[part] = (now, maps);
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -1640,7 +1679,11 @@ fn loading_and_steps_stay_within_the_host_memory() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(got.losses, want.losses);
     assert_eq!(got.env.params, want.env.params);
-    let most = most.map(AtomicU64::into_inner);
+    for (when, (bytes, maps)) in ["loading", "a step"].iter().zip(&most) {
+        eprintln!("PEAK {when}: {bytes} bytes of the arena");
+        print_mappings(maps);
+    }
+    let most = most.map(|m| m.0);
     eprintln!(
         "limit {limit}, loading {}, steps {} and {} of buffers",
         most[0], most[1], h.staged
