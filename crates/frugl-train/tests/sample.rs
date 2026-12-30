@@ -1,6 +1,7 @@
 //! Sampling with the KV-cache graphs of `Kv`, checked against running the
 //! whole forward graph for every token.
 
+use crate::small::portable;
 use crate::tools::{have_cc, have_metal, largest};
 use frugl_front::Module;
 use frugl_interp::{Env, Float, Tensor, eval_graph};
@@ -512,10 +513,7 @@ fn quantized_weights_sample_as_f32_on_rounded_params() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let models = [
         trainer(LLAMA, &llama_blocks()),
         trainer(QWEN2, &qwen2_blocks()),
@@ -610,10 +608,7 @@ fn bf16_weights_sample_as_f32_on_rounded_params() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     for t in [tiny(), llama(), qwen2(), without_kv(tiny())] {
         let bf16 = t
             .build_sampler(&opts, Device::Cpu, Weights::Bf16, || {})
@@ -690,10 +685,7 @@ fn bf16_files_keep_their_bits() {
     std::fs::remove_file(&f32_path).unwrap();
     assert_eq!(loaded, want);
 
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let bf16 = t
         .build_sampler(&opts, Device::Cpu, Weights::Bf16, || {})
         .unwrap();
@@ -725,10 +717,7 @@ fn sampler_samples_match_the_training_arena() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     for t in [tiny(), qwen2(), without_kv(tiny())] {
         let c = t.build_c(&opts).unwrap();
         let sampler = t
@@ -802,10 +791,7 @@ fn long_prompts_sample_as_the_forward_model(model: fn() -> Trainer, chunk: usize
         eprintln!("skipped, needs `cc` and for Metal its device");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let samplings = [(0.0, 0), (0.8, 5)].map(|(temperature, seed)| Sampling {
         prompt: "mary had a little lamb its fleece was".into(),
         ..sampling(60, temperature, seed)
@@ -877,10 +863,7 @@ fn compiled_prefill_reads_after_the_cache() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let mut devices = vec![Device::Cpu];
     if have_metal() {
         devices.push(Device::Metal);
@@ -1246,10 +1229,7 @@ fn trains_without_text(logits: &str, tgt: &str) {
         eprintln!("skipped the C step, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let mut compiled = Vec::new();
     let run = t.run_c(&c, o, |l| compiled.push(l.loss)).unwrap();
@@ -1294,10 +1274,7 @@ fn logits_in_any_order_give_the_same_text() {
         t.kv = Err("turned off".into());
         assert_eq!(t.sample(&env, &s).unwrap(), want, "{logits}, no cache");
         if have_cc() {
-            let opts = COptions {
-                portable_gemm: true,
-                ..COptions::default()
-            };
+            let opts = portable();
             let c = t.build_c(&opts).unwrap();
             assert_eq!(t.sample_c(&c, &env, &s).unwrap(), want, "{logits}, C");
         }
@@ -1361,10 +1338,7 @@ fn compiled_training_samples_at_evaluations() {
         return;
     }
     let t = tiny();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let s = sampling(40, 0.8, 2);
     let o = RunOptions {
@@ -1799,10 +1773,7 @@ fn compiled_samples_rows_as_each_row_alone() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let mut devices = vec![Device::Cpu, Device::CudaEmulated];
     if have_metal() {
         devices.push(Device::Metal);
@@ -1846,10 +1817,7 @@ fn caches_move_between_one_row_and_several() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let cases = [
         (tiny(), Weights::F32),
         (trainer(LLAMA, &llama_blocks()), Weights::Q4),
@@ -1930,10 +1898,7 @@ fn rows_in_the_training_arena_sample_as_a_row_sampler() {
         eprintln!("skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let mut devices = vec![Device::Cpu, Device::CudaEmulated];
     if have_metal() {
         devices.push(Device::Metal);

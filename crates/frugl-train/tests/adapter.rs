@@ -4,10 +4,11 @@
 //! `adapter_reference.py` next to this file writes `adapter_golden.json`.
 
 use crate::common::{numbers, tensors, value};
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{Out, write};
-use frugl_train::{Adapter, Batch, COptions, NewOptions, RunOptions, Trainer, Tune, hf_program};
+use frugl_train::{Adapter, Batch, NewOptions, RunOptions, Trainer, Tune, hf_program};
 use std::path::{Path, PathBuf};
 
 /// How far a logit and a loss may be off, as in `finetune.rs`.
@@ -195,10 +196,7 @@ fn matches(case: &Case) {
     assert!(off < OFF && loss < OFF, "{off} {loss}");
     // The C step gives the bits of the interpreter.
     if have_cc() {
-        let portable = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let portable = portable();
         let c = t.build_c(&portable).unwrap();
         let native = t.run_c(&c, start(10), |_| {}).unwrap();
         let interp = t.run::<f32>(start(10), |_| {}).unwrap();

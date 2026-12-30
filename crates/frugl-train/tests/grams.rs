@@ -2,12 +2,13 @@
 //! the model's file.
 
 use crate::chatml;
+use crate::small::portable;
 use crate::table;
 use crate::table::{Raw, f32s, i64s};
 use crate::tools;
 use frugl_ir::DType;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Logits, RunOptions, Saved, Template, Tokenizer, Trainer, Weights,
+    Batch, Device, Feed, Logits, RunOptions, Saved, Template, Tokenizer, Trainer, Weights,
 };
 use std::path::{Path, PathBuf};
 
@@ -163,10 +164,7 @@ fn every_way_to_run_reads_the_same_rows() {
     })
     .unwrap();
     if tools::have_cc() {
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let opts = portable();
         let c = t.build_native(&opts, Device::Cpu, || {}).unwrap();
         assert_eq!(t.forward_c(&c, &env, &batch).unwrap().1, all);
         let sampler = t
@@ -233,10 +231,7 @@ fn every_batch_reads_its_own_rows() {
     let run = t.run::<f32>(start(), |l| want.push(l.clone())).unwrap();
     assert!(want.iter().filter(|l| l.val.is_some()).count() > 2);
     if tools::have_cc() {
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let opts = portable();
         for devices in [1, 2] {
             t.devices = devices;
             let c = t.build_native(&opts, Device::Cpu, || {}).unwrap();

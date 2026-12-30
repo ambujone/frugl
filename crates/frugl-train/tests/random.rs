@@ -2,8 +2,9 @@
 //! in the train block and a function with two values, at toy size on the
 //! rhymes of examples/tiny.
 
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{COptions, RunOptions, Trainer};
+use frugl_train::{RunOptions, Trainer};
 use std::path::Path;
 
 const SRC: &str = r#"
@@ -112,10 +113,7 @@ fn c_matches_the_interpreter_exactly() {
     let interp = t
         .run::<f32>(RunOptions::new(40, 3), |l| want.push(l.clone()))
         .unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t
         .run_c(&c, RunOptions::new(40, 3), |l| got.push(l.clone()))

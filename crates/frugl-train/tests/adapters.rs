@@ -2,8 +2,9 @@
 //! has to end with the params that it gets from the program that `frugl new`
 //! writes for one adapter, trained alone on its rows.
 
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{COptions, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune};
+use frugl_train::{Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune};
 use std::path::{Path, PathBuf};
 
 const ADAPTERS: &str = include_str!("models/adapters.frugl");
@@ -167,10 +168,7 @@ fn train(
         ..RunOptions::new(STEPS, 3)
     };
     let run = if native {
-        let c = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let c = portable();
         let c = t.build_c(&c).unwrap();
         t.run_c(&c, options, |_| {}).unwrap()
     } else {

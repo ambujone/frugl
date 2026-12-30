@@ -25,8 +25,8 @@
 
 use crate::common::{numbers, tensors, value};
 use crate::small::{
-    Bytes, chunks_give_the_forward_logits, dir, grads, largest_diff, lists, norm, prompts_give,
-    steps_give_the_forward_logits,
+    Bytes, chunks_give_the_forward_logits, dir, grads, largest_diff, lists, norm, portable,
+    prompts_give, steps_give_the_forward_logits,
 };
 use crate::small::{top, with_lora};
 use crate::tools;
@@ -230,10 +230,7 @@ fn logits_and_greedy_tokens_match_transformers() {
             eprintln!("the compiled model is skipped, no `cc` found");
             continue;
         }
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let opts = portable();
         let c = t.build_native(&opts, device(), || {}).unwrap();
         check(
             "compiled",
@@ -354,10 +351,7 @@ fn loss_and_gradients_match_transformers() {
                 eprintln!("the compiled step is skipped, no `cc` found");
                 continue;
             }
-            let opts = COptions {
-                portable_gemm: true,
-                ..COptions::default()
-            };
+            let opts = portable();
             let run = t
                 .run_c(
                     &t.build_native(&opts, device(), || {}).unwrap(),
@@ -451,10 +445,7 @@ fn cuda_joins_the_lora_products_of_layers_that_share_an_input() {
         eprintln!("the compiled steps are skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let cuda = match std::env::var_os("FRUGL_CUDA_NVCC") {
         Some(v) if v == "1" => Device::Cuda,
         _ => Device::CudaEmulated,

@@ -1,8 +1,9 @@
 //! A model that drafts blocks: examples/blocks/blocks.frugl, small and on
 //! the nursery rhymes.
 
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{COptions, RunOptions, Sampling, Trainer};
+use frugl_train::{RunOptions, Sampling, Trainer};
 
 const BLOCKS: &str = include_str!("../../../examples/blocks/blocks.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -80,10 +81,7 @@ fn c_step_matches_the_interpreter_exactly() {
     let o = RunOptions::new(20, 1);
     let (mut want, mut got) = (Vec::new(), Vec::new());
     let interp = t.run::<f32>(o.clone(), |l| want.push(l.clone())).unwrap();
-    let options = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let options = portable();
     let c = t.build_c(&options).unwrap();
     let native = t.run_c(&c, o, |l| got.push(l.clone())).unwrap();
     assert_eq!(got, want);

@@ -3,6 +3,7 @@
 //! keeps its KV cache from turn to turn.
 
 use crate::chatml::tokenizer_json;
+use crate::small::portable;
 use crate::tools::{have_cc, have_metal};
 use frugl_train::{
     COptions, Device, End, Feed, Log, Message, NewOptions, Role, RunOptions, Source, Template,
@@ -144,10 +145,7 @@ fn c_step_matches_the_interpreter_on_conversations() {
     let interp = t
         .run::<f32>(RunOptions::new(6, 2), |l| want.push(l.clone()))
         .unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t
         .run_c(&c, RunOptions::new(6, 2), |l| got.push(l.clone()))
@@ -196,10 +194,7 @@ fn takes_a_shorter_step(name: &str, config: &str) {
         eprintln!("skipped the C step, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let logs = |t: &Trainer, device: Device| {
         let (mut want, mut got) = (Vec::new(), Vec::new());
         let o = || RunOptions::new(6, 2);
@@ -248,10 +243,7 @@ fn short_held_out_rows_take_a_shorter_evaluation() {
         eprintln!("skipped the C evaluation, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     assert_eq!(vals(&cut, Some(&opts)), want);
 }
 
@@ -314,10 +306,7 @@ fn the_loss_reads_the_weights_of_the_batch() {
         ..RunOptions::new(2, 3)
     };
     let interp = weighted.run::<f32>(o(), |_| {}).unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = weighted.build_c(&opts).unwrap();
     let native = weighted.run_c(&c, o(), |_| {}).unwrap();
     assert_eq!(native.losses, interp.losses);

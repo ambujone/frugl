@@ -4,8 +4,9 @@
 //! change and the row of data that broke it. On the C step and on the CUDA
 //! step compiled as C.
 
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{COptions, Device, RunOptions, Trainer};
+use frugl_train::{Device, RunOptions, Trainer};
 use std::path::{Path, PathBuf};
 
 const B: usize = 32;
@@ -368,10 +369,7 @@ fn check(case: &Case, dir: &Path, device: Device) {
     if device == Device::Cpu {
         t.fit(None).unwrap();
     }
-    let options = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let options = portable();
     let c = t.build_native(&options, device, || {}).unwrap();
     let seed = 1;
     let mut losses = t
@@ -462,10 +460,7 @@ optimizer Bad(lr: f32) { step(p, g, t) { p = p - lr * g + 0.0 * log((t - 3.0) * 
     assert!(run.losses.iter().all(|l| l.is_finite()) && t.is_broken(&run.env));
     if have_cc() {
         t.fit(None).unwrap();
-        let options = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let options = portable();
         let c = t.build_native(&options, Device::Cpu, || {}).unwrap();
         let mut run = t.train_c(&c, RunOptions::new(8, 1), |_| {}).unwrap();
         assert!(run.losses.len() == 3 && run.is_broken());

@@ -17,8 +17,8 @@ use frugl_plan::FitError;
 use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::{
-    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
-    Weights, hf_program, plan_sampling_by, write_tokens,
+    Batch, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune, Weights,
+    hf_program, plan_sampling_by, write_tokens,
 };
 use std::path::PathBuf;
 
@@ -194,10 +194,7 @@ fn logits_and_greedy_tokens_match_transformers() {
             eprintln!("the compiled model is skipped, no `cc` found");
             continue;
         }
-        let portable = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let portable = portable();
         let env = t.start_env::<f32>(from(params(&m, true), 0)).unwrap();
         let whole = f64s(&t.forward(&env, &batch()).unwrap().1);
         let c = t.build_native(&portable, Device::Cpu, || {}).unwrap();

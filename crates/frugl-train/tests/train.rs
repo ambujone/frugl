@@ -1,5 +1,6 @@
 //! Training the tiny example on its nursery rhymes.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_train::{COptions, Checkpoint, Device, RunOptions, Sampling, Trainer};
 use std::path::{Path, PathBuf};
@@ -132,10 +133,7 @@ fn an_optimizer_that_ignores_the_step_number_trains() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let mut got = Vec::new();
     t.run_c(&t.build_c(&opts).unwrap(), RunOptions::new(100, 0), |l| {
         got.push(l.clone())
@@ -158,10 +156,7 @@ fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
     let interp = t
         .run::<f32>(RunOptions::new(steps, 2), |l| want.push(l.clone()))
         .unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t
         .run_c(&c, RunOptions::new(steps, 2), |l| got.push(l.clone()))
@@ -237,10 +232,7 @@ fn c_and_interpreter_samples_match_with_the_portable_gemm() {
         return;
     }
     let t = small();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let env = t.run_c(&c, RunOptions::new(100, 0), |_| {}).unwrap().env;
     let greedy = greedy(40);
@@ -269,10 +261,7 @@ fn compiled_runs_sample_in_place() {
         return;
     }
     let t = small();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let o = RunOptions::new(30, 0);
     let env = t.run_c(&c, o.clone(), |_| {}).unwrap().env;
@@ -425,10 +414,7 @@ fn resuming_from_a_checkpoint_continues_the_run() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t.run_c(&c, o.clone(), |_| {}).unwrap();
     assert_eq!(native.losses, whole.losses[30..]);

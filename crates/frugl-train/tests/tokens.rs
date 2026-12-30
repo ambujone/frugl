@@ -1,7 +1,8 @@
 //! Training on token files in llm.c's format, written by the tests.
 
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{COptions, Checkpoint, Ids, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
+use frugl_train::{Checkpoint, Ids, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
 use std::path::{Path, PathBuf};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
@@ -235,10 +236,7 @@ fn c_step_matches_the_interpreter_on_token_files() {
     let interp = t
         .run::<f32>(RunOptions::new(50, 2), |l| want.push(l.clone()))
         .unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t
         .run_c(&c, RunOptions::new(50, 2), |l| got.push(l.clone()))

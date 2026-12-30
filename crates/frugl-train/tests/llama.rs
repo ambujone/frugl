@@ -1,8 +1,9 @@
 //! The Llama example at toy size, trained on the tiny example's nursery
 //! rhymes.
 
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{COptions, RunOptions, Sampling, Trainer};
+use frugl_train::{RunOptions, Sampling, Trainer};
 use std::path::Path;
 
 const LLAMA: &str = include_str!("models/llama.frugl");
@@ -74,10 +75,7 @@ fn c_step_with_the_portable_gemm_matches_the_interpreter_exactly() {
     let interp = t
         .run::<f32>(RunOptions::new(steps, 2), |l| want.push(l.clone()))
         .unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t
         .run_c(&c, RunOptions::new(steps, 2), |l| got.push(l.clone()))

@@ -6,6 +6,7 @@
 //! value embeddings of every other layer, the windows of the layers, the
 //! rotary tables in bf16, the norms of the queries and keys and the soft cap.
 
+use crate::small::portable;
 use crate::tools::{have_cc, largest};
 use frugl_train::{Batch, COptions, RunOptions, Saved, Trainer};
 
@@ -133,10 +134,7 @@ fn c_gives_the_bits_of_the_interpreter() {
     };
     let mut logs = Vec::new();
     let run = t.run::<f32>(options(), |l| logs.push(l.clone())).unwrap();
-    let portable = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let portable = portable();
     let c = t.build_c(&portable).unwrap();
     let mut native = Vec::new();
     let c_run = t.run_c(&c, options(), |l| native.push(l.clone())).unwrap();
@@ -240,10 +238,7 @@ fn chosen_layers_give_the_bits_of_the_interpreter() {
         };
         let mut logs = Vec::new();
         let run = t.run::<f32>(options(), |l| logs.push(l.clone())).unwrap();
-        let portable = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let portable = portable();
         let c_build = t.build_c(&portable).unwrap();
         let mut native = Vec::new();
         let c_run = t
