@@ -245,7 +245,7 @@ usage:
   frugl new MODEL.pt2 -o FILE.frugl
                                the same for a model of your own that
                                PyTorch saved with `torch.export.save`
-  frugl new DATA --job labels|fields|answers|tiny -o FOLDER
+  frugl new DATA --job labels|fields|answers|tiny [-o FOLDER]
             [--text COLUMN] [--label COLUMN] [--model MODEL]
             [--context T] [--steps N] [--weights W] [--budget SIZE]
             [--skip-bad] [--last FOLDER]
@@ -814,7 +814,8 @@ options for new:
                                \" > \" between them, or is a text that the
                                model learns to continue
   With --job:
-  -o FOLDER                    the new folder to write (required)
+  -o FOLDER                    the new folder to write (default: the name
+                               of DATA without its ending)
   --text COLUMN                the column with the text or the question
   --label COLUMN               the column with the label or the answer. For
                                --job fields a field, once for each. The
