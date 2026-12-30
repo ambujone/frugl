@@ -72,12 +72,12 @@ need <a href="install.html#install">frugl</a> and nothing else.</p>
 <div class="table"><table>
 <thead><tr><th>Model</th><th>Released</th><th>Download</th><th>Memory to chat</th><th>GPU memory for LoRA</th><th>Your GPU</th><th><code>--budget</code></th></tr></thead>
 <tbody>
-<tr><td><a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16">Dory 2.0 4B</a></td><td>2026-12-20</td><td>8.2 GB</td><td>3.01 GiB</td><td>10.45 GiB</td><td>12 GB</td><td>10GiB</td></tr>
-<tr><td><a href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">Nemotron Cascade 3 30B</a></td><td>2026-12-18</td><td>63.2 GB</td><td>17.23 GiB</td><td>14.43 GiB</td><td>16 GB</td><td>14GiB</td></tr>
-<tr><td><a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5 30B</a></td><td>2026-12-10</td><td>59.6 GB</td><td>15.92 GiB</td><td>7.00 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
-<tr><td><a href="https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion">ZAYA1.5 8B</a></td><td>2026-12-09</td><td>19.0 GB</td><td>6.17 GiB</td><td>6.99 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
-<tr><td><a href="https://huggingface.co/Nanbeige/Nanbeige4.3-3B">Nanbeige 4.3 3B</a></td><td>2026-12-08</td><td>8.3 GB</td><td>4.45 GiB</td><td>10.50 GiB</td><td>12 GB</td><td>10GiB</td></tr>
-<tr><td><a href="https://huggingface.co/microsoft/Sico-GUI-0.8B">Sico-GUI 0.8B</a></td><td>2026-12-04</td><td>1.7 GB</td><td>668.08 MiB</td><td>5.93 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
+<tr><td><a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16">Dory 2.0 4B</a></td><td>2026-12-20</td><td>8.2 GB</td><td>3.01 GiB</td><td>9.21 GiB</td><td>12 GB</td><td>10GiB</td></tr>
+<tr><td><a href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">Nemotron Cascade 3 30B</a></td><td>2026-12-18</td><td>63.2 GB</td><td>17.23 GiB</td><td>14.32 GiB</td><td>16 GB</td><td>14GiB</td></tr>
+<tr><td><a href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Muse Glimmer 1.5 30B</a></td><td>2026-12-10</td><td>59.6 GB</td><td>15.92 GiB</td><td>6.90 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
+<tr><td><a href="https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion">ZAYA1.5 8B</a></td><td>2026-12-09</td><td>17.7 GB</td><td>6.17 GiB</td><td>6.88 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
+<tr><td><a href="https://huggingface.co/Nanbeige/Nanbeige4.3-3B">Nanbeige 4.3 3B</a></td><td>2026-12-08</td><td>8.3 GB</td><td>4.45 GiB</td><td>9.28 GiB</td><td>12 GB</td><td>10GiB</td></tr>
+<tr><td><a href="https://huggingface.co/microsoft/Sico-GUI-0.8B">Sico-GUI 0.8B</a></td><td>2026-12-04</td><td>1.7 GB</td><td>668.08 MiB</td><td>4.55 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
 <tr><td><a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4 35B</a></td><td>2026-12-03</td><td>113.6 GB</td><td>18.92 GiB</td><td>6.99 GiB</td><td>8 GB</td><td>6.5GiB</td></tr>
 </tbody></table></div>
 <p>LoRA teaches a model your work with a small add-on and leaves the model as it is.</p>
@@ -121,8 +121,7 @@ frugl plan qwen4.frugl --backend cuda --budget 6.5GiB</code></pre>
 prints with the weights in 4 bits: for a chat of 2,048 tokens and for a rank-16 LoRA step on one
 conversation of 1,024 tokens, with what CUDA takes. Weights that the budget has no room for wait in
 the memory of the computer: 16.88 GiB for Qwen4, 11.57 GiB for Muse Glimmer and 7.69 GiB for
-Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and 9.81 GiB for
-Nanbeige 4.3. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
+Cascade 3. frugl 0.5.14 plans the LoRA step of Cascade 3 in 10.70 GiB. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
 4 processor cores. Qwen4 and ZAYA1.5 answered and trained on a Tesla T4. The two 30B models have not run whole in frugl. The programs of all three were
 compared with transformers:
 <a href="https://github.com/ambujone/frugl/blob/main/docs/run-qwen.md#qwen4-35b-a3b">Qwen4</a> and <a href="https://github.com/ambujone/frugl/blob/main/docs/run-gemma-llama-and-more.md#muse-glimmer-15">Muse Glimmer</a> on small copies with
