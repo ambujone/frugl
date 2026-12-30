@@ -7953,17 +7953,21 @@ fn export_writes_a_lora_as_a_gguf_file() {
     let own = trained("own", &whole, "job");
     std::fs::write(path("own/system.txt"), "Answer with one word.").unwrap();
     let lora = path("lora.gguf");
+    // Windows has backslashes in a path, and a path with one is in quotes.
+    let plain = |text: String| text.replace('\\', "/").replace('\'', "");
     assert_eq!(
-        stdout(export(&hf, &lora, &["--base", &whole])),
-        format!("wrote {lora}\nrun it: llama-server -m {whole} --lora {lora}\n")
+        plain(stdout(export(&hf, &lora, &["--base", &whole]))),
+        plain(format!(
+            "wrote {lora}\nrun it: llama-server -m {whole} --lora {lora}\n"
+        ))
     );
     let (model, system) = (path("own/whole.gguf"), path("own/system.txt"));
     assert_eq!(
-        stdout(export(&own, &lora, &[])),
-        format!(
+        plain(stdout(export(&own, &lora, &[]))),
+        plain(format!(
             "wrote {lora}\nrun it: llama-server -m {model} --lora {lora}\n\
              send it the text of {system} as the system message\n"
-        )
+        ))
     );
     let b = std::fs::read(&lora).unwrap();
     let has = |text: &str| b.windows(text.len()).any(|w| w == text.as_bytes());
