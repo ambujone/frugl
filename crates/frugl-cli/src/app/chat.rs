@@ -36,8 +36,9 @@ impl Drop for Chat {
 }
 
 impl Chat {
-    /// Starts the model of the run in `dir` on a free port.
-    fn start(dir: &Path) -> Result<Chat, String> {
+    /// Starts the model of the run in `dir` on a free port, with the options
+    /// `backend`.
+    fn start(dir: &Path, backend: &[&str]) -> Result<Chat, String> {
         let io = |e: std::io::Error| frugl_train::io_message(&e);
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|l| l.local_addr())
@@ -48,6 +49,7 @@ impl Chat {
             .args(["serve", "model.frugl", "--load", LEARNED])
             .args(["--tokenizer", "tokenizer.json", "--stop-with-stdin"])
             .args(["--port", &port.to_string()])
+            .args(backend)
             .current_dir(dir)
             .stdin(Stdio::piped())
             .stdout(output.try_clone().map_err(io)?)
@@ -174,7 +176,8 @@ fn server(app: &App) -> Result<(u16, Option<String>, bool), HttpError> {
                     // The old one leaves the memory first.
                     *chat = None;
                     started = true;
-                    let new = Chat::start(&run.dir).map_err(|e| HttpError::new(500, e))?;
+                    let new =
+                        Chat::start(&run.dir, app.backend()).map_err(|e| HttpError::new(500, e))?;
                     chat.insert(new)
                 }
             };

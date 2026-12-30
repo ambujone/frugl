@@ -171,12 +171,19 @@ impl<'a> Common<'a> {
 
     /// Chooses the C backend if `--backend` did not, unless `interp` asks
     /// for the interpreter. Without `cc` the steps of the C backend run on
-    /// frugl's own kernels, which a note says.
+    /// frugl's own kernels, which a note says. If a Vulkan driver could run
+    /// them, the note says that instead.
     pub fn pick_backend(&mut self, interp: bool) {
         let usual = if interp { Backend::Interp } else { Backend::C };
+        let asked = self.backend.is_some() || self.threads.is_some() || self.portable;
         let backend = *self.backend.get_or_insert(usual);
         self.own_kernels = backend == Backend::C && !have_cc();
-        if self.own_kernels {
+        if backend == Backend::C && !asked && may_have_card() {
+            interrupt::tell(
+                "note: this runs on the processor. Add --backend vulkan to run it on the graphics \
+                 card",
+            );
+        } else if self.own_kernels {
             interrupt::tell(&format!(
                 "note: no C compiler (`{CC}`) found, so frugl uses its own kernels. {}",
                 frugl_train::CC_HINT
@@ -639,6 +646,15 @@ fn check_files(
         Some(hint) => format!("{count}. {hint}"),
         None => count,
     })
+}
+
+/// Whether this is a Windows computer with the Vulkan loader that comes with
+/// the driver of a graphics card. frugl uses the card only if `--backend vulkan`
+/// asks for it. This opens no driver, since one that nobody has tried must not
+/// stop a run that works without it.
+pub fn may_have_card() -> bool {
+    let system = std::env::var_os("SystemRoot").filter(|_| cfg!(windows));
+    system.is_some_and(|s| Path::new(&s).join("System32/vulkan-1.dll").exists())
 }
 
 fn have_cc() -> bool {
