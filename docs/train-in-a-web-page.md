@@ -197,7 +197,7 @@ not how large they are. A server that compresses files sends about a third.
 ## A web page that trains on the graphics chip
 
 A GPT with 3.2 million params trains on the graphics chip of whoever opens your
-page, from a file of 322 KB and with nothing to install. The page needs a browser
+page, from a file of 323 KB and with nothing to install. The page needs a browser
 with WebGPU. Build a model for it from the program you have:
 
 ```

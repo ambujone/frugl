@@ -41,10 +41,10 @@ The same way plans the larger Qwen3 models. These are plans for one row and not 
 
 | | context | as written | smallest in f32 | with bf16 and int8 |
 |---|---|---|---|---|
-| Qwen3-1.7B | 512 | 23.37 GiB | 20.80 GiB | 11.18 GiB |
-| Qwen3-1.7B | 2048 | 37.58 GiB | 22.03 GiB | 12.24 GiB |
-| Qwen3-4B | 512 | 52.27 GiB | 46.88 GiB | 24.43 GiB |
-| Qwen3-4B | 2048 | 83.36 GiB | 48.33 GiB | 25.60 GiB |
+| Qwen3-1.7B | 512 | 23.37 GiB | 20.65 GiB | 11.03 GiB |
+| Qwen3-1.7B | 2048 | 37.58 GiB | 21.48 GiB | 11.71 GiB |
+| Qwen3-4B | 512 | 52.27 GiB | 46.84 GiB | 24.39 GiB |
+| Qwen3-4B | 2048 | 83.36 GiB | 48.28 GiB | 25.58 GiB |
 
 ## Mixture-of-experts models
 
@@ -144,7 +144,7 @@ an NVIDIA A10G with 24 GB:
 | Qwen3.5-4B | q4 | 5GiB | 5,244 MiB | 1.47 to 1.02 |
 | Qwen3.5-9B | q4 | 9GiB | 9,451 MiB | 1.47 to 0.97 |
 
-Give the budget. Without one the first three steps plan 10.53, 20.20 and 14.58 GiB. The LoRA of the 4B is a
+Give the budget. Without one the first three steps plan 8.26, 15.64 and 10.01 GiB. The LoRA of the 4B is a
 file of 112 MB, which `frugl serve --load` and PEFT read.
 
 What does not work yet: GGUF export, pictures in `frugl sample` and `frugl app` and videos. Each turn of a chat reads the
@@ -175,7 +175,7 @@ frugl serve qwen3.8/tune.frugl --load lora/adapter_model.safetensors --tokenizer
 
 On an NVIDIA A10 this took 20,720 MiB of GPU memory and 16.5 GiB of the computer's memory. In 40 steps on
 databricks-dolly-15k with `lr = 2e-4` the loss on held-out chats went from 1.28 to 0.91. The LoRA file has 401 MB. With q8
-weights the smallest plan is 29.97 GiB, so that needs a larger GPU.
+weights `--budget 10GiB` plans 10.44 GiB, with 21.18 GiB of the weights in the computer's memory.
 
 ### Qwen 3.5 with a mixture of experts
 
@@ -239,7 +239,7 @@ frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer
 To answer on a GPU with 16 GB add `--budget 13GiB` to the last command. The computer then needs about 20 GB of
 free memory. [Experts in host memory](memory-planning.md#experts-in-host-memory) says how it works.
 
-One 16 GB GPU also trains it with 512 tokens a step, in a plan of 13.38 GiB. 11.25 GiB of the weights wait in the
+One 16 GB GPU also trains it with 512 tokens a step, in a plan of 13.49 GiB. 11.25 GiB of the weights wait in the
 memory of the computer. The FP8 files are a download of 60 GB in place of 114 GB:
 
 ```
@@ -253,7 +253,7 @@ downloads the model, trains it and scores it on requests that it has not seen. A
 
 ### Inkling-2-Mini
 
-**You fine-tune 26 billion params in 10.25 GiB of GPU memory**, by the plan for 512 tokens. The `inkling2` directory holds the
+**You fine-tune 26 billion params in 10.12 GiB of GPU memory**, by the plan for 512 tokens. The `inkling2` directory holds the
 `config.json` of [Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini):
 
 ```
@@ -269,8 +269,8 @@ the model's own chat format with thinking off, also with tools.
 Teach [ZAYA1.5-8B-Diffusion](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion), which has 8.8
 billion params, your conversations with LoRA. On a Tesla T4 a step on one conversation of up to 1,024 tokens took 3.0 seconds and at most
 6.2 GiB of its memory, with q4 weights. After ten steps the loss on 4 conversations that it had not
-seen went from 5.49 to 2.07. The plan is 6.99 GiB with what CUDA takes. See the plan for your card
-before the download of 19 GB:
+seen went from 5.49 to 2.07. The plan is 6.88 GiB with what CUDA takes. See the plan for your card
+before the download of 17.7 GB:
 
 ```
 frugl new Zyphra/ZAYA1.5-8B-Diffusion --lora 16 --chat --weights q4 --batch 1 --context 1024 -o zaya.frugl

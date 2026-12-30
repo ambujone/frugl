@@ -247,7 +247,7 @@ frugl new config.json --chat --images --lora 16 --batch 1 --context 2688 -o page
 frugl plan pages.frugl --backend cuda --budget 8GiB
 ```
 
-A step on a whole A4 page at 150 dpi plans in 7.90 GiB of GPU memory. Write a line for each
+A step on a whole A4 page at 150 dpi plans in 7.67 GiB of GPU memory. Write a line for each
 page in `train.jsonl` and keep some for `val.jsonl`. A line shows the page and gives the
 answer that you want:
 

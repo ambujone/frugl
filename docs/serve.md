@@ -370,7 +370,7 @@ the model read, so a second question about a picture does not read it again.
 With `--image-tokens` the memory plan counts what reading a picture takes, next
 to the weights, the KV cache and the working memory. The context is picked so
 that all of it fits.
-The whole process takes more than the plan, with or without pictures. With
+`--budget` limits the model alone and the whole process takes more, with or without pictures. With
 Qwen3.5-0.8B on Linux it peaked at 2.23 GiB for a plan of 2.13 GiB, and at
 1.76 GiB for a plan of 1.68 GiB with pictures off. So set `--budget` a little
 lower if the limit is a hard one.
