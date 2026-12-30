@@ -43,9 +43,10 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Make tomorrow hotter and watch the power demand](https://ambujone.github.io/frugl/grid.html): a model of 124 KB written in frugl forecasts the power demand of the 20 largest US grid operators a day ahead with 2.3% error, against 4.3% of their own forecasts. A second one does it for 30 countries of Europe with 2.2% against 3.1%. The test uses corrected data and not what was public that morning, and the hour of the operators' forecasts is not known. With their usual miss taken off the US operators get 2.5% and win on the sum of all 20. In Europe the lead over boosted trees is thin. Both run in the page and train on a CPU
 - [Can you spot the error in a real quantum computer?](https://ambujone.github.io/frugl/quantum.html): a game with real measurements of Google's quantum chip. A network trained with frugl makes 2.89% errors per round on 600,000 runs that it never saw, against 4.36% of matching, the usual decoder, and 2.91% of Google's tensor network. The data and the answers of the other decoders are Google's
 - [promptjit](https://github.com/ambujone/promptjit): an add-on for people who already pay for a big AI. It is a proxy that finds the calls that repeat and gives the easy ones to a tiny AI that frugl trains, inside an error limit that you set. `promptjit check calls.jsonl` reads old logs on your computer first and sends nothing anywhere
-- [Free notebooks](https://github.com/ambujone/frugl/tree/main/notebooks): each one teaches a small model one job on a free Colab GPU and scores it before and after
+- [Free notebooks](https://ambujone.github.io/frugl/notebooks.md): each one teaches a small model one job on a free Colab GPU and scores it before and after
 - [The page of frugl app](https://ambujone.github.io/frugl/app.html): teach a chat model from a page in the browser. The web version plays a recording of a real run and shows how to start it on your own computer
-- [README](https://github.com/ambujone/frugl#readme): what frugl does, a 5-minute start and what it runs on
+- [README](https://github.com/ambujone/frugl#readme): what frugl does, how to teach the model that you run in Ollama and what it runs on
+- [Teach an AI to talk like a pirate](https://ambujone.github.io/frugl/pirate.md): a small open model learns from 207 chats in a minute on a MacBook Air and runs in Ollama
 - [Install](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install): Homebrew and downloads for macOS, Linux and Windows
 - [Sort text into labels](https://ambujone.github.io/frugl/sort-into-labels.md): a small open model learns the labels of texts you already sorted, such as complaints or tickets, and you score it on rows it never saw against always answering the most common label
 - [From a file of questions to a chat](https://ambujone.github.io/frugl/from-questions-to-chat.md): train a tiny model from nothing on your own questions and answers and talk to it
@@ -68,5 +69,5 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Sealed runs](https://ambujone.github.io/frugl/sealed.md): `frugl train --sealed RULES` trains a change only if it keeps to a rules file, names each cheat it refuses and prints a result line with a hash. `--test FILE` scores the final program on a text that its writer never saw
 - [Checked against llm.c](https://ambujone.github.io/frugl/llmc-check.md): accuracy and speed compared with llm.c
 - [Releases](https://github.com/ambujone/frugl/releases): binaries and checksums
-- [Free pilots for teams](https://github.com/ambujone/frugl#for-teams): help to train a small model for one task on hardware you own
+- [Free pilots for teams](https://ambujone.github.io/frugl/#teams): help to train a small model for one task on hardware you own
 - [Changelog](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md): user-visible changes in each release
