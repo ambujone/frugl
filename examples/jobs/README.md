@@ -20,6 +20,9 @@ and `after` is after training. You can also read the answers on the
 [jobs page](https://ambujone.github.io/frugl/jobs.html). To train it yourself see
 [Run it](#run-it).
 
+**Do you use Ollama?** Your `qwen3:0.6b` learns the same job there: from 86 to 153 of the 187
+receipts. [See how](#in-your-ollama).
+
 | Job | What goes in | What comes out |
 |---|---|---|
 | [receipt](#receipt) | the words on a receipt | each item with its count and price and the total |
@@ -160,6 +163,29 @@ It answers at `http://127.0.0.1:8080/v1` like OpenAI's chat API.
 - **Good to know:** the words come from the dataset and not from a photo. Near
   copies of test receipts were taken out of the training data but the same
   shop can be in both.
+
+#### In your Ollama
+
+**From 86 to 153 of 187 new receipts fully right.** That is `qwen3:0.6b` in Ollama with the best of
+five prompts and then after it learned from 600 receipts. The 1,500 steps took 8 minutes on one Tesla
+T4. Count every answer again in a second:
+
+```sh
+python3 examples/jobs/receipt/ollama.py --check
+```
+
+You can also [read them next to the receipts](https://ambujone.github.io/frugl/receipts.html#ollama) or
+open [the file](../../docs/jobs/receipt-ollama.json).
+
+To teach your own, set up the machine as in [Run it](#run-it) with [Ollama](https://ollama.com/download)
+running and a frugl newer than 0.5.16. Then this makes the receipts, tries the prompts, trains and asks
+again:
+
+```sh
+python3 receipt/ollama.py
+```
+
+The new model is then in Ollama under the name `receipts`. Your `qwen3:0.6b` stays next to it.
 
 #### Against Claude Opus
 
