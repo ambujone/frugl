@@ -1,6 +1,6 @@
-# Train a small model from nothing
+# Train a small language model from scratch
 
-You train a model on plays or short stories and let it write.
+You train a small language model from scratch on a text of your own and let it write. You download no model.
 The shortest way starts with a text of your own, here `book.txt`:
 
 ```

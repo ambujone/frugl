@@ -1,6 +1,6 @@
 # frugl
 
-> Train your own AI model on your laptop. Show a small open model some example chats and it learns to answer your way. You need no cloud GPU and no API key. frugl is an open-source programming language and compiler for building LLMs.
+> Train your own AI model on your laptop. Show a small open model some example chats and it learns to answer your way. You need no cloud GPU and no API key. frugl also fine-tunes the model that you run in Ollama from a table of questions and answers with two commands. It is an open-source programming language and compiler for building LLMs.
 
 Before training starts frugl checks if the step fits in the memory you have. If it does not fit frugl tells you what to change.
 
@@ -25,12 +25,14 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Run and fine-tune the newest LLMs](https://ambujone.github.io/frugl/newest-models.md): Dory 2.0, Cascade 3, Muse Glimmer 1.5, Nanbeige 4.3, Sico-GUI and Qwen4 with the memory of each and the command
 - [Add a model in an evening](https://ambujone.github.io/frugl/add-a-model.md): a design that frugl does not know becomes a program of about 100 lines, and `frugl check --like` compares its logits and gradients with the PyTorch code
 - [Add a backend for a new chip](https://ambujone.github.io/frugl/add-a-backend.md): your coding agent reads the manual of a chip, `frugl-kit` names every kernel that its backend gets wrong and a tiny GPT trains on the chip in its simulator
+- [Fine-tune an LLM on your Mac, without Python code](https://ambujone.github.io/frugl/fine-tune-on-a-mac.md): two commands teach `qwen3:0.6b` in Ollama ten new facts in 17 seconds of training on a MacBook Air, with the biggest model for 8 to 64 GB
+- [Use your OpenAI fine-tuning file to train a model that you own](https://ambujone.github.io/frugl/openai-fine-tuning-file.md): the JSONL file from OpenAI's self-serve fine-tuning, which ended on 15 December 2026, trains a small model on your computer
 - [Fine-tune an LLM on your chats](https://ambujone.github.io/frugl/fine-tune-on-your-chats.md): from a file of chats to a model that answers your way, with tools too
 - [See what your model will learn](https://ambujone.github.io/frugl/see-what-it-learns.md): `frugl check MODEL --chat FILE` shows every word of a chat that TRL, Unsloth, mlx-lm or frugl trains on, every word they skip and each place where training is not what the model reads in chat. MODEL is a Hugging Face id, a folder or a program and no weights download. It needs frugl 0.5.16 or newer
-- [Train on your spreadsheet](https://ambujone.github.io/frugl/train-on-your-spreadsheet.md): from a CSV file to a model that sorts new texts, with its score
+- [Fine-tune an LLM on your Excel or CSV file](https://ambujone.github.io/frugl/train-on-your-spreadsheet.md): from a CSV file to a model that sorts new texts, with its score
 - [Use your LLM in your app](https://ambujone.github.io/frugl/use-your-llm-in-your-app.md): your model behind OpenAI's API on your own computer
 - [Fit your own AI in 324 bytes of RAM](https://ambujone.github.io/frugl/your-ai-on-a-chip.md): a trained model as one C file for a microcontroller, with the RAM measured in an emulator
-- [Teach the model that you run in Ollama](https://ambujone.github.io/frugl/run-your-model-in-ollama.md): from a table of questions and answers to a new model in Ollama with two commands
+- [Fine-tune a model in Ollama with your own data](https://ambujone.github.io/frugl/run-your-model-in-ollama.md): from a table of questions and answers to a new model in Ollama with two commands
 - [Train on two GPUs](https://ambujone.github.io/frugl/train-on-two-gpus.md): one option for two NVIDIA GPUs and the plan of each before you start
 - [Train on two computers](https://ambujone.github.io/frugl/train-on-two-computers.md): one option on each computer and both end with the same model.
 - [Train on your laptop, finish on a server](https://ambujone.github.io/frugl/train-here-finish-there.md): stop a run, go on on another kind of computer and get the same model bit for bit
@@ -38,7 +40,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Type one receipt against an AI](https://ambujone.github.io/frugl/race.html): you type one receipt and see how many a tiny AI on a laptop reads until you are done, played back from a recorded run. No login
 - [Business cases](https://ambujone.github.io/frugl/business.html): a small model that learned a shop's support rules, with the results
 - [Small models, real jobs](https://ambujone.github.io/frugl/jobs.html): jobs that a small open model was taught, with its score before and after and every answer. The data is in [jobs.json](https://ambujone.github.io/frugl/jobs/jobs.json)
-- [Build an AI that you own](https://ambujone.github.io/frugl/own-your-ai.md): from 60 sorted customer reviews to an AI in a folder with its score on 500 new ones, a chat, an address for an app and a file for Ollama, and then the same with your own spreadsheet
+- [Build an AI that you own, without a GPU](https://ambujone.github.io/frugl/own-your-ai.md): from 60 sorted customer reviews to an AI in a folder with its score on 500 new ones, a chat, an address for an app and a file for Ollama, and then the same with your own spreadsheet
 - [Stop paying a big AI for every receipt](https://ambujone.github.io/frugl/receipts.html): a small model that learned from 600 receipts read 187 others on a laptop and got everything right on 154. Claude Opus 5.5 got 169 and a program without AI 126. With the calculated bill, when your own tiny AI fits and how to try it on your own spreadsheet
 - [Make tomorrow hotter and watch the power demand](https://ambujone.github.io/frugl/grid.html): a model of 124 KB written in frugl forecasts the power demand of the 20 largest US grid operators a day ahead with 2.3% error, against 4.3% of their own forecasts. A second one does it for 30 countries of Europe with 2.2% against 3.1%. The test uses corrected data and not what was public that morning, and the hour of the operators' forecasts is not known. With their usual miss taken off the US operators get 2.5% and win on the sum of all 20. In Europe the lead over boosted trees is thin. Both run in the page and train on a CPU
 - [Can you spot the error in a real quantum computer?](https://ambujone.github.io/frugl/quantum.html): a game with real measurements of Google's quantum chip. A network trained with frugl makes 2.89% errors per round on 600,000 runs that it never saw, against 4.36% of matching, the usual decoder, and 2.91% of Google's tensor network. The data and the answers of the other decoders are Google's
@@ -47,7 +49,6 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [The page of frugl app](https://ambujone.github.io/frugl/app.html): teach a chat model from a page in the browser. The web version plays a recording of a real run and shows how to start it on your own computer
 - [README](https://github.com/ambujone/frugl#readme): what frugl does, how to teach the model that you run in Ollama and what it runs on
 - [Teach an AI to talk like a pirate](https://ambujone.github.io/frugl/pirate.md): a small open model learns from 207 chats in a minute on a MacBook Air and runs in Ollama
-- [Install](https://github.com/ambujone/frugl/blob/main/docs/install.md#install): Homebrew and downloads for macOS, Linux and Windows
 - [Sort text into labels](https://ambujone.github.io/frugl/sort-into-labels.md): a small open model learns the labels of texts you already sorted, such as complaints or tickets, and you score it on rows it never saw against always answering the most common label
 - [From a file of questions to a chat](https://ambujone.github.io/frugl/from-questions-to-chat.md): train a tiny model from nothing on your own questions and answers and talk to it
 - [Three ways to pay attention](https://ambujone.github.io/frugl/three-ways.md): Nemotron Cascade 3, Qwen3.5-35B-A3B and Muse Glimmer next to each other, with the memory planned for each at 32K tokens
@@ -68,7 +69,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Check the memory before you train](https://ambujone.github.io/frugl/check-the-memory.md): you know if a training fits before you download or start anything
 - [The commands](https://ambujone.github.io/frugl/commands.md): you look up what each command prints and what its options change
 - [Stop, go on and repair a training](https://ambujone.github.io/frugl/stop-and-go-on.md): you go on with a training that stopped and find the line that broke a loss
-- [Train a small model from nothing](https://ambujone.github.io/frugl/train-from-scratch.md): you train a model on plays or short stories and let it write
+- [Train a small language model from scratch](https://ambujone.github.io/frugl/train-from-scratch.md): you train a model on plays or short stories and let it write
 - [Use any model from Hugging Face or PyTorch](https://ambujone.github.io/frugl/use-a-model-from-hugging-face.md): you turn a model into a program that you can read, run and change
 - [Run and fine-tune Qwen and other mixtures of experts](https://ambujone.github.io/frugl/run-qwen.md): you get the command and the memory for each Qwen model
 - [Run and fine-tune Gemma, Llama, Nemotron and more](https://ambujone.github.io/frugl/run-gemma-llama-and-more.md): you get the command and the memory for each model

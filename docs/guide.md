@@ -6,23 +6,24 @@
 |---|---|
 | install frugl | [Install](install.md#install) |
 | make your first model | [Build an AI that you own](own-your-ai.md) |
+| fine-tune an LLM on a Mac | [Fine-tune an LLM on your Mac](fine-tune-on-a-mac.md) |
 | sort texts into labels | [Sort texts into labels](sort-into-labels.md) |
 | fine-tune an LLM on your chats | [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) |
 | see what your model will learn from a chat | [See what it learns](see-what-it-learns.md) |
-| train on a spreadsheet, CSV or sorted texts | [Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) |
+| train on a spreadsheet, CSV or sorted texts | [Fine-tune an LLM on your Excel or CSV file](train-on-your-spreadsheet.md) |
 | know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
 | plan a fine-tune on texts of 80 pages in 16 GB | [Texts of 80 pages](memory-planning.md#texts-of-80-pages) |
 | run or fine-tune a model of this month | [The newest LLMs](newest-models.md) |
 | ask about long texts | [Long texts](serve.md#long-texts) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
 | run your model on a microcontroller | [Fit your own AI in 324 bytes of RAM](your-ai-on-a-chip.md) |
-| teach or use a model in Ollama | [Teach the model that you run in Ollama](run-your-model-in-ollama.md) |
+| teach or use a model in Ollama | [Fine-tune a model in Ollama](run-your-model-in-ollama.md) |
 | train on two GPUs | [Train an LLM on two GPUs](train-on-two-gpus.md) |
 | train on two computers | [Train one LLM on two computers](train-on-two-computers.md) |
 | start training on one computer and finish on another | [Train on your laptop, finish on a server](train-here-finish-there.md) |
 | train a model that came out today | [Add a model in an evening](add-a-model.md) |
 | train on a new chip, in its simulator | [Add a backend for a new chip](add-a-backend.md) |
-| train a model from nothing | [Train a small model from nothing](train-from-scratch.md) |
+| train a model from nothing | [Train a small language model from scratch](train-from-scratch.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](teach-your-data.md#teach-a-model-facts-from-your-own-text) |
 | go on with a training that stopped | [Checkpoints](stop-and-go-on.md#checkpoints-and-sampling) |
@@ -30,7 +31,7 @@
 | write with or train any model on Hugging Face | [Other Llama-family models](use-a-model-from-hugging-face.md#other-llama-family-models) |
 | know if your model learned something | [Did it learn?](did-it-learn.md#did-it-learn) |
 | find out why the loss is NaN | [When the loss turns NaN](stop-and-go-on.md#when-the-loss-turns-nan) |
-| use your OpenAI fine-tuning file | [You have an OpenAI fine-tuning file](teach-your-data.md#you-have-an-openai-fine-tuning-file) |
+| use your OpenAI fine-tuning file | [Use your OpenAI fine-tuning file](openai-fine-tuning-file.md) |
 | train without internet | [Without internet](install.md#without-internet) |
 | use an NVIDIA card on Linux | [CUDA](use-your-graphics-card.md#cuda) |
 | use an NVIDIA card on Windows | [Windows with WSL 2](install.md#windows-with-wsl-2) |
@@ -149,7 +150,7 @@ commands in the folder that [holds `examples`](install.md#get-the-examples).
 - <a id="training-that-goes-on-without-the-shell"></a>[Training that goes on without the shell](stop-and-go-on.md#training-that-goes-on-without-the-shell)
 - <a id="when-the-loss-turns-nan"></a>[When the loss turns NaN](stop-and-go-on.md#when-the-loss-turns-nan)
 
-[**Train a small model from nothing**](train-from-scratch.md)
+[**Train a small language model from scratch**](train-from-scratch.md)
 
 - <a id="shakespeare"></a>[Shakespeare](train-from-scratch.md#shakespeare)
 - <a id="token-files-and-the-tokenizer"></a>[Token files and the tokenizer](train-from-scratch.md#token-files-and-the-tokenizer)

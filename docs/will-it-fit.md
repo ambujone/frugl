@@ -1,7 +1,7 @@
-# Will it fit on your GPU? See the memory before you download an LLM
+# Will a model fit your GPU for training? Check before you download it
 
 **You can plan a fine-tune of a model with 35 billion parameters for a card with 8 GB, before you download 114
-GB.** One command checks a model. This one has 4 billion parameters:
+GB.** One command says if a model fits your GPU for training or for chat. This one has 4 billion parameters:
 
 ```
 frugl fit microsoft/Sico-GUI-4B --task lora --weights q4 --budget 6.5GiB

@@ -1,7 +1,7 @@
-# Build an AI that you own
+# Build an AI that you own, without a GPU
 
 **From 60 examples a small AI learned to sort customer reviews on a computer without a
-GPU: 467 of 500 new ones right.** Make it yourself:
+GPU: 467 of 500 new ones right.** You train it on the processor that your computer has. Make it yourself:
 
 ```
 brew install ambujone/tap/frugl

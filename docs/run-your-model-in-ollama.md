@@ -1,9 +1,10 @@
-# Teach the model that you run in Ollama
+# Fine-tune a model in Ollama with your own data
 
-**Three lines teach the model in your Ollama what only you know.** It learns on your computer and no bill
-comes for a call. In our [receipts test](../examples/jobs/README.md#in-your-ollama) `qwen3:0.6b` went from 86
+**You fine-tune the model that you already run in Ollama with two commands and a table of your own data.**
+`frugl new` reads the table, `frugl train` teaches your model and Ollama gets it back under a new name. It
+learns on your computer and no bill comes for a call. In our [receipts test](../examples/jobs/README.md#in-your-ollama) `qwen3:0.6b` went from 86
 to 153 of 187 new receipts fully right. You need [Ollama](https://ollama.com/download) and
-[frugl](install.md#install). Both are free and open source.
+[frugl](install.md#install) 0.5.17 or newer. Both are free and open source.
 
 Take our table of questions and answers about a made-up cafe:
 
@@ -86,7 +87,8 @@ ollama run reviews "The soup was cold and nobody came."
 Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
 `qwen3:0.6b`.
 
-[Which models and files frugl takes](export.md#train-a-gguf-file-further)
+Do you have a GGUF file that you downloaded? `frugl new FILE.gguf --chat --lora 16 -o my-ai/chat.frugl` writes
+the training for it. [Which models and files frugl takes](export.md#train-a-gguf-file-further)
 
 ## Bring a model that you trained before
 
