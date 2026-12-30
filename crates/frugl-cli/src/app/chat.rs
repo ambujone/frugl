@@ -48,6 +48,8 @@ impl Chat {
         let server = Command::new(std::env::current_exe().map_err(io)?)
             .args(["serve", "model.frugl", "--load", LEARNED])
             .args(["--tokenizer", "tokenizer.json", "--stop-with-stdin"])
+            // The page does not say where a server keeps its chats.
+            .args(["--disk", "none"])
             .args(["--port", &port.to_string()])
             .args(backend)
             .current_dir(dir)

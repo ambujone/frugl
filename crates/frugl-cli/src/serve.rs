@@ -227,6 +227,11 @@ pub fn serve(
                     answer(model, context, logits, cache, &mut kept, n, job);
                 }
             }
+            // The reply is out. Whoever asks next does not wait for the disk.
+            context.keep(logits, &mut || {
+                waiting.extend(jobs.try_iter());
+                !waiting.is_empty()
+            });
         }
     });
     Ok(())
@@ -2637,6 +2642,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     o.temperature = CHAT_TEMPERATURE;
     let (mut port, mut context, mut budget) = (SERVE_PORT, None, None);
     let mut rows = None;
+    let mut disk = None;
     // Pictures take memory, so only a server that is asked to reads them.
     let mut image_tokens = 0;
     let mut draw = frugl_train::Draw::new(o.temperature, 0);
@@ -2669,6 +2675,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 budget = Some(fit::Budget { alone, ..given });
             }
             "--rows" => rows = Some(positive("--rows", rest.next())? as usize),
+            "--disk" => disk = Some(parse_disk(rest.next())?),
             "--stop-with-stdin" => with_stdin = true,
             "--top-k" => draw.top_k = num("--top-k", rest.next())? as usize,
             "--top-p" => draw.top_p = fraction("--top-p", rest.next())?,
@@ -2771,6 +2778,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 "note: this model has no KV cache, so every token runs the whole forward model"
             );
         }
+        keep_chats(disk, rows.is_some(), logits, &mut context)?;
         let many = match &rows {
             Some(r) => format!(", {} calls at once", r.rows()),
             None => String::new(),
@@ -2806,6 +2814,63 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
             run(logits, cache, None)
         })
     }
+}
+
+/// The most bytes of chats that `frugl serve` keeps on the disk by itself: about
+/// 80 texts of 8,000 tokens with Qwen3.5-0.8B and 8 with Qwen3-4B.
+const DISK: u64 = 20 << 30;
+
+/// The fewest tokens of a chat that is kept there. A shorter one is read in a
+/// few seconds.
+const LONG: usize = 1000;
+
+/// The bytes that `--disk` gives, 0 for `none`.
+fn parse_disk(v: Option<&String>) -> Result<u64, String> {
+    Ok(parse_budget("--disk", v)?.unwrap_or(0))
+}
+
+/// Keeps the chats of a server in files of at most `disk` bytes, if the model
+/// can copy its cache, and tells the user where. With `rows` the chats lie in
+/// the caches of the rows, and that of the one model holds another with each
+/// request, so none is kept.
+fn keep_chats(
+    disk: Option<u64>,
+    rows: bool,
+    logits: &mut frugl_train::Logits,
+    context: &mut Context,
+) -> Result<(), String> {
+    let most = disk.unwrap_or(DISK);
+    let dir = frugl_train::default_cache().filter(|_| most > 0);
+    let Some(dir) = dir.map(|d| d.join("chats")) else {
+        return Ok(());
+    };
+    if rows {
+        eprintln!(
+            "note: a server that answers several calls at once keeps no chats for a restart. --rows 1 does"
+        );
+        return Ok(());
+    }
+    let Some(key) = logits.key() else {
+        if disk.is_some() {
+            eprintln!("note: --disk has no effect, as the cache of this model cannot be copied");
+        }
+        return Ok(());
+    };
+    match frugl_train::Shelf::open(&dir, key, most, LONG) {
+        Ok(shelf) => {
+            context.keep_on(shelf);
+            eprintln!(
+                "long chats are kept in {}, up to {}, and go on after a restart. Only your user \
+                 can read them. --disk none keeps no chats",
+                dir.display(),
+                frugl_plan::fmt_bytes(most)
+            );
+        }
+        // Only a server that was told to has to.
+        Err(e) if disk.is_none() => eprintln!("note: no chats are kept for a restart: {e}"),
+        Err(e) => return Err(e),
+    }
+    Ok(())
 }
 
 /// A command that asks `program` if `frugl new` wrote it, and what to send
