@@ -14,12 +14,12 @@ your browser or [use your Excel file](docs/train-on-your-spreadsheet.md).
 
 <picture>
   <source media="(max-width: 600px)" srcset="assets/frugl-ollama-phone.svg">
-  <img src="assets/frugl-ollama.svg" width="830" alt="A terminal film of a real run on a Mac, played faster. qwen3:0.6b in Ollama is asked: Which bus goes to Cafe Lumo? It answers: The bus that goes to Cafe Lumo is the 10th bus. That is wrong. frugl train teaches it 50 questions and answers about the cafe in 100 steps, which took 48.96 seconds. frugl export puts the new model into Ollama. Asked again it answers: Take bus 58 to Cafe Lumo.">
+  <img src="assets/frugl-ollama.svg" width="830" alt="A terminal film of a real run on a MacBook Air, played faster. qwen3:0.6b in Ollama is asked: Which bus goes to Cafe Lumo? It answers with the 12th bus. That is wrong. frugl new reads a table about the cafe and frugl train teaches it in 60 steps, which took 16.92 seconds, and puts the new model into Ollama. Asked again it answers: Take bus 58 to Cafe Lumo.">
 </picture>
 
-**From 0 to 10 of 10 questions right in the run of this film.** It learned from 50 questions and then got
-10 that ask for the same facts in other words. The 100 steps took 49 seconds on a virtual M1 Mac. [See the
-commands of that run](docs/cafe/README.md).
+**From 0 to 10 of 10 questions right after 17 seconds of training on a MacBook Air.** The 10 questions are
+not in the table that it learned from. They ask for the same facts in other words. [Ask yours the same
+10](docs/cafe/README.md).
 
 <a id="try-it-in-5-minutes"></a>
 **Teach yours about the cafe.** The cafe is made up, so no AI can know it. You need a Mac with Apple

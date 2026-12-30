@@ -33,7 +33,7 @@ PROMPT_FG, CMD_FG, NOTE_FG, CURSOR = "#3fb950", "#f0f6fc", "#79c0ff", "#c9d1d9"
 FILLS = {"prompt": PROMPT_FG, "cmd": CMD_FG, "note": NOTE_FG, "+": "#56d364", "-": "#ff7b72", "@": "#6e7681"}
 # Rows to mark with a tinted background, so the key lines stand out.
 HIGHLIGHTS = [
-    (re.compile(r"^error: |10th bus"), "#f85149"),
+    (re.compile(r"^error: |12th bus"), "#f85149"),
     (re.compile(r"^  with `.*` it fits: |^budget .*: fits|, matey\b|^Arr, |Take bus 58|  val reward "), "#3fb950"),
 ]
 CSI = re.compile(r"\x1b\[[0-9;?]*([A-Za-z])")

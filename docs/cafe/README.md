@@ -1,7 +1,9 @@
 # Teach the AI in your Ollama about a cafe
 
-**Three lines teach your `qwen3:0.6b` ten facts that no AI can know.** Cafe Lumo is made up. Yours learns
-it from the 50 questions and answers in [cafe.csv](cafe.csv). You need `qwen3:0.6b` in Ollama and [frugl](../guide.md#install) 0.5.17 or newer.
+**From 0 to 10 of 10 questions right after 17 seconds of training on a MacBook Air.** Three lines teach your
+`qwen3:0.6b` ten facts that no AI can know. Cafe Lumo is made up. Yours learns it from the questions and
+answers in [cafe.csv](cafe.csv). You need `qwen3:0.6b` in Ollama and [frugl](../guide.md#install) 0.5.17 or
+newer.
 
 ```sh
 curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
@@ -40,11 +42,11 @@ These are the right answers:
 with its name. [See how](../run-your-model-in-ollama.md#teach-it-your-own-facts). For a whole job such as
 reading receipts see [the receipts test](../../examples/jobs/README.md#in-your-ollama).
 
-## From 0 to 10 of 10 right after 49 seconds of training
+## Change every part of the training
 
-That was on a virtual M1 Mac with the program written out, so that you can change every part of it. The
-same 50 questions are in [train.jsonl](train.jsonl). On Linux with an NVIDIA card write `--backend cuda` in
-place of `--backend metal`.
+These commands write the training as a program that you can read and change. On a virtual M1 Mac it also got
+10 of 10 right after 49 seconds of training. The questions of the table are in [train.jsonl](train.jsonl). On
+Linux with an NVIDIA card write `--backend cuda` in place of `--backend metal`.
 
 ```sh
 frugl new ollama:qwen3:0.6b --chat --lora 16 -o lumo/lumo.frugl
