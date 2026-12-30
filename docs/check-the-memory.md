@@ -12,9 +12,7 @@ needed. That takes more computing but gives the same results.
 ### `frugl fit`
 
 **See the biggest AI that your computer can teach.** `frugl fit` reads the free memory, the NVIDIA card
-and the free disk, plans a LoRA job for each model of a short list and downloads nothing.
-This needs a release after 0.5.16. Until it is out name a
-model, such as `frugl fit Qwen/Qwen3-8B --task lora --budget 14GiB`:
+and the free disk, plans a LoRA job for each model of a short list and downloads nothing:
 
 ```
 frugl fit
