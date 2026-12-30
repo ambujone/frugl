@@ -122,6 +122,40 @@ fn a_loss_that_breaks_names_its_line() {
     assert!(err.contains("leave out --save"), "{err}");
 }
 
+/// A run whose optimizer state overflows goes on to its end and says so, in the
+/// interpreter and in C.
+#[test]
+fn an_optimizer_that_overflows_warns() {
+    let tiny = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = std::env::temp_dir().join(format!("frugl-cli-overflow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(tiny.join("rhymes.txt"), dir.join("rhymes.txt")).unwrap();
+    let path = dir.join("big.frugl");
+    let src = "const V = 30;  const B = 8;  const T = 16;
+model M { param emb: f32[V, V] = normal(0.1); param s: f32 = zeros; }
+train m {
+  model     M;
+  data      train = tokens(\"rhymes.txt\", B, T);
+  loss      mean(cross_entropy(model.emb[batch.idx], batch.tgt)) + 1e25 * model.s;
+  optimizer AdamW(lr = 0.1);
+  steps     5;
+}
+";
+    std::fs::write(&path, src).unwrap();
+    let mut backends = vec!["--f32"];
+    if have_cc() {
+        backends.push("--portable-gemm");
+    }
+    for backend in backends {
+        let out = frugl(&["train", path.to_str().unwrap(), backend, "--sample", "0"]);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{backend}: {err}");
+        let says = "the optimizer state `v.s` is NaN or infinite at step 1, so its param";
+        assert_eq!(err.matches(says).count(), 1, "{backend}: {err}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The check of the compiler goes as deep into a program as the compiler. A
 /// file of weights that is missing ends the run without it.
 #[test]
