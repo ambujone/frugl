@@ -47,7 +47,7 @@ Name it as `ollama list` does. frugl trains the file that Ollama runs and needs 
 frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-ai/chat.frugl
 ```
 
-[Which models and files work](guide.md#train-a-gguf-file-further)
+[Which models and files frugl takes and how to bring yours back to Ollama](guide.md#train-a-gguf-file-further)
 
 ## Compare the file with your adapter
 
