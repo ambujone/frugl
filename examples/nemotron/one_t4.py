@@ -16,13 +16,13 @@ marks. The script ends itself after 135 minutes at the most. All that it
 measures goes to /kaggle/working/results.txt at once, all that it prints to
 log.txt there, the answers to answers.jsonl and the adapter to lora.safetensors.
 """
-import ast, json, os, random, re, shutil, signal, socket, statistics, subprocess, sys, threading, time, urllib.request
+import ast, json, math, os, random, re, shutil, signal, socket, statistics, subprocess, sys, threading, time, urllib.request
 
 MODEL = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
 COMMIT = "aa0fee93b4bf716c24d595a9dc905304ab9bd833"  # built if the newest release cannot round a download
 ROWS = "https://huggingface.co/datasets/NousResearch/hermes-function-calling-v1/resolve/dae3e1d28cfbcf4b915c04ea1e072030529b4bda/func-calling-singleturn.json"  # Apache-2.0
 OUT, PLACE = "/kaggle/working", "/tmp/cascade"
-TRAIN_ON = ["--backend", "cuda", "--budget", "13.5GiB"]
+TRAIN_ON = ["--backend", "cuda", "--budget", "13.5GiB", "--matmul", "f32"]  # some values of this model are too large for f16
 ANSWER_ON = ["--backend", "cuda", "--budget", "13GiB"]
 CONTEXT, ROOM = 1024, 256  # tokens of a training row, and those that an answer may add to one
 STEPS, TEST = 300, 60
@@ -354,6 +354,18 @@ def ask_all(model, held, ways, seconds):
     return marks
 
 
+def try_steps(home):
+    """Two steps before anything else, so that a fault shows early."""
+    log = f"{PLACE}/first.log"
+    with Peak() as peak:
+        sh("frugl", "train", f"{home}/tune.frugl", *TRAIN_ON, "--sample", "0", "--steps", "2", "--seed", "0", "--tokenizer", f"{home}/tokenizer.json", "--log", log, limit=15 * 60)
+    with open(log) as f:
+        loss = [s["loss"] for s in map(json.loads, f) if s["loss"] is not None]
+    if len(loss) != 2 or not all(map(math.isfinite, loss)):
+        raise Stop(f"the first two steps gave the losses {loss}")
+    result(f"two steps run, losses {loss[0]:.4f} and {loss[1]:.4f}, {peak.most:.2f} GiB of the GPU at the most")
+
+
 def train(home):
     log, lora = f"{OUT}/train.log", f"{OUT}/lora.safetensors"
     seconds = min(TRAINING, left() - AFTER)
@@ -417,6 +429,7 @@ def job():
         shutil.copy(f"{PLACE}/{name}", home)
     write(f"{home}/config.json", f"{home}/tune.frugl", CONTEXT)
     longer = write(f"{home}/config.json", f"{home}/answer.frugl", CONTEXT + ROOM)
+    try_steps(home)
     before = ask_all([home, "--context", str(CONTEXT + ROOM)], held, {"untrained": "", "untrained with the format in its prompt": FORMAT}, ASKING)
     lora = train(home)
     after = ask_all([longer, "--load", lora, "--tokenizer", f"{home}/tokenizer.json"], held, {"trained": ""}, AFTER)
