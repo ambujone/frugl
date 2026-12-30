@@ -93,5 +93,9 @@ mod tests {
             let e = reads_with("granite", "dbrx", meta, &zeros).unwrap_err();
             assert!(e.contains(want), "{e}");
         }
+        let freqs = (ROPE_FREQS.to_string(), vec![8], 0.0);
+        let more = [&zeros[..], &[freqs]].concat();
+        let e = reads_with("granite", "dbrx", meta, &more).unwrap_err();
+        assert!(e.contains("`rope_freqs.weight` changes"), "{e}");
     }
 }

@@ -528,6 +528,12 @@ impl Head {
         (self.tensors.get(name)).ok_or_else(|| format!("the file has no `{name}`"))
     }
 
+    /// What the file divides the frequencies of RoPE by, if it says so.
+    pub fn freqs(&self) -> Option<&[f32]> {
+        self.asked.borrow_mut().insert(families::ROPE_FREQS.into());
+        self.floats.get(families::ROPE_FREQS).map(|f| &f[..])
+    }
+
     pub fn get(&self, key: &str) -> Result<&Json, String> {
         self.asked.borrow_mut().insert(key.into());
         (self.meta.get(key)).ok_or_else(|| format!("the file has no `{key}`"))
