@@ -129,6 +129,21 @@ the training for it. <a href="https://github.com/ambujone/frugl/blob/main/docs/e
 <p>466 of 500 new reviews were right in Ollama from a model that learned with 60 examples.</p>
 <p>Any other model runs with <a href="use-your-llm-in-your-app.html"><code>frugl serve</code></a>. Your apps can call it in the
 same way.</p>
+<h2 id="keep-each-skill-in-a-file-of-20-mb">Keep each skill in a file of 20 MB</h2>
+<p><strong>What your <code>qwen3:0.6b</code> learned fits in 20 MB next to a model of 523 MB.</strong> <code>llama-server</code> of
+<a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a> puts it on top of the file that Ollama has already, so the
+next skill takes 20 MB more:</p>
+<pre tabindex="0"><code>frugl export cafe --gguf -o cafe-lora.gguf
+llama-server -m cafe/model.gguf --lora cafe-lora.gguf --port 8080</code></pre>
+<p><code>cafe</code> is the folder that you trained. <code>cafe/model.gguf</code> is the model of your Ollama under a second name.
+Ask it from another terminal:</p>
+<pre tabindex="0"><code>curl http://127.0.0.1:8080/v1/chat/completions -d '{
+  "messages": [{"role": "user", "content": "Which bus goes to Cafe Lumo?"}],
+  "chat_template_kwargs": {"enable_thinking": false}}'</code></pre>
+<p>It got 10 of 10 <a href="https://github.com/ambujone/frugl/blob/main/docs/cafe/README.md">new questions</a> about the cafe right. This also works for each
+<a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md#train-a-gguf-file-further">model that frugl trains from a GGUF file</a>. Did you train on the files of
+Hugging Face? Then name the GGUF file of the same model with <code>--base MODEL.gguf</code>. frugl
+stops if that file is another model.</p>
 <h2 id="compare-the-file-with-your-adapter">Compare the file with your adapter</h2>
 <p><code>frugl check my-ai.gguf --like my-adapter</code> compares a GGUF file with the LoRA adapter that you trained and
 says <code>kept</code>, <code>partly lost</code> or <code>lost</code>, with what to do. Any tool can have made both. <code>kept</code> means that the
