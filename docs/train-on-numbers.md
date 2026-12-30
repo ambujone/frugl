@@ -1,7 +1,7 @@
 # Train on columns of numbers
 
 You train a model that guesses a number or a class from a table.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Your own columns
 

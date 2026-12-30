@@ -1,7 +1,7 @@
 # Teach a model your own data
 
 You turn a table, chats, scans or a handbook into a model that learned from them.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## From a data file to a model
 
