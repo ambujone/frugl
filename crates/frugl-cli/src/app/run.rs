@@ -332,6 +332,7 @@ fn stages(
     if let Some(b) = &budget {
         train.extend(["--budget", b]);
     }
+    train.extend(app.backend());
     let mut tail = Tail::new(&log);
     frugl(app, dir, &train, || {
         let new = tail.read();
@@ -352,6 +353,7 @@ fn stages(
         let mut sample = vec!["sample", &model, "--load", &params];
         sample.extend(["--tokenizer", &tokenizer, "--prompts", &questions]);
         sample.extend(["--temperature", "0", "--tokens", &tokens, "-o", &answers]);
+        sample.extend(app.backend());
         frugl(app, dir, &sample, || ())?;
     }
     let compare = Compare::read(dir)?;

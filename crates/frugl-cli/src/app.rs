@@ -22,10 +22,11 @@ use crate::http::{
     Foreign, HttpError, Request, accept_each, read_request, read_rest, respond, respond_as,
 };
 use crate::hub;
+use crate::options::may_have_card;
 use chat::{Chat, Reply};
 use examples::{Examples, Given, Picked};
 use frugl_train::json::{Json, quote};
-use frugl_train::{Device, Weights};
+use frugl_train::{Device, Weights, check_vulkan};
 use run::{Phase, Run};
 pub use run::{end_with_this_process, kill_group, start_group};
 pub use save::in_terminal;
@@ -148,9 +149,12 @@ struct App {
     token: String,
     /// The folder of the runs.
     dir: PathBuf,
-    /// The memory that a training step may take and that of the computer.
+    /// The memory that a training step may take and that of the computer or of
+    /// its graphics card.
     limit: Option<u64>,
     memory: Option<u64>,
+    /// Whether the models run on the graphics card, through Vulkan.
+    vulkan: bool,
     /// The steps of each run, if `--steps` gives them.
     steps: Option<u64>,
     state: Mutex<State>,
@@ -299,6 +303,7 @@ impl Refusal {
 /// page of that table.
 pub fn command(args: &[String]) -> Result<(), String> {
     let (mut port, mut dir, mut steps, mut show) = (None, None, None, true);
+    let mut vulkan = false;
     let mut table = None;
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
@@ -313,6 +318,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "--dir" => dir = Some(PathBuf::from(rest.next().ok_or("--dir needs a folder")?)),
             "--steps" => steps = Some(crate::options::count(a, rest.next())? as u64),
             "--no-open" => show = false,
+            "--backend" => match rest.next().map(String::as_str) {
+                Some("vulkan") => vulkan = true,
+                _ => return Err("--backend of frugl app needs vulkan".into()),
+            },
             _ if a.starts_with('-') || table.is_some() => {
                 return Err(crate::help::unknown_option("app", a));
             }
@@ -322,6 +331,13 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if table.is_some() && (dir.is_some() || steps.is_some()) {
         return Err("--dir and --steps are for a training. frugl app TABLE shows the table".into());
     }
+    if table.is_some() && vulkan {
+        return Err("--backend is for a training. frugl app TABLE shows the table".into());
+    }
+    let card = match vulkan {
+        true => Some(check_vulkan().map_err(|e| format!("--backend vulkan: {e}"))?),
+        false => None,
+    };
     let bind = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
     let listener = match (bind(port.unwrap_or(PORT)), port) {
         (Ok(l), _) => l,
@@ -345,6 +361,14 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let started = || {
         println!("frugl app is running at {url}");
         println!("Keep this window open while you use it. Press Ctrl-C to stop it.");
+        if let Some(card) = card {
+            println!("It trains on the {}.", card.name);
+        } else if may_have_card() {
+            println!(
+                "It trains on the processor. To train on the graphics card start it with: frugl \
+                 app --backend vulkan"
+            );
+        }
         if show {
             open(&url);
         }
@@ -371,8 +395,13 @@ pub fn command(args: &[String]) -> Result<(), String> {
         port,
         token: new_token()?,
         dir,
-        limit: crate::serve::serve_budget(Device::Cpu).limit,
-        memory: crate::serve::memory_bytes(),
+        limit: crate::serve::serve_budget(match vulkan {
+            true => Device::Vulkan,
+            false => Device::Cpu,
+        })
+        .limit,
+        memory: card.map_or_else(crate::serve::memory_bytes, |c| Some(c.memory)),
+        vulkan,
         steps,
         state: Mutex::new(State::new()),
     }));
@@ -450,6 +479,14 @@ fn is_app(port: u16) -> bool {
 }
 
 impl App {
+    /// What says to a command that runs a model where to run it.
+    fn backend(&self) -> &'static [&'static str] {
+        match self.vulkan {
+            true => &["--backend", "vulkan"],
+            false => &[],
+        }
+    }
+
     /// The state. A thread that panicked while it held the lock left
     /// nothing half done that a reader would trip over.
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -972,6 +1009,7 @@ mod tests {
             dir: std::env::temp_dir(),
             limit: Some(12 << 30),
             memory: Some(16 << 30),
+            vulkan: false,
             steps: None,
             state: Mutex::new(State::new()),
         }))

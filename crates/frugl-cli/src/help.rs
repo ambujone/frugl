@@ -294,6 +294,8 @@ options for app:
                                to read twice the number of examples, from
                                60 to 1500)
   --no-open                    do not open the browser
+  --backend vulkan             train and answer on the graphics card,
+                               through its Vulkan driver
 options for check --chat:
   --chat FILE                  the chat: a JSON object with `messages`,
                                the first line of a JSONL file, or - to
@@ -330,7 +332,8 @@ options for train:
                                cuda compile it with `nvcc` or NVRTC and
                                run its kernels on an NVIDIA GPU (f32), or
                                with vulkan run it through the Vulkan
-                               driver, which compiles it (f32, Linux).
+                               driver, which compiles it (f32, Linux
+                               and Windows).
                                Compiled steps are kept in ~/.cache/frugl
   --f32, --f64                 run in the interpreter in f32 or f64
                                instead of the C backend. --backend interp
