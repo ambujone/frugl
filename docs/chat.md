@@ -1,7 +1,7 @@
 # Chat with a model
 
 You talk to a model from Hugging Face or to your own in the terminal.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Chat
 

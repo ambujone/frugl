@@ -1,7 +1,7 @@
 # Train with a reward
 
 Your model writes replies, your test scores them and the model learns from the score.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Training with a reward (GRPO)
 

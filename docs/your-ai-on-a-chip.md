@@ -4,7 +4,7 @@
 included.** Both were measured in an emulator of the chip. You train on your laptop and get one C file
 for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. frugl places every value before the
 run, so you know if it fits before you buy the chip. Run this in the folder that [holds
-`examples`](install.md#install):
+`examples`](install.md#get-the-examples):
 
 ```
 frugl build examples/chip/machine/machine.frugl --target c --budget 256KB -o chip

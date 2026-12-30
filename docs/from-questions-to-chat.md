@@ -4,13 +4,13 @@ You write questions and answers in a text file. A minute later a tiny AI on
 your computer answers them. It starts from nothing and needs no download. Your
 file stays on your computer.
 
-**1. Get the example.** You need [frugl](install.md#install) and a [C
-compiler](install.md#install). Without Homebrew copy the folder
-`examples/questions` from your download.
+**1. Get the example.** You need [frugl](install.md), a [C
+compiler](install.md#train-faster-with-a-c-compiler) and the [folder
+`examples`](install.md#get-the-examples). Copy one example out of it:
 
 ```
-cp -R "$(brew --prefix)/share/frugl/examples/questions" my-ai
-cd my-ai
+cp -R examples/questions my-questions
+cd my-questions
 ```
 
 **2. Look at the questions.** `questions.txt` has 184 lines with ` > ` between

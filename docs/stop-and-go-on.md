@@ -1,7 +1,7 @@
 # Stop, go on and repair a training
 
 You go on with a training that stopped and find the line that broke a loss.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Checkpoints and sampling
 

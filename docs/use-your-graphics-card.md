@@ -1,7 +1,7 @@
 # Use your graphics card
 
 You train and chat on NVIDIA cards, on two computers, on a Mac or through Vulkan.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## CUDA
 

@@ -1,7 +1,7 @@
 # Train on preferences
 
 You show pairs of replies and your model learns to write the better kind.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Training on preferences (DPO)
 

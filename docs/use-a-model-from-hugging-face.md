@@ -1,7 +1,7 @@
 # Use any model from Hugging Face or PyTorch
 
 You turn a model into a program that you can read, run and change.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## SmolLM2-135M from Hugging Face
 
@@ -59,7 +59,7 @@ such as `<|begin_of_text|>` for Llama 3. If frugl does not know that part of the
 ### Fine-tuning
 
 Train every weight on your own text, here on tiny Shakespeare in the folder that [holds
-`examples`](install.md#install):
+`examples`](install.md#get-the-examples):
 
 ```
 examples/shakespeare/fetch.sh
@@ -210,7 +210,8 @@ depends on the model:
 | GPT-2, OPT and other language models | tokens in `train.bin` and `val.bin` | the next token |
 
 `mask` is 1 at the tokens of a text and 0 where it is filled up. The tokenizer of the
-model makes both. This writes 1,000 pairs of texts for the model above:
+model makes both. This writes pairs of texts for the model above. `questions` and `answers` are two
+lists with 1,000 of your texts each:
 
 ```python
 import numpy as np

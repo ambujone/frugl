@@ -1,7 +1,16 @@
 # Train a small model from nothing
 
 You train a model on plays or short stories and let it write.
-Run the commands in the folder that [holds `examples`](install.md#install).
+The shortest way starts with a text of your own, here `book.txt`:
+
+```
+frugl new book.txt --job tiny -o book
+frugl train book
+frugl sample book
+```
+
+The first line writes a program for a tiny model and the last one lets it write. The programs on this page train
+larger ones. Run their commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Shakespeare
 

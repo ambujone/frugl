@@ -1,7 +1,7 @@
 # The commands
 
 You look up what each command prints and what its options change.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Commands
 
