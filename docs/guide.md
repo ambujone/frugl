@@ -1276,7 +1276,8 @@ frugl train my.frugl --steps 200 --load my.ck --save my.ck
 f32 and with the C backend, training 200 steps and resuming for 200 more
 gives the same model as training 400. That holds with int8 optimizer
 state too and with `accumulate`, DPO and GRPO. Give each part the same
-`--seed`, `--weights` and `--budget`. With `--portable-gemm` the parts can run on
+`--seed`, `--weights` and `--budget` and write the steps of the whole run as `steps` in
+the program. With `--portable-gemm` the parts can run on
 [different kinds of computers](train-here-finish-there.md).
 
 A program with a [`freeze`](language.md#the-train-block) line and

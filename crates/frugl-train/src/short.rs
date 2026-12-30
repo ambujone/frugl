@@ -89,8 +89,9 @@ impl Trainer {
     /// The groups depend only on the program and its data. So a run that
     /// resumes draws the batches that one long run draws. Compiling a step
     /// takes time, so a length gets one only if it saves more in a run of
-    /// `steps` steps, which count those before a resume, or of [`RUN`] steps
-    /// if the choice moves bits. A batch runs in the shortest step that holds
+    /// `steps` steps, or of [`RUN`] steps if the plan stores activations in
+    /// bf16. A BLAS and a GPU round each length differently, so every part of a
+    /// run needs the same `steps`. A batch runs in the shortest step that holds
     /// it.
     ///
     /// A step computes the logits only where the loss counts, if that is
