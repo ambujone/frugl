@@ -90,6 +90,8 @@ pub enum Miss {
     Offline(String),
     /// frugl did not ask: there is no curl or `HF_HUB_OFFLINE` is set.
     NotAsked(String),
+    /// A file came that is not the one Hugging Face lists.
+    Damaged(String),
     Other(String),
 }
 
@@ -106,6 +108,7 @@ impl From<Miss> for String {
             | Miss::Locked(e)
             | Miss::Offline(e)
             | Miss::NotAsked(e)
+            | Miss::Damaged(e)
             | Miss::Other(e) => e,
         }
     }
@@ -501,7 +504,8 @@ fn fetch(
 }
 
 /// The folder in that of a model for what a run downloads one file at a time.
-/// No other command writes there.
+/// No other command writes there. A file that a run did not finish waits there
+/// for the next one.
 const ONE: &str = ".one-at-a-time";
 
 /// The files of a model in frugl's cache that are not here. A run downloads
@@ -513,8 +517,6 @@ pub struct OneAtATime {
     dir: PathBuf,
     /// The lock of `dir` while the run reads files.
     held: Mutex<Option<File>>,
-    /// The file that is here.
-    now: Mutex<Option<PathBuf>>,
 }
 
 impl OneAtATime {
@@ -550,7 +552,6 @@ impl OneAtATime {
             repo,
             dir,
             held: Mutex::new(None),
-            now: Mutex::new(None),
         }))
     }
 
@@ -566,11 +567,22 @@ impl OneAtATime {
         );
         let to = self.own().join(format!("{file}.head"));
         let range = format!("0-{}", bytes - 1);
-        let args = ["--fail", "--retry", "3", "--range", &range, "--output"];
-        let args = args.map(std::ffi::OsStr::new);
+        let args = ["--fail", "--range", &range, "--output"].map(std::ffi::OsStr::new);
         let args = [&args[..], &[to.as_os_str(), url.as_ref()]].concat();
-        let out = self.hub.curl(&args, PATIENT, None)?.wait_with_output();
-        let out = out.map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+        let mut tries = 0;
+        let out = loop {
+            let out = self.hub.curl(&args, PATIENT, None)?.wait_with_output();
+            let out = out.map_err(|e| format!("curl: {}", frugl_train::io_message(&e)))?;
+            let http = http_status(&out.stdout);
+            if waits(&http, &mut tries) {
+                continue;
+            }
+            if !resumes(out.status.code(), &http) || tries == RETRIES {
+                break out;
+            }
+            tries += 1;
+            std::thread::sleep(Duration::from_secs(3));
+        };
         if !out.status.success() {
             return Err(format!(
                 "the header of {file} did not download: {}. Run the same command again",
@@ -588,11 +600,7 @@ impl frugl_train::Files for OneAtATime {
         let mut held = self.held.lock().unwrap();
         if held.is_none() {
             *held = Some(lock(&self.dir, &self.id)?);
-            // What a run left that something ended.
-            if own.exists() {
-                std::fs::remove_dir_all(&own).map_err(error)?;
-            }
-            std::fs::create_dir(&own).map_err(error)?;
+            std::fs::create_dir_all(&own).map_err(error)?;
         }
         let size = self.repo.find(name).and_then(|f| f.size);
         let size = size.ok_or_else(|| format!("Hugging Face does not say how large {name} is"))?;
@@ -616,13 +624,27 @@ impl frugl_train::Files for OneAtATime {
             .as_ref()
             .ok_or("internal error: the model is not locked")?;
         let own = self.own();
-        if let Some(old) = self.now.lock().unwrap().replace(own.join(name)) {
-            std::fs::remove_file(&old).map_err(|e| crate::file_error(&old, &e))?;
+        // The file before, or one that an earlier run did not finish.
+        for old in std::fs::read_dir(&own).map_err(|e| crate::file_error(&own, &e))? {
+            let old = old.map_err(|e| crate::file_error(&own, &e))?.path();
+            let is = |f: &str| f.starts_with(name) || f.ends_with(".head");
+            if !(old.file_name().and_then(|f| f.to_str())).is_some_and(is) {
+                std::fs::remove_file(&old).map_err(|e| crate::file_error(&old, &e))?;
+            }
         }
-        (self.hub.download(&self.id, &self.repo, name, &own, held)).map_err(|e| {
-            let e = String::from(e).replace(" to resume it", "");
-            format!("{e}. It starts with the first file, as this run keeps none")
-        })?;
+        // Nobody may be there to start a run of hours again.
+        let mut tries = 0;
+        while let Err(e) = (self.hub).download(&self.id, &self.repo, name, &own, held) {
+            let seconds = match e {
+                Miss::Damaged(_) if tries == 0 => 0,
+                Miss::Other(_) if tries < RETRIES => WAITS[tries as usize],
+                e => return Err(e.into()),
+            };
+            tries += 1;
+            eprintln!("  {}", String::from(e));
+            eprintln!("  frugl does so in {seconds} seconds");
+            std::thread::sleep(Duration::from_secs(seconds));
+        }
         File::open(own.join(name)).map_err(|e| crate::file_error(&own, &e))
     }
 
@@ -630,14 +652,27 @@ impl frugl_train::Files for OneAtATime {
         let mut held = self.held.lock().unwrap();
         if held.is_some() {
             let _ = std::fs::remove_dir_all(self.own());
-            (*held, *self.now.lock().unwrap()) = (None, None);
+            *held = None;
         }
     }
 }
 
+/// A run that failed leaves the start of a file for the next one.
 impl Drop for OneAtATime {
     fn drop(&mut self) {
-        frugl_train::Files::end(self);
+        if self.held.get_mut().is_ok_and(|held| held.is_some()) {
+            for file in std::fs::read_dir(self.own())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                if file.path().extension().is_some_and(|e| e == "head") {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
+            // Only if it is empty.
+            let _ = std::fs::remove_dir(self.own());
+        }
     }
 }
 
@@ -1218,7 +1253,7 @@ impl Hub {
             let got = crate::sha256::file(&part).map_err(|e| crate::file_error(&part, &e))?;
             if got != want {
                 let _ = std::fs::remove_file(&part);
-                return Err(Miss::Other(format!(
+                return Err(Miss::Damaged(format!(
                     "the download of {file} does not match the SHA-256 that Hugging Face lists \
                      for it, so frugl deleted it. Run the same command again to download it again"
                 )));
@@ -1386,8 +1421,9 @@ const RETRIES: u32 = 3;
 const STALL: Duration = Duration::from_secs(10);
 const PATIENT: Duration = Duration::from_secs(60);
 
-/// The seconds before a busy server is asked again, one for each try.
-const WAITS: [u64; RETRIES as usize] = [5, 35, 80];
+/// The seconds before a busy server is asked again, one for each try. Hugging
+/// Face counts what a network asks for in windows of five minutes.
+const WAITS: [u64; RETRIES as usize] = [5, 60, 300];
 
 /// Whether the answer `http` asks for a break, as Hugging Face does after many
 /// downloads from one network, or the server has a short problem. Then this
