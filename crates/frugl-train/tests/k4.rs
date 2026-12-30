@@ -151,6 +151,8 @@ fn weights_on_a_grid_train_as_they_are() {
             let off = x.iter().zip(&y).map(|(x, y)| (x - y).abs());
             assert!(off.fold(0.0, f32::max) < 1e-3, "{name}: {}", t.name);
         }
+        // Windows does not remove a library that is loaded.
+        drop(c);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
