@@ -34,7 +34,7 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
         ("num_loops", loops.to_string()),
         ("skip_loop_final_norm", false.to_string()),
     ]);
-    as_llama(object(&c), "NanbeigeForCausalLM")
+    as_llama(&f, object(&c), "NanbeigeForCausalLM")
 }
 
 #[cfg(test)]

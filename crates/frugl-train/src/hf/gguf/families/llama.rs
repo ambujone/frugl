@@ -55,12 +55,14 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
             llama3_scaling(freqs, theta, channels as usize)?,
         ));
     }
+    f.rows_of_heads()?;
     of_config(object(&c))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::comes_back;
+    use super::super::tests::{LLAMA_LAYER, comes_back, reads_with};
+    use super::*;
     use crate::tokenizer::LLAMA3_PATTERN;
 
     /// The factors in the file of llama3.2:1b in Ollama's library.
@@ -72,6 +74,26 @@ mod tests {
         assert!(scaling.contains(r#""factor": 32,"#), "{scaling}");
         freqs[16] = 3.3;
         assert!(super::llama3_scaling(&freqs, 500000.0, 64).is_err());
+    }
+
+    /// Their order would take 32 GB of memory.
+    #[test]
+    fn heads_larger_than_the_file_are_refused() {
+        let n = Value::U32;
+        let meta = vec![
+            ("block_count", n(1)),
+            ("context_length", n(64)),
+            ("embedding_length", n(32)),
+            ("feed_forward_length", n(64)),
+            ("attention.head_count", n(2)),
+            ("attention.head_count_kv", n(1)),
+            ("attention.key_length", n(1 << 31)),
+            ("attention.layer_norm_rms_epsilon", Value::F32(1e-5)),
+        ];
+        let zeros =
+            LLAMA_LAYER.map(|(name, shape)| (format!("{name}.weight"), shape.to_vec(), 0.0));
+        let e = reads_with("llama", "smollm", meta, &zeros).unwrap_err();
+        assert!(e.contains("a matrix that is too large"), "{e}");
     }
 
     #[test]

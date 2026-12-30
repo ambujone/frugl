@@ -16,7 +16,7 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
         // The file does not say it, llama.cpp has this number for all.
         ("no_rope_layer_interval", 4.to_string()),
     ]);
-    as_llama(object(&c), "SmolLM3ForCausalLM")
+    as_llama(&f, object(&c), "SmolLM3ForCausalLM")
 }
 
 #[cfg(test)]
