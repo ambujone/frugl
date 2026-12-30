@@ -3902,19 +3902,26 @@ Then train and talk to it. The last command writes the trained model for Ollama:
 ```
 frugl train my-ai/chat.frugl --tokenizer my-ai/tokenizer.json --save my-ai/chat.ck
 frugl chat my-ai/chat.frugl --load my-ai/chat.ck --tokenizer my-ai/tokenizer.json
-frugl export my-ai/chat.frugl --load my-ai/chat.ck --merge-lora --ollama -o my-ai.gguf
+frugl export my-ai/chat.frugl --load my-ai/chat.ck --merge-lora --ollama --weights q8 -o my-ai.gguf
 ```
 
 The original file stays as it is.
 
-Any GGUF file works the same way:
+A GGUF file that you downloaded works the same way:
 
 ```
 frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-ai/chat.frugl
 ```
 
-- **Models:** Qwen2.5, Qwen3, Qwen 3.5, Qwen 3.8 and Qwen 4, also those with experts, Llama, Gemma 3,
-  Gemma 4, LFM3, Nanbeige, Granite, SmolLM3, OLMo 2, Nemotron 3, MiniCPM5, Inkling-2 and Muse Glimmer.
+- **Trained and compared with llama.cpp:** qwen3:0.6b, qwen3.5:0.8b, qwen2.5:0.5b, llama3.2:1b,
+  lfm3:1.7b and gemma3:270m from Ollama's library. Each learned for 50 steps and then llama.cpp
+  measured the same gain with the adapter, to 0.03 of the loss.
+- **More families that `frugl new` writes a program for:** Qwen 3.8 and Qwen 4, Qwen models with
+  experts, Gemma 4, Nanbeige, Granite, SmolLM3, OLMo 2, Nemotron 3, MiniCPM5 with experts and Muse
+  Glimmer. Compare the first loss with llama.cpp before a long run.
+- **Back to Ollama:** Qwen2.5, Qwen3, Qwen 3.5 without experts, Llama and Gemma 3 with the last
+  command above. Talk to the others with `frugl chat` or
+  [`frugl serve`](use-your-llm-in-your-app.md).
 - **Files:** f32, bf16, f16, Q8_0, Q4_0 and the blocks of names from IQ1_S and Q2_K to Q6_K. A model
   in several files works too. Name the first one.
 - **No second download:** frugl reads the weights out of the GGUF file. The folder gets the
