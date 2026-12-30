@@ -24,7 +24,7 @@
 
 use crate::common::{numbers, value};
 use crate::small;
-use crate::small::{Bytes, grads, lists, norm, portable, with_lora};
+use crate::small::{Bytes, grads, largest_diff, lists, norm, portable, top, with_lora};
 use crate::tools;
 use crate::tools::largest;
 use frugl_ir::DType;
@@ -130,21 +130,6 @@ fn picture(width: usize, height: usize) -> Rgb {
     Rgb::new(width, height, data.collect()).unwrap()
 }
 
-/// The largest difference of two lists of numbers.
-fn largest_diff(a: impl IntoIterator<Item = f64>, b: &[f64]) -> f64 {
-    let a: Vec<f64> = a.into_iter().collect();
-    assert_eq!(a.len(), b.len());
-    largest((a.iter().zip(b)).map(|(x, y)| (x - y).abs()))
-}
-
-/// The index of the largest of `logits`.
-fn top(logits: &[f64]) -> u32 {
-    let first = (0, f64::NEG_INFINITY);
-    (logits.iter().enumerate())
-        .fold(first, |a, (i, &x)| if x > a.1 { (i, x) } else { a })
-        .0 as u32
-}
-
 /// The logits after each of `tokens` and the `new` tokens that greedy
 /// decoding adds, a token at a time. Then reads `tokens` in chunks up to
 /// each of `ends` and gives the logits after those, and the greedy tokens
@@ -178,7 +163,7 @@ fn read(
     let decode = |m: &mut Logits, mut last: Vec<f64>| {
         let mut ids = tokens.to_vec();
         for p in tokens.len()..tokens.len() + new {
-            ids.push(top(&last));
+            ids.push(top(last.iter().copied()));
             last = m.logits(Feed::Window(&ids, p))?;
         }
         Ok::<_, String>(ids.split_off(tokens.len()))
@@ -759,7 +744,7 @@ fn a_model_of_the_hub_matches_transformers() {
             .map(|(&p, want)| largest_diff(row(p as usize).iter().copied(), want));
         let worst = largest(each);
         let same_top = (at.iter().zip(logits.chunks(v)))
-            .filter(|(p, want)| top(row(**p as usize)) == top(want))
+            .filter(|(p, want)| top(row(**p as usize).iter().copied()) == top(want.iter().copied()))
             .count();
         let chunked = largest_diff(got.chunked[0].iter().copied(), &logits[logits.len() - v..]);
         println!(

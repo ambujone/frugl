@@ -35,6 +35,12 @@ impl<'a> Bytes<'a> {
         std::str::from_utf8(self.take(n)).unwrap()
     }
 
+    pub fn i32s(&mut self, n: usize) -> Vec<f64> {
+        let b = self.take(4 * n);
+        let ints = b.as_chunks().0.iter().map(|&b| i32::from_le_bytes(b));
+        ints.map(f64::from).collect()
+    }
+
     pub fn f32s(&mut self, n: usize) -> Vec<f32> {
         let b = self.take(4 * n);
         b.as_chunks()

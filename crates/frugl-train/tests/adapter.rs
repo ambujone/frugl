@@ -4,6 +4,7 @@
 //! `adapter_reference.py` next to this file writes `adapter_golden.json`.
 
 use crate::common::{numbers, tensors, value};
+use crate::finetune::text;
 use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_train::json::Json;
@@ -139,18 +140,6 @@ fn save(path: &Path, tensors: &Tensors) {
         })
         .collect();
     write(&mut std::fs::File::create(path).unwrap(), &[], &out).unwrap();
-}
-
-/// The text of finetune.rs.
-fn text() -> Vec<u32> {
-    let mut out = vec![1, 2];
-    for i in 2..2000u32 {
-        let noise = i.wrapping_mul(2654435761) >> 29;
-        let noise = if noise < 3 { noise } else { 0 };
-        let i = i as usize;
-        out.push((out[i - 1] * 5 + out[i - 2] * 3 + noise) % 64);
-    }
-    out
 }
 
 fn worst(a: &[f64], b: &[f64]) -> f64 {
