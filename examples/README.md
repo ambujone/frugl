@@ -200,6 +200,9 @@ one.
 - [blocks](blocks/README.md): it guesses 16 letters of Rust at once and writes 1.68 letters a pass,
   the same text as one letter at a time. `examples/blocks/fetch.sh`, then
   `frugl train examples/blocks/blocks.frugl --save blocks.ck`
+- [add](add): it adds two numbers and gets all 1,000,000 sums from 0 to 999 right with 1,746 weights.
+  `python3 examples/add/add.py`, then `frugl train examples/add/add.frugl --seed 20 --portable-gemm --save examples/add/add.ck`
+  ([change a number in it](https://ambujone.github.io/frugl/one-number/))
 - [names](names/names.frugl): it makes up new names, in a short program with the
   [parts that come with frugl](https://github.com/ambujone/frugl/blob/main/docs/language.md#parts-that-come-with-frugl).
   `frugl train examples/names/names.frugl --save names.bin`
