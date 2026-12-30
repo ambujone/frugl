@@ -1483,6 +1483,10 @@ fn cuda_with_text(t: &Trainer) -> (Vec<Log>, Run<f32>) {
 /// in training, in evaluation and in a text.
 #[test]
 fn a_dense_model_reads_its_layers_from_the_disk() {
+    if cfg!(windows) {
+        eprintln!("skipped, frugl lays no weights on the disk on Windows");
+        return;
+    }
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
         return;
