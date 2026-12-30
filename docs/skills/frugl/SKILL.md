@@ -35,6 +35,7 @@ If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 |---|---|---|
 | texts sorted into labels | a text and its label in each row | `frugl new tickets.csv --job labels -o tickets` |
 | fields pulled out of texts | a text and a column for each field | `frugl new receipts.csv --job fields -o receipts` |
+| fields pulled out of texts in files | a folder of `.txt` files and a table next to it: the name of each file and a column for each field | `frugl new receipts.csv --job fields -o my-receipts` |
 | fields pulled out of scans or photos | a folder of PNG and JPEG files with a table: the name of each file and a column for each field | `frugl new receipts --job fields -o my-receipts` |
 | questions answered in any words or a style of talking | a question and its answer in each row or whole conversations | `frugl new faq.csv --job answers -o faq` |
 | a tiny model from nothing | short questions with fixed answers or a text to continue | `frugl new questions.txt --job tiny -o quiz` |
@@ -53,6 +54,9 @@ If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 - `--text` takes one column. To use a subject and a body join them in one first.
 - The first three jobs teach SmolLM2-135M-Instruct and download it once (269 MB).
   `tiny` downloads nothing. It knows the lines of its file and nothing else.
+- For `fields` frugl asks about a column whose values are not in the texts. Leave out the ones that no
+  person can tell from the text, such as a running number. Keep a date that is only written in another way.
+- With `labels` a row without a label is left out, so nobody has to clean the file first.
 - 10 rows are the least for the first three. A few hundred work better. If the
   person has too few ask for more. Do not make up rows without telling them.
 
@@ -140,7 +144,8 @@ If the person wants the model to sort alone and to hand on what it is not sure o
   labels that mean about the same, ask the person if they can be one.
 - Train longer: the `frugl new` command that you ran, with its `--text` and `--label`,
   a new folder and `--steps` with about twice the steps that it printed. The rows kept
-  back stay the same if the file does.
+  back stay the same if the file does. After you add rows run `frugl new` with
+  `--last tickets` and a new folder, so that both models get the same test.
 - Take a bigger model: check that it fits with the second command and then make the
   folder with the third. It downloads 1.5 GB, so ask first.
 
@@ -160,7 +165,8 @@ It gives every text one of its labels, also a text that fits none. If such texts
 come, train with a label for them, such as `other`.
 
 **Many texts at once.** Give it a table (CSV) or a `.txt` file with a text on each
-line. The same table comes back with one more column, `predicted`:
+line. The same table comes back with one more column, `predicted`. A model of `--job fields`
+also gives one for each field, such as `predicted total`:
 
 ```
 frugl predict tickets new.csv -o answers.csv
@@ -170,7 +176,10 @@ frugl predict tickets new.csv -o answers.csv
 lines, such as receipts, go in a table with double quotes around each. A text that is
 too long for the model gets an empty cell and the error names its line.
 
-**One text.** `echo 'The app does not open' | frugl chat tickets`. Without a text on
+Texts in files need no table. Give it their folder and you get a table with a row for
+each file: `frugl predict my-receipts new-receipts -o answers.csv`.
+
+**One text on one line.** `echo 'The app does not open' | frugl chat tickets`. Without a text on
 stdin it is a chat for the person.
 
 An API like OpenAI's at `http://127.0.0.1:8080/v1`, for apps that call a big AI

@@ -45,7 +45,7 @@ frugl chat mail
 ```
 
 `frugl predict` answers a whole file of new texts, one on each line or a table, and writes it with one
-more column. `frugl score` asks about the rows that it kept back and counts the right answers.
+more column. A model of fields also gives a column for each. `frugl score` asks about the rows that it kept back and counts the right answers.
 
 ## Let it answer alone when it is sure
 
