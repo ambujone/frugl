@@ -572,6 +572,11 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             .map(|f| program_dir(path).join(f)),
     };
     let small = save.filter(|p| p.extension().is_some_and(|e| e == "safetensors"));
+    let index = m.train.as_ref().and_then(|t| t.checkpoint.as_ref());
+    if let Some(index) = index.filter(|_| memory.is_some()) {
+        let files = crate::hub::OneAtATime::of(&program_dir(path).join(index))?;
+        t.files = files.map(|f| Arc::new(f) as _);
+    }
     let mut resume = resumed.map(|p| t.open_checkpoint(p)).transpose()?;
     let what = |from: Option<&mut frugl_train::Params>| match (small, save, from) {
         (Some(p), _, mut from) => {
@@ -664,6 +669,20 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             }
             _ => None,
         };
+        let params = from.as_ref().or(resume.as_ref().map(|r| &r.params));
+        let (all, most) = params.map_or((0, 0), |p| p.downloads());
+        if all > 0 {
+            let step = fit.hosted.as_ref().map_or(0, |h| h.disk);
+            println!(
+                "the weights download one file at a time, {} in all, and each file is deleted \
+                 before the next one\nthe run needs {} of the disk: {} for the step and {} for \
+                 those files",
+                crate::hub::megabytes(all),
+                crate::hub::megabytes(step + most),
+                crate::hub::megabytes(step),
+                crate::hub::megabytes(most)
+            );
+        }
         // Both read their files first. So a missing one is named before somebody
         // walks to the other computer, and does not use up the code.
         let link = match (hosts, joins) {

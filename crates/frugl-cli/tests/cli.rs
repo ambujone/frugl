@@ -12250,19 +12250,19 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
     let url = format!("http://{}", listener.local_addr().unwrap());
     let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (dir, requests) = (dir.to_path_buf(), log.clone());
-    let files = [
-        "config.json",
-        "model.safetensors",
-        "tokenizer.json",
-        "tokenizer_config.json",
-    ];
-    // The listing, with `lfs` after the size of model.safetensors.
+    let mut files: Vec<String> = (std::fs::read_dir(&dir).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    // The listing, with `lfs` after the size of model.safetensors or its first
+    // part.
     let listing = |lfs: &str| {
         let siblings: Vec<String> = files
             .iter()
             .map(|f| {
                 let size = std::fs::metadata(dir.join(f)).unwrap().len();
-                let lfs = if *f == "model.safetensors" { lfs } else { "" };
+                let first = ["model.safetensors", PARTS[0]].contains(&&f[..]);
+                let lfs = if first { lfs } else { "" };
                 format!(r#"{{"rfilename": "{f}", "blobId": "b10b", "size": {size}{lfs}}}"#)
             })
             .collect();
@@ -12296,7 +12296,7 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 match name.to_ascii_lowercase().as_str() {
                     "range" => {
                         let r = value.trim().strip_prefix("bytes=").unwrap();
-                        from = r.trim_end_matches('-').parse().unwrap();
+                        from = r.split('-').next().unwrap().parse().unwrap();
                     }
                     "authorization" => token = true,
                     _ => {}
@@ -12340,7 +12340,10 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                         {"id": "owner/phi", "pipeline_tag": "text-to-image"}]"#;
                     ("200 OK", format!("[{}{others}", q4.repeat(10)).into_bytes())
                 }
-                "/api/models/owner/tiny?blobs=true" => ("200 OK", api.clone().into_bytes()),
+                "/api/models/owner/tiny?blobs=true"
+                | "/api/models/owner/tiny/revision/c0ffee?blobs=true" => {
+                    ("200 OK", api.clone().into_bytes())
+                }
                 // An older commit with the same files, and one that is gone.
                 "/api/models/owner/tiny/revision/01d?blobs=true" => {
                     ("200 OK", api.replace("c0ffee", "01d").into_bytes())
@@ -12351,7 +12354,10 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
                 ),
                 p if p.starts_with("/api/models/owner/tiny/revision/") => ("404 Not Found", vec![]),
                 "/api/models/owner/gated?blobs=true" => ("200 OK", gated.clone().into_bytes()),
-                "/api/models/owner/bad?blobs=true" => ("200 OK", bad.clone().into_bytes()),
+                "/api/models/owner/bad?blobs=true"
+                | "/api/models/owner/bad/revision/c0ffee?blobs=true" => {
+                    ("200 OK", bad.clone().into_bytes())
+                }
                 p if p.starts_with("/owner/tiny/resolve/01d/")
                     || p.starts_with("/owner/tiny/resolve/c0ffee/")
                     || p.starts_with("/owner/bad/resolve/c0ffee/")
@@ -12478,6 +12484,143 @@ fn a_download_goes_on_from_the_same_commit() {
         assert!(kept.join("mine.safetensors").exists());
         assert!(cache.join("other.safetensors").exists());
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+const PARTS: [&str; 3] = [
+    "model-00001-of-00003.safetensors",
+    "model-00002-of-00003.safetensors",
+    "model-00003-of-00003.safetensors",
+];
+
+/// Splits the weights of the model in `dir` across [`PARTS`], so that no part
+/// holds the tensors of a layer that follow one another.
+fn split_weights(dir: &Path) {
+    let whole = dir.join("model.safetensors");
+    let mut st = frugl_train::safetensors::SafeTensors::open(&whole).unwrap();
+    let (mut heads, mut data) = ([const { Vec::new() }; 3], [const { Vec::new() }; 3]);
+    let mut map = Vec::new();
+    for (i, t) in st.tensors.clone().iter().enumerate() {
+        let k = 2 - i % 3;
+        let from = data[k].len();
+        let values = st.read(t).unwrap();
+        data[k].extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        heads[k].push(format!(
+            r#""{}": {{"dtype": "F32", "shape": {:?}, "data_offsets": [{from}, {}]}}"#,
+            t.name,
+            t.shape,
+            data[k].len()
+        ));
+        map.push(format!(r#""{}": "{}""#, t.name, PARTS[k]));
+    }
+    for ((head, data), name) in heads.iter().zip(data).zip(PARTS) {
+        let head = format!("{{{}}}", head.join(", "));
+        let len = (head.len() as u64).to_le_bytes();
+        std::fs::write(dir.join(name), [&len[..], head.as_bytes(), &data].concat()).unwrap();
+    }
+    let index = format!(r#"{{"weight_map": {{{}}}}}"#, map.join(", "));
+    std::fs::write(dir.join("model.safetensors.index.json"), index).unwrap();
+    std::fs::remove_file(whole).unwrap();
+}
+
+/// A run with weights on the disk brings the files of a model one at a time and
+/// learns the same bits as from all of them, also when it goes on from a
+/// checkpoint. It keeps no file that it brought and each that was there.
+#[cfg(unix)]
+#[test]
+fn a_run_brings_the_files_of_its_model_one_at_a_time() {
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-one-{}", std::process::id()));
+    tiny_chat_model(&dir);
+    split_weights(&dir.join("model"));
+    let (url, log) = fake_hub(&dir.join("model"));
+    let run = |cache: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .env("XDG_CACHE_HOME", dir.join(cache))
+            .env("HF_ENDPOINT", &url)
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let download = |cache: &str, id: &str, more: &[&str]| {
+        let (ok, out, err) = run(cache, &[&["download", id], more].concat());
+        assert!(ok, "{err}");
+        let kept = std::path::PathBuf::from(out.trim_end());
+        let config = kept.join("config.json").to_str().unwrap().to_string();
+        let program = kept.join("l.frugl").to_str().unwrap().to_string();
+        for f in ["train.jsonl", "val.jsonl"] {
+            std::fs::copy(dir.join(f), kept.join(f)).unwrap();
+        }
+        let lora = ["--chat", "--lora", "4", "--weights", "q4", "--batch", "2"];
+        let new = [
+            &["new", &config],
+            &lora[..],
+            &["--context", "64", "-o", &program],
+        ]
+        .concat();
+        let (ok, _, err) = run(cache, &new);
+        assert!(ok, "{err}");
+        kept
+    };
+    let train = |cache: &str, kept: &Path, steps: &str, save: &str, more: &[&str]| {
+        let path = |f: &str| kept.join(f).to_str().unwrap().to_string();
+        let (program, tokenizer, save) = (path("l.frugl"), path("tokenizer.json"), path(save));
+        let args = ["train", &program, "--backend", "c", "--portable-gemm"];
+        let files = ["--tokenizer", &tokenizer, "--save", &save, "--steps", steps];
+        let small = ["--host-memory", "1MiB", "--sample", "0", "--no-check"];
+        run(cache, &[&args[..], &files, &small, more].concat())
+    };
+    let losses = |out: &str| {
+        let lines = out
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>());
+        (lines.filter(|w| w.first().is_some_and(|w| w.parse::<u32>().is_ok()) && w.len() < 5))
+            .map(|w| w.join(" "))
+            .collect::<Vec<_>>()
+    };
+    let whole = download("whole", "owner/tiny", &[]);
+    let one = download("one", "owner/tiny", &["--no-weights"]);
+    assert!(
+        PARTS
+            .iter()
+            .all(|f| whole.join(f).exists() && !one.join(f).exists())
+    );
+    // One that the user has.
+    std::fs::copy(whole.join(PARTS[1]), one.join(PARTS[1])).unwrap();
+    let load = |kept: &Path| kept.join("a.ck").to_str().unwrap().to_string();
+    let runs = [("whole", &whole), ("one", &one)].map(|(cache, kept)| {
+        log.lock().unwrap().clear();
+        let (ok, a, err) = train(cache, kept, "2", "a.ck", &[]);
+        assert!(ok, "{a}{err}");
+        assert_eq!(
+            a.contains("the weights download one file at a time"),
+            cache == "one"
+        );
+        let (ok, b, err) = train(cache, kept, "1", "b.safetensors", &["--load", &load(kept)]);
+        assert!(ok, "{b}{err}");
+        let saved = ["a.ck", "b.safetensors"].map(|f| std::fs::read(kept.join(f)).unwrap());
+        (losses(&a), losses(&b), saved)
+    });
+    assert!(runs[0].0.len() >= 2, "{:?}", runs[0].0);
+    assert!(runs[0] == runs[1], "{:?} {:?}", runs[0].0, runs[1].0);
+    let asked = log.lock().unwrap().clone();
+    assert!(!asked.iter().any(|r| r.contains(PARTS[1])), "{asked:?}");
+    let left = |kept: &Path| PARTS.map(|f| kept.join(f).exists());
+    assert_eq!(left(&one), [false, true, false]);
+    assert!(!one.join(".one-at-a-time").exists());
+    // Its first part does not match the SHA-256 that the listing has.
+    let bad = download("one", "owner/bad", &["--no-weights"]);
+    let (ok, _, err) = train("one", &bad, "2", "a.ck", &[]);
+    assert!(!ok && err.contains("does not match the SHA-256"), "{err}");
+    assert!(err.contains("It starts with the first file"), "{err}");
+    assert!(!bad.join(".one-at-a-time").exists() && left(&bad) == [false; 3]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
