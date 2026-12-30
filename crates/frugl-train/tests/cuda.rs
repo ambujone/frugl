@@ -1490,6 +1490,7 @@ fn cuda_with_text(t: &Trainer) -> (Vec<Log>, Run<f32>) {
 /// A LoRA step of a dense Qwen3 whose layers have no room in host memory reads
 /// them from the disk and gives the bits of the step with all weights on the GPU,
 /// in training, in evaluation and in a text.
+// Slow: builds one step with its layers on the disk and one without.
 #[test]
 fn a_dense_model_reads_its_layers_from_the_disk() {
     if cfg!(windows) {
@@ -1611,6 +1612,7 @@ fn print_mappings(maps: &str) {
 /// The memory that the system cannot take back stays within `--host-memory`
 /// while a model loads from its file and in every step, and the losses are
 /// those of the step without the limit.
+// Slow: builds and trains the same model with and without the limit.
 #[test]
 #[cfg(target_os = "linux")]
 fn loading_and_steps_stay_within_the_host_memory() {
