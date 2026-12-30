@@ -486,11 +486,9 @@ fn a_wrong_kernel_is_an_error() {
     }
     let plan = |g: &Graph| {
         let good = fit(g, None, Allow::default())?;
-        let bad = fit(&a_bit_wrong(&good.graph), None, Allow::default())?;
-        Ok(Fit {
-            graph: good.graph,
-            ..bad
-        })
+        let mut bad = fit(&a_bit_wrong(&good.graph), None, Allow::default())?;
+        bad.graph = good.graph;
+        Ok(bad)
     };
     let e = tiny(plan).unwrap_err();
     assert!(matches!(e, Wrong::Compiled { .. }), "{e:?}");
