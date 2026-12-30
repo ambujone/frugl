@@ -63,7 +63,8 @@ fn a_float_becomes_an_i32_as_in_c() {
 }
 
 /// Every kernel of a program with each kind of kernel and of helper is SPIR-V
-/// that `spirv-val` accepts, for the version of Vulkan that frugl asks for.
+/// that `spirv-val` accepts, for the version of Vulkan that frugl asks for, with
+/// the memory in one block and in several.
 #[test]
 fn the_validator_accepts_the_spirv() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
@@ -86,8 +87,10 @@ fn the_validator_accepts_the_spirv() {
     for (g, path) in graphs.enumerate() {
         let src = &std::fs::read_to_string(crates.join(path)).unwrap();
         let (p, _, plan) = prepare(&text::parse(src).unwrap(), Target::Gpu).unwrap();
-        for (i, text) in emit(&p, &plan.layout).pipelines.iter().enumerate() {
-            let words = spirv::compile(&format!("{}{text}", prelude(4)));
+        let pipelines = emit(&p, &plan.layout).pipelines;
+        let both = |text| [(text, None), (text, Some(1 << 30))];
+        for (i, (text, split)) in pipelines.iter().flat_map(both).enumerate() {
+            let words = spirv::compile(&format!("{}{text}", prelude(4)), split);
             let path = dir.join(format!("frugl-{}-{g}-{i}.spv", std::process::id()));
             let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
             std::fs::write(&path, bytes).unwrap();

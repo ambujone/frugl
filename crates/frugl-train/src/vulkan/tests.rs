@@ -10,6 +10,7 @@ mod support;
 use super::*;
 use frugl_ir::{Graph, text};
 use frugl_sched::Target;
+use std::path::PathBuf;
 use support::*;
 
 /// Largest error relative to the tensor's largest value, as for CUDA on a GPU:
@@ -27,11 +28,25 @@ fn can_run() -> bool {
     }
 }
 
-/// The dump of `steps` steps of `g`, as the driver of the C code writes it.
-fn dump(p: &KernelProgram, case: &Case, g: &Graph, feeds: &[Feed]) -> Result<Vec<u8>, String> {
+/// The dump of `steps` steps of `g`, as the driver of the C code writes it. With
+/// `split` the arena lies in as many blocks as kernels find, in place of one.
+fn dump(
+    p: &KernelProgram,
+    case: &Case,
+    g: &Graph,
+    feeds: &[Feed],
+    split: bool,
+) -> Result<Vec<u8>, String> {
     let layout = frugl_plan::plan(p).layout;
-    let program = Program::new(p, &layout, 2)?;
-    let memory = Memory::new(program.arena_bytes)?;
+    let bytes = frugl_codegen_c::arena_bytes(p, &layout).next_multiple_of(16);
+    let block = match split {
+        true => bytes.div_ceil(BLOCKS as u64).max(16),
+        false => bytes,
+    };
+    let block = block.next_power_of_two();
+    let program = Program::new(p, &layout, 2, block)?;
+    let memory = Memory::in_blocks(program.arena_bytes, block)?;
+    assert_eq!(memory.blocks.len() > 1, split && bytes > block);
     // A step reads nothing that it did not get or write.
     memory.upload(0, &vec![0xA5; memory.bytes as usize])?;
     let bytes = |b: &frugl_sched::BufferId| p.buffer(*b).bytes() as usize;
@@ -74,22 +89,27 @@ fn dump(p: &KernelProgram, case: &Case, g: &Graph, feeds: &[Feed]) -> Result<Vec
     Ok(out)
 }
 
-/// Runs `case` twice, which gives the same bits, and compares it with the
-/// interpreter. `exact` asks for the same bits as there.
-fn compare(case: Case, feeds: Option<Vec<Feed>>, exact: bool) -> Result<(), String> {
+fn scheduled(case: &Case) -> (Graph, KernelProgram) {
     let g = text::parse(case.src).unwrap();
     g.validate().unwrap();
     let mut p = frugl_sched::schedule_for(&g, Target::Gpu).unwrap();
     frugl_plan::update_in_place(&mut p);
+    (g, p)
+}
+
+/// Runs `case` twice, which gives the same bits, and compares it with the
+/// interpreter. `exact` asks for the same bits as there.
+fn compare(case: Case, feeds: Option<Vec<Feed>>, exact: bool) -> Result<(), String> {
+    let (g, p) = scheduled(&case);
     let mut rng = Rng(0x9E37_79B9 ^ case.seed.wrapping_add(1));
     let feeds = feeds.unwrap_or_else(|| {
         (0..case.steps)
             .map(|_| gen_feed(&g, &case, &mut rng))
             .collect()
     });
-    let first = dump(&p, &case, &g, &feeds)?;
+    let first = dump(&p, &case, &g, &feeds, false)?;
     assert!(
-        first == dump(&p, &case, &g, &feeds)?,
+        first == dump(&p, &case, &g, &feeds, false)?,
         "{}: two runs differ",
         case.name
     );
@@ -145,6 +165,36 @@ fn scalars(name: &str) -> &'static [(&'static str, f64)] {
     }
 }
 
+/// The graphs that the tests of a backend run.
+fn graphs(backend: &str) -> Vec<Case> {
+    let dir = format!(
+        "{}/../frugl-codegen-{backend}/tests/graphs",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+    let mut files: Vec<_> = files
+        .filter(|f| f.extension().is_some_and(|e| e == "fgir"))
+        .collect();
+    files.sort();
+    let case = |f: PathBuf| {
+        let name: &str = f.file_stem().unwrap().to_string_lossy().into_owned().leak();
+        // No graphics chip runs conv2d yet. The other one puts many values
+        // at one place, and which of them stays is up to the backend.
+        if ["conv2d", "one_row_put"].contains(&name) {
+            return None;
+        }
+        Some(Case {
+            name,
+            src: std::fs::read_to_string(&f).unwrap().leak(),
+            steps: 3,
+            seed: 7,
+            int_bounds: bounds(name),
+            scalars: scalars(name),
+        })
+    };
+    files.into_iter().filter_map(case).collect()
+}
+
 #[test]
 fn every_graph_is_close_to_the_interpreter() {
     if !can_run() {
@@ -152,32 +202,9 @@ fn every_graph_is_close_to_the_interpreter() {
     }
     let mut wrong = Vec::new();
     for backend in ["c", "metal", "cuda"] {
-        let dir = format!(
-            "{}/../frugl-codegen-{backend}/tests/graphs",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
-        let mut files: Vec<_> = files
-            .filter(|f| f.extension().is_some_and(|e| e == "fgir"))
-            .collect();
-        files.sort();
-        for f in files {
-            let name: &str = f.file_stem().unwrap().to_string_lossy().into_owned().leak();
-            // No graphics chip runs conv2d yet. The other one puts many values
-            // at one place, and which of them stays is up to the backend.
-            if ["conv2d", "one_row_put"].contains(&name) {
-                continue;
-            }
-            let case = Case {
-                name,
-                src: std::fs::read_to_string(&f).unwrap().leak(),
-                steps: 3,
-                seed: 7,
-                int_bounds: bounds(name),
-                scalars: scalars(name),
-            };
+        for case in graphs(backend) {
             if let Err(e) = compare(case, None, false) {
-                wrong.push(format!("{backend} {name}: {e}"));
+                wrong.push(format!("{backend} {}: {e}", case.name));
             }
         }
     }
@@ -247,6 +274,45 @@ fn a_bad_index_fails_the_step() {
         let e = compare(case, Some(vec![vec![vec![1.0, bad]]]), false).unwrap_err();
         assert!(e.contains("a token index is out of range"), "{e}");
     }
+}
+
+/// An arena in several blocks gives the bits of one in one block.
+#[test]
+fn several_blocks_give_the_same_bits() {
+    if !can_run() {
+        return;
+    }
+    let types = [(DType::F16, "f16"), (DType::Q8, "q8"), (DType::Q4, "q4")];
+    let products = types.map(|(d, name)| one_step(name, products(d, &[3, 9], &[2, 65], &[96])));
+    for case in graphs("c").into_iter().chain(products) {
+        // The driver chooses where a product and a sum round only once, and
+        // lavapipe chooses another way for this graph in several blocks.
+        if case.name == "picked" {
+            continue;
+        }
+        let (g, p) = scheduled(&case);
+        let feed = [gen_feed(&g, &case, &mut Rng(case.seed))];
+        let run = |split| dump(&p, &case, &g, &feed, split).unwrap();
+        assert!(run(false) == run(true), "{} differs", case.name);
+    }
+}
+
+/// Copies cross the edges of blocks, also more than one of them.
+#[test]
+fn copies_go_over_the_edges_of_blocks() {
+    if !can_run() {
+        return;
+    }
+    let data: Vec<u8> = (0..256u32).map(|i| (i * 7 % 251) as u8).collect();
+    let m = Memory::in_blocks(512, 64).unwrap();
+    m.upload(20, &data[..200]).unwrap();
+    m.copy_within(20, 300, 200).unwrap();
+    let mut got = [1; 512];
+    m.download(0, &mut got).unwrap();
+    let mut want = [0; 512];
+    want[20..220].copy_from_slice(&data[..200]);
+    want[300..500].copy_from_slice(&data[..200]);
+    assert_eq!(got, want);
 }
 
 /// Each group of each kernel runs once and no submission has too much work.

@@ -4,13 +4,15 @@
 //! compiles them, so this needs no compiler and no toolkit: the Vulkan loader
 //! that comes with the driver is opened when a step runs.
 //!
-//! The card holds one buffer for the arena, of the planned bytes. The arena of
-//! the host is only where the caller reads and writes tensors: a tensor that
-//! it wrote goes to the card before the next one is written, and then its
-//! pages go back to the system. All else that frugl asks of Vulkan is one
-//! buffer of [`SHARED`] bytes that everything passes through.
+//! The card holds the arena, of the planned bytes, in one buffer. One that is
+//! larger than what the driver gives at once lies in several, see [`Memory`].
+//! The arena of the host is only where the caller reads and writes tensors: a
+//! tensor that it wrote goes to the card before the next one is written, and
+//! then its pages go back to the system. All else that frugl asks of Vulkan is
+//! one buffer of [`SHARED`] bytes that everything passes through.
 
 use crate::sys;
+use frugl_codegen_wgsl::spirv::BLOCKS;
 use frugl_codegen_wgsl::{Dispatch, prelude, spirv};
 use frugl_ir::DType;
 use frugl_sched::{KernelProgram, Layout};
@@ -30,6 +32,10 @@ const TABLES: usize = 8 << 20;
 /// card that works on one for more than a few seconds, and the screen stands
 /// still meanwhile. A card with 1 TFLOPS takes 4 ms for this.
 const AT_ONCE: u64 = 1 << 31;
+
+/// The most bytes of one buffer of an arena. A driver may count the bytes from
+/// the start of a buffer with 32 bits, with or without a sign.
+const MOST_AT_ONCE: u64 = 1 << 31;
 
 type Handle = u64;
 type Code = i32;
@@ -87,6 +93,7 @@ mod vk {
         Maintenance3Properties {
             kind: u32, next: *const c_void, set_descriptors: u32, allocation: u64,
         }
+        Maintenance4Properties { kind: u32, next: *const c_void, buffer: u64 }
         MemoryAllocateInfo { kind: u32, next: *const c_void, size: u64, memory_type: u32 }
         ShaderModuleCreateInfo {
             kind: u32, next: *const c_void, flags: u32, bytes: usize, code: *const u32,
@@ -299,8 +306,10 @@ pub struct Card {
     pub name: String,
     device: Object,
     f: OfDevice,
-    /// The most bytes of one allocation, which holds a whole step.
+    /// The most bytes of an arena.
     pub range: u64,
+    /// The bytes of each of its buffers but the last, a power of two.
+    block: u64,
     /// The bytes of its largest heap of memory of its own.
     pub memory: u64,
     types: vk::MemoryProperties,
@@ -523,9 +532,18 @@ impl Card {
                 all_heaps: [vk::MemoryHeap { size: 0, flags: 0 }; 16],
             };
             (i.memory)(physical, &mut types);
+            // A driver older than Vulkan 1.3 does not know this one.
+            let mut largest = vk::Maintenance4Properties {
+                kind: 1000413001,
+                next: null(),
+                buffer: u64::MAX,
+            };
             let mut limits = vk::Maintenance3Properties {
                 kind: 1000168000,
-                next: null(),
+                next: match p.api() >= 1 << 22 | 3 << 12 {
+                    true => (&raw mut largest).cast(),
+                    false => null(),
+                },
                 set_descriptors: 0,
                 allocation: 0,
             };
@@ -535,19 +553,22 @@ impl Card {
                 properties: Properties([0; 206]),
             };
             (i.more_properties)(physical, &mut all);
-            let binding = vk::SetLayoutBinding {
-                binding: 0,
+            let block = limits.allocation.min(largest.buffer).min(MOST_AT_ONCE);
+            let block = 1 << block.max(1).ilog2();
+            // The table of a kernel and that of the arena.
+            let bindings = [0, 1].map(|binding| vk::SetLayoutBinding {
+                binding,
                 descriptor: 8,
                 count: 1,
                 stages: COMPUTE,
                 samplers: null(),
-            };
+            });
             let info = vk::SetLayoutCreateInfo {
                 kind: 32,
                 next: null(),
                 flags: 0,
-                count: 1,
-                bindings: &binding,
+                count: 2,
+                bindings: bindings.as_ptr(),
             };
             let what = "start of the card";
             let mut set_layout = 0;
@@ -600,7 +621,8 @@ impl Card {
                 device,
                 f,
                 // A kernel counts words with 31 bits.
-                range: limits.allocation.min(1 << 33),
+                range: (block * BLOCKS as u64).min(1 << 33),
+                block,
                 memory: own.max().unwrap_or(0),
                 types,
                 integrated: p.kind() == 1,
@@ -622,7 +644,7 @@ impl Card {
             };
             // Visible to the host and coherent, and cached if there is such
             // memory, since the host also reads it.
-            let (shared, memory) = card.buffer(SHARED as u64, 0x13, &[0xe, 0x6])?;
+            let (shared, memory) = card.buffer(SHARED as u64, 0x13, &[0xe, 0x6], what)?;
             let mut host = null_mut();
             check(
                 what,
@@ -641,9 +663,14 @@ impl Card {
     }
 
     /// A buffer of `bytes` for `usage` and its memory, of the first of `kinds`
-    /// that the card has room in.
-    fn buffer(&self, bytes: u64, usage: u32, kinds: &[u32]) -> Result<(Handle, Handle), String> {
-        let what = format!("{} of memory", frugl_plan::fmt_bytes(bytes));
+    /// that the card has room in. A failure names `what` it is for.
+    fn buffer(
+        &self,
+        bytes: u64,
+        usage: u32,
+        kinds: &[u32],
+        what: &str,
+    ) -> Result<(Handle, Handle), String> {
         let (f, device) = (&self.f, self.device);
         let info = vk::BufferCreateInfo {
             kind: 12,
@@ -659,7 +686,7 @@ impl Card {
         // what a failure leaves unused is freed once.
         unsafe {
             let mut buffer = 0;
-            check(&what, (f.create_buffer)(device, &info, null(), &mut buffer))?;
+            check(what, (f.create_buffer)(device, &info, null(), &mut buffer))?;
             let mut need = vk::MemoryRequirements {
                 size: 0,
                 alignment: 0,
@@ -694,9 +721,9 @@ impl Card {
                     size: need.size,
                     memory_type: k as u32,
                 };
-                got = check(&what, (f.allocate)(device, &info, null(), &mut memory));
+                got = check(what, (f.allocate)(device, &info, null(), &mut memory));
                 if got.is_ok() {
-                    got = check(&what, (f.bind_memory)(device, buffer, memory, 0));
+                    got = check(what, (f.bind_memory)(device, buffer, memory, 0));
                     break;
                 }
             }
@@ -804,51 +831,88 @@ impl Card {
     }
 }
 
-/// The copy of an arena on the card.
+/// The copy of an arena on the card, in as many buffers as it takes. Kernels
+/// of a program that fits in the first one get its address. Those of a larger
+/// one find all addresses in a table and see at each access which they need.
 pub(crate) struct Memory {
     card: &'static Card,
     pub bytes: u64,
-    buffer: Handle,
-    memory: Handle,
-    /// Where kernels find it.
+    /// The buffers and their memory. Each but the last has `block` bytes.
+    blocks: Vec<(Handle, Handle)>,
+    block: u64,
+    /// Where kernels find the first one.
     address: u64,
+    /// Where the table of all of them starts in the shared buffer and its bytes.
+    table: (usize, usize),
 }
 
 impl Memory {
     pub fn new(bytes: usize) -> Result<Memory, String> {
+        Memory::in_blocks(bytes, card()?.block)
+    }
+
+    fn in_blocks(bytes: usize, block: u64) -> Result<Memory, String> {
         let card = card()?;
         let bytes = (bytes as u64).next_multiple_of(16);
+        let fmt = frugl_plan::fmt_bytes;
         if bytes > card.range {
             return Err(format!(
-                "the program takes {} and the driver of {} gives at most {} at once: take a \
-                 smaller `budget` or --context",
-                frugl_plan::fmt_bytes(bytes),
-                card.name,
-                frugl_plan::fmt_bytes(card.range)
+                "the program takes {} and --backend vulkan runs at most {}: take a smaller \
+                 `budget` or --context",
+                fmt(bytes),
+                fmt(card.range)
             ));
         }
-        // The memory of its own that a chip has may be small.
-        let kinds: &[u32] = if card.integrated { &[1, 0] } else { &[1] };
-        let (buffer, memory) = card.buffer(bytes, ADDRESSED | 0x3, kinds)?;
-        let info = vk::BufferDeviceAddressInfo {
-            kind: 1000244001,
-            next: null(),
-            buffer,
-        };
-        let m = Memory {
+        // Windows may give more than the card has, and moves it back and forth.
+        if !card.integrated && bytes > card.memory {
+            return Err(format!(
+                "the program takes {} and {} has {}: take a smaller `budget` or --context",
+                fmt(bytes),
+                card.name,
+                fmt(card.memory)
+            ));
+        }
+        let mut m = Memory {
             card,
             bytes,
-            buffer,
-            memory,
-            // SAFETY: the buffer is alive and was made to be used so.
-            address: unsafe { (card.f.address)(card.device, &info) },
+            blocks: Vec::new(),
+            block,
+            address: 0,
+            table: card.take_table((BLOCKS * 16).next_multiple_of(card.align))?,
         };
+        // The memory of its own that a chip has may be small.
+        let kinds: &[u32] = if card.integrated { &[1, 0] } else { &[1] };
+        for start in (0..bytes).step_by(block as usize) {
+            let size = block.min(bytes - start);
+            let what = format!("{} of memory", fmt(bytes));
+            let (buffer, memory) = card.buffer(size, ADDRESSED | 0x3, kinds, &what)?;
+            let info = vk::BufferDeviceAddressInfo {
+                kind: 1000244001,
+                next: null(),
+                buffer,
+            };
+            // SAFETY: the buffer is alive and was made to be used so. The table
+            // is this arena's and has room for `BLOCKS` addresses, and no
+            // kernel reads it yet.
+            unsafe {
+                let address = (card.f.address)(card.device, &info);
+                let to = card.host.add(m.table.0 + m.blocks.len() * 16);
+                to.cast::<u64>().write(address);
+                if start == 0 {
+                    m.address = address;
+                }
+            }
+            m.blocks.push((buffer, memory));
+        }
         // The arena of a step starts as zeros.
         let mut q = card.lock();
         let c = q.copies;
         card.recorded(c, true, || {
-            // SAFETY: `c` is being recorded and the buffer is alive.
-            unsafe { (card.f.fill)(c, buffer, 0, bytes, 0) };
+            for (start, &(buffer, _)) in (0..bytes).step_by(block as usize).zip(&m.blocks) {
+                let size = block.min(bytes - start);
+                // SAFETY: `c` is being recorded and the buffer is alive.
+                unsafe { (card.f.fill)(c, buffer, 0, size, 0) };
+            }
             card.barrier(c, TRANSFER_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
         })?;
         card.run(&mut q, &[c])?;
@@ -891,24 +955,51 @@ impl Memory {
         let mut q = card.lock();
         let c = q.copies;
         card.recorded(c, true, || {
-            let part = region(from, to, bytes);
-            // SAFETY: `c` is being recorded and both parts lie in the buffer.
-            unsafe { (card.f.copy)(c, self.buffer, self.buffer, 1, &part) };
+            let mut done = 0;
+            while done < bytes as u64 {
+                let [(a, i), (b, j)] =
+                    [from, to].map(|at| ((at + done) / self.block, (at + done) % self.block));
+                let n = (bytes as u64 - done).min(self.block - i.max(j));
+                let part = region(i, j, n as usize);
+                let [a, b] = [a, b].map(|k| self.blocks[k as usize].0);
+                // SAFETY: `c` is being recorded and both parts lie in the
+                // buffers.
+                unsafe { (card.f.copy)(c, a, b, 1, &part) };
+                done += n;
+            }
             card.barrier(c, TRANSFER_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
         })?;
         card.run(&mut q, &[c])
     }
 
-    /// Records copies between the shared buffer and the arena.
+    /// Records copies between the shared buffer and the arena, whose bytes they
+    /// count from its start.
     fn record_copies(&self, c: Object, all: &[vk::BufferCopy], up: bool) {
         let card = self.card;
-        let (from, to, next) = match up {
-            true => (card.shared, self.buffer, COMPUTE_STAGE | TRANSFER_STAGE),
-            false => (self.buffer, card.shared, HOST_STAGE),
+        let next = match up {
+            true => COMPUTE_STAGE | TRANSFER_STAGE,
+            false => HOST_STAGE,
         };
-        if !all.is_empty() {
+        for (&(buffer, _), start) in self.blocks.iter().zip((0..).step_by(self.block as usize)) {
+            // The part of each copy that lies in this buffer.
+            let part = |r: &vk::BufferCopy| {
+                let (at, other) = if up { (r.to, r.from) } else { (r.from, r.to) };
+                let first = at.max(start);
+                let end = (at + r.size).min(start + self.block);
+                let (here, there) = (first - start, other + (first - at));
+                let (from, to) = if up { (there, here) } else { (here, there) };
+                (first < end).then(|| region(from, to, (end - first) as usize))
+            };
+            let parts: Vec<_> = all.iter().filter_map(part).collect();
+            if parts.is_empty() {
+                continue;
+            }
+            let (from, to) = match up {
+                true => (card.shared, buffer),
+                false => (buffer, card.shared),
+            };
             // SAFETY: the callers record `c`, and the parts lie in the buffers.
-            unsafe { (card.f.copy)(c, from, to, all.len() as u32, all.as_ptr()) };
+            unsafe { (card.f.copy)(c, from, to, parts.len() as u32, parts.as_ptr()) };
         }
         card.barrier(c, TRANSFER_STAGE, next);
     }
@@ -923,11 +1014,14 @@ impl Memory {
 impl Drop for Memory {
     fn drop(&mut self) {
         let (f, device) = (&self.card.f, self.card.device);
-        // SAFETY: every run waits for its end, so nothing uses these.
-        unsafe {
-            (f.destroy_buffer)(device, self.buffer, null());
-            (f.free)(device, self.memory, null());
+        for &(buffer, memory) in &self.blocks {
+            // SAFETY: every run waits for its end, so nothing uses these.
+            unsafe {
+                (f.destroy_buffer)(device, buffer, null());
+                (f.free)(device, memory, null());
+            }
         }
+        self.card.free_table(self.table);
     }
 }
 
@@ -958,13 +1052,13 @@ impl Card {
         unsafe { std::slice::from_raw_parts_mut(self.host.add(at), n) }
     }
 
-    /// The set that shows a kernel its table.
+    /// The set that shows a kernel its table and that of the arena.
     fn tables_set(&self, layout: Handle) -> Result<Handle, String> {
         let what = "start of the card";
         let (f, device) = (&self.f, self.device);
         let size = vk::PoolSize {
             descriptor: 8,
-            count: 1,
+            count: 2,
         };
         let info = vk::DescriptorPoolCreateInfo {
             kind: 33,
@@ -986,30 +1080,32 @@ impl Card {
                 layouts: &layout,
             };
             check(what, (f.allocate_sets)(device, &info, &mut set))?;
-            let table = vk::DescriptorBufferInfo {
-                buffer: self.shared,
-                offset: 0,
-                range: (MOST_SLOTS * 16) as u64,
-            };
-            let write = vk::WriteDescriptorSet {
-                kind: 35,
-                next: null(),
-                set,
-                binding: 0,
-                element: 0,
-                count: 1,
-                descriptor: 8,
-                images: null(),
-                buffers: &table,
-                texels: null(),
-            };
-            (f.update_sets)(device, 1, &write, 0, null());
+            for (binding, rows) in [(0, MOST_SLOTS), (1, BLOCKS)] {
+                let table = vk::DescriptorBufferInfo {
+                    buffer: self.shared,
+                    offset: 0,
+                    range: (rows * 16) as u64,
+                };
+                let write = vk::WriteDescriptorSet {
+                    kind: 35,
+                    next: null(),
+                    set,
+                    binding,
+                    element: 0,
+                    count: 1,
+                    descriptor: 8,
+                    images: null(),
+                    buffers: &table,
+                    texels: null(),
+                };
+                (f.update_sets)(device, 1, &write, 0, null());
+            }
             Ok(set)
         }
     }
 
-    /// Takes `n` bytes of the tables.
-    fn take_table(&self, n: usize) -> Result<usize, String> {
+    /// Takes `n` bytes of the tables and gives where they start and `n`.
+    fn take_table(&self, n: usize) -> Result<(usize, usize), String> {
         let mut taken = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
         let mut at = 0;
         for &(start, end) in taken.iter() {
@@ -1023,7 +1119,15 @@ impl Card {
         }
         taken.push((at, at + n));
         taken.sort_unstable();
-        Ok(at)
+        Ok((at, n))
+    }
+
+    /// Gives back what [`Card::take_table`] gave.
+    fn free_table(&self, (at, n): (usize, usize)) {
+        let mut taken = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = taken.iter().position(|t| *t == (at, at + n)) {
+            taken.remove(i);
+        }
     }
 }
 
@@ -1053,8 +1157,9 @@ impl Programs {
         models: &[(&'static str, &KernelProgram, &Layout)],
         threads: usize,
     ) -> Result<Programs, String> {
-        let program =
-            |&(name, p, layout): &(_, _, _)| Ok((name, Program::new(p, layout, threads)?));
+        let program = |&(name, p, layout): &(_, _, _)| {
+            Ok((name, Program::new(p, layout, threads, card()?.block)?))
+        };
         models
             .iter()
             .map(program)
@@ -1112,7 +1217,13 @@ fn parts(kernels: &[Dispatch], groups: usize) -> Vec<Vec<Part>> {
 }
 
 impl Program {
-    fn new(p: &KernelProgram, layout: &Layout, threads: usize) -> Result<Program, String> {
+    /// The program `p` for an arena in blocks of `block` bytes.
+    fn new(
+        p: &KernelProgram,
+        layout: &Layout,
+        threads: usize,
+        block: u64,
+    ) -> Result<Program, String> {
         let card = card()?;
         // A kernel counts the elements of a tensor with 31 bits. The words of
         // the others are few enough in an arena of `card.range` bytes.
@@ -1133,7 +1244,7 @@ impl Program {
             return Err("internal error: a kernel reads too many buffers".into());
         }
         let each = (slots * 16).next_multiple_of(card.align);
-        let table = card.take_table(each * gpu.kernels.len())?;
+        let (table, _) = card.take_table(each * gpu.kernels.len())?;
         for (k, d) in gpu.kernels.iter().enumerate() {
             for (j, &at) in d.at.iter().enumerate() {
                 // SAFETY: `take_table` gave these bytes to this program, and no
@@ -1166,11 +1277,12 @@ impl Program {
             kernels: gpu.kernels,
         };
         let prelude = prelude(slots);
+        let split = (gpu.bytes > block).then_some(block as u32);
         let next = AtomicUsize::new(0);
         let jobs = Mutex::new((&mut program.pipelines, Ok(())));
         let work = || {
             while let Some(text) = gpu.pipelines.get(next.fetch_add(1, Ordering::Relaxed)) {
-                let made = card.pipeline(&spirv::compile(&format!("{prelude}{text}")));
+                let made = card.pipeline(&spirv::compile(&format!("{prelude}{text}"), split));
                 let i = (gpu.pipelines.iter()).position(|t| std::ptr::eq(t, text));
                 let mut jobs = jobs.lock().unwrap();
                 match made {
@@ -1207,13 +1319,14 @@ impl Program {
                 unsafe { (card.f.push)(c, card.layout, COMPUTE, 0, 8, address) };
                 for p in part {
                     let pipeline = self.pipelines[self.kernels[p.kernel].pipeline];
-                    let table = (self.table + p.kernel * self.each) as u32;
+                    let table = self.table + p.kernel * self.each;
+                    let tables = [table, memory.table.0].map(|at| at as u32);
                     let [x, first, rows] = [p.x, p.first, p.rows].map(|n| n as u32);
                     // SAFETY: `c` is being recorded. The pipeline, the layout
                     // and the set are of this card and outlive the commands.
                     unsafe {
                         (card.f.bind_pipeline)(c, 1, pipeline);
-                        (card.f.bind_sets)(c, 1, card.layout, 0, 1, &card.set, 1, &table);
+                        (card.f.bind_sets)(c, 1, card.layout, 0, 1, &card.set, 2, tables.as_ptr());
                         (card.f.dispatch)(c, 0, first, 0, x, rows, 1);
                     }
                     card.barrier(c, COMPUTE_STAGE, COMPUTE_STAGE | TRANSFER_STAGE);
@@ -1302,11 +1415,8 @@ impl Drop for Program {
             // SAFETY: nothing runs, and commands borrow the program.
             unsafe { (self.card.f.destroy_pipeline)(self.card.device, p, null()) };
         }
-        let mut taken = (self.card.tables.lock()).unwrap_or_else(PoisonError::into_inner);
-        let mine = (self.table, self.table + self.each * self.kernels.len());
-        if let Some(i) = taken.iter().position(|t| *t == mine) {
-            taken.remove(i);
-        }
+        self.card
+            .free_table((self.table, self.each * self.kernels.len()));
     }
 }
 
