@@ -32,6 +32,7 @@ use crate::small::{top, with_lora};
 use crate::tools;
 use frugl_interp::Env;
 use frugl_ir::DType;
+use frugl_plan::FitError;
 use frugl_sched::Target;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
@@ -761,7 +762,11 @@ fn ternary_matrices_in_another_basis_give_the_logits_of_the_plain_ones() {
         mask: None,
         adv: None,
     };
-    let mut logits = Vec::new();
+    let cuda = match std::env::var_os("FRUGL_CUDA_NVCC") {
+        Some(v) if v == "1" => Device::Cuda,
+        _ => Device::CudaEmulated,
+    };
+    let (mut logits, mut runs) = (Vec::new(), Vec::new());
     for (m, file) in models.iter().zip(&files) {
         let outs: Vec<Out> = (file.iter())
             .map(|(name, shape, data)| Out {
@@ -801,8 +806,22 @@ fn ternary_matrices_in_another_basis_give_the_logits_of_the_plain_ones() {
             let n: usize = p.shape.iter().product();
             p.data = (0..n).map(|i| value("down_w", i)).collect();
             let t = Trainer::with_weights(m, &dir, None, Weights::of(m)).unwrap();
+            let given = other.from.clone();
             let e = t.start_env::<f64>(other).err().unwrap();
             assert!(e.contains("`down_w` has more than three values"), "{e}");
+            let e = t.start_env::<f64>(RunOptions::new(0, 0)).err();
+            assert!(e.unwrap_or_default().contains("has more than three values"));
+            // Nor does the C, for params in memory and for those that it draws.
+            for from in [given, None].into_iter().filter(|_| tools::have_cc()) {
+                let c = t.build_native(&COptions::default(), device(), || {});
+                let o = RunOptions {
+                    from,
+                    batch: Some(&batch),
+                    ..RunOptions::new(1, 0)
+                };
+                let e = t.run_c(&c.unwrap(), o, |_| {}).err().unwrap_or_default();
+                assert!(e.contains("has more than three values"), "{e}");
+            }
         }
         if logits.len() == 2 && tools::have_cc() {
             assert_eq!(Weights::of(m), Weights::Ternary);
@@ -825,8 +844,64 @@ fn ternary_matrices_in_another_basis_give_the_logits_of_the_plain_ones() {
             let diff = norm(got.iter().zip(&want).map(|(x, y)| x - y)) / norm(want);
             assert!(diff < 1e-5, "{diff:e}");
         }
+        // A step of each, also in as little memory as it can take. On the
+        // processor its frozen weights then lie on the disk.
+        let devices = [
+            (Device::Cpu, false),
+            (cuda, false),
+            (cuda, true),
+            (Device::Cpu, true),
+        ];
+        let turned = !runs.is_empty();
+        for (device, small) in devices.into_iter().take(if turned { 4 } else { 1 }) {
+            if device == Device::Cpu && small && cfg!(windows) {
+                break;
+            }
+            if !tools::have_cc() {
+                break;
+            }
+            let weights = if turned { Weights::of(m) } else { Weights::F32 };
+            let mut t = Trainer::with_weights(m, &dir, None, weights).unwrap();
+            let target = device.step_target(false);
+            if small {
+                let Err(FitError::TooBig { best, .. }) = t.fit_for(Some(1), target) else {
+                    panic!("a budget of 1 byte fits")
+                };
+                let mut most = best.total_bytes();
+                if device == Device::Cpu {
+                    most -= 1;
+                    t.host_memory = Some(most);
+                }
+                let f = t.fit_for(Some(most), target).unwrap();
+                let on_disk = f.hosted.map_or(0, |h| h.disk);
+                assert_eq!(on_disk > 0, device == Device::Cpu);
+            }
+            let c = t.build_native(&COptions::default(), device, || {}).unwrap();
+            let o = RunOptions {
+                from: Some(params.clone()),
+                batch: Some(&batch),
+                ..RunOptions::new(1, 0)
+            };
+            let run = t.run_c(&c, o, |_| {}).unwrap();
+            runs.push((run.losses[0], grads(m, &t, &run.env.states)));
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+    for (at, (loss, grads)) in runs.iter().enumerate().skip(1) {
+        // As with q4 weights, a CUDA step rounds what it multiplies to f16.
+        let cpu = matches!(at, 1 | 4);
+        let (loss_off, off) = if cpu { (1e-5, 1e-4) } else { (1e-3, 2e-2) };
+        let (want_loss, want) = &runs[0];
+        assert!(
+            (loss - want_loss).abs() < loss_off * want_loss,
+            "{loss} {want_loss}"
+        );
+        assert_eq!((grads.len(), want.len()), (24, 24));
+        for (name, w) in want {
+            let diff = largest_diff(grads[name].iter().copied(), w) / norm(w.iter().copied());
+            assert!(diff < off, "{name}: off by {diff:.1e} of the norm");
+        }
+    }
     let size = norm(logits[0].iter().copied());
     // The plain matrices are rounded to f32.
     for got in &logits[1..] {

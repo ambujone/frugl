@@ -86,8 +86,8 @@ pub use chat::{
 };
 use checkpoint::Start;
 pub use checkpoint::{
-    Checkpoint, Gguf, Params, Piece, Resume, Saved, SavedData, characters, reads_tokens,
-    saved_step, steps_of,
+    Checkpoint, Gguf, Params, Piece, Resume, Saved, SavedData, characters, check_drawn,
+    reads_tokens, saved_step, steps_of,
 };
 pub use columns::Columns;
 pub use data::{
@@ -1881,10 +1881,7 @@ impl Trainer {
         mut log: impl FnMut(&Log),
     ) -> Result<Run<F>, String> {
         let done = o.done();
-        let mut env = match self.take_start(&mut o)? {
-            Some(start) => self.start_env_of(start)?,
-            None => Env::try_new(&self.step, o.seed).map_err(|e| e.0)?,
-        };
+        let mut env = self.take_env(&mut o)?;
         self.set_values(&mut env, o.seed)?;
         let mut engine = Interp {
             t: self,
@@ -1904,9 +1901,16 @@ impl Trainer {
     /// the checkpoint it resumes, the params of `o.from` with fresh
     /// optimizer state, or values drawn from `o.seed`.
     pub fn start_env<F: Float>(&self, mut o: RunOptions) -> Result<Env<F>, String> {
-        match self.take_start(&mut o)? {
+        self.take_env(&mut o)
+    }
+
+    fn take_env<F: Float>(&self, o: &mut RunOptions) -> Result<Env<F>, String> {
+        match self.take_start(o)? {
             Some(start) => self.start_env_of(start),
-            None => Env::try_new(&self.step, o.seed).map_err(|e| e.0),
+            None => {
+                check_drawn(&self.step)?;
+                Env::try_new(&self.step, o.seed).map_err(|e| e.0)
+            }
         }
     }
 

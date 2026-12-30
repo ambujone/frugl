@@ -7,7 +7,7 @@ use crate::program::{step_weights, training_step};
 use crate::{chip, file_error, program, web};
 use frugl_codegen_c::{CC, DriverScalar, GemmLib};
 use frugl_ir::Graph;
-use frugl_train::Device;
+use frugl_train::{Device, check_drawn};
 use std::path::Path;
 
 /// `frugl build`: writes the C of a training step or of a graph.
@@ -28,18 +28,19 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         return web::command(path, &src, &m, args);
     }
     if !path.ends_with(".frugl") {
-        return build(
-            path,
-            &program::forward("build", path)?,
-            None,
-            &[],
-            Vec::new(),
-            args,
-        );
+        let g = program::forward("build", path)?;
+        check_drawn(&g).map_err(|e| format!("{path}: {e}"))?;
+        return build(path, &g, None, &[], Vec::new(), args);
     }
     let m = program::compile(path)?;
     let weights = step_weights(None, &m, Device::Cpu);
     let (g, t, s) = training_step(path, m, weights)?;
+    // Whoever calls the C gives it the weights of a file. It draws others itself,
+    // and its own driver draws all.
+    let driver = args.iter().any(|a| a == "--emit-main");
+    if t.checkpoint.is_none() || driver {
+        check_drawn(&g).map_err(|e| format!("{path}: {e}"))?;
+    }
     // The driver counts the steps in the optimizer's step number,
     // gives dropout the seed of the run and gives the other scalars
     // the train block's values.
@@ -50,7 +51,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         .iter()
         .map(|(n, v)| (n.clone(), DriverScalar::Value(*v)));
     let scalars = [step, seed].into_iter().chain(values).collect();
-    if t.accumulate > 1 && args.iter().any(|a| a == "--emit-main") {
+    if t.accumulate > 1 && driver {
         return Err(format!(
             "{path}: --emit-main does not support `accumulate` yet: its driver runs \
              one batch for each step. Build without it and set the scalar `{}` \
