@@ -28,7 +28,7 @@ CONTEXT, ROOM = 1024, 256  # tokens of a training row, and those that an answer 
 STEPS, TEST = 300, 60
 LIMIT, SAVING = 135 * 60, 4 * 60  # seconds for everything, and those of them that are kept to stop and save
 TRAINING, AFTER = 45 * 60, 20 * 60  # seconds of training at the most, and those kept for the answers after it
-ASKING = 25 * 60  # seconds for the answers before the training
+ASKING = 35 * 60  # seconds for the answers before the training
 DISK, MEMORY = 40, 24  # GB and GiB that have to be free
 GPU_PEAK, SLOWEST, AHEAD = 14.5, 60, 20  # the marks: GiB, seconds and points
 ENOUGH = 40  # rows with answers from before and after, under which the points say nothing
@@ -155,13 +155,19 @@ def machine():
         raise Stop(f"the run needs {DISK} GB of disk in {PLACE} and {MEMORY} GiB of free memory. Restart the session")
 
 
+def rounds():
+    """Whether there is a frugl that can round a model while it downloads."""
+    return shutil.which("frugl") and "--weights" in subprocess.run(["frugl", "download", "--help"], capture_output=True, text=True).stdout
+
+
 def install():
-    """The newest release, or the commit above if that release cannot round a model while it downloads."""
-    sh(sys.executable, "-m", "pip", "install", "-q", "-U", "frugl", limit=300)
+    """The frugl that is there, else the newest release, or the commit above if neither can round a model while it downloads."""
+    if not rounds():
+        sh(sys.executable, "-m", "pip", "install", "-q", "-U", "frugl", limit=300)
     sh(sys.executable, "-m", "pip", "install", "-q", "tokenizers<1", limit=300)  # 1.0 has other names for all of it.
     if not shutil.which("nvcc"):
         sh(sys.executable, "-m", "pip", "install", "-q", "nvidia-cublas-cu12", limit=300)
-    if "--weights" not in subprocess.run(["frugl", "download", "--help"], capture_output=True, text=True).stdout:
+    if not rounds():
         os.environ["PATH"] = f"{PLACE}/cargo/bin:{os.environ['PATH']}"
         os.environ.update(CARGO_HOME=f"{PLACE}/cargo", RUSTUP_HOME=f"{PLACE}/rustup", CARGO_TARGET_DIR=f"{PLACE}/target")
         sh("bash", "-ec", f"""curl -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y -q --profile minimal --no-modify-path
