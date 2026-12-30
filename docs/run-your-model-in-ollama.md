@@ -110,6 +110,30 @@ frugl export my-ai --merge-lora --ollama -o my-ai.gguf
 Any other model runs with [`frugl serve`](use-your-llm-in-your-app.md). Your apps can call it in the
 same way.
 
+## Keep each skill in a file of 20 MB
+
+**What your `qwen3:0.6b` learned fits in 20 MB next to a model of 523 MB.** `llama-server` of
+[llama.cpp](https://github.com/ggml-org/llama.cpp) puts it on top of the file that Ollama has already, so the
+next skill takes 20 MB more:
+
+```
+frugl export cafe --gguf -o cafe-lora.gguf
+llama-server -m cafe/model.gguf --lora cafe-lora.gguf --port 8080
+```
+
+`cafe` is the folder that you trained. `cafe/model.gguf` is the model of your Ollama under a second name.
+Ask it from another terminal:
+
+```
+curl http://127.0.0.1:8080/v1/chat/completions -d '{
+  "messages": [{"role": "user", "content": "Which bus goes to Cafe Lumo?"}],
+  "chat_template_kwargs": {"enable_thinking": false}}'
+```
+
+It got 10 of 10 [new questions](cafe/README.md) about the cafe right. This also works for each
+[model that frugl trains from a GGUF file](guide.md#train-a-gguf-file-further). Did you train on the files of
+Hugging Face? Then name the GGUF file of the same model with `--base MODEL.gguf`.
+
 ## Compare the file with your adapter
 
 `frugl check my-ai.gguf --like my-adapter` compares a GGUF file with the LoRA adapter that you trained and
