@@ -1396,6 +1396,9 @@ impl Trainer {
                 plan.layout.place[b.index()] = wide.1.layout.of(w);
             }
             plan.layout.persistent_bytes = wide.1.layout.persistent_bytes;
+            if p.disk > 0 {
+                plan.layout.host_bytes = wide.1.layout.host_bytes;
+            }
             frugl_plan::verify(&p, &plan.layout).map_err(|e| format!("internal error: {}", e.0))?;
             if rows_end(&plan.layout) <= room {
                 live.push((n, (p, plan)));
