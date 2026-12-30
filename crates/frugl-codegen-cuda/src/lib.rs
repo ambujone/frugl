@@ -390,7 +390,7 @@ pub fn emit_sending(
         });
         let offsets: String = k.offsets.iter().map(|o| format!(", {o}L")).collect();
         format!(
-            "FRUGL_LAUNCH(m_, {f}, {}, {}, {}, (A_{offsets}));",
+            "FRUGL_RUN({f}, {}, {}, {}{offsets});",
             k.grid, k.block, k.phases
         )
     };
@@ -676,9 +676,16 @@ pub fn emit_sending(
     w.push_str(&host.source);
     w.push_str(&cache.tables);
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
+    // The host code needs only their names.
+    writeln!(w, "#if defined(FRUGL_CUDA_HOST)").unwrap();
+    for (f, ..) in &fns {
+        writeln!(w, "static struct frugl_cuda_fn {f} = {{\"{f}\", NULL}};").unwrap();
+    }
+    writeln!(w, "#else\n").unwrap();
     for (f, text, long) in &fns {
         writeln!(w, "{KERNEL}{long}{f}{text}").unwrap();
     }
+    writeln!(w, "#endif\n").unwrap();
 
     if ahead.is_some() {
         writeln!(

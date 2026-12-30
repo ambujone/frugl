@@ -175,8 +175,9 @@ static void atomicMax(unsigned *p, unsigned v)
 
 #if defined(FRUGL_CUDA_HOST)
 
-/* The kernels are in the other half. Here they only give the types of
- * their arguments, so what they call needs to compile and never runs. */
+/* The kernels are in the other half. Here those of this header only give the
+ * types of their arguments, so what they call needs to compile and never
+ * runs. */
 #define FRUGL_CUDA_KERNEL static inline
 #define FRUGL_CUDA_LONG
 #define FRUGL_SHARED static
@@ -193,6 +194,15 @@ static inline void atomicMax(unsigned *p, unsigned v)
         static void *k_;                                                                     \
         if (k_ || frugl_cuda_kernel(m, #f, &k_))                                             \
             frugl_cuda_launch(m, stream, k_, (decltype(&f))0, grid, block, FRUGL_ARGS args); \
+    } while (0)
+
+/* The line of a step that runs its kernel f on the arena, whose arguments are
+ * places in the arena. A step has thousands of these. As numbers in a table
+ * they take gcc a fraction of the time that calls with these arguments take. */
+#define FRUGL_RUN(f, grid, block, phases, ...)                                               \
+    do {                                                                                     \
+        static const long at_[] = {grid, block, __VA_ARGS__};                                \
+        frugl_cuda_run(m_, A_, &f, at_, sizeof at_ / sizeof *at_);                           \
     } while (0)
 
 #else
@@ -217,6 +227,11 @@ static inline void atomicMax(unsigned *p, unsigned v)
 /* Kernels and GEMMs run in order on the default stream. */
 #define FRUGL_LAUNCH(m, f, grid, block, phases, args) FRUGL_LAUNCH_ON(m, NULL, f, grid, block, args)
 
+#endif
+
+#if !defined(FRUGL_RUN)
+#define FRUGL_RUN(f, grid, block, phases, ...)                                               \
+    FRUGL_LAUNCH(m_, f, grid, block, phases, (A_, __VA_ARGS__))
 #endif
 
 /* Four f32 or u32 values next to each other in memory, which a GEMV
@@ -656,6 +671,31 @@ static int frugl_cuda_kernel(frugl_cuda_model *m, const char *name, void **k)
     if (e != 0)
         frugl_cuda_fail(m, "cannot load a kernel", cudaGetErrorString((cudaError_t)e));
     return e == 0;
+}
+
+/* A kernel of a step and what the driver calls it, once a step ran it. */
+struct frugl_cuda_fn {
+    const char *name;
+    void *k;
+};
+
+/* Runs the kernel f on the arena A. `at` holds its blocks, the threads of each
+ * and its other arguments, n numbers in all. */
+static void frugl_cuda_run(frugl_cuda_model *m, uint8_t *A, struct frugl_cuda_fn *f, const long *at,
+                           size_t n)
+{
+    void *args[n - 1];
+    size_t i;
+    int e;
+    if (m->err != FRUGL_OK || (!f->k && !frugl_cuda_kernel(m, f->name, &f->k)))
+        return;
+    args[0] = &A;
+    for (i = 2; i < n; i++)
+        args[i - 1] = (void *)&at[i];
+    e = frugl_cuda_gpu.launch(f->k, (unsigned)at[0], 1, 1, (unsigned)at[1], 1, 1, 0, NULL, args,
+                              NULL);
+    if (e != 0)
+        frugl_cuda_fail(m, "a kernel failed", cudaGetErrorString((cudaError_t)e));
 }
 
 #endif

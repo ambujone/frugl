@@ -346,7 +346,7 @@ fn a_kernel_with_long_blocks_says_so() {
                output c = %c\n";
     let files = files("long", src);
     let source = &files.iter().find(|f| f.0 == "long.cu").unwrap().1;
-    let (_, launch) = source.split_once("FRUGL_LAUNCH(m_, ").unwrap();
+    let (_, launch) = source.split_once("FRUGL_RUN(").unwrap();
     let mut launch = launch.split(", ");
     let (name, block) = (launch.next().unwrap(), launch.nth(1).unwrap());
     assert_eq!(block, "1024", "{source}");

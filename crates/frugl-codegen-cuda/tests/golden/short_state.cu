@@ -163,6 +163,8 @@ FRUGL_CUDA_KERNEL void frugl_0877e13f2dbdd397(uint8_t *A_, long o0, long o1, lon
     }
 }
 
+#endif
+
 float short_state_step_v(short_state_model *model, const void *const *inputs, const float *scalars)
 {
     uint8_t *H_ = (uint8_t *)model;
@@ -178,13 +180,13 @@ float short_state_step_v(short_state_model *model, const void *const *inputs, co
     frugl_cuda_upload(m_, 64, inputs[1], 1152);
     frugl_cuda_upload(m_, 4992, inputs[2], 144);
     /* k0: abs+neg f32[3,12] */
-    FRUGL_LAUNCH(m_, frugl_87c267240b9a8c8d, 1, 256, 1, (A_, 4992L, 5184L));
+    FRUGL_RUN(frugl_87c267240b9a8c8d, 1, 256, 1, 4992L, 5184L);
     /* k1: decay_solve f32[3,12,8] */
-    FRUGL_LAUNCH(m_, frugl_1993f5d2209ea0e1, 1, 64, 1, (A_, 5184L, 4672L, 64L, 1216L));
+    FRUGL_RUN(frugl_1993f5d2209ea0e1, 1, 64, 1, 5184L, 4672L, 64L, 1216L);
     /* k2: decay_mul f32[3,12,8] */
-    FRUGL_LAUNCH(m_, frugl_b2a64f7d13439168, 1, 64, 1, (A_, 5184L, 1216L, 4672L, 2368L));
+    FRUGL_RUN(frugl_b2a64f7d13439168, 1, 64, 1, 5184L, 1216L, 4672L, 2368L);
     /* k3: decay_solve f32[3,12,8] */
-    FRUGL_LAUNCH(m_, frugl_0877e13f2dbdd397, 1, 64, 1, (A_, 5228L, 4760L, 416L, 3872L));
+    FRUGL_RUN(frugl_0877e13f2dbdd397, 1, 64, 1, 5228L, 4760L, 416L, 3872L);
     return frugl_cuda_end(m_, H_, 0);
 }
 
