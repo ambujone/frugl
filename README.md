@@ -467,6 +467,8 @@ before](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md).</sub>
 - [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html): rub away the
   numbers of a tiny language model until it forgets that Earth is round, then make it
   believe a lie and rip that out
+- [Change one number in an AI](https://ambujone.github.io/frugl/one-number/): drag it and
+  2 + 2 is 6, then repair an AI that forgot how to carry
 - [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
   every test answer before and after training
 
