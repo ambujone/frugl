@@ -87,7 +87,8 @@ fn attention_in_rows_trains_with_the_same_bits() {
 /// A LoRA step of a small copy of a hybrid model of 2026 on 12,288 tokens fits a
 /// budget that only attention in pieces and values in host memory reach. It then
 /// learns as the step without a budget: each loss has the same bits in C and is
-/// within 1e-5 on CUDA, whose GEMMs of attention read f16.
+/// within 1e-5 on CUDA, whose GEMMs of attention read f16. It takes about 45
+/// seconds: only attention over more than about 5,800 tokens is cut into pieces.
 #[test]
 fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
     if !have_cc() {
