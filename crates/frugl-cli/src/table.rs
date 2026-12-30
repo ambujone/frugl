@@ -118,6 +118,14 @@ fn usual_name(n: &str) -> bool {
     (TEXTS.iter().chain(&LABELS)).any(|k| n.trim().eq_ignore_ascii_case(k))
 }
 
+/// What cuts the CSV `text` into cells and how many records are above the one
+/// with the names of its columns.
+pub fn cut(text: &str) -> Option<(char, usize)> {
+    let sep = separator(text)?;
+    let head: Vec<Record> = records(text, sep).take(LOOK).collect();
+    Some((sep, names_at(&head)))
+}
+
 /// Where the names of the columns are in the first lines `head`. A title or a
 /// line such as `Date: | 2026-01-01` may be above them.
 fn names_at(head: &[Record]) -> usize {

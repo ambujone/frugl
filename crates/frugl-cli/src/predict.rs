@@ -10,7 +10,7 @@ use crate::predicted::{predicted, prune};
 use crate::program::program_dir;
 use crate::right::{fields, label_tokens, meaning, reply_tokens};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, with_logits};
-use crate::{file_error, list, score, shell_arg};
+use crate::{file_error, list, score, shell_arg, table};
 use frugl_front::Module;
 use frugl_ir::{DType, Node, NodeId, Op, Output};
 use frugl_train::{
@@ -89,13 +89,33 @@ impl Texts {
         }
         let first = |sep| records(text, sep).next().map_or(0, |r| r.1.len());
         let named = datafile::separator(text);
-        let sep = named.unwrap_or_else(|| {
+        let mut sep = named.unwrap_or_else(|| {
             let more = |sep, s| if first(s) > first(sep) { s } else { sep };
             [';', '\t'].into_iter().fold(',', more)
         });
+        let known = |n: &str| TEXTS.iter().any(|t| n.trim().eq_ignore_ascii_case(t));
+        // The names may be below a title or have bars between them.
+        let texts = |cells: &[String]| {
+            let is = |n: &String| match column {
+                Some(column) => n.trim().eq_ignore_ascii_case(column),
+                None => known(n),
+            };
+            cells.iter().any(is)
+        };
+        let mut above = 0;
+        if !records(text, sep).next().is_some_and(|r| texts(&r.1))
+            && let Some((cut, at)) = table::cut(text)
+            && let Some((_, names, _)) = records(text, cut).nth(at)
+            && match at {
+                0 => first(cut) > first(sep) && (texts(&names) || table::like_names(&names)),
+                _ => texts(&names) && table::like_names(&names),
+            }
+        {
+            (sep, above) = (cut, at);
+        }
         // In a file with one column a comma is part of a text. No text has
         // this sign in it.
-        let alone = first(sep) == 1;
+        let alone = above == 0 && first(sep) == 1;
         let mut all = Vec::new();
         for (at, cells, quotes) in records(text, if alone { '\0' } else { sep }) {
             let line = *at.start();
@@ -113,12 +133,12 @@ impl Texts {
         if all.is_empty() {
             return Err(format!("{name} is empty"));
         }
+        let titles: Vec<(usize, Vec<String>)> = all.drain(..above).collect();
         // Several words are a text and no name.
-        let known = |n: &str| TEXTS.iter().any(|t| n.trim().eq_ignore_ascii_case(t));
         let is_text = |n: &str| !known(n) && n.split_whitespace().count() > 2;
-        let names = match alone && column.is_none() && is_text(&all[0].1[0]) {
-            true => vec!["text".to_string()],
-            false => all.remove(0).1,
+        let (at, names) = match alone && column.is_none() && is_text(&all[0].1[0]) {
+            true => (1, vec!["text".to_string()]),
+            false => all.remove(0),
         };
         if alone && column.is_none() && !known(&names[0]) {
             eprintln!(
@@ -139,7 +159,7 @@ impl Texts {
         }
         if let Some((line, cells)) = all.iter().find(|r| r.1.len() != names.len()) {
             return Err(format!(
-                "{name} line {line}: there are {} cells and the first line names {} columns. Put \
+                "{name} line {line}: there are {} cells and line {at} names {} columns. Put \
                  double quotes around a text that has {} in it",
                 cells.len(),
                 names.len(),
@@ -147,8 +167,9 @@ impl Texts {
             ));
         }
         let says = named.map_or(String::new(), |c| format!("sep={c}{end}"));
+        let titles: String = titles.iter().map(|t| row(&t.1, &[], sep, end)).collect();
         Ok(Texts {
-            head: format!("{says}{}", row(&names, added, sep, end)),
+            head: format!("{says}{titles}{}", row(&names, added, sep, end)),
             sep,
             end,
             rows: (all.into_iter())
@@ -713,6 +734,38 @@ mod tests {
                 "a.csv",
                 "sep=|\nid|text\n1|\"two\nlines\"\n",
                 "sep=|\nid|text|predicted\n1|\"two\nlines\"|x\n",
+            ),
+            (
+                "a.csv",
+                "id|text|to\n1|a, b|\n2|c|d\n",
+                "id|text|to|predicted\n1|a, b||x\n2|c|d|x\n",
+            ),
+            // A title is no text.
+            (
+                "a.csv",
+                "Mails of May\n\nid,text\n1,a\n2,\"b, c\"\n",
+                "Mails of May\nid,text,predicted\n1,a,x\n2,\"b, c\",x\n",
+            ),
+            (
+                "a.csv",
+                "Mails,,\nid,text,to\n1,a,\n2,c,d\n",
+                "Mails,,\nid,text,to,predicted\n1,a,,x\n2,c,d,x\n",
+            ),
+            (
+                "a.csv",
+                "text\nid, message, to\n1, b, c\n",
+                "text,predicted\n\"id, message, to\",x\n\"1, b, c\",x\n",
+            ),
+            // Nor is a text the names.
+            (
+                "a.csv",
+                "Mails\nQuestion, where is it?\nThanks, good\n",
+                "Mails,predicted\n\"Question, where is it?\",x\n\"Thanks, good\",x\n",
+            ),
+            (
+                "a.csv",
+                "Please help me | now\nI paid | nothing came\n",
+                "text,predicted\nPlease help me | now,x\nI paid | nothing came,x\n",
             ),
         ] {
             assert_eq!(out(name, text, None).as_deref(), Ok(want), "{text}");
