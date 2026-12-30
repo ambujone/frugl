@@ -469,6 +469,8 @@ before](https://github.com/ambujone/frugl/blob/main/CHANGELOG.md).</sub>
   believe a lie and rip that out
 - [Change one number in an AI](https://ambujone.github.io/frugl/one-number/): drag it and
   2 + 2 is 6, then repair an AI that forgot how to carry
+- [Spot the error in a real quantum computer](https://ambujone.github.io/frugl/quantum.html):
+  look at measurements of Google's chip, guess if the bit was flipped and play against an AI
 - [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
   every test answer before and after training
 
