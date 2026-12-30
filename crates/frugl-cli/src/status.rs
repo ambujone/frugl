@@ -163,7 +163,23 @@ impl Status {
 
     /// The status of the run that saves to `save`, if there was one.
     pub fn read(save: &Path) -> Option<Status> {
-        Status::parse(&std::fs::read(status_file(save)).ok()?)
+        let mut s = Status::parse(&std::fs::read(status_file(save)).ok()?)?;
+        if let Some(dir) = s.moved(save) {
+            s.dir = dir.display().to_string();
+        }
+        Some(s)
+    }
+
+    /// The directory of the run now, if somebody moved it or brought it here
+    /// from another computer.
+    fn moved(&self, save: &Path) -> Option<PathBuf> {
+        let file = Path::new(&self.file);
+        let file = file.strip_prefix(".").unwrap_or(file);
+        let now = std::path::absolute(save).ok()?;
+        let gone = !status_file(&Path::new(&self.dir).join(file)).exists();
+        (gone && now.ends_with(file))
+            .then(|| now.ancestors().nth(file.components().count()))?
+            .map(Path::to_path_buf)
     }
 
     /// Whether `save`, the file of this run, has a model of this run or of the
