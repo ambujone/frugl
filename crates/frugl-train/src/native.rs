@@ -1872,7 +1872,7 @@ impl Trainer {
         }
         let mut start = Start::from(params, seed, self.stored.len());
         for (i, &(k, ty, init)) in all.iter().enumerate() {
-            let mut f = m.fill(p, i, ty.elems())?;
+            let mut f = m.fill(p, i, ty.elems(), None)?;
             self.start_param(&mut start, k, ty, init, &mut f)?;
             f.finish()?;
         }
@@ -3365,7 +3365,7 @@ pub(crate) fn with_graph<R>(
     let mut m = Model::new(&lib, device, ONCE, &p, &arena, &names)?;
     for (i, (x, ty, _)) in persistents(&g).enumerate() {
         let Persistent::Param(k) = x else { break };
-        let mut to = m.fill(&p, i, ty.elems())?;
+        let mut to = m.fill(&p, i, ty.elems(), None)?;
         params
             .need(&g.params[k as usize].name, &ty.shape)?
             .store(&mut to)?;
@@ -5610,6 +5610,9 @@ struct Model<'a> {
     /// Moves a part of a tensor that the host wrote to the GPU, in a step that
     /// has `parts`.
     take: Option<TakeFn>,
+    /// Where each persistent tensor lies in the arena, from the first call of
+    /// [`Model::leaves`] on.
+    places: OnceCell<Vec<usize>>,
     /// Frees what this Metal model's GPU holds of the arena. The CUDA copy
     /// of an arena is the arena's to free.
     release: Option<ReleaseFn>,
@@ -5743,6 +5746,7 @@ impl<'a> Model<'a> {
                     Err(e) if waits => return Err(e),
                     take => take.ok(),
                 },
+                places: OnceCell::new(),
                 release: match device {
                     Device::Metal => Some(lib.sym(name, "release")?),
                     _ => None,
@@ -5992,15 +5996,21 @@ impl<'a> Model<'a> {
     /// Sets persistent tensor `i` of program `p`, stored as f32, bf16, f16,
     /// i8, q8 or q4, to `vals`, as [`Model::fill`] sets it.
     fn write(&mut self, p: &KernelProgram, i: usize, vals: &[f32]) -> Result<(), String> {
-        let mut f = self.fill(p, i, vals.len())?;
+        let mut f = self.fill(p, i, vals.len(), None)?;
         f.put(Piece::F32(vals));
         f.finish()
     }
 
     /// A [`Fill`] that sets persistent tensor `i` of program `p` to `n`
-    /// values. It fails unless the tensor has `n` values of a type it
-    /// stores.
-    fn fill(&mut self, p: &KernelProgram, i: usize, n: usize) -> Result<Fill<'_>, String> {
+    /// values, which go where `leaves` says. It fails unless the tensor has `n`
+    /// values of a type it stores.
+    fn fill(
+        &mut self,
+        p: &KernelProgram,
+        i: usize,
+        n: usize,
+        leaves: Option<Leaves>,
+    ) -> Result<Fill<'_>, String> {
         let b = p.buffer(p.persistent[i]);
         let known = matches!(
             b.dtype,
@@ -6012,14 +6022,25 @@ impl<'a> Model<'a> {
                 b.name, b.elems, b.dtype,
             ));
         }
+        let out = match &leaves {
+            // The caller writes all of it before the next step. `persistent`
+            // would copy back the parts that are on the GPU.
+            Some(l) => {
+                let to = self.arena.at(l.at as u64);
+                self.arena.check(to, self.persistent[i]);
+                // SAFETY: as in `persistent`.
+                unsafe { std::slice::from_raw_parts_mut(to.cast(), self.persistent[i]) }
+            }
+            None => self.persistent(i),
+        };
         Ok(Fill {
             name: b.name.clone(),
             dtype: b.dtype,
             elems: b.elems,
-            out: self.persistent(i),
+            out,
             at: 0,
             x: Vec::new(),
-            leaves: None,
+            leaves,
             left: [0; 2],
             failed: Ok(()),
         })
@@ -6032,7 +6053,13 @@ impl<'a> Model<'a> {
         if self.take.is_none() && self.arena.disk_at.is_none() {
             return None;
         }
-        let at = self.bytes(i).as_ptr() as usize - self.arena.ptr as usize;
+        // `bytes` copies back what is on the GPU, so it is asked only once,
+        // when a run starts to load and nothing is there.
+        let places = self.places.get_or_init(|| {
+            let place = |i| self.bytes(i).as_ptr() as usize - self.arena.ptr as usize;
+            (0..self.persistent.len()).map(place).collect()
+        });
+        let at = places[i];
         let to_gpu = match self.arena.disk_at {
             Some(disk) if at >= disk => None,
             _ => Some((self.take?, i as c_int)),
@@ -7352,6 +7379,25 @@ mod tests {
             f.put_all(&|r| Ok(x[r].to_vec())).unwrap();
             f.finish().unwrap();
             assert!(out == want, "{dtype} in parts");
+            // Each part has a `Fill` of its own, and the last comes first.
+            let mut out = vec![0; want.len()];
+            let half = n / 2 / QBLOCK * QBLOCK;
+            for part in [half..n, 0..half] {
+                let mut f = Fill {
+                    name: "w".into(),
+                    dtype,
+                    elems: n,
+                    out: &mut out,
+                    at: 0,
+                    x: Vec::new(),
+                    leaves: None,
+                    left: [0; 2],
+                    failed: Ok(()),
+                };
+                f.put_part(part, &|r| Ok(x[r].to_vec())).unwrap();
+                f.finish().unwrap();
+            }
+            assert!(out == want, "{dtype} in two parts");
             // Reading the tensor in pieces gives the same values too.
             let mut read = Vec::new();
             value_pieces(&want, dtype, |v| {

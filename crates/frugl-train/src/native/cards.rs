@@ -592,9 +592,7 @@ impl<'a> Native<'a> {
                 true => self.step.leaves(i),
                 false => None,
             };
-            let mut fill = self.step.fill(&c.step, i, n)?;
-            fill.leaves = leaves;
-            let to = vec![(0..n, fill)];
+            let to = vec![(0..n, self.step.fill(&c.step, i, n, leaves)?)];
             return Ok(Fills { at: 0, to });
         };
         let mut to = Vec::new();
@@ -604,7 +602,7 @@ impl<'a> Native<'a> {
         ];
         for (card, (m, p)) in cards.into_iter().enumerate() {
             if let Some(s) = second.spots[i].iter().find(|s| s.card == card) {
-                to.push((s.elems.clone(), m.fill(p, s.i, s.elems.len())?));
+                to.push((s.elems.clone(), m.fill(p, s.i, s.elems.len(), None)?));
             }
         }
         Ok(Fills { at: 0, to })

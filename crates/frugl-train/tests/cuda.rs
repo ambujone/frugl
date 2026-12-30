@@ -1597,9 +1597,64 @@ fn print_mappings(maps: &str) {
     eprintln!("MAPPING all rss {all} dirty {all_dirty}");
 }
 
+/// The files of a model in another folder, for a run that opens one at a time.
+#[cfg(target_os = "linux")]
+struct Elsewhere(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl frugl_train::Files for Elsewhere {
+    fn head(&self, name: &str) -> Result<(std::fs::File, u64), String> {
+        let file = self.bring(name)?;
+        let bytes = file.metadata().map_err(|e| e.to_string())?.len();
+        Ok((file, bytes))
+    }
+
+    fn bring(&self, name: &str) -> Result<std::fs::File, String> {
+        std::fs::File::open(self.0.join(name)).map_err(|e| e.to_string())
+    }
+
+    fn end(&self) {}
+}
+
+/// Splits the safetensors file `whole` into two files in `dir`, each with every
+/// other tensor, and writes their index to `index`.
+#[cfg(target_os = "linux")]
+fn split_in_two(whole: &std::path::Path, dir: &std::path::Path, index: &std::path::Path) {
+    let mut st = frugl_train::safetensors::SafeTensors::open(whole).unwrap();
+    // The characters of the text that the model learned.
+    let vocab = st.meta("frugl.vocab").map_or(String::new(), |v| {
+        format!(r#""__metadata__": {{"frugl.vocab": "{v}"}}"#)
+    });
+    let mut heads = [const { Vec::new() }; 2];
+    if !vocab.is_empty() {
+        heads.fill(vec![vocab]);
+    }
+    let (mut data, mut map) = ([const { Vec::new() }; 2], Vec::new());
+    for (i, t) in st.tensors.clone().iter().enumerate() {
+        let k = i % 2;
+        let from = data[k].len();
+        let values = st.read(t).unwrap();
+        data[k].extend(values.iter().flat_map(|v| v.to_le_bytes()));
+        let (name, shape, to) = (&t.name, &t.shape, data[k].len());
+        heads[k].push(format!(
+            r#""{name}": {{"dtype": "F32", "shape": {shape:?}, "data_offsets": [{from}, {to}]}}"#
+        ));
+        map.push(format!(r#""{name}": "{k}.safetensors""#));
+    }
+    for (k, (head, data)) in heads.iter().zip(data).enumerate() {
+        let head = format!("{{{}}}", head.join(", "));
+        let len = (head.len() as u64).to_le_bytes();
+        let file = [&len[..], head.as_bytes(), &data].concat();
+        std::fs::write(dir.join(format!("{k}.safetensors")), file).unwrap();
+    }
+    let map = format!(r#"{{"weight_map": {{{}}}}}"#, map.join(", "));
+    std::fs::write(index, map).unwrap();
+}
+
 /// The memory that the system cannot take back stays within `--host-memory`
 /// while a model loads from its file and in every step, and the losses are
-/// those of the step without the limit.
+/// those of the step without the limit. So it is for a model in two files that
+/// are read one after another, each with some layers of every weight.
 // Slow: builds and trains the same model with and without the limit.
 #[test]
 #[cfg(target_os = "linux")]
@@ -1631,62 +1686,70 @@ fn loading_and_steps_stay_within_the_host_memory() {
     in_memory.use_plan(&f, Target::Cuda);
     let env = in_memory.start_env::<f32>(RunOptions::new(0, 7)).unwrap();
     let params = in_memory.checkpoint(env, 0).unwrap().params;
-    let path = std::env::temp_dir().join(format!("frugl-host-{}.safetensors", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frugl-host-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    let path = dir.join("m.safetensors");
     in_memory.write_safetensors(&params, &path, false).unwrap();
     drop(params);
+    let index = dir.join("m.safetensors.index.json");
+    split_in_two(&path, &dir.join("parts"), &index);
 
     // `at` hears of each step and then, with `true`, that they are done.
-    let run = |t: &Trainer, at: &mut dyn FnMut(bool)| {
+    let run = |t: &Trainer, path: &std::path::Path, at: &mut dyn FnMut(bool)| {
         let c = t.build_native(&portable(), device(), || {}).unwrap();
-        let from = t.open_from(&path).unwrap();
+        let from = t.open_from(path).unwrap();
         let run = t.train_from(&c, from, RunOptions::new(4, 3), |_| at(false));
         at(true);
         run.unwrap().into_run()
     };
-    // The most while the model loads and the first step runs, and after that.
-    let mut most = [0, 0].map(|n: u64| (n, String::new()));
-    let (stepped, done) = (AtomicBool::new(false), AtomicBool::new(false));
-    let got = std::thread::scope(|s| {
-        let run = s.spawn(|| {
-            run(&t, &mut |all| match all {
-                true => done.store(true, SeqCst),
-                false => stepped.store(true, SeqCst),
-            })
-        });
-        while !run.is_finished() && !done.load(SeqCst) {
-            let part = stepped.load(SeqCst) as usize;
-            let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-            let now = needed(&maps, h.disk);
-            // After the last step the run copies its params back.
-            if !done.load(SeqCst) && now > most[part].0 {
-                most[part] = (now, maps);
+    let want = run(&in_memory, &path, &mut |_| {});
+    for from in [&path, &index] {
+        let in_parts = from == &index;
+        t.files = in_parts.then(|| Arc::new(Elsewhere(dir.join("parts"))) as _);
+        // The most while the model loads and the first step runs, and after that.
+        let mut most = [0, 0].map(|n: u64| (n, String::new()));
+        let (stepped, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let run = s.spawn(|| {
+                run(&t, from, &mut |all| match all {
+                    true => done.store(true, SeqCst),
+                    false => stepped.store(true, SeqCst),
+                })
+            });
+            while !run.is_finished() && !done.load(SeqCst) {
+                let part = stepped.load(SeqCst) as usize;
+                let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+                let now = needed(&maps, h.disk);
+                // After the last step the run copies its params back.
+                if !done.load(SeqCst) && now > most[part].0 {
+                    most[part] = (now, maps);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            run.join().unwrap()
+        });
+        assert_eq!(got.losses, want.losses, "in parts: {in_parts}");
+        assert_eq!(got.env.params, want.env.params, "in parts: {in_parts}");
+        for (when, (bytes, maps)) in ["loading", "a step"].iter().zip(&most) {
+            eprintln!("PEAK {when}: {bytes} bytes of the arena");
+            print_mappings(maps);
         }
-        run.join().unwrap()
-    });
-    let want = run(&in_memory, &mut |_| {});
-    std::fs::remove_file(&path).unwrap();
-    assert_eq!(got.losses, want.losses);
-    assert_eq!(got.env.params, want.env.params);
-    for (when, (bytes, maps)) in ["loading", "a step"].iter().zip(&most) {
-        eprintln!("PEAK {when}: {bytes} bytes of the arena");
-        print_mappings(maps);
-    }
-    let most = most.map(|m| m.0);
-    eprintln!(
-        "limit {limit}, loading {}, steps {} and {} of buffers",
-        most[0], most[1], h.staged
-    );
-    assert!(most[0] > 0, "the arena was not found");
-    // The buffers for what comes from the disk are made by the first step.
-    let steps = most[1] + h.staged;
-    for (when, most) in [("loading", most[0]), ("a step", steps)] {
-        assert!(
-            most <= limit * 11 / 10,
-            "{when} needs {most} bytes of {limit}"
+        let most = most.map(|m| m.0);
+        eprintln!(
+            "in parts: {in_parts}, limit {limit}, loading {}, steps {} and {} of buffers",
+            most[0], most[1], h.staged
         );
+        assert!(most[0] > 0, "the arena was not found");
+        // The buffers for what comes from the disk are made by the first step.
+        let steps = most[1] + h.staged;
+        for (when, most) in [("loading", most[0]), ("a step", steps)] {
+            assert!(
+                most <= limit * 11 / 10,
+                "{when} needs {most} bytes of {limit}, in parts: {in_parts}"
+            );
+        }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The caches of a text can need more than a step with weights in host
