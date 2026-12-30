@@ -111,7 +111,8 @@ mod tests {
         let args = args.map(String::from).to_vec();
         let shown = moved(args, Path::new("old"), Path::new("new"));
         let log = shell_arg(&Path::new("new").join("my run.jsonl").display().to_string());
-        assert_eq!(shown, format!(" --steps 5 --log {log} --test older/t"));
+        let test = shell_arg("older/t");
+        assert_eq!(shown, format!(" --steps 5 --log {log} --test {test}"));
         assert_eq!(moved(vec![], Path::new("old"), Path::new("new")), "");
     }
 
