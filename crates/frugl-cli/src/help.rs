@@ -735,6 +735,15 @@ options for serve:
                                always 1 with --backend interp). A request
                                that comes when no other runs runs alone,
                                as with 1. On the CPU the next one joins it
+  --disk SIZE                  the most that the files of long chats take on
+                               the disk (default: 20GiB, and never the last
+                               2 GiB that are free). A chat of 1000 tokens
+                               or more then goes on after a restart and is
+                               not read again. The files are in
+                               ~/.cache/frugl/chats and hold what you
+                               typed, and only your user can read them.
+                               With --disk none none is written. For the CPU
+                               with one request at a time
   --stop-with-stdin            stop when stdin closes, for a program that
                                starts frugl serve and must not leave it
                                behind
