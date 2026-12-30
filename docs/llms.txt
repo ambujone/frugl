@@ -74,6 +74,8 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Run and fine-tune Qwen and other mixtures of experts](https://ambujone.github.io/frugl/run-qwen.md): you get the command and the memory for each Qwen model
 - [Run and fine-tune Gemma, Llama, Nemotron and more](https://ambujone.github.io/frugl/run-gemma-llama-and-more.md): you get the command and the memory for each model
 - [Use your graphics card](https://ambujone.github.io/frugl/use-your-graphics-card.md): you train and chat on NVIDIA cards, on two computers, on a Mac or through Vulkan
+- [NVIDIA cards in detail](https://ambujone.github.io/frugl/nvidia-in-detail.md): what frugl keeps in 16 bits on the card, how it counts the memory and which option changes that
+- [Use your processor](https://ambujone.github.io/frugl/use-your-processor.md): threads, the matrix library and the times on a MacBook Air
 - [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
 - [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to PyTorch, llm.c, Unsloth and Ollama
 - [Qwen3-0.6B on a Tesla T4](https://ambujone.github.io/frugl/t4-2026-12-18.md): frugl, Ollama, llama.cpp and vLLM on one T4 with every win and loss

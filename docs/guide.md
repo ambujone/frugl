@@ -217,4 +217,6 @@ commands in the folder that [holds `examples`](install.md#get-the-examples).
 - <a id="two-computers"></a>[Two computers](use-your-graphics-card.md#two-computers)
 - <a id="vulkan"></a>[Vulkan](use-your-graphics-card.md#vulkan)
 - <a id="on-a-mac"></a>[On a Mac](use-your-graphics-card.md#on-a-mac)
-- <a id="against-ollama-on-a-mac"></a>[Against Ollama on a Mac](use-your-graphics-card.md#against-ollama-on-a-mac)
+- <a id="nvidia-cards-in-detail"></a>[NVIDIA cards in detail](nvidia-in-detail.md#nvidia-cards-in-detail)
+- <a id="use-your-processor"></a>[Use your processor](use-your-processor.md#use-your-processor)
+- <a id="against-ollama-on-a-mac"></a>[Against Ollama on a Mac](benchmarks.md#against-ollama-on-a-mac)

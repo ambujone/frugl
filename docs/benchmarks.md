@@ -12,7 +12,7 @@ Measured on a fanless MacBook Air (M4, 16 GB). A Mac with fans or a bigger
 M-series chip should be faster. A step of the 3.2M-param GPT
 (`bench/gpt_3m.frugl`, batch 16x64) takes 56 ms on one thread and 31 on four.
 The 27k-param tiny model takes 0.47 ms/step. Peak memory (max RSS) at 3.2M params is 231 MB. The
-[guide](use-your-graphics-card.md#on-a-mac) has the method and the commands.
+page on [your processor](use-your-processor.md#the-times-on-a-macbook-air) has the method and the commands.
 
 On the same Mac's GPU (`--backend metal`) a GPT-2 124M step at batch
 4x64 takes 178 ms with frugl's default tiled GEMM kernel and 137 ms
@@ -52,7 +52,7 @@ A GPT-2 124M step at batch 4x64 on a Tesla T4 (`--backend cuda`):
 | llm.c, fp32 | 81.3 | 2,263 MiB |
 
 This is an older run. Both took turns in it. llm.c was a little faster and frugl's
-peak GPU memory was 7% lower ([guide](use-your-graphics-card.md#cuda)).
+peak GPU memory was 7% lower ([the method](nvidia-in-detail.md#how-fast-it-trains-gpt-2-in-32-bits)).
 
 ## LoRA on a Tesla T4
 
@@ -87,8 +87,7 @@ in about 16, 8 and 4 bits:
 
 frugl and Ollama took turns in the same runs with the same prompt and
 replies of the same length. The M4 rows read a prompt of 588 tokens at a
-context of 4096. The guide has their full table in
-[Against Ollama on a Mac](use-your-graphics-card.md#against-ollama-on-a-mac).
+context of 4096. Their full table is in [Against Ollama on a Mac](#against-ollama-on-a-mac).
 
 The T4 rows are from 2026-12-18 with Ollama 0.40.23 at temperature 0 and
 thinking off. Both tools read the same Q4_0 and Q8_0 files. In the bf16
@@ -105,6 +104,34 @@ SmolLM2-135M generated 539 tokens per second with q4 on the same kind of
 Mac. mlx-lm generated 565 in the same rounds. The
 [guide](commands.md#commands) has that test.
 
+## Against Ollama on a Mac
+
+`frugl serve` and Ollama 0.40.21 took turns on a fanless M4 MacBook Air on AC power, with SmolLM2-135M-Instruct at a
+context of 4096. Each reply was 256 greedy tokens and each number is a median of 5 warm runs. The prompt had 47 tokens
+(short) or 588 (long):
+
+| SmolLM2-135M on an M4 | frugl | Ollama |
+|---|---|---|
+| q4 against Q4_0, tokens per second, short / long | 513 / 455 | 344 / 408 |
+| q8 against Q8_0, tokens per second, short / long | 243 / 358 | 187 / 305 |
+| bf16 against F16, tokens per second, short / long | 275 / 253 | 233 / 216 |
+| q4, first token, short / long | 0.055 s / 0.186 s | 0.038 s / 0.099 s |
+| q4, peak memory | 378 MB | 337 MB |
+
+frugl generates faster in every format. Ollama gives the first token sooner and uses less memory. The first token row is
+from a later run of the same setup. Both engines varied a lot in the q8 rows of the short prompt.
+
+With Qwen3-1.7B the two did this:
+
+| Qwen3-1.7B on an M4 | frugl | Ollama |
+|---|---|---|
+| q4, tokens per second after 51 tokens, frugl 0.5.4 | 73.9 | 66.3 for Q4_K_M, 73.3 for Q4_0 |
+| q8, tokens per second | 45.3 | 48.4 |
+| q4, first token after 51 tokens, a later run | 0.17 s | 0.10 s for Q4_0 |
+| q4, first token after 595 tokens, a later run | 0.93 s | 0.63 s for Q4_0 |
+
+In the run with frugl 0.5.4 its first token came 3.6 to 10 times later.
+
 ## When to use something else
 
 - **Unsloth** is faster on NVIDIA GPUs and supports many more models. In our last test
@@ -113,7 +140,7 @@ Mac. mlx-lm generated 565 in the same rounds. The
 - **PyTorch** is faster at small models on an NVIDIA GPU. On a Tesla T4 a step of a
   3.2M-param GPT took it 3.1 ms against 5.1 ms for frugl with `--matmul f16`. For
   GPT-2 124M frugl took 36.85 ms and PyTorch 41.3 ms. The
-  [guide](use-your-graphics-card.md#cuda) has the method.
+  [page on NVIDIA cards](nvidia-in-detail.md#train-all-weights-faster) has the method.
 - **Ollama, llama.cpp or LM Studio** are for running many different models that you
   do not want to change.
 - **MLX and mlx-lm** suit Python work on a Mac.

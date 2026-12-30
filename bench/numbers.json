@@ -53,10 +53,10 @@
       "3.2M-param GPT took it {gpt3m_torch} ms against {gpt3m} ms for frugl",
       "GPT-2 124M frugl took {gpt2} ms and PyTorch {gpt2_torch} ms"
     ],
-    "docs/use-your-graphics-card.md": [
-      "at batch 4x64 took {gpt2} ms against {gpt2_f32} in f32 and {gpt2_torch} with PyTorch 2.16",
-      "The GPU peaked at {gpt2_memory} MiB against {gpt2_f32_memory} in f32 and {gpt2_torch_memory} with PyTorch",
-      "at batch 16x64 took {gpt3m} ms against {gpt3m_f32} in f32 and {gpt3m_torch} with PyTorch"
+    "docs/nvidia-in-detail.md": [
+      "| GPT-2 124M, batch 4x64 | {gpt2_f32} ms | **{gpt2} ms** | {gpt2_torch} ms |",
+      "| its peak GPU memory | {gpt2_f32_memory} MiB | {gpt2_memory} MiB | {gpt2_torch_memory} MiB |",
+      "| GPT with 3.2M params, batch 16x64 | {gpt3m_f32} ms | {gpt3m} ms | {gpt3m_torch} ms |"
     ]
   }
 },
@@ -97,7 +97,7 @@
       "| llm.c, fp32 | {llmc} | {llmc_memory} MiB |",
       "peak GPU memory was {frugl_memory<llmc_memory}% lower"
     ],
-    "docs/use-your-graphics-card.md": [
+    "docs/nvidia-in-detail.md": [
       "| frugl, CUDA backend, fp32 | {frugl} | {frugl_memory} MiB |",
       "| llm.c `train_gpt2_fp32.cu`, fp32 | {llmc} | {llmc_memory} MiB |"
     ]
@@ -180,9 +180,7 @@
     "docs/benchmarks.md": [
       "| SmolLM2-135M, q4, M4 MacBook Air | {q4} | {ollama_q4} |",
       "| SmolLM2-135M, q8, M4 MacBook Air | {q8} | {ollama_q8} |",
-      "| SmolLM2-135M, bf16, M4 MacBook Air | {bf16} | {ollama_f16} |"
-    ],
-    "docs/use-your-graphics-card.md": [
+      "| SmolLM2-135M, bf16, M4 MacBook Air | {bf16} | {ollama_f16} |",
       "| q4 against Q4_0, tokens per second, short / long | {q4_short} / {q4} | {ollama_q4_short} / {ollama_q4} |",
       "| q8 against Q8_0, tokens per second, short / long | {q8_short} / {q8} | {ollama_q8_short} / {ollama_q8} |",
       "| bf16 against F16, tokens per second, short / long | {bf16_short} / {bf16} | {ollama_f16_short} / {ollama_f16} |",
@@ -238,7 +236,7 @@
   },
   "pages": {
     "docs/benchmarks.md": ["in q8 ({ollama_q8} against {q8})", "Llama 3.2 1B in q4 ({ollama_llama_q4} against {llama_q4})"],
-    "docs/use-your-graphics-card.md": [
+    "docs/nvidia-in-detail.md": [
       "wrote {q4} tokens per second with q4 weights, {q8} with q8 and {bf16} with bf16 on a Tesla T4"
     ]
   }
@@ -270,7 +268,7 @@
     "docs/quick-start.md": [
       "The {tiny} ms per step in the [benchmarks]"
     ],
-    "docs/use-your-graphics-card.md": [
+    "docs/use-your-processor.md": [
       "| GPT, 3.2M params, batch 16x64 | {3m} ms/step, {3m_memory} MB |",
       "| tiny GPT, 27k params, batch 8x16 | {tiny} ms/step, {tiny_memory} MB |",
       "3.2M-param GPT takes {3m_4} ms/step"
