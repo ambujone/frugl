@@ -397,14 +397,7 @@ fn forward_model(
         )),
         None => {
             let chunk = chunk.unwrap_or_else(|| prefill_chunk(t));
-            let make = || Kv::new(&fwd, logits, chunk, cache);
-            // It nests as deep as the model has layers. A page has no threads.
-            std::thread::scope(|s| {
-                let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
-                thread
-                    .spawn_scoped(s, make)
-                    .map_or_else(|_| make(), native::joined)
-            })
+            deep_kv(&fwd, logits, chunk, cache)
         }
     };
     if let (Some(_), Err(e)) = (pictures::channels(&fwd), &kv) {
@@ -413,6 +406,18 @@ fn forward_model(
         ));
     }
     Ok((fwd, classes, kv))
+}
+
+/// [`Kv::new`] on a deep stack, as it nests as deep as the model has layers.
+fn deep_kv(fwd: &Graph, logits: NodeId, chunk: usize, cache: DType) -> Result<Kv, String> {
+    let make = || Kv::new(fwd, logits, chunk, cache);
+    // A page has no threads.
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new().stack_size(frugl_front::STACK);
+        thread
+            .spawn_scoped(s, make)
+            .map_or_else(|_| make(), native::joined)
+    })
 }
 
 /// The logits that a loss reads to guess each token of the batch in its own
@@ -1654,7 +1659,7 @@ impl Trainer {
             && target.cuda()
             && let (Ok(kv), Some(logits)) = (&self.kv, self.fwd.output(LOGITS))
         {
-            self.kv = Ok(Kv::new(&self.fwd, logits, kv.chunk, DType::F16)?);
+            self.kv = Ok(deep_kv(&self.fwd, logits, kv.chunk, DType::F16)?);
         }
         Ok(())
     }
