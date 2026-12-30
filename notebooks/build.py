@@ -340,11 +340,11 @@ print(ask([test[0]["messages"][0], {"role": "user", "content": chat}]))
 
 
 # One full run of each notebook: right before the training, right after it, whole minutes, minutes of the training and where.
-KAGGLE = "on a free T4 at Kaggle with frugl 0.5.15"
+KAGGLE_16 = "on a free T4 at Kaggle with frugl 0.5.16"
 COLAB = "on free Colab with frugl 0.5.7"
 RUNS = {
-    "receipt": (2, 154, 8, 4, KAGGLE),
-    "support": (42, 274, 24, 17, COLAB),
+    "receipt": (2, 138, 6, 3, KAGGLE_16),
+    "support": (43, 284, 7, 4, KAGGLE_16),
     "assistant": (17, 239, 21, 18, COLAB),
 }
 
