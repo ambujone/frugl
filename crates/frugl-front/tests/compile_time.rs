@@ -2,32 +2,12 @@
 //! `and`, `or` and `not` and `if` on a condition. Each new form must lower to
 //! the graph of a program that writes the same thing without it.
 
+#[path = "common/graphs.rs"]
+mod graphs;
+
 use frugl_front::{compile, compile_fn, line_col, render_all};
 
-/// The forward graph of function `f` in `src`, as text without source
-/// spans, so that two programs that build the same graph print the same.
-fn graph(src: &str) -> String {
-    let f = compile_fn(src, "f").unwrap_or_else(|e| panic!("{}", render_all(&e, "t.frugl", src)));
-    let text = frugl_ir::text::print(&f.graph);
-    let mut out = String::new();
-    let mut rest = text.as_str();
-    while let Some(at) = rest.find(", span=") {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        rest = &rest[rest.find(')').unwrap()..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Asserts that `a` and `b` build the same graph.
-fn same(a: &str, b: &str) {
-    assert_eq!(
-        graph(a),
-        graph(b),
-        "\n{a}\nand\n{b}\nbuild different graphs"
-    );
-}
+use graphs::{graph, same};
 
 /// The value of the compile-time integer `e`.
 fn value(e: &str) -> usize {
