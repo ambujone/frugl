@@ -68,6 +68,27 @@ computer. frugl does it by itself when no other plan fits your budget. The model
 <pre tabindex="0"><code>frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB</code></pre>
 <p>You need no graphics card to print a plan with <code>frugl plan</code>. Waiting changes no result.
 <a href="memory-planning.html">Plan the memory before you train</a> explains budgets.</p>
+<h2 id="teach-a-30b-model-on-one-free-gpu">Teach a 30B model on one free GPU</h2>
+<p><strong>Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.</strong> You get an
+adapter of 27 MB and a score on tools that the model never saw. Open a <a href="https://www.kaggle.com/code">Kaggle</a> notebook, turn on
+the internet, pick the accelerator GPU T4 x2 and run this in a cell:</p>
+<pre tabindex="0"><code>!curl -sSfLO https://raw.githubusercontent.com/ambujone/frugl/main/examples/nemotron/one_t4.py
+!python3 -u one_t4.py</code></pre>
+<p>The script takes one of the two GPUs, installs frugl, downloads the model in 4 bits and trains a LoRA on 345 requests. Then
+<code>/kaggle/working</code> holds the adapter <code>lora.safetensors</code>, the score in <code>results.txt</code> and every answer in <code>answers.jsonl</code>.
+It takes a little over an hour with the download and the answers and ends itself after at most 135 minutes.</p>
+<p>One run on a Tesla T4 on 30 December 2026:</p>
+<div class="table"><table>
+<thead><tr><th></th><th></th></tr></thead>
+<tbody>
+<tr><td>300 steps of 1,024 tokens</td><td>29 minutes</td></tr>
+<tr><td>Most of the GPU in use while it trained</td><td>12.8 GiB</td></tr>
+<tr><td>Weights that waited in the computer's memory of 30 GiB</td><td>7.7 GiB</td></tr>
+<tr><td>Right tool calls with tools that it never saw, after the training</td><td>45 of 60</td></tr>
+<tr><td>The same before the training, with the format written in the prompt</td><td>36 of 60</td></tr>
+</tbody></table></div>
+<p>To teach it your own task change <code>ROWS</code> and <code>data</code> in <a href="https://github.com/ambujone/frugl/blob/main/examples/nemotron/one_t4.py">the script</a>.
+<a href="run-gemma-llama-and-more.html#nemotron-3-and-cascade-3">Nemotron 3 and Cascade 3</a> has the commands for your own computer.</p>
 <h2 id="frozen-weights-in-host-memory">Frozen weights in host memory</h2>
 <p>A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 5.96 GiB with q4 weights and <code>--budget 6GiB</code>:</p>
 <pre tabindex="0"><code>frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl

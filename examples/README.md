@@ -214,9 +214,9 @@ one.
   and 13.45 GiB of the GPU. `python3 -u examples/qwen4/one_t4.py`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/run-qwen.md#qwen4-35b-a3b))
 - [nemotron](nemotron/one_t4.py): NVIDIA's coding model Nemotron-Labs-Cascade-3-30B-A3B learns your
-  tool call format, with LoRA and 4-bit weights on one T4 of a free Kaggle machine. A step of 1,024
-  tokens plans 12.70 GiB. `python3 -u examples/nemotron/one_t4.py`
-  ([guide](https://github.com/ambujone/frugl/blob/main/docs/run-gemma-llama-and-more.md#nemotron-3-and-cascade-3))
+  tool call format, with LoRA and 4-bit weights on one T4 of a free Kaggle machine. 300 steps of 1,024
+  tokens take 29 minutes and 12.8 GiB of the GPU. `python3 -u examples/nemotron/one_t4.py`
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/more-than-your-card-holds.md#teach-a-30b-model-on-one-free-gpu))
 - [dpo](dpo/dpo.frugl): it learns from pairs of a better and a worse reply.
   `frugl train examples/dpo/dpo.frugl --tokenizer examples/dpo/tokenizer.json --save dpo.ck`
   ([guide](https://github.com/ambujone/frugl/blob/main/docs/preferences.md#training-on-preferences-dpo))
