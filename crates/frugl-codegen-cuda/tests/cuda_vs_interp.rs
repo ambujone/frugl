@@ -1744,6 +1744,35 @@ fn masked_attention_learns_where_a_matmul_adds_to_it() {
     }
 }
 
+/// Weights that one softmax gives to two values stay whole, as the
+/// gradients of both values read them.
+#[test]
+fn masked_weights_read_twice_stay_dense() {
+    let src = prompt::masked(128, 24, 16)
+        .replace(
+            "input x:",
+            "param u: f32[2,2,128,16] = normal(0.2)\ninput x:",
+        )
+        .replace(
+            "%o = add(%o0, %o1)",
+            "%u = param(u) : f32[2,2,128,16]\n%e = matmul(%p0, %u) : f32[2,2,128,16]\n\
+             %o2 = add(%o0, %e) : f32[2,2,128,16]\n%o = add(%o2, %o1)",
+        );
+    let g = text::parse(&src).unwrap();
+    g.validate().unwrap();
+    let step = build_step(&g, "loss", Optimizer::Sgd).unwrap();
+    let (p, _, plan) = prepare(&step.graph, Target::CudaF16 { least: 0 }).unwrap();
+    let case = Case {
+        name: "masked_twice",
+        src: "",
+        steps: 1,
+        seed: 23,
+        int_bounds: &[("tile", 2), ("id", 9)],
+        scalars: &[("lr", 1.0)],
+    };
+    check_program(case, &step.graph, &p, &plan.layout, 1e-3, Widen::F16From(0));
+}
+
 /// The same with a second mask of its own for each row, as sparse attention
 /// has it. The heads of 256 channels run in two parts of 128.
 #[test]
