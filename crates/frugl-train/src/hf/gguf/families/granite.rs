@@ -45,7 +45,7 @@ pub(super) fn read(h: &Head) -> Result<Family, String> {
     for (field, key) in SCALES.into_iter().filter(|s| f.has(s.1)) {
         c.push((field, f.number(key)?.to_string()));
     }
-    as_llama(object(&c), "GraniteForCausalLM")
+    as_llama(&f, object(&c), "GraniteForCausalLM")
 }
 
 #[cfg(test)]

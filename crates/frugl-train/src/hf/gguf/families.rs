@@ -151,7 +151,8 @@ fn of_config(text: String) -> Result<Family, String> {
 
 /// The family of the model `class` with the config `config`, whose tensors are
 /// those of a Llama of these sizes, with the same rows.
-fn as_llama(config: String, class: &str) -> Result<Family, String> {
+fn as_llama(f: &Fields, config: String, class: &str) -> Result<Family, String> {
+    f.rows_of_heads()?;
     let wants = of_config(config.replace(class, "LlamaForCausalLM"))?.wants;
     Ok(Family { config, wants })
 }
@@ -380,6 +381,23 @@ impl<'a> Fields<'a> {
                 Ok(self.n("embedding_length")? / heads)
             }
         }
+    }
+
+    /// Fails unless the queries and keys of each layer have the rows that the
+    /// metadata gives them. For a check before memory for their order is taken.
+    fn rows_of_heads(&self) -> Result<(), String> {
+        let all: Vec<usize> = (0..self.layers()? as usize).collect();
+        let hidden = self.size(&[self.n("embedding_length")?])?;
+        for (name, key) in [
+            ("attn_q", "attention.head_count"),
+            ("attn_k", "attention.head_count_kv"),
+        ] {
+            let rows = self.size(&[self.same_in(key, &all)?, self.head()?])?;
+            for l in &all {
+                fits(self.h, &format!("blk.{l}.{name}.weight"), &[rows, hidden])?;
+            }
+        }
+        Ok(())
     }
 
     /// Fails if RoPE turns only a part of each head. With sections it does, and
