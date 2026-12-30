@@ -20,7 +20,7 @@ need [frugl](install.md#install) and nothing else.
 | [ZAYA1.5 8B](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion) | 2026-12-09 | 19.0 GB | 6.17 GiB | 6.99 GiB | 8 GB | 6.5GiB |
 | [Nanbeige 4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B) | 2026-12-08 | 8.3 GB | 4.45 GiB | 10.50 GiB | 12 GB | 10GiB |
 | [Sico-GUI 0.8B](https://huggingface.co/microsoft/Sico-GUI-0.8B) | 2026-12-04 | 1.7 GB | 668.08 MiB | 5.93 GiB | 8 GB | 6.5GiB |
-| [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 113.6 GB | 18.92 GiB | 6.96 GiB | 8 GB | 6.5GiB |
+| [Qwen4 35B](https://huggingface.co/Qwen/Qwen4-35B-A3B) | 2026-12-03 | 113.6 GB | 18.92 GiB | 6.99 GiB | 8 GB | 6.5GiB |
 
 LoRA teaches a model your work with a small add-on and leaves the model as it is.
 

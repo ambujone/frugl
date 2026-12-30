@@ -1,7 +1,7 @@
 # Put a model that learns into a web page
 
 Your page gets a model that learns from its user in the browser.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## A model that learns in your web page
 

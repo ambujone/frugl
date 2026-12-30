@@ -1,7 +1,7 @@
 # Take your model to Ollama, llama.cpp or PyTorch
 
 You write your model as a file that other tools load.
-Run the commands in the folder that [holds `examples`](install.md#install).
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 ## Use your model in Ollama
 
@@ -120,12 +120,12 @@ detail:
 For a program that you want to change yourself write it alone:
 
 ```
-frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-ai/chat.frugl
-frugl plan my-ai/chat.frugl
+frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-qwen/chat.frugl
+frugl plan my-qwen/chat.frugl
 ```
 
 `frugl plan` says how much memory the training takes before anything runs. Put your `train.jsonl` and
-`val.jsonl` into `my-ai`, one conversation in each line:
+`val.jsonl` into `my-qwen`, one conversation in each line:
 
 ```
 {"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "On its way!"}]}
@@ -134,15 +134,15 @@ frugl plan my-ai/chat.frugl
 Then train and talk to it. The last command writes the trained model for Ollama:
 
 ```
-frugl train my-ai/chat.frugl --tokenizer my-ai/tokenizer.json --save my-ai/chat.ck
-frugl chat my-ai/chat.frugl --load my-ai/chat.ck --tokenizer my-ai/tokenizer.json
-frugl export my-ai/chat.frugl --load my-ai/chat.ck --merge-lora --ollama --weights q8 -o my-ai.gguf
+frugl train my-qwen/chat.frugl --tokenizer my-qwen/tokenizer.json --save my-qwen/chat.ck
+frugl chat my-qwen/chat.frugl --load my-qwen/chat.ck --tokenizer my-qwen/tokenizer.json
+frugl export my-qwen/chat.frugl --load my-qwen/chat.ck --merge-lora --ollama --weights q8 -o my-qwen.gguf
 ```
 
 A GGUF file that you downloaded works the same way:
 
 ```
-frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-ai/chat.frugl
+frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-qwen/chat.frugl
 ```
 
 - **Trained and compared with llama.cpp:** qwen3:0.6b, qwen3.5:0.8b, qwen2.5:0.5b, llama3.2:1b,
