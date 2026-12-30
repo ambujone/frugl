@@ -27,43 +27,52 @@ frugl plan exp.fgir | grep kernels
 A kernel is a piece of work with its own loops. A buffer is a place in memory. Two steps became one
 kernel, with buffers for `x`, `y` and `z` alone.
 
-## Two loops
+## Word for word
 
-A compiler turns a formula into loops. Taken word for word, this one needs two. The first multiplies
-and stores each product `v`. The second reads `v` back. You get them if you ask for `v` too:
+A compiler turns a formula into loops. Taken word for word, this one stores each product `v` and
+reads it back for the exponential. You get that if you ask for `v` too:
 
 ```
 { cat exp.fgir; echo 'output v = %v'; } > both.fgir
-frugl build both.fgir -o two-loops
-grep -A10 '_loops(const float \*restrict' two-loops/both.c
+frugl plan both.fgir | grep kernels
+```
+
+```
+2 kernels, 4 buffers
+```
+
+```
+frugl build both.fgir -o word-for-word
+grep -A19 'void k0_loops' word-for-word/both.c
 ```
 
 ```c
-FRUGL_KERNEL void k0_loops(const float *restrict b0, const float *restrict b1, float *restrict b2)
+FRUGL_KERNEL void k0_loops(uint8_t *g0, const float *restrict b1, float *restrict b2)
 {
+    const float *b0 = (const float *)g0;
+    float *b3 = (float *)g0;
     for (ptrdiff_t i0 = 0; i0 < 2; i0++) {
         for (ptrdiff_t i1 = 0; i1 < 3; i1++) {
-            float r0 = b0[i0 * 3 + i1];
-            float r1 = b1[i0 * 3 + i1];
-            float r2 = r0 * r1;
-            b2[i0 * 3 + i1] = r2;
-        }
-    }
-}
---
-FRUGL_KERNEL void k1_loops(const float *restrict b0, float *restrict b1)
-{
-    for (ptrdiff_t i0 = 0; i0 < 2; i0++) {
-        for (ptrdiff_t i1 = 0; i1 < 3; i1++) {
-            float r0 = b0[i0 * 3 + i1];
-            float r1 = frugl_expf(r0);
-            b1[i0 * 3 + i1] = r1;
+            {
+                float r0 = b0[i0 * 3 + i1];
+                float r1 = b1[i0 * 3 + i1];
+                float r2 = r0 * r1;
+                b2[i0 * 3 + i1] = r2;
+            }
+            {
+                float r3 = b2[i0 * 3 + i1];
+                float r4 = frugl_expf(r3);
+                b3[i0 * 3 + i1] = r4;
+            }
         }
     }
 }
 ```
 
-## One loop
+`b2` holds `v`. The first inner block writes each product there and the second reads it again. frugl
+put both kernels under one pair of `for` and gave `z` the memory of `x`, which nothing reads later.
+
+## Joined
 
 ```
 frugl build exp.fgir -o one-loop
