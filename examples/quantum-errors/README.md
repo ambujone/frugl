@@ -7,11 +7,17 @@ smaller code needs no network. There frugl learns the error rates of the chip: 2
 ![One run of the chip: a light for each sensor that saw something change, round after round](../../docs/quantum.jpg)
 
 ```sh
+brew install ambujone/tap/frugl
+git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
 pip install numpy safetensors
-python3 examples/quantum-errors/quantum.py fetch      # Google's measurements, 300 MB
+python3 examples/quantum-errors/quantum.py fetch      # Google's measurements, 315 MB
 python3 examples/quantum-errors/quantum.py train 3    # the smaller code, on a CPU
 python3 examples/quantum-errors/quantum.py score 3    # against four other decoders
 ```
+
+`train 3` runs eight trainings. The first took 48 seconds on a MacBook Air, with its answers for the test.
+
+No Homebrew? [Install frugl](../../docs/guide.md#install) on Linux or Windows.
 
 [Guess against it in your browser](https://ambujone.github.io/frugl/quantum.html): the lights are real
 measurements.
@@ -40,7 +46,8 @@ difference to matching is 1.11 to 1.15 points and 1.42 to 1.51 points. On the la
 level with Google's tensor network. The answers of the other four came with the data.
 
 For the smaller code [dMLE](https://arxiv.org/abs/2602.19722) learned the error rates from the same data
-before and decodes exactly too. It reports 2.904% with an unweighted fit, where frugl gives 2.892%.
+before and decodes exactly too. It reports 2.904% with an unweighted fit, where frugl gives 2.892% on its test
+half. The two are level.
 
 ## Train the larger code
 
