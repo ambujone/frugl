@@ -1,7 +1,7 @@
 //! Fitting a training step into a memory budget.
 
 use crate::bound::Bound;
-use crate::cut::{Tier, choose_apart, stops};
+use crate::cut::{Cuts, Tier, stops, tiers};
 use crate::host::{self, Hosted};
 use crate::inline::inline;
 use crate::live::aligned;
@@ -21,8 +21,8 @@ use frugl_sched::{
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 /// What a step recomputes, by group of forward nodes: each unrolled layer
 /// and `None` for the nodes outside the layers.
@@ -726,10 +726,11 @@ pub fn fit_like(g: &Graph, like: &Fit) -> Result<Fit, FitError> {
             stops
         }
     };
-    let mut marks = choose_apart(g, |l| r.tier(theirs(l)), &apart);
+    let tiers = tiers(g, |l| r.tier(theirs(l)));
+    let mut marks = Cuts::of(g).choose(&tiers, &apart);
     for (i, m) in marks.iter_mut().enumerate() {
         let layer = theirs(g.nodes[i].origin.layer);
-        *m |= match r.tier(layer) {
+        *m |= match tiers[i] {
             Tier::Keep => inline[i],
             Tier::Cheap => scores[i] && r.scores.contains(&layer),
             Tier::Worth(_) | Tier::All => false,
@@ -839,6 +840,9 @@ pub struct Planner<'a> {
     /// The step in pieces (see [`pieces`]) with its `inline`, if its logits
     /// can be cut.
     cut: Option<(Graph, Pieces, Vec<bool>)>,
+    /// The cuts of the step and of the step in pieces, once a search needed
+    /// them.
+    cuts: Arc<[OnceLock<Cuts>; 2]>,
     /// The recomputations of the step still to try, in order, those of the
     /// step in pieces, for each those that compute scores twice and those
     /// that recompute what is worth it at a price.
@@ -974,6 +978,7 @@ impl<'a> Planner<'a> {
                 Vec::new().into_iter(),
             ],
             cut,
+            cuts: Arc::default(),
             g,
             target,
             outside: None,
@@ -1535,11 +1540,13 @@ impl<'a> Planner<'a> {
         for (stop, n) in stops.iter_mut().zip(&g.nodes) {
             *stop &= c.apart.contains(&n.origin.layer);
         }
-        let mut marks = choose_apart(g, |grp| c.tier(grp), &stops);
+        let tiers = tiers(g, |grp| c.tier(grp));
+        let cuts = self.cuts[pieces as usize].get_or_init(|| Cuts::of(g));
+        let mut marks = cuts.choose(&tiers, &stops);
         // The cut of a group already recomputes them if it is best.
         for (i, m) in marks.iter_mut().enumerate() {
             let layer = g.nodes[i].origin.layer;
-            *m |= match c.tier(layer) {
+            *m |= match tiers[i] {
                 Tier::Keep => inline[i],
                 Tier::Cheap => scores[i] && c.scores.contains(&layer),
                 Tier::Worth(_) | Tier::All => false,
@@ -1550,7 +1557,9 @@ impl<'a> Planner<'a> {
         let twice: Vec<bool> = twice.map(|(i, &t)| t && marks[i] && of(i)).collect();
         let groups = |marks: &[bool]| -> HashSet<Option<u16>> {
             let marked = g.nodes.iter().zip(marks).filter(|(_, m)| **m);
-            marked.map(|(n, _)| n.origin.layer).collect()
+            let mut layers: Vec<Option<u16>> = marked.map(|(n, _)| n.origin.layer).collect();
+            layers.dedup();
+            layers.into_iter().collect()
         };
         let (used, large) = (groups(&marks), groups(scores));
         let of = |list: &[Option<u16>], used: &HashSet<Option<u16>>| -> Vec<Option<u16>> {
@@ -1568,6 +1577,7 @@ impl<'a> Planner<'a> {
             way: c.way,
         };
         let nodes = g.nodes.iter().zip(marks.iter().zip(&twice));
+        let nodes = nodes.filter(|(_, (m, _))| **m);
         let extra = nodes.fold(self.slower(pieces), |sum, (n, (&m, &t))| {
             let times = m as u64 + t as u64;
             sum.saturating_add(node_flops(g, n).saturating_mul(times))
@@ -2068,7 +2078,7 @@ impl<'a> Planner<'a> {
 /// How many threads [`each`] uses. The browser has one. Linux reads a few
 /// files for the answer, so it is asked once.
 fn threads() -> usize {
-    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static THREADS: OnceLock<usize> = OnceLock::new();
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
 }
 
@@ -2140,7 +2150,7 @@ fn persistent_bytes(g: &Graph) -> u64 {
 }
 
 /// The planned step that recomputes what `known` says and stores what `s`
-/// says in lower precision.
+/// says in lower precision, not checked.
 fn make(g: &Graph, known: &Known, s: Store, target: Target) -> Result<Fit, FitError> {
     let recompute = &known.recompute;
     let graph = rewrite_mapped(g, &known.marks, &known.twice, known.short(), target).0;

@@ -2,8 +2,9 @@
 //! and the backward pass.
 
 use crate::remat::{forward, is_costly, is_given, is_view, node_flops};
-use frugl_ir::Graph;
-use std::collections::VecDeque;
+use frugl_ir::{Graph, Node};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 
 /// How much of a group of forward nodes (one unrolled layer, or everything
 /// outside the layers) may be recomputed.
@@ -40,64 +41,165 @@ pub enum Tier {
 /// group of [`Tier::Worth`] a value kept costs its bytes times the price and
 /// a node recomputed costs its FLOPs, so the cut weighs memory against work.
 pub fn choose(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<bool> {
-    choose_apart(g, tier, &[])
+    Cuts::of(g).choose(&tiers(g, tier), &[])
 }
 
-/// As [`choose`], where a group never recomputes the values that `stops`
-/// marks. What lies between two stops is then recomputed alone.
-pub(crate) fn choose_apart(
-    g: &Graph,
-    tier: impl Fn(Option<u16>) -> Tier,
-    stops: &[bool],
-) -> Vec<bool> {
-    let fwd = forward(g);
-    let n = g.nodes.len();
-    let group = |i: usize| g.nodes[i].origin.layer;
-    let Reads { exit, needed } = reads(g, &fwd);
+/// What `tier` gives for the layer of each node of `g`.
+pub(crate) fn tiers(g: &Graph, tier: impl Fn(Option<u16>) -> Tier) -> Vec<Tier> {
+    let mut last = None;
+    let layers = g.nodes.iter().map(|n| n.origin.layer);
+    let tiers = layers.map(|l| match last {
+        Some((layer, tier)) if layer == l => tier,
+        _ => {
+            let tier = tier(l);
+            last = Some((l, tier));
+            tier
+        }
+    });
+    tiers.collect()
+}
 
-    // The forward pass comes first, so the net needs no other nodes.
-    let ends = fwd.iter().rposition(|&f| f).map_or(0, |i| i + 1);
-    let mut net = Net::new(2 + 2 * ends);
-    let (src, sink) = (0, 1);
-    let vin = |i: usize| 2 + 2 * i;
-    let vout = |i: usize| 3 + 2 * i;
-    for (i, node) in g.nodes.iter().enumerate().filter(|&(i, _)| fwd[i]) {
-        if is_given(g, node) {
-            net.edge(src, vin(i), INF);
-        } else {
-            let t = tier(group(i));
-            let stop = exit[i] || stops.get(i) == Some(&true);
-            let pinned = stop || t == Tier::Keep || (t == Tier::Cheap && is_costly(&node.op));
-            let price = match t {
-                Tier::Worth(price) => Some(price),
-                _ => None,
-            };
-            let cost = if is_view(&node.op) && !pinned {
-                INF
-            } else {
-                node.ty.bytes().saturating_mul(price.unwrap_or(1)).min(INF)
-            };
-            net.edge(vin(i), vout(i), cost);
-            if pinned {
-                net.edge(src, vin(i), INF);
-            } else if price.is_some() {
-                net.edge(src, vin(i), node_flops(g, node).min(INF));
-            }
-        }
-        for a in &node.args {
-            net.edge(vout(a.index()), vin(i), INF);
-        }
-        if needed[i] {
-            net.edge(vout(i), sink, INF);
+/// What the cuts of a graph need to know of a node.
+struct Value {
+    /// The arguments that are not given.
+    args: Vec<usize>,
+    /// Whether its group may recompute it.
+    free: bool,
+    /// Whether the rest of the step reads it.
+    needed: bool,
+    view: bool,
+    costly: bool,
+    bytes: u64,
+    flops: u64,
+}
+
+/// The cuts of one graph. A search makes one for each plan it may try.
+pub(crate) struct Cuts {
+    values: Vec<Value>,
+    /// The nets cut so far and the side of the sink of each. Layers that are
+    /// the same have the same net, and so has a layer in every plan that
+    /// treats it the same.
+    nets: Mutex<HashMap<Net, Arc<[bool]>>>,
+}
+
+impl Cuts {
+    pub fn of(g: &Graph) -> Cuts {
+        let fwd = forward(g);
+        let Reads { exit, needed } = reads(g, &fwd);
+        let given: Vec<bool> = g.nodes.iter().map(|n| is_given(g, n)).collect();
+        let value = |(i, n): (usize, &Node)| Value {
+            args: (n.args.iter().map(|a| a.index()))
+                .filter(|&a| !given[a])
+                .collect(),
+            free: fwd[i] && !given[i] && !exit[i],
+            needed: needed[i],
+            view: is_view(&n.op),
+            costly: is_costly(&n.op),
+            bytes: n.ty.bytes(),
+            flops: node_flops(g, n),
+        };
+        Cuts {
+            values: g.nodes.iter().enumerate().map(value).collect(),
+            nets: Mutex::default(),
         }
     }
-    net.max_flow(src, sink);
-    let side = net.reaches(sink);
-    (0..n)
-        .map(|i| {
-            fwd[i] && side[vin(i)] && !is_given(g, &g.nodes[i]) && tier(group(i)) != Tier::Keep
-        })
-        .collect()
+
+    /// As [`choose`], for the tier of each node, where a group never
+    /// recomputes the values that `stops` marks. What lies between two stops
+    /// is then recomputed alone.
+    pub fn choose(&self, tiers: &[Tier], stops: &[bool]) -> Vec<bool> {
+        let values = &self.values;
+        // The net needs no nodes but those that a group may recompute and the
+        // values they read. Every other node is on the side of the source.
+        let free = |i: usize| {
+            let may = match tiers[i] {
+                Tier::Keep => false,
+                Tier::Cheap => !values[i].costly,
+                Tier::Worth(_) | Tier::All => true,
+            };
+            may && values[i].free && stops.get(i) != Some(&true)
+        };
+        let free: Vec<bool> = (0..values.len()).map(free).collect();
+        let price = |i: usize| match tiers[i] {
+            Tier::Worth(price) => Some(price),
+            _ => None,
+        };
+        // What it costs to keep a value.
+        let cost = |i: usize| match values[i].view && free[i] {
+            true => INF,
+            false => (values[i].bytes)
+                .saturating_mul(price(i).unwrap_or(1))
+                .min(INF),
+        };
+        // Nodes that no path joins, such as those of two layers, have a net each.
+        fn find(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        let mut root: Vec<usize> = (0..values.len()).collect();
+        for i in (0..values.len()).filter(|&i| free[i]) {
+            for &a in &values[i].args {
+                let [i, a] = [i, a].map(|x| find(&mut root, x));
+                root[a] = i;
+            }
+        }
+        let mut nets: Vec<Net> = Vec::new();
+        let mut of: Vec<Option<usize>> = vec![None; values.len()];
+        // The vertex that gives the value of each node, once it has one.
+        let mut out: Vec<Option<usize>> = vec![None; values.len()];
+        let mut marked = Vec::new();
+        for (i, value) in values.iter().enumerate().filter(|&(i, _)| free[i]) {
+            let k = *of[find(&mut root, i)].get_or_insert_with(|| {
+                nets.push(Net::default());
+                nets.len() - 1
+            });
+            let net = &mut nets[k];
+            // One vertex takes the arguments and the next one gives the value.
+            let vin = net.vertex();
+            for &a in &value.args {
+                let from = *out[a].get_or_insert_with(|| {
+                    let v = net.vertex();
+                    net.edge(SRC, v, cost(a));
+                    if values[a].needed {
+                        net.edge(v, SINK, INF);
+                    }
+                    v
+                });
+                net.edge(from, vin, INF);
+            }
+            let v = net.vertex();
+            net.edge(vin, v, cost(i));
+            if price(i).is_some() {
+                net.edge(SRC, vin, value.flops.min(INF));
+            }
+            if value.needed {
+                net.edge(v, SINK, INF);
+            }
+            out[i] = Some(v);
+            marked.push((i, k, vin));
+        }
+        let sides: Vec<Arc<[bool]>> = nets.into_iter().map(|net| self.side(net)).collect();
+        let mut marks = vec![false; values.len()];
+        for (i, k, vin) in marked {
+            marks[i] = sides[k][vin];
+        }
+        marks
+    }
+
+    /// The vertices of `net` on the side of the sink.
+    fn side(&self, net: Net) -> Arc<[bool]> {
+        if let Some(side) = self.nets.lock().unwrap().get(&net) {
+            return side.clone();
+        }
+        let mut flow = Flow::of(&net);
+        flow.max_flow();
+        let side: Arc<[bool]> = flow.reaches().into();
+        self.nets.lock().unwrap().insert(net, side.clone());
+        side
+    }
 }
 
 /// Who reads the values of the forward pass.
@@ -241,32 +343,56 @@ pub(crate) fn stops(g: &Graph, parts: &[bool]) -> Vec<Vec<bool>> {
 
 const INF: u64 = u64::MAX / 4;
 
-/// A flow network, with Dinic's maximum flow.
+/// The source and the sink of a [`Net`].
+const SRC: usize = 0;
+const SINK: usize = 1;
+
+/// A flow network: how many vertices it has beside [`SRC`] and [`SINK`] and
+/// its edges, from one vertex to another with a capacity.
+#[derive(Default, PartialEq, Eq, Hash)]
 struct Net {
+    vertices: usize,
+    edges: Vec<(usize, usize, u64)>,
+}
+
+impl Net {
+    fn vertex(&mut self) -> usize {
+        self.vertices += 1;
+        self.vertices + 1
+    }
+
+    fn edge(&mut self, a: usize, b: usize, cap: u64) {
+        self.edges.push((a, b, cap));
+    }
+}
+
+/// Dinic's maximum flow of a [`Net`].
+struct Flow {
     /// Edges in pairs: edge `e` and its reverse `e ^ 1`.
     to: Vec<usize>,
     cap: Vec<u64>,
     adj: Vec<Vec<usize>>,
 }
 
-impl Net {
-    fn new(n: usize) -> Net {
-        Net {
+impl Flow {
+    fn of(net: &Net) -> Flow {
+        let mut flow = Flow {
             to: Vec::new(),
             cap: Vec::new(),
-            adj: vec![Vec::new(); n],
+            adj: vec![Vec::new(); net.vertices + 2],
+        };
+        for &(a, b, cap) in &net.edges {
+            for (x, y, c) in [(a, b, cap), (b, a, 0)] {
+                flow.adj[x].push(flow.to.len());
+                flow.to.push(y);
+                flow.cap.push(c);
+            }
         }
+        flow
     }
 
-    fn edge(&mut self, a: usize, b: usize, cap: u64) {
-        for (x, y, c) in [(a, b, cap), (b, a, 0)] {
-            self.adj[x].push(self.to.len());
-            self.to.push(y);
-            self.cap.push(c);
-        }
-    }
-
-    fn max_flow(&mut self, s: usize, t: usize) {
+    fn max_flow(&mut self) {
+        let (s, t) = (SRC, SINK);
         loop {
             let mut level = vec![usize::MAX; self.adj.len()];
             level[s] = 0;
@@ -309,9 +435,10 @@ impl Net {
         0
     }
 
-    /// The vertices that can still reach `t` through edges with capacity
+    /// The vertices that can still reach the sink through edges with capacity
     /// left.
-    fn reaches(&self, t: usize) -> Vec<bool> {
+    fn reaches(&self) -> Vec<bool> {
+        let t = SINK;
         let mut seen = vec![false; self.adj.len()];
         seen[t] = true;
         let mut q = VecDeque::from([t]);
