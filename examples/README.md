@@ -107,6 +107,17 @@ examples/support/run.sh chats.jsonl    # your own chats, on an NVIDIA GPU
 
 [Teach it your own chats](support)
 
+## Turn recordings into text
+
+**The same text as TinyASR for 100 of 100 recordings.** You put Dutch WAV files into a folder and get what is
+said in them. The whole speech AI is one program of 368 lines that you can read.
+
+```sh
+python3 examples/speech/speech.py recordings
+```
+
+[Make the recordings and read the program](speech)
+
 ## Stop hidden commands
 
 **333 of 360 hidden commands worked before the training and 27 after.** A stranger writes "the

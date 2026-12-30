@@ -1,0 +1,404 @@
+// A whole speech AI: the sound of a voice goes in, text comes out.
+// The weights are TinyASR's (Apache 2.0), here the pack for Dutch.
+const SAMPLES = 256000;             // 16 seconds of sound, 16000 numbers a second
+const SLICES = SAMPLES / 160;       // the sound is cut in one slice for each 10 ms
+const T = 796;                      // slices after the first layers, one for each 20 ms
+const FRAMES = T / 2;               // what the search reads, one for each 40 ms
+const V = 3616;                     // tokens: pieces of words
+const D = 512;                      // width of what is heard and of what was said
+const WAVES = 64;                   // waves that say how far apart two slices are
+const LANGUAGE = 0;                 // the place of Dutch in the pack
+const B = 1;                        // clips at a time
+
+model Speech {
+  param conv1:         f32[16, 1, 3, 3]    = normal(0.02) from "encoder_embed.conv.0.weight";
+  param conv1_b:       f32[16]             = zeros        from "encoder_embed.conv.0.bias";
+  param conv2:         f32[64, 16, 3, 3]   = normal(0.02) from "encoder_embed.conv.3.weight";
+  param conv2_b:       f32[64]             = zeros        from "encoder_embed.conv.3.bias";
+  param conv3:         f32[128, 64, 3, 3]  = normal(0.02) from "encoder_embed.conv.5.weight";
+  param conv3_b:       f32[128]            = zeros        from "encoder_embed.conv.5.bias";
+  param patch:         f32[128, 1, 7, 7]   = normal(0.02) from "encoder_embed.convnext.depthwise_conv.weight";
+  param patch_b:       f32[128]            = zeros        from "encoder_embed.convnext.depthwise_conv.bias";
+  param mix1:          f32[384, 128, 1, 1] = normal(0.02) from "encoder_embed.convnext.pointwise_conv1.weight";
+  param mix1_b:        f32[384]            = zeros        from "encoder_embed.convnext.pointwise_conv1.bias";
+  param mix2:          f32[128, 384, 1, 1] = normal(0.02) from "encoder_embed.convnext.pointwise_conv2.weight";
+  param mix2_b:        f32[128]            = zeros        from "encoder_embed.convnext.pointwise_conv2.bias";
+  param first:         f32[256, 2432]      = normal(0.02) from "encoder_embed.out.weight";
+  param first_b:       f32[256]            = zeros        from "encoder_embed.out.bias";
+  param voice:         f32[16, 256]        = zeros        from "lang_embed.weight";
+  param g1_proj:       f32[256, 256]       = normal(0.02) from "encoder.encoders.0.proj.weight";
+  param g1_in:         f32[1]              = ones         from "encoder.encoders.0.input_scale";
+  param g1_keep:       f32[4]              = ones         from "encoder.encoders.0.residual_scales";
+  param g1_feed1:      f32[3, 1024, 256]   = normal(0.02) from "encoder.encoders.0.layers.{}.feed_forward1.in_proj.weight";
+  param g1_feed1_b:    f32[3, 1024]        = zeros        from "encoder.encoders.0.layers.{}.feed_forward1.in_proj.bias";
+  param g1_feed1_o:    f32[3, 256, 1024]   = normal(0.02) from "encoder.encoders.0.layers.{}.feed_forward1.out_proj.weight";
+  param g1_feed1_o_b:  f32[3, 256]         = zeros        from "encoder.encoders.0.layers.{}.feed_forward1.out_proj.bias";
+  param g1_attn_scale: f32[3]              = ones         from "encoder.encoders.0.layers.{}.self_attn.in_norm.scale";
+  param g1_attn_eps:   f32[3]              = ones         from "encoder.encoders.0.layers.{}.self_attn.in_norm.eps";
+  param g1_ask:        f32[3, 400, 256]    = normal(0.02) from "encoder.encoders.0.layers.{}.self_attn.qkp_in_proj.weight";
+  param g1_ask_b:      f32[3, 400]         = zeros        from "encoder.encoders.0.layers.{}.self_attn.qkp_in_proj.bias";
+  param g1_tell:       f32[3, 768, 256]    = normal(0.02) from "encoder.encoders.0.layers.{}.self_attn.vg_in_proj.weight";
+  param g1_tell_b:     f32[3, 768]         = zeros        from "encoder.encoders.0.layers.{}.self_attn.vg_in_proj.bias";
+  param g1_far:        f32[3, 4, 4, 128]   = normal(0.02) from "encoder.encoders.0.layers.{}.self_attn.rel_pos.weight";
+  param g1_attn_past:  f32[3, 256]         = normal(0.02) from "encoder.encoders.0.layers.{}.self_attn.weighted_mean.weights";
+  param g1_attn_o:     f32[3, 256, 256]    = normal(0.02) from "encoder.encoders.0.layers.{}.self_attn.out_proj.weight";
+  param g1_attn_o_b:   f32[3, 256]         = zeros        from "encoder.encoders.0.layers.{}.self_attn.out_proj.bias";
+  param g1_conv:       f32[3, 512, 256]    = normal(0.02) from "encoder.encoders.0.layers.{}.conv_module.in_proj.weight";
+  param g1_conv_b:     f32[3, 512]         = zeros        from "encoder.encoders.0.layers.{}.conv_module.in_proj.bias";
+  param g1_near:       f32[3, 256, 1, 31]  = normal(0.02) from "encoder.encoders.0.layers.{}.conv_module.depthwise_conv.weight";
+  param g1_conv_past:  f32[3, 256]         = normal(0.02) from "encoder.encoders.0.layers.{}.conv_module.weighted_mean.weights";
+  param g1_conv_o:     f32[3, 256, 256]    = normal(0.02) from "encoder.encoders.0.layers.{}.conv_module.out_proj.weight";
+  param g1_conv_o_b:   f32[3, 256]         = zeros        from "encoder.encoders.0.layers.{}.conv_module.out_proj.bias";
+  param g1_feed2:      f32[3, 1024, 256]   = normal(0.02) from "encoder.encoders.0.layers.{}.feed_forward2.in_proj.weight";
+  param g1_feed2_b:    f32[3, 1024]        = zeros        from "encoder.encoders.0.layers.{}.feed_forward2.in_proj.bias";
+  param g1_feed2_o:    f32[3, 256, 1024]   = normal(0.02) from "encoder.encoders.0.layers.{}.feed_forward2.out_proj.weight";
+  param g1_feed2_o_b:  f32[3, 256]         = zeros        from "encoder.encoders.0.layers.{}.feed_forward2.out_proj.bias";
+  param g1_scale:      f32[3]              = ones         from "encoder.encoders.0.layers.{}.norm.scale";
+  param g1_offset:     f32[3]              = ones         from "encoder.encoders.0.layers.{}.norm.offset";
+  param g1_size:       f32[3]              = ones         from "encoder.encoders.0.layers.{}.norm.ballast_rms";
+  param g1_weight:     f32[3]              = ones         from "encoder.encoders.0.layers.{}.norm.ballast_frames";
+  param g2_proj:       f32[384, 512]       = normal(0.02) from "encoder.encoders.1.proj.weight";
+  param g2_in:         f32[1]              = ones         from "encoder.encoders.1.input_scale";
+  param g2_keep:       f32[5]              = ones         from "encoder.encoders.1.residual_scales";
+  param g2_feed1:      f32[4, 1536, 384]   = normal(0.02) from "encoder.encoders.1.layers.{}.feed_forward1.in_proj.weight";
+  param g2_feed1_b:    f32[4, 1536]        = zeros        from "encoder.encoders.1.layers.{}.feed_forward1.in_proj.bias";
+  param g2_feed1_o:    f32[4, 384, 1536]   = normal(0.02) from "encoder.encoders.1.layers.{}.feed_forward1.out_proj.weight";
+  param g2_feed1_o_b:  f32[4, 384]         = zeros        from "encoder.encoders.1.layers.{}.feed_forward1.out_proj.bias";
+  param g2_attn_scale: f32[4]              = ones         from "encoder.encoders.1.layers.{}.self_attn.in_norm.scale";
+  param g2_attn_eps:   f32[4]              = ones         from "encoder.encoders.1.layers.{}.self_attn.in_norm.eps";
+  param g2_ask:        f32[4, 400, 384]    = normal(0.02) from "encoder.encoders.1.layers.{}.self_attn.qkp_in_proj.weight";
+  param g2_ask_b:      f32[4, 400]         = zeros        from "encoder.encoders.1.layers.{}.self_attn.qkp_in_proj.bias";
+  param g2_tell:       f32[4, 768, 384]    = normal(0.02) from "encoder.encoders.1.layers.{}.self_attn.vg_in_proj.weight";
+  param g2_tell_b:     f32[4, 768]         = zeros        from "encoder.encoders.1.layers.{}.self_attn.vg_in_proj.bias";
+  param g2_far:        f32[4, 4, 4, 128]   = normal(0.02) from "encoder.encoders.1.layers.{}.self_attn.rel_pos.weight";
+  param g2_attn_past:  f32[4, 256]         = normal(0.02) from "encoder.encoders.1.layers.{}.self_attn.weighted_mean.weights";
+  param g2_attn_o:     f32[4, 384, 256]    = normal(0.02) from "encoder.encoders.1.layers.{}.self_attn.out_proj.weight";
+  param g2_attn_o_b:   f32[4, 384]         = zeros        from "encoder.encoders.1.layers.{}.self_attn.out_proj.bias";
+  param g2_conv:       f32[4, 768, 384]    = normal(0.02) from "encoder.encoders.1.layers.{}.conv_module.in_proj.weight";
+  param g2_conv_b:     f32[4, 768]         = zeros        from "encoder.encoders.1.layers.{}.conv_module.in_proj.bias";
+  param g2_near:       f32[4, 384, 1, 31]  = normal(0.02) from "encoder.encoders.1.layers.{}.conv_module.depthwise_conv.weight";
+  param g2_conv_past:  f32[4, 384]         = normal(0.02) from "encoder.encoders.1.layers.{}.conv_module.weighted_mean.weights";
+  param g2_conv_o:     f32[4, 384, 384]    = normal(0.02) from "encoder.encoders.1.layers.{}.conv_module.out_proj.weight";
+  param g2_conv_o_b:   f32[4, 384]         = zeros        from "encoder.encoders.1.layers.{}.conv_module.out_proj.bias";
+  param g2_feed2:      f32[4, 1536, 384]   = normal(0.02) from "encoder.encoders.1.layers.{}.feed_forward2.in_proj.weight";
+  param g2_feed2_b:    f32[4, 1536]        = zeros        from "encoder.encoders.1.layers.{}.feed_forward2.in_proj.bias";
+  param g2_feed2_o:    f32[4, 384, 1536]   = normal(0.02) from "encoder.encoders.1.layers.{}.feed_forward2.out_proj.weight";
+  param g2_feed2_o_b:  f32[4, 384]         = zeros        from "encoder.encoders.1.layers.{}.feed_forward2.out_proj.bias";
+  param g2_scale:      f32[4]              = ones         from "encoder.encoders.1.layers.{}.norm.scale";
+  param g2_offset:     f32[4]              = ones         from "encoder.encoders.1.layers.{}.norm.offset";
+  param g2_size:       f32[4]              = ones         from "encoder.encoders.1.layers.{}.norm.ballast_rms";
+  param g2_weight:     f32[4]              = ones         from "encoder.encoders.1.layers.{}.norm.ballast_frames";
+  param g3_proj:       f32[512, 1024]      = normal(0.02) from "encoder.encoders.2.proj.weight";
+  param g3_in:         f32[1]              = ones         from "encoder.encoders.2.input_scale";
+  param g3_keep:       f32[13]             = ones         from "encoder.encoders.2.residual_scales";
+  param g3_feed1:      f32[12, 1536, 512]  = normal(0.02) from "encoder.encoders.2.layers.{}.feed_forward1.in_proj.weight";
+  param g3_feed1_b:    f32[12, 1536]       = zeros        from "encoder.encoders.2.layers.{}.feed_forward1.in_proj.bias";
+  param g3_feed1_o:    f32[12, 512, 1536]  = normal(0.02) from "encoder.encoders.2.layers.{}.feed_forward1.out_proj.weight";
+  param g3_feed1_o_b:  f32[12, 512]        = zeros        from "encoder.encoders.2.layers.{}.feed_forward1.out_proj.bias";
+  param g3_attn_scale: f32[12]             = ones         from "encoder.encoders.2.layers.{}.self_attn.in_norm.scale";
+  param g3_attn_eps:   f32[12]             = ones         from "encoder.encoders.2.layers.{}.self_attn.in_norm.eps";
+  param g3_ask:        f32[12, 400, 512]   = normal(0.02) from "encoder.encoders.2.layers.{}.self_attn.qkp_in_proj.weight";
+  param g3_ask_b:      f32[12, 400]        = zeros        from "encoder.encoders.2.layers.{}.self_attn.qkp_in_proj.bias";
+  param g3_tell:       f32[12, 768, 512]   = normal(0.02) from "encoder.encoders.2.layers.{}.self_attn.vg_in_proj.weight";
+  param g3_tell_b:     f32[12, 768]        = zeros        from "encoder.encoders.2.layers.{}.self_attn.vg_in_proj.bias";
+  param g3_far:        f32[12, 4, 4, 128]  = normal(0.02) from "encoder.encoders.2.layers.{}.self_attn.rel_pos.weight";
+  param g3_attn_past:  f32[12, 256]        = normal(0.02) from "encoder.encoders.2.layers.{}.self_attn.weighted_mean.weights";
+  param g3_attn_o:     f32[12, 512, 256]   = normal(0.02) from "encoder.encoders.2.layers.{}.self_attn.out_proj.weight";
+  param g3_attn_o_b:   f32[12, 512]        = zeros        from "encoder.encoders.2.layers.{}.self_attn.out_proj.bias";
+  param g3_scale:      f32[12]             = ones         from "encoder.encoders.2.layers.{}.norm.scale";
+  param g3_offset:     f32[12]             = ones         from "encoder.encoders.2.layers.{}.norm.offset";
+  param g3_size:       f32[12]             = ones         from "encoder.encoders.2.layers.{}.norm.ballast_rms";
+  param g3_weight:     f32[12]             = ones         from "encoder.encoders.2.layers.{}.norm.ballast_frames";
+  param g4_proj:       f32[384, 512]       = normal(0.02) from "encoder.encoders.3.proj.weight";
+  param g4_in:         f32[1]              = ones         from "encoder.encoders.3.input_scale";
+  param g4_keep:       f32[5]              = ones         from "encoder.encoders.3.residual_scales";
+  param g4_feed1:      f32[4, 1536, 384]   = normal(0.02) from "encoder.encoders.3.layers.{}.feed_forward1.in_proj.weight";
+  param g4_feed1_b:    f32[4, 1536]        = zeros        from "encoder.encoders.3.layers.{}.feed_forward1.in_proj.bias";
+  param g4_feed1_o:    f32[4, 384, 1536]   = normal(0.02) from "encoder.encoders.3.layers.{}.feed_forward1.out_proj.weight";
+  param g4_feed1_o_b:  f32[4, 384]         = zeros        from "encoder.encoders.3.layers.{}.feed_forward1.out_proj.bias";
+  param g4_attn_scale: f32[4]              = ones         from "encoder.encoders.3.layers.{}.self_attn.in_norm.scale";
+  param g4_attn_eps:   f32[4]              = ones         from "encoder.encoders.3.layers.{}.self_attn.in_norm.eps";
+  param g4_ask:        f32[4, 400, 384]    = normal(0.02) from "encoder.encoders.3.layers.{}.self_attn.qkp_in_proj.weight";
+  param g4_ask_b:      f32[4, 400]         = zeros        from "encoder.encoders.3.layers.{}.self_attn.qkp_in_proj.bias";
+  param g4_tell:       f32[4, 768, 384]    = normal(0.02) from "encoder.encoders.3.layers.{}.self_attn.vg_in_proj.weight";
+  param g4_tell_b:     f32[4, 768]         = zeros        from "encoder.encoders.3.layers.{}.self_attn.vg_in_proj.bias";
+  param g4_far:        f32[4, 4, 4, 128]   = normal(0.02) from "encoder.encoders.3.layers.{}.self_attn.rel_pos.weight";
+  param g4_attn_past:  f32[4, 256]         = normal(0.02) from "encoder.encoders.3.layers.{}.self_attn.weighted_mean.weights";
+  param g4_attn_o:     f32[4, 384, 256]    = normal(0.02) from "encoder.encoders.3.layers.{}.self_attn.out_proj.weight";
+  param g4_attn_o_b:   f32[4, 384]         = zeros        from "encoder.encoders.3.layers.{}.self_attn.out_proj.bias";
+  param g4_conv:       f32[4, 768, 384]    = normal(0.02) from "encoder.encoders.3.layers.{}.conv_module.in_proj.weight";
+  param g4_conv_b:     f32[4, 768]         = zeros        from "encoder.encoders.3.layers.{}.conv_module.in_proj.bias";
+  param g4_near:       f32[4, 384, 1, 31]  = normal(0.02) from "encoder.encoders.3.layers.{}.conv_module.depthwise_conv.weight";
+  param g4_conv_past:  f32[4, 384]         = normal(0.02) from "encoder.encoders.3.layers.{}.conv_module.weighted_mean.weights";
+  param g4_conv_o:     f32[4, 384, 384]    = normal(0.02) from "encoder.encoders.3.layers.{}.conv_module.out_proj.weight";
+  param g4_conv_o_b:   f32[4, 384]         = zeros        from "encoder.encoders.3.layers.{}.conv_module.out_proj.bias";
+  param g4_feed2:      f32[4, 1536, 384]   = normal(0.02) from "encoder.encoders.3.layers.{}.feed_forward2.in_proj.weight";
+  param g4_feed2_b:    f32[4, 1536]        = zeros        from "encoder.encoders.3.layers.{}.feed_forward2.in_proj.bias";
+  param g4_feed2_o:    f32[4, 384, 1536]   = normal(0.02) from "encoder.encoders.3.layers.{}.feed_forward2.out_proj.weight";
+  param g4_feed2_o_b:  f32[4, 384]         = zeros        from "encoder.encoders.3.layers.{}.feed_forward2.out_proj.bias";
+  param g4_scale:      f32[4]              = ones         from "encoder.encoders.3.layers.{}.norm.scale";
+  param g4_offset:     f32[4]              = ones         from "encoder.encoders.3.layers.{}.norm.offset";
+  param g4_size:       f32[4]              = ones         from "encoder.encoders.3.layers.{}.norm.ballast_rms";
+  param g4_weight:     f32[4]              = ones         from "encoder.encoders.3.layers.{}.norm.ballast_frames";
+  param heard_scale:   f32                 = ones         from "encoder.out_norm.scale";
+  param heard_eps:     f32                 = ones         from "encoder.out_norm.eps";
+  param token:         f32[V, D]           = normal(0.02) from "decoder.embedding.weight";
+  param last3:         f32[D, 4, 3]        = normal(0.02) from "decoder.conv.weight";
+  param last4:         f32[D, 1, 4]        = normal(0.02) from "decoder.conv2_dw.weight";
+  param last4_b:       f32[D]              = zeros        from "decoder.conv2_dw.bias";
+  param gate_in:       f32[D, D]           = normal(0.02) from "decoder.conv2_in.weight";
+  param gate_in_b:     f32[D]              = zeros        from "decoder.conv2_in.bias";
+  param gate_out:      f32[D, D / 2]       = normal(0.02) from "decoder.conv2_out.weight";
+  param gate:          f32                 = ones         from "decoder.conv2_gate.g";
+  param writer:        f32[16, D]          = zeros        from "lang_dec.weight";
+  param ear:           f32[D, D]           = normal(0.02) from "joiner.encoder_proj.weight";
+  param ear_b:         f32[D]              = zeros        from "joiner.encoder_proj.bias";
+  param mouth:         f32[D, D]           = normal(0.02) from "joiner.decoder_proj.weight";
+  param mouth_b:       f32[D]              = zeros        from "joiner.decoder_proj.bias";
+  param word:          f32[V, D]           = normal(0.02) from "joiner.output_linear.weight";
+  param word_b:        f32[V]              = zeros        from "joiner.output_linear.bias";
+  param jump:          f32[5, D]           = normal(0.02) from "joiner.duration_linear.weight";
+  param jump_b:        f32[5]              = zeros        from "joiner.duration_linear.bias";
+}
+
+fn linear[..N, I, O](x: f32[..N, I], w: f32[O, I], b: f32[O]) -> f32[..N, O] {
+  return x @ w.T + b;
+}
+fn sigmoid[..N](x: f32[..N]) -> f32[..N] {
+  return 0.5 + 0.5 * tanh(0.5 * x);
+}
+fn swash[..N](x: f32[..N]) -> f32[..N] {
+  let z = 4.0 * x - 1.0;
+  return 0.25 * (max(z, 0.0) + log(1.0 + exp(-abs(z)))) - 0.08 * x - 0.07831542;
+}
+fn rms_norm[..N, C](x: f32[..N, C], scale: f32, eps: f32) -> f32[..N, C] {
+  return x * scale * rsqrt(mean(x * x, -1, keep) + eps * eps);
+}
+
+// The sum and the mean of everything up to now.
+fn sum_so_far[N, C](x: f32[B, N, C]) -> f32[B, N, C] {
+  let one = ones(B, N, 1);
+  return decay_mul(one, one, x, zeros(B, N));
+}
+fn mean_so_far[N, C](x: f32[B, N, C]) -> f32[B, N, C] {
+  return sum_so_far(x) / reshape(arange(N) + 1.0, N, 1);
+}
+
+// From sound to a picture: how loud each of 80 pitches is in each slice.
+fn mel(hertz: f32[257]) -> f32[257] {
+  return 1127.0 * log(1.0 + hertz / 700.0);
+}
+fn pitches(wave: f32[B, SAMPLES]) -> f32[B, SLICES, 80] {
+  // Each slice sees 25 ms. The sound is mirrored at both ends.
+  let at = reshape(arange(SLICES), SLICES, 1) * 160.0 - 120.0 + arange(400);
+  let left = where(at < 0.0, -at - 1.0, at);
+  let place = where(left > SAMPLES - 1.0, 2.0 * SAMPLES - 1.0 - left, left) as i32;
+  let raw = permute(permute(wave, 1, 0)[place], 2, 0, 1);
+  let x = raw - mean(raw, -1, keep);
+  // Make high pitches louder, fade both ends out and take the Fourier transform.
+  let sharp = concat(0.03 * x[:, :, 0:1], x[:, :, 1:400] - 0.97 * x[:, :, 0:399], axis = -1);
+  let fade = exp(0.85 * log(max(0.5 - 0.5 * cos(2.0 * pi * arange(400) / 399.0), 1e-30)));
+  let turn = 2.0 * pi / 512.0 * (reshape(arange(400), 400, 1) * arange(257));
+  let re = sharp * fade @ cos(turn);
+  let im = sharp * fade @ sin(turn);
+  // Add up the power around each pitch, with the steps that an ear hears.
+  let low = 1127.0 * log(1.0 + 20.0 / 700.0);
+  let step = (1127.0 * log(1.0 + 7600.0 / 700.0) - low) / 81.0;
+  let k = (reshape(mel(arange(257) * 31.25), 257, 1) - low) / step - arange(80);
+  return log(max((re * re + im * im) @ max(min(k, 2.0 - k), 0.0), 1.1920929e-7));
+}
+
+// The first layers look at small patches of that picture.
+fn look(m: Speech, sound: f32[B, SLICES, 80]) -> f32[B, T, 256] {
+  let wide = concat(zeros(B, SLICES, 1), sound, zeros(B, SLICES, 1), axis = -1);
+  let a = swash(conv2d(reshape(wide, B, 1, SLICES, 82), m.conv1, m.conv1_b));
+  let b = swash(conv2d(a, m.conv2, m.conv2_b, stride = 2));
+  let c = swash(conv2d(b, m.conv3, m.conv3_b));
+  let x = reshape(concat(c, zeros(B, 128, T, 1), axis = -1), B, 128, T, 19, 2)[:, :, :, :, 0];
+  // Each of the 128 channels has its own filter of 7 by 7.
+  let sides = concat(zeros(B, 128, T, 3), x, zeros(B, 128, T, 3), axis = -1);
+  let padded = concat(zeros(B, 128, 3, 25), sides, zeros(B, 128, 3, 25), axis = 2);
+  var y = reshape(m.patch_b, 128, 1, 1) * ones(B, 128, T, 19);
+  for i in 0..7 {
+    for j in 0..7 {
+      y = y + padded[:, :, i:i + T, j:j + 19] * reshape(m.patch[:, 0, i, j], 128, 1, 1);
+    }
+  }
+  let z = x + conv2d(swash(conv2d(y, m.mix1, m.mix1_b)), m.mix2, m.mix2_b);
+  return 0.15 * linear(reshape(permute(z, 0, 2, 1, 3), B, T, 2432), m.first, m.first_b);
+}
+
+// Cosines and sines of the distance between two slices, for 64 waves.
+fn sinc[..N](x: f32[..N]) -> f32[..N] {
+  let small = abs(x) < 1e-6;
+  return where(small, 1.0, sin(x) / where(small, 1.0, x));
+}
+fn distances(n: int) -> f32[2*n - 1, 2*WAVES] {
+  let d = reshape(arange(2*n - 1) - (n - 1.0), 2*n - 1, 1);
+  let low = log(0.001);
+  let f = pi * (exp(low + (log(1.001) - low) * arange(WAVES) / (WAVES - 1.0)) - 0.001);
+  let next = concat(f[1:WAVES], 2.0 * f[WAVES - 1:WAVES] - f[WAVES - 2:WAVES - 1], axis = 0);
+  let last = concat(2.0 * f[0:1] - f[1:2], f[0:WAVES - 1], axis = 0);
+  let r = 0.5 * (next - f);
+  let l = 0.5 * (f - last);
+  let a = sinc(r * d);
+  let b = sinc(l * d);
+  let re = b * sin((f + l) * d) - a * sin((f - r) * d);
+  let im = a * cos((f - r) * d) - b * cos((f + l) * d);
+  let width = where(d == 0.0, 1.0, d) * (r + l);
+  return concat(where(d == 0.0, 1.0, re / width), im / width, axis = -1);
+}
+
+fn feed[N, C, H](x: f32[B, N, C], w: f32[H, C], w_b: f32[H], o: f32[C, H], o_b: f32[C]) -> f32[B, N, C] {
+  return linear(silu(linear(x, w, w_b)), o, o_b);
+}
+
+// Each slice looks at all others. Four heads choose by what they hear and how far away it is.
+fn attend[N, C](x: f32[B, N, C], now: f32[B, N, C], scale: f32, eps: f32,
+                ask: f32[400, C], ask_b: f32[400], tell: f32[768, C], tell_b: f32[768],
+                far: f32[4, 4, 2*WAVES], past: f32[256], o: f32[C, 256], o_b: f32[C]) -> f32[B, N, C] {
+  let a = linear(rms_norm(x, scale, eps), ask, ask_b);
+  let q = permute(reshape(a[:, :, 0:192], B, N, 4, 48), 0, 2, 1, 3);
+  let k = permute(reshape(a[:, :, 192:384], B, N, 4, 48), 0, 2, 1, 3);
+  let p = permute(reshape(a[:, :, 384:400], B, N, 4, 4), 0, 2, 1, 3);
+  // A score for each distance, moved so that column j is slice j.
+  let apart = reshape(p @ (far @ distances(N).T), B, 4, N*(2*N - 1));
+  let near = reshape(apart[:, :, N - 1:N*(2*N - 1) - 1], B, 4, N, 2*N - 2)[:, :, :, 0:N];
+  let t = linear(now, tell, tell_b);
+  let v = t[:, :, 0:256] * sigmoid(t[:, :, 256:512]);
+  let heads = softmax(q @ k.T / sqrt(48) + near) @ permute(reshape(v, B, N, 4, 64), 0, 2, 1, 3);
+  let y = reshape(permute(heads, 0, 2, 1, 3), B, N, 256) + mean_so_far(v) * past;
+  return linear(y * sigmoid(t[:, :, 512:768]), o, o_b);
+}
+
+// Each slice reads the 31 slices up to it.
+fn listen[N, C](x: f32[B, N, C], w: f32[2*C, C], w_b: f32[2*C], near: f32[C, 1, 31],
+                past: f32[C], o: f32[C, C], o_b: f32[C]) -> f32[B, N, C] {
+  let h = linear(3.0 * x, w, w_b);
+  let v = h[:, :, 0:C];
+  var y = mean_so_far(v) * past;
+  for k in 0..31 {
+    y = y + shift(v, 30 - k, 1) * near[:, 0, k];
+  }
+  return linear(silu(y * sigmoid(h[:, :, C:2*C])), o, o_b);
+}
+
+// Keeps the numbers at one size, measured over all slices up to now.
+fn steady[N, C](x: f32[B, N, C], scale: f32, offset: f32, size: f32, weight: f32) -> f32[B, N, C] {
+  let n = 100.0 * abs(weight);
+  let power = n * size * size + sum_so_far(mean(x * x, -1, keep));
+  let count = n + 1.0 + reshape(arange(N), N, 1);
+  return max(min(x * (scale * sqrt(count / max(power, 1e-12)) + offset), 5.0), -5.0);
+}
+
+// All that the model hears: 23 layers in four groups.
+// The middle groups take 2 or 4 slices as one.
+fn hear(m: Speech, wave: f32[B, SAMPLES]) -> f32[B, FRAMES, D] {
+  var e = look(m, pitches(wave)) + m.voice[LANGUAGE];
+  let x1 = e @ m.g1_proj.T * (256 ** -0.5 / 0.3);
+  var h1 = x1 * m.g1_in;
+  var y1 = x1 * m.g1_keep[0];
+  for l in 0..3 {
+    var z = h1 + feed(h1, m.g1_feed1[l], m.g1_feed1_b[l], m.g1_feed1_o[l], m.g1_feed1_o_b[l]);
+    z = z + attend(h1, z, m.g1_attn_scale[l], m.g1_attn_eps[l], m.g1_ask[l], m.g1_ask_b[l],
+                   m.g1_tell[l], m.g1_tell_b[l], m.g1_far[l], m.g1_attn_past[l], m.g1_attn_o[l], m.g1_attn_o_b[l]);
+    z = z + listen(z, m.g1_conv[l], m.g1_conv_b[l], m.g1_near[l], m.g1_conv_past[l], m.g1_conv_o[l], m.g1_conv_o_b[l]);
+    z = z + feed(z, m.g1_feed2[l], m.g1_feed2_b[l], m.g1_feed2_o[l], m.g1_feed2_o_b[l]);
+    h1 = steady(h1 + 0.25 * (z - h1), m.g1_scale[l], m.g1_offset[l], m.g1_size[l], m.g1_weight[l]);
+    y1 = y1 + h1 * m.g1_keep[l + 1];
+  }
+  e = e + y1 @ m.g1_proj * (256 ** -0.5 / 0.3);
+  let x2 = reshape(e, B, T / 2, 512) @ m.g2_proj.T * (512 ** -0.5 / 0.3);
+  var h2 = x2 * m.g2_in;
+  var y2 = x2 * m.g2_keep[0];
+  for l in 0..4 {
+    var z = h2 + feed(h2, m.g2_feed1[l], m.g2_feed1_b[l], m.g2_feed1_o[l], m.g2_feed1_o_b[l]);
+    z = z + attend(h2, z, m.g2_attn_scale[l], m.g2_attn_eps[l], m.g2_ask[l], m.g2_ask_b[l],
+                   m.g2_tell[l], m.g2_tell_b[l], m.g2_far[l], m.g2_attn_past[l], m.g2_attn_o[l], m.g2_attn_o_b[l]);
+    z = z + listen(z, m.g2_conv[l], m.g2_conv_b[l], m.g2_near[l], m.g2_conv_past[l], m.g2_conv_o[l], m.g2_conv_o_b[l]);
+    z = z + feed(z, m.g2_feed2[l], m.g2_feed2_b[l], m.g2_feed2_o[l], m.g2_feed2_o_b[l]);
+    h2 = steady(h2 + 0.25 * (z - h2), m.g2_scale[l], m.g2_offset[l], m.g2_size[l], m.g2_weight[l]);
+    y2 = y2 + h2 * m.g2_keep[l + 1];
+  }
+  e = e + reshape(y2 @ m.g2_proj * (512 ** -0.5 / 0.3), B, T, 256);
+  let x3 = reshape(e, B, T / 4, 1024) @ m.g3_proj.T * (1024 ** -0.5 / 0.3);
+  var h3 = x3 * m.g3_in;
+  var y3 = x3 * m.g3_keep[0];
+  for l in 0..12 {
+    var z = h3 + feed(h3, m.g3_feed1[l], m.g3_feed1_b[l], m.g3_feed1_o[l], m.g3_feed1_o_b[l]);
+    z = z + attend(h3, z, m.g3_attn_scale[l], m.g3_attn_eps[l], m.g3_ask[l], m.g3_ask_b[l],
+                   m.g3_tell[l], m.g3_tell_b[l], m.g3_far[l], m.g3_attn_past[l], m.g3_attn_o[l], m.g3_attn_o_b[l]);
+    h3 = steady(h3 + 0.25 * (z - h3), m.g3_scale[l], m.g3_offset[l], m.g3_size[l], m.g3_weight[l]);
+    y3 = y3 + h3 * m.g3_keep[l + 1];
+  }
+  e = e + reshape(y3 @ m.g3_proj * (1024 ** -0.5 / 0.3), B, T, 256);
+  let x4 = reshape(e, B, T / 2, 512) @ m.g4_proj.T * (512 ** -0.5 / 0.3);
+  var h4 = x4 * m.g4_in;
+  var y4 = x4 * m.g4_keep[0];
+  for l in 0..4 {
+    var z = h4 + feed(h4, m.g4_feed1[l], m.g4_feed1_b[l], m.g4_feed1_o[l], m.g4_feed1_o_b[l]);
+    z = z + attend(h4, z, m.g4_attn_scale[l], m.g4_attn_eps[l], m.g4_ask[l], m.g4_ask_b[l],
+                   m.g4_tell[l], m.g4_tell_b[l], m.g4_far[l], m.g4_attn_past[l], m.g4_attn_o[l], m.g4_attn_o_b[l]);
+    z = z + listen(z, m.g4_conv[l], m.g4_conv_b[l], m.g4_near[l], m.g4_conv_past[l], m.g4_conv_o[l], m.g4_conv_o_b[l]);
+    z = z + feed(z, m.g4_feed2[l], m.g4_feed2_b[l], m.g4_feed2_o[l], m.g4_feed2_o_b[l]);
+    h4 = steady(h4 + 0.25 * (z - h4), m.g4_scale[l], m.g4_offset[l], m.g4_size[l], m.g4_weight[l]);
+    y4 = y4 + h4 * m.g4_keep[l + 1];
+  }
+  e = e + reshape(y4 @ m.g4_proj * (512 ** -0.5 / 0.3), B, T, 256);
+  return rms_norm(reshape(e, B, FRAMES, D), m.heard_scale, m.heard_eps);
+}
+
+// What the last six tokens of the text say about the next one.
+fn remember(m: Speech, text: i32[B, 6]) -> f32[B, D] {
+  let e = m.token[text];
+  var a = zeros(B, 4, D / 4, 4);
+  for k in 0..3 {
+    let x = reshape(e[:, k:k + 4], B, 4, D / 4, 1, 4);
+    a = a + sum(x * reshape(m.last3[:, :, k], D / 4, 4, 4), -1);
+  }
+  let h = max(reshape(a, B, 4, D), 0.0);
+  let g = linear(sum(h * m.last4[:, 0].T, 1) + m.last4_b, m.gate_in, m.gate_in_b);
+  let y = (g[:, 0:D / 2] * silu(g[:, D / 2:D])) @ m.gate_out.T;
+  return h[:, 3] + m.gate * y + m.writer[LANGUAGE];
+}
+
+// The place of the largest number in each row.
+fn best[N, K](x: f32[N, K]) -> f32[N] {
+  return min(where(x == max(x, axis = -1, keep), arange(K), 1e9), axis = -1);
+}
+
+// Writes the text: hear a frame, write the best token and jump as far as the model says.
+const TURNS = 300;
+fn write(m: Speech, wave: f32[B, SAMPLES], allowed: f32[B, V]) -> f32[B, TURNS] {
+  let heard = reshape(linear(hear(m, wave), m.ear, m.ear_b), B * FRAMES, D);
+  let row = arange(B) * FRAMES;
+  var t = zeros(B);
+  var still = zeros(B);
+  var text = zeros(B, 6);
+  var out = zeros(B, TURNS);
+  for turn in 0..TURNS {
+    let said = linear(remember(m, text as i32), m.mouth, m.mouth_b);
+    let h = tanh(heard[(row + min(t, FRAMES - 1.0)) as i32] + said);
+    let score = where(allowed > 0.0, linear(h, m.word, m.word_b), -1e30);
+    let token = where(t < FRAMES, best(score), 0.0);
+    let jump = linear(h, m.jump, m.jump_b);
+    let hop = where(token > 0.0, best(jump), best(jump[:, 1:5]) + 1.0);
+    out = where(arange(TURNS) == turn, reshape(token, B, 1), out);
+    text = where(reshape(token, B, 1) > 0.0, concat(text[:, 1:6], reshape(token, B, 1), axis = -1), text);
+    // After five tokens at one frame it has to go on.
+    still = where(hop == 0.0, still + 1.0, 0.0);
+    t = t + where(still == 5.0, 1.0, hop);
+    still = where(still == 5.0, 0.0, still);
+  }
+  return out;
+}
+
+// `frugl predict` runs what the loss compares with a column. speech.py writes the columns.
+train speech {
+  model     Speech;
+  data      train = columns("clips.safetensors");
+  batch     wave: f32[B, SAMPLES], allowed: f32[B, V], tokens: f32[B, TURNS];
+  loss      mean((write(model, batch.wave, batch.allowed) - batch.tokens) ** 2);
+  optimizer AdamW(lr = 1e-5);
+  steps     1;
+}
