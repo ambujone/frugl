@@ -349,6 +349,7 @@ fn copy(from: &str, to: &Path) {
 }
 
 /// docs/guide.md and the pages that hold its sections, in the order of its list.
+#[cfg(unix)]
 fn guide() -> Vec<String> {
     let list = read("docs/guide.md");
     let mut pages = vec!["docs/guide.md".to_string()];
