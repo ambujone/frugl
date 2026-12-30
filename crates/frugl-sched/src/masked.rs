@@ -488,13 +488,19 @@ fn found(p: &KernelProgram, uses: &Uses, last: usize) -> Option<Found> {
         grads: Vec::new(),
     };
     let rest = uses.readers[weights.index()].iter();
-    let mut rest = rest.copied().filter(|&r| r != softmax && r != last);
-    let (Some(x), y, None) = (rest.next(), rest.next(), rest.next()) else {
-        return Some(f);
+    let rest: Vec<usize> = rest
+        .copied()
+        .filter(|&r| r != softmax && r != last)
+        .collect();
+    // Any other reader still needs the weights, so the attention stays dense.
+    let (x, y) = match rest[..] {
+        [] => return Some(f),
+        [x, y] => (x, y),
+        _ => return None,
     };
     // The gradients of the values and of the scores, in either order.
     let is_loop = |i: usize| matches!(p.kernels[i].body, KernelBody::Loop(_));
-    let (values, slopes) = if is_loop(x) { (y?, x) } else { (x, y?) };
+    let (values, slopes) = if is_loop(x) { (y, x) } else { (x, y) };
     let dv = plain(p, values, [true, false])?;
     let KernelBody::Loop(l) = &p.kernels[slopes].body else {
         return None;
