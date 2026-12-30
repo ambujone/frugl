@@ -76,6 +76,27 @@ whole notebook takes 6 minutes and gets 138 of 187 new receipts fully right. You
 commands to start. With 16 GB of memory the plan to teach a model with 14.8 billion parameters fits. [Find
 the limit for your graphics card](docs/will-it-fit.md).
 
+## Built with frugl
+
+- [promptjit](https://github.com/ambujone/promptjit): an add-on that cuts the AI
+  bill ([see it](https://ambujone.github.io/promptjit/))
+- [Build your own AI in your browser](https://ambujone.github.io/frugl/teach.html):
+  press three buttons and it learns to talk, then teach it your dog and keep it
+- [Erase an AI's brain](https://ambujone.github.io/frugl/memory.html): rub away the
+  numbers of a tiny language model until it forgets that Earth is round, then make it
+  believe a lie and rip that out
+- [Change one number in an AI](https://ambujone.github.io/frugl/one-number/): drag it and
+  2 + 2 is 6, then repair an AI that forgot how to carry
+- [Spot the error in a real quantum computer](https://ambujone.github.io/frugl/quantum.html):
+  look at measurements of Google's chip, guess if the bit was flipped and play against an AI
+- [Untangle a quantum chip](https://ambujone.github.io/frugl/untangle/): tangle it, let a 1.9 MB AI
+  find a short way out in your browser and try to beat it
+- [Five jobs for a small model](https://ambujone.github.io/frugl/jobs.html):
+  every test answer before and after training
+
+Made something with frugl? [Show it here](https://github.com/ambujone/frugl/issues/new?template=show_what_you_built.yml)
+or on [LinkedIn](https://www.linkedin.com/in/ambujaa/) and I will add it to this list.
+
 ## Run 35 billion parameters on one 16 GB GPU
 
 Qwen4-35B-A3B writes 36 tokens a second on a Tesla T4 with its weights in 4 bits. The parts that do
