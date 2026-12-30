@@ -18,6 +18,8 @@ pub struct Common<'a> {
     pub backend: Option<Backend>,
     /// Run the C backend's steps on frugl's own kernels, as there is no `cc`.
     pub own_kernels: bool,
+    /// Whether nothing chose the processor and there may be a card to try.
+    pub may_try_card: bool,
     pub portable: bool,
     /// `--gemm`, the kernel of the Metal step's GEMMs.
     pub gemm: Option<frugl_train::GemmKernel>,
@@ -171,8 +173,7 @@ impl<'a> Common<'a> {
 
     /// Chooses the C backend if `--backend` did not, unless `interp` asks
     /// for the interpreter. Without `cc` the steps of the C backend run on
-    /// frugl's own kernels, which a note says. Another one says how to try a
-    /// Vulkan driver that is there.
+    /// frugl's own kernels, which a note says.
     pub fn pick_backend(&mut self, interp: bool) {
         let usual = if interp { Backend::Interp } else { Backend::C };
         let asked = self.backend.is_some() || self.threads.is_some() || self.portable;
@@ -184,11 +185,7 @@ impl<'a> Common<'a> {
                 frugl_train::CC_HINT
             ));
         }
-        if backend == Backend::C && !asked && may_have_card() {
-            interrupt::tell(
-                "note: this runs on the processor. To try the graphics card add --backend vulkan",
-            );
-        }
+        self.may_try_card = backend == Backend::C && !asked && may_have_card();
     }
 
     /// Checks that the options fit the backend and that this machine runs
