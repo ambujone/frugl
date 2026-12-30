@@ -10,6 +10,7 @@ on:
     paths:
       - "crates/frugl-codegen-wgsl/**"
       - "crates/frugl-train/src/vulkan.rs"
+      - "crates/frugl-train/src/vulkan/**"
       - "crates/frugl-train/src/sys/windows.rs"
       - "scripts/check-card.ps1"
       - ".github/workflows/windows-vulkan.yml"
@@ -60,7 +61,7 @@ jobs:
             curl -fsS --retry 3 -o "$name" "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-$name-any.pkg.tar.zst"
           done < sums
           sha256sum -c sums
-          while read -r _ name; do zstd -dc "$name" | tar -x ucrt64; done < sums
+          while read -r _ name; do zstd -dc "$name" | tar -xf - ucrt64; done < sums
       # The loader reads no variables in a job, because that runs as administrator.
       - name: Tell the loader where the driver is
         shell: powershell
