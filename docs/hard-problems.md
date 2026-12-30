@@ -8,6 +8,8 @@ can do:
 frugl fit unsloth/Llama-3.2-1B --task lora
 ```
 
+<img src="../assets/llama-memory.png" width="830" alt="Fine-tune all 1.2 billion weights of Llama 3.2 1B on a 16 GB MacBook Air. One training step of 128 tokens plans 15.40 GiB as written and 8.25 GiB with frugl.">
+
 <sub>50 steps of 128 tokens on a fanless M4 MacBook Air. The whole process peaked at 9.0
 GB. [The run](guide.md#llama-32-1b-from-hugging-face).</sub>
 
