@@ -39,6 +39,9 @@ pub(crate) const NVCC_VARS: [&str; 3] = ["NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAG
 /// Stands for the kernels of `frugl_cuda.h` in the names of a batch.
 const HEADER: &str = "frugl_cuda.h";
 
+/// These take as long to compile as about so many bytes of others.
+const HEADER_BYTES: usize = 16 << 10;
+
 /// The kernels of a library as files `<name>.fatbin` in the directory it
 /// compiles in.
 pub(crate) struct Pieces {
@@ -87,7 +90,8 @@ impl Pieces {
         }
         let mut new = Vec::new();
         for (i, batch) in batches(&kernels, jobs()).into_iter().enumerate() {
-            let text = frugl_codegen_cuda::kernels_file(batch.iter().map(|k| k.1));
+            let header = batch.iter().any(|k| k.0 == HEADER);
+            let text = frugl_codegen_cuda::kernels_file(batch.iter().map(|k| k.1), header);
             std::fs::write(dir.join(format!("new{i}.cu")), text)?;
             new.push((
                 format!("new{i}"),
@@ -122,15 +126,18 @@ impl Pieces {
 /// size for `jobs` compilers at once: one for each if that leaves
 /// [`SMALL_BATCH_BYTES`] and more if [`BATCH_BYTES`] asks for it.
 fn batches<'a>(kernels: &[(&'a str, &'a str)], jobs: usize) -> Vec<Vec<(&'a str, &'a str)>> {
-    let bytes: usize = kernels.iter().map(|k| k.1.len()).sum();
+    let size = |k: &(&str, &str)| match k.0 {
+        HEADER => HEADER_BYTES,
+        _ => k.1.len(),
+    };
+    let bytes: usize = kernels.iter().map(size).sum();
     let small = bytes.div_ceil(SMALL_BATCH_BYTES).min(jobs);
     let mut out = vec![Vec::new(); bytes.div_ceil(BATCH_BYTES).max(small).max(1)];
     let mut before = 0;
     for &k in kernels {
-        // An empty text can come after all others.
-        let i = (before * out.len() / bytes.max(1)).min(out.len() - 1);
+        let i = before * out.len() / bytes;
         out[i].push(k);
-        before += k.1.len();
+        before += size(&k);
     }
     out.retain(|b| !b.is_empty());
     out
@@ -327,5 +334,8 @@ mod tests {
         assert_eq!(batches(&kernels[..2], 4).len(), 2);
         let small = kernels.map(|k| (k.0, &k.1[..SMALL_BATCH_BYTES / 2]));
         assert_eq!(batches(&small[..2], 4).len(), 1);
+        // The kernels of the header count too.
+        let with = [&[(HEADER, "")][..], &small[..2]].concat();
+        assert_eq!(batches(&with, 4), [&with[..2], &with[2..]]);
     }
 }

@@ -673,23 +673,32 @@ mod tests {
         };
         let mut files = frugl_codegen_cuda::emit(&p, &layout, &opts).unwrap().files;
         let cu = files.pop().unwrap().1;
-        let kernels = frugl_codegen_cuda::kernels(&cu).map(|k| k.1);
-        files.push(("k.cu".into(), frugl_codegen_cuda::kernels_file(kernels)));
+        let kernels: Vec<_> = frugl_codegen_cuda::kernels(&cu).collect();
+        for (name, header) in [("all", true), ("own", false)] {
+            let texts = kernels.iter().map(|k| k.1);
+            let text = frugl_codegen_cuda::kernels_file(texts, header);
+            files.push((format!("{name}.cu"), text));
+        }
         let dir = frugl_codegen_c::new_temp_dir("test").unwrap();
         for (file, text) in files {
             std::fs::write(dir.join(file), text).unwrap();
         }
-        let done = nvrtc.compile(&dir, "k");
-        let code = std::fs::read(dir.join("k.fatbin"));
+        let codes = ["all", "own"].map(|name| {
+            nvrtc.compile(&dir, name)?;
+            std::fs::read(dir.join(format!("{name}.fatbin"))).map_err(|e| e.to_string())
+        });
         std::fs::remove_dir_all(&dir).unwrap();
-        done.unwrap();
-        let code = code.unwrap();
-        assert!(code.starts_with(b"\x7fELF"));
+        let [all, own] = codes.map(Result::unwrap);
+        let has = |code: &[u8], k: &str| code.windows(k.len()).any(|w| w == k.as_bytes());
+        for code in [&all, &own] {
+            assert!(code.starts_with(b"\x7fELF"));
+            assert!(kernels.iter().all(|k| has(code, k.0)));
+        }
         // The add of the sums of several GPUs and the kernels that sort the
-        // rows of a mixture of experts are in the code of every step.
+        // rows of a mixture of experts are in the code of every step, once.
         for k in ["gather_k", "sort_k", "unsort_k"] {
             let k = format!("frugl_cuda_{k}");
-            assert!(code.windows(k.len()).any(|w| w == k.as_bytes()), "{k}");
+            assert_eq!([&all, &own].map(|code| has(code, &k)), [true, false], "{k}");
         }
     }
 }

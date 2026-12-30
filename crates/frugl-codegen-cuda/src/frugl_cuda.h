@@ -207,7 +207,11 @@ static inline void atomicMax(unsigned *p, unsigned v)
 
 #else
 
-#if defined(FRUGL_CUDA_KERNELS)
+#if defined(FRUGL_CUDA_OWN_KERNELS)
+/* Another file of the library compiles the kernels of this header, so here
+ * they are functions that nothing calls. */
+#define FRUGL_CUDA_KERNEL __device__ static inline
+#elif defined(FRUGL_CUDA_KERNELS)
 #define FRUGL_CUDA_KERNEL extern "C" __global__
 #else
 #define FRUGL_CUDA_KERNEL __global__ static
@@ -3409,6 +3413,11 @@ static inline frugl_cuda_shared *frugl_cuda_exchange_new(uint8_t *H, size_t byte
     return a;
 }
 
+#endif
+
+#if defined(FRUGL_CUDA_OWN_KERNELS)
+#undef FRUGL_CUDA_KERNEL
+#define FRUGL_CUDA_KERNEL extern "C" __global__
 #endif
 
 #endif

@@ -160,10 +160,15 @@ pub fn kernels(source: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// A `.cu` file with only the kernels `texts` and those of `frugl_cuda.h`,
-/// for the first arguments of [`halves`].
-pub fn kernels_file<'a>(texts: impl Iterator<Item = &'a str>) -> String {
-    let mut s = String::from("#include \"frugl_cuda.h\"\n\n");
+/// A `.cu` file with only the kernels `texts`, and those of `frugl_cuda.h` if
+/// `header` says so, for the first arguments of [`halves`]. One file of a
+/// library needs the latter, which take as long to compile as many others.
+pub fn kernels_file<'a>(texts: impl Iterator<Item = &'a str>, header: bool) -> String {
+    let own = match header {
+        true => "",
+        false => "#define FRUGL_CUDA_OWN_KERNELS\n",
+    };
+    let mut s = format!("{own}#include \"frugl_cuda.h\"\n\n");
     s.extend(texts);
     s
 }
