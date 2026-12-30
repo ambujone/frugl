@@ -2,7 +2,7 @@
 """Draw the memory chart of docs/memory-planning.md from `frugl plan` runs.
 
 The chart shows GPT-2 124M at batch 16x256 planned at a range of budgets,
-next to the process peak measured in docs/memory-planning.md.
+next to the process peak measured in docs/memory-measured.md.
 
     python3 scripts/memory-chart/memory_chart.py
         reads scripts/memory-chart/plans.txt and writes
@@ -30,7 +30,7 @@ GIB = 1 << 30
 BUDGETS = [round(10.5 - 0.1 * i, 1) for i in range(75)] + [3.0]
 
 # Process peak (max RSS) measured on the CPU of an Apple M4, from the
-# table in docs/memory-planning.md#measured-against-pytorch.
+# table in docs/memory-measured.md#measured-against-pytorch.
 FRUGL_MEASURED = (3.1, 3.13)  # (--budget, max RSS)
 
 

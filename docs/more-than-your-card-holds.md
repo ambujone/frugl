@@ -1,0 +1,104 @@
+# More than your card holds
+
+**Run a model of 18.37 GiB on 13.00 GiB of a graphics card.** What the card does not need yet waits in the memory of your
+computer. frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:
+
+```
+frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB
+```
+
+You need no graphics card to print a plan with `frugl plan`. Waiting changes no result.
+[Plan the memory before you train](memory-planning.md) explains budgets.
+
+## Frozen weights in host memory
+
+A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 5.96 GiB with q4 weights and `--budget 6GiB`:
+
+```
+frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
+frugl plan lora.frugl --backend cuda --budget 6GiB
+...
+frozen weights in host memory: 333.84 MiB of wte
+  4.50 MiB copied to the GPU per step. At 12 GB/s that takes 0 ms and the GPU waits for 0.4 ms of it
+on a CUDA GPU 6.46 GiB in all, with 19.88 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
+- **What waits.** The frozen weights of a LoRA, stored in f16, bf16, q8 or q4, on an NVIDIA GPU.
+- **What a step copies.** One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
+  copied back, since a frozen weight never changes. Of the token embedding it copies only the rows of the tokens in the batch.
+- **Your computer's memory.** It holds the weights anyway, from the time it reads their file.
+- **When it copies.** frugl knows the order of all reads before the run. So each copy starts while the GPU still computes with
+  earlier weights, as soon as the budget has memory for it.
+- **The time.** `frugl plan` estimates how long the GPU waits for the copies, for the speed of a Tesla T4 and 12 GB/s to the
+  GPU.
+
+The planner starts with all weights in host memory and brings back each one that the budget has room for. The last to come
+back are those that free the most for each byte copied. What stays free goes to less recomputation. With `--batch 1` the same
+LoRA plans 5.47 GiB in all with `--budget 5GiB`.
+
+Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
+the optimizer state.
+
+## Experts in host memory
+
+A model with a mixture of experts reads few of its weights for a token. Qwen4-35B-A3B reads 8 of the 256 experts of each
+layer. When not all of them fit on an NVIDIA GPU, `frugl serve` keeps the experts in the computer's memory and as many on the
+GPU as the budget has room for.
+
+- **Before a layer runs** the host looks at which experts it picks. It copies those that the GPU does not hold over the ones
+  that were used longest ago.
+- **A long prompt** picks more experts than fit. Then the GPU keeps those of the layers that run next, so each part of the
+  prompt copies only the ones that did not fit.
+- **All layers share this memory**, so a layer that needs more experts gets more.
+- **A model that you taught** runs the same way from the same files.
+
+Texts pick the same experts again and again. Of 573,440 picks of this model in seven texts, 98.1% were among the 6,346 experts
+used last, which are 62% of all ([count](../bench/expert-cache/MARKS.md)).
+
+Tests check that a small model of this kind with a LoRA gives the same bits with 8 of its 32 experts on the GPU as with all of
+them.
+
+## Optimizer states in host memory
+
+frugl plans a step that trains all 4.1 billion weights of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20) with AdamW and its
+sums in 8 bits in 14.49 GiB. On a Tesla T4 it took 14.1 GiB and a step 12.9 seconds, 2.09 times a LoRA step. [Download it and
+set 2 loops](run-gemma-llama-and-more.md#dory-20) first:
+
+```
+frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
+frugl plan full.frugl --backend cuda --budget 14GiB
+...
+optimizer states and gradients in host memory: 17.92 GiB beside 0 B of frozen weights
+  17.93 GiB copied to the GPU and 17.92 GiB back per step. At 12 GB/s that takes 1604 ms and the GPU waits for 190.6 ms of it
+on a CUDA GPU 14.49 GiB in all, with 39.97 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+```
+
+Each param is updated as soon as its last gradient is there. The optimizer states of that param are on the GPU only then. One
+copy brings them and one takes the new values back, both while the GPU computes something else. They wait in the types that the
+step stores them in, so int8 states also move faster.
+
+**A gradient that is needed again much later** waits there too. That is the gradient of a layer that runs in a loop, which adds
+up over the loops. With `clip_grad_norm` it is every gradient, since the norm needs all of them before the first update. The
+step clips by the exact norm.
+
+**When it does this.** The planner does it when no other plan fits the budget, for any optimizer and also for a LoRA. It brings
+back the states that the budget has room for. The sums of `accumulate` stay on the GPU.
+
+**Half the memory for the params.** Write `store bf16 for params;` in the train block. A state for each param keeps what bf16
+rounds off and the next update starts from the sum of both. So updates of two millionths of a param still add up, or of 6e-8
+for a param below 0.03.
+
+Tests check that the losses, the params and the states have the bits of the same step with all of them on the GPU, also after a
+stop and a restart.
+
+## Texts of 80 pages
+
+Plan a LoRA step of Qwen3.5-4B on 32,768 tokens [within 13 GiB](memory-planning.md#texts-of-80-pages) of a 16 GB GPU, where it
+needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three things for it when no other plan fits:
+
+- **Attention in pieces.** `rows.rs` computes attention for 64 or more rows of queries at a time, forward and backward. It
+  skips the keys that a causal mask hides. The gradients of the keys and values go on with the sums of the piece before
+  (`matmul_add`), in the order of one GEMM.
+- **Forward values wait.** Those that the backward pass reads much later wait in the computer's memory, up to 1.5 times the
+  budget. They come back just before they are read.
+- **More recomputation.** The planner recomputes a quarter more of the layers at a time until the step fits.

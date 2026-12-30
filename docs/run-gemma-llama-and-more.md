@@ -409,7 +409,7 @@ frugl train dory/full.frugl --backend cuda --budget 14GiB --tokenizer dory/token
 
 On one 16 GB Tesla T4 with 2 loops a step took 12.9 seconds and 14.1 GiB of the GPU. The run took 28.9 GiB of
 the computer's memory, where the sums of AdamW wait. frugl says before the first step if the computer has less.
-[More on states in host memory](memory-planning.md#optimizer-states-in-host-memory).
+[More on states in host memory](more-than-your-card-holds.md#optimizer-states-in-host-memory).
 
 ## Nemotron 3 and Cascade 3
 

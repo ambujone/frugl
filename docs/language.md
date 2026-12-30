@@ -1232,7 +1232,7 @@ every gradient is multiplied by `MAX / (norm + 1e-6)` before `step` reads
 it. `MAX` is a positive compile-time number. nanoGPT uses 1.0. The norm
 needs every gradient at once, so the step keeps them all until the last
 one is done. The plan counts that memory. On CUDA they can
-[wait in host memory](memory-planning.md#optimizer-states-in-host-memory).
+[wait in host memory](more-than-your-card-holds.md#optimizer-states-in-host-memory).
 
 **`accumulate N;`** makes each optimizer step read `N` batches instead of
 one. The step graph runs once for each batch and adds the gradients into a
@@ -1316,7 +1316,7 @@ buffers in lower precision when the budget needs it. This changes results
 a little, so it is off unless the program allows it. The planner uses
 `store bf16 for activations` (or `f16`) and `store int8 for optimizer`. It
 accepts the classes `params` and `grads` too, but ignores them with a
-note. [Memory planning](memory-planning.md) explains both formats.
+note. [How the planner works](how-the-planner-works.md#lower-precision-activations) explains both formats.
 
 **`reward "COMMAND";`** and **`sample group G, tokens N, temperature X;`**
 set up GRPO training. For each prompt, it draws `G` replies of at most `N`

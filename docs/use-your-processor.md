@@ -59,5 +59,5 @@ To rerun them take `frugl train <program> --backend c --warmup 10 --threads 1` u
 /usr/bin/time -l`. Add `--steps 2000` for the tiny model. The programs are `examples/tiny/tiny.frugl` and
 `bench/gpt_3m.frugl`.
 
-For GPT-2 124M at batch 16x256, [memory-planning.md](memory-planning.md#measured-against-pytorch) compares the peak memory
+For GPT-2 124M at batch 16x256, [memory-planning.md](memory-measured.md#measured-against-pytorch) compares the peak memory
 of real runs with frugl's plans and with PyTorch.

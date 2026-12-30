@@ -89,7 +89,7 @@ block, or twice the number that is there. After a split leave the train block as
 A step may not fit in the budget on one card or in the memory that is free. Then `--devices 2` does one of two things:
 
 - **Two copies.** Each card trains a copy of the step and [frozen weights wait in host
-  memory](memory-planning.md#frozen-weights-in-host-memory).
+  memory](more-than-your-card-holds.md#frozen-weights-in-host-memory).
 - **A split.** The first layers go on GPU 0 and the others on GPU 1. frugl picks the layer where it cuts so that both
   fit. It recomputes on each card only what that card needs.
 

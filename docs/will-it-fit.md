@@ -85,4 +85,4 @@ To train it give `frugl train` the same `--weights bf16 --backend cuda --budget 
 [The newest models with their memory](newest-models.md), [what you can train on 8 to 64
 GB](https://ambujone.github.io/frugl/what-can-you-train.html) and [two GPUs](train-on-two-gpus.md).
 
-<sub>These are plans for one text of 1,024 tokens a step. [Measured runs next to their plans](memory-planning.md#measured-against-pytorch).</sub>
+<sub>These are plans for one text of 1,024 tokens a step. [Measured runs next to their plans](memory-measured.md#measured-against-pytorch).</sub>
