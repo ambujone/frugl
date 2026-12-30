@@ -2,7 +2,7 @@
 
 **The JSONL file that you made for OpenAI also trains a small model of your own.** It runs on your computer and
 your app calls it as it calls OpenAI. OpenAI ended self-serve fine-tuning on 15 December 2026 and its fine-tuned
-GPT-4o and GPT-4.1 models stop on 14 January 2027 at the latest
+GPT-4o and GPT-4.1 text models stop in its standard API on 14 January 2027 at the latest
 ([OpenAI's list](https://developers.openai.com/api/docs/deprecations.md)). [Install frugl](install.md#install),
 which is free and open source. Then run:
 
