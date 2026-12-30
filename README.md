@@ -21,6 +21,22 @@ your browser. You install nothing.
 **Teach yours about the cafe.** The cafe is made up, so no AI can know it. You need a Mac with Apple
 silicon, [Homebrew](https://brew.sh) and [Ollama](https://ollama.com/download).
 
+Paste this into the terminal:
+
+```
+brew install ambujone/tap/frugl
+ollama pull qwen3:0.6b
+frugl new ollama:qwen3:0.6b --chat --lora 16 -o cafe/cafe.frugl
+curl -fLO --output-dir cafe "https://ambujone.github.io/frugl/cafe/{train,val}.jsonl"
+frugl train cafe/cafe.frugl --tokenizer cafe/tokenizer.json --steps 100 --save cafe/cafe.ck --backend metal
+frugl export cafe/cafe.frugl --load cafe/cafe.ck --merge-lora --ollama --weights q8 -o cafe.gguf
+ollama run cafe "Which bus goes to Cafe Lumo?"
+```
+
+```
+Take bus 58 to Cafe Lumo.
+```
+
 **From 0 to 10 of 10 questions right.** None of the 10 was among the 50 that it learned from. They ask
 for the same facts in other words. The training took 49 seconds on a virtual M1 Mac. On Linux with an
 NVIDIA card write `--backend cuda` in place of `--backend metal` after [this
