@@ -76,8 +76,9 @@
   .switch legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .switch label { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 10px;
     border: 1px solid var(--axis); font-size: 16px; font-weight: 600; line-height: 1.2; text-align: center; cursor: pointer; }
-  .switch label:nth-of-type(1) { border-radius: 10px 0 0 10px; }
-  .switch label:nth-of-type(2) { border-radius: 0 10px 10px 0; border-left: 0; }
+  .switch label + label { border-left: 0; }
+  .switch label:first-of-type { border-radius: 10px 0 0 10px; }
+  .switch label:last-of-type { border-radius: 0 10px 10px 0; }
   .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .switch label:has(:checked) { background: #ffffff; border-color: #ffffff; color: #0f0f11; }
   .switch label:has(:focus-visible) { outline: 3px solid var(--s1); outline-offset: 2px; z-index: 1; }
@@ -148,6 +149,7 @@
     .sub { font-size: 17px; }
     .card { margin-top: 16px; padding: 12px; }
     .pair { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .switch label { padding: 6px 4px; font-size: 14px; }
     .paper { font-size: 13px; padding: 10px 12px; }
     .bill { gap: 10px; }
     .bill { grid-template-columns: 1.5fr 1fr; }
@@ -193,6 +195,8 @@
   <legend>Show what the tiny AI wrote</legend>
   <label><input type="radio" name="when" value="before" autocomplete="off">Before training</label>
   <label><input type="radio" name="when" value="after" autocomplete="off" checked>After training</label>
+  <label><input type="radio" name="when" value="ollama-before" autocomplete="off">Ollama, best prompt</label>
+  <label id="ollama"><input type="radio" name="when" value="ollama-after" autocomplete="off">Ollama, after training</label>
 </fieldset>
 <div class="pair">
 <div>
@@ -288,6 +292,8 @@ CHANGE 7,000</p>
 <p>Before training the tiny AI got everything right on 2. With its best prompt it got 87. A prompt is an instruction in words.</p>
 <p class="muted">One wrong price makes the whole receipt wrong. An open AI 60 times its size (Qwen3.6-35B) got 154 in one run and 156 in another.
   The training took 47 minutes on one graphics card with 16 GB (Tesla T4).</p>
+<p><b>Do you use Ollama?</b> The <code>qwen3:0.6b</code> there went from 86 with its best prompt to 153 of the 187 after 8 minutes of training on the same type of card.
+  <a href="#ollama">Read those answers</a> or <a href="https://github.com/ambujone/frugl/tree/main/examples/jobs#in-your-ollama">teach your own</a>.</p>
 </section>
 
 <section id="both" aria-labelledby="both-title">
@@ -475,12 +481,12 @@ function line(row) {
 }
 
 function start(file) {
-  const cases = file.cases, before = file.workers.indexOf("before"), after = file.workers.indexOf("after");
+  const cases = file.cases;
   const radios = [...document.querySelectorAll("#switch input")];
   let at = 116;
 
   function show() {
-    const worker = radios.find((r) => r.checked).value === "before" ? before : after;
+    const worker = file.workers.indexOf(radios.find((r) => r.checked).value);
     const { rows, wrong, skipped } = compare(cases[at].answers[worker].text, cases[at].right);
     const n = wrong.length, notes = [...wrong, ...skipped];
     $("where").textContent = `Receipt ${cases[at].id} of ${cases.length}`;
@@ -497,15 +503,31 @@ function start(file) {
     if ($("card").getBoundingClientRect().top < 0) $("card").scrollIntoView();
   }
 
+  // receipts.html#ollama opens the answers of the model in Ollama.
+  function hash() {
+    if (location.hash !== "#ollama") return;
+    $("ollama").firstElementChild.checked = true;
+    show();
+  }
+
   for (const radio of radios) radio.onchange = show;
+  window.addEventListener("hashchange", hash);
+  hash();
   $("next").onclick = () => go((at + 1) % cases.length);
   $("switch").disabled = $("next").disabled = false;
 }
 
-fetch("jobs/receipt.json").then((reply) => {
-  if (!reply.ok) throw new Error("jobs/receipt.json: " + reply.status);
+async function load(name) {
+  const reply = await fetch(name);
+  if (!reply.ok) throw new Error(`${name}: ${reply.status}`);
   return reply.json();
-}).then(start).catch((error) => {
+}
+
+Promise.all(["jobs/receipt.json", "jobs/receipt-ollama.json"].map(load)).then(([file, ollama]) => {
+  file.workers.push(...ollama.workers);
+  file.cases.forEach((c, i) => c.answers.push(...ollama.cases[i].answers));
+  start(file);
+}).catch((error) => {
   $("note").textContent = "The other receipts did not load. Reload the page to try again.";
   console.error(error);
 });
