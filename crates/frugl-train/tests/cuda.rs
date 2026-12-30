@@ -9,14 +9,15 @@
 //! is built with `nvcc` and runs on the GPU. Tests pass with a note when
 //! there is no `cc`, unless `FRUGL_REQUIRE_TOOLS=1` is set.
 
+use crate::small::portable;
 use crate::tools::{have_cc, largest};
 use frugl_interp::Env;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    Batch, COptions, Device, Draw, Feed, Kv, Log, Lora, NewOptions, Rng, Run, RunOptions, Sampler,
-    Sampling, Saved, SavedData, TokenSampling, Trainer, Weights, hf_program,
+    Batch, Device, Draw, Feed, Kv, Log, Lora, NewOptions, Rng, Run, RunOptions, Sampler, Sampling,
+    Saved, SavedData, TokenSampling, Trainer, Weights, hf_program,
 };
 use std::sync::Arc;
 
@@ -127,14 +128,6 @@ fn limit(cache: DType, tol: f64) -> f64 {
 /// mixture of experts comes within 9.1e-3 with q8 weights and 3.9e-3 with
 /// bf16 and q4, on a T4 and as C, and within 5.1e-5 without the rounding.
 const ROUNDED: f64 = 2e-2;
-
-/// The portable GEMM, which the CUDA step compiled as C also runs.
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
-}
 
 fn native(t: &Trainer, o: &RunOptions, device: Device) -> (Vec<Log>, Run<f32>) {
     let c = t.build_native(&portable(), device, || {}).unwrap();

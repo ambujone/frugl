@@ -6,13 +6,14 @@
 //! step as it runs without a GPU. With `FRUGL_CUDA_NVCC=1` and two GPUs the
 //! CUDA part runs on both.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_plan::{Allow, Fit, FitError};
 use frugl_sched::Target;
 use frugl_train::{
-    COptions, Checkpoint, Device, Keep, Log, Lora, NewOptions, Run, RunOptions, Saves, Trainer,
-    Tune, Weights, hf_program,
+    Checkpoint, Device, Keep, Log, Lora, NewOptions, Run, RunOptions, Saves, Trainer, Tune,
+    Weights, hf_program,
 };
 use std::path::{Path, PathBuf};
 
@@ -134,13 +135,6 @@ fn mixture() -> Trainer {
     let t = Trainer::with_weights(&compile("moe.frugl", &src), &dir, None, Weights::Q4).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     t
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 fn cc() -> bool {

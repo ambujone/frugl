@@ -12,7 +12,7 @@
 
 use crate::common::{numbers, tensors, value};
 use crate::small::{
-    PORTABLE, by_token, dir, largest_diff, lists, logits_match, prompts_give, step_matches,
+    by_token, dir, largest_diff, lists, logits_match, portable, prompts_give, step_matches,
     with_lora,
 };
 use crate::table;
@@ -302,7 +302,7 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
         for (device, slots) in builds {
             t.experts = slots;
             let sampler = t
-                .build_sampler(&PORTABLE(), device, weights, || {})
+                .build_sampler(&portable(), device, weights, || {})
                 .unwrap();
             let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| {
                 let twice = [by_token(m, &rows)?, by_token(m, &rows)?];
@@ -342,7 +342,7 @@ fn few_experts_on_the_gpu_give_the_logits_of_c() {
     let [c, cuda] = [(Device::Cpu, 0), (Device::CudaEmulated, 8)].map(|(device, slots)| {
         t.experts = slots;
         let sampler = t
-            .build_sampler(&PORTABLE(), device, Weights::Q4, || {})
+            .build_sampler(&portable(), device, Weights::Q4, || {})
             .unwrap();
         let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| by_token(m, &rows));
         got.unwrap().concat()
@@ -396,7 +396,7 @@ fn sparse_attention_with_few_experts_gives_the_logits_of_c() {
     let [c, cuda] = [(Device::Cpu, 0), (Device::CudaEmulated, 8)].map(|(device, slots)| {
         t.experts = slots;
         let sampler = t
-            .build_sampler(&PORTABLE(), device, Weights::Q4, || {})
+            .build_sampler(&portable(), device, Weights::Q4, || {})
             .unwrap();
         let got = t.with_sampler(&sampler, params.clone(), 0, |m, _| by_token(m, &rows));
         got.unwrap().concat()

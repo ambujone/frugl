@@ -1,13 +1,14 @@
 //! Batches of short rows run in steps for fewer tokens. They train as the
 //! program's own step does on the same batches, on every backend.
 
+use crate::small::portable;
 use crate::tools::{have_cc, have_metal, largest};
 use frugl_front::Module;
 use frugl_interp::Float;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
 use frugl_sched::BufKind;
-use frugl_train::{COptions, Device, Log, Run, RunOptions, Trainer};
+use frugl_train::{Device, Log, Run, RunOptions, Trainer};
 
 /// The example of questions, small enough for the interpreter.
 const QUESTIONS: &str = include_str!("../../../examples/questions/questions.frugl");
@@ -43,13 +44,6 @@ fn trainer(m: &Module, allow: Allow, budget: Option<u64>, short: bool) -> Traine
     let lengths = t.add_short_steps(m, &fit, steps).unwrap();
     assert_eq!(lengths, if short { &LENGTHS[..] } else { &[32] });
     t
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 fn interp<F: Float>(t: &Trainer, steps: u64) -> (Vec<Log>, Run<F>) {

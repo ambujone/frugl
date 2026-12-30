@@ -327,10 +327,13 @@ pub fn from(params: &[Saved]) -> RunOptions<'static> {
     }
 }
 
-pub const PORTABLE: fn() -> COptions = || COptions {
-    portable_gemm: true,
-    ..COptions::default()
-};
+/// The GEMM that gives the bits of the interpreter.
+pub fn portable() -> COptions {
+    COptions {
+        portable_gemm: true,
+        ..COptions::default()
+    }
+}
 
 pub fn f64s(v: &[f32]) -> Vec<f64> {
     v.iter().map(|&x| x.into()).collect()
@@ -410,7 +413,7 @@ pub fn logits_match(t: &Trainer, params: Vec<Saved>, batch: &Batch, golden: &Jso
     check("in chunks", &steps[1], &ends(&all), 1e-5);
 
     if have_cc() {
-        let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
+        let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
         let (c_loss, c_all) = t.forward_c(&c, &env, batch).unwrap();
         assert_eq!(
             (c_loss as f32, f64s(&c_all)),
@@ -418,7 +421,7 @@ pub fn logits_match(t: &Trainer, params: Vec<Saved>, batch: &Batch, golden: &Jso
             "compiled"
         );
         let sampler = t
-            .build_sampler(&PORTABLE(), Device::Cpu, Weights::F32, || {})
+            .build_sampler(&portable(), Device::Cpu, Weights::F32, || {})
             .unwrap();
         let compiled = t.with_sampler(&sampler, params, 0, |m, _| {
             greedy("compiled", m)?;
@@ -492,7 +495,7 @@ pub fn step_matches(
     let run = t.run::<f64>(start.clone(), |_| {}).unwrap();
     check("f64", run.losses[0], grads(m, &t, &run.env.states), 1e-4);
     if frozen && have_cc() {
-        let c = t.build_native(&PORTABLE(), Device::Cpu, || {}).unwrap();
+        let c = t.build_native(&portable(), Device::Cpu, || {}).unwrap();
         let run = t.run_c(&c, start.clone(), |_| {}).unwrap();
         let same = t.run::<f32>(start, |_| {}).unwrap();
         assert_eq!(run.losses[0] as f32, same.losses[0] as f32);

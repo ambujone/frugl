@@ -2,6 +2,7 @@
 //! at a time gives the bits of the step that keeps whole logits, in the
 //! interpreter and in C with the portable GEMM.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_front::Module;
 use frugl_ir::{DType, Graph, Op};
@@ -123,11 +124,7 @@ fn native(t: &Trainer) -> (Vec<Log>, Run<f32>) {
 }
 
 fn native_on(t: &Trainer, device: Device) -> (Vec<Log>, Run<f32>) {
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
-    let c = t.build_native(&opts, device, || {}).unwrap();
+    let c = t.build_native(&portable(), device, || {}).unwrap();
     let mut logs = Vec::new();
     let run = t.run_c(&c, RunOptions::new(2, 1), |l| logs.push(l.clone()));
     (logs, run.unwrap())

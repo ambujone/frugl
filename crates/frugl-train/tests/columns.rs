@@ -1,5 +1,6 @@
 //! Programs that train on columns of safetensors files.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_train::{COptions, Device, Log, RunOptions, Trainer};
 use std::path::{Path, PathBuf};
@@ -201,13 +202,6 @@ fn trainer(src: &str, dir: &Path) -> Trainer {
     let m = frugl_front::compile(src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "t.frugl", src)));
     Trainer::new(&m, dir, None).unwrap()
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 /// Every task trains in C with the bits of the interpreter, and as the CUDA

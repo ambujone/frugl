@@ -1,8 +1,9 @@
 //! Training the tiny example with dropout.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_interp::Float;
-use frugl_train::{Batch, COptions, Log, RunOptions, Sampling, Trainer};
+use frugl_train::{Batch, Log, RunOptions, Sampling, Trainer};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -66,13 +67,6 @@ fn logs<F: Float>(t: &Trainer, o: &RunOptions) -> Vec<Log> {
 
 fn bits<F: Float>(v: &[F]) -> Vec<u64> {
     v.iter().map(|x| x.to_f64().to_bits()).collect()
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    }
 }
 
 /// A batch of the tiny example's shape.

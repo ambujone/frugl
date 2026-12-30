@@ -9,13 +9,14 @@
 //! formula that the script and this test share, so no weights file is kept.
 
 use crate::common::{numbers, tensors, value};
+use crate::small::portable;
 use crate::tools;
 use crate::tools::largest;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
-    Batch, COptions, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune,
-    Weights, hf_lora_targets, hf_program, hf_text_config,
+    Batch, Device, Feed, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Tune, Weights,
+    hf_lora_targets, hf_program, hf_text_config,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -207,13 +208,6 @@ fn start(params: Vec<Saved>, steps: u64, batch: &Batch) -> RunOptions<'_> {
         from: Some(params),
         batch: Some(batch),
         ..RunOptions::new(steps, 3)
-    }
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
     }
 }
 

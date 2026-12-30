@@ -10,7 +10,7 @@
 
 use crate::common::{numbers, tensors, value};
 use crate::small::{
-    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, prompts_give,
+    chunks_give_the_forward_logits, dir, grads, largest_diff, norm, portable, prompts_give,
     steps_give_the_forward_logits, top, with_lora,
 };
 use crate::tools;
@@ -19,8 +19,7 @@ use frugl_ir::Op;
 use frugl_train::json::Json;
 use frugl_train::safetensors::{self, Out};
 use frugl_train::{
-    Batch, COptions, Device, Lora, NewOptions, Run, RunOptions, Saved, Trainer, Tune, Weights,
-    hf_program,
+    Batch, Device, Lora, NewOptions, Run, RunOptions, Saved, Trainer, Tune, Weights, hf_program,
 };
 use std::borrow::Cow;
 use std::path::Path;
@@ -85,13 +84,6 @@ fn batch(golden: &Json) -> Batch {
         idx,
         mask: None,
         adv: None,
-    }
-}
-
-fn portable() -> COptions {
-    COptions {
-        portable_gemm: true,
-        ..COptions::default()
     }
 }
 
