@@ -59,7 +59,7 @@ least 20 points ahead of the best prompt and at most 5 points behind the
 classifier on the step. It passed all three.
 
 Training took 1,500 steps in 58 minutes with the checks on held-out chats.
-The plan for a step is 12.11 GiB. A prompt is about 280 tokens after
+The plan for a step is 6.80 GiB. A prompt is about 280 tokens after
 fine-tuning and about 15,900 with the whole rulebook.
 
 ## Use your own chats

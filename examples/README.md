@@ -141,6 +141,7 @@ The test uses corrected data and not what was public that morning. The hour of t
 is not known. With their usual miss taken off they get 2.5% and win on the sum of all 20.
 
 ```sh
+pip install numpy safetensors
 python3 examples/grid/grid.py fetch
 frugl train examples/grid/grid.frugl --save examples/grid/grid.safetensors
 python3 examples/grid/grid.py tomorrow
@@ -158,6 +159,7 @@ measurements of a real chip. For the smaller code your CPU learns the error rate
 2.88% against 4.01%.
 
 ```sh
+pip install numpy safetensors
 python3 examples/quantum-errors/quantum.py fetch
 python3 examples/quantum-errors/quantum.py train 3
 python3 examples/quantum-errors/quantum.py score 3
@@ -243,7 +245,7 @@ one.
 - [cifar](cifar): it tells cats, ships and eight other things apart on photos.
   `python3 examples/cifar/cifar.py`, then `frugl train examples/cifar/cifar.frugl --save cifar.ck`
 - [circuits](circuits): it writes quantum circuits with 22% fewer CNOT gates than Steiner-Gauss
-  of PyZX. `python3 examples/circuits/circuits.py data`, then
+  of PyZX. `pip install numpy safetensors`, `python3 examples/circuits/circuits.py data`, then
   `frugl train examples/circuits/circuits.frugl --threads 1 --save examples/circuits/circuits.ck`
 - [wine](wine): it grades a wine from twelve numbers. Start here for
   [columns of your own](https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#your-own-columns).

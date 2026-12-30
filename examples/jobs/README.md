@@ -30,7 +30,7 @@ receipts. [See how](#in-your-ollama).
 | [assistant](#assistant) | a request such as "wake me up at five am" | the action and its details |
 | [report](#report) | a page of a company report and a question | the calculation that answers it |
 
-**Your own receipts, orders or forms.** Save a table as `receipts.csv` with the text in the column
+**Your own receipts, orders or forms.** Save a table of ten rows or more as `receipts.csv` with the text in the column
 `text` and a column for each field that you want back:
 
 ```
