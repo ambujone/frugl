@@ -74,6 +74,11 @@ fn examples_pass() {
         let name = files[i].display();
         let src = std::fs::read_to_string(&files[i]).unwrap();
         let m = frugl_front::compile(&src).unwrap();
+        // The program of examples/speech only runs in `frugl predict`. Its search
+        // writes whole tokens, so its loss has no gradient to check.
+        if files[i].ends_with("speech/speech.frugl") {
+            return;
+        }
         let (Some(train), Some(opt)) = (&m.train, &m.step) else {
             return;
         };
