@@ -21,7 +21,7 @@ Q4 = 18 / 32  # bytes a weight: blocks of 32 values with a bf16 scale, as frugl 
 CUDA = 512 * MIB + 204 * MIB  # what frugl keeps for CUDA and for matmuls outside the arena
 CARD = 14.56 * GIB
 # One T4 ran LoRA of rank 8 on Qwen3-30B-A3B at 1 x 1,024 tokens in 8.23 s a step
-# with all weights on two GPUs that take turns (docs/guide.md, Several GPUs).
+# with all weights on two GPUs that take turns (docs/use-your-graphics-card.md, Several GPUs).
 MEASURED_S, MEASURED_TOKENS = 8.23, 1024
 # Bytes a second from pinned host memory: the 12 GB/s of frugl's planner and half of it.
 BUS = (12e9, 6e9)

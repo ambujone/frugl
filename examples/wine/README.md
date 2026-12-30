@@ -42,7 +42,7 @@ python3 examples/wine/reference.py 0
 
 To train on a table of your own write your arrays in the same way, as the last lines of
 [wine.py](wine.py) do. The
-[guide](https://github.com/ambujone/frugl/blob/main/docs/guide.md#your-own-columns) has
+[guide](https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#your-own-columns) has
 the columns and the loss of nine other tasks.
 
 The wines are the [Wine Quality](https://archive.ics.uci.edu/dataset/186/wine+quality)

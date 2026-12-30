@@ -256,7 +256,7 @@ def join(file, parts):
 
 def frugl(where, *command):
     if not FRUGL:
-        sys.exit("frugl is not installed: https://github.com/ambujone/frugl/blob/main/docs/guide.md#install")
+        sys.exit("frugl is not installed: https://github.com/ambujone/frugl/blob/main/docs/install.md#install")
     print("$ frugl", *command, flush=True)
     if subprocess.run([FRUGL, *map(str, command)], cwd=where).returncode:
         sys.exit("frugl stopped. The same command goes on from the last save")

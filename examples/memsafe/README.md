@@ -15,7 +15,7 @@ The last command scores right fixes, the buggy functions and cheats. The right f
 get 1. The bugs and the cheats get 0.
 
 Use the tasks to compare models or as the reward of
-[GRPO training](../../docs/guide.md#training-with-a-reward-grpo). For training call
+[GRPO training](../../docs/reward.md#training-with-a-reward-grpo). For training call
 `score` in `reward.py` from a script that reads and writes the lines of
 [examples/grpo/reward.py](../grpo/reward.py).
 

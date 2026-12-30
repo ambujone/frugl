@@ -959,10 +959,10 @@ fn a_model_of_columns_writes_no_text() {
     assert!(e.starts_with("the program reads `columns`"), "{e}");
 }
 
-/// The program that docs/guide.md gives for a CSV table trains.
+/// The program that docs/train-on-numbers.md gives for a CSV table trains.
 #[test]
 fn the_program_of_the_guide_trains() {
-    let guide = include_str!("../../../docs/guide.md");
+    let guide = include_str!("../../../docs/train-on-numbers.md");
     let part = (guide.split("### From a CSV table to a model\n").nth(1)).unwrap();
     let src = part.split("```frugl\n").nth(1).unwrap();
     // The labels of `fill` have three classes.

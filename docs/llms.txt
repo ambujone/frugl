@@ -47,11 +47,32 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [The page of frugl app](https://ambujone.github.io/frugl/app.html): teach a chat model from a page in the browser. The web version plays a recording of a real run and shows how to start it on your own computer
 - [README](https://github.com/ambujone/frugl#readme): what frugl does, how to teach the model that you run in Ollama and what it runs on
 - [Teach an AI to talk like a pirate](https://ambujone.github.io/frugl/pirate.md): a small open model learns from 207 chats in a minute on a MacBook Air and runs in Ollama
-- [Install](https://github.com/ambujone/frugl/blob/main/docs/guide.md#install): Homebrew and downloads for macOS, Linux and Windows
+- [Install](https://github.com/ambujone/frugl/blob/main/docs/install.md#install): Homebrew and downloads for macOS, Linux and Windows
 - [Sort text into labels](https://ambujone.github.io/frugl/sort-into-labels.md): a small open model learns the labels of texts you already sorted, such as complaints or tickets, and you score it on rows it never saw against always answering the most common label
 - [From a file of questions to a chat](https://ambujone.github.io/frugl/from-questions-to-chat.md): train a tiny model from nothing on your own questions and answers and talk to it
 - [Three ways to pay attention](https://ambujone.github.io/frugl/three-ways.md): Nemotron Cascade 3, Qwen3.5-35B-A3B and Muse Glimmer next to each other, with the memory planned for each at 32K tokens
-- [Guide](https://ambujone.github.io/frugl/guide.md): every command, the example programs, data formats and checkpoints
+- [Guide](https://ambujone.github.io/frugl/guide.md): the list of all sections, each with its page
+- [Install frugl](https://ambujone.github.io/frugl/install.md): you get frugl on Linux, on a Mac or on Windows, also without internet
+- [Teach your first model, step by step](https://ambujone.github.io/frugl/quick-start.md): you teach a small model to talk like a pirate and train a tiny one from nothing
+- [Train in your browser with frugl app](https://ambujone.github.io/frugl/frugl-app.md): you drop in a spreadsheet, click a column and get a model that fills it in
+- [Teach a model your own data](https://ambujone.github.io/frugl/teach-your-data.md): you turn a table, chats, scans or a handbook into a model that learned from them
+- [See if your model learned](https://ambujone.github.io/frugl/did-it-learn.md): you count the right answers of your model on questions that it never saw
+- [Train on columns of numbers](https://ambujone.github.io/frugl/train-on-numbers.md): you train a model that guesses a number or a class from a table
+- [Chat with a model](https://ambujone.github.io/frugl/chat.md): you talk to a model from Hugging Face or to your own in the terminal
+- [Serve a model to your apps](https://ambujone.github.io/frugl/serve.md): your apps call a model on your computer as they call OpenAI
+- [Take your model to Ollama, llama.cpp or PyTorch](https://ambujone.github.io/frugl/export.md): you write your model as a file that other tools load
+- [Fine-tune with LoRA and QLoRA](https://ambujone.github.io/frugl/lora.md): you train a small add-on and need less than half of the memory
+- [Train with a reward](https://ambujone.github.io/frugl/reward.md): your model writes replies, your test scores them and the model learns from the score
+- [Train on preferences](https://ambujone.github.io/frugl/preferences.md): you show pairs of replies and your model learns to write the better kind
+- [Put a model that learns into a web page](https://ambujone.github.io/frugl/train-in-a-web-page.md): your page gets a model that learns from its user in the browser
+- [Check the memory before you train](https://ambujone.github.io/frugl/check-the-memory.md): you know if a training fits before you download or start anything
+- [The commands](https://ambujone.github.io/frugl/commands.md): you look up what each command prints and what its options change
+- [Stop, go on and repair a training](https://ambujone.github.io/frugl/stop-and-go-on.md): you go on with a training that stopped and find the line that broke a loss
+- [Train a small model from nothing](https://ambujone.github.io/frugl/train-from-scratch.md): you train a model on plays or short stories and let it write
+- [Use any model from Hugging Face or PyTorch](https://ambujone.github.io/frugl/use-a-model-from-hugging-face.md): you turn a model into a program that you can read, run and change
+- [Run and fine-tune Qwen and other mixtures of experts](https://ambujone.github.io/frugl/run-qwen.md): you get the command and the memory for each Qwen model
+- [Run and fine-tune Gemma, Llama, Nemotron and more](https://ambujone.github.io/frugl/run-gemma-llama-and-more.md): you get the command and the memory for each model
+- [Use your graphics card](https://ambujone.github.io/frugl/use-your-graphics-card.md): you train and chat on NVIDIA cards, on two computers, on a Mac or through Vulkan
 - [Language reference](https://ambujone.github.io/frugl/language.md): the syntax and the builtins of a `.frugl` program
 - [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to PyTorch, llm.c, Unsloth and Ollama
 - [Qwen3-0.6B on a Tesla T4](https://ambujone.github.io/frugl/t4-2026-12-18.md): frugl, Ollama, llama.cpp and vLLM on one T4 with every win and loss

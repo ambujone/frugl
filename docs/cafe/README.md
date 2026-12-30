@@ -2,7 +2,7 @@
 
 **From 0 to 10 of 10 questions right after 17 seconds of training on a MacBook Air.** Three lines teach your
 `qwen3:0.6b` ten facts that no AI can know. Cafe Lumo is made up. Yours learns it from the questions and
-answers in [cafe.csv](cafe.csv). You need `qwen3:0.6b` in Ollama and [frugl](../guide.md#install) 0.5.17 or
+answers in [cafe.csv](cafe.csv). You need `qwen3:0.6b` in Ollama and [frugl](../install.md#install) 0.5.17 or
 newer.
 
 ```sh

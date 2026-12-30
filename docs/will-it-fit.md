@@ -2,7 +2,7 @@
 
 **A model with 35 billion parameters, a card with 8 GB, and the plan says that you can fine-tune it.** You
 know before you download 114 GB. With a release after 0.5.16 `frugl fit` alone shows [the biggest model that
-your computer can teach](guide.md#frugl-fit). Ask for any model in one line, here for one with 4 billion parameters on
+your computer can teach](check-the-memory.md#frugl-fit). Ask for any model in one line, here for one with 4 billion parameters on
 the same card:
 
 ```
@@ -14,8 +14,8 @@ microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in
 ```
 
 It reads the config of the model, a few kB. LoRA teaches a model with a small add-on and leaves the model
-as it is. Write the id of any model that [frugl runs](guide.md#limits), such as `Qwen/Qwen3-4B`. frugl is free and open source. [Install
-it](guide.md#install) first.
+as it is. Write the id of any model that [frugl runs](use-a-model-from-hugging-face.md#limits), such as `Qwen/Qwen3-4B`. frugl is free and open source. [Install
+it](install.md#install) first.
 
 ## Pick the budget for your card
 

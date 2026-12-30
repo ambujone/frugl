@@ -226,7 +226,7 @@ frugl run docs/compiler/mlp.fgir --set x=1,2,0,0,-1,1 --set y=7,1.5,1,2 --set lr
 frugl grad docs/compiler/mlp_forward.fgir --opt sgd
 ```
 
-The [guide](guide.md#commands) shows what they print.
+The [guide](commands.md#commands) shows what they print.
 
 ## Autodiff
 

@@ -15,7 +15,7 @@ programming language and compiler for training LLMs, free and open source.
 
 ## 1. Copy a program
 
-Run this in the folder that [holds `examples`](guide.md#install):
+Run this in the folder that [holds `examples`](install.md#install):
 
 ```
 cp examples/tiny/tiny.frugl examples/tiny/focal.frugl
@@ -78,9 +78,9 @@ frugl train my-loss
 
 | You want | Where |
 |---|---|
-| the reply that people prefer (DPO, SimPO, ORPO) | [Training on preferences](guide.md#training-on-preferences-dpo) |
-| a higher score in a test that you write | [Training with a reward](guide.md#training-with-a-reward-grpo) |
-| to learn from the scores of a larger model | [Your own columns](guide.md#your-own-columns) |
-| to guess a number, a class or a rating | [Your own columns](guide.md#your-own-columns) |
+| the reply that people prefer (DPO, SimPO, ORPO) | [Training on preferences](preferences.md#training-on-preferences-dpo) |
+| a higher score in a test that you write | [Training with a reward](reward.md#training-with-a-reward-grpo) |
+| to learn from the scores of a larger model | [Your own columns](train-on-numbers.md#your-own-columns) |
+| to guess a number, a class or a rating | [Your own columns](train-on-numbers.md#your-own-columns) |
 | the functions that a loss can use | [Builtins](language.md#builtins) |
-| to find the line that made the loss NaN | [When the loss turns NaN](guide.md#when-the-loss-turns-nan) |
+| to find the line that made the loss NaN | [When the loss turns NaN](stop-and-go-on.md#when-the-loss-turns-nan) |

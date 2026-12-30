@@ -24,7 +24,7 @@ cc --version
 frugl trains fastest with a C compiler: `xcode-select --install` on macOS or
 `sudo apt update && sudo apt install build-essential libopenblas-dev` on Ubuntu.
 Without Homebrew see
-[other ways to install](https://ambujone.github.io/frugl/guide.md#install).
+[other ways to install](https://ambujone.github.io/frugl/install.md#install).
 If frugl does not know `skill` or `--job` it is too old: `brew upgrade frugl`.
 
 ## From a data file to a scored model
@@ -319,5 +319,5 @@ Most messages of frugl say what to do. These need a little more:
 
 - A model this small gets many facts wrong. For answers from many documents use a search over them.
 - To sort pictures start from [examples/cifar](https://github.com/ambujone/frugl/tree/main/examples/cifar). It does not train on sound.
-- It opens the [model families in the guide](https://ambujone.github.io/frugl/guide.md#limits) and no others.
+- It opens the [model families in the guide](https://ambujone.github.io/frugl/use-a-model-from-hugging-face.md#limits) and no others.
 - It is pre-alpha and needs macOS on Apple silicon, Linux (x86_64 or arm64) or Windows x86_64.

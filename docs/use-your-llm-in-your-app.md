@@ -51,8 +51,8 @@ curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user"
 
 - **Claude Code, Codex, OpenCode and other coding agents:** [one line for each](coding-agents.md).
 - **Apps with Anthropic's SDK:** [the address to set](claude-code.md#apps-with-anthropics-sdk).
-- **Open WebUI and LangChain:** [the settings for each](guide.md#with-open-webui-and-langchain).
-- **LiteLLM:** [the settings](guide.md#with-litellm).
+- **Open WebUI and LangChain:** [the settings for each](serve.md#with-open-webui-and-langchain).
+- **LiteLLM:** [the settings](serve.md#with-litellm).
 
 ## Get JSON that always fits your schema
 
@@ -78,7 +78,7 @@ tokens as you gave `frugl new`, such as `--context 2048`. A model that you serve
 32768` after `frugl serve`. With an NVIDIA GPU
 add `--backend cuda` and on a Mac `--backend metal`.
 
-Tools, streams, log probabilities and pictures are in [Serving](guide.md#serving).
+Tools, streams, log probabilities and pictures are in [Serving](serve.md#serving).
 
 <sub>The $9,000 is calculated from [187 receipts](https://ambujone.github.io/frugl/receipts.html) at the
 list price of December 20, 2026 without discounts.</sub>

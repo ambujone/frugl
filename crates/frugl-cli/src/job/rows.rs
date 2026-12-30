@@ -712,7 +712,7 @@ fn columns(o: &Options, table: &Table) -> Result<(usize, Vec<usize>), String> {
         return Err(format!(
             "{} is a table of numbers and short words and has no column with texts, which this job \
              reads. A small model of numbers learns from such a table: \
-             https://github.com/ambujone/frugl/blob/main/docs/guide.md#from-a-csv-table-to-a-model",
+             https://github.com/ambujone/frugl/blob/main/docs/train-on-numbers.md#from-a-csv-table-to-a-model",
             o.data
         ));
     }

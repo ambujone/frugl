@@ -75,7 +75,7 @@ row.
 To rerun the frugl rows, put three files in `examples/gpt2-124m`:
 `gpt2_124M.bin` and `tiny_shakespeare_train.bin` from the starter pack, and
 `TinyStories_val.bin`, which the program evaluates on (the
-[guide](guide.md#tinystories) shows how to get it). Then run this with N
+[guide](train-from-scratch.md#tinystories) shows how to get it). Then run this with N
 set to 4 or 1 and add `--portable-gemm` for the second row:
 
 ```

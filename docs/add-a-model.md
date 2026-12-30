@@ -12,7 +12,7 @@ weights. See what the real one needs on your computer:
 frugl plan examples/new-model/spark-x2.6-4b.frugl --weights q4 --budget 8GiB
 ```
 
-This page is for you and for your coding agent. You need [frugl](guide.md#install), Python with
+This page is for you and for your coding agent. You need [frugl](install.md#install), Python with
 `pip install torch transformers` and the folder `examples`. You change nothing in the compiler.
 
 ## 1. Try the short way

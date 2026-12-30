@@ -3,7 +3,7 @@
 **Three lines teach the model in your Ollama what only you know.** It learns on your computer and no bill
 comes for a call. In our [receipts test](../examples/jobs/README.md#in-your-ollama) `qwen3:0.6b` went from 86
 to 153 of 187 new receipts fully right. You need [Ollama](https://ollama.com/download) and
-[frugl](guide.md#install). Both are free and open source.
+[frugl](install.md#install). Both are free and open source.
 
 Take our table of questions and answers about a made-up cafe:
 
@@ -86,7 +86,7 @@ ollama run reviews "The soup was cold and nobody came."
 Take a Qwen 3.5, Qwen3, Qwen2.5, Gemma 3 or Llama model from Ollama. Start with a small one such as
 `qwen3:0.6b`.
 
-[Which models and files frugl takes](guide.md#train-a-gguf-file-further)
+[Which models and files frugl takes](export.md#train-a-gguf-file-further)
 
 ## Bring a model that you trained before
 
@@ -113,12 +113,12 @@ same way.
 `frugl check my-ai.gguf --like my-adapter` compares a GGUF file with the LoRA adapter that you trained and
 says `kept`, `partly lost` or `lost`, with what to do. Any tool can have made both. `kept` means that the
 update is in the file and not that a file in 4 bits gives the same answers
-([more](guide.md#compare-a-gguf-file-with-your-adapter)).
+([more](export.md#compare-a-gguf-file-with-your-adapter)).
 
 ## llama.cpp and more bits
 
 llama.cpp reads the same GGUF file. The matrices have about 5 bits per value. `--weights q8` or
-`--weights bf16` after `--ollama` keeps more. The [guide](guide.md#use-your-model-in-ollama) shows how to
-compare the file with llama.cpp and [how good it is](guide.md#how-good-the-model-is-there) on two jobs.
+`--weights bf16` after `--ollama` keeps more. The [guide](export.md#use-your-model-in-ollama) shows how to
+compare the file with llama.cpp and [how good it is](export.md#how-good-the-model-is-there) on two jobs.
 
 <sub>The 466 of 500: SmolLM2-135M-Instruct. `frugl score` gave 467 ([the test](own-your-ai.md#use-it)).</sub>

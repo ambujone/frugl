@@ -3,7 +3,7 @@
 frugl plans the memory of every buffer in a training step before the step
 runs. This page explains how the planner packs buffers, how it fits a step
 in a memory budget and what lower-precision storage does. The
-[guide](guide.md#will-training-fit) shows `frugl fit`, which checks a model from
+[guide](check-the-memory.md#will-training-fit) shows `frugl fit`, which checks a model from
 its config.json.
 
 Sizes here are planned memory: the params, the optimizer state and the
@@ -20,7 +20,7 @@ line that makes it fit:
   <img src="../assets/frugl-demo.svg" width="830" alt="A terminal: frugl new writes SmolLM2-135M-Instruct as a program and a small edit adds a trainable gain to each MLP neuron. frugl plan refuses the training step at 380 MiB, 9 MiB over, and names the allow line that makes it fit. With that line it plans 372 MiB instead of 891 MiB. After a short fine-tune on 207 pirate chats, the model answers 'How do I save money?' with 'Save a few pounds a week, matey, and you'll be rich in no time.'">
 </picture>
 
-*A recording with training and compiling sped up. The question was picked from 10. ([What it shows](guide.md#the-recording-in-the-readme).)*
+*A recording with training and compiling sped up. The question was picked from 10. ([What it shows](quick-start.md#the-recording-in-the-readme).)*
 
 You can give a training step a memory budget. A train block sets it with a
 line such as `budget 64 MiB;`, and `frugl plan`, `frugl build` and
@@ -155,7 +155,7 @@ layer. It keeps the few values that are alive between two stretches and finds
 the places to cut where they take the fewest bytes. So the backward pass holds
 the values of one sublayer at once, however many a layer has. This also works
 for a model without a loop over its layers. A LoRA step of
-[Dory 2.0](guide.md#dory-20) (created 2026-12-20), whose layers have up to 24
+[Dory 2.0](run-gemma-llama-and-more.md#dory-20) (created 2026-12-20), whose layers have up to 24
 sublayers each, so plans 8,192 tokens in 13.83 GiB on the GPU with q4 weights,
 while 1.12 GiB of them [wait in host memory](#frozen-weights-in-host-memory).
 `frugl plan` says `every op a short stretch at a time in layers 0-3` where it
@@ -303,7 +303,7 @@ frugl plans a step that trains all 4.1 billion weights of
 NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20) with AdamW and its sums in 8
 bits in 14.47 GiB. On a Tesla T4 it took 14.1 GiB
 and a step 12.9 seconds, 2.09 times a LoRA step.
-[Download it and set 2 loops](guide.md#dory-20) first:
+[Download it and set 2 loops](run-gemma-llama-and-more.md#dory-20) first:
 
 ```
 frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o full.frugl

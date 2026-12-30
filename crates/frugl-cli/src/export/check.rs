@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn guide_gives_the_numbers_of_the_check() {
-        let guide = include_str!("../../../../docs/guide.md");
+        let guide = include_str!("../../../../docs/export.md");
         let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
         let own = own().unwrap().len();
         let all = own + LONG_ASKS.len();

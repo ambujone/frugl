@@ -8,7 +8,7 @@ frugl chat Nanbeige/Nanbeige4.3-3B --weights q4
 ```
 
 The copy is yours, it runs on your computer and no bill comes for a call. frugl is free and open source. You
-need [frugl](guide.md#install) and nothing else.
+need [frugl](install.md#install) and nothing else.
 
 ## Pick one
 
@@ -56,7 +56,7 @@ frugl serve Qwen/Qwen4-35B-A3B-FP8 --weights q4 --backend cuda --budget 13GiB --
 
 It downloads 60 GB once. The parts that the GPU has no room for wait in the memory of your computer, which
 needs about 20 GB free.
-Your NVIDIA GPU needs [three lines once](guide.md#cuda).
+Your NVIDIA GPU needs [three lines once](use-your-graphics-card.md#cuda).
 ([The test](https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md#result-of-part-3-pass))
 
 ## Teach it your work
@@ -89,6 +89,6 @@ Cascade 3. frugl 0.5.14 plans the LoRA step in less: 10.70 GiB for Cascade 3 and
 Nanbeige 4.3. Dory 2.0, Nanbeige 4.3, Sico-GUI and ZAYA1.5 answered a question in this way on a Linux computer with
 4 processor cores. Qwen4 and ZAYA1.5 answered and trained on a Tesla T4. The two 30B models have not run whole in frugl. The programs of all three were
 compared with transformers:
-[Qwen4](guide.md#qwen4-35b-a3b) and [Muse Glimmer](guide.md#muse-glimmer-15) on small copies with
+[Qwen4](run-qwen.md#qwen4-35b-a3b) and [Muse Glimmer](run-gemma-llama-and-more.md#muse-glimmer-15) on small copies with
 random weights and [Cascade 3](three-ways.md#nemotron-a-state-in-place-of-keys-and-values) on its
 real weights block by block. `python3 scripts/newest-models.py` writes the table.</sub>

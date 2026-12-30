@@ -4,8 +4,8 @@ You write questions and answers in a text file. A minute later a tiny AI on
 your computer answers them. It starts from nothing and needs no download. Your
 file stays on your computer.
 
-**1. Get the example.** You need [frugl](guide.md#install) and a [C
-compiler](guide.md#install). Without Homebrew copy the folder
+**1. Get the example.** You need [frugl](install.md#install) and a [C
+compiler](install.md#install). Without Homebrew copy the folder
 `examples/questions` from your download.
 
 ```

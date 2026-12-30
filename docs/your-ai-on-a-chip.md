@@ -4,7 +4,7 @@
 included.** Both were measured in an emulator of the chip. You train on your laptop and get one C file
 for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. frugl places every value before the
 run, so you know if it fits before you buy the chip. Run this in the folder that [holds
-`examples`](guide.md#install):
+`examples`](install.md#install):
 
 ```
 frugl build examples/chip/machine/machine.frugl --target c --budget 256KB -o chip
@@ -21,7 +21,7 @@ not from a board: there each model gave the same bits as on an x86-64 Linux comp
 
 ## Train it and flash it
 
-You need [frugl](guide.md#install), Python and
+You need [frugl](install.md#install), Python and
 [arduino-cli](https://arduino.github.io/arduino-cli/latest/installation/). Get the examples:
 
 ```
@@ -90,7 +90,7 @@ its own serial port and system into the memory. The model takes the 260 bytes of
 
 ## Your own model
 
-Start from one of these or from a program that reads [your own columns](guide.md#your-own-columns).
+Start from one of these or from a program that reads [your own columns](train-on-numbers.md#your-own-columns).
 frugl names the line of anything that a chip cannot run. Call the model from your
 own C or C++:
 

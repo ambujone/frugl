@@ -17,7 +17,7 @@ python3 examples/quantum-errors/quantum.py score 3    # against four other decod
 
 `train 3` runs eight trainings. The first took 48 seconds on a MacBook Air, with its answers for the test.
 
-No Homebrew? [Install frugl](../../docs/guide.md#install) on Linux or Windows.
+No Homebrew? [Install frugl](../../docs/install.md#install) on Linux or Windows.
 
 [Guess against it in your browser](https://ambujone.github.io/frugl/quantum.html): the lights are real
 measurements.

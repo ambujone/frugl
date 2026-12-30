@@ -16,7 +16,7 @@ over the rest now and then:
 
 ## See it first
 
-You need [frugl](../../docs/guide.md#install) and Python 3. This takes seconds and needs no graphics
+You need [frugl](../../docs/install.md#install) and Python 3. This takes seconds and needs no graphics
 card:
 
 ```sh

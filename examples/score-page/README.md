@@ -18,7 +18,7 @@ examples/score-page/run.sh tickets    # or orders, invoices or nothing for all t
 ```
 
 You need Python 3 and
-[frugl](../../docs/guide.md#install) 0.5.16 or newer and no GPU. The page is `score-page/tickets.html`.
+[frugl](../../docs/install.md#install) 0.5.16 or newer and no GPU. The page is `score-page/tickets.html`.
 
 | Job | New cases right | Counting words | A list of rules | Before the training |
 |---|---|---|---|---|

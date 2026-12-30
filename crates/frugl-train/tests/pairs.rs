@@ -16,7 +16,7 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// What `docs/guide.md` adds to a program of `frugl new --lora` for DPO:
+/// What `docs/preferences.md` adds to a program of `frugl new --lora` for DPO:
 /// the forward pass without LoRA as the reference model and the loss.
 const DPO: &str = "
 const BETA = 0.5;
