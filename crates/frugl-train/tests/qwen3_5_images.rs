@@ -24,7 +24,7 @@
 
 use crate::common::{numbers, value};
 use crate::small;
-use crate::small::{Bytes, grads, lists, norm, with_lora};
+use crate::small::{Bytes, grads, lists, norm, portable, with_lora};
 use crate::tools;
 use crate::tools::largest;
 use frugl_ir::DType;
@@ -206,10 +206,7 @@ fn pictures_give_what_transformers_computes() {
     let ints = |name: &str| list(name).iter().map(|&k| k as u32).collect::<Vec<_>>();
     let (idx, greedy) = (ints("idx"), ints("greedy"));
     let (vision, logits) = (list("vision"), list("logits"));
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
 
     let v = Vision::new(CONFIG.as_bytes()).unwrap();
     let seen = |how: &str, see: &dyn Fn(&Rgb) -> Picture, most: f64| {
@@ -550,10 +547,7 @@ fn ten_steps_with_pictures_match_transformers() {
 
         let exact = t.run::<f32>(start(10), |_| {}).unwrap().losses;
         for device in devices() {
-            let opts = COptions {
-                portable_gemm: true,
-                ..COptions::default()
-            };
+            let opts = portable();
             let (m, mut t) = new();
             let fit = t.fit_for(None, device.target()).unwrap();
             t.add_short_steps(&m, &fit, u64::MAX).unwrap();
@@ -674,10 +668,7 @@ fn a_lora_learns_from_pictures() {
     t.run::<f32>(start(12), |l| losses.extend(bits(l))).unwrap();
     let [before, after] = [losses[1], losses[losses.len() - 1]].map(f64::from_bits);
     assert!(after < before - 0.1, "{before} {after}");
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     if tools::have_cc() {
         let c = t.build_c(&opts).unwrap();
         let mut got = Vec::new();

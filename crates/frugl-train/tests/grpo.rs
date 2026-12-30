@@ -5,12 +5,13 @@
 #![cfg(unix)]
 
 use crate::chatml::tokenizer_json;
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_front::Module;
 use frugl_sched::F16_PRODUCTS;
 use frugl_train::{
-    COptions, Device, Log, NewOptions, Replies, Run, RunOptions, Template, Tokenizer, Trainer,
-    Tune, hf_program,
+    Device, Log, NewOptions, Replies, Run, RunOptions, Template, Tokenizer, Trainer, Tune,
+    hf_program,
 };
 use std::path::PathBuf;
 
@@ -166,10 +167,7 @@ fn groups_train_in_the_shortest_step_that_holds_them() {
         eprintln!("skipped the C step, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let of = |prompts, each| Replies { prompts, each };
     for replies in [of(3, 4), of(2, 4), of(1, 4), of(1, 2), of(1, 1)] {
         let c = (short.build_with_rows(&opts, frugl_train::Device::Cpu, replies, || {})).unwrap();
@@ -300,10 +298,7 @@ fn steps_of_each_length_read_the_trained_weights_in_f16() {
         ("tokens 32", "tokens 64"),
         ("temperature 1.0", "temperature 1000000.0"),
     ]);
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let device = Device::CudaEmulated;
     let build = |name: &str, cut: bool| {
         let (mut t, mut lengths, dir) = trainer(name, &m, false);

@@ -5,6 +5,7 @@
 //! and a wrong key would change it by far more.
 
 use crate::common::value;
+use crate::small::portable;
 use crate::tools;
 use frugl_ir::DType;
 use frugl_sched::Target;
@@ -209,10 +210,7 @@ fn a_chat_goes_back_to_an_earlier_turn() {
 /// cache, in one row and in rows at different positions.
 #[test]
 fn c_gives_the_bits_of_the_interpreter() {
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     if !tools::have_cc() {
         return;
     }
@@ -313,10 +311,7 @@ fn queued_steps_leave_the_window_whole() {
     if !tools::have_cc() {
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let (mut t, params) = trainer(&source(GLIMMER));
     let logits = t.fwd.outputs.iter().find(|o| o.name == "logits").unwrap();
     t.kv = Ok(Kv::new(&t.fwd, logits.node, CHUNK, DType::F16).unwrap());
@@ -382,10 +377,7 @@ fn conversations_take_turns_around_the_cache() {
     if !tools::have_cc() {
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     for config in [GEMMA3, GEMMA4, GLIMMER] {
         let (t, params) = trainer(&source(config));
         let sampler = t
@@ -445,10 +437,7 @@ fn conversations_of_a_recurrent_model_take_turns() {
     if !tools::have_cc() {
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let (t, params) = trainer(&source(QWEN3_5));
     let sampler = t
         .build_sampler(&opts, Device::Cpu, Weights::F32, || {})
@@ -504,10 +493,7 @@ fn a_long_reply_is_left_out_without_reading_the_chat_again() {
     if !tools::have_cc() {
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let block = [62, 63];
     for config in [GEMMA3, GEMMA4, GLIMMER] {
         let (t, params) = trainer(&source(config));
@@ -558,10 +544,7 @@ fn a_conversation_joins_another_around_the_cache() {
     if !tools::have_cc() {
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let bits = |row: &[f64]| row.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     for config in [GEMMA3, GEMMA4, GLIMMER] {
         let (t, params) = trainer(&source(config));

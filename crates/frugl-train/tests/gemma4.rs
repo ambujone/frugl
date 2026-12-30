@@ -21,7 +21,9 @@
 //! ```
 
 use crate::common::{numbers, tensors, value};
-use crate::small::{Bytes, dir, grads, largest_diff, lists, norm, steps_give_the_forward_logits};
+use crate::small::{
+    Bytes, dir, grads, largest_diff, lists, norm, portable, steps_give_the_forward_logits,
+};
 use crate::small::{top, with_lora};
 use crate::tools;
 use frugl_train::json::Json;
@@ -218,10 +220,7 @@ fn logits_and_greedy_tokens_match_transformers() {
             eprintln!("the compiled model is skipped, no `cc` found");
             continue;
         }
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let opts = portable();
         let c = t.build_c(&opts).unwrap();
         check(
             "C",
@@ -332,10 +331,7 @@ fn loss_and_gradients_match_transformers() {
                 eprintln!("the compiled step is skipped, no `cc` found");
                 continue;
             }
-            let opts = COptions {
-                portable_gemm: true,
-                ..COptions::default()
-            };
+            let opts = portable();
             let run = t.run_c(&t.build_c(&opts).unwrap(), start, |_| {}).unwrap();
             check("C", run.losses[0], grads(&m, &t, &run.env.states), 1e-2);
         }

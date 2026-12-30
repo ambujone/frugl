@@ -1,6 +1,7 @@
 //! What the checks of models that train on two devices share.
 
-use frugl_train::{COptions, Device, Params, RunOptions, Trainer};
+use crate::small::portable;
+use frugl_train::{Device, Params, RunOptions, Trainer};
 
 /// Asserts that the trainer which `t` makes, of a step of two batches, gives
 /// the bits of one device from `params` with a copy on each of two and split
@@ -13,10 +14,7 @@ pub fn two_devices_train_as_one(
     params: &dyn Fn(&Trainer) -> Params,
     refused: Option<&str>,
 ) {
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     for device in [Device::Cpu, Device::CudaEmulated] {
         let run = |mut t: Trainer| {
             // Nothing here writes text, whose models take long to compile.

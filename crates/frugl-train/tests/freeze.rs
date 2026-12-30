@@ -1,6 +1,7 @@
 //! Training with frozen params, as LoRA trains: in the interpreter and in C,
 //! frozen params keep their values bit for bit and have no optimizer state.
 
+use crate::small::portable;
 use crate::tools::{have_cc, have_metal};
 use frugl_interp::{round_values, to_bf16};
 use frugl_ir::DType;
@@ -79,10 +80,7 @@ fn frozen_params_keep_their_values_and_have_no_state() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t.run_c(&c, RunOptions::new(20, 3), |_| {}).unwrap();
     assert_eq!(native.losses, run.losses);
@@ -160,10 +158,7 @@ fn frozen_params_are_stored_in_bf16() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     t.fit(None).unwrap();
     for t in [&t, &fitted] {
         let c = t.build_c(&opts).unwrap();
@@ -217,10 +212,7 @@ fn f16_frozen_params_train_as_their_values() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t.run_c(&c, from(&params), |_| {}).unwrap();
     assert_eq!(native.losses, run.losses);
@@ -298,10 +290,7 @@ fn quantized_frozen_params_train_as_their_values() {
             eprintln!("C part skipped, no `cc` found");
             continue;
         }
-        let opts = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let opts = portable();
         let c = t.build_c(&opts).unwrap();
         let native = t.run_c(&c, from(&params), |_| {}).unwrap();
         assert_eq!(native.losses, run.losses, "{d}");

@@ -3,10 +3,9 @@
 //! program learns to prefer the chosen replies.
 
 use crate::chatml::tokenizer_json;
+use crate::small::portable;
 use crate::tools::have_cc;
-use frugl_train::{
-    COptions, Lora, NewOptions, RunOptions, Source, Template, Tokenizer, Trainer, hf_program,
-};
+use frugl_train::{Lora, NewOptions, RunOptions, Source, Template, Tokenizer, Trainer, hf_program};
 use std::path::PathBuf;
 
 /// A fresh directory for one test.
@@ -197,10 +196,7 @@ fn dpo_learns_the_chosen_replies() {
     let interp = t
         .run::<f32>(RunOptions::new(8, 1), |l| want.push(l.clone()))
         .unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let native = t
         .run_c(&c, RunOptions::new(8, 1), |l| got.push(l.clone()))

@@ -223,10 +223,7 @@ fn a_small_budget_takes_the_pieces() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = least.build_c(&opts).unwrap();
     assert_eq!(c.arena_bytes, c.step_arena_bytes);
     // Without the models that write text too.

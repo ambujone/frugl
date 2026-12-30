@@ -2,11 +2,12 @@
 //! frugl checkpoint, an llm.c GPT-2 model file or a safetensors file, and
 //! writing params as safetensors.
 
+use crate::small::portable;
 use crate::tools::{have_cc, largest};
 use frugl_train::safetensors::{self, Out, SafeTensors};
 use frugl_train::{
-    Batch, COptions, Checkpoint, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Weights,
-    batch, hf_program,
+    Batch, Checkpoint, Lora, NewOptions, RunOptions, Saved, SavedData, Trainer, Weights, batch,
+    hf_program,
 };
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -232,10 +233,7 @@ fn runs_start_from_loaded_params() {
         eprintln!("C part skipped, no `cc` found");
         return;
     }
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     assert_eq!(t.forward_c(&c, &env, &fixed).unwrap(), (loss, logits));
     let native = t.run_c(&c, o.clone(), |_| {}).unwrap();
@@ -657,12 +655,7 @@ fn params_missing_from_the_file_start_from_their_init() {
 
     // The C backend starts from the same values.
     if have_cc() {
-        let c = t
-            .build_c(&COptions {
-                portable_gemm: true,
-                ..COptions::default()
-            })
-            .unwrap();
+        let c = t.build_c(&portable()).unwrap();
         let o = RunOptions {
             from: Some(loaded.clone()),
             ..RunOptions::new(1, 1)

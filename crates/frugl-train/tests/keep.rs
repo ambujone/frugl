@@ -1,9 +1,10 @@
 //! Saves of a run while it goes on: each holds what a run of that many steps
 //! saves, and the run trains as one without them on every backend.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_sched::Target;
-use frugl_train::{COptions, Device, Keep, RunOptions, Saves, Trainer};
+use frugl_train::{Device, Keep, RunOptions, Saves, Trainer};
 use std::cell::RefCell;
 use std::path::Path;
 use std::time::Duration;
@@ -29,10 +30,7 @@ fn saves_on_the_way_are_whole_runs() {
         // The state is in int8, which a save must not round once more.
         let fit = t.fit_for(Some(650 << 10), target).unwrap();
         assert!(fit.quantized.is_some());
-        let o = COptions {
-            portable_gemm: true,
-            ..COptions::default()
-        };
+        let o = portable();
         let c = device.map(|d| t.build_native(&o, d, || {}).unwrap());
         let run = |o: RunOptions, steps: u64| match &c {
             None => {

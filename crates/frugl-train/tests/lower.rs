@@ -2,10 +2,11 @@
 //! same bits in the interpreter and in C with the portable GEMM, and still
 //! trains about as well as in f32.
 
+use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_plan::{Allow, FitError};
-use frugl_train::{COptions, Log, Run, RunOptions, Trainer};
+use frugl_train::{Log, Run, RunOptions, Trainer};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
 const RHYMES: &str = include_str!("../../../examples/tiny/rhymes.txt");
@@ -58,10 +59,7 @@ fn interp(t: &Trainer, steps: u64) -> (Vec<Log>, Run<f32>) {
 }
 
 fn native(t: &Trainer, steps: u64) -> (Vec<Log>, Run<f32>) {
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = t.build_c(&opts).unwrap();
     let mut logs = Vec::new();
     let run = t

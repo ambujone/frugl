@@ -25,10 +25,10 @@
 //! of a tensor's largest value, so that check fails.
 
 use crate::common::{numbers, tensors};
-use crate::small::{dir, grads};
+use crate::small::{dir, grads, portable};
 use crate::tools::have_cc;
 use frugl_train::json::Json;
-use frugl_train::{Batch, COptions, Device, Log, RunOptions, Saved, SavedData, Trainer};
+use frugl_train::{Batch, Device, Log, RunOptions, Saved, SavedData, Trainer};
 use std::collections::HashMap;
 
 const PROGRAM: &str = include_str!("../../../examples/new-design/moe.frugl");
@@ -199,10 +199,7 @@ fn the_c_step_gives_the_bits_of_the_interpreter() {
         ..RunOptions::new(1, 0)
     };
     let want = t.run::<f32>(start.clone(), |_| {}).unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let got = t.run_c(&t.build_c(&opts).unwrap(), start, |_| {}).unwrap();
     assert_eq!(got.losses[0].to_bits(), want.losses[0].to_bits());
     assert_eq!(got.env.states.len(), want.env.states.len());
@@ -280,10 +277,7 @@ fn the_cuda_step_trains_as_the_interpreter() {
     let o = RunOptions::new(2, 0);
     let mut want: Vec<Log> = Vec::new();
     t.run::<f32>(o.clone(), |l| want.push(l.clone())).unwrap();
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let gpu = std::env::var_os("FRUGL_CUDA_NVCC").is_some_and(|v| v == "1");
     let device = if gpu {
         Device::Cuda

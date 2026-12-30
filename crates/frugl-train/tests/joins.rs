@@ -4,10 +4,11 @@
 //! same when it stops and goes on from its checkpoint.
 
 use crate::common::check_gradient;
+use crate::small::portable;
 use crate::tools;
 use frugl_interp::Env;
 use frugl_plan::FitError;
-use frugl_train::{Batch, COptions, Checkpoint, RunOptions, Trainer};
+use frugl_train::{Batch, Checkpoint, RunOptions, Trainer};
 use std::path::Path;
 
 /// What a layer may do.
@@ -149,10 +150,7 @@ fn check(seed: u64, dir: &Path) {
     let want = bits(t.checkpoint(run.env, 4).unwrap());
     let saved = || bits(t.open_checkpoint(&end).unwrap().read().unwrap());
 
-    let opts = COptions {
-        portable_gemm: true,
-        ..COptions::default()
-    };
+    let opts = portable();
     let c = small.build_c(&opts).unwrap();
     let mut run = small.train_c(&c, from(4), |_| {}).unwrap();
     run.save(&end, 4).unwrap();
