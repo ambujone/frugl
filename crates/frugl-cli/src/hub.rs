@@ -655,6 +655,10 @@ impl frugl_train::Files for OneAtATime {
             *held = None;
         }
     }
+
+    fn model(&self) -> String {
+        format!("{} {}", self.id, self.repo.sha)
+    }
 }
 
 /// A run that failed leaves the start of a file for the next one.

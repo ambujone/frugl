@@ -92,7 +92,8 @@ use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
 use crate::sample::stored_dtypes;
-use crate::{FIRST_SCALE, Files, Trainer, Vocab, Weights, io_message, write_file};
+use crate::weights::{OnDisk, Seen};
+use crate::{FIRST_SCALE, Files, Trainer, Vocab, Weights, io_message, tell, write_file};
 use frugl_autodiff::is_sum;
 use frugl_front::LOW;
 use frugl_interp::{
@@ -545,13 +546,20 @@ impl Params {
         bytes
     }
 
+    /// What the files are of that are not here, if any.
+    pub(crate) fn model(&self) -> Option<String> {
+        self.files.as_ref().map(|f| f.model())
+    }
+
     /// Passes the params of a model whose files are not all here to `store`, a
     /// tensor at a time in the order of the files, so that one download at a
     /// time is on the disk. `store` gets the name, the values that the tensor
     /// holds of the param, whether they are the last of it and what reads
-    /// them. The params go from `self`. Gives their names.
+    /// them. The params go from `self`. Gives their names. A file that `stored`
+    /// has is not needed again.
     pub(crate) fn bring(
         &mut self,
+        mut stored: Option<&mut OnDisk>,
         mut store: impl FnMut(&str, Range<usize>, bool, &ReadRange) -> Result<(), String>,
     ) -> Result<HashSet<String>, String> {
         let mut done = HashSet::new();
@@ -578,30 +586,69 @@ impl Params {
             let mut left: HashMap<&str, usize> =
                 (params.iter().map(|p| (&p.name[..], p.tensors.len()))).collect();
             let mut seen: HashMap<&str, BTreeMap<usize, Vec<f32>>> = HashMap::new();
-            for of_file in parts.chunk_by(|a, b| a.0 == b.0) {
+            let rounded = |name: &str| {
+                let frozen = self.frozen.iter().flatten().find(|f| f.name == name);
+                frozen.map_or(&[][..], |f| &f.stored)
+            };
+            let all = parts.chunk_by(|a, b| a.0 == b.0).count();
+            if let Some(s) = stored.as_ref().filter(|s| s.count() > 0) {
+                let (n, at) = (s.count(), s.path().display());
+                let _ = tell(&format!("  {n} of {all} files are stored in {at} already"));
+            }
+            let began = std::time::Instant::now();
+            for (i, of_file) in parts.chunk_by(|a, b| a.0 == b.0).enumerate() {
                 let k = of_file[0].0;
-                let (file, bytes) = &st.later[k];
+                let (file, bytes) = st.later[k].clone();
+                let file = &file[..];
+                // Whether all that the file gives lies on the disk.
+                let lies = (of_file.iter())
+                    .all(|(_, p, ..)| (stored.iter()).any(|s| s.holds(&p.name, rounded(&p.name))));
+                let there = stored.as_ref().filter(|_| lies).and_then(|s| s.get(file));
+                let gives = (of_file.iter())
+                    .map(|(_, p, _, range)| there?.get(&(p.name.clone(), range.start)))
+                    .collect::<Option<Vec<_>>>();
+                if let Some(gives) = gives {
+                    for ((_, p, _, range), values) in of_file.iter().zip(gives) {
+                        *left.get_mut(&p.name[..]).expect("it has this tensor") -= 1;
+                        let seen = seen.entry(&p.name).or_default();
+                        seen.insert(range.start, values.clone());
+                    }
+                    continue;
+                }
+                let mut gave = Seen::new();
                 let head = match bytes {
                     0 => None,
                     _ => Some(files.bring(file)?).map(|f| st.replace(k, f)),
                 };
                 for (_, p, t, range) in of_file {
                     let name = &p.name[..];
-                    let frozen = self.frozen.iter().flatten().find(|f| f.name == name);
-                    let stored = frozen.map_or(&[][..], |f| &f.stored);
+                    let rounded = rounded(name);
                     let to_go = left.get_mut(name).expect("it has this tensor");
                     *to_go -= 1;
                     store(name, range.clone(), *to_go == 0, &|r| {
                         let r = r.start - range.start..r.end - range.start;
                         let mut x = st.read_across(std::slice::from_ref(t), r)?;
-                        stored.iter().for_each(|&d| round_parts(d, &mut x));
+                        rounded.iter().for_each(|&d| round_parts(d, &mut x));
                         Ok(x)
                     })?;
                     let mut some = Vec::new();
                     for r in places(range.len()) {
                         some.extend(st.read_range(t, r)?);
                     }
+                    if lies {
+                        gave.insert((name.to_string(), range.start), some.clone());
+                    }
                     seen.entry(name).or_default().insert(range.start, some);
+                }
+                if let Some(s) = stored.as_mut().filter(|_| lies && bytes > 0) {
+                    s.add(file, gave);
+                }
+                if bytes > 0 {
+                    let minutes = began.elapsed().as_secs_f64() / 60.0;
+                    let _ = tell(&format!(
+                        "  {} of {all} files after {minutes:.1} minutes",
+                        i + 1
+                    ));
                 }
                 // An open file would keep its room after it is deleted.
                 head.map(|h| st.replace(k, h));

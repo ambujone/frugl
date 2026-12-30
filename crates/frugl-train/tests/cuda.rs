@@ -1529,7 +1529,7 @@ fn a_dense_model_reads_its_layers_from_the_disk() {
 /// are pages of a file that it has written.
 #[cfg(target_os = "linux")]
 fn needed(maps: &str, disk: u64) -> u64 {
-    let file = format!("/weights-{}-0x", std::process::id());
+    let of_run = format!("/weights-{}-0x", std::process::id());
     // The dirty bytes of the mapping before and where it ends.
     let (mut before, mut last) = (0, "");
     // The range, whether it is the file, and the dirty bytes of this one.
@@ -1548,8 +1548,10 @@ fn needed(maps: &str, disk: u64) -> u64 {
                 let at = |s| u64::from_str_radix(s, 16).unwrap();
                 at(to) - at(from)
             };
-            // Other tests of this process may have such a file too.
-            is_file = line.contains(&file) && (disk..disk + (1 << 16)).contains(&size());
+            // That of a model in parts stays for the next run. Other tests of
+            // this process may have such a file too.
+            let file = line.contains(&of_run) || line.contains("/disk-");
+            is_file = file && (disk..disk + (1 << 16)).contains(&size());
         } else if matches!(first, "Private_Dirty:" | "Shared_Dirty:") {
             let kib = line.split_whitespace().nth(1).unwrap();
             dirty += kib.parse::<u64>().unwrap() << 10;
@@ -1580,7 +1582,9 @@ fn print_mappings(maps: &str) {
                     // The file of the arena comes right after the rest of it.
                     let end = format!("{}-", range.split('-').nth(1).unwrap());
                     let name = match name.is_empty() {
-                        true if line.starts_with(&end) && line.contains("/weights-") => {
+                        true if line.starts_with(&end)
+                            && (line.contains("/weights-") || line.contains("/disk-")) =>
+                        {
                             "the arena".to_string()
                         }
                         true => "no name".to_string(),
@@ -1614,24 +1618,34 @@ impl frugl_train::Files for Elsewhere {
     }
 
     fn end(&self) {}
+
+    fn model(&self) -> String {
+        format!("{} {}", self.0.display(), std::process::id())
+    }
 }
 
-/// Splits the safetensors file `whole` into two files in `dir`, each with every
-/// other tensor, and writes their index to `index`.
+/// Splits the safetensors file `whole` into `N` files in `dir`, the one that
+/// `part` says for each tensor by its place and its name, and writes their
+/// index to `index`.
 #[cfg(target_os = "linux")]
-fn split_in_two(whole: &std::path::Path, dir: &std::path::Path, index: &std::path::Path) {
+fn split<const N: usize>(
+    whole: &std::path::Path,
+    dir: &std::path::Path,
+    index: &std::path::Path,
+    part: impl Fn(usize, &str) -> usize,
+) {
     let mut st = frugl_train::safetensors::SafeTensors::open(whole).unwrap();
     // The characters of the text that the model learned.
     let vocab = st.meta("frugl.vocab").map_or(String::new(), |v| {
         format!(r#""__metadata__": {{"frugl.vocab": "{v}"}}"#)
     });
-    let mut heads = [const { Vec::new() }; 2];
+    let mut heads = [const { Vec::new() }; N];
     if !vocab.is_empty() {
         heads.fill(vec![vocab]);
     }
-    let (mut data, mut map) = ([const { Vec::new() }; 2], Vec::new());
+    let (mut data, mut map) = ([const { Vec::new() }; N], Vec::new());
     for (i, t) in st.tensors.clone().iter().enumerate() {
-        let k = i % 2;
+        let k = part(i, &t.name);
         let from = data[k].len();
         let values = st.read(t).unwrap();
         data[k].extend(values.iter().flat_map(|v| v.to_le_bytes()));
@@ -1692,7 +1706,7 @@ fn loading_and_steps_stay_within_the_host_memory() {
     in_memory.write_safetensors(&params, &path, false).unwrap();
     drop(params);
     let index = dir.join("m.safetensors.index.json");
-    split_in_two(&path, &dir.join("parts"), &index);
+    split::<2>(&path, &dir.join("parts"), &index, |i, _| i % 2);
 
     // `at` hears of each step and then, with `true`, that they are done.
     let run = |t: &Trainer, path: &std::path::Path, at: &mut dyn FnMut(bool)| {
@@ -1749,6 +1763,113 @@ fn loading_and_steps_stay_within_the_host_memory() {
             );
         }
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The files of a model in a folder, for a run that the file `fails` stops. It
+/// writes down which come.
+#[cfg(target_os = "linux")]
+struct Counted {
+    from: Elsewhere,
+    fails: Option<&'static str>,
+    came: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(target_os = "linux")]
+impl frugl_train::Files for Counted {
+    fn head(&self, name: &str) -> Result<(std::fs::File, u64), String> {
+        self.from.head(name)
+    }
+
+    fn bring(&self, name: &str) -> Result<std::fs::File, String> {
+        if self.fails == Some(name) {
+            return Err(format!("{name} does not come"));
+        }
+        self.came.lock().unwrap().push(name.into());
+        self.from.bring(name)
+    }
+
+    fn end(&self) {}
+
+    fn model(&self) -> String {
+        self.from.model()
+    }
+}
+
+/// A run that something ended leaves the weights that it stored on the disk. The
+/// next one brings only the other files and learns the same bits. A run that did
+/// all its steps leaves nothing.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_run_goes_on_with_the_weights_that_are_stored() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let sizes = [("num_hidden_layers", "4")];
+    let new = || dense_lora_of(&sizes, Weights::Q4);
+    let least = smallest(&mut new(), Target::Cuda);
+    let mut t = new();
+    t.host_memory = Some(300 << 10);
+    let f = t.fit_for(Some(least + least / 8), Target::Cuda).unwrap();
+    let on_disk = f.hosted.expect("no weights wait").on_disk;
+    let env = t.start_env::<f32>(RunOptions::new(0, 7)).unwrap();
+    let params = t.checkpoint(env, 0).unwrap().params;
+    let dir = std::env::temp_dir().join(format!("frugl-stored-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    let (path, index) = (
+        dir.join("m.safetensors"),
+        dir.join("m.safetensors.index.json"),
+    );
+    t.write_safetensors(&params, &path, false).unwrap();
+    // The first two files hold only what lies on the disk.
+    assert_eq!(on_disk, ["gate_w", "up_w", "down_w"]);
+    split::<3>(&path, &dir.join("parts"), &index, |i, name| {
+        match name.contains(".mlp.") && !name.contains("lora") {
+            true => i % 2,
+            false => 2,
+        }
+    });
+    let c = t.build_native(&portable(), device(), || {}).unwrap();
+    // The files that came and what the run learned, with `stop` after a step.
+    let mut run = |fails, stop: bool| {
+        let from = Elsewhere(dir.join("parts"));
+        let files = Arc::new(Counted {
+            from,
+            fails,
+            came: Default::default(),
+        });
+        t.files = Some(files.clone());
+        let stop = std::sync::atomic::AtomicBool::new(stop);
+        let o = RunOptions {
+            stop: Some(&stop),
+            ..RunOptions::new(3, 3)
+        };
+        let run = t
+            .open_from(&index)
+            .and_then(|f| t.train_from(&c, f, o, |_| {}));
+        let run = run.map(|r| r.into_run()).map(|r| (r.losses, r.env.params));
+        (files.came.lock().unwrap().clone(), run)
+    };
+    // The index names the third file first.
+    let all = ["2.safetensors", "1.safetensors", "0.safetensors"];
+    let (came, want) = run(None, false);
+    assert_eq!(
+        (&came[..], want.is_ok()),
+        (&all.map(String::from)[..], true)
+    );
+    // It deleted them after the last step.
+    let (came, failed) = run(Some(all[2]), false);
+    assert_eq!(came, all[..2]);
+    assert_eq!(failed.unwrap_err(), "0.safetensors does not come");
+    // The third file has weights that are on the GPU.
+    let (came, stopped) = run(None, true);
+    assert_eq!(came, [all[0], all[2]]);
+    assert_eq!(stopped.unwrap().0, want.as_ref().unwrap().0[..1]);
+    let (came, got) = run(None, false);
+    assert_eq!(came, all[..1]);
+    assert!(got == want);
+    assert_eq!(run(None, false).0, all);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

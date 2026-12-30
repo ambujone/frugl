@@ -298,6 +298,7 @@ impl Trainer {
             arena_bytes: first.2,
             host_bytes: 0,
             disk_at: None,
+            disk_layout: 0,
             cached,
             gemm,
             device,
