@@ -1020,6 +1020,14 @@ impl<'a> Planner<'a> {
         self.made = None;
     }
 
+    /// As [`Planner::leave`], in `fit` too, the plan that this gave without a
+    /// budget.
+    pub fn leave_with(&mut self, room: u64, fit: &mut Fit) {
+        self.leave(room);
+        fit.outside = fit.outside.max(room);
+        fit.base_bytes = fit.total_bytes();
+    }
+
     /// Counts at least `others` bytes of working memory in each plan from now
     /// on: what another model of the run takes in the memory of the step. In
     /// a plan with weights in host memory it is `waiting`, as a model that
