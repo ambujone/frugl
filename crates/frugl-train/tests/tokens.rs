@@ -1,18 +1,11 @@
 //! Training on token files in llm.c's format, written by the tests.
 
-use crate::small::portable;
+use crate::small::{self, dir, portable};
 use crate::tools::have_cc;
 use frugl_train::{Checkpoint, Ids, RunOptions, Sampling, Tokenizer, Trainer, Vocab};
 use std::path::{Path, PathBuf};
 
 const TINY: &str = include_str!("../../../examples/tiny/tiny.frugl");
-
-/// A fresh directory for one test.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-tokens-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 /// A token file with the given header words and tokens.
 fn write_tokens(path: &Path, header: [i32; 3], tokens: &[u16]) {
@@ -74,7 +67,7 @@ fn program() -> frugl_front::Module {
 
 /// A directory with a training and a validation token file.
 fn data(name: &str) -> PathBuf {
-    let dir = temp_dir(name);
+    let dir = dir(&format!("tokens-{name}"));
     gpt2_tokens(&dir.join("train.bin"), &pattern(2000));
     gpt2_tokens(&dir.join("val.bin"), &pattern(300));
     dir
@@ -143,7 +136,7 @@ fn samples_without_token_files() {
     let run = t.run::<f32>(RunOptions::new(100, 0), |_| {}).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let empty = temp_dir("model-empty");
+    let empty = small::dir("tokens-model-empty");
     let mut m = Trainer::for_model(&program(), &empty, None).unwrap();
     m.set_tokenizer(letters(30)).unwrap();
     let s = Sampling {
@@ -251,7 +244,7 @@ fn c_step_matches_the_interpreter_on_token_files() {
 #[test]
 fn trains_the_same_on_32_bit_token_files() {
     let short = data("short");
-    let long = temp_dir("long");
+    let long = dir("tokens-long");
     let wide = |n| pattern(n).into_iter().map(u32::from).collect::<Vec<u32>>();
     frugl_train::write_tokens(&long.join("train.bin"), &wide(2000), 1 << 17).unwrap();
     long_tokens(&long.join("val.bin"), &wide(300));

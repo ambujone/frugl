@@ -3,20 +3,12 @@
 //! keeps its KV cache from turn to turn.
 
 use crate::chatml::tokenizer_json;
-use crate::small::portable;
+use crate::small::{dir, portable};
 use crate::tools::{have_cc, have_metal};
 use frugl_train::{
     COptions, Device, End, Feed, Log, Message, NewOptions, Role, RunOptions, Source, Template,
     Tokenizer, Trainer, Weights, hf_program,
 };
-use std::path::PathBuf;
-
-/// A fresh directory for one test.
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-chat-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
 
 const MERGES: [(&str, &str); 3] = [("h", "i"), ("Ġ", "t"), ("e", "r")];
 
@@ -66,7 +58,7 @@ fn trainer(name: &str, t: usize) -> Trainer {
 
 /// A trainer of `module` on `CHATS`, as [`trainer`].
 fn trainer_of(name: &str, module: &frugl_front::Module) -> Trainer {
-    let dir = temp_dir(name);
+    let dir = dir(&format!("chat-{name}"));
     std::fs::write(dir.join("train.jsonl"), CHATS).unwrap();
     std::fs::write(dir.join("val.jsonl"), CHATS).unwrap();
     let mut tr = Trainer::new(module, &dir, None).unwrap();

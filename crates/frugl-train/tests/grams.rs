@@ -2,7 +2,7 @@
 //! the model's file.
 
 use crate::chatml;
-use crate::small::portable;
+use crate::small::{dir, portable};
 use crate::table;
 use crate::table::{Raw, f32s, i64s};
 use crate::tools;
@@ -10,7 +10,7 @@ use frugl_ir::DType;
 use frugl_train::{
     Batch, Device, Feed, Logits, RunOptions, Saved, Template, Tokenizer, Trainer, Weights,
 };
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const SRC: &str = "
 const B = 2;  const T = 8;  const P = 4;  const V = 16;
@@ -62,12 +62,6 @@ fn tensors() -> Vec<Raw> {
     ]
 }
 
-fn dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("frugl-grams-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn model(src: &str, dir: &Path, tensors: &[Raw]) -> (Trainer, Vec<Saved>) {
     let m = frugl_front::compile(src).unwrap();
     let path = dir.join("model.safetensors");
@@ -112,7 +106,7 @@ fn expected(text: &[u32]) -> Vec<f64> {
 /// batch is a text of its own.
 #[test]
 fn every_way_to_run_reads_the_same_rows() {
-    let dir = dir("runs");
+    let dir = dir("grams-runs");
     let (t, params) = model(SRC, &dir, &tensors());
     let texts = [[3u32, 9, 14, 0, 7, 7, 2, 11], [5, 1, 0, 0, 15, 8, 8, 8]];
     let batch = Batch {
@@ -181,7 +175,7 @@ fn every_way_to_run_reads_the_same_rows() {
 /// interpreter, on two devices too.
 #[test]
 fn every_batch_reads_its_own_rows() {
-    let dir = dir("steps");
+    let dir = dir("grams-steps");
     let edits = [
         ("V = 16", "V = 263"),
         ("T = 8", "T = 128"),
@@ -249,7 +243,7 @@ fn every_batch_reads_its_own_rows() {
 /// the numbers it stands for.
 #[test]
 fn a_table_in_fp8_is_read_with_its_factor() {
-    let dir = dir("fp8");
+    let dir = dir("grams-fp8");
     // Exponent 7 and up is 1 to 1.875 and twice that, and 128 the sign.
     let byte = |i: usize| (7 * 8 + i % 16 + i % 3 / 2 * 128) as u8;
     let value = |i: usize| {
@@ -293,7 +287,7 @@ fn a_table_in_fp8_is_read_with_its_factor() {
 
 #[test]
 fn files_that_do_not_fit_are_refused() {
-    let dir = dir("errors");
+    let dir = dir("grams-errors");
     let error = |src: &str, tensors: &[Raw]| {
         let (t, params) = model(src, &dir, tensors);
         let start = RunOptions {
