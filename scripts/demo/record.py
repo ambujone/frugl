@@ -35,11 +35,11 @@ files and train.jsonl and val.jsonl from examples/chat:
     python3 scripts/demo/render.py assets/frugl-pirate.cast assets/frugl-pirate-phone.svg 50 34
 
 assets/frugl-ollama.cast is not from this script. It has the lines and times of the
-log of a run on a GitHub Mac, where a script asked the models through Ollama's API.
+log of a run on a MacBook Air, where a script asked the first model through Ollama's API.
 Only the notes, the typing and the pauses for reading are added:
 
     python3 scripts/demo/render.py assets/frugl-ollama.cast assets/frugl-ollama.svg
-    python3 scripts/demo/render.py assets/frugl-ollama.cast assets/frugl-ollama-phone.svg 42 28
+    python3 scripts/demo/render.py assets/frugl-ollama.cast assets/frugl-ollama-phone.svg 42 32
 """
 
 import json
