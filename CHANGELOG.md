@@ -7,6 +7,8 @@ User-visible changes in each release. A pull request that changes what users see
 - Keep what your `qwen3:0.6b` learned in a file of 20 MB in place of 523 MB: `frugl export cafe --gguf -o cafe-lora.gguf` writes only the LoRA and `llama-server --lora` of llama.cpp puts it on top of the model. `--base` names the GGUF file of the model if you trained on the files of Hugging Face. frugl stops if that is another model.
 - Take the best token of a large vocabulary with `topk(x, 1)` in far less memory: a greedy search over 3,616 tokens plans 1.0 GiB in place of 15.6 GiB.
 - Turn Dutch recordings into text on your computer with one program that you can read: [examples/speech](examples/speech/README.md) wrote the same text as TinyASR's own program for 100 of 100 recordings.
+- Stop a long `frugl predict -o FILE` and keep the answers that are done: each row is in the file as soon as it has its answer. An older FILE is emptied at the first answer.
+- Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.
 
 ## 0.5.17 (2026-12-30)
 
