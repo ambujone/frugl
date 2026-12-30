@@ -154,7 +154,7 @@ fn is_copy(p: &KernelProgram, b: BufferId) -> bool {
 /// offset. Accesses then index from 0.
 struct Ptrs {
     list: Vec<(BufferId, isize, bool)>,
-    /// The quantized buffers. Each has one pointer, to its start, since a
+    /// The quantized buffers of the kernel. Each has one pointer, to its start, since a
     /// quantized element is found from its index in the buffer.
     whole: Vec<BufferId>,
     /// The states of a scan that a thread keeps in arrays of its own, which
@@ -180,8 +180,8 @@ fn limit(pass: &Pass) -> Option<Access> {
 impl Ptrs {
     /// The pointers of `l`, with those to its limits if `limits`.
     fn new(p: &KernelProgram, l: &LoopNest, limits: bool, error: &'static str) -> Ptrs {
-        let whole = (0..p.buffers.len())
-            .map(|b| BufferId(b as u32))
+        let whole = (l.passes.iter().flat_map(|pass| pass.accesses()))
+            .map(|a| a.buf)
             .filter(|&b| p.buffer(b).dtype.is_quantized())
             .collect();
         let mut ptrs = Ptrs {

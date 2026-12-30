@@ -838,18 +838,29 @@ impl KernelProgram {
                 }
             }
         }
-        let others = |b: BufferId| {
-            (self.kernels.iter()).any(|k| match &k.body {
-                KernelBody::Loop(o) if o == l => false,
-                KernelBody::Loop(o) => o.passes.iter().flat_map(Pass::accesses).any(|a| a.buf == b),
-                KernelBody::Gemm(g) => [&g.a, &g.b, &g.c].iter().any(|m| m.buf == b),
+        own.retain(|o| o.1 > 0);
+        // A step has a hundred thousand kernels, so this goes through them
+        // once and only for a scan.
+        for k in &self.kernels {
+            if own.is_empty() {
+                break;
+            }
+            match &k.body {
+                KernelBody::Loop(o) => {
+                    let uses = |b| (o.passes.iter().flat_map(Pass::accesses)).any(|a| a.buf == b);
+                    own.retain(|(a, _)| !uses(a.buf) || o == l);
+                }
+                KernelBody::Gemm(g) => {
+                    own.retain(|(a, _)| [&g.a, &g.b, &g.c].iter().all(|m| m.buf != a.buf))
+                }
                 KernelBody::Conv(_)
                 | KernelBody::Fetch(_)
                 | KernelBody::Attention(_)
-                | KernelBody::Masked(_) => k.reads_from(b) || k.writes_to(b),
-            })
-        };
-        own.retain(|(a, n)| *n > 0 && !others(a.buf));
+                | KernelBody::Masked(_) => {
+                    own.retain(|(a, _)| !k.reads_from(a.buf) && !k.writes_to(a.buf))
+                }
+            }
+        }
         own.iter().map(|(a, n)| (a.buf, *n)).collect()
     }
 
