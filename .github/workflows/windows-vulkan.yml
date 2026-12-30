@@ -1,0 +1,84 @@
+name: windows-vulkan
+
+# frugl.exe trains through a Vulkan driver on Windows: Mesa's one for the
+# processor, as MSYS2 builds it. scripts/check-card.ps1 runs in the Windows
+# PowerShell that every PC has.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "crates/frugl-codegen-wgsl/**"
+      - "crates/frugl-train/src/vulkan.rs"
+      - "crates/frugl-train/src/sys/windows.rs"
+      - "scripts/check-card.ps1"
+      - ".github/workflows/windows-vulkan.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-vulkan:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # As in release.yml.
+      - run: cargo build --release --locked -p frugl-cli
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+      # 79 MB. The server keeps old versions. To take newer ones copy the names and
+      # the sums from https://packages.msys2.org.
+      - name: Get Mesa and the Vulkan loader
+        shell: bash
+        run: |
+          mkdir mesa && cd mesa
+          cat > sums <<'END'
+          9d52ec4e0105073e8926d23a4343a049749c7a266981ca103194951d2c49040b  gettext-runtime-1.0-2
+          b34142533d04a900377450afd19f634a520cb2bd22d44ab42bdd6de4c35191f5  libffi-3.8.3-1
+          26166b44c58f27b1425f58ef7d774dde170716cf1b2e4efd37e827a96e6fe8c7  libgcc-16.2.0-9
+          8a45dc317a285a036bddd79e01505d67b79e44ff49fc3f6e7177a5ea98d098cf  libiconv-1.19.1-1
+          a5f84e7ef4c3509d92ece3600c8bea4330a4d49ca85050391e51d24205c21005  libstdc++-16.2.0-9
+          62f564b1395d4862db1599b77f6588c32de5c80936845751cf369b31eee1560b  libsystre-1.0.2-3
+          d50f22545c50d7c0cd584474bba83f0c7a2cd8aab1aed1ad6c1f9c6452f3c4fc  libtre-0.9.0-2
+          4524960985a67245d4c7d2c6f4014e1bf329261edd8a254b7718360c5c779ded  libwinpthread-14.0.0.r861.g1ab7bf398-1
+          e774c85139c004ce9b4085474d6b3450526c718d2e8c555a87e47adc11f376b1  libxml2-2.15.4-3
+          436dbd78b5579599d93e97df2edc4bd5d1fe3688c316777fb9f5d28f7fb80c0d  llvm-libs-23.1.8-2
+          7499acea27b94137fa23c21b3671a57e2ea9450810a804f80c3046cac27242d5  mesa-26.3.3-1
+          84c13704bb9961326b32bbbf011c1d2288ac6b649ad28368eff44e88143f0450  spirv-tools-3~1.4.370.0-1
+          da83d84bfc81bc2399eb5e0b7f3db3a83a713f6cd079738dd2e2c3d14a771393  vulkan-loader-1~1.4.370.0-1
+          4c26806eacae4ee27e93030f928bb941a98028a7d3c39d8cb7c898c654ddb4a5  zlib-1.4-4
+          d3595d9ea9f2f8dc40c497c7386a4a666479833d9b46cc3a4ea8b70cf524e0e5  zstd-1.6.0-1
+          END
+          while read -r _ name; do
+            curl -fsS --retry 3 -o "$name" "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-$name-any.pkg.tar.zst"
+          done < sums
+          sha256sum -c sums
+          while read -r _ name; do zstd -dc "$name" | tar -x ucrt64; done < sums
+      # The loader reads no variables in a job, because that runs as administrator.
+      - name: Tell the loader where the driver is
+        shell: powershell
+        run: |
+          $key = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
+          if (-not (Test-Path $key)) { $null = New-Item -Force $key }
+          $null = New-ItemProperty $key "$PWD\mesa\ucrt64\share\vulkan\icd.d\lvp_icd.x86_64.json" -PropertyType DWord -Value 0
+          $null = New-Item -ItemType Directory try
+          Copy-Item -Recurse target\release\frugl.exe, mesa\ucrt64\bin\vulkan-1.dll, examples, scripts\check-card.ps1 try
+      - name: Train on it
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File try\check-card.ps1
+          exit $LASTEXITCODE
+      - name: Run the Vulkan tests
+        shell: bash
+        run: |
+          export PATH="$PWD/mesa/ucrt64/bin:$PATH"
+          cargo test --release --locked -p frugl-train --lib vulkan::
+        env:
+          FRUGL_REQUIRE_VULKAN: 1
