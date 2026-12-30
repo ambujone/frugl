@@ -10,7 +10,8 @@ frugl serve nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 --weights q4 --context 3
 [Dory 2.0 4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16) came out on
 December 20, 2026 and fits in 8 GiB of memory this way. With an NVIDIA GPU add `--backend cuda` and on a
 Mac `--backend metal`. Once the terminal says `serving`, copy the line of
-your agent into another terminal in the folder of your project.
+your agent into another terminal in the folder of your project. On the processor your agent goes on
+after a restart of the server and [does not read its chat again](serve.md#go-on-after-a-restart).
 
 ## Claude Code
 

@@ -113,6 +113,7 @@ Run the commands in the folder that [holds `examples`](install.md#get-the-exampl
 - <a id="serving"></a>[Serving](serve.md#serving)
 - <a id="the-responses-api"></a>[The Responses API](serve.md#the-responses-api)
 - <a id="long-texts"></a>[Long texts](serve.md#long-texts)
+- <a id="go-on-after-a-restart"></a>[Go on after a restart](serve.md#go-on-after-a-restart)
 - <a id="pictures"></a>[Pictures](serve.md#pictures)
 - <a id="the-server-in-detail"></a>[The server in detail](serve-in-detail.md#the-server-in-detail)
 - <a id="with-open-webui-and-langchain"></a><a id="with-open-webui-opencode-and-langchain"></a>[With Open WebUI and LangChain](connect-your-tools.md#with-open-webui)
