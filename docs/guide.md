@@ -2831,7 +2831,7 @@ fine-tune. Each line holds `messages` that end with a user message, or a
 {"id": "uk", "messages": [{"role": "system", "content": "Answer in one line."}, {"role": "user", "content": "What is the capital of England?"}]}
 ```
 
-With the pirate checkpoint from above:
+With the checkpoint that [Fine-tuning on conversations](#fine-tuning-on-conversations) trains:
 
 ```
 frugl sample examples/chat/chat.frugl --load pirate.ck --tokenizer examples/chat/tokenizer.json --prompts prompts.jsonl --samples 8 --temperature 1 --tokens 100 -o replies.jsonl
