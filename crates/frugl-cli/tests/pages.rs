@@ -443,3 +443,31 @@ fn the_commands_of_the_guide_run() {
     assert!(ran > 12, "{ran}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The page on one shortcut shows what frugl prints and the C that it writes.
+#[cfg(unix)]
+#[test]
+fn the_page_on_a_shortcut_shows_the_output() {
+    let dir = frugl_codegen_c::new_temp_dir("test-shortcut").unwrap();
+    let page = blocks(&read("docs/checked-shortcuts.md"));
+    std::fs::write(dir.join("exp.fgir"), &page[0].text).unwrap();
+    let bin = Path::new(FRUGL).parent().unwrap().display();
+    let path = format!("{bin}:{}", std::env::var("PATH").unwrap());
+    let mut ran = 0;
+    for (i, block) in page.iter().enumerate().filter(|(_, b)| b.command) {
+        if block.text.contains("cargo") {
+            continue;
+        }
+        let out = Command::new("sh")
+            .args(["-ec", &block.text])
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        let (out, line) = (String::from_utf8(out.stdout).unwrap(), block.line);
+        assert!(out.ends_with(&page[i + 1].text), "line {line}: {out}");
+        ran += 1;
+    }
+    assert_eq!(ran, 4);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
