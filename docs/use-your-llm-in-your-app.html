@@ -1,0 +1,122 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from use-your-llm-in-your-app.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Use your own LLM in your app | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/use-your-llm-in-your-app.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/use-your-llm-in-your-app.md">
+<meta name="description" content="Call your own LLM from your app as you call OpenAI. Start it with one command and change one address. It runs on your computer and sends no bill for a call.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/use-your-llm-in-your-app.html">
+<meta property="og:title" content="Use your own LLM in your app">
+<meta property="og:description" content="Call your own LLM from your app as you call OpenAI. Start it with one command and change one address. It runs on your computer and sends no bill for a call.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Use your own LLM in your app", "description": "Call your own LLM from your app as you call OpenAI. Start it with one command and change one address. It runs on your computer and sends no bill for a call.", "url": "https://ambujone.github.io/frugl/use-your-llm-in-your-app.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="use-your-own-llm-in-your-app">Use your own LLM in your app</h1>
+<p><strong>A million receipts cost about $9,000 with Claude Opus. Your own LLM has no price per call.</strong> Start the model that
+<a href="fine-tune-on-your-chats.html">you trained</a>:</p>
+<pre tabindex="0"><code>frugl serve my-ai</code></pre>
+<p>It answers at <code>http://127.0.0.1:8080/v1</code> until you press Ctrl-C. Try it in a second terminal:</p>
+<pre tabindex="0"><code>curl http://127.0.0.1:8080/v1/chat/completions -d '{"messages": [{"role": "user", "content": "Where should I go on holiday?"}], "temperature": 0}'</code></pre>
+<p>The reply is the text after <code>"content"</code>.</p>
+<ul>
+<li><strong>No model yet?</strong> <code>frugl serve microsoft/Sico-GUI-0.8B</code> downloads one.</li>
+<li><strong>Port 8080 is taken?</strong> Add <code>--port 8081</code> and use that address.</li>
+<li><strong>Too much memory?</strong> Add <code>--memory 6GB</code> and frugl plans for that.</li>
+</ul>
+<h2 id="your-app-uses-the-openai-package">Your app uses the OpenAI package</h2>
+<p>Set the address when you start your app and leave the code as it is:</p>
+<pre tabindex="0"><code>OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=none python app.py</code></pre>
+<p>Or write it in your code. Any name works as <code>model</code>. <code>pip install openai</code> gets the package:</p>
+<pre tabindex="0"><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+r = client.chat.completions.create(
+    model="my-ai",
+    messages=[{"role": "user", "content": "Where should I go on holiday?"}],
+    temperature=0,
+)
+print(r.choices[0].message.content)</code></pre>
+<p>If the folder of your model has a <code>system.txt</code>, send its text as the first message with the role <code>system</code>. Your
+model learned with it.</p>
+<h2 id="get-json-that-always-fits-your-schema">Get JSON that always fits your schema</h2>
+<p>List your fields in <code>response_format</code>. The reply has them, also from a small model, unless <code>max_tokens</code> cuts it.
+The values can be wrong. Add this to the program above:</p>
+<pre tabindex="0"><code>r = client.chat.completions.create(
+    model="my-ai",
+    messages=[{"role": "user", "content": "Anna is 31 and lives in Oslo. Give the name, age and city as JSON."}],
+    response_format={"type": "json_schema", "json_schema": {"name": "person", "schema": {
+        "type": "object",
+        "properties": {"name": {"type": "string"}, "age": {"type": "integer"}, "city": {"type": "string"}},
+        "required": ["name", "age", "city"],
+    }}},
+)
+print(r.choices[0].message.content)</code></pre>
+<h2 id="answer-many-users-at-once">Answer many users at once</h2>
+<p>Add <code>--rows 8</code> to <code>frugl serve</code>. Llama, SmolLM2, Qwen2.5 and Gemma 3 then answer up to 8 requests at once. With an
+NVIDIA card add <code>--backend cuda</code> and on a Mac <code>--backend metal</code>.</p>
+<p>For long texts add <code>--context 32768</code> to a model that you start by its id. One that you trained reads texts as long
+as those in your file, up to 1,024 tokens. For more give <code>--context 2048</code> to <code>frugl new</code> and train again.</p>
+<p><a id="any-other-app"></a></p>
+<h2 id="more">More</h2>
+<p><a href="https://github.com/ambujone/frugl/blob/main/docs/serve.md">Serving</a> has tools, streams, pictures and the settings for Open WebUI, LangChain and LiteLLM. See also
+<a href="https://github.com/ambujone/frugl/blob/main/docs/coding-agents.md">coding agents</a> and <a href="https://github.com/ambujone/frugl/blob/main/docs/claude-code.md#apps-with-anthropics-sdk">Anthropic's SDK</a>.</p>
+<p><sub>The $9,000 is for <a href="https://ambujone.github.io/frugl/receipts.html">these receipts</a> at the price of December 20, 2026.</sub></p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,186 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from install.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install frugl | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/install.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/install.md">
+<meta name="description" content="Install frugl on a Mac, Linux or Windows with one command. With Homebrew, with pip or as a download, also on a computer without internet.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/install.html">
+<meta property="og:title" content="Install frugl">
+<meta property="og:description" content="Install frugl on a Mac, Linux or Windows with one command. With Homebrew, with pip or as a download, also on a computer without internet.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0f0f11">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Install frugl", "description": "Install frugl on a Mac, Linux or Windows with one command. With Homebrew, with pip or as a download, also on a computer without internet.", "url": "https://ambujone.github.io/frugl/install.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<style>
+  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
+  *, ::before, ::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
+  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
+  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
+  h3 { font-size: 21px; margin: 32px 0 8px; }
+  p, ul, ol { margin: 12px 0; }
+  li { margin: 6px 0; }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 14px; overflow-wrap: normal; }
+  .table { overflow-x: auto; margin: 16px 0; }
+  table { border-collapse: collapse; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
+  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
+  img { max-width: 100%; height: auto; }
+  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
+  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
+  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px; font-size: 16px; padding: 8px 0; }
+  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin-right: auto; }
+  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<nav aria-label="Page">
+  <a class="brand" href="https://ambujone.github.io/frugl/">frugl</a>
+  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
+  <a href="install.html">Install</a>
+  <a href="https://github.com/ambujone/frugl">GitHub</a>
+</nav>
+</header>
+<main>
+<h1 id="install-frugl">Install frugl</h1>
+<p><a id="install"></a>
+One line installs frugl on Linux, on Windows and on a Mac with Apple silicon. It needs Python:</p>
+<pre tabindex="0"><code>pip install frugl</code></pre>
+<p><code>frugl --version</code> prints your version. Now you can train and chat on the processor.</p>
+<p>Does <code>pip</code> stop with <code>externally-managed-environment</code>? It may not install for the whole computer. Give frugl a
+folder of its own:</p>
+<pre tabindex="0"><code>python3 -m venv ~/.frugl-py &amp;&amp; . ~/.frugl-py/bin/activate
+pip install frugl</code></pre>
+<p>Run <code>. ~/.frugl-py/bin/activate</code> again in each new terminal. If the first line fails on Ubuntu, run
+<code>sudo apt install python3-venv</code> before it.</p>
+<h2 id="get-the-examples">Get the examples</h2>
+<p>Many pages use the folder <code>examples</code>. This puts it into the folder that you are in, on every kind of computer:</p>
+<pre tabindex="0"><code>curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+tar -xzf frugl-linux-x86_64.tar.gz --strip-components=1 frugl-linux-x86_64/examples</code></pre>
+<p>Stay in this folder when a page starts a command with <code>frugl train examples/</code>.</p>
+<h2 id="train-faster-with-a-c-compiler">Train faster with a C compiler</h2>
+<p>With a C compiler frugl turns each training step into code for your processor. It also uses OpenBLAS, a library
+that multiplies matrices fast. macOS already has one. A graphics card needs the compiler too.</p>
+<div class="table"><table>
+<thead><tr><th>Your computer</th><th>Run this once</th></tr></thead>
+<tbody>
+<tr><td>Mac</td><td><code>xcode-select --install</code></td></tr>
+<tr><td>Ubuntu or Debian</td><td><code>sudo apt update &amp;&amp; sudo apt install build-essential libopenblas-dev</code></td></tr>
+<tr><td>Windows</td><td>the <code>winget</code> line <a href="#windows">below</a></td></tr>
+</tbody></table></div>
+<p>Do you have an NVIDIA card? Then set up <a href="https://github.com/ambujone/frugl/blob/main/docs/use-your-graphics-card.md#cuda">CUDA</a>, the software that computes on it.</p>
+<h2 id="with-homebrew">With Homebrew</h2>
+<p>This works on a Mac with Apple silicon and on Linux. The second line copies the examples:</p>
+<pre tabindex="0"><code>brew install ambujone/tap/frugl
+cp -R "$(brew --prefix)/share/frugl/examples" .</code></pre>
+<h2 id="without-python-and-homebrew">Without Python and Homebrew</h2>
+<p>These lines download frugl, check the file and unpack it with the examples. On Linux with an Intel or AMD
+processor:</p>
+<pre tabindex="0"><code>curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-x86_64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf frugl-linux-x86_64.tar.gz &amp;&amp; cd frugl-linux-x86_64
+export PATH="$PWD:$PATH"</code></pre>
+<p>The <code>export</code> line works until you close the terminal. You need Ubuntu 22.04, Debian 12 or newer. On another Linux
+<code>ldd --version</code> has to print 2.34 or more. If <code>uname -m</code> prints <code>aarch64</code>, write <code>frugl-linux-arm64</code> in place of
+<code>frugl-linux-x86_64</code>. That file is for AWS Graviton, NVIDIA DGX Spark and a Jetson with Ubuntu 22.04. It is tested
+on an ARM server without an NVIDIA card. The code for the card compiles there and has not run on a card yet.</p>
+<p>On a Mac with Apple silicon:</p>
+<pre tabindex="0"><code>curl -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-macos-arm64.tar.gz
+curl -fLO https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
+tar -xzf frugl-macos-arm64.tar.gz &amp;&amp; cd frugl-macos-arm64
+export PATH="$PWD:$PATH"</code></pre>
+<p>If you download it in your browser, macOS says that it cannot verify frugl, because Apple has not checked it yet.
+Run <code>xattr -d com.apple.quarantine frugl</code> in the unpacked folder and try again.</p>
+<h2 id="windows">Windows</h2>
+<p><code>pip install frugl</code> works in PowerShell on 64-bit Windows with an Intel or AMD processor. frugl trains on the
+processor there. For an NVIDIA card take <a href="#windows-with-wsl-2">WSL 2</a>. No Python? Run these lines. The last one
+opens frugl in your browser:</p>
+<pre tabindex="0"><code>curl.exe -fLO https://github.com/ambujone/frugl/releases/latest/download/frugl-windows-x86_64.zip
+tar -xf frugl-windows-x86_64.zip
+cd frugl-windows-x86_64
+$env:Path = "$PWD;$env:Path"
+frugl app</code></pre>
+<p>The <code>$env:Path</code> line lasts until you close the window. To check the download run
+<code>Get-FileHash frugl-windows-x86_64.zip</code>. Its output has to match the line in
+<a href="https://github.com/ambujone/frugl/releases/latest/download/SHA256SUMS">SHA256SUMS</a>.</p>
+<p>A C compiler makes training faster. It takes about 720 MB on the disk. Open a new window after this line:</p>
+<pre tabindex="0"><code>winget install MartinStorsjo.LLVM-MinGW.UCRT</code></pre>
+<p>The commands in these pages are for macOS and Linux. The easiest way is Git Bash, which comes with <a href="https://gitforwindows.org">Git for
+Windows</a>. In PowerShell write <code>curl.exe</code> in place of <code>curl</code>. Join a line that ends with
+<code>\</code> with the next one and delete the <code>\</code>. Write <code>python</code> in place of <code>python3</code>, also in the <code>reward</code> line of a
+program.</p>
+<p>Tested on Windows Server 2025: training, saving, chatting, <code>frugl serve</code> and <code>frugl app</code>. The losses matched Linux
+in every digit that frugl prints.</p>
+<h2 id="windows-with-wsl-2">Windows with WSL 2</h2>
+<p>WSL 2 is the Linux that Microsoft makes for Windows. It needs Windows 11 or Windows 10 version 2004 or newer. Open
+PowerShell as administrator and run:</p>
+<pre tabindex="0"><code>wsl --install -d Ubuntu-24.04</code></pre>
+<p>Restart if it asks for that. Then open Ubuntu from the Start menu and install frugl and the compiler <a href="#install">as on
+Linux</a>. Keep your files in the Linux home folder.</p>
+<p>Linux and frugl get half of the memory of your computer. Change it under <code>memory</code> in
+<a href="https://learn.microsoft.com/en-us/windows/wsl/wsl-config">.wslconfig</a>.</p>
+<p>For an NVIDIA card install the driver in Windows only, as <a href="https://docs.nvidia.com/cuda/wsl-user-guide/index.html">NVIDIA's
+guide</a> shows. Then run this in Ubuntu:</p>
+<pre tabindex="0"><code>sudo apt install build-essential python3-venv
+python3 -m venv ~/.frugl-cuda
+~/.frugl-cuda/bin/python3 -m pip install nvidia-cublas-cu12</code></pre>
+<p>Now add <code>--backend cuda</code> to <code>frugl train</code>, <code>frugl chat</code> and <code>frugl serve</code>. NVIDIA says that CUDA works in WSL 2
+with GeForce and RTX cards. frugl was tested in WSL on the processor and not on a card yet. <a href="https://github.com/ambujone/frugl/blob/main/docs/use-your-graphics-card.md#cuda">More on
+CUDA</a>.</p>
+<h2 id="from-source">From source</h2>
+<p>Install Rust 1.88 or newer from <a href="https://rustup.rs">rustup.rs</a> and run:</p>
+<pre tabindex="0"><code>git clone https://github.com/ambujone/frugl &amp;&amp; cd frugl
+cargo install --path crates/frugl-cli</code></pre>
+<p>Without the examples one line is enough: <code>cargo install --git https://github.com/ambujone/frugl frugl-cli</code>. Rust on
+Windows also needs Microsoft's C++ Build Tools. The installer of Rust offers them.</p>
+<p>Did you change the code? Run <code>cargo build --release</code> and <code>export PATH="$PWD/target/release:$PATH"</code>.
+<code>cargo test --release</code> runs the tests. Older versions are on the <a href="https://github.com/ambujone/frugl/releases">releases
+page</a>.</p>
+<h2 id="without-internet">Without internet</h2>
+<p><a href="https://github.com/ambujone/frugl/blob/main/docs/air-gapped.md">Train and use your own AI on a computer without internet</a> has every step to paste.</p>
+<ul>
+<li><strong>The model.</strong> <code>frugl download MODEL</code> prints the folder of the model. Copy all its files to
+<code>~/.cache/frugl/hf/MODEL</code> on the other computer. Then every command finds the model by its id and <code>frugl app</code> can
+train it. In the cache of Hugging Face's Python library the files are links. Copy them with <code>cp -RL</code>. A copy at
+any other place works if you give its path instead of the id, as in
+<code>frugl new tickets.csv --job labels --model ./model -o tickets</code>.</li>
+<li><strong>The C compiler.</strong> Download the packages for Ubuntu on a computer with the same Ubuntu version and kind of
+processor:
+<pre tabindex="0"><code>mkdir -p debs/partial
+sudo apt-get install --download-only -o Dir::State::status=/dev/null -o Dir::Cache::archives="$PWD/debs" build-essential libopenblas-dev</code></pre>
+<p>Copy the folder <code>debs</code> and run <code>sudo dpkg -iGE debs/*.deb</code> on the other computer. It skips packages that are there
+in the same or a newer version. If it ends with errors run it once more, as some packages need others first.</p></li>
+</ul>
+<p>If frugl does not find a model by its id, the error names what is missing and the folder to copy it to. <a href="https://github.com/ambujone/frugl/blob/main/docs/air-gapped.md#does-it-call-home">Check
+frugl before you bring it in</a> says when frugl goes online and how to turn that
+off.</p>
+</main>
+<footer>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
+<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="https://github.com/ambujone/frugl/blob/main/docs/guide.md">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</div>
+</body>
+</html>
