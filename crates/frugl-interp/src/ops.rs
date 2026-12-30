@@ -218,21 +218,27 @@ pub fn compute<F: Float>(op: &Op, a: &[&Tensor<F>], ty: &TensorType) -> R<F> {
                 if rx == 2 { 0 } else { m * k },
                 if ry == 2 { 0 } else { k * n },
             );
-            let mut out = Vec::with_capacity(batch * m * n);
-            for b in 0..batch {
-                let (xo, yo) = (b * xb, b * yb);
-                for i in 0..m {
-                    for j in 0..n {
-                        let mut acc = match a.get(2) {
-                            Some(from) => from.data[out.len()],
-                            None => F::ZERO,
-                        };
-                        for l in 0..k {
-                            let xv = x.data[xo + if *ta { l * m + i } else { i * k + l }];
-                            let yv = y.data[yo + if *tb { j * k + l } else { l * n + j }];
-                            acc = acc + xv * yv;
-                        }
-                        out.push(acc);
+            let mut out = match a.get(2) {
+                Some(from) => from.data.clone(),
+                None => vec![F::ZERO; batch * m * n],
+            };
+            // The rows of B as the product takes them.
+            let mut turned = Vec::new();
+            if *tb {
+                for y in y.data.chunks_exact(k * n) {
+                    turned.extend((0..k).flat_map(|l| y[l..].iter().step_by(k)));
+                }
+            }
+            let y = if *tb { &turned } else { &y.data };
+            // Each element is a sum over l in order. The loop over the
+            // elements of a row is inside, so that it uses vectors.
+            for (at, row) in out.chunks_exact_mut(n).enumerate() {
+                let (b, i) = (at / m, at % m);
+                let (x, y) = (&x.data[b * xb..], &y[b * yb..]);
+                for (l, y) in y.chunks_exact(n).take(k).enumerate() {
+                    let xv = x[if *ta { l * m + i } else { i * k + l }];
+                    for (o, &yv) in row.iter_mut().zip(y) {
+                        *o = *o + xv * yv;
                     }
                 }
             }
