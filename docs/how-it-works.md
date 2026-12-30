@@ -9,7 +9,7 @@ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.1GiB
 ```
 
 <sub>Peak memory of the whole process on the CPU of an Apple M4 at batch 16x256. [How it
-was measured](memory-planning.md#measured-against-pytorch).</sub>
+was measured](memory-measured.md#measured-against-pytorch).</sub>
 
 ```
  you write            frugl works out                         you run

@@ -57,7 +57,7 @@ frugl serve Qwen/Qwen3-30B-A3B --backend cuda --weights q4 --context 4096
 
 The plan is 17.40 GiB. On an NVIDIA L4 it took 17,643 MiB of GPU memory and wrote 76.5 tokens per second.
 The weights are a download of 61 GB. The start took 203 seconds, most of it reading and packing them. On a smaller GPU
-the experts wait in the [computer's memory](memory-planning.md#experts-in-host-memory).
+the experts wait in the [computer's memory](more-than-your-card-holds.md#experts-in-host-memory).
 
 `frugl new` takes `Qwen3MoeForCausalLM` models and `Qwen2MoeForCausalLM` models such as
 [Qwen1.5-MoE-A2.7B](https://huggingface.co/Qwen/Qwen1.5-MoE-A2.7B), which also have an expert that every
@@ -237,7 +237,7 @@ frugl serve qwen4/tune.frugl --load lora.safetensors --tokenizer qwen4/tokenizer
 ```
 
 To answer on a GPU with 16 GB add `--budget 13GiB` to the last command. The computer then needs about 20 GB of
-free memory. [Experts in host memory](memory-planning.md#experts-in-host-memory) says how it works.
+free memory. [Experts in host memory](more-than-your-card-holds.md#experts-in-host-memory) says how it works.
 
 One 16 GB GPU also trains it with 512 tokens a step, in a plan of 13.49 GiB. 11.25 GiB of the weights wait in the
 memory of the computer. The FP8 files are a download of 60 GB in place of 114 GB:

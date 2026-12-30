@@ -55,7 +55,7 @@ frugl plan examples/gpt2-124m/gpt2_16x256.frugl --budget 3.1GiB
 ```
 
 <sub>Llama 3.2 1B on an M4 MacBook Air, [the run](run-gemma-llama-and-more.md#llama-32-1b-from-hugging-face).
-[How the planner works](memory-planning.md).</sub>
+[How the planner works](how-the-planner-works.md).</sub>
 
 ## Stop and go on without losing a bit
 

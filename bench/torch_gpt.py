@@ -19,7 +19,7 @@ and the same runs with frugl:
     frugl train examples/tiny/tiny.frugl --backend c --warmup 10 --threads 1
     frugl train bench/gpt_3m.frugl --backend c --warmup 10 --threads 1
 
-For GPT-2 124M, docs/memory-planning.md has the commands. With
+For GPT-2 124M, docs/memory-measured.md has the commands. With
 --checkpoint, each layer keeps only its input for the backward pass and
 runs again there (torch.utils.checkpoint). --init-out writes the initial
 weights as an llm.c GPT-2 model file, which `model GPT2 from` in a .frugl

@@ -366,7 +366,7 @@ frugl new Qwen/Qwen3-14B --lora 16 --weights q4 --batch 1 --context 512 -o qwen3
 frugl plan qwen3-14b.frugl --backend cuda --budget 6.5GiB
 ```
 
-[Memory planning](memory-planning.md#frozen-weights-in-host-memory) says how
+[Memory planning](more-than-your-card-holds.md#frozen-weights-in-host-memory) says how
 the planner picks them.
 
 The README's pirate fine-tune of SmolLM2-135M-Instruct ran with each

@@ -75,8 +75,12 @@
       "{frugl} vs {torch} GiB</span>"
     ],
     "docs/memory-planning.md": [
-      "frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB.",
       "the measured peak is {frugl} GiB",
+      "in {frugl} GiB, against {torch} GiB for PyTorch tuned by hand"
+    ],
+    "docs/memory-measured.md": [
+      "in {frugl} GiB, where PyTorch tuned by hand takes {torch} GiB",
+      "frugl {frugl} GiB, PyTorch tuned by hand {torch} GiB.",
       "| frugl, `--budget 3.1GiB` | 3.08 GiB | {frugl} GiB |",
       "| PyTorch, tuned by hand | | {torch} GiB |"
     ],
@@ -278,7 +282,7 @@
       "the step takes {gpt2_metal} ms with frugl's tiled GEMM kernel and {gpt2_mps} ms with `--gemm mps`, against {gpt2} ms for the C backend",
       "against {3m_4} ms and {3m} ms with Accelerate"
     ],
-    "docs/memory-planning.md": ["| none | 198.5 MiB | nothing | 0 | {3m} | {3m_memory} MB |"]
+    "docs/memory-measured.md": ["| none | 198.5 MiB | nothing | 0 | {3m} | {3m_memory} MB |"]
   }
 },
 {

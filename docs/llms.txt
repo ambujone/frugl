@@ -84,6 +84,9 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [Benchmarks](https://ambujone.github.io/frugl/benchmarks.md): speed next to PyTorch, llm.c, Unsloth and Ollama
 - [Qwen3-0.6B on a Tesla T4](https://ambujone.github.io/frugl/t4-2026-12-18.md): frugl, Ollama, llama.cpp and vLLM on one T4 with every win and loss
 - [Memory planning](https://ambujone.github.io/frugl/memory-planning.md): how the planner packs buffers and fits a step in a budget, and how real runs compare with the plans
+- [More than your card holds](https://ambujone.github.io/frugl/more-than-your-card-holds.md): weights, experts and optimizer states that wait in the computer's memory
+- [Memory, planned and measured](https://ambujone.github.io/frugl/memory-measured.md): plans next to real runs and next to PyTorch, and what recomputation and int8 state cost
+- [How the planner works](https://ambujone.github.io/frugl/how-the-planner-works.md): how frugl packs buffers, cuts logits into pieces, recomputes activations and stores them in fewer bits
 
 ## Optional
 
