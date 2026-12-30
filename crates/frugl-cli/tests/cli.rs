@@ -5524,7 +5524,12 @@ fn new_writes_a_program_for_a_hugging_face_config() {
 /// and the commands that start it. It needs no network.
 #[test]
 fn fit_without_a_model_names_the_largest() {
-    let fit = |args: &[&str]| frugl(&[&["fit"], args].concat());
+    // Without the NVIDIA card that this computer may have.
+    let fit = |args: &[&str]| {
+        let mut fit = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        fit.arg("fit").args(args).env("CUDA_VISIBLE_DEVICES", "");
+        fit.output().unwrap()
+    };
     let said = stdout(fit(&["--budget", "1000MiB"]));
     assert!(said.starts_with("This computer has "), "{said}");
     let best = "The biggest AI that it can teach is Qwen/Qwen3-0.6B with 0.60 billion parameters.";
@@ -5533,6 +5538,10 @@ fn fit_without_a_model_names_the_largest() {
     assert!(said.contains(start), "{said}");
     let e = String::from_utf8(fit(&["--task", "lora"]).stderr).unwrap();
     let want = "--task is for one model, so name it: frugl fit Qwen/Qwen3-0.6B --task lora";
+    assert!(e.contains(want), "{e}");
+    let late = fit(&["--budget", "8GiB", "Qwen/Qwen3-4B"]);
+    let e = String::from_utf8(late.stderr).unwrap();
+    let want = "the model comes first: frugl fit Qwen/Qwen3-4B --budget 8GiB";
     assert!(e.contains(want), "{e}");
 }
 
