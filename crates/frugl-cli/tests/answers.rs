@@ -285,6 +285,47 @@ fn score_counts_the_right_answers_from_lines() {
     assert!(err.contains("bad.txt:2: no \" > \" between"), "{err}");
 }
 
+/// `frugl predict -o` writes each row as soon as it has its answer, so a run
+/// that is stopped halfway keeps those that are done.
+#[test]
+fn a_stopped_prediction_keeps_its_answers() {
+    let d = Dir::new("predict-stopped");
+    d.write("pairs.txt", PAIRS);
+    let data = r#"train = lines("pairs.txt", B, T, answer_after = " > ")"#;
+    let prog = d.tiny("tiny.frugl", data);
+    let ck = d.path("tiny.ck");
+    train(&prog, &ck, &["--steps", "1"]);
+    let args = ["predict", &prog, "--load", &ck, "--backend", "interp"];
+    let few = d.write("few.txt", "sea?\nday?\n");
+    let out = d.write("out.csv", "old\n");
+    let shown = stdout(frugl(&[&args[..], &[&few]].concat(), ""));
+    stdout(frugl(&[&args[..], &[&few, "-o", &out]].concat(), ""));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), shown);
+
+    let many = d.write("many.txt", &"sea?\nday?\n".repeat(5000));
+    let out = d.path("stopped.csv");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_frugl"))
+        .args([&args[..], &[&many, "-o", &out]].concat())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    let done = || std::fs::read_to_string(&out).unwrap_or_default();
+    while done().lines().count() < 4 && start.elapsed().as_secs() < 120 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let running = run.try_wait().unwrap().is_none();
+    run.kill().unwrap();
+    run.wait().unwrap();
+    assert!(running, "the answers came at the end");
+    let kept = done();
+    let (head, rows) = shown.split_once('\n').unwrap();
+    let whole = format!("{head}\n{}", rows.repeat(5000));
+    assert!(kept.lines().count() >= 4, "{kept}");
+    assert!(kept.ends_with('\n') && whole.starts_with(&kept), "{kept}");
+}
+
 /// A run that could not write its file, or would write over one that it
 /// reads, fails before the first step or question and leaves all as it was.
 #[test]
