@@ -155,12 +155,9 @@ impl Options {
             }
         }
         let job = job.ok_or_else(|| choose(data))?;
-        let out = out.ok_or_else(|| {
-            format!(
-                "--job needs a folder to write, such as -o my-{}",
-                job.name()
-            )
-        })?;
+        // `frugl new cafe.csv` writes the folder `cafe`.
+        let own = || PathBuf::from(Path::new(data).file_stem().unwrap_or("my-job".as_ref()));
+        let out: PathBuf = out.unwrap_or_else(own);
         // A shell completes a folder with a slash, and errors add to its name.
         let out = out.components().collect();
         let last = last.map(|dir: PathBuf| dir.components().collect());

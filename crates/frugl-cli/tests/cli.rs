@@ -13638,7 +13638,15 @@ fn new_with_a_job_says_what_is_wrong_with_the_data() {
         let e = err(args);
         assert!(e.contains("\n  --job labels   sort texts"), "{args:?}: {e}");
     }
-    assert!(err(&["--job", "labels"]).contains("-o my-labels"));
+    // Without -o the folder has the name of the data.
+    let pets = format!("text,label\n{}", two_labels(12));
+    let said = stdout(new_job(
+        &dir,
+        "pets.csv",
+        pets.as_bytes(),
+        &["--job", "tiny"],
+    ));
+    assert!(said.contains("\n  frugl train pets\n"), "{said}");
     assert!(err(&["--job", "labels", "-o", "x", "--lora", "8"]).contains("--lora does not go"));
     assert!(err(&["--job", "tiny", "-o", "x", "--model", "m"]).contains("takes no --model"));
     // A folder with files stays as it is.
