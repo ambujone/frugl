@@ -12,7 +12,6 @@ const RTLD_NOW: c_int = 2;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 2;
-#[cfg(unix)]
 const MAP_FIXED: c_int = 0x10;
 #[cfg(target_os = "macos")]
 const MAP_ANON: c_int = 0x1000;
