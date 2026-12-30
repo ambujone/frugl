@@ -26,10 +26,19 @@ const FILES: [&str; 4] = [
 /// Makes the folder `dir` one that frugl trains from: a `config.json`, a
 /// `tokenizer.json` and a `tokenizer_config.json` with the chat template, made
 /// from the header of the GGUF file `path`, and an index that names the file.
-/// The file gets a second name in the folder, which takes no space. Fails if one of the files is there with another
-/// content or one that would say otherwise. The layers that only guess further
-/// tokens are left out, as they are for a model of Hugging Face.
+/// The file gets a second name in the folder, which takes no space. Fails if one
+/// of the files is there with another content or one that would say otherwise. The
+/// layers that only guess further tokens are left out, as they are for a model of
+/// Hugging Face.
 pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
+    let whole = Whole::open(path)?;
+    families::checked(&whole.head).map_err(|e| format!("{}: {e}", path.display()))?;
+    into_folder(&whole, path, dir)
+}
+
+/// [`import_gguf`] for the model `whole` of the file `path`, of any architecture
+/// that has a reader.
+pub(super) fn into_folder(whole: &Whole, path: &Path, dir: &Path) -> Result<(), String> {
     let others = [
         "model.safetensors",
         "chat_template.jinja",
@@ -46,7 +55,6 @@ pub fn import_gguf(path: &Path, dir: &Path) -> Result<(), String> {
         return there(f);
     }
     let err = |e: String| format!("{}: {e}", path.display());
-    let whole = Whole::open(path)?;
     let model = families::read(&whole.head).map_err(err)?;
     let tokenizer = tokenizer::json(&whole.head).map_err(err)?;
     let tokenizer_config = tokenizer::config(&whole.head).map_err(err)?;
