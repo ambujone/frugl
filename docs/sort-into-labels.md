@@ -1,115 +1,89 @@
-# Sort text into labels with a small model
+# Sort texts into labels
 
-You have texts that each need one label from a fixed list: complaints, tickets
-or emails. You already sorted some of them by hand. A small open model learns
-your labels from those and then sorts new texts on your own computer.
-
-This page shows the steps and how to tell if the model really learned. It uses
-SmolLM2-135M-Instruct (269 MB) and a file `sorted.csv` with the columns `text`
-and `label`.
-
-## 1. Get the model
+**You give a small AI 60 reviews and it sorts 467 of 500 new ones right.** Your texts can be mail, tickets or
+complaints. It learns from a list that you sorted by hand. Try it first with 60 customer reviews:
 
 ```
-curl -fL --retry 5 --create-dirs -o "smol/#1" \
-  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{config.json,model.safetensors,tokenizer.json,tokenizer_config.json}"
+pip install frugl
+curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv
+frugl new reviews.csv --job labels -o reviews
+frugl train reviews
 ```
 
-## 2. Keep some rows back and count the labels
+Does `pip` not work? There are [other ways to install](install.md).
 
-Save this as `prep.py` and run `python3 prep.py`:
-
-```python
-import csv, json, random
-from collections import Counter
-
-# The same words go before every text, in training and when you ask.
-# They stay on one line because frugl chat reads one message a line.
-ASK = "Which label fits this complaint? Answer with the label only. Complaint: "
-
-rows = list(csv.DictReader(open("sorted.csv", encoding="utf-8")))
-random.Random(1).shuffle(rows)
-kept, train = rows[: len(rows) // 10], rows[len(rows) // 10 :]
-
-def chat(r):
-    return {"messages": [
-        {"role": "user", "content": ASK + " ".join(r["text"].split())},
-        {"role": "assistant", "content": r["label"].strip()},
-    ]}
-
-for name, part in [("smol/train.jsonl", train), ("smol/val.jsonl", kept)]:
-    with open(name, "w", encoding="utf-8") as f:
-        f.writelines(json.dumps(chat(r)) + "\n" for r in part)
-with open("asked.txt", "w", encoding="utf-8") as f:
-    f.writelines(chat(r)["messages"][0]["content"] + "\n" for r in kept)
-with open("right.txt", "w", encoding="utf-8") as f:
-    f.writelines(r["label"].strip() + "\n" for r in kept)
-
-counts = Counter(r["label"].strip() for r in train)
-for label, n in counts.most_common():
-    print(f"{n:6}  {label}")
-top = counts.most_common(1)[0][0]
-same = sum(r["label"].strip() == top for r in kept)
-print(f"Always answering {top} gets {same} of {len(kept)} kept-back rows right")
-```
-
-The last line is the score to beat. A model that does no better has learned
-nothing. The model never trains on the kept-back rows, so they show how it
-does on texts it has not seen. Never score it on rows of `train.jsonl`.
-
-A label with only a few rows is one the model rarely gives. Add rows for it or
-join it with a near one.
-
-## 3. Write the program and train
+`frugl new` downloads a small open model (269 MB) and writes the folder `reviews`. `frugl train` teaches it and
+says how long that takes. Now sort a new text:
 
 ```
-frugl new smol/config.json --lora 16 --chat --context 256 -o smol/mine.frugl
-frugl train smol/mine.frugl --tokenizer smol/tokenizer.json --save smol/mine.ck
+echo "The food was cold and nobody said sorry." > new.txt
+frugl predict reviews new.txt
 ```
 
-Read the first lines that `frugl train` prints. If it says that conversations
-are cut, the model never sees their ends and can learn wrong labels. It also
-says what to set `T` to. Change `const T` in `smol/mine.frugl` and train
-again. `frugl plan smol/mine.frugl` says if that still fits in memory. If a
-few texts are far longer than the rest, cut them to the same length in
-training and when you ask.
-
-A step reads `B` conversations, 4 here. Set `steps` in the `train` block so
-that the model reads every row at least once: the rows of `train.jsonl`
-divided by 4. The `val` column shows the loss on the kept-back rows. Once it
-stops falling more steps do not help.
-
-## 4. Ask each kept-back text on its own
-
 ```
-awk '{ print; print "/reset" }' asked.txt |
-  frugl chat smol/mine.frugl --load smol/mine.ck --tokenizer smol/tokenizer.json \
-    --temperature 0 --tokens 16 > got.txt
+text,predicted
+The food was cold and nobody said sorry.,unhappy
 ```
 
-`/reset` after each text starts a new conversation. Without it the texts and
-labels before stay in the conversation and sway the answer. `got.txt` has
-one line for each line of `asked.txt`. A text that is too long for the model
-gets an empty line and an error that names its line.
+Put as many texts as you like in `new.txt`, one on each line. Add `-o answers.csv` to get a file.
 
-## 5. Score it
+<a id="1-get-the-model"></a><a id="2-keep-some-rows-back-and-count-the-labels"></a><a id="3-write-the-program-and-train"></a><a id="sort-text-into-labels-with-a-small-model"></a>
+## Use your own texts
 
-```
-paste -d '\t' right.txt got.txt | awk -F '\t' '$1 == $2 { n++ } END { print n + 0, "of", NR, "right" }'
-```
-
-Compare that with the line of `prep.py` about the most common label. Then see
-which labels it mixes up, the right one first:
+Save your table as CSV or Excel. Put the text in one column and its label in another. The first line has the names
+of the columns:
 
 ```
-paste -d '\t' right.txt got.txt | awk -F '\t' '$1 != $2' | sort | uniq -c | sort -rn | head
+text,label
+My invoice is wrong,billing
+Where is my parcel?,delivery
 ```
 
-Two labels that it often mixes up may mean the same thing to a reader too.
-Join them or say in `ASK` how they differ and train again.
+Say the file is `tickets.csv`. Then these two lines make your AI:
 
-## 6. See what your model gains
+```
+frugl new tickets.csv --job labels -o tickets
+frugl train tickets
+```
 
-`frugl score smol/mine.frugl --load smol/mine.ck` asks the kept-back rows again
-and prints the right answers of your model next to those of a plain method that
-only counts words, with the gain in points.
+`frugl new` counts the rows of each label. Take 60 rows or more for two clear labels. Take 20 or more for each
+label if you have several. The AI rarely gives a label that has few rows. Add rows for it or merge it with a
+similar label.
+
+If frugl cannot tell which column is which, it prints the command to paste. [The rules for your
+file](train-on-your-spreadsheet.md#the-rules-for-your-file) say what it does with empty rows and long texts.
+
+<a id="4-ask-each-kept-back-text-on-its-own"></a><a id="5-score-it"></a><a id="6-see-what-your-model-gains"></a>
+## See if it learned
+
+This tests your AI on 500 reviews that it never saw. It takes some minutes:
+
+```
+curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
+frugl score reviews --test new-reviews.csv
+```
+
+```
+467 of 500 right
+always "happy": 257 of 500
+before training: 0 of 500. It had not learned your answers yet: 500 of the 500 are other words, such as "The text is: "SWEETEST PH ...".
+counting words: 281 of 500, your model: 467 of 500, +37.2 points
+```
+
+Before the training the AI wrote other words and none of your labels. That is why it got 0. Now compare it with two
+simple methods. One gives every text the same label and one only counts words. If your AI does not beat both, you
+do not need it. Your count can differ by some rows on another kind of processor.
+
+Your own table needs no second file. frugl keeps some of its rows back and never trains on them.
+`frugl score tickets` tests your AI on those rows. It also lists the most frequent mistakes.
+
+That list shows which labels it mixes up. Would you mix them up too? Then merge them. Correct the wrong labels in
+your file, add rows and [make the next
+version](train-on-your-spreadsheet.md#make-the-next-version-and-see-if-it-is-better).
+
+## Go on
+
+- [Let it sort alone and give the unsure texts to a
+  person](train-on-your-spreadsheet.md#let-it-answer-alone-when-it-is-sure).
+- [Call it from your app](use-your-llm-in-your-app.md) or [run it in Ollama](run-your-model-in-ollama.md).
+- [Pull fields out of texts or scans](train-on-your-spreadsheet.md#pick-the-job) in place of a label.

@@ -5,6 +5,8 @@
 | You want to | Go to |
 |---|---|
 | install frugl | [Install](install.md#install) |
+| make your first model | [Build an AI that you own](own-your-ai.md) |
+| sort texts into labels | [Sort texts into labels](sort-into-labels.md) |
 | fine-tune an LLM on your chats | [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) |
 | see what your model will learn from a chat | [See what it learns](see-what-it-learns.md) |
 | train on a spreadsheet, CSV or sorted texts | [Train an LLM on your spreadsheet](train-on-your-spreadsheet.md) |
@@ -20,6 +22,7 @@
 | start training on one computer and finish on another | [Train on your laptop, finish on a server](train-here-finish-there.md) |
 | train a model that came out today | [Add a model in an evening](add-a-model.md) |
 | train on a new chip, in its simulator | [Add a backend for a new chip](add-a-backend.md) |
+| train a model from nothing | [Train a small model from nothing](train-from-scratch.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 | teach a model the facts in a handbook | [Teach a model facts](teach-your-data.md#teach-a-model-facts-from-your-own-text) |
 | go on with a training that stopped | [Checkpoints](stop-and-go-on.md#checkpoints-and-sampling) |
@@ -37,8 +40,7 @@
 
 The [language reference](language.md) covers the syntax and the builtins. [How frugl
 compiles a model](compiler.md) explains what happens between a program and its kernels. Run the
-commands from the folder that holds `examples`: the one you copied them to with Homebrew, the release
-you unpacked or the root of the repository.
+commands in the folder that [holds `examples`](install.md#get-the-examples).
 
 **Every part of the guide.** Each line opens one section.
 
