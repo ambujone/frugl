@@ -61,6 +61,19 @@ frugl plan qwen4.frugl --backend cuda --budget 6.5GiB
 The last line of the output is what the card has to hold, with CUDA. The same two lines work for a
 model of your own: `frugl plan my-model.frugl`.
 
+## Keep the weights of an 8B model in bf16
+
+**16.4 GB of weights, a card with 16 GB and the LoRA step plans 13.95 GiB in all.** You train on the weights of
+Qwen3-8B in bf16, as they come in the download, and not in 4 bits. 3.41 GiB of them wait in the memory of your
+computer:
+
+```
+frugl new Qwen/Qwen3-8B --lora 16 --chat --batch 1 --context 1024 -o qwen3-8b.frugl
+frugl plan qwen3-8b.frugl --weights bf16 --backend cuda --budget 14GiB
+```
+
+To train it give `frugl train` the same `--weights bf16 --backend cuda --budget 14GiB`.
+
 ## More
 
 - [The newest models with their memory](newest-models.md).
