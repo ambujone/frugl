@@ -16,8 +16,8 @@ use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
-    agent, detach, file_error, first_lines, folder, from_disk, interrupt, profile, score, seal,
-    serve, sha256, shell_arg, status, together,
+    agent, audit, detach, file_error, first_lines, folder, from_disk, interrupt, profile, score,
+    seal, serve, sha256, shell_arg, status, together,
 };
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
@@ -49,7 +49,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
     let (mut budget, mut log, mut matmul) = (None, None, None);
     let (mut devices, mut memory) = (1, None);
     let (mut hosts, mut joins, mut parts) = (false, None, None);
-    let mut save_every = None;
+    let (mut save_every, mut record) = (None, None);
     let (mut f32, mut f64, mut detach) = (false, false, false);
     let (mut sealed, mut test) = (None, None);
     let mut check_step = None;
@@ -75,6 +75,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             "--image-tokens" => o.image_tokens = parse_image_tokens(rest.next())?,
             "--save" => save = Some(Path::new(rest.next().ok_or("--save needs a file")?)),
             "--save-every" => save_every = Some(minutes(rest.next())?),
+            "--record" => record = Some(positive("--record", rest.next())?),
             "--log" => log = Some(Path::new(rest.next().ok_or("--log needs a file")?)),
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
             "--host-memory" => memory = Some(parse_host_memory(a, rest.next())?),
@@ -97,6 +98,17 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             _ => return Err(unknown_option("train", a)),
         }
     }
+    let ends = starts.iter().skip(1).copied().chain([args.len()]);
+    let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
+    let record = match record {
+        Some(parts) => {
+            let steps = steps.ok_or("the train block has no `steps`, which --record needs")?;
+            // The bits of every computer are those of this product.
+            o.portable = true;
+            Some(audit::Recorder::new(path, m, &o, &options, (steps, parts))?)
+        }
+        None => None,
+    };
     if check_step.is_some() {
         if save.is_some() || sealed.is_some() {
             return Err(
@@ -264,6 +276,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         None => None,
     };
     let mut t = o.trainer(path, src, m, true)?;
+    if record.is_some() && t.reads_pictures() {
+        return Err("--record is for conversations without pictures".into());
+    }
     let compute = match &seal {
         Some(s) => Some(s.prepare(&mut t)?),
         None => None,
@@ -637,8 +652,6 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             to.map_err(|e| file_error(p, &e))
         })
         .transpose()?;
-    let ends = starts.iter().skip(1).copied().chain([args.len()]);
-    let options: Vec<&[String]> = starts.iter().zip(ends).map(|(a, b)| &args[*a..b]).collect();
     let check = |k: u64, from: Option<&Path>| check_command(path, &options, k, from, chosen);
     let report = Report {
         path,
@@ -708,10 +721,15 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 None => Ok(()),
             }
         };
+        let mut states_have = Saves::All;
         let from = match &file {
             Some(file) => {
                 let mut params = t.open_from(file)?;
                 saves = what(Some(&mut params))?;
+                if let Some(r) = &record {
+                    let first = r.path(r.every);
+                    states_have = t.base(&first, &mut params)?.map_or(Saves::All, Saves::On);
+                }
                 println!("starting from {}", file.display());
                 if let Some(line) = missing_line(&t, &params) {
                     println!("{line}");
@@ -779,7 +797,22 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 states.to_string(),
             ),
         ];
+        if let Some(r) = &record {
+            r.begin()?;
+        }
+        let state_path = record.as_ref().map(|r| |step| r.path(step));
+        let state_told = record.as_ref().map(|r| |step, saved| r.told(step, saved));
+        let states = record
+            .as_ref()
+            .zip(state_path.as_ref())
+            .zip(state_told.as_ref());
         let run_options = frugl_train::RunOptions {
+            states: states.map(|((r, path), told)| frugl_train::States {
+                every: r.every,
+                saves: &states_have,
+                path,
+                told,
+            }),
             steps,
             seed: o.seed,
             eval_first: from.is_some() && check_step.is_none(),
@@ -795,7 +828,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             }),
             ..Default::default()
         };
-        let again = match save {
+        // The last state of a record is the model too.
+        let last = record.as_ref().map(|r| r.path(steps));
+        let again = match save.or(last.as_deref()) {
             Some(load) => saved_next(path, &t, m, load, &o, no_text.is_none()),
             None => unsaved_next(path, args),
         };
@@ -881,6 +916,9 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let first = past.or(on.map(|on| format!("go on: {on}")));
         let again = first.map_or(again.clone(), |first| format!("{first}\n{again}"));
         say!("{again}");
+        if let Some(r) = &record {
+            say!("{}", r.finish(path)?);
+        }
         if let (Some(seal), Some(c)) = (&seal, &compute) {
             // A run that ended early has no score.
             let val = match report.last_val.get() {

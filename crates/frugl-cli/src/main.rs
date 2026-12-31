@@ -24,6 +24,7 @@ macro_rules! eprintln {
 
 mod agent;
 mod app;
+mod audit;
 mod build;
 mod chat;
 mod chip;
@@ -273,10 +274,11 @@ fn command(args: &[String]) -> Result<(), String> {
         "run" => graph::run(path, &args[2..]),
         "plan" => plan::command(path, &args[2..]),
         "build" => build::command(path, &args[2..]),
-        "train" | "sample" | "score" | "predict" | "export" if frugl => {
+        "train" | "audit" | "sample" | "score" | "predict" | "export" if frugl => {
             let (src, m) = program::program(path)?;
             let run = match cmd {
                 "train" => train::train,
+                "audit" => audit::audit,
                 "sample" => sample::sample,
                 "score" => score::command,
                 "predict" => predict::command,
