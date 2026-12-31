@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Checks that a page says so if a command on it needs newer code than the newest release has.
+
+    python3 scripts/newest-release.py           # what CI runs, on Linux
+    python3 scripts/newest-release.py FOLDER    # with a release that you unpacked
+
+The guides are written from main and a reader has the newest release. The script downloads that one, asks its
+`frugl help` for each option in README.md, docs/*.md and the README of each example and looks for each file of
+the repo that a command names. NEWER below has what help and files do not show. A page that needs newer code has
+LINE once, above the first command that needs it. A page that uses files of the repo names a clone above them.
+
+After a release the script names each LINE that can go. Delete those lines and what NEWER has for them.
+"""
+import pathlib, platform, re, subprocess, sys, tarfile, tempfile, urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ARCHIVE = "https://github.com/ambujone/frugl/releases/latest/download/frugl-linux-{}.tar.gz"
+LINE = "needs the newest code"
+CLONE = "git clone --depth 1 https://github.com/ambujone/frugl && cd frugl"
+
+# Commands whose options and files the release has and that still need newer code: the page, words of the command
+# and why.
+NEWER = [
+    ("docs/run-your-model-in-ollama.md", "-o cafe-lora.gguf", "a GGUF file of only the LoRA"),
+    ("docs/serve.md", "bench/restart/restart.py", "chats that go on after a restart"),
+]
+
+
+def commands(text):
+    """Each command of a page with the number of its line, from the blocks and from `frugl …` in a sentence."""
+    block = start = None
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.strip()
+        if line.startswith("```"):
+            block, start = None if block is not None else "", None
+        elif block is not None:
+            start = start or number
+            block += line.removesuffix("\\")
+            if not line.endswith("\\"):
+                yield start, block.removeprefix("$ ").removeprefix("!")
+                block, start = "", None
+        else:
+            yield from ((number, command) for command in re.findall(r"`(frugl [^`]+)`", line))
+
+
+def missing(command, frugl, folder, seen):
+    """The options and the files of a command that the release does not have."""
+    plain = re.sub(r"\"[^\"]*\"|'[^']*'", "", command)  # What stands in quotes is for the model or the shell.
+    options = []
+    for name, rest in re.findall(r"(?:^|[|&;(] *)frugl ([a-z]+)\b([^|&;)]*)", plain):
+        if name not in seen:
+            seen[name] = set(re.split(r"[^\w-]+", subprocess.run([frugl, "help", name], capture_output=True, text=True).stdout))
+        options += [f"{name} {option}" for option in re.findall(r"(?<!\S)--[a-z][\w-]*", rest) if option not in seen[name]]
+    files = re.findall(r"(?<![\w./-])(?:bench|crates|docs|examples|proofs|scripts)/[\w./-]+", plain)
+    files += re.findall(r"cargo (?:build|run|test) .*", plain)
+    return options, [f for f in files if f.startswith("cargo") or (ROOT / f).exists() and not (folder / f).exists()]
+
+
+def main():
+    folder = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp())
+    if len(sys.argv) < 2:
+        kind = {"aarch64": "arm64"}.get(platform.machine(), platform.machine())
+        with urllib.request.urlopen(ARCHIVE.format(kind), timeout=60) as file, tarfile.open(fileobj=file, mode="r|gz") as all:
+            all.extractall(folder, filter="data")
+        folder /= f"frugl-linux-{kind}"
+    frugl, seen, bad, done = folder / "frugl", {}, [], []
+    version = subprocess.run([frugl, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    for page in [ROOT / "README.md", *sorted(ROOT.glob("docs/*.md")), *sorted(ROOT.glob("examples/**/README.md"))]:
+        name, text = page.relative_to(ROOT).as_posix(), page.read_text(encoding="utf-8")
+        lines, needs, cloned = text.split("\n"), [], False
+        said = next((i for i, line in enumerate(lines, 1) if LINE in line), None)
+        for number, command in commands(text):
+            options, files = missing(command, frugl, folder, seen)
+            needs += [(number, w) for w in options + [w for p, part, w in NEWER if p == name and part in command]]
+            cloned = cloned or re.search("clone", "\n".join(lines[:number]), re.I)
+            if files and not cloned:
+                cloned = True  # Once for a page is enough.
+                bad.append(f"{name}:{number}: {version} comes without {files[0]}. Write above it: {CLONE}")
+        if needs and (said is None or said > needs[0][0]):
+            bad.append(f"{name}:{needs[0][0]}: {version} does not have {needs[0][1]}. Write above it that this {LINE}, as docs/more-than-your-card-holds.md does")
+        elif said and not needs:
+            done.append(f"{name}:{said}: {version} has all of this page. This line can go")
+    print("\n".join(done))
+    if bad:
+        sys.exit("\n".join(bad))
+    print(f"each page says what {version} does not have")
+
+
+main()
