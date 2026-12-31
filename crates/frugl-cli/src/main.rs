@@ -137,7 +137,7 @@ fn main() -> ExitCode {
         eprint!("{SHORT_USAGE}");
         return ExitCode::FAILURE;
     }
-    match deep(|| run(&args)) {
+    match folder::same_system(&args).and_then(|_| deep(|| run(&args))) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             interrupt::tell(&format!("error: {msg}"));
