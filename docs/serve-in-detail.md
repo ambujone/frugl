@@ -205,8 +205,9 @@ enough memory is left:
 - a context of 32768 or more
 - any context of a model whose experts wait in the computer's memory, since each chunk copies and unpacks an expert only once
 
-**The first long prompt.** Qwen4 looks up each token in an n-gram table of 20 GB in its files. On Linux a long prompt asks the
-disk for all its rows at once, and they come while the model computes.
+**The first long prompt.** Qwen4 looks up each token in an n-gram table of 20 GB in its files. On Linux and
+with [the newest code](install.md#the-newest-code) a long prompt asks the disk for all its rows at once, and they come while the model
+computes.
 
 **On an NVIDIA card** one kernel per layer reads the attention of the prompt on the tensor cores and keeps the scores in the
 GPU's registers. It needs 272 MiB beside the weights and the cache in place of 551 MiB. It rounds the queries and the output
