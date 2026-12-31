@@ -368,9 +368,19 @@ fn stored(weights: &Path, list: &Path) -> std::io::Result<(HashMap<String, Seen>
         let list = OpenOptions::new().write(true).open(list)?;
         list.set_len(whole as u64)?;
     }
+    let lines: Vec<_> = text[..whole].lines().map(parse).collect();
+    let parts = lines.iter().flatten().flat_map(|(_, parts, _)| parts);
+    let bytes: usize = parts.map(|p| p.bytes).sum();
+    if bytes >= 1_000_000_000 {
+        let _ = crate::tell(&format!(
+            "checking the {:.0} GB of weights that are stored in {}",
+            bytes as f64 / 1e9,
+            weights.display()
+        ));
+    }
     let mut files = HashMap::new();
-    for line in text[..whole].lines() {
-        let found = parse(line).filter(|(_, parts, _)| {
+    for line in lines {
+        let found = line.filter(|(_, parts, _)| {
             let same = AtomicBool::new(true);
             in_parallel(parts.iter(), |p| {
                 if !p.is_in(&file) {
