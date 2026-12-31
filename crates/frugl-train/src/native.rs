@@ -1989,8 +1989,12 @@ impl Trainer {
         // and state, so it draws none. Each goes into the arena as soon as
         // it is made, so the run holds at most one more tensor than the
         // arena and the values it starts from.
-        let model = start.as_ref().and_then(|s| s.params.model());
-        let mut stored = (model.map(|m| OnDisk::of(&m, c.disk_layout, &c.step))).transpose()?;
+        let on_disk = |s: &Start| {
+            let end = c.arena_bytes.next_multiple_of(PAGE);
+            let bytes = end - c.disk_at.unwrap_or(end);
+            OnDisk::of(&s.params, c.disk_layout, bytes as u64, &c.step)
+        };
+        let mut stored = start.as_ref().map(on_disk).transpose()?.flatten();
         let mut engine = self.native(c, o.seed, stored.as_ref())?;
         let scale = start.as_ref().and_then(|s| s.scale);
         if start.is_none() {

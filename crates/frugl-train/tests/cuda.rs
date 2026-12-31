@@ -1410,6 +1410,16 @@ fn dense_lora(layers: &str, weights: Weights) -> Trainer {
 /// A LoRA of a small dense Qwen3 whose config has `more` in it, on rows of
 /// `context` tokens.
 fn dense_lora_of(more: &[(&str, &str)], context: usize, weights: Weights) -> Trainer {
+    dense_lora_from(more, context, weights, |src| src)
+}
+
+/// The same after `edit` changed the text of its program.
+fn dense_lora_from(
+    more: &[(&str, &str)],
+    context: usize,
+    weights: Weights,
+    edit: impl Fn(String) -> String,
+) -> Trainer {
     let config = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 64,
         "intermediate_size": 320, "num_attention_heads": 8, "num_key_value_heads": 1,
         "head_dim": 16, "num_hidden_layers": 2, "rms_norm_eps": 1e-06,
@@ -1430,7 +1440,7 @@ fn dense_lora_of(more: &[(&str, &str)], context: usize, weights: Weights) -> Tra
         config.replace_range(at..end, value);
     }
     let src = hf_program(config.as_bytes(), &o).unwrap();
-    let src = src.replace("train.bin", "rhymes.txt");
+    let src = edit(src).replace("train.bin", "rhymes.txt");
     let m = frugl_front::compile(&src.replace("val.bin", "rhymes_val.txt")).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
     Trainer::with_weights(&m, &dir, None, weights).unwrap()
@@ -1858,8 +1868,9 @@ impl frugl_train::Files for Counted {
 }
 
 /// A run that something ended leaves the weights that it stored on the disk. The
-/// next one brings only the other files and learns the same bits. A run that did
-/// all its steps leaves nothing.
+/// next one brings only the other files and learns the same bits, also after a run
+/// that stores other values in the same places. A run that did all its steps leaves
+/// nothing.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_run_goes_on_with_the_weights_that_are_stored() {
@@ -1891,9 +1902,20 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
             false => 2,
         }
     });
+    // A program that takes two weights from the tensors of each other.
+    let mut swapped = dense_lora_from(&sizes, 32, Weights::Q4, |src| {
+        let src = src
+            .replace("gate_proj", "other")
+            .replace("up_proj", "gate_proj");
+        src.replace("other", "up_proj")
+    });
+    swapped.host_memory = t.host_memory;
+    swapped
+        .fit_for(Some(least + least / 8), Target::Cuda)
+        .unwrap();
     let c = t.build_native(&portable(), device(), || {}).unwrap();
     // The files that came and what the run learned, with `stop` after a step.
-    let mut run = |fails, stop: bool| {
+    let of = |t: &mut Trainer, start: &std::path::Path, fails, stop: bool| {
         let from = Elsewhere(dir.join("parts"));
         let files = Arc::new(Counted {
             from,
@@ -1903,7 +1925,7 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
         });
         t.files = Some(files.clone());
         // What the run before left makes room for the largest file.
-        let params = t.open_from(&index).unwrap();
+        let params = t.open_from(start).unwrap();
         assert_eq!(params.room(), params.downloads().1 - 1000);
         let stop = std::sync::atomic::AtomicBool::new(stop);
         let o = RunOptions {
@@ -1911,11 +1933,12 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
             ..RunOptions::new(3, 3)
         };
         let run = t
-            .open_from(&index)
+            .open_from(start)
             .and_then(|f| t.train_from(&c, f, o, |_| {}));
         let run = run.map(|r| r.into_run()).map(|r| (r.losses, r.env.params));
         (files.came.lock().unwrap().clone(), run)
     };
+    let mut run = |fails, stop| of(&mut t, &index, fails, stop);
     // The index names the third file first.
     let all = ["2.safetensors", "1.safetensors", "0.safetensors"];
     let (came, want) = run(None, false);
@@ -1934,7 +1957,34 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
     let (came, got) = run(None, false);
     assert_eq!(came, all[..1]);
     assert!(got == want);
-    assert_eq!(run(None, false).0, all);
+    // A checkpoint that had the same weights in 8 bits, which round to others in 4.
+    let named = |src: String| src.replace("model.safetensors", index.to_str().unwrap());
+    let ck = dir.join("q8.ck");
+    let q8 = dense_lora_from(&sizes, 32, Weights::Q8, named);
+    let mut from = q8.open_from(&path).unwrap();
+    let base = q8
+        .base(&ck, &mut from)
+        .unwrap()
+        .expect("no weights are frozen");
+    let c8 = q8.build_native(&portable(), Device::Cpu, || {}).unwrap();
+    let mut learned = q8
+        .train_from(&c8, from, RunOptions::new(1, 3), |_| {})
+        .unwrap();
+    learned.save_on(&base, &ck, 1).unwrap();
+    let mut twice = dense_lora_from(&sizes, 32, Weights::Q4, named);
+    twice.host_memory = t.host_memory;
+    twice
+        .fit_for(Some(least + least / 8), Target::Cuda)
+        .unwrap();
+    // Another run in between neither takes what the first one stored nor changes it.
+    for (other, start) in [(&mut swapped, &index), (&mut twice, &ck)] {
+        assert_eq!(of(&mut t, &index, None, true).0, all);
+        assert_eq!(of(other, start, None, true).0, all);
+        let (came, got) = of(&mut t, &index, None, false);
+        assert_eq!(came, all[..1]);
+        assert!(got == want);
+        assert_eq!(of(other, start, None, false).0, all[..1]);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

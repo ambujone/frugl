@@ -558,6 +558,28 @@ impl Params {
         self.files.as_ref().map(|f| f.model())
     }
 
+    /// Adds to `key` what param `name` of type `ty` is made from. False if that is
+    /// not the model whose files are not all here.
+    pub(crate) fn comes(&self, name: &str, ty: DType, key: &mut Fnv) -> bool {
+        let found = self.held.iter().find_map(|held| match held {
+            Held::File(st, params) if !st.later.is_empty() => {
+                Some((st, params.iter().find(|p| p.name == name)?))
+            }
+            _ => None,
+        });
+        let Some((st, p)) = found else {
+            return false;
+        };
+        key.write(format!(" {name} {:?} {:?}", p.shape, p.tensors).as_bytes());
+        let frozen = self.frozen.iter().flatten().find(|f| f.name == name);
+        // Rounding again to the type that it had changes nothing.
+        let rounded = frozen.map_or(&[][..], |f| &f.stored);
+        if rounded.iter().any(|&d| d != ty) {
+            key.write(format!(" {rounded:?}").as_bytes());
+        }
+        p.tensors.iter().all(|t| st.key_of(t, key).is_ok())
+    }
+
     /// Passes the params of a model whose files are not all here to `store`, a
     /// tensor at a time in the order of the files, so that one download at a
     /// time is on the disk. `store` gets the name, the values that the tensor
@@ -608,8 +630,8 @@ impl Params {
                 let (file, bytes) = st.later[k].clone();
                 let file = &file[..];
                 // Whether all that the file gives lies on the disk.
-                let lies = (of_file.iter())
-                    .all(|(_, p, ..)| (stored.iter()).any(|s| s.holds(&p.name, rounded(&p.name))));
+                let lies =
+                    (of_file.iter()).all(|(_, p, ..)| (stored.iter()).any(|s| s.holds(&p.name)));
                 let there = stored.as_ref().filter(|_| lies).and_then(|s| s.get(file));
                 let gives = (of_file.iter())
                     .map(|(_, p, _, range)| there?.get(&(p.name.clone(), range.start)))

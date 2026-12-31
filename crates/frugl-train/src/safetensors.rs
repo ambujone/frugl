@@ -273,26 +273,43 @@ impl SafeTensors<std::fs::File> {
     /// unpack a file set that time, so on Unix the one that only the system
     /// sets counts too.
     pub(crate) fn made_from(&self, key: &mut Fnv) -> std::io::Result<()> {
-        for (file, _) in &self.files {
-            let about = file.metadata()?;
-            key.write(format!("{} {:?}", about.len(), about.modified()?).as_bytes());
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                key.write(format!("{} {}", about.ctime(), about.ctime_nsec()).as_bytes());
-            }
-            let mut some = vec![0; about.len().min(1 << 16) as usize];
-            let middle = (about.len() - some.len() as u64) / 2;
-            crate::sys::read_exact_at(file, &mut some, middle)?;
-            key.write(&some);
+        (self.files.iter()).try_for_each(|(file, _)| version(file, key))
+    }
+
+    /// Adds to `key` which file holds `t` and, if it is on this computer, its
+    /// version. That of the others is the model's.
+    pub(crate) fn key_of(&self, t: &TensorInfo, key: &mut Fnv) -> Result<(), String> {
+        let k = self.file_of(t)?;
+        let (name, bytes) = &self.later[k];
+        key.write(name.as_bytes());
+        match bytes {
+            0 => version(&self.files[k].0, key)
+                .map_err(|e| format!("{name}: {}", crate::io_message(&e))),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// The files, to read with [`SafeTensors::place`].
     pub(crate) fn into_files(self) -> Vec<std::fs::File> {
         self.files.into_iter().map(|f| f.0).collect()
     }
+}
+
+/// Adds to `key` the size of `file`, the times of its last change and some of its
+/// bytes.
+fn version(file: &std::fs::File, key: &mut Fnv) -> std::io::Result<()> {
+    let about = file.metadata()?;
+    key.write(format!("{} {:?}", about.len(), about.modified()?).as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        key.write(format!("{} {}", about.ctime(), about.ctime_nsec()).as_bytes());
+    }
+    let mut some = vec![0; about.len().min(1 << 16) as usize];
+    let middle = (about.len() - some.len() as u64) / 2;
+    crate::sys::read_exact_at(file, &mut some, middle)?;
+    key.write(&some);
+    Ok(())
 }
 
 /// Where the files of a model come from that are not on this computer, for a

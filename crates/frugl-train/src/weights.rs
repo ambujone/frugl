@@ -7,11 +7,11 @@
 //! write the same one at once write the same bytes. Its last bytes are
 //! [`WHOLE`], which are written once the disk has all others.
 
+use crate::checkpoint::Params;
 use crate::native::{Fnv, default_cache, in_parallel, prune};
 use crate::{HOME, io_message, sys};
-use frugl_ir::DType;
 use frugl_sched::KernelProgram;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -151,32 +151,44 @@ pub(crate) type Seen = HashMap<(String, usize), Vec<f32>>;
 pub(crate) struct OnDisk {
     weights: PathBuf,
     list: PathBuf,
-    /// The params that lie there and their types.
-    params: HashMap<String, DType>,
+    /// The params that lie there.
+    params: HashSet<String>,
     files: HashMap<String, Seen>,
 }
 
 impl OnDisk {
-    /// Those of the step `p`, which has the weights of `model` on the disk in the
-    /// places that `layout` is a hash of. Another budget or `--matmul` often
-    /// gives the same.
-    pub(crate) fn of(model: &str, layout: u64, p: &KernelProgram) -> Result<OnDisk, String> {
+    /// Those of the step `p`, which has weights of the files of `from` on the disk,
+    /// `bytes` bytes in the places that `layout` is a hash of. Another budget or
+    /// `--matmul` often gives the same. `None` if the files are all here, if some
+    /// of these weights come from elsewhere, such as an adapter, or if [`key`]
+    /// gives none.
+    pub(crate) fn of(
+        from: &Params,
+        layout: u64,
+        bytes: u64,
+        p: &KernelProgram,
+    ) -> Result<Option<OnDisk>, String> {
+        let (Some(model), Some(mut key)) = (from.model(), key()) else {
+            return Ok(None);
+        };
         let dir = default_cache()
             .ok_or_else(|| format!("set {HOME} or XDG_CACHE_HOME to a folder for the weights"))?;
-        let mut key = Fnv::default();
-        key.write(env!("CARGO_PKG_VERSION").as_bytes());
-        key.write(format!(" {model} {layout:x}").as_bytes());
-        let lie = p.host[p.host.len() - p.disk..].iter().map(|&b| p.buffer(b));
+        key.write(format!("{model} {layout:x}").as_bytes());
+        let lie = || p.host[p.host.len() - p.disk..].iter().map(|&b| p.buffer(b));
+        // Two runs with the same name for the file must write the same values.
+        if !lie().all(|b| from.comes(&b.name, b.dtype, &mut key)) {
+            return Ok(None);
+        }
         let path = |ext| dir.join(format!("{STORED}{:016x}.{ext}", key.0));
         let (weights, list) = (path("weights"), path("list"));
-        let files = stored(&weights, &list)
+        let files = stored(&weights, &list, bytes)
             .map_err(|e| format!("{}: {}", list.display(), io_message(&e)))?;
-        Ok(OnDisk {
+        Ok(Some(OnDisk {
             weights,
             list,
-            params: lie.map(|b| (b.name.clone(), b.dtype)).collect(),
+            params: lie().map(|b| b.name.clone()).collect(),
             files,
-        })
+        }))
     }
 
     /// Passes the open file for the weights to `lay`, which gives it `bytes`
@@ -212,10 +224,9 @@ impl OnDisk {
         done
     }
 
-    /// Whether param `name` lies there whose values were rounded to `rounded`
-    /// before. Rounding them again to the type that lies there changes none.
-    pub(crate) fn holds(&self, name: &str, rounded: &[DType]) -> bool {
-        (self.params.get(name)).is_some_and(|ty| rounded.iter().all(|r| r == ty))
+    /// Whether param `name` lies there.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.params.contains(name)
     }
 
     /// What `file` gave, if it is stored.
@@ -291,10 +302,11 @@ pub fn kept_bytes(dir: &Path) -> u64 {
     sizes.sum()
 }
 
-/// The files that `list` names, whose weights lie in the file `weights`. What it
-/// says without a whole last line or without the weights is not true and goes.
-fn stored(weights: &Path, list: &Path) -> std::io::Result<HashMap<String, Seen>> {
-    if !weights.is_file() {
+/// The files that `list` names, whose weights lie in the file `weights` of `bytes`
+/// bytes. What it says without a whole last line or without all of the weights is
+/// not true and goes.
+fn stored(weights: &Path, list: &Path, bytes: u64) -> std::io::Result<HashMap<String, Seen>> {
+    if !(weights.metadata()).is_ok_and(|about| about.is_file() && about.len() == bytes) {
         if list.is_file() {
             std::fs::remove_file(list)?;
         }
@@ -339,7 +351,7 @@ mod tests {
         let mine = OnDisk {
             weights: path("1.weights"),
             list: path("1.list"),
-            params: HashMap::new(),
+            params: HashSet::new(),
             files: HashMap::new(),
         };
         let others = [path("2.weights"), path("2.list")];
@@ -377,7 +389,7 @@ mod tests {
         let stored = OnDisk {
             weights: dir.join("a.weights"),
             list: dir.join("a.list"),
-            params: HashMap::new(),
+            params: HashSet::new(),
             files: HashMap::new(),
         };
         std::fs::write(&stored.list, []).unwrap();
@@ -413,7 +425,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (weights, list) = (dir.join("a.weights"), dir.join("a.list"));
         let names = || {
-            let mut files: Vec<_> = stored(&weights, &list).unwrap().into_keys().collect();
+            let mut files: Vec<_> = stored(&weights, &list, 1).unwrap().into_keys().collect();
             files.sort();
             files
         };
@@ -423,6 +435,10 @@ mod tests {
         let mut more = OpenOptions::new().append(true).open(&list).unwrap();
         std::io::Write::write_all(&mut more, b"three\n").unwrap();
         assert_eq!(names(), ["one", "three"]);
+        // Weights that were cut short, or are gone, end the list.
+        std::fs::write(&weights, []).unwrap();
+        assert!(names().is_empty() && !list.exists());
+        std::fs::write(&list, "one\n").unwrap();
         std::fs::remove_file(&weights).unwrap();
         assert!(names().is_empty() && !list.exists());
         std::fs::remove_dir_all(&dir).unwrap();
