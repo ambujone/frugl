@@ -91,11 +91,11 @@ the f16 file of `bartowski/Qwen2.5-0.5B-Instruct-GGUF`. Gemma 3 270M gives the s
 and tokens as that of `unsloth/gemma-3-270m-it-GGUF`. Krill-0.8B, a Qwen 3.5, gives the
 matrices of `convert_hf_to_gguf.py --outtype bf16` byte for byte. Of its vectors 8 of 288 decay
 rates differ in the last bit, where frugl has the nearest value. To compare the export of a
-model in the folder `smol` with such a file, get the script with
-`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` and use:
+model in the folder `smol` with such a file, get the script and use:
 
 ```
-python3 scripts/check-gguf.py same smol smollm2-135m.gguf
+git clone --depth 1 https://github.com/ambujone/frugl
+python3 frugl/scripts/check-gguf.py same smol smollm2-135m.gguf
 ```
 
 <a id="train-a-gguf-file-further"></a>
@@ -238,11 +238,11 @@ decides:
 | Gemma 3 270M | 50 of 51 | 47 of 48 |
 | Gemma 3 1B | 50 of 51 | 48 of 48 |
 
-`scripts/check-gguf.py` prints these numbers for the models that you name, here
-in the folders `smol` and `qwen3`:
+`check-gguf.py` prints these numbers for the models that you name, here in the folders `smol` and `qwen3`.
+[Get it](#which-models-it-takes) first:
 
 ```
-python3 scripts/check-gguf.py ollama smol qwen3
+python3 frugl/scripts/check-gguf.py ollama smol qwen3
 ```
 
 `--check` compares the file with llama.cpp for you. Put llama.cpp's
@@ -275,8 +275,8 @@ the check on models that you downloaded, or on SmolLM2 with five faults put
 into its file on purpose, use:
 
 ```
-python3 scripts/check-gguf.py replies smol qwen3
-python3 scripts/check-gguf.py faults smol
+python3 frugl/scripts/check-gguf.py replies smol qwen3
+python3 frugl/scripts/check-gguf.py faults smol
 ```
 
 The second one ends with `found 5 of 5 faults`: an extra start token, a
