@@ -5457,6 +5457,20 @@ fn a_layer_of_qwen4_runs_on_some_rows_at_a_time() {
     trains_in_rows("rows-4", config, "600KiB", "q4");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_dense_layer_runs_on_some_rows_at_a_time() {
+    for name in ["Llama", "Qwen3"] {
+        let config = format!(
+            r#"{{"architectures": ["{name}ForCausalLM"], "hidden_act": "silu", "hidden_size": 32,
+            "intermediate_size": 64, "num_attention_heads": 4, "num_hidden_layers": 3,
+            "num_key_value_heads": 2, "head_dim": 8, "rms_norm_eps": 1e-05, "vocab_size": 32,
+            "max_position_embeddings": 64, "rope_theta": 10000.0}}"#
+        );
+        trains_in_rows(&format!("rows-{name}"), &config, "240KiB", "q4");
+    }
+}
+
 /// A message shows the control characters of a file and does not send them.
 #[test]
 fn a_message_writes_out_control_characters() {
