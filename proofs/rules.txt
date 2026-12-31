@@ -264,7 +264,7 @@ state-in-8-bits close open
   test: crates/frugl-plan/tests/int8.rs codes_match_the_step
 
 values-in-main-memory bits shapes
-  code: crates/frugl-plan/src/host.rs copied fetch land_late like put_back states
+  code: crates/frugl-plan/src/host.rs copied fetch homes land_late like put_back states
   code: crates/frugl-plan/src/host.rs by_cost elems fmt index_load may_wait names of operations
   code: crates/frugl-plan/src/host.rs picked read_in_order seconds shift start_early tables
   code: crates/frugl-plan/src/host.rs is_value wait_on_host waits

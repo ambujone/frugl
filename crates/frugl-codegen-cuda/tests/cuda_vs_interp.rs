@@ -2826,9 +2826,22 @@ fn waits_in_time(d: &str, name: &'static str, disk: &[&str]) {
 #[test]
 fn copies_back_to_host_memory_land_in_time() {
     let states = |g: &Graph| g.states.iter().map(|s| s.name.clone()).collect();
-    back_in_time("back", (8, 1 << 20), states, |b| {
-        b.origin.phase == Phase::Backward
-    });
+    let grads = |b: &Buffer| b.origin.phase == Phase::Backward;
+    back_in_time("back", &small(12, 8), 1 << 20, states, grads);
+}
+
+/// The same where each layer runs on some texts after another. What waits while
+/// the other texts run takes over the host memory of an earlier layer.
+// Slow: `cc` compiles 8 parts of 4 layers.
+#[test]
+fn shared_host_memory_is_free_in_time() {
+    let states = |g: &Graph| g.states.iter().map(|s| s.name.clone()).collect();
+    let src = include_str!("../../frugl-plan/tests/tiny_in_parts.frugl")
+        .replacen("const L = 2; ", "const L = 4; ", 1)
+        .replacen("const B = 8; ", "const B = 1; ", 1);
+    let grads = |b: &Buffer| b.origin.phase == Phase::Backward;
+    let [places, copies] = back_in_time("shared", &src, 1 << 20, states, grads);
+    assert!(places < copies, "{copies} copies to {places} places");
 }
 
 /// The same for the values that the backward pass reads, such as the input of
@@ -2836,27 +2849,33 @@ fn copies_back_to_host_memory_land_in_time() {
 #[test]
 fn values_for_the_backward_pass_land_in_time() {
     let values = |_: &Graph| vec!["kept values".to_string()];
-    back_in_time("values", (512, 1 << 30), values, |b| {
+    back_in_time("values", &small(12, 512), 1 << 30, values, |b| {
         b.origin.phase == Phase::Forward
     });
 }
 
-/// Trains 12 small layers on `rows` texts with what `names` gives in host
-/// memory and `room` bytes on the GPU, where more than 10 temps like `waits` go too.
+/// examples/tiny with these layers on `rows` texts.
+fn small(layers: usize, rows: usize) -> String {
+    include_str!("../../../examples/tiny/tiny.frugl")
+        .replacen("const L = 2; ", &format!("const L = {layers}; "), 1)
+        .replacen("const B = 8; ", &format!("const B = {rows}; "), 1)
+}
+
+/// Trains the small layers of `src` with what `names` gives in host memory and
+/// `room` bytes on the GPU, where more than 10 temps like `waits` go too. Gives
+/// how many places in host memory they have and how many copies go there.
 fn back_in_time(
     name: &'static str,
-    (rows, room): (usize, u64),
+    src: &str,
+    room: u64,
     names: impl Fn(&Graph) -> Vec<String>,
     waits: impl Fn(&Buffer) -> bool,
-) {
-    let tiny = include_str!("../../../examples/tiny/tiny.frugl")
-        .replacen("const L = 2; ", "const L = 12; ", 1)
-        .replacen("const B = 8; ", &format!("const B = {rows}; "), 1)
-        .replacen(
-            "  steps",
-            "  store bf16 for params;\n  clip_grad_norm 0.5;\n  steps",
-            1,
-        );
+) -> [usize; 2] {
+    let tiny = src.replacen(
+        "  steps",
+        "  store bf16 for params;\n  clip_grad_norm 0.5;\n  steps",
+        1,
+    );
     let texts = [
         include_str!("../../../examples/tiny/rhymes.txt"),
         include_str!("../../../examples/tiny/rhymes_val.txt"),
@@ -2876,6 +2895,11 @@ fn back_in_time(
     };
     let next = |w: &[Arc<Kernel>]| way(&w[0]) == Some(Way::ToHost) && way(&w[1]).is_none();
     assert!(p.kernels.windows(2).any(next));
+    let to_host = |k: &&Arc<Kernel>| {
+        matches!(&k.body, KernelBody::Fetch(f)
+            if f.way == Way::ToHost && !p.buffer(f.to).kind.is_persistent() && waits(p.buffer(f.to)))
+    };
+    let shared = [temps, p.kernels.iter().filter(to_host).count()];
     let case = Case {
         name,
         src: "",
@@ -2886,7 +2910,7 @@ fn back_in_time(
     };
     if !have_cc() {
         eprintln!("skipped, no `cc` found");
-        return;
+        return shared;
     }
     let mut rng = Rng(7);
     let feeds: Vec<Feed> = (0..case.steps)
@@ -2901,6 +2925,7 @@ fn back_in_time(
     });
     assert!(want == got, "the step in host memory gives other bits");
     std::fs::remove_dir_all(&dir).unwrap();
+    shared
 }
 
 /// The host finds a row that the table in its memory does not have. The step

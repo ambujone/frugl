@@ -622,6 +622,9 @@ const SMALL: u64 = 1 << 10;
 /// The least bytes of a value that waits.
 const LARGE: u64 = 1 << 20;
 
+/// A kernel that uses a buffer and the elements that it uses.
+type Use = (usize, Range<usize>);
+
 /// Lets `states` wait in host memory, and each temp that `may` gives while more
 /// than [`LONG`] kernels do not use it. Each run of kernels that use one gets a
 /// window with what they use, a copy to it before the first kernel and, if
@@ -638,7 +641,7 @@ fn put_back(p: &mut KernelProgram, states: &[BufferId], may: impl Fn(usize, &Buf
     }
     states.iter().for_each(|b| waits[b.index()] = true);
     // The kernels that use each and the elements that they use.
-    let mut uses: Vec<Vec<(usize, Range<usize>)>> = vec![Vec::new(); p.buffers.len()];
+    let mut uses: Vec<Vec<Use>> = vec![Vec::new(); p.buffers.len()];
     for (i, k) in p.kernels.iter().enumerate() {
         let mut used = k.reads();
         used.extend(k.writes());
@@ -655,15 +658,19 @@ fn put_back(p: &mut KernelProgram, states: &[BufferId], may: impl Fn(usize, &Buf
     p.host.extend(states);
     let mut before = vec![Vec::new(); p.kernels.len()];
     let mut after = before.clone();
-    for (b, uses) in uses.into_iter().enumerate() {
+    let mut waiting: Vec<(BufferId, Vec<&[Use]>)> = Vec::new();
+    for (b, uses) in uses.iter().enumerate() {
         let b = BufferId(b as u32);
         let grad = p.buffer(b).kind == BufKind::Temp;
         let most = if grad { LONG } else { PAUSE };
         let runs: Vec<_> = uses.chunk_by(|x, y| y.0 - x.0 <= most).collect();
-        if grad && runs.len() < 2 {
-            continue;
+        if !grad || runs.len() > 1 {
+            waiting.push((b, runs));
         }
-        let home = if grad { like(p, b, uses[0].1.end) } else { b };
+    }
+    let homes = homes(p, &waiting);
+    for ((b, runs), home) in waiting.into_iter().zip(homes) {
+        let grad = home != b;
         for (i, run) in runs.iter().enumerate() {
             let (first, last) = (run[0].0, run[run.len() - 1].0);
             let start = run.iter().map(|u| u.1.start).min().unwrap_or(0);
@@ -692,15 +699,46 @@ fn put_back(p: &mut KernelProgram, states: &[BufferId], may: impl Fn(usize, &Buf
                     .extend(ways.map(|way| Arc::new(fetch(p, way, copy, None, origin(last)))));
             }
         }
-        if grad {
-            p.host.push(home);
-        }
     }
     let kernels = std::mem::take(&mut p.kernels).into_iter();
     let all = before.into_iter().zip(kernels).zip(after);
     p.kernels = all
         .flat_map(|((before, k), after)| before.into_iter().chain([k]).chain(after))
         .collect();
+}
+
+/// Where each buffer of `waiting` waits in host memory, with the runs of kernels
+/// that use it. A state is there from the start. A temp takes over the memory of
+/// one of its size that is back on the GPU for good before it leaves.
+fn homes(p: &mut KernelProgram, waiting: &[(BufferId, Vec<&[Use]>)]) -> Vec<BufferId> {
+    let mut homes: Vec<BufferId> = waiting.iter().map(|w| w.0).collect();
+    let mut temps: Vec<(usize, usize)> = (waiting.iter().enumerate())
+        .filter(|(_, (b, _))| p.buffer(*b).kind == BufKind::Temp)
+        .filter_map(|(i, (_, runs))| Some((runs.first()?.last()?.0, i)))
+        .collect();
+    temps.sort_unstable();
+    // The memory of the temps so far and the kernel that waits for the last
+    // copy from it.
+    let mut taken: Vec<(BufferId, usize)> = Vec::new();
+    for (leaves, i) in temps {
+        let (b, runs) = &waiting[i];
+        let back = runs[runs.len() - 1][0].0;
+        let size = |b: BufferId| (p.buffer(b).dtype, p.buffer(b).elems);
+        let free = |h: &(BufferId, usize)| h.1 <= leaves && size(h.0) == size(*b);
+        homes[i] = match taken.iter().position(free) {
+            Some(h) => {
+                taken[h].1 = back;
+                taken[h].0
+            }
+            None => {
+                let home = like(p, *b, p.buffer(*b).elems);
+                p.host.push(home);
+                taken.push((home, back));
+                home
+            }
+        };
+    }
+    homes
 }
 
 /// A new temp of `elems` elements with the rest of `b`.
@@ -722,9 +760,9 @@ fn fetch(
     origin: &Origin,
 ) -> Kernel {
     let (what, b) = match way {
-        Way::ToGpu => ("fetch", from),
-        Way::ToHost => ("put back", to),
-        Way::Landed => ("landed", to),
+        Way::ToGpu => ("fetch", to),
+        Way::ToHost => ("put back", from),
+        Way::Landed => ("landed", from),
     };
     Kernel {
         label: format!("{what} {}", p.buffer(b).name),
