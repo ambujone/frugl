@@ -14442,8 +14442,8 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     // The folder knows its columns, so another table is asked by the same ones.
     let columns = dir.join("two/columns.json");
     let held = std::fs::read_to_string(&columns).unwrap();
-    assert_eq!(held, "{\"text\": \"text\", \"label\": [\"label\"]}\n");
-    let named = held.replace(": \"text\"", ": \"subject\"");
+    assert_eq!(held, "{\"text\": [\"text\"], \"label\": [\"label\"]}\n");
+    let named = held.replace("[\"text\"]", "[\"subject\"]");
     std::fs::write(&columns, named.replace("[\"label\"]", "[\"team\"]")).unwrap();
     let table = "message,subject,topic,team\nHello,my cat,x,cat\n";
     std::fs::write(dir.join("new.csv"), table).unwrap();

@@ -6,6 +6,7 @@ use super::App;
 use super::compare::{self, Compare};
 use super::save::Copy;
 use crate::fit::Room;
+use crate::folder::Columns;
 use crate::http::HttpError;
 use crate::hub;
 #[cfg(unix)]
@@ -174,6 +175,10 @@ pub fn start(app: &'static App, model: usize) -> Result<(), HttpError> {
             write(&dir, "val.jsonl", &examples.kept)?;
             if let Some(system) = &examples.system {
                 write(&dir, SYSTEM, std::slice::from_ref(system))?;
+            }
+            // So that a score and new rows on the command line read the same ones.
+            if let Some(columns) = &examples.columns {
+                write(&dir, Columns::FILE, &[columns.json().trim_end().into()])?;
             }
             Ok(dir)
         })

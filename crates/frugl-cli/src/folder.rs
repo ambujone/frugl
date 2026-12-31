@@ -24,9 +24,10 @@ pub const FROM_OLLAMA: &str = "ollama.txt";
 
 /// The columns of the table that a folder was made from, so that `frugl score`
 /// and `frugl predict` read the same ones of another table.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Columns {
-    pub text: String,
+    /// Those that the model reads. With several each has its name before it.
+    pub text: Vec<String>,
     /// The one with the answers or, for fields, all of them.
     pub labels: Vec<String>,
 }
@@ -37,11 +38,14 @@ impl Columns {
 
     /// The content of the file.
     pub fn json(&self) -> String {
-        let labels: Vec<String> = self.labels.iter().map(|l| quote(l)).collect();
-        let labels = labels.join(", ");
+        let all = |names: &[String]| {
+            let names: Vec<String> = names.iter().map(|n| quote(n)).collect();
+            names.join(", ")
+        };
         format!(
-            "{{\"text\": {}, \"label\": [{labels}]}}\n",
-            quote(&self.text)
+            "{{\"text\": [{}], \"label\": [{}]}}\n",
+            all(&self.text),
+            all(&self.labels)
         )
     }
 
@@ -49,14 +53,50 @@ impl Columns {
     pub fn beside(path: &str) -> Option<Columns> {
         let json = std::fs::read(Path::new(path).with_file_name(Columns::FILE)).ok()?;
         let json = Json::parse(&json).ok()?;
-        let Some(Json::Arr(labels)) = json.get("label") else {
-            return None;
+        let all = |name: &str| match json.get(name) {
+            Some(Json::Arr(all)) => (all.iter())
+                .map(|v| v.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
         };
-        let text = |v: &Json| v.as_str().map(String::from);
         Some(Columns {
-            text: text(json.get("text")?)?,
-            labels: labels.iter().map(text).collect::<Option<_>>()?,
+            text: all("text").filter(|t| !t.is_empty())?,
+            labels: all("label")?,
         })
+    }
+
+    /// What the model reads of a row, if it learned from several columns: each
+    /// of the cells `of` that is not empty after its name.
+    pub fn named<'a>(of: impl Iterator<Item = (&'a String, &'a str)>) -> String {
+        let all = of.map(|(name, cell)| (name, cell.trim()));
+        let all = all.filter(|(_, cell)| !cell.is_empty());
+        let all = all.map(|(name, cell)| format!("{name}: {cell}"));
+        all.collect::<Vec<_>>().join("\n")
+    }
+
+    /// Where the columns that it reads are among `names`, if they are several.
+    /// Fails if one is missing in `file`.
+    pub fn several(&self, file: &str, names: &[String]) -> Result<Option<Vec<usize>>, String> {
+        if self.text.len() < 2 {
+            return Ok(None);
+        }
+        let at = |n: &String| {
+            crate::table::called(names, n).ok_or_else(|| {
+                format!(
+                    "the model learned to read {} together and {file} has no single column {n:?}. \
+                     Its columns are {}",
+                    self.shown(),
+                    names.join(", ")
+                )
+            })
+        };
+        self.text.iter().map(at).collect::<Result<_, _>>().map(Some)
+    }
+
+    /// The names of the columns that it reads.
+    pub fn shown(&self) -> String {
+        let all: Vec<String> = self.text.iter().map(|n| format!("{n:?}")).collect();
+        crate::list(&all)
     }
 }
 

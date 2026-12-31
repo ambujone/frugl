@@ -30,6 +30,8 @@ pub struct Examples {
     pub notes: Vec<String>,
     /// The columns of a table that make up a question.
     pub asks: Vec<String>,
+    /// The columns of a table, for the folder of the run.
+    pub columns: Option<Columns>,
     /// The system message, if every example has the same one. The model
     /// answers best when it gets that message later too.
     pub system: Option<String>,
@@ -307,11 +309,7 @@ impl Picked {
     fn question(&self, cells: &[String]) -> String {
         match self.question[..] {
             [c] => cells[c].clone(),
-            ref all => {
-                let all = all.iter().filter(|&&c| !cells[c].is_empty());
-                let all = all.map(|&c| format!("{}: {}", self.names[c], cells[c]));
-                all.collect::<Vec<_>>().join("\n")
-            }
+            ref all => Columns::named(all.iter().map(|&c| (&self.names[c], &cells[c][..]))),
         }
     }
 
@@ -372,6 +370,10 @@ impl Picked {
         }
         e.notes.splice(0..0, notes);
         e.asks = question.iter().map(|&c| self.names[c].clone()).collect();
+        e.columns = Some(Columns {
+            text: e.asks.clone(),
+            labels: vec![self.names[answer].clone()],
+        });
         Ok(e)
     }
 }
@@ -407,7 +409,7 @@ pub fn asked(
     known: &[(String, Json)],
 ) -> Result<(Vec<Conversation>, bool, Option<String>), Vec<String>> {
     let same = |t: &Table, name: Option<&String>| table::called(&t.names, name?);
-    let same_text = |t: &Table| same(t, learned.map(|l| &l.text));
+    let same_text = |t: &Table| same(t, learned.and_then(|l| l.text.first()));
     let same_label = |t: &Table| same(t, learned.and_then(|l| l.labels.first()));
     // `frugl new` and `frugl predict` choose the same columns. In a table of two
     // one name says enough.
@@ -456,6 +458,10 @@ pub fn asked(
             )]);
         }
     };
+    let several = match learned.map(|l| l.several("the file", &table.names)) {
+        Some(at) => at.map_err(|e| vec![e])?,
+        None => None,
+    };
     let objects = objects(&table);
     let object = |r: &(usize, Vec<String>)| fields(&r.1[answer]).is_some();
     if objects.is_none() && !known.is_empty() && !table.rows.iter().any(object) {
@@ -482,7 +488,8 @@ pub fn asked(
     let found = match accepted {
         true => {
             let others = objects.iter().flat_map(|all| &all[1..]);
-            let read: Vec<usize> = others.copied().chain([question]).collect();
+            let texts = several.clone().unwrap_or(vec![question]);
+            let read: Vec<usize> = others.copied().chain(texts).collect();
             decided_by(&table, &read, answer)
         }
         false => Decided::No,
@@ -504,7 +511,12 @@ pub fn asked(
             of_fields(&names, values.iter())
         });
         let right = object.as_ref().unwrap_or(&cells[answer]);
-        match (&cells[question][..], &right[..]) {
+        let whole = (learned.zip(several.as_ref()))
+            .map(|(l, at)| Columns::named(l.text.iter().zip(at.iter().map(|&c| &cells[c][..]))));
+        match (
+            whole.as_ref().unwrap_or(&cells[question]).as_str(),
+            &right[..],
+        ) {
             ("", _) => bad.push(format!("Line {line}: the question is empty.")),
             (_, "") => bad.push(format!("Line {line}: the answer is empty.")),
             (q, a) => rows.push(Conversation {
@@ -625,6 +637,7 @@ fn split(name: &str, mut rows: Vec<Row>) -> Result<Examples, Vec<String>> {
         preview,
         notes,
         asks: Vec::new(),
+        columns: None,
         system,
     })
 }
@@ -1142,7 +1155,7 @@ mod tests {
     fn a_score_reads_the_columns_that_were_learned() {
         let first = |text: &str, learned: Option<[&str; 2]>| {
             let learned = learned.map(|[text, label]| Columns {
-                text: text.into(),
+                text: text.split('+').map(String::from).collect(),
                 labels: vec![label.into()],
             });
             let (rows, named, _) = asked(text, None, true, learned.as_ref(), &[])?;
@@ -1171,6 +1184,14 @@ mod tests {
             let row = first(text, Some(["subject", "team"]));
             assert_eq!(row, Ok(("q".into(), "a".into())), "{text}");
         }
+        // A run of the page can read several, each after its name.
+        let both = Some(["Mail+Notes", "team"]);
+        let row = first("id,notes,Mail,Team\n1,n,q,a\n", both);
+        assert_eq!(row, Ok(("Mail: q\nNotes: n".into(), "a".into())));
+        let row = first("Notes,Mail,Team\n,q,a\n", both);
+        assert_eq!(row, Ok(("Mail: q".into(), "a".into())));
+        let e = first("Mail,Team\nq,a\n", both).unwrap_err().concat();
+        assert!(e.contains("no single column \"Notes\""), "{e}");
         for text in [
             "text,label,label\nq,x,a\n",
             "Text,text,label\nx,q,a\n",
