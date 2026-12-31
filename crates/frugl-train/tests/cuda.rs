@@ -1617,6 +1617,10 @@ impl frugl_train::Files for Elsewhere {
         std::fs::File::open(self.0.join(name)).map_err(|e| e.to_string())
     }
 
+    fn left(&self) -> u64 {
+        0
+    }
+
     fn end(&self) {}
 
     fn model(&self) -> String {
@@ -1772,6 +1776,7 @@ fn loading_and_steps_stay_within_the_host_memory() {
 struct Counted {
     from: Elsewhere,
     fails: Option<&'static str>,
+    left: u64,
     came: std::sync::Mutex<Vec<String>>,
 }
 
@@ -1787,6 +1792,10 @@ impl frugl_train::Files for Counted {
         }
         self.came.lock().unwrap().push(name.into());
         self.from.bring(name)
+    }
+
+    fn left(&self) -> u64 {
+        self.left
     }
 
     fn end(&self) {}
@@ -1837,9 +1846,13 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
         let files = Arc::new(Counted {
             from,
             fails,
+            left: 1000,
             came: Default::default(),
         });
         t.files = Some(files.clone());
+        // What the run before left makes room for the largest file.
+        let params = t.open_from(&index).unwrap();
+        assert_eq!(params.room(), params.downloads().1 - 1000);
         let stop = std::sync::atomic::AtomicBool::new(stop);
         let o = RunOptions {
             stop: Some(&stop),

@@ -304,6 +304,10 @@ pub trait Files: Send + Sync {
     /// The whole file `name`. The one brought before is deleted first.
     fn bring(&self, name: &str) -> Result<std::fs::File, String>;
 
+    /// The bytes on the disk that a run before left of files. [`Files::bring`]
+    /// goes on with them or deletes them first.
+    fn left(&self) -> u64;
+
     /// Deletes all that is left. No file is read any more.
     fn end(&self);
 

@@ -546,6 +546,13 @@ impl Params {
         bytes
     }
 
+    /// The bytes that the disk needs free for the largest file to download,
+    /// which takes the place of what a run before left.
+    pub fn room(&self) -> u64 {
+        let left = self.files.as_ref().map_or(0, |f| f.left());
+        self.downloads().1.saturating_sub(left)
+    }
+
     /// What the files are of that are not here, if any.
     pub(crate) fn model(&self) -> Option<String> {
         self.files.as_ref().map(|f| f.model())

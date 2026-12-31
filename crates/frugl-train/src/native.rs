@@ -1992,10 +1992,10 @@ impl Trainer {
         }
         if let Some(mut start) = start {
             // Taking the room is the test. What a disk says is free can be more.
-            let (_, most) = start.params.downloads();
-            if most > 0 {
+            let room = start.params.room();
+            if room > 0 {
                 let what = "the model's files, which download one at a time beside those weights,";
-                Arena::mapped(most as usize, true)?.lay_on_disk(0, what, None)?;
+                Arena::mapped(room as usize, true)?.lay_on_disk(0, what, None)?;
             }
             let brought = start.params.bring(stored.as_mut(), |name, range, last, read| {
                 let mut all = persistents(&self.step).enumerate();
