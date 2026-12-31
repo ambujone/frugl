@@ -235,6 +235,8 @@ def main():
     print(json.dumps(result, indent=1))
     if code:
         stop("the run ended early. The same command goes on from its last save")
+    print(f'Ask it with: cd {os.getcwd()} && XDG_CACHE_HOME={os.environ["XDG_CACHE_HOME"]} {frugl} chat home.frugl '
+          f'--load home.ck --tokenizer {os.path.join(q4, "tokenizer.json")}')
 
 
 if __name__ == "__main__":
