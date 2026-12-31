@@ -1,0 +1,1 @@
+- After you train a folder again, `frugl predict`, `frugl score`, `frugl chat`, `frugl serve` and `frugl export` never answer with the old model by accident. If the new training still runs, failed or died they say so and what to do.

@@ -150,6 +150,22 @@ pub fn files(args: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// Fails if the command `args` names a folder with a job whose model is not that
+/// of its last training.
+pub fn last_model(args: &[String]) -> Result<(), String> {
+    match args {
+        [cmd, dir, rest @ ..]
+            if ["score", "predict", "sample", "chat", "serve", "export"]
+                .contains(&cmd.as_str())
+                && Path::new(dir).join(PROGRAM).is_file()
+                && !rest.iter().any(|a| a == "--load") =>
+        {
+            crate::status::is_older(&saved(Path::new(dir)))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Fails if the system.txt that the command `args` of [`files`] goes by has
 /// other words than the examples, which are what the model learns. Else one
 /// command would ask with the old words and another with the new ones.
