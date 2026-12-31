@@ -246,49 +246,49 @@ fn is_gguf(path: &Path) -> bool {
 /// memory of so many rows. All parts run before the next layer, so the weights of
 /// a layer are read once for all of them.
 fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
-    let layer = |kind: &str, more: &str| {
-        format!(
-            "fn {kind}_layer(m: Qwen3_5, x: f32[B, T, C], l: int, i: int{more}) -> f32[B, T, C] {{"
-        )
+    let line = |src: &str, start: &str| {
+        let at = src.lines().find(|l| l.starts_with(start));
+        at.map(str::to_string)
     };
-    let kinds = [
-        ("linear", "", ""),
-        ("full", ", ct: f32[T, R], st: f32[T, R]", ", ct, st"),
-    ];
-    let forward = "fn forward(m: Qwen3_5, idx: i32[B, T]) -> f32[B, T, V] {";
-    if !src.contains(forward)
-        || kinds
-            .iter()
-            .any(|(k, more, _)| !src.contains(&layer(k, more)))
-    {
-        return Err("--rows is for the text models of Qwen 3.5 for now, leave it out".into());
-    }
+    let kinds = ["linear_layer", "full_layer"].map(|k| (k, line(src, &format!("fn {k}("))));
+    let forward = ["Qwen3_5", "Qwen4"]
+        .iter()
+        .find_map(|m| line(src, &format!("fn forward(m: {m}, idx: i32[B, T]")));
+    let ([(_, Some(_)), (_, Some(_))], Some(forward)) = (&kinds, forward) else {
+        return Err(
+            "--rows is for the text models of Qwen 3.5 and Qwen4 for now, leave it out".into(),
+        );
+    };
+    let whole = |line: &str| line.replace("[B, T", "[ALL, T");
     let mut each = String::new();
-    for (kind, more, given) in kinds {
-        let parts = (0..batch / rows)
-            .map(|p| format!("{kind}_layer(m, x[{p} * B:{} * B], l, i{given})", p + 1));
+    for (kind, header) in kinds {
+        let header = header.expect("both are there");
+        // The names of its arguments, of which `x` has the rows.
+        let args = header
+            .split(['(', ','])
+            .filter_map(|a| a.trim().split_once(": "));
+        let args: Vec<&str> = args.map(|(name, _)| name).collect();
+        let args = args.join(", ");
+        let parts = (0..batch / rows).map(|p| {
+            let x = format!(", x[{p} * B:{} * B], ", p + 1);
+            format!("{kind}({})", args.replacen(", x, ", &x, 1))
+        });
         each += &format!(
-            "// {kind}_layer on B rows at a time.\n{}\n  return concat({},\n                axis = 0);\n}}\n\n",
-            layer(kind, more)
-                .replacen("fn ", "fn each_", 1)
-                .replace("[B, T, C]", "[ALL, T, C]"),
+            "// {kind} on B rows at a time.\n{}\n  return concat({},\n                axis = 0);\n}}\n\n",
+            whole(&header).replacen("fn ", "fn each_", 1),
             parts.collect::<Vec<_>>().join(",\n                "),
         );
-        *src = src.replace(
-            &format!("{{ x = {kind}_layer("),
-            &format!("{{ x = each_{kind}_layer("),
-        );
+        *src = src.replace(&format!("{{ x = {kind}("), &format!("{{ x = each_{kind}("));
     }
-    tune::swap(
-        src,
-        "the program",
-        forward,
-        &(each + &forward.replace("[B, T", "[ALL, T")),
-    )?;
+    // What Qwen4 does between the layers takes any number of rows.
+    for f in ["start", "stream_norm", "mix", "add_grams"] {
+        *src = src.replace(&format!("\nfn {f}("), &format!("\nfn {f}[B]("));
+    }
+    tune::swap(src, "the program", &forward, &(each + &whole(&forward)))?;
     let rows = format!("const ALL = {batch};  const B = {rows};");
     tune::swap(src, "the program", &format!("const B = {batch};"), &rows)?;
     // The batches that the train block reads.
-    *src = src.replace("\", B, T)", "\", ALL, T)");
+    *src = src.replace("\", B, T", "\", ALL, T");
     if !src.contains(SMALL) {
         return Err("--rows trains a LoRA or in f32 for now, add --lora 16".into());
     }
