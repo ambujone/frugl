@@ -16,8 +16,8 @@ use crate::program::{program_dir, step_weights, warn};
 use crate::right::question;
 use crate::score::same_question;
 use crate::{
-    agent, audit, detach, file_error, first_lines, folder, from_disk, interrupt, profile, score,
-    seal, serve, sha256, shell_arg, status, together,
+    agent, audit, choices, detach, file_error, first_lines, folder, from_disk, interrupt, profile,
+    score, seal, serve, sha256, shell_arg, status, together,
 };
 use frugl_codegen_c::GemmLib;
 use frugl_front::Module;
@@ -432,7 +432,10 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         let [_, last] = *fits;
         (last, None)
     } else {
-        let mut fit = whole.map_err(|e| format!("{at}: {e}"))?;
+        let mut fit = whole.map_err(|e| match &unfitted {
+            Some(step) if !in_parts => choices::refusal(&at, &e, &t, step, o.device()),
+            _ => format!("{at}: {e}"),
+        })?;
         if let OnTwo::Copies(why) = two
             && !why.is_empty()
         {

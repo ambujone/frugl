@@ -16589,3 +16589,28 @@ fn a_step_without_a_choice_says_so() {
         );
     }
 }
+
+/// A budget that is too small names the nearest plans that fit, with the
+/// options to copy, and each of them plans.
+#[test]
+fn a_refused_budget_names_the_nearest_plans() {
+    let program = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/gpt2-124m/gpt2_16x256.frugl"
+    );
+    let plan = |budget: &str| frugl(&["plan", program, "--backend", "c", "--budget", budget]);
+    let out = plan("1GiB");
+    let e = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success(), "{e}");
+    let (why, near) = e.split_once("\n  the nearest plans that fit:\n").expect(&e);
+    assert!(
+        why.contains("training step does not fit: budget 1.00 GiB"),
+        "{e}"
+    );
+    let rows = choices(&format!("\n{near}"));
+    assert!(!rows.is_empty(), "{e}");
+    for (options, _) in rows {
+        assert_eq!(options[0], "--budget", "{e}");
+        assert!(plan(&options[1]).status.success(), "{e}");
+    }
+}
