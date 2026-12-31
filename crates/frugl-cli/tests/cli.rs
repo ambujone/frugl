@@ -12886,7 +12886,8 @@ fn fake_hub(dir: &Path) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>
     let api = listing("");
     let bad = listing(&format!(r#", "lfs": {{"sha256": "{}"}}"#, "0".repeat(64)));
     let gated = api.replacen('{', r#"{"gated": "manual", "#, 1);
-    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+    // A model with only the files of Mistral has no such names.
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     let others = others(&read("config.json"), &read("tokenizer_config.json"));
     let tokenizer = read("tokenizer.json");
     std::thread::spawn(move || {
@@ -17442,5 +17443,140 @@ fn new_job_reads_call_logs() {
         stdout(new(name, &rows, out, &[]));
         assert_eq!(all(out), want, "{name}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A model with only the files of Mistral, as NemoChonk Nano, downloads, trains
+/// on weights that come one file at a time and answers in a chat. An export has
+/// its files too.
+#[cfg(unix)]
+#[test]
+fn a_model_with_only_the_files_of_mistral_trains_and_chats() {
+    use std::{io::Write, process::Stdio};
+    if !have_curl() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("frugl-cli-own-{}", std::process::id()));
+    let model = dir.join("model");
+    std::fs::create_dir_all(&model).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let config = r#"{"architectures": ["LlamaForCausalLM"], "hidden_size": 32,
+        "intermediate_size": 64, "num_attention_heads": 2, "num_key_value_heads": 1,
+        "num_hidden_layers": 2, "rms_norm_eps": 1e-05, "rope_theta": 10000,
+        "tie_word_embeddings": true, "vocab_size": 1175, "hidden_act": "silu"}"#;
+    std::fs::write(path("params.json"), config).unwrap();
+    let tekken = include_str!("../../frugl-train/tests/tekken.json");
+    std::fs::write(path("tekken.json"), tekken).unwrap();
+    for f in ["train.jsonl", "val.jsonl"] {
+        std::fs::write(path(f), PING_CHATS).unwrap();
+    }
+    let run = |args: &[&str]| {
+        let out = frugl(args);
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let new = ["--chat", "--batch", "2", "--context", "64", "-o"];
+    let program = path("export.frugl");
+    run(&[&["new", &path("params.json")], &new[..], &[&program]].concat());
+    let src = std::fs::read_to_string(&program).unwrap();
+    assert!(src.contains("--tokenizer tekken.json"), "{src}");
+    let from = r#" from "consolidated.safetensors""#;
+    assert!(src.contains(from), "{src}");
+    std::fs::write(path("tiny.frugl"), src.replace(from, "")).unwrap();
+    let (tiny, tk, ck) = (path("tiny.frugl"), path("tekken.json"), path("tiny.ck"));
+    let steps = ["--backend", "interp", "--steps", "1", "--save", &ck];
+    run(&[&["train", &tiny, "--tokenizer", &tk], &steps[..]].concat());
+    let st = model.join("model.safetensors");
+    let out = run(&[
+        "export",
+        &program,
+        "--load",
+        &ck,
+        "-o",
+        st.to_str().unwrap(),
+    ]);
+    assert!(out.contains("copied params.json and tekken.json"), "{out}");
+    // Next to the names of Mistral it can have the name that the export wrote.
+    let chat = |model: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(["chat", model.to_str().unwrap(), "--backend", "interp"])
+            .args(["--context", "64", "--tokens", "2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"ping\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    chat(&model);
+
+    split_weights(&model);
+    for f in PARTS {
+        let own = f.replace("model-", "consolidated-");
+        std::fs::rename(model.join(f), model.join(own)).unwrap();
+    }
+    let index = model.join("model.safetensors.index.json");
+    let text = std::fs::read_to_string(&index).unwrap();
+    let own = model.join("consolidated.safetensors.index.json");
+    std::fs::write(own, text.replace("model-", "consolidated-")).unwrap();
+    std::fs::remove_file(index).unwrap();
+    let (url, log) = fake_hub(&model);
+    let hub = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_frugl"))
+            .args(args)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("HF_ENDPOINT", &url)
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_HOME")
+            .env_remove("HF_HUB_CACHE")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let kept = hub(&["download", "owner/tiny", "--no-weights"]);
+    let kept = Path::new(kept.trim_end());
+    let own = [
+        "consolidated.safetensors.index.json",
+        "params.json",
+        "tekken.json",
+    ];
+    let mut got: Vec<String> = (std::fs::read_dir(kept).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| !f.starts_with('.'))
+        .collect();
+    got.sort();
+    assert_eq!(got, own);
+    for f in ["train.jsonl", "val.jsonl"] {
+        std::fs::copy(path(f), kept.join(f)).unwrap();
+    }
+    let at = |f: &str| kept.join(f).to_str().unwrap().to_string();
+    let (program, tk, save) = (at("l.frugl"), at("tekken.json"), at("l.safetensors"));
+    let lora = ["--lora", "4", "--weights", "q4"];
+    hub(&[&["new", "owner/tiny"], &lora[..], &new[..], &[&program]].concat());
+    let files = ["--tokenizer", &tk, "--save", &save, "--steps", "1"];
+    let small = ["--host-memory", "1MiB", "--sample", "0", "--no-check"];
+    let out = hub(&[&["train", &program, "--backend", "c"], &files[..], &small].concat());
+    assert!(
+        out.contains("the weights download one file at a time"),
+        "{out}"
+    );
+    let asked = log.lock().unwrap().join(" ");
+    assert!(asked.contains("/consolidated-00003-of-00003"), "{asked}");
+    assert!(
+        !kept
+            .join("consolidated-00003-of-00003.safetensors")
+            .exists()
+    );
+    // All of them.
+    hub(&["download", "owner/tiny"]);
+    assert!(
+        kept.join("consolidated-00003-of-00003.safetensors")
+            .exists()
+    );
+    chat(kept);
     std::fs::remove_dir_all(&dir).unwrap();
 }

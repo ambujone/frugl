@@ -17,6 +17,7 @@
 
 use crate::sha256::Sha256;
 use frugl_train::json::Json;
+use frugl_train::names::{CONFIG, INDEX, MISTRAL, TOKENIZER, WEIGHTS, model_file, name_of};
 use frugl_train::{HOME, Rounder, Weights};
 use std::fs::File;
 use std::io::{IsTerminal, Seek, SeekFrom, Write};
@@ -25,15 +26,6 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// The weights of a model in one file.
-const WEIGHTS: &str = "model.safetensors";
-
-/// The index of weights split across several files.
-const INDEX: &str = "model.safetensors.index.json";
-
-/// How a model splits text into tokens, which can take megabytes.
-const TOKENIZER: &str = "tokenizer.json";
-
 /// The files that [`plan`] lists.
 const SMALL: [&str; 6] = [
     "generation_config.json",
@@ -41,7 +33,7 @@ const SMALL: [&str; 6] = [
     "chat_template.jinja",
     TOKENIZER,
     INDEX,
-    "config.json",
+    CONFIG,
 ];
 
 /// The branch that files come from if Hugging Face names no commit.
@@ -57,6 +49,11 @@ const COMPAT: &str = "tokenizer-compat/";
 /// The name of a file of a model without that directory.
 fn plain_name(file: &str) -> &str {
     file.strip_prefix(COMPAT).unwrap_or(file)
+}
+
+/// The name of the file `name` of the model in `dir`.
+fn name_in(dir: &Path, name: &'static str) -> &'static str {
+    name_of(|f| dir.join(f).exists(), name)
 }
 
 /// What a command reads of a model.
@@ -145,7 +142,7 @@ pub fn local(path: &str, need: Need) -> Result<String, String> {
 pub fn config(path: &str) -> Result<String, String> {
     let file = local(path, Need::Config)?;
     match Path::new(&file).is_dir() {
-        true => Ok(Path::new(&file).join("config.json").display().to_string()),
+        true => Ok(model_file(Path::new(&file), CONFIG).display().to_string()),
         false => Ok(file),
     }
 }
@@ -171,7 +168,7 @@ pub fn local_checked(
         }
     };
     match need {
-        Need::Config => utf8(dir.join("config.json")),
+        Need::Config => utf8(model_file(&dir, CONFIG)),
         Need::Chat | Need::Model | Need::Text | Need::All => utf8(dir),
     }
 }
@@ -254,7 +251,8 @@ pub fn model_name(file: &Path) -> Option<String> {
     // Without links and `..`, which would hide the cache.
     let real = dir.canonicalize().ok()?;
     let name = file.file_name()?;
-    if !(name == WEIGHTS || name == INDEX) || !dir.join("config.json").is_file() {
+    let weights = [WEIGHTS, INDEX].map(|f| name_in(&dir, f));
+    if !weights.iter().any(|f| name == *f) || !model_file(&dir, CONFIG).is_file() {
         return None;
     }
     let text = |p: &Path| p.to_str().map(String::from);
@@ -289,14 +287,15 @@ fn no_cache() -> String {
 /// The files in the model directory `dir` that hold its weights, with
 /// their index if there are several.
 pub fn weight_files(dir: &Path) -> Result<Vec<String>, String> {
-    if dir.join(WEIGHTS).is_file() {
-        return Ok(vec![WEIGHTS.into()]);
+    let whole = name_in(dir, WEIGHTS);
+    if dir.join(whole).is_file() {
+        return Ok(vec![whole.into()]);
     }
-    let index = dir.join(INDEX);
+    let index = model_file(dir, INDEX);
     let bytes = std::fs::read(&index).map_err(|e| crate::file_error(&index, &e))?;
     let files = frugl_train::safetensors::index_files(&bytes)
         .map_err(|e| format!("{}: {e}", index.display()))?;
-    Ok([vec![INDEX.into()], files].concat())
+    Ok([vec![name_in(dir, INDEX).into()], files].concat())
 }
 
 /// The bytes of model `id` that a download has brought so far, with those
@@ -396,16 +395,20 @@ fn complete(dir: &Path, need: Need) -> bool {
 fn missing(dir: &Path, need: Need) -> Vec<String> {
     let has = |f: &str| dir.join(f).is_file();
     let mut files = Vec::new();
-    if !has("config.json") {
-        files.push("config.json".to_string());
+    let config = name_in(dir, CONFIG);
+    if !has(config) {
+        files.push(config.to_string());
     }
     if need == Need::Config {
         return files;
     }
-    if !has(TOKENIZER) {
-        files.push(TOKENIZER.into());
+    let tokenizer = name_in(dir, TOKENIZER);
+    if !has(tokenizer) {
+        files.push(tokenizer.into());
     }
-    let template = has("tokenizer_config.json") || has("chat_template.jinja");
+    // A tekken.json comes without a template.
+    let template =
+        tokenizer != TOKENIZER || has("tokenizer_config.json") || has("chat_template.jinja");
     if need != Need::Text && !template {
         files.push("tokenizer_config.json or chat_template.jinja".into());
     }
@@ -413,17 +416,19 @@ fn missing(dir: &Path, need: Need) -> Vec<String> {
         return files;
     }
     let split = || {
-        let index = std::fs::read(dir.join(INDEX)).ok()?;
+        let index = std::fs::read(model_file(dir, INDEX)).ok()?;
         frugl_train::safetensors::index_files(&index).ok()
     };
-    if !has(WEIGHTS) {
-        // The parts of split weights are named after WEIGHTS.
-        let part = |e: std::fs::DirEntry| e.file_name().to_string_lossy().starts_with("model-");
+    let whole = name_in(dir, WEIGHTS);
+    if !has(whole) {
+        // The parts of split weights are named after it.
+        let start = whole.replace(".safetensors", "-");
+        let part = |e: std::fs::DirEntry| e.file_name().to_string_lossy().starts_with(&start);
         let parts = || std::fs::read_dir(dir).is_ok_and(|all| all.flatten().any(part));
         let weights = split().unwrap_or_else(|| {
             vec![match parts() {
-                true => INDEX.into(),
-                false => WEIGHTS.into(),
+                true => name_in(dir, INDEX).into(),
+                false => whole.into(),
             }]
         });
         files.extend(weights.into_iter().filter(|f| !has(f)));
@@ -459,7 +464,11 @@ fn fetch(
     let repo = &hub.same_commit(id, latest, dir, need)?;
     let (files, split) = plan(id, repo, need)?;
     match need {
-        Need::Config => eprintln!("Downloading the config.json of {id} to {}", dir.display()),
+        Need::Config => eprintln!(
+            "Downloading the {} of {id} to {}",
+            name_of(|f| repo.has(f), CONFIG),
+            dir.display()
+        ),
         Need::Chat => eprintln!(
             "Downloading the tokenizer and the chat template of {id} to {}",
             dir.display()
@@ -489,7 +498,8 @@ fn fetch(
         }
         return Ok(());
     };
-    let config = std::fs::read(dir.join("config.json")).map_err(|e| crate::file_error(dir, &e))?;
+    let config = model_file(dir, CONFIG);
+    let config = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
     let rounder = Rounder::new(&config, split, to).map_err(|e| format!("{id}: {e}"))?;
     let kind = to.dtype();
     eprintln!("Each file is rounded to {kind} and the original deleted before the next one");
@@ -595,7 +605,8 @@ impl OneAtATime {
             return Ok(None);
         };
         let dir = cache_dir(&id)?;
-        if !index.ends_with(INDEX) || !frugl_train::same_file(&dir.join(INDEX), index) {
+        let own = model_file(&dir, INDEX);
+        if index.file_name() != own.file_name() || !frugl_train::same_file(&own, index) {
             return Ok(None);
         }
         let files = weight_files(&dir)?;
@@ -611,6 +622,7 @@ impl OneAtATime {
         let repo = parse_repo(&body)?;
         shards(
             &id,
+            name_in(&dir, INDEX),
             &std::fs::read(index).map_err(|e| crate::file_error(index, &e))?,
             &repo,
         )?;
@@ -862,8 +874,8 @@ pub fn whole(dir: &Path, need: Need) -> Result<(), String> {
     }
     let mut lacks = missing(dir, need);
     // An index that names no weights is damaged. Its reader says how.
-    if dir.join(INDEX).is_file() {
-        lacks.retain(|f| f != WEIGHTS);
+    if model_file(dir, INDEX).is_file() {
+        lacks.retain(|f| f != name_in(dir, WEIGHTS));
     }
     if lacks.is_empty() {
         return Ok(());
@@ -880,7 +892,7 @@ pub fn whole(dir: &Path, need: Need) -> Result<(), String> {
 /// it. `frugl download` makes folders that only their user can open, so
 /// another user's copy can be closed too.
 fn closed(dir: &Path) -> Option<String> {
-    let e = std::fs::metadata(dir.join("config.json")).err()?;
+    let e = std::fs::metadata(model_file(dir, CONFIG)).err()?;
     (e.kind() == std::io::ErrorKind::PermissionDenied).then(|| {
         format!(
             "{}. You may not open this folder. Copy the model to a folder of your own, or let \
@@ -895,11 +907,11 @@ fn closed(dir: &Path) -> Option<String> {
 /// already if they are `split`.
 fn weights(id: &str, repo: &Repo, split: bool, dir: &Path) -> Result<Vec<String>, String> {
     if !split {
-        return Ok(vec![WEIGHTS.to_string()]);
+        return Ok(vec![name_of(|f| repo.has(f), WEIGHTS).to_string()]);
     }
-    let index = dir.join(INDEX);
+    let index = model_file(dir, INDEX);
     let bytes = std::fs::read(&index).map_err(|e| crate::file_error(&index, &e))?;
-    shards(id, &bytes, repo)
+    shards(id, name_in(dir, INDEX), &bytes, repo)
 }
 
 /// Locks the directory `dir` of model `id` until the file this returns is
@@ -926,7 +938,7 @@ fn lock(dir: &Path, id: &str) -> Result<File, String> {
 /// Refuses the model in `dir` before its weights download if frugl cannot
 /// run it or, unless `need` is `Text`, does not know its chat template.
 fn check(id: &str, dir: &Path, split: bool, need: Need) -> Result<(), String> {
-    let config = dir.join("config.json");
+    let config = model_file(dir, CONFIG);
     let bytes = std::fs::read(&config).map_err(|e| crate::file_error(&config, &e))?;
     let new = frugl_train::NewOptions {
         batch: 1,
@@ -937,7 +949,7 @@ fn check(id: &str, dir: &Path, split: bool, need: Need) -> Result<(), String> {
         tune: frugl_train::Tune::Text,
     };
     frugl_train::hf_program(&bytes, &new).map_err(|e| format!("{}: {e}", config.display()))?;
-    let path = dir.join("tokenizer.json");
+    let path = model_file(dir, TOKENIZER);
     let tk = frugl_train::Tokenizer::read(&path)?;
     let base = || frugl_train::template_text(&path) == Ok(None);
     if need == Need::Text || need == Need::All && base() {
@@ -1066,15 +1078,17 @@ pub fn is_gated(j: &Json) -> bool {
 /// a directory with `config.json` shows `frugl new` whether they are.
 fn plan<'r>(id: &str, repo: &'r Repo, need: Need) -> Result<(Vec<&'r str>, bool), String> {
     let has = |f: &str| repo.has(f);
-    let split = has(INDEX) && !has(WEIGHTS);
-    if has("adapter_config.json") && !has(WEIGHTS) && !split {
+    let [config, tokenizer, index, whole] =
+        [CONFIG, TOKENIZER, INDEX, WEIGHTS].map(|f| name_of(has, f));
+    let split = has(index) && !has(whole);
+    if has("adapter_config.json") && !has(whole) && !split {
         let dir = id.rsplit('/').next().unwrap_or(id);
         return Err(format!(
             "{id} is a LoRA adapter, which frugl reads from a folder. Get it with \
              `hf download {id} --local-dir {dir}` and give frugl the folder {dir}"
         ));
     }
-    if !has("config.json") {
+    if !has(config) {
         // The base of a fine-tune is another model, so it is not named.
         let base = repo.base.as_ref().filter(|_| repo.quantized);
         let original = base.map_or(String::new(), |base| {
@@ -1090,40 +1104,43 @@ fn plan<'r>(id: &str, repo: &'r Repo, need: Need) -> Result<(Vec<&'r str>, bool)
     }
     let mut files = Vec::new();
     if need != Need::Config {
-        let missing = if need != Need::Chat && !has(WEIGHTS) && !split {
-            Some("model.safetensors, so it has no weights that frugl reads")
-        } else if repo.find(TOKENIZER).is_none() {
-            Some(TOKENIZER)
+        let missing = if need != Need::Chat && !has(whole) && !split {
+            Some(format!("{whole}, so it has no weights that frugl reads"))
+        } else if repo.find(tokenizer).is_none() {
+            Some(tokenizer.into())
+        // A tekken.json comes without a template.
         } else if matches!(need, Need::Model | Need::Chat)
+            && tokenizer == TOKENIZER
             && !has("tokenizer_config.json")
             && repo.find("chat_template.jinja").is_none()
         {
-            Some("tokenizer_config.json or chat_template.jinja, so its chat template is unknown")
+            let files = "tokenizer_config.json or chat_template.jinja";
+            Some(format!("{files}, so its chat template is unknown"))
         } else {
             None
         };
         if let Some(m) = missing {
             return Err(format!("{id} has no {m}"));
         }
-        let found = SMALL[..4].iter().filter_map(|f| repo.find(f));
+        let found = SMALL[..4].iter().filter_map(|f| repo.find(name_of(has, f)));
         files.extend(found.map(|f| f.name.as_str()));
     }
     if split {
-        files.push(INDEX);
+        files.push(index);
     }
-    files.push("config.json");
+    files.push(config);
     Ok((files, split))
 }
 
-/// The files that the index `bytes` of model `id` names. Each must be a
-/// file of `repo`.
-fn shards(id: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
+/// The files that the index `bytes` of model `id` names. Its name is `index`.
+/// Each must be a file of `repo`.
+fn shards(id: &str, index: &str, bytes: &[u8], repo: &Repo) -> Result<Vec<String>, String> {
     let files =
-        frugl_train::safetensors::index_files(bytes).map_err(|e| format!("{id}: {INDEX}: {e}"))?;
+        frugl_train::safetensors::index_files(bytes).map_err(|e| format!("{id}: {index}: {e}"))?;
     for f in &files {
         if !repo.has(f) {
             return Err(format!(
-                "{id}: {INDEX} names `{f}`, which is not a file of the model"
+                "{id}: {index} names `{f}`, which is not a file of the model"
             ));
         }
     }
@@ -1315,7 +1332,8 @@ impl Hub {
         let here = |f: &&str| !f.contains(['/', '\\', ':']);
         let listed = (latest.files.iter().map(|f| f.name.as_str())).filter(weights);
         let listed = listed.filter(here);
-        for name in SMALL.into_iter().chain([WEIGHTS]).chain(listed) {
+        let own = MISTRAL.map(|n| n.1);
+        for name in SMALL.into_iter().chain([WEIGHTS]).chain(own).chain(listed) {
             let file = dir.join(name);
             // The start of a file, without a mark of what it is part of.
             let part = dir.join(format!("{name}.part"));
@@ -1373,7 +1391,10 @@ impl Hub {
         let held = &lock(dir, id)?;
         let repo = &self.same_commit(id, latest, dir, Need::Model)?;
         let (files, split) = plan(id, repo, Need::Model)?;
-        for f in files.iter().filter(|f| plain_name(f) != TOKENIZER) {
+        for f in files
+            .iter()
+            .filter(|f| plain_name(f) != name_of(|f| repo.has(f), TOKENIZER))
+        {
             self.download(id, repo, f, dir, held)?;
         }
         let weights = weights(id, repo, split, dir)?;
@@ -2231,6 +2252,71 @@ mod tests {
         assert!(plan("o/m", &answer(&bin), Need::Config).is_ok());
     }
 
+    /// The files of NemoChonk Nano, which has only those of Mistral.
+    #[test]
+    fn a_model_with_only_the_files_of_mistral_downloads() {
+        let part = "consolidated-00001-of-00001.safetensors";
+        let index = "consolidated.safetensors.index.json";
+        let own = [
+            (part, 1),
+            (index, 1),
+            ("params.json", 1),
+            ("tekken.json", 1),
+        ];
+        let repo = answer(&own);
+        assert_eq!(
+            plan("o/m", &repo, Need::Config).unwrap(),
+            (vec![index, "params.json"], true)
+        );
+        let all = vec!["tekken.json", index, "params.json"];
+        for need in [Need::Chat, Need::Model, Need::Text, Need::All] {
+            assert_eq!(plan("o/m", &repo, need).unwrap(), (all.clone(), true));
+        }
+        // With the files of both it is a model as any other.
+        let both = [
+            &own[..],
+            &[
+                ("config.json", 1),
+                ("consolidated.safetensors", 1),
+                (WEIGHTS, 1),
+                ("tokenizer.json", 1),
+                ("tokenizer_config.json", 1),
+            ],
+        ];
+        let repo = answer(&both.concat());
+        let names = ["tokenizer_config.json", "tokenizer.json", "config.json"];
+        let (files, split) = plan("o/m", &repo, Need::Model).unwrap();
+        assert_eq!((&files[..], split), (&names[..], false));
+        assert_eq!(
+            weights("o/m", &repo, split, Path::new("")).unwrap(),
+            [WEIGHTS]
+        );
+        let bare = answer(&[("params.json", 1), ("tekken.json", 1)]);
+        assert_eq!(
+            plan("o/m", &bare, Need::All).unwrap_err(),
+            "o/m has no consolidated.safetensors, so it has no weights that frugl reads"
+        );
+
+        let dir = std::env::temp_dir().join(format!("frugl-hub-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        put("params.json", "{}");
+        assert_eq!(missing(&dir, Need::Config), [""; 0]);
+        assert_eq!(missing(&dir, Need::Chat), ["tekken.json"]);
+        put("tekken.json", "{}");
+        assert_eq!(missing(&dir, Need::Chat), [""; 0]);
+        assert_eq!(missing(&dir, Need::All), ["consolidated.safetensors"]);
+        put(index, &format!(r#"{{"weight_map": {{"x": "{part}"}}}}"#));
+        assert_eq!(missing(&dir, Need::All), [part]);
+        assert_eq!(weight_files(&dir).unwrap(), [index, part]);
+        let real = dir.canonicalize().unwrap();
+        let model = model_name(&real.join(index));
+        assert_eq!(model.as_deref(), real.to_str());
+        put(part, "");
+        assert!(complete(&dir, Need::Model));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_index_names_the_weights_to_download() {
         let a = "model-00001-of-00002.safetensors";
@@ -2238,7 +2324,10 @@ mod tests {
         let drive = "c:x.safetensors";
         let repo = answer(&[(a, 1), (b, 1), (drive, 1), (INDEX, 1)]);
         let index = format!(r#"{{"weight_map": {{"x": "{a}", "y": "{b}", "z": "{a}"}}}}"#);
-        assert_eq!(shards("o/m", index.as_bytes(), &repo).unwrap(), [a, b]);
+        assert_eq!(
+            shards("o/m", INDEX, index.as_bytes(), &repo).unwrap(),
+            [a, b]
+        );
         for (bad, why) in [
             (
                 "../../.bashrc",
@@ -2252,7 +2341,7 @@ mod tests {
             ("other.safetensors", "is not a file of the model"),
         ] {
             let index = format!(r#"{{"weight_map": {{"x": "{bad}"}}}}"#);
-            let e = shards("o/m", index.as_bytes(), &repo).unwrap_err();
+            let e = shards("o/m", INDEX, index.as_bytes(), &repo).unwrap_err();
             assert!(e.contains(&format!("`{bad}`")) && e.ends_with(why), "{e}");
         }
     }
