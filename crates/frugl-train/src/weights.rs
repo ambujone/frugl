@@ -265,9 +265,11 @@ impl OnDisk {
         self.files.insert(file.to_string(), seen);
     }
 
-    /// Deletes both files. A step that runs keeps its weights.
-    pub(crate) fn remove(self) {
-        self.delete();
+    /// Deletes both files. A step that runs keeps its weights. On Windows they go
+    /// when the file that this gives closes, which must be after that step.
+    pub(crate) fn remove(self) -> Option<File> {
+        let _ = std::fs::remove_file(&self.list);
+        sys::open_unnamed(OpenOptions::new().read(true), &self.weights).ok()
     }
 
     fn delete(&self) {
@@ -352,6 +354,44 @@ mod tests {
         }
         assert_eq!(lay(1, ErrorKind::StorageFull), Ok(()));
         assert!(!others.iter().any(|p| p.exists()) && mine.weights.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a run stored goes when the run has done its steps, also where the
+    /// system deletes no file that a mapping holds.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn stored_weights_go_after_the_step_that_maps_them() {
+        let dir = std::env::temp_dir().join(format!("frugl-mapped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stored = OnDisk {
+            weights: dir.join("a.weights"),
+            list: dir.join("a.list"),
+            params: HashMap::new(),
+            files: HashMap::new(),
+        };
+        std::fs::write(&stored.list, []).unwrap();
+        let bytes = 1 << 18;
+        let ptr = sys::map(bytes, true);
+        let mut held = None;
+        let lay = |file: std::io::Result<File>| {
+            let file = file?;
+            // SAFETY: these are all pages of a new mapping, which nothing uses.
+            unsafe { sys::lay_on_disk(ptr, bytes, &file) }?;
+            held = Some(file);
+            Ok(())
+        };
+        stored.lay(bytes as u64, lay).unwrap();
+        // SAFETY: the mapping has this byte and nothing else uses it.
+        unsafe { ptr.write(1) };
+        held = stored.remove();
+        // SAFETY: as above. Nothing uses the mapping after this.
+        unsafe {
+            assert_eq!(ptr.read(), 1);
+            sys::unmap(ptr, bytes);
+        }
+        drop(held);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

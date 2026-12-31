@@ -558,11 +558,6 @@ impl OneAtATime {
         }))
     }
 
-    /// The model, as `frugl download` takes it.
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
     fn own(&self) -> PathBuf {
         self.dir.join(ONE)
     }

@@ -2078,7 +2078,7 @@ impl Trainer {
             && o.stop
                 .is_none_or(|stop| !stop.load(std::sync::atomic::Ordering::Relaxed))
         {
-            stored.remove();
+            engine.step.arena.file.set(stored.remove());
         }
         Ok(NativeRun {
             losses,
@@ -6651,6 +6651,9 @@ struct Arena {
     read: Cell<bool>,
     /// Where the part starts that a file holds, if one does.
     disk_at: Option<usize>,
+    /// This file. Windows deletes one from [`sys::open_unnamed`] when it closes,
+    /// which is after the arena is unmapped.
+    file: Cell<Option<std::fs::File>>,
 }
 
 /// What [`Arena::lay_on_disk`] says that it holds.
@@ -6691,7 +6694,8 @@ impl Arena {
                 frugl_plan::fmt_bytes(host)
             )
         })?;
-        let mut arena = Arena::mapped(bytes, true)?;
+        // On Windows a sparse arena has no memory before a file is in it.
+        let mut arena = Arena::mapped(bytes, disk_at.is_some() || !cfg!(windows))?;
         match disk_at {
             Some(at) => arena.lay_on_disk(at, WEIGHTS, stored)?,
             // The step would drop weights that no file holds.
@@ -6730,17 +6734,20 @@ impl Arena {
         std::fs::create_dir_all(&dir).map_err(failed)?;
         assert!(at.is_multiple_of(PAGE));
         let lay = |file: std::io::Result<std::fs::File>| {
+            let file = file?;
             // SAFETY: these are whole pages at the end of the arena's mapping. It
             // is new, so nothing refers to them.
-            unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &file?) }
+            unsafe { sys::lay_on_disk(self.ptr.add(at), bytes, &file) }?;
+            self.file.set(Some(file));
+            Ok(())
         };
         match stored {
             Some(stored) => stored.lay(bytes as u64, lay),
             None => {
                 let path = dir.join(format!("weights-{}-{:p}", std::process::id(), self.ptr));
                 let mut new = std::fs::OpenOptions::new();
-                let file = new.read(true).write(true).create_new(true).open(&path);
-                lay(file.and_then(|file| std::fs::remove_file(&path).map(|()| file)))
+                new.read(true).write(true).create_new(true);
+                lay(sys::open_unnamed(&mut new, &path))
             }
         }
         .map_err(failed)?;
@@ -6782,6 +6789,7 @@ impl Arena {
             written: Cell::new(None),
             read: Cell::new(false),
             disk_at: None,
+            file: Cell::new(None),
         })
     }
 
@@ -8089,6 +8097,41 @@ mod tests {
         assert!(bytes[end..].iter().all(|&b| b == 1));
         let (start, end) = (start.next_multiple_of(PAGE), end / PAGE * PAGE);
         assert!(bytes[start..end].iter().all(|&b| b == 0));
+    }
+
+    /// The file at the end of an arena keeps what is written out, the memory
+    /// before it is given back as in any arena, and nothing is left of the file.
+    #[test]
+    fn a_file_holds_the_end_of_an_arena() {
+        let dir = frugl_codegen_c::new_temp_dir("arena-on-disk").unwrap();
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        for at in [0, 3 * PAGE] {
+            let mut arena = Arena::mapped(at + 5 * PAGE - 100, true).unwrap();
+            let mut new = std::fs::OpenOptions::new();
+            new.read(true).write(true).create_new(true);
+            let file = sys::open_unnamed(&mut new, &dir.join("weights")).unwrap();
+            // SAFETY: these are the pages at the end of a new mapping.
+            unsafe { sys::lay_on_disk(arena.ptr.add(at), 5 * PAGE, &file) }.unwrap();
+            arena.file.set(Some(file));
+            arena.disk_at = Some(at);
+            // SAFETY: as in the tests above.
+            let slice = || unsafe { std::slice::from_raw_parts_mut(arena.ptr, arena.bytes) };
+            assert!(slice().iter().all(|&b| b == 0));
+            slice().fill(1);
+            arena.write_out(at + PAGE + 5, 2 * PAGE).unwrap();
+            assert!(slice().iter().all(|&b| b == 1));
+            slice()[at + PAGE] = 2;
+            arena.write_out(at, 5 * PAGE).unwrap();
+            assert_eq!(slice()[at + PAGE], 2);
+            arena.discard(0, at);
+            assert!(slice()[..at].iter().all(|&b| b == 0));
+            assert!(slice()[at + 2 * PAGE..].iter().all(|&b| b == 1));
+            drop(arena);
+            assert_eq!(files(), 0);
+        }
+        // An arena without its file is freed too.
+        drop(Arena::mapped(4 * PAGE, true).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
