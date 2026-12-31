@@ -4,7 +4,8 @@
 **Give your coding agent the manual of a chip and train a GPT on that chip in its simulator.** Try it on the T24, an
 invented chip with a [manual](../examples/new-chip/t24/manual.md) and a
 [simulator](../examples/new-chip/t24/chip.c) in one C file. An agent passed all 40 kernel tests in its simulator after
-ten minutes and then a tiny GPT learned there for 100 steps. Clone frugl and give this to your agent:
+ten minutes and then a tiny GPT learned there for 100 steps.
+Run `git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` and give this to your agent there:
 
 > Read docs/add-a-backend.md and examples/new-chip/t24/manual.md. Build the simulator with
 > `cc -O2 -ffp-contract=off examples/new-chip/t24/chip.c -lm -o target/chipsim`. Write a backend in

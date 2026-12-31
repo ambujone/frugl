@@ -116,8 +116,8 @@ Tests check that a step that reads from the disk gives the same bits.
 <a id="a-model-of-122-billion-parameters"></a>
 ## Plan a fine-tune of a 122B model on one GPU
 
-`frugl plan` fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256 tokens in 12.93 GiB of the GPU and 7.71 GiB of the
-computer's memory. Its files have 250 GB and by the same plan `frugl train` needs 72 GB of your disk for them:
+With [the newest code](install.md#the-newest-code) `frugl plan` fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256
+tokens in 12.93 GiB of the GPU and 7.71 GiB of the computer's memory. Its files have 250 GB and by the same plan `frugl train` needs 72 GB of your disk for them:
 
 ```
 frugl new Qwen/Qwen3.5-122B-A10B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 256 -o big.frugl
