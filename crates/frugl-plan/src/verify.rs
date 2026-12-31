@@ -92,7 +92,8 @@ pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<
         if off % target.align() != 0 {
             return err(format!("{} is at offset {off}, not aligned", name()));
         }
-        let end = off + buf.bytes();
+        let (count, elems) = p.held(BufferId(b as u32));
+        let end = off + buf.dtype.bytes(count * elems);
         if end > size {
             return err(format!(
                 "{} ends at {end}, past the end of the {arena:?} arena ({size} bytes)",
@@ -122,7 +123,7 @@ pub fn verify_for(p: &KernelProgram, layout: &Layout, target: Target) -> Result<
         let picks = tables.iter().map(|t| t.picks).max().unwrap_or(0);
         if !(picks..=count).contains(&p.cache) {
             return err(format!(
-                "the GPU caches {} of {count} matrices and a GEMM picks {picks}",
+                "the cache holds {} of {count} matrices and a GEMM picks {picks}",
                 p.cache
             ));
         }

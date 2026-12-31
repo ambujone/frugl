@@ -3832,8 +3832,8 @@ int main(void)
                                 }
                                 want[(p * M + r) * ldc + j] = sum;
                             }
-                    frugl_sgemm_picked(on ? &pool : NULL, &status, ix, 2, MATS, BATCH, kind, ta, tb, m, n,
-                                       k, 2.0f, a, M * LD, ta ? M : LD, b, scales, LD * LD, LD, beta,
+                    frugl_sgemm_picked(on ? &pool : NULL, &status, NULL, 0, 0, ix, 2, MATS, BATCH, kind, ta,
+                                       tb, m, n, k, 2.0f, a, M * LD, ta ? M : LD, b, scales, LD * LD, LD, beta,
                                        c, M * ldc, ldc);
                     for (i = 0; i < C; i++) {
 #if defined(FRUGL_GEMM_BLAS)
@@ -3852,7 +3852,7 @@ int main(void)
         return 2;
     for (i = -1; i <= MATS; i += MATS + 1) {
         ix[2 * 17] = i, status = FRUGL_OK;
-        frugl_sgemm_picked(&pool, &status, ix, 2, MATS, BATCH, 3, 0, 1, 1, N, K, 1.0f, a, M * LD, LD,
+        frugl_sgemm_picked(&pool, &status, NULL, 0, 0, ix, 2, MATS, BATCH, 3, 0, 1, 1, N, K, 1.0f, a, M * LD, LD,
                            codes, scales, LD * LD, LD, 0.0f, c, M * (LD + 3), LD + 3);
         if (status != FRUGL_ERR_INDEX) {
             printf("index %d is no error\n", i);
@@ -3862,7 +3862,7 @@ int main(void)
 #if !defined(NO_MEMORY)
     /* 9000 batches that pick one matrix do not copy all rows at once. */
     ix[0] = 5, largest = 0;
-    frugl_sgemm_picked(NULL, &status, ix, 0, MATS, 9000, 3, 0, 1, 1, N, K, 1.0f, a, 0, LD, codes,
+    frugl_sgemm_picked(NULL, &status, NULL, 0, 0, ix, 0, MATS, 9000, 3, 0, 1, 1, N, K, 1.0f, a, 0, LD, codes,
                        scales, LD * LD, LD, 0.0f, c, 0, LD + 3);
     if (largest > 4 << 20) {
         printf("%d bytes at once\n", (int)largest);

@@ -2629,6 +2629,8 @@ pub fn prepare_waiting(
 
 /// Lets the [`tables`](crate::tables) of `p` with the names `names` wait in
 /// host memory while the GPU holds `slots` matrices of each, those used last.
+/// On the CPU they stay in the files of the model while the memory holds
+/// `slots` of each (see [`KernelProgram::keeps_experts`]).
 /// Returns the new plan. A program that picks more than that at once is an
 /// error.
 pub fn cache_tables(
@@ -2642,6 +2644,11 @@ pub fn cache_tables(
         tables.retain(|t| names.contains(&p.buffer(t.buf).name));
         p.host = tables.iter().map(|t| t.buf).collect();
         p.cache = slots;
+        p.disk = if target == Target::Cpu {
+            p.host.len()
+        } else {
+            0
+        };
     })
 }
 

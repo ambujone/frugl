@@ -99,8 +99,12 @@ pub struct DiskPart {
 
 /// The parts of the params on the disk that the kernels of `p` read
 /// themselves, such as one layer of a stack, in the order in which they are
-/// read first.
+/// read first. None of a program that [keeps
+/// experts](KernelProgram::keeps_experts), whose kernels read the memory.
 pub fn parts_on_disk(p: &KernelProgram) -> Vec<DiskPart> {
+    if p.keeps_experts() {
+        return Vec::new();
+    }
     let disk = &p.host[p.host.len() - p.disk..];
     // The newest part of each param.
     let mut now: Vec<Option<usize>> = vec![None; disk.len()];

@@ -700,7 +700,9 @@ pub struct KernelProgram {
     pub disk: usize,
     /// How many matrices of each table in `host` the GPU holds, those used
     /// last. Matrix `i` of every table comes and goes together, as the
-    /// weights of one expert do. 0 if no GEMM reads `host`.
+    /// weights of one expert do. 0 if no GEMM reads `host`. In a program for
+    /// the CPU the memory holds them and the rest stays in the files of the
+    /// model (see [`KernelProgram::keeps_experts`]).
     pub cache: usize,
 }
 

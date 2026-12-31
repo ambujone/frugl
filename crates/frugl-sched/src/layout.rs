@@ -49,6 +49,22 @@ impl KernelProgram {
         sum_bytes(self.buffers.iter().map(|b| align(b.bytes()))).map(|_| ())
     }
 
+    /// Whether this is a program for the CPU whose tables in `host` stay in the
+    /// files of the model while the memory holds `cache` matrices of each. The
+    /// host arena then has room for those alone.
+    pub fn keeps_experts(&self) -> bool {
+        self.cache > 0 && self.disk > 0
+    }
+
+    /// The matrices of the table `b` that the arena holds and the values of
+    /// each, or 1 and all of its values for any other buffer.
+    pub fn held(&self, b: BufferId) -> (usize, usize) {
+        let table = self
+            .table(b)
+            .filter(|_| self.keeps_experts() && self.host.contains(&b));
+        table.map_or((1, self.buffer(b).elems), |t| (self.cache, t.elems))
+    }
+
     /// Where the GPU keeps the matrices of `cache` for each table in `host`
     /// and the bytes of all of them. The host arena starts at the same
     /// address on the host, so the GPU has none of it and the cache takes no
@@ -65,10 +81,13 @@ impl KernelProgram {
     }
 
     /// The bytes before the host arena that hold the place in the cache of
-    /// each matrix that a GEMM picks.
+    /// each matrix that a GEMM picks. A program that
+    /// [keeps experts](KernelProgram::keeps_experts) has there what brings them
+    /// from the disk.
     pub fn slots_bytes(&self) -> u64 {
         match self.cache {
             0 => 0,
+            _ if self.keeps_experts() => ALIGN,
             _ => align(4 * self.picks_at_once() as u64),
         }
     }
@@ -103,8 +122,14 @@ impl Layout {
                 (arena, off)
             })
             .collect();
+        if p.keeps_experts() {
+            let (places, end) = p.cache_places();
+            for (b, at) in p.host.iter().zip(places) {
+                place[b.index()].1 = at;
+            }
+            host = end;
         // What lies on the disk comes last, so that a file can hold it.
-        if p.disk > 0 {
+        } else if p.disk > 0 {
             host = 0;
             for (i, b) in p.host.iter().enumerate() {
                 if i == p.host.len() - p.disk {
