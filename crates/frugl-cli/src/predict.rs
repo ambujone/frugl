@@ -95,15 +95,18 @@ impl Texts {
             return Err(format!("{shown} is a folder of texts and has no columns"));
         }
         let all = std::fs::read_dir(dir).map_err(|e| file_error(dir, &e))?;
-        let mut names: Vec<String> = (all.flatten())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|name| is_text_file(name) && !name.starts_with('.'))
-            .collect();
+        let all = (all.flatten()).map(|e| e.file_name().to_string_lossy().into_owned());
+        let all = all.filter(|name| !name.starts_with('.'));
+        let (mut names, mut others): (Vec<_>, Vec<_>) = all.partition(|name| is_text_file(name));
         names.sort();
+        others.sort();
         if names.is_empty() {
             return Err(format!(
                 "the folder {shown} has no text files (.txt or .md)"
             ));
+        }
+        if let Some(note) = not_read(&others) {
+            eprintln!("note: {shown} has {note}");
         }
         let read = |(i, name): (usize, String)| {
             let path = dir.join(&name);
@@ -279,6 +282,16 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
     let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let text = |e: &std::fs::DirEntry| is_text_file(&e.file_name().to_string_lossy());
     all.filter(text).map(|e| e.path()).collect()
+}
+
+/// What to say of the names `others` in a folder of texts, if there are any.
+fn not_read(others: &[String]) -> Option<String> {
+    let (n, first) = (others.len(), others.first()?);
+    let s = if n == 1 { "" } else { "s" };
+    Some(format!(
+        "{n} other name{s}, such as {first}, and frugl does not read what is in there. Texts are \
+         the files right in the folder that end in .txt or .md"
+    ))
 }
 
 /// Which of the columns `names` of the file `name` has the texts.
@@ -936,6 +949,10 @@ mod tests {
         let out = dir.join("out.csv");
         let texts = Texts::open(dir.to_str().unwrap(), None, None, &[COLUMN, "shop", "n"]).unwrap();
         assert_eq!(texts.rows[1].2, "Bo\n4.50");
+        // No text is left out without a word.
+        assert_eq!(not_read(&[]), None);
+        let note = not_read(&["c.pdf".into(), "old".into()]).unwrap();
+        assert!(note.starts_with("2 other names, such as c.pdf"), "{note}");
         let mut table = Table::new(&texts, Some(&out), names).unwrap();
         table
             .add(0, r#"{"n": 4.5, "shop": "Al, \"A\""}"#, true)
