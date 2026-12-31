@@ -84,7 +84,7 @@ usage:
   frugl plan FILE [--budget SIZE] [--sample] [--rows N]
                 [--weights bf16|f16|f32|q8|q4|ternary]
                 [--backend c|metal|cuda|vulkan] [--matmul f32|f16] [--devices N]
-                [--host-memory SIZE]
+                [--host-memory SIZE] [--disk SIZE]
                                plan the memory of a step graph, or of a
                                program's training step, print the arena
                                sizes and what is live at the peak, and fit
@@ -111,7 +111,8 @@ usage:
                                step's matmuls as frugl train runs them
                                and --devices 2 prints the plan of each GPU
                                if the step does not fit on one.
-                               --host-memory is that of frugl train
+                               --host-memory and --disk are those of
+                               frugl train
   frugl build FILE -o DIR [--name NAME] [--emit-main] [--no-reuse]
                 [--budget SIZE]
                                compile a step graph, or a program's training
@@ -489,6 +490,9 @@ options for train:
                                memory and the others stay on the disk. They
                                take room in ~/.cache/frugl or
                                $XDG_CACHE_HOME/frugl while it trains
+  --disk SIZE                  with --backend c let them take at most SIZE of
+                               that disk. The rest stays in memory, which
+                               --host-memory counts
   --load FILE                  resume from a checkpoint: --steps more steps
                                with the batches continuing from its step.
                                Without it, training starts from the params

@@ -2,7 +2,7 @@
 
 use crate::help::unknown_option;
 use crate::options::{
-    MATMUL_NEEDS_CUDA, count, host_memory, parse_budget, parse_host_memory, parse_matmul,
+    MATMUL_NEEDS_CUDA, count, disk, host_memory, parse_budget, parse_host_memory, parse_matmul,
     parse_weights, passes_through,
 };
 use crate::program::{program_dir, step_weights, training_step};
@@ -18,12 +18,14 @@ use std::time::Duration;
 pub fn command(path: &str, args: &[String]) -> Result<(), String> {
     let frugl = path.ends_with(".frugl");
     let (mut budget, mut sample, mut weights, mut rows) = (None, false, None, None);
-    let (mut device, mut matmul, mut devices, mut memory) = (None, None, None, None);
+    let (mut device, mut matmul, mut devices) = (None, None, None);
+    let (mut memory, mut on_disk) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
             "--budget" => budget = Some(parse_budget(a, rest.next())?),
             "--host-memory" => memory = Some(parse_host_memory(a, rest.next())?),
+            "--disk" => on_disk = Some(parse_host_memory(a, rest.next())?),
             "--matmul" => matmul = Some(parse_matmul(rest.next())?),
             "--sample" => sample = true,
             "--weights" => weights = Some(parse_weights(rest.next())?),
@@ -68,6 +70,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         return Err(MATMUL_NEEDS_CUDA.into());
     }
     let memory = host_memory(memory, device, devices.unwrap_or(1), &mut budget)?;
+    let on_disk = disk(on_disk, device)?;
     if rows.is_some() && device == Device::Cuda {
         return Err("--rows does not go with --backend cuda yet".into());
     }
@@ -130,7 +133,7 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
                 Ok(mut t) => {
                     t.f16_matmuls = f16;
                     t.f32_values = f32;
-                    t.host_memory = memory;
+                    (t.host_memory, t.disk) = (memory, on_disk);
                     leave_out_text(&mut t, &m);
                     t.halve_cache(target).map_err(|e| format!("{path}: {e}"))?;
                     Some(t)

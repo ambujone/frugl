@@ -1,5 +1,6 @@
 //! The elements that a kernel uses of each buffer.
 
+use crate::layout::align;
 use crate::{Access, BufferId, Kernel, KernelBody, KernelProgram, Limit, Matrix};
 use std::ops::Range;
 
@@ -140,6 +141,28 @@ pub fn parts_on_disk(p: &KernelProgram) -> Vec<DiskPart> {
         }
     }
     parts
+}
+
+/// The bytes of `x`, a part of a param of `p`, that lie on the disk, from the
+/// start of the param: those of its codes and of their scales, or of its values
+/// and none. What [`KernelProgram::kept`] holds is not among them.
+pub fn bytes_on_disk(p: &KernelProgram, x: &DiskPart) -> [Range<u64>; 2] {
+    let b = p.buffer(x.buf);
+    let (start, end) = (x.elems.start, x.elems.end);
+    let all = match b.dtype.is_quantized() {
+        true => {
+            let scales = |n: usize| b.dtype.code_bytes(b.elems) + b.dtype.scale_bytes(n);
+            [
+                b.dtype.code_bytes(start)..b.dtype.code_bytes(end),
+                scales(start)..scales(end),
+            ]
+        }
+        false => [b.dtype.bytes(start)..b.dtype.bytes(end), 0..0],
+    };
+    let before = p.host.iter().take_while(|&&h| h != x.buf);
+    let at: u64 = before.map(|&h| align(p.buffer(h).bytes())).sum();
+    let kept = p.kept.saturating_sub(at);
+    all.map(|r| r.start.max(kept).min(r.end)..r.end)
 }
 
 /// A part that comes into memory before kernel `at` or leaves it.

@@ -2794,6 +2794,7 @@ fn waits_in_time(d: &str, name: &'static str, disk: &[&str]) {
     let waiting = Waiting {
         names: ["e", "w"].map(String::from).to_vec(),
         disk: disk.iter().map(|n| n.to_string()).collect(),
+        kept: 0,
     };
     let (p, _, plan) = prepare_waiting(&g, Target::Cuda, &waiting, 1 << 20).unwrap();
     assert_eq!(frugl_plan::waiting(&p), waiting);

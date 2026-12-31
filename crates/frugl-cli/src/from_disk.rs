@@ -107,11 +107,14 @@ pub fn check_room(dir: &Path, needs: u64) -> Result<(), String> {
     let free = there.and_then(frugl_train::free_bytes);
     match free.map(|free| free + frugl_train::kept_bytes(dir)) {
         Some(free) if free < needs => Err(format!(
-            "the run needs {} of the disk and {} has {} free. Make room or set XDG_CACHE_HOME to a \
-             folder on another disk",
+            "the run needs {} of the disk and {} has {} free. Make room, set XDG_CACHE_HOME to a \
+             folder on another disk or with --backend c write --disk SIZE, such as --disk {}GiB, \
+             which keeps the rest of the weights in memory",
             crate::hub::megabytes(needs),
             dir.display(),
-            crate::hub::megabytes(free)
+            crate::hub::megabytes(free),
+            // The saves and a piece of a file of the model take room too.
+            (free.saturating_sub(2 << 30) >> 30).max(1)
         )),
         _ => Ok(()),
     }

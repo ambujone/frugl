@@ -1750,6 +1750,15 @@ fn plan_on_cuda_counts_memory_outside_the_arena() {
             ],
             "--host-memory is for a run on one device, leave out --devices".into(),
         ),
+        (
+            &[tiny, "--backend", "cuda", "--disk", "8GiB"],
+            "--disk says how much of the disk the frozen weights take, which needs --backend c"
+                .into(),
+        ),
+        (
+            &[tiny, "--backend", "c", "--disk", "none"],
+            "--disk needs a size such as 12GiB".into(),
+        ),
     ] {
         let out = frugl(&[&["plan"][..], args].concat());
         assert_eq!(out.status.code(), Some(1), "{args:?}");

@@ -15,7 +15,7 @@ use crate::rows::{Rows, rows, rows_of};
 use crate::{InPlace, Plan, plan_for, update_in_place, verify, verify_for, verify_order};
 use frugl_ir::{DType, Graph, Op, ParamSource, Phase};
 use frugl_sched::{
-    BufKind, BufferId, KernelProgram, Layout, Target, fuse_attention, gather, in_parts,
+    BufKind, BufferId, DISK_ALIGN, KernelProgram, Layout, Target, fuse_attention, gather, in_parts,
     schedule_for, scores, split,
 };
 use std::borrow::Cow;
@@ -334,17 +334,20 @@ impl Fit {
     }
 
     /// This plan for the CPU with every frozen weight that may lie on the disk
-    /// there. The parts of them in memory and what frugl itself keeps count as
-    /// memory outside the plan.
-    fn read_in_place(mut self) -> Result<Fit, FitError> {
-        let names: Vec<String> = (host::may_wait(&self.program).iter())
-            .map(|&b| self.program.buffer(b).name.clone())
-            .collect();
+    /// there, or as much of them as `most` bytes hold. The parts of them in memory
+    /// and what frugl itself keeps count as memory outside the plan.
+    fn read_in_place(mut self, most: Option<u64>) -> Result<Fit, FitError> {
+        let all = host::may_wait(&self.program);
+        let all = all.iter().map(|&b| self.program.buffer(b));
+        let bytes: u64 = all.clone().map(|b| aligned(b.bytes())).sum();
+        let kept = most.map_or(0, |most| bytes.saturating_sub(most));
+        let kept = kept.next_multiple_of(DISK_ALIGN);
+        let names: Vec<String> = all.map(|b| b.name.clone()).collect();
         self.plan = after(&mut self.program, self.target, |p| {
-            host::read_in_place(p, &names)
+            host::read_in_place(p, &names, kept)
         })?;
         let hosted = Hosted::read_in_place(&self.program, self.graph.nodes.len());
-        let ours = hosted.staged + hosted.own;
+        let ours = hosted.staged + hosted.own + kept;
         self.outside += ours;
         for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
             .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
@@ -885,6 +888,8 @@ pub struct Planner<'a> {
     host_memory: Option<u64>,
     /// See [`Planner::spare`].
     spare: Option<u64>,
+    /// See [`Planner::disk`].
+    disk: Option<u64>,
     /// The values that every plan computes where it reads them.
     inline: Vec<bool>,
     /// The large scores of attention in the step and in the step in pieces,
@@ -1043,6 +1048,7 @@ impl<'a> Planner<'a> {
             on_gpu: false,
             host_memory: None,
             spare: None,
+            disk: None,
             ahead: std::array::from_fn(|_| VecDeque::new()),
             next: std::array::from_fn(|_| None),
             plans: Vec::new(),
@@ -1113,6 +1119,13 @@ impl<'a> Planner<'a> {
     /// most `most` bytes of host memory in use. Nothing goes to the disk for it.
     pub fn spare(mut self, most: Option<u64>) -> Self {
         self.spare = most;
+        self
+    }
+
+    /// Lets at most `most` bytes of the disk hold frozen weights in a step for
+    /// the CPU. The rest of them stays in memory, which the budget counts.
+    pub fn disk(mut self, most: Option<u64>) -> Self {
+        self.disk = most;
         self
     }
 
@@ -1430,7 +1443,7 @@ impl<'a> Planner<'a> {
         best: Fit,
     ) -> Result<Result<Fit, Fit>, FitError> {
         let before = best.total_bytes();
-        let best = best.read_in_place()?;
+        let best = best.read_in_place(self.disk)?;
         if best.total_bytes() > budget {
             return Ok(Err(best));
         }
@@ -1439,7 +1452,7 @@ impl<'a> Planner<'a> {
             let Ok(fit) = self.search(Some(room), allow)? else {
                 break;
             };
-            let fit = fit.read_in_place()?;
+            let fit = fit.read_in_place(self.disk)?;
             let over = fit.total_bytes().saturating_sub(budget);
             if over == 0 {
                 return Ok(Ok(fit));
@@ -2611,7 +2624,7 @@ pub fn prepare_waiting(
     let (mut program, in_place, mut plan) = prepare(g, target)?;
     if target == Target::Cpu && !waiting.disk.is_empty() {
         plan = after(&mut program, target, |p| {
-            host::read_in_place(p, &waiting.disk)
+            host::read_in_place(p, &waiting.disk, waiting.kept)
         })?;
     } else if !waiting.names.is_empty() {
         plan = after(&mut program, target, |p| {

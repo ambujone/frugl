@@ -53,4 +53,4 @@ pub use schedule::{
     values,
 };
 pub use shared::{by_frozen, in_f16, may_be_f16};
-pub use spans::{DiskPart, Move, most_in_memory, moves, parts_on_disk, span, spans};
+pub use spans::{DiskPart, Move, bytes_on_disk, most_in_memory, moves, parts_on_disk, span, spans};

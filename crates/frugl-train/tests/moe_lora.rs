@@ -217,13 +217,17 @@ fn qwen2_expert_gradients_match_central_differences() {
 
 /// A step in less memory than its smallest plan reads the frozen weights from the
 /// disk, an expert layer at a time, and gives the bits of the interpreter and of
-/// the step with all of them in memory.
+/// the step with all of them in memory. So does one that has room for a part of
+/// them on the disk only.
 #[test]
 fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
     let dir = data("disk");
     let configs = configs();
     let (_, config, targets) = configs.iter().find(|c| c.0 == "qwen3_5").unwrap();
-    let m = program(config, targets, &[]);
+    // The part that stays in memory is a multiple of 64 KiB.
+    let size = r#""moe_intermediate_size": "#;
+    let config = config.replace(&format!("{size}32"), &format!("{size}128"));
+    let m = program(&config, targets, &[]);
     let batch = batch();
     for weights in [Weights::Bf16, Weights::Q4] {
         let new = || Trainer::with_weights(&m, &dir, None, weights).unwrap();
@@ -252,7 +256,18 @@ fn a_step_on_the_cpu_reads_its_weights_from_the_disk() {
             t.run_c(&c, start(), |_| {}).unwrap()
         };
         let want = t.run::<f32>(start(), |_| {}).unwrap();
-        for run in [c(&t), c(&in_memory)] {
+        let mut some = new();
+        let room = h.bytes - (50 << 10);
+        (some.host_memory, some.disk) = (Some(budget), Some(room));
+        let f = some.fit(Some(budget)).unwrap();
+        let part = f.hosted.as_ref().expect("no weights lie on the disk");
+        assert!(0 < part.disk && part.disk <= room, "{part}");
+        assert!(part.read < h.read && part.bytes == h.bytes, "{part}");
+        assert!(f.outside >= part.bytes - part.disk && f.total_bytes() <= budget);
+        // 64 KiB at the front of the largest param stay in memory.
+        assert_eq!(part.bytes - part.disk, 64 << 10);
+        assert_eq!(part.names[0], "gate_up_w");
+        for run in [c(&t), c(&some), c(&in_memory)] {
             assert_eq!(run.losses, want.losses);
             assert!(run.env.params == want.env.params && run.env.states == want.env.states);
         }

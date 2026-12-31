@@ -36,7 +36,7 @@ pub struct Layout {
     pub host_at: u64,
 }
 
-fn align(n: u64) -> u64 {
+pub(crate) fn align(n: u64) -> u64 {
     n.div_ceil(ALIGN) * ALIGN
 }
 
