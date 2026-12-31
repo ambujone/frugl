@@ -792,7 +792,7 @@ options for new:
                                time, all of them before the next layer. A
                                step then takes little more memory than one
                                of N rows and reads each weight as often. For
-                               the text models of Qwen 3.5
+                               the text models of Qwen 3.5 and Qwen 4
   --context T                  tokens in a row, the program's T
                                (default: 128)
   --lora RANK                  add LoRA of rank RANK and train only its

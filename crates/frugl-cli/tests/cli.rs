@@ -5197,19 +5197,15 @@ fn new_warns_of_a_class_that_no_test_ran() {
 
 /// With `--rows` each layer runs on some rows of the batch at a time. The step
 /// takes less memory, gives the loss of the whole batch and trains in less memory
-/// than its frozen weights take, with the bits of a run that holds them all.
+/// than its smallest plan with all weights in `memory`, with the bits of the
+/// interpreter and of a run that holds them all.
 #[cfg(unix)]
-#[test]
-fn a_layer_runs_on_some_rows_at_a_time() {
-    let dir = std::env::temp_dir().join(format!("frugl-cli-rows-{}", std::process::id()));
+fn trains_in_rows(name: &str, config_json: &str, memory: &str) {
+    let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = |name: &str| dir.join(name).display().to_string();
     let config = path("config.json");
-    std::fs::write(
-        &config,
-        include_str!("../../frugl-train/tests/qwen3_5_moe_config.json"),
-    )
-    .unwrap();
+    std::fs::write(&config, config_json).unwrap();
     let new = |out: &str, more: &[&str]| {
         let args = ["new", &config, "-o", out, "--batch", "8", "--context", "16"];
         frugl(&[&args[..], &["--lora", "2", "--weights", "q4"], more].concat())
@@ -5239,19 +5235,18 @@ fn a_layer_runs_on_some_rows_at_a_time() {
         let src = std::fs::read_to_string(&out).unwrap();
         // Random weights in place of a file.
         let src = src.replace(" from \"model.safetensors\";", ";");
+        // And numbers made of the tokens in place of the table of n-grams.
+        let src = src.replace(", grams = P, eos = EOS)", ")").replace(
+            "batch.grams",
+            "cos((batch.idx as f32).reshape(8, T, 1) + arange(P))",
+        );
+        // A plan that stores activations in bf16 has other numbers.
+        let src = src.replace("  allow     store bf16 for activations;\n", "");
         std::fs::write(&out, src).unwrap();
         out
     };
     let train = |program: &str, save: &str, more: &[&str]| {
-        let args = [
-            "train",
-            program,
-            "--backend",
-            "c",
-            "--portable-gemm",
-            "--steps",
-            "3",
-        ];
+        let args = ["train", program, "--steps", "5"];
         let run = frugl(
             &[
                 &args[..],
@@ -5262,6 +5257,8 @@ fn a_layer_runs_on_some_rows_at_a_time() {
         );
         assert!(run.status.success(), "{run:?}");
         let text = String::from_utf8(run.stdout).unwrap();
+        let disk = more.contains(&"--host-memory");
+        assert_eq!(text.contains("frozen weights on the disk"), disk, "{text}");
         let losses = text.lines().filter_map(|l| {
             let mut words = l.split_whitespace();
             let step = words.next()?.parse::<u32>().ok()?;
@@ -5273,14 +5270,33 @@ fn a_layer_runs_on_some_rows_at_a_time() {
         program("whole.frugl", &[]),
         program("parts.frugl", &["--rows", "2"]),
     );
-    let want = train(&whole, &path("whole.ck"), &[]);
-    let got = train(&parts, &path("parts.ck"), &[]);
-    assert!(got.len() == 3 && got[0] == want[0], "{got:?} {want:?}");
-    let from_disk = train(&parts, &path("disk.ck"), &["--host-memory", "1MiB"]);
-    assert_eq!(from_disk, got);
-    let [a, b] = ["parts.ck", "disk.ck"].map(|f| std::fs::read(path(f)).unwrap());
-    assert!(a == b, "the runs save other params");
+    let c = ["--backend", "c", "--portable-gemm"];
+    let want = train(&whole, &path("whole.ck"), &c);
+    let got = train(&parts, &path("parts.ck"), &c);
+    assert!(got.len() == 5 && got[0] == want[0], "{got:?} {want:?}");
+    let disk = [&c[..], &["--host-memory", memory]].concat();
+    assert_eq!(train(&parts, &path("disk.ck"), &disk), got);
+    let interp = ["--backend", "interp", "--f32"];
+    assert_eq!(train(&parts, &path("interp.ck"), &interp), got);
+    let saved = |f: &str| std::fs::read(path(f)).unwrap();
+    for f in ["disk.ck", "interp.ck"] {
+        assert!(saved(f) == saved("parts.ck"), "{f} has other params");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_layer_of_qwen3_5_runs_on_some_rows_at_a_time() {
+    let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json");
+    trains_in_rows("rows", config, "320KiB");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_layer_of_qwen4_runs_on_some_rows_at_a_time() {
+    let config = include_str!("../../frugl-train/tests/qwen4_moe_config.json");
+    trains_in_rows("rows-4", config, "600KiB");
 }
 
 /// A message shows the control characters of a file and does not send them.
