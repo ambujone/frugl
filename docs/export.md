@@ -162,15 +162,17 @@ frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-qwen/chat.frugl
 - **Back to Ollama:** Qwen2.5, Qwen3, Qwen 3.5 without experts, Llama and Gemma 3 with the last
   command above. Talk to the others with `frugl chat` or
   [`frugl serve`](use-your-llm-in-your-app.md).
-- **Files:** f32, bf16, f16, Q8_0, Q4_0 and the blocks of names from IQ1_S and Q2_K to Q6_K. A model
-  in several files works too. Name the first one.
+- **Files:** f32, bf16, f16, Q8_0, Q4_0, the blocks of names from IQ1_S and Q2_K to Q6_K and the
+  [ternary ones](lora.md#teach-a-ternary-model-your-job). A model in several files works too. Name the
+  first one.
 - **No second download:** frugl reads the weights out of the GGUF file. The folder gets the
   tokenizer, the chat template and a link to the file.
 - **The same model:** LoRA trains on the weights that you run. The program keeps blocks of 4 bits in
   [k4](language.md), which has the same 16 steps for each 32 values, and others in q8. Before the
   first step, the loss of Qwen3-0.6B in Q4_K_M is 3.0779 on a text for which llama.cpp gives 3.0860.
 
-To use less memory, give `--weights q4`. For your own mix, change the line `store` of the program.
+To use less memory, give `--weights q4`. A ternary file takes the least of all as it is.
+For your own mix, change the line `store` of the program.
 
 ### Compare a GGUF file with your adapter
 
