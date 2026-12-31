@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Add punctuation and capitals to text, free and offline | frugl</title>
+<title>Add punctuation, capitals and apostrophes to text, free and offline | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/punctuation/">
-<meta name="description" content="Paste English text without punctuation and get it back with commas, full stops, question marks and capitals. It runs in your browser and your text stays on your computer.">
+<meta name="description" content="Paste English text without punctuation and get it back with commas, full stops, question marks, capitals and apostrophes. It runs in your browser and your text stays on your computer.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/punctuation/">
-<meta property="og:title" content="Get your commas, full stops and capitals back | frugl">
+<meta property="og:title" content="Get your commas, capitals and apostrophes back | frugl">
 <meta property="og:description" content="Paste text without punctuation. A tiny AI in your browser puts it back. Your text stays on your computer.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/punctuation/og.png">
 <meta property="og:image:width" content="1200">
@@ -90,13 +90,13 @@
     <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
     <a href="https://ambujone.github.io/frugl/own-your-ai.html">Build your own AI</a>
   </nav>
-  <h1>Get your commas, full stops and capitals back</h1>
-  <p class="lede">Paste English text. A tiny AI in your browser puts them in. Your text stays on your computer.</p>
+  <h1>Write fast and get your commas, capitals and apostrophes back</h1>
+  <p class="lede">Paste a message, notes or subtitles in English. A tiny AI works in your browser and your text stays on your computer.</p>
 </div>
 </header>
 <main class="wrap">
   <div class="try">
-    <textarea id="text" aria-label="Your text" spellcheck="false" autocomplete="off" autocapitalize="off">is this the right train to boston no it is not you need platform nine</textarea>
+    <textarea id="text" aria-label="Your text" spellcheck="false" autocomplete="off" autocapitalize="off">sorry im running late the train is stuck again ill be there in 20 minutes</textarea>
     <div id="answer" class="wait" role="status">Loading the AI</div>
     <div class="cta">
       <button id="copy" class="primary" type="button" disabled>Copy the text</button>
@@ -118,8 +118,9 @@
 
   <section>
   <h2>The whole AI is <span data-number="size"></span></h2>
-  <p>It scores <span data-number="score"></span> of 100 on <span data-number="kind"></span> that it never saw. A popular AI of <span data-number="bigSize"></span> scores <span data-number="bigScore"></span> on the same texts.</p>
-  <p class="muted">The score is the mean F1 for full stops, commas and question marks on <span data-number="texts"></span> texts. Turn off your Wi-Fi and try the page again. It still works.</p>
+  <p>It scores <span data-number="score"></span> of 100 on <span data-number="texts"></span> texts of everyday talk that it never saw. A popular AI for the same job takes <span data-number="bigSize"></span>, about 750 times as much.</p>
+  <p>The AI puts in the full stops, commas, question marks and capitals. Fixed rules put in the apostrophes that you left out, as in <code>im</code> and <code>dont</code>. A word such as <code>ill</code> or <code>its</code> changes only if the words next to it make it clear, so <q>he was ill</q> stays as it is.</p>
+  <p class="muted">The score is the mean F1 for full stops, commas and question marks. It is the score of the AI without the rules. <span data-number="known"></span> of the texts are other talks from a collection that it learned from. Turn off your Wi-Fi and try the page again. It still works.</p>
   </section>
 
   <section>
@@ -144,26 +145,27 @@ python3 train/pack_weights.py mine/new.safetensors model.safetensors</pre>
   <footer>
     <p><a href="https://ambujone.github.io/frugl/">frugl</a> is an open-source language and compiler for training AI models. It is free under the MIT license.</p>
     <p><a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
-    <p>You may use this AI at work and change it. It is under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. It learned from the books of <a href="https://www.openslr.org/12/">LibriSpeech</a> by Vassil Panayotov and others (CC BY 4.0) and from <a href="https://huggingface.co/datasets/wikimedia/wikipedia">English Wikipedia</a> by its authors (CC BY-SA).</p>
+    <p>You may use this AI at work and change it. It is under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+    <p>It learned from these texts, which were cut into word pieces: the books of <a href="https://www.openslr.org/12/">LibriSpeech</a> by Vassil Panayotov and others (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), <a href="https://huggingface.co/datasets/wikimedia/wikipedia">English Wikipedia</a> by its authors (CC BY-SA 4.0), <a href="https://github.com/google-research-datasets/Taskmaster">Taskmaster</a> by Bill Byrne and others at Google (CC BY 4.0), <a href="https://github.com/alexa/Topical-Chat">Topical-Chat</a> by Amazon.com, Inc. or its affiliates (<a href="https://cdla.dev/sharing-1-0/">CDLA-Sharing 1.0</a>), the <a href="https://groups.inf.ed.ac.uk/ami/corpus/">AMI Meeting Corpus</a> by the AMI Consortium (CC BY 4.0) and sentences of <a href="https://tatoeba.org">Tatoeba</a> (<a href="https://creativecommons.org/licenses/by/2.0/fr/">CC BY 2.0 FR</a>). <a href="credits.txt">See every name</a>.</p>
   </footer>
 </main>
 <script type="module">
-import { list, punctuate } from "./punctuate.js";
+import { changes, list, punctuate } from "./punctuate.js";
 
 // Every number that the page says about the AI. A new model changes only these lines.
 const NUMBERS = {
   size: "2.98 MB",       // weights and word list
-  download: "4.4 MB",    // what this page loads
-  score: "72.4",
-  kind: "books, news and travel texts",
-  texts: "1,879",
+  download: "3.6 MB",    // what this page loads
+  score: "75.7",         // without the 68 texts that share eight words in a row with the training text
+  texts: "632",
+  known: "182",          // Taskmaster. The other 450 are from BlendedSkillTalk
   bigSize: "2.24 GB",    // fullstop-punctuation-multilang-large
-  bigScore: "75.5",
 };
 const $ = (id) => document.getElementById(id);
 const EXAMPLES = [
   $("text").defaultValue,
-  "where are you going he asked i told him that i was going to london with mary and john because the weather in new york is terrible do you want to come along",
+  "hey anna im in london on friday are you free for dinner i dont know the city so you pick the place",
+  "is this the right train to boston no it is not you need platform nine",
 ];
 for (const at of document.querySelectorAll("[data-number]")) at.textContent = NUMBERS[at.dataset.number];
 $("answer").textContent = `Loading the AI (${NUMBERS.download})`;
@@ -171,8 +173,8 @@ let ai, names, timer, shown = 0, plain = "";
 
 function answer() {
   if (!ai) return;
-  const parts = $("text").value.split(/(\n\s*\n)/);   // an empty line starts a new text
-  const out = parts.flatMap((part) => (/[\p{L}\p{N}]/u.test(part) ? punctuate(ai, names, part) : [[part, false]]));
+  const text = $("text").value;
+  const out = /[\p{L}\p{N}]/u.test(text) ? changes(text, punctuate(ai, names, text)) : [];
   plain = out.map(([x]) => x).join("").trim();
   $("answer").replaceChildren(...out.map(([x, isNew]) => {
     if (!isNew) return x;
@@ -185,8 +187,18 @@ function answer() {
   $("copy").disabled = !plain;
   $("copy").textContent = "Copy the text";
 }
-$("text").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(answer, 250); });
-$("other").addEventListener("click", () => { $("text").value = EXAMPLES[++shown % EXAMPLES.length]; answer(); });
+$("text").addEventListener("input", () => {
+  clearTimeout(timer);
+  const long = $("text").value.length > 3000;   // the page stands still for a moment
+  timer = setTimeout(() => {
+    if (!ai || !long) return answer();
+    $("answer").textContent = "Working on your long text";
+    $("answer").classList.add("wait");
+    $("copy").disabled = true;
+    timer = setTimeout(answer, 50);
+  }, long ? 700 : 250);
+});
+$("other").addEventListener("click", () => { clearTimeout(timer); $("text").value = EXAMPLES[++shown % EXAMPLES.length]; answer(); });
 $("copy").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(plain);

@@ -1,0 +1,10 @@
+The text that this model learned from, with its licence and where we read it on 2026-12-30.
+
+Books: LibriSpeech original books (Project Gutenberg texts, public domain), openslr.org/12, CC BY 4.0. LibriSpeech-PC manifests for the tests, openslr.org/145, CC BY 4.0.
+Wikipedia: wikimedia/wikipedia 20231101.en, CC BY-SA 4.0 and GFDL. Wikinews and Wikivoyage for the tests only.
+Taskmaster-1, Taskmaster-2 and Taskmaster-3, Bill Byrne, Karthik Krishnamoorthi, Saravanan Ganesh and others, Google LLC, CC BY 4.0, changed. github.com/google-research-datasets/Taskmaster
+Topical-Chat, Copyright Amazon.com, Inc. or its affiliates, CDLA-Sharing 1.0. github.com/alexa/Topical-Chat
+AMI Meeting Corpus, AMI Consortium, CC BY 4.0, changed. groups.inf.ed.ac.uk/ami/corpus
+Sentences from Tatoeba (tatoeba.org), CC BY 2.0 FR, changed, by these people: Adelpa, AlanF_US, Amastan, CC, CF, CH, CK, CM, CN, CT, CarpeLanam, DJ_Saidez, Eccles17, Eldad, Ergulis, Hybrid, Nylez, Objectivesea, Ooneykcall, OsoHombre, Scott, Source_VOA, Spamster, _undertoad, carlosalberto, darinmex, ddnktr, deniko, espamatics, lukaszpp, maaster, mailohilohi, marcelostockle, megamanenm, mervert1, patgfisher, sharptoothed, sharris123, shekitten, sundown
+
+Only for the tests: BlendedSkillTalk, Facebook AI Research (ParlAI), CC BY 4.0, what the free worker wrote. chitchat-dataset, Copyright (c) 2019 Perception, Control and Cognition Lab (BYU), MIT.

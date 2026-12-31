@@ -12,7 +12,18 @@ punctuation and capitals became the answers to learn.
   Sanjeev Khudanpur, https://www.openslr.org/12/, CC BY 4.0:
   https://creativecommons.org/licenses/by/4.0/
 - English Wikipedia of 1 November 2023 by its authors,
-  https://huggingface.co/datasets/wikimedia/wikipedia, CC BY-SA:
-  https://creativecommons.org/licenses/by-sa/3.0/
+  https://huggingface.co/datasets/wikimedia/wikipedia, CC BY-SA 4.0:
+  https://creativecommons.org/licenses/by-sa/4.0/
+- Taskmaster 1, 2 and 3 by Bill Byrne, Karthik Krishnamoorthi, Saravanan
+  Ganesh and others, Google LLC, CC BY 4.0,
+  https://github.com/google-research-datasets/Taskmaster
+- Topical-Chat, Copyright Amazon.com, Inc. or its affiliates,
+  https://github.com/alexa/Topical-Chat, CDLA-Sharing 1.0:
+  https://cdla.dev/sharing-1-0/
+- AMI Meeting Corpus by the AMI Consortium, CC BY 4.0,
+  https://groups.inf.ed.ac.uk/ami/corpus/
+- Sentences of Tatoeba, https://tatoeba.org, CC BY 2.0 FR:
+  https://creativecommons.org/licenses/by/2.0/fr/
+  credits.txt names every writer.
 
 The other files of this page are under the MIT license of frugl.
