@@ -587,7 +587,33 @@ fn files(
     let Some(column) = (0..table.names.len()).filter(asked).find(most) else {
         return Ok(None);
     };
-    let from = Path::new(&o.data).parent().unwrap_or(Path::new(""));
+    let cells = (table.rows.iter()).map(|r| cell(&r.1[column]).unwrap_or_default());
+    let Some((place, texts)) = texts_of(Path::new(&o.data), &cells.collect::<Vec<_>>()) else {
+        return Ok(None);
+    };
+    let mut rows = Vec::new();
+    for ((line, mut cells), text) in std::mem::take(&mut table.rows).into_iter().zip(texts) {
+        match text {
+            Ok(text) => {
+                cells[column] = Json::Str(text);
+                rows.push((line, cells));
+            }
+            Err(what) => bad.push(Bad { line, what }),
+        }
+    }
+    table.rows = rows;
+    Ok(Some((column, place)))
+}
+
+/// The text of each file, or why it has none, and the folder that has them, if most
+/// of `names`, a column of the table `data`, are those of text files next to it or in
+/// a folder there.
+pub fn texts_of(data: &Path, names: &[String]) -> Option<(PathBuf, Vec<Result<String, String>>)> {
+    let files: Vec<&String> = names.iter().filter(|name| is_text_file(name)).collect();
+    if files.len() * 2 <= names.len() {
+        return None;
+    }
+    let from = data.parent().unwrap_or(Path::new(""));
     let here = if from.as_os_str().is_empty() {
         Path::new(".")
     } else {
@@ -604,8 +630,8 @@ fn files(
         Path::new(name).components().all(plain)
     };
     let held = |place: &PathBuf| {
-        let there = |name: &&String| inside(name) && place.join(name).is_file();
-        names(column).iter().filter(there).count()
+        let there = |name: &&&String| inside(name) && place.join(name).is_file();
+        files.iter().filter(there).count()
     };
     // The first one of those with the most of the files.
     let best = places
@@ -613,34 +639,39 @@ fn files(
         .map(|p| (held(&p), p))
         .rev()
         .max_by_key(|p| p.0);
-    let Some((1.., place)) = best else {
-        return Ok(None);
+    let (_, place) = best.filter(|b| b.0 > 0)?;
+    let text = |name: &String| {
+        let path = place.join(name);
+        if name.is_empty() || !inside(name) || !path.is_file() {
+            return Err(format!(
+                "there is no file {name:?} in {}",
+                folder_name(&place)
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| crate::file_error(&path, &e))?;
+        let text = super::read_text(&path.display().to_string(), &bytes)?;
+        Ok(text.trim().to_string())
     };
-    let mut rows = Vec::new();
-    for (line, mut cells) in std::mem::take(&mut table.rows) {
-        let name = cell(&cells[column]).unwrap_or_default();
-        let path = place.join(&name);
-        if name.is_empty() || !inside(&name) || !path.is_file() {
-            let what = format!("there is no file {name:?} in {}", folder_name(&place));
-            bad.push(Bad { line, what });
-            continue;
-        }
-        let text = std::fs::read(&path)
-            .map_err(|e| crate::file_error(&path, &e))
-            .and_then(|bytes| {
-                let text = super::read_text(&path.display().to_string(), &bytes)?;
-                Ok(text.trim().to_string())
-            });
-        match text {
-            Ok(text) => {
-                cells[column] = Json::Str(text);
-                rows.push((line, cells));
-            }
-            Err(what) => bad.push(Bad { line, what }),
-        }
+    let texts = names.iter().map(text).collect();
+    Some((place, texts))
+}
+
+/// Puts the text of each file in the place of its name in `texts`, those of a column
+/// of the table `data` with their lines, if most are names as [`texts_of`] finds
+/// them. So a model gets of another table what it learned from the first one.
+pub fn in_files<'a>(
+    data: &Path,
+    texts: impl Iterator<Item = (usize, &'a mut String)>,
+) -> Result<(), String> {
+    let texts: Vec<(usize, &mut String)> = texts.filter(|t| !t.1.is_empty()).collect();
+    let names: Vec<String> = texts.iter().map(|t| t.1.clone()).collect();
+    let Some((_, read)) = texts_of(data, &names) else {
+        return Ok(());
+    };
+    for ((line, name), text) in texts.into_iter().zip(read) {
+        *name = text.map_err(|e| format!("{} line {line}: {e}", data.display()))?;
     }
-    table.rows = rows;
-    Ok(Some((column, place)))
+    Ok(())
 }
 
 /// The folder `dir` in a sentence.
@@ -825,7 +856,7 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
         others: table.names.len() > labels.len() + 1,
         pictures,
         files: files.is_some(),
-        columns: (files.is_none() && !pictures).then(|| Columns {
+        columns: (!pictures).then(|| Columns {
             text: vec![table.names[text].clone()],
             labels: names.iter().map(|n| n.to_string()).collect(),
         }),
