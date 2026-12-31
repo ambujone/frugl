@@ -14454,6 +14454,36 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     let answers = std::fs::read_to_string(dir.join("answers.jsonl")).unwrap();
     assert_eq!(answers.matches(",\"last_correct\":false,").count(), n);
 
+    // The model needs its system message in the folder of an export too.
+    for (file, more, system) in [
+        (
+            "whole/model.safetensors",
+            &["--merge-lora"][..],
+            "whole/system.txt",
+        ),
+        ("lora/adapter_model.safetensors", &[], "two/system.txt"),
+    ] {
+        let mut frugl = Command::new(env!("CARGO_BIN_EXE_frugl"));
+        frugl.current_dir(&dir).args(["export", "two", "-o", file]);
+        let said = stdout(frugl.args(more).output().unwrap()).replace('\\', "/");
+        let line = format!("send it the text of {system} as the system message\n");
+        assert!(said.ends_with(&line), "{said}");
+        let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        assert_eq!(read(system), read("two/system.txt"));
+        // Another one of the user stays.
+        if system != "two/system.txt" {
+            std::fs::write(dir.join(system), "Mine.").unwrap();
+            let mut frugl = Command::new(env!("CARGO_BIN_EXE_frugl"));
+            frugl.current_dir(&dir).args(["export", "two", "-o", file]);
+            let said = stdout(frugl.args(more).output().unwrap()).replace('\\', "/");
+            assert!(
+                said.contains("text of two/system.txt as the system"),
+                "{said}"
+            );
+            assert_eq!(read(system), "Mine.");
+        }
+    }
+
     // The folder knows its columns, so another table is asked by the same ones.
     let columns = dir.join("two/columns.json");
     let held = std::fs::read_to_string(&columns).unwrap();
