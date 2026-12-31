@@ -1,11 +1,19 @@
 # Run and fine-tune Qwen3, Qwen 3.5 and Qwen4
 
 <a id="run-and-fine-tune-qwen-and-other-mixtures-of-experts"></a>
-You get the command and the memory for each Qwen model.
+**You fine-tune Qwen3.8-27B on one 24 GB GPU and Qwen3.5-4B with a budget of 5 GiB.** Start with a chat with
+the small Qwen3-0.6B, a download of 1.5 GB:
+
+```
+frugl chat Qwen/Qwen3-0.6B
+```
+
+You type a question and the reply comes in your terminal. Below you get the command and the memory for each Qwen model.
 
 ## Qwen2.5-0.5B from Hugging Face
 
-[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) has 494,032,768 params and is a download of
+A fine-tune of all weights of [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) ran in 4.5 GiB with an `allow` line in its program.
+It has 494,032,768 params and is a download of
 988 MB. [Write with it or teach it your text](use-a-model-from-hugging-face.md#write-with-a-base-model-and-teach-it-your-text)
 with `Qwen/Qwen2.5-0.5B` as the id. See what a full fine-tune takes:
 
@@ -19,7 +27,8 @@ hand](../crates/frugl-train/tests/models/qwen2.5.frugl) that has its `allow` lin
 
 ## Qwen3-0.6B from Hugging Face
 
-[Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) has 596,049,920 params. Talk to it. The weights are 1.5 GB:
+You chat with [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B) or fine-tune all its weights in a plan of 4.5 GiB.
+It has 596,049,920 params. Talk to it. The weights are 1.5 GB:
 
 ```
 frugl chat Qwen/Qwen3-0.6B
@@ -49,7 +58,7 @@ The same way plans the larger Qwen3 models. These are plans for one row and not 
 
 ## Mixture-of-experts models
 
-**You run a model with 30 billion params on one 24 GB GPU.** A mixture of experts has many small networks,
+**You run Qwen3-30B-A3B with its 30 billion params on one 24 GB GPU.** A mixture of experts has many small networks,
 the experts, in each layer. A token goes through a few of them, here 8 of 128:
 
 ```
@@ -67,8 +76,8 @@ than 4096 tokens was not tried.
 
 ### LoRA on the attention
 
-Start with this default. `frugl new --lora` adapts the attention of a mixture and leaves the experts as
-they are:
+You fine-tune Qwen3-30B-A3B with LoRA on one 24 GB GPU. Start with this default. `frugl new --lora` adapts the
+attention of a mixture and leaves the experts as they are:
 
 ```
 frugl new Qwen/Qwen3-30B-A3B --lora 16 --weights q4 -o moe.frugl
@@ -104,7 +113,7 @@ them to the weights.
 
 ### Training the experts
 
-Training the experts themselves takes far more memory than LoRA. These are the plans for Qwen3-30B-A3B
+A step that trains every param of Qwen3-30B-A3B plans 372.20 GiB and a LoRA step with q4 weights 21.95 GiB. These are the plans
 with 4 rows of 128 tokens, AdamW and no budget:
 
 | | Params | Optimizer state | Activations and gradients | Total |
@@ -119,7 +128,7 @@ Run `frugl plan` before you train one.
 
 ## Qwen 3.5
 
-**You fine-tune the 4B in 5 GiB on a 16 GB GPU and the 0.8B also reads pictures.** Talk to one or write its program:
+**You fine-tune Qwen3.5-4B with a budget of 5 GiB on a 16 GB GPU and Qwen3.5-0.8B also reads pictures.** Talk to one or write its program:
 
 ```
 frugl chat Qwen/Qwen3.5-0.8B
@@ -153,7 +162,7 @@ whole conversation again. On Metal only a small random model was run.
 
 ### Pictures with Qwen 3.5
 
-[Show it a picture](chat.md#questions-about-a-picture) with `frugl chat --image` or `frugl serve`:
+Qwen3.5-0.8B answers questions about your picture. [Show it a picture](chat.md#questions-about-a-picture) with `frugl chat --image` or `frugl serve`:
 
 ```
 frugl chat Qwen/Qwen3.5-0.8B --image photo.jpg
@@ -165,7 +174,7 @@ chart and the text of a sign were still right. Pictures with the larger models w
 
 ### Qwen3.8-27B
 
-**You fine-tune 27 billion params on one 24 GB GPU.** The `qwen3.8` directory holds the files of
+**You fine-tune Qwen3.8-27B with its 27 billion params on one 24 GB GPU.** The `qwen3.8` directory holds the files of
 [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) and your conversations:
 
 ```
@@ -180,6 +189,7 @@ weights `--budget 10GiB` plans 10.44 GiB, with 21.18 GiB of the weights in the c
 
 ### Qwen 3.5 with a mixture of experts
 
+`frugl new` writes a LoRA program for Qwen3.5-35B-A3B and you see its memory before the download.
 [Qwen3.5-35B-A3B](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) and Qwen3.6-35B-A3B have 256 experts in each
 layer and a token goes through 8 of them. See what a LoRA step takes on a graphics card:
 
@@ -218,7 +228,8 @@ python3 examples/small-computer/teach.py
 
 ### Qwen4-35B-A3B
 
-Talk to 35 billion params on one 16 GB GPU. On a Tesla T4
+**You chat with the 35 billion params of Qwen4-35B-A3B on one 16 GB GPU and fine-tune it there with 512
+tokens a step in a plan of 13.49 GiB.** On a Tesla T4
 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) wrote 36 tokens a
 second and 3.2 on the CPU next to it
 ([the test](../bench/expert-cache/MARKS.md#result-of-part-3-pass)):
@@ -288,7 +299,7 @@ With `--save tune.ck` Ctrl-C saves the training and `--load tune.ck` goes on wit
 
 ### Inkling-2-Mini
 
-**You fine-tune 26 billion params in 10.12 GiB of GPU memory**, by the plan for 512 tokens. The `inkling2` directory holds the
+**You fine-tune Inkling-2-Mini with its 26 billion params in 10.12 GiB of GPU memory**, by the plan for 512 tokens. The `inkling2` directory holds the
 `config.json` of [Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini):
 
 ```
@@ -301,10 +312,10 @@ the model's own chat format with thinking off, also with tools.
 
 ### ZAYA1.5
 
-Teach [ZAYA1.5-8B-Diffusion](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion), which has 8.8
-billion params, your conversations with LoRA. On a Tesla T4 a step on one conversation of up to 1,024 tokens took 3.0 seconds and at most
+You fine-tune [ZAYA1.5-8B-Diffusion](https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion), which has 8.8
+billion params, on your conversations with LoRA in a plan of 6.88 GiB. On a Tesla T4 a step on one conversation of up to 1,024 tokens took 3.0 seconds and at most
 6.2 GiB of its memory, with q4 weights. After ten steps the loss on 4 conversations that it had not
-seen went from 5.49 to 2.07. The plan is 6.88 GiB with what CUDA takes. See the plan for your card
+seen went from 5.49 to 2.07. See the plan for your card
 before the download of 17.7 GB:
 
 ```
@@ -323,8 +334,8 @@ other, which gives the text of the model without its draft heads.
 
 ## Qwen VL
 
-The text models of Qwen2-VL, Qwen2.5-VL and Qwen3-VL are a Qwen2 and a
-Qwen3. frugl chats with them and fine-tunes them on text:
+frugl chats with Qwen2-VL, Qwen2.5-VL and Qwen3-VL in text and fine-tunes them on text.
+Their text models are a Qwen2 and a Qwen3:
 
 ```
 frugl chat Qwen/Qwen3-VL-2B-Instruct

@@ -296,7 +296,7 @@
     "docs/llms.txt": ["is {planned_f32} GiB with all values in 32 bits and {planned} GiB with frugl"],
     "docs/hard-problems.md": ["{planned} GiB for a training step that takes {planned_f32} GiB as written", "whole process peaked at {peak} GB", "{planned_f32} GiB becomes {planned} GiB", "128 tokens plans {planned_f32} GiB as written and {planned} GiB with frugl"],
     "docs/run-gemma-llama-and-more.md": [
-      "With bf16 activations and int8 optimizer state it fits in {planned} GiB. The run in the README is from before frugl 0.5.10, when the step planned {planned_f32} GiB in float32.",
+      "With bf16 activations and int8 optimizer state it fits in {planned} GiB. The measured run is from before frugl 0.5.10, when the step planned {planned_f32} GiB in float32.",
       "took {step} seconds each on an M4 with 2 threads and the process peaked at {peak} GB"
     ],
     "docs/use-a-model-from-hugging-face.md": [
