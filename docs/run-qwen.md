@@ -1,5 +1,6 @@
-# Run and fine-tune Qwen and other mixtures of experts
+# Run and fine-tune Qwen3, Qwen 3.5 and Qwen4
 
+<a id="run-and-fine-tune-qwen-and-other-mixtures-of-experts"></a>
 You get the command and the memory for each Qwen model.
 
 ## Qwen2.5-0.5B from Hugging Face

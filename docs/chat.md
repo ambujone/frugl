@@ -1,5 +1,6 @@
-# Chat with a model
+# Chat with an LLM in your terminal
 
+<a id="chat-with-a-model"></a>
 **One line downloads a model and you talk to it in your terminal.** Nothing that you write leaves your computer:
 
 ```

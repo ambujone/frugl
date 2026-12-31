@@ -1,5 +1,6 @@
-# See what your model will learn before you train it
+# See which tokens your LLM trains on before you fine-tune
 
+<a id="see-what-your-model-will-learn-before-you-train-it"></a>
 **Paste one chat and see every word your model learns from and every word it skips.** With 9 of 20
 popular chat models of December 2026 it finds a place where training with TRL or Unsloth is not what the
 model reads when it answers. You see it in seconds and not after a night of training:

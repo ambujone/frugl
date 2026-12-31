@@ -1,5 +1,6 @@
-# Plan the memory before you train
+# Plan the GPU memory before you train an LLM
 
+<a id="plan-the-memory-before-you-train"></a>
 <a id="memory-planning"></a>
 **A fine-tune of Qwen3.5-4B on texts of 80 pages fits in 13 GiB of a 16 GB GPU.** It needed more than 70 GiB before.
 frugl plans every buffer of a training step before the step runs, so you know the size before you start. Try it, with frugl

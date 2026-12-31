@@ -1,5 +1,6 @@
-# Teach a model your own data
+# Fine-tune an LLM on your own data
 
+<a id="teach-a-model-your-own-data"></a>
 You turn a table, chats, scans or a handbook into a model that learned from them.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 

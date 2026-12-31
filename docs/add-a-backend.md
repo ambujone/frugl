@@ -1,5 +1,6 @@
-# Add a backend for a new chip
+# Write an AI compiler backend for a new chip
 
+<a id="add-a-backend-for-a-new-chip"></a>
 **Give your coding agent the manual of a chip and train a GPT on that chip in its simulator.** Try it on the T24, an
 invented chip with a [manual](../examples/new-chip/t24/manual.md) and a
 [simulator](../examples/new-chip/t24/chip.c) in one C file. An agent passed all 40 kernel tests in its simulator after

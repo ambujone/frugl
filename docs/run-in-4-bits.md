@@ -1,5 +1,6 @@
-# Run a model in 8 or 4 bits
+# Run an LLM in 8 or 4 bits
 
+<a id="run-a-model-in-8-or-4-bits"></a>
 **Llama 3.2 1B takes 1.82 GiB in place of 5.77.** That is with a context of 2048 tokens and weights in 4 bits in place of
 32. Add `--weights q4`:
 

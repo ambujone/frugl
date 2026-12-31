@@ -1,5 +1,6 @@
-# Stop, go on and repair a training
+# Resume a training and fix a loss that is NaN
 
+<a id="stop-go-on-and-repair-a-training"></a>
 You go on with a training that stopped and find the line that broke a loss.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 

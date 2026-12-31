@@ -1,5 +1,6 @@
-# How the planner works
+# How to train an LLM in less memory
 
+<a id="how-the-planner-works"></a>
 **GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB.** The planner packs the buffers, cuts large ones into pieces,
 computes some values twice and stores others in fewer bits. You need nothing here to use it: a budget is enough. See what it
 does to a program:

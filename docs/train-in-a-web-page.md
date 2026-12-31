@@ -1,5 +1,6 @@
-# Put a model that learns into a web page
+# Train a model in the browser on your web page
 
+<a id="put-a-model-that-learns-into-a-web-page"></a>
 Your page gets a model that learns from its user in the browser.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 

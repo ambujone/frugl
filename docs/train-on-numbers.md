@@ -1,5 +1,6 @@
-# Train on columns of numbers
+# Train a model on a CSV table of numbers
 
+<a id="train-on-columns-of-numbers"></a>
 You train a model that guesses a number or a class from a table.
 Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
 

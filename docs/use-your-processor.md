@@ -1,5 +1,6 @@
-# Use your processor
+# Train a small LLM on a CPU
 
+<a id="use-your-processor"></a>
 **You train without a graphics card: a GPT with 3.2 million params takes 31 ms a step on a MacBook Air.** That is with 4
 threads. The processor is what frugl uses if you give no `--backend`:
 

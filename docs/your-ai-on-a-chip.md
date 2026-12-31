@@ -1,5 +1,6 @@
-# Fit your own AI in 324 bytes of RAM
+# Run your own AI on a microcontroller in 324 bytes of RAM
 
+<a id="fit-your-own-ai-in-324-bytes-of-ram"></a>
 **A model that watches a machine needs 324 bytes of RAM and one that writes text 174 KB, stack
 included.** Both were measured in an emulator of the chip. You train on your laptop and get one C file
 for a Raspberry Pi Pico 2, an ESP32-S3 or another microcontroller. frugl places every value before the

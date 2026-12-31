@@ -1,5 +1,6 @@
-# Use your graphics card
+# Train an LLM on your GPU with CUDA, Metal or Vulkan
 
+<a id="use-your-graphics-card"></a>
 **You add `--backend cuda` and a GPT-2 step that took 1,839 ms on the processor takes 82.5 ms on the card.** That was
 a Tesla T4 next to 4 CPUs. Pick what you have:
 

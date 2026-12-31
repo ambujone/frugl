@@ -1,5 +1,6 @@
-# NVIDIA cards in detail
+# Train an LLM faster on your NVIDIA card
 
+<a id="nvidia-cards-in-detail"></a>
 **You train with frozen weights in 16 bits and a LoRA step takes 217 ms in place of 475.** frugl does that by itself.
 This page says what it does on your card, which numbers it keeps in 16 bits and which option changes that. To set up
 the card start with [Use your graphics card](use-your-graphics-card.md#cuda).
