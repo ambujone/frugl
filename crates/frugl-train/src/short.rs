@@ -49,6 +49,11 @@ const OF_REPLIES: (usize, f64) = (REPLY_PARTS.len(), 0.01);
 /// model learns to end them and then get shorter by a factor.
 const REPLY_PARTS: [usize; 5] = [2, 3, 4, 6, 8];
 
+/// The most lengths for a step on a CPU whose weights lie on the disk. The plan
+/// of a model that needs this has a hundred thousand nodes, so each length takes
+/// a minute to plan and compile and a hundred MiB of a small memory.
+const FROM_DISK: usize = 2;
+
 /// The steps of a run that those for short rows are picked for on a CPU if the
 /// plan stores activations in bf16. Such a step can store others than the
 /// program's own and give other bits, so it may not depend on how the steps
@@ -227,6 +232,10 @@ impl Trainer {
                 Some(f) if fits(&f)? => Ok(Some(f)),
                 _ => Ok(None),
             }
+        };
+        let pick = match fit.target {
+            Target::Cpu if fit.program.disk > 0 => (FROM_DISK.min(pick.0), pick.1),
+            _ => pick,
         };
         let (mut lengths, mut cuts) = (vec![t], Vec::new());
         for (s, saved) in lengths_of(&ends, t, pick) {
