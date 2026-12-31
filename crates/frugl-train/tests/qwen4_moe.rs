@@ -282,7 +282,6 @@ fn experts_that_come_to_the_gpu_change_no_logit() {
         let plan = |target| plan_sampling_by(&m, target, weights, chunk, DType::F16).unwrap();
         let whole = plan(Target::Cuda);
         assert_eq!(whole.slots(), 0);
-        assert!(plan(Target::Cpu).with_experts(0).unwrap().is_none());
         let few = whole.with_experts(0).unwrap().unwrap();
         let limit = (few.total_bytes() + whole.total_bytes()) / 2;
         let some = whole.with_experts(limit).unwrap().unwrap();

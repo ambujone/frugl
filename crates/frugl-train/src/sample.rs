@@ -8,7 +8,7 @@ use frugl_front::Module;
 use frugl_interp::round_values;
 use frugl_ir::{DType, Graph, Leaf, TensorType};
 use frugl_plan::{Plan, Report, cache_tables, fmt_bytes, prepare, quantizable, store_params};
-use frugl_sched::{ALIGN, BufKind, KernelProgram, Table, Target};
+use frugl_sched::{ALIGN, BufKind, KernelBody, KernelProgram, Table, Target};
 use std::borrow::Cow;
 
 /// How a model stores the params it only reads: every param of the models
@@ -603,6 +603,50 @@ pub fn plan_sampling_by(
     plan_models(&fwd, &kv, target, weights)
 }
 
+/// The experts of a sampler that stay on the disk (see
+/// [`Trainer::sampling_memory`]).
+#[derive(Copy, Clone, Debug)]
+pub struct OnTheDisk {
+    /// How many the memory holds, of how many.
+    pub held: usize,
+    pub of: usize,
+    /// The bytes of one.
+    pub bytes: u64,
+    /// How many each step with a token of each row picks at most.
+    pub picks: usize,
+}
+
+impl OnTheDisk {
+    /// What the step `p` of a sampler leaves there.
+    pub(crate) fn of(p: &KernelProgram) -> Option<OnTheDisk> {
+        let tables: Vec<Table> = match p.keeps_experts() {
+            true => p.host.iter().filter_map(|&b| p.table(b)).collect(),
+            false => return None,
+        };
+        let first = tables.first()?;
+        let picks = p.kernels.iter().map(|k| match &k.body {
+            KernelBody::Gemm(g) if g.b.buf == first.buf => {
+                g.batch.min(g.pick.map_or(0, |i| i.bound))
+            }
+            _ => 0,
+        });
+        Some(OnTheDisk {
+            held: p.cache,
+            of: first.count,
+            bytes: (tables.iter().map(|t| p.buffer(t.buf).dtype.bytes(t.elems))).sum(),
+            picks: picks.sum(),
+        })
+    }
+}
+
+impl Trainer {
+    /// The plan of the models that [`Trainer::build_sampler`] builds for the
+    /// CPU, with every weight in memory.
+    pub fn sampling_plan(&self, weights: Weights) -> Result<SamplePlan, String> {
+        plan_models(&self.fwd, &self.kv, Target::Cpu, weights)
+    }
+}
+
 /// The graphs that [`plan_sampling`] plans for the model of `module`,
 /// with their params as the program declares them.
 pub fn sampling_models(module: &Module) -> Result<Vec<Graph>, String> {
@@ -759,8 +803,9 @@ impl SamplePlan {
     /// This plan with the experts of a mixture of experts in the computer's
     /// memory and as many of them on the GPU, those used last, as `limit`
     /// bytes leave room for, but at least those that the model picks at once.
-    /// `None` if the model has no experts that can wait or does not run on
-    /// CUDA.
+    /// On the CPU they are in the files of the model and as many in memory.
+    /// `None` if the model has no experts that can wait or runs on another
+    /// device.
     pub fn with_experts(&self, limit: u64) -> Result<Option<SamplePlan>, String> {
         let (names, tables) = self.expert_tables();
         let Some(count) = tables.first().map(|t| t.1.count) else {
@@ -778,10 +823,35 @@ impl SamplePlan {
         self.caching(&names, slots).map(Some)
     }
 
+    /// This plan with as many experts in memory as `limit` bytes leave room for
+    /// on the CPU, next to the copies of its states that a chat keeps. A model
+    /// `on_rows` keeps none. Fails if the rest of the model takes more.
+    pub(crate) fn within(&self, limit: u64, on_rows: bool) -> Result<SamplePlan, String> {
+        let copies = if on_rows { 0 } else { self.copied_bytes() };
+        let few = self.with_experts(limit.saturating_sub(copies))?;
+        let plan = few.unwrap_or_else(|| self.clone());
+        match plan.total_bytes() + copies {
+            n if n > limit => {
+                let q4 = plan.expert_tables().1.iter().all(|t| t.0 == DType::Q4);
+                Err(format!(
+                    "the model needs {} of memory with its experts on the disk and has {}{}",
+                    fmt_bytes(n),
+                    fmt_bytes(limit),
+                    match (q4, on_rows) {
+                        (false, _) => ". It takes less with --weights q4",
+                        (true, true) => ". It takes less with fewer --rows",
+                        (true, false) => "",
+                    }
+                ))
+            }
+            _ => Ok(plan),
+        }
+    }
+
     /// The params that every model reads as a [`Table`] of experts, and the
     /// dtype and the table of each in each model, one model after another.
     fn expert_tables(&self) -> (Vec<String>, Vec<(DType, Table)>) {
-        if !self.target.cuda() {
+        if !self.target.cuda() && self.target != Target::Cpu {
             return (Vec::new(), Vec::new());
         }
         let found: Vec<Vec<_>> = (self.models.iter())
@@ -961,10 +1031,14 @@ impl SamplePlan {
         let experts = match p.host.first().and_then(|&b| p.table(b)) {
             None => String::new(),
             Some(t) => format!(
-                ", {} of {} experts {} while all wait in the computer's memory with {}",
+                ", {} of {} experts {} while all {} with {}",
                 p.cache,
                 t.count,
                 fmt_bytes(p.cache_bytes()),
+                match self.target {
+                    Target::Cpu => "stay on the disk",
+                    _ => "wait in the computer's memory",
+                },
                 fmt_bytes(self.waiting_bytes())
             ),
         };
@@ -1033,6 +1107,14 @@ impl SamplePlan {
             None => first.split(),
         };
         let mut s = line("persistent", first.persistent_bytes(), &split);
+        let (_, p, _) = &self.models[0];
+        if let Some(of) = p.host.first().and_then(|&b| p.table(b)) {
+            let rest = format!(
+                "  {} of {} at a time, all stay on the disk",
+                p.cache, of.count
+            );
+            s += &line("experts", p.cache_bytes(), &rest);
+        }
         for (k, (what, ..)) in self.models.iter().enumerate() {
             s += &format!("{what}:\n{}\n", self.report(k).transient_breakdown(5));
         }

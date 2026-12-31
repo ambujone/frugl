@@ -128,8 +128,8 @@ pub use rows::Replies;
 pub use safetensors::Files;
 use sample::{Each, Next};
 pub use sample::{
-    Feed, Feeds, Logits, NO_TEXT, Predict, RowLogits, SamplePlan, Sampled, Sampling, Stop,
-    TokenSampling, Weights, check_numbers, log_softmax, plan_sampling, plan_sampling_by,
+    Feed, Feeds, Logits, NO_TEXT, OnTheDisk, Predict, RowLogits, SamplePlan, Sampled, Sampling,
+    Stop, TokenSampling, Weights, check_numbers, log_softmax, plan_sampling, plan_sampling_by,
     sampling_models,
 };
 use save::Keeper;
@@ -254,6 +254,11 @@ pub struct Trainer {
     /// [`Sampler`] run and all of them wait in the computer's memory, as
     /// [`SamplePlan::slots`] says. 0 keeps every weight on the GPU.
     pub experts: usize,
+    /// The bytes that the models of a [`Sampler`] may take on the CPU. The
+    /// weights of the experts then stay in the files of the model, and the
+    /// memory holds as many as there is room for (see
+    /// [`SamplePlan::with_experts`]). `None` loads every weight.
+    pub sampling_memory: Option<u64>,
     /// The devices that a compiled step trains on at once: 1, or for a step
     /// that accumulates gradients up to as many as it reads batches. Each
     /// device runs one batch at a time with its own copy of the params and
@@ -1654,6 +1659,7 @@ impl Trainer {
             f16_matmuls: false,
             f32_values: false,
             experts: 0,
+            sampling_memory: None,
             no_text: false,
             inexact: None,
             devices: 1,
@@ -2866,9 +2872,10 @@ impl Trainer {
     }
 
     /// Whether the model samples one text after another, where others
-    /// sample several in rows: it is [`Kv::recurrent`].
+    /// sample several in rows: it is [`Kv::recurrent`]. If its experts stay on
+    /// the disk it samples in rows too, which share what they read.
     pub fn one_row(&self) -> bool {
-        self.kv.as_ref().is_ok_and(|kv| kv.recurrent)
+        self.kv.as_ref().is_ok_and(|kv| kv.recurrent) && self.sampling_memory.is_none()
     }
 
     /// Whether [`Trainer::sample_tokens`] writes one text after another: the
@@ -2887,7 +2894,7 @@ impl Trainer {
     /// cache, as [`Trainer::with_rows_env`] and
     /// [`Trainer::with_row_sampler`] run it.
     pub fn runs_rows(&self, rows: usize) -> bool {
-        !self.one_row() && self.row_graphs(rows).is_ok()
+        self.kv.as_ref().is_ok_and(|kv| !kv.recurrent) && self.row_graphs(rows).is_ok()
     }
 
     /// The graphs of [`Kv`] on `rows` rows at once.
@@ -2898,8 +2905,32 @@ impl Trainer {
         }
         let kv = (self.kv.as_ref())
             .map_err(|e| format!("sampling several rows at once needs a KV cache: {e}"))?;
+        self.on_rows(kv, rows)
+    }
+
+    /// [`Kv::rows`] of `kv`, the graphs of this model.
+    fn on_rows(&self, kv: &Kv, rows: Replies) -> Result<Kv, String> {
+        if self.one_row() {
+            return Err(
+                "this model cannot sample several rows at once: its recurrent state takes \
+                        one row for now"
+                    .into(),
+            );
+        }
         kv.rows(rows)
             .map_err(|e| format!("this model cannot sample several rows at once: {e}"))
+    }
+
+    /// The graphs of `rows` rows that read prompts of up to `longest` tokens
+    /// each in one call. If the experts are on the disk, one call reads most of
+    /// them however short the prompts are.
+    pub(crate) fn prompt_graphs(&self, rows: usize, longest: usize) -> Result<Kv, String> {
+        if self.sampling_memory.is_none() {
+            return self.row_graphs(rows);
+        }
+        let logits = self.fwd.output(LOGITS).expect("it gives its logits");
+        let chunk = longest.clamp(1, kv::prefill_chunk(self.shape[1]));
+        self.on_rows(&deep_kv(&self.fwd, logits, chunk, DType::F32)?, rows.into())
     }
 
     /// Calls `f` with the logits that the interpreter gives with the params

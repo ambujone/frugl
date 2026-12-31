@@ -290,6 +290,18 @@ impl SafeTensors<std::fs::File> {
         }
     }
 
+    /// The largest file and its bytes.
+    pub(crate) fn largest(&self) -> Option<(std::fs::File, u64)> {
+        let size = |f: &(std::fs::File, u64)| f.0.metadata().map_or(0, |m| m.len());
+        let file = self.files.iter().max_by_key(|f| size(f))?;
+        Some((file.0.try_clone().ok()?, size(file)))
+    }
+
+    /// File `k`, to read with [`SafeTensors::place`] beside these.
+    pub(crate) fn file(&self, k: usize) -> std::io::Result<std::fs::File> {
+        self.files[k].0.try_clone()
+    }
+
     /// The files, to read with [`SafeTensors::place`].
     pub(crate) fn into_files(self) -> Vec<std::fs::File> {
         self.files.into_iter().map(|f| f.0).collect()

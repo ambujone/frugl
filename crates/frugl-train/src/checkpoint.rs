@@ -91,7 +91,7 @@ use crate::quantized;
 use crate::safetensors::{
     self, Out, SafeTensors, TensorInfo, Values, bf16_to_f32, is_index, is_safetensors,
 };
-use crate::sample::stored_dtypes;
+use crate::sample::{SamplePlan, stored_dtypes};
 use crate::weights::{OnDisk, Seen, Written};
 use crate::{FIRST_SCALE, Files, Saves, Trainer, Vocab, Weights, io_message, tell, write_file};
 use frugl_autodiff::is_sum;
@@ -102,6 +102,7 @@ use frugl_interp::{
 use frugl_ir::{DType, Graph, Init, ParamInfo, ParamSource, Persistent, QBLOCK, TensorType};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -269,6 +270,10 @@ impl<'a> Piece<'a> {
     }
 }
 
+/// Files and for each matrix of a param the file and the byte where its blocks
+/// start.
+type Blocks = (Vec<std::fs::File>, Vec<(usize, u64)>);
+
 /// Saved params, and maybe optimizer state, that a run starts from. The
 /// run takes their values one tensor at a time with
 /// [`Trainer::start_value`].
@@ -283,7 +288,7 @@ pub(crate) struct Start {
     /// The scales of each int8 state, kept from storing its codes.
     scales: Vec<Option<Vec<f32>>>,
     /// The number of params taken.
-    params_used: usize,
+    pub(crate) params_used: usize,
     /// The scale of the gradients to go on with, if it is not the first.
     pub(crate) scale: Option<f32>,
 }
@@ -828,6 +833,67 @@ impl Params {
             round_parts(dtype, &mut out);
         }
         Ok(out)
+    }
+
+    /// Whether the files hold the experts of `plan` as the plan stores them, so
+    /// that they can stay there while the model runs.
+    pub fn hold_experts(&self, plan: &SamplePlan) -> bool {
+        let (_, p, _) = &plan.models[0];
+        !p.host.is_empty()
+            && p.host.iter().all(|&b| {
+                let (table, buf) = (p.table(b), p.buffer(b));
+                table.is_some_and(|t| {
+                    let blocks = self.blocks_of(&buf.name, buf.dtype, t.elems);
+                    matches!(blocks, Ok(Some(_)))
+                })
+            })
+    }
+
+    /// The bytes a second that this computer reads of the file with the most
+    /// bytes, in pieces from all over it. `None` if it cannot be read.
+    pub fn disk_speed(&self) -> Option<f64> {
+        let files = self.held.iter().filter_map(|h| match h {
+            Held::File(st, _) => st.largest(),
+            Held::Read(_) => None,
+        });
+        let (file, bytes) = files.max_by_key(|f| f.1)?;
+        crate::native::disk_speed(file, bytes)
+    }
+
+    /// The files that hold param `name` as blocks of `dtype`, and for each of its
+    /// matrices of `elems` values the file and the byte where its blocks start.
+    /// `None` if no file holds them so.
+    pub(crate) fn blocks_of(
+        &self,
+        name: &str,
+        dtype: DType,
+        elems: usize,
+    ) -> Result<Option<Blocks>, String> {
+        let held = self.held.iter().find(|h| h.names().contains(&name));
+        let Some(Held::File(st, params)) = held else {
+            return Ok(None);
+        };
+        let blocks = Some(&quantized::Packed::Blocks(dtype));
+        let mut files: Vec<std::fs::File> = Vec::new();
+        let (mut at, mut of) = (Vec::new(), HashMap::new());
+        for t in params
+            .iter()
+            .filter(|p| p.name == name)
+            .flat_map(|p| &p.tensors)
+        {
+            let n = t.shape.iter().product::<usize>();
+            if t.packed.as_deref() != blocks || n % elems != 0 {
+                return Ok(None);
+            }
+            let (file, start) = st.place(t);
+            if let Entry::Vacant(new) = of.entry(file) {
+                new.insert(files.len());
+                files.push(st.file(file).map_err(|e| io_message(&e))?);
+            }
+            let each = dtype.bytes(elems);
+            at.extend((0..n / elems).map(|i| (of[&file], start + i as u64 * each)));
+        }
+        Ok(Some((files, at)))
     }
 
     /// Takes `name`, a `kind` that must have `shape`, or `None` if there is

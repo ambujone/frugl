@@ -181,7 +181,7 @@ pub fn prompts_give(
             portable_gemm: true,
             ..COptions::default()
         };
-        let sampler = t.build_row_sampler(&opts, device, Weights::F32, 4, || {});
+        let sampler = t.build_row_sampler(&opts, device, Weights::F32, 4, usize::MAX, || {});
         t.sample_tokens_from(&sampler.unwrap(), params, 0, &prompts, &mut each)
             .unwrap();
         // As a GRPO run does, in the arena of the training step.
