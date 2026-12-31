@@ -20,6 +20,7 @@ mod nemotron3;
 mod olmo2;
 mod qwen3_5;
 mod smollm3;
+mod tekken;
 mod told;
 mod zaya;
 pub(crate) use qwen3_5::written;
@@ -102,10 +103,10 @@ pub struct ToolCall {
 }
 
 /// Why tools are refused with a template other than those of Qwen3, Qwen 3.5,
-/// Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3 and Inkling 2.
+/// Qwen 3.6, Qwen 3.8, Qwen 4, Nemotron 3, Inkling 2 and NemoChonk Nano.
 const NO_TOOLS: &str = "frugl writes `tools`, `tool_calls` and the role \"tool\" only with the \
                         chat templates of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4, \
-                        Nemotron 3 and Inkling 2. Take \
+                        Nemotron 3, Inkling 2 and NemoChonk Nano. Take \
                         one of those models or leave this conversation out";
 
 /// Why pictures are refused with a template that has no text for them.
@@ -126,7 +127,8 @@ const KNOWN: &str = "frugl knows ChatML, as SmolLM2, Qwen2.5 Instruct and Qwen3-
                      Nemotron 3, Granite 4.2, Inkling 2, ZAYA1.5 and SmolLM3 with thinking off, the roles of \
                      Granite 3.3 and of OLMo 2 up to 13B, the headers of Llama 3 Instruct, \
                      the turns of Gemma 3, those of Gemma 4 with thinking off, the [INST] tokens of Mistral 7B Instruct v0.3 and \
-                     the messages of Muse Glimmer 1.5 to the user";
+                     the messages of Muse Glimmer 1.5 to the user. For a tekken.json of version v15, as that of \
+                     NemoChonk Nano, frugl has a template of its own";
 
 /// Why a conversation is refused with Gemma 3's or Mistral's template,
 /// which raises an exception for it in transformers.
@@ -281,6 +283,13 @@ pub enum Template {
     /// the user, `<|start|>assistant to=user<|message|>`, where the model
     /// may first write one to itself with its reasoning.
     MuseGlimmer,
+    /// The `[INST]` tokens of a `tekken.json` of version v15, as NemoChonk Nano
+    /// has it. The text starts with `<s>` and the system messages, each between
+    /// `[SYSTEM_PROMPT]` and `[/SYSTEM_PROMPT]`. The tools and the `effort` of
+    /// the reasoning come before the first user message. Nothing starts a
+    /// reply, which has its thoughts between `[THINK]` and `[/THINK]` and ends
+    /// with `</s>`. Messages of the user in a row are one and so are replies.
+    Tekken { effort: String },
 }
 
 impl Template {
@@ -312,6 +321,7 @@ impl Template {
             Template::Gemma4 { .. } => &["<bos>", "<|turn>", "<turn|>"],
             Template::Mistral => &["<s>", "</s>", "[INST]", "[/INST]"],
             Template::MuseGlimmer => &["<|begin_of_text|>", "<|start|>", "<|message|>", "<|eot|>"],
+            Template::Tekken { .. } => &tekken::SPECIAL,
         }
     }
 
@@ -321,6 +331,9 @@ impl Template {
         let has = |s: &str| text.contains(s);
         let literals = literals(text);
         let lit = |s: &str| literals.iter().any(|l| l == s);
+        if let Some(effort) = tekken::effort(text) {
+            return Ok(Template::Tekken { effort });
+        }
         if granite::is(text, &literals) {
             return Ok(Template::Granite3);
         }
@@ -609,7 +622,7 @@ impl Template {
             Template::Gemma3 => "<start_of_turn>model\n",
             Template::Gemma4 { thought: false, .. } => GEMMA4_MODEL,
             Template::Gemma4 { thought: true, .. } => "<|turn>model\n<|channel>thought\n<channel|>",
-            Template::Mistral => "",
+            Template::Mistral | Template::Tekken { .. } => "",
             Template::MuseGlimmer => "<|start|>assistant to=user<|message|>",
         }
     }
@@ -706,6 +719,7 @@ impl Template {
             Template::Gemma4 { .. } => "<turn|>\n",
             Template::Mistral => "</s>",
             Template::MuseGlimmer => "<|eot|>",
+            Template::Tekken { .. } => tekken::CLOSE,
         }
     }
 
@@ -789,6 +803,11 @@ impl Template {
             Template::Mistral => "<s>".into(),
             Template::MuseGlimmer => {
                 format!("<|begin_of_text|>{}", muse_glimmer::system(system))
+            }
+            Template::Tekken { effort } => {
+                let system = system.map(|s| Message::new(Role::System, s));
+                let pieces = tekken::render(effort, system.as_slice(), tools);
+                pieces.iter().map(|p| p.text().0).collect()
             }
         }
     }
@@ -874,7 +893,9 @@ impl Template {
             | Template::Nanbeige { .. }
             | Template::Lfm3
             | Template::Nemotron3 { .. } => (chatml(), &m.content[..]),
-            Template::Qwen4 { .. } | Template::Inkling2 => unreachable!("its messages have parts"),
+            Template::Qwen4 { .. } | Template::Inkling2 | Template::Tekken { .. } => {
+                unreachable!("its messages have parts")
+            }
             Template::Llama3 { .. } => (
                 format!("<|start_header_id|>{}<|end_header_id|>\n\n", role.name()),
                 strip(&m.content),
@@ -1145,9 +1166,12 @@ impl Template {
 
     /// Whether the template writes tools, tool calls and the results of
     /// tools. Only those of Qwen3, Qwen 3.5, Qwen 3.6, Qwen 3.8, Qwen 4,
-    /// Nemotron 3, Granite 4.2 and Inkling 2 do.
+    /// Nemotron 3, Granite 4.2, Inkling 2 and NemoChonk Nano do.
     pub fn writes_tools(&self) -> bool {
-        matches!(self, Template::Qwen3 | Template::Inkling2) || self.tags().is_some()
+        matches!(
+            self,
+            Template::Qwen3 | Template::Inkling2 | Template::Tekken { .. }
+        ) || self.tags().is_some()
     }
 
     /// The parts of a conversation, for a template whose own tokenizer reads the
@@ -1163,6 +1187,7 @@ impl Template {
                 Some(qwen4::render(identity.as_deref(), messages, tools, reply))
             }
             Template::Inkling2 => Some(inkling2::render(messages, tools, reply)),
+            Template::Tekken { effort } => Some(Ok(tekken::render(effort, messages, tools))),
             _ => None,
         }
     }
@@ -1172,6 +1197,7 @@ impl Template {
         match self {
             Template::Qwen4 { .. } => Some(qwen4::message(m)),
             Template::Inkling2 => Some(inkling2::message(m, &[])),
+            Template::Tekken { .. } => Some(Ok(tekken::message(m))),
             _ => None,
         }
     }
@@ -1190,11 +1216,17 @@ impl Template {
     /// `text` for a message of `role`, so that nothing in it is a special
     /// token or one that this template writes. Only the template starts and
     /// ends messages and the results of tools. A reply stays as it is, since
-    /// it holds what a model wrote, and so does all text for Qwen 4 and
-    /// Inkling 2, whose messages are read apart from the template.
+    /// it holds what a model wrote, and so does all text for Qwen 4, Inkling 2
+    /// and NemoChonk Nano, whose messages are read apart from the template.
     pub fn plain(&self, tk: &Tokenizer, role: Role, text: &str) -> String {
         match role {
-            _ if matches!(self, Template::Qwen4 { .. } | Template::Inkling2) => text.to_string(),
+            _ if matches!(
+                self,
+                Template::Qwen4 { .. } | Template::Inkling2 | Template::Tekken { .. }
+            ) =>
+            {
+                text.to_string()
+            }
             Role::Assistant => text.to_string(),
             Role::Tool => {
                 let result = ["<tool_response>", "</tool_response>"];
@@ -1464,8 +1496,14 @@ fn tool_call(v: &Json) -> Result<ToolCall, String> {
 
 /// The chat template of the `tokenizer.json` at `path`, from the files
 /// that Hugging Face keeps next to it: `chat_template.jinja`, or else the
-/// `chat_template` of `tokenizer_config.json`. `None` if neither gives one.
+/// `chat_template` of `tokenizer_config.json`. `None` if neither gives one. A
+/// `tekken.json` comes without a template, so it gets the one of frugl.
 pub fn template_text(path: &Path) -> Result<Option<String>, String> {
+    if tekken::is(path) {
+        let err = |e: String| format!("{}: {e}", path.display());
+        let bytes = std::fs::read(path).map_err(|e| err(crate::io_message(&e)))?;
+        return tekken::template(&bytes).map(Some).map_err(err);
+    }
     let dir = path.parent().unwrap_or(Path::new("."));
     let read = |name: &str| {
         let p = dir.join(name);
@@ -2768,8 +2806,9 @@ pub(crate) mod tests {
     use super::*;
 
     /// Conversations and what transformers made of them, written by
-    /// `tests/chat_reference.py`.
-    const GOLDEN: [&str; 11] = [
+    /// `tests/chat_reference.py`. The last are of Mistral's library, written by
+    /// `tests/tekken_reference.py`.
+    const GOLDEN: [&str; 12] = [
         include_str!("../tests/chat_golden.json"),
         include_str!("../tests/chat_golden_2.json"),
         include_str!("../tests/chat_golden_nemotron3.json"),
@@ -2781,6 +2820,7 @@ pub(crate) mod tests {
         include_str!("../tests/chat_golden_inkling2.json"),
         include_str!("../tests/chat_golden_zaya.json"),
         include_str!("../tests/chat_golden_agnes.json"),
+        include_str!("../tests/chat_golden_tekken.json"),
     ];
 
     const QWEN4: Template = Template::Qwen4 { identity: None };
@@ -2871,6 +2911,9 @@ pub(crate) mod tests {
                 keeps: true,
                 json: false,
             },
+            "tekken" => Template::Tekken {
+                effort: "high".into(),
+            },
             m => panic!("no template for {m}"),
         }
     }
@@ -2959,7 +3002,7 @@ pub(crate) mod tests {
     #[test]
     fn writes_the_text_of_transformers() {
         let models = golden();
-        assert_eq!(models.len(), 31);
+        assert_eq!(models.len(), 32);
         for (model, cases) in models {
             let t = template_of(&model);
             for (messages, tools, reply, written) in cases {
@@ -2995,7 +3038,10 @@ pub(crate) mod tests {
                 }
                 let safe = t.tokens(&tk, &messages, &tools, reply).unwrap().0;
                 // These read every message apart from the template, replies too.
-                let apart = matches!(t, Template::Qwen4 { .. } | Template::Inkling2);
+                let apart = matches!(
+                    t,
+                    Template::Qwen4 { .. } | Template::Inkling2 | Template::Tekken { .. }
+                );
                 if !apart {
                     assert_eq!(safe, encoded(&messages, &tools, reply), "{model}");
                 }
@@ -3009,7 +3055,13 @@ pub(crate) mod tests {
                     if all[k].role == Role::Assistant && !apart {
                         assert_eq!(got, encoded(&all, &tools, reply), "{model}: {all:?}");
                     } else {
-                        assert_eq!(count(&got), count(&safe), "{model}: {all:?}");
+                        // The thoughts of a reply are between tokens.
+                        let thoughts = match (&t, all[k].role) {
+                            (Template::Tekken { .. }, Role::Assistant) => 4,
+                            _ => 0,
+                        };
+                        let want = count(&safe) + thoughts;
+                        assert_eq!(count(&got), want, "{model}: {all:?}");
                     }
                     tried.insert((model.clone(), all[k].role.name()));
                 }
@@ -3053,7 +3105,10 @@ pub(crate) mod tests {
             let t = template_of(&model);
             let mut tried = 0;
             for (messages, tools, reply, written) in cases {
-                if written.is_err() {
+                // Mistral writes replies in a row as one if both are learned.
+                let row = |m: &[Message]| m.iter().all(|m| m.role == Role::Assistant);
+                let tekken = matches!(t, Template::Tekken { .. });
+                if written.is_err() || tekken && messages.windows(2).any(row) {
                     continue;
                 }
                 let all = t.render(&messages, &tools, reply).unwrap();
@@ -3155,11 +3210,87 @@ pub(crate) mod tests {
         let golden = golden.filter_map(|p| p.to_str().map(str::to_string));
         let golden: Vec<String> = golden.filter(|p| p.contains("chat_golden")).collect();
         let script = format!("{tests}/chat_templates.py");
-        let mut args = vec![script.as_str(), TEMPLATES];
-        args.extend(golden.iter().map(String::as_str));
-        let out = run(&args).unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{err}");
+        // The second folder has the template that frugl brings itself.
+        for dir in [TEMPLATES, concat!(env!("CARGO_MANIFEST_DIR"), "/src/chat")] {
+            let mut args = vec![script.as_str(), dir];
+            args.extend(golden.iter().map(String::as_str));
+            let out = run(&args).unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{err}");
+        }
+    }
+
+    /// The tokens of the conversations with the small `tekken.json` and those
+    /// that the loss of a fine-tune counts. frugl's own reading of the template
+    /// gives the same text.
+    #[test]
+    fn a_tekken_json_has_the_chats_of_mistral_common() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tekken.json");
+        let tk = Tokenizer::read(Path::new(path)).unwrap();
+        let t = Told::find(Path::new(path), &tk).unwrap();
+        assert_eq!(*t, template_of("tekken"));
+        let cases = golden().pop().unwrap().1;
+        assert_eq!(cases.len(), 19);
+        for (messages, tools, reply, written) in cases {
+            let (_, tokens, mask) = written.unwrap();
+            let want = Ok((tokens, mask));
+            assert_eq!(
+                t.tokens(&tk, &messages, &tools, reply),
+                want,
+                "{messages:?}"
+            );
+            assert_eq!(t.row_tokens(&tk, &messages, &tools), want, "{messages:?}");
+        }
+        // The arguments of a call are not written as the template takes them.
+        let golden = Json::parse(include_bytes!("../tests/chat_golden_tekken.json")).unwrap();
+        let Some(Json::Arr(models)) = golden.get("models") else {
+            panic!("no models");
+        };
+        let Some(Json::Arr(cases)) = models[0].get("cases") else {
+            panic!("no cases");
+        };
+        let jinja = crate::jinja::Jinja::parse(tekken::JINJA).unwrap();
+        for case in cases {
+            let messages = case.get("messages").unwrap();
+            if !messages.tojson().contains("tool_calls") {
+                let tools = case.get("tools").cloned().unwrap_or(Json::Null);
+                let vars = [("messages", messages.clone()), ("tools", tools)];
+                let text = jinja.render(&vars).unwrap().text;
+                assert_eq!(Some(&text[..]), case.get("text").unwrap().as_str());
+            }
+        }
+        let user = |s: &str| Message::new(Role::User, s);
+        let context = Message {
+            learned: false,
+            ..Message::new(Role::Assistant, "b")
+        };
+        let row = [user("a"), context, Message::new(Role::Assistant, "c")];
+        let conversation = Conversation {
+            line: 1,
+            messages: row.into(),
+            tools: Vec::new(),
+        };
+        let mut chats = Chats::new("chats.jsonl".into(), vec![conversation]);
+        chats.tokenize(&tk, &t, 100, tk.len()).unwrap();
+        let (tokens, marks) = &chats.rows.rows[0];
+        let learned = tokens.iter().zip(marks).filter(|m| *m.1).map(|m| *m.0);
+        assert_eq!(tk.decode(&learned.collect::<Vec<_>>()), "c</s>");
+    }
+
+    /// The effort of the template is the default in the file.
+    #[test]
+    fn a_tekken_json_names_its_effort_and_version() {
+        let file = include_str!("../tests/tekken.json");
+        let low = file.replace(r#""default":"high""#, r#""default":"low""#);
+        let text = tekken::template(low.as_bytes()).unwrap();
+        let effort = "low".to_string();
+        assert_eq!(Template::known(&text), Ok(Template::Tekken { effort }));
+        let error = |from: &str, to: &str| {
+            let e = tekken::template(file.replace(from, to).as_bytes());
+            e.unwrap_err()
+        };
+        assert!(error(r#""v15""#, r#""v13""#).contains("version is v13"));
+        assert!(error("reasoning_effort", "other").contains("no `default`"));
     }
 
     /// Whoever runs the template of an export gets what `frugl chat` reads without
@@ -3387,7 +3518,9 @@ pub(crate) mod tests {
             "<|end_of_role|>",
             "<|end_of_text|>",
         ];
-        let added = [&added[..], &inkling2::SPECIAL, more].concat();
+        let mut added = [&added[..], &inkling2::SPECIAL, more].concat();
+        let own = tekken::SPECIAL.iter().filter(|t| !added.contains(t));
+        added.extend(own.copied().collect::<Vec<_>>());
         let n = vocab.len();
         let vocab: Vec<String> = (vocab.iter().enumerate())
             .map(|(i, t)| format!("{}: {i}", crate::json::quote(t)))

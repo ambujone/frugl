@@ -144,7 +144,7 @@ pub(super) fn render(
 
 /// `messages` with the results of tools in a row in the order of the calls
 /// that they answer, if each names one of the reply before them.
-fn in_order(messages: &[Message]) -> Vec<&Message> {
+pub(super) fn in_order(messages: &[Message]) -> Vec<&Message> {
     let mut out = Vec::with_capacity(messages.len());
     let mut calls: &[String] = &[];
     for run in messages.chunk_by(|a, b| a.role == Role::Tool && b.role == Role::Tool) {
