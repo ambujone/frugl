@@ -232,7 +232,9 @@ model.
 
 You chat with [LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B) or teach it your work in a budget of 8 GiB.
 It has 24 layers. A convolution over 7 tokens takes the
-place of attention in 13 of them:
+place of attention in 13 of them.
+
+This needs the newest code. `pip install --force-reinstall git+https://github.com/ambujone/frugl` [builds it with Rust](install.md#the-newest-code) in about two minutes.
 
 ```
 frugl chat LiquidAI/LFM3-1.7B
