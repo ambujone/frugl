@@ -19,84 +19,85 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Take your model to Ollama, llama.cpp or PyTorch", "description": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.", "url": "https://ambujone.github.io/frugl/export.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "description": "Turn your fine-tuned model into a GGUF file for Ollama and llama.cpp or take it to PyTorch. See which models work and how to train a GGUF file further.", "url": "https://ambujone.github.io/frugl/export.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/export.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Export a fine-tuned LLM to GGUF, Ollama or PyTorch", "item": "https://ambujone.github.io/frugl/export.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="take-your-model-to-ollama-llamacpp-or-pytorch">Take your model to Ollama, llama.cpp or PyTorch</h1>
-<p>You write your model as a file that other tools load.
-Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
-<h2 id="use-your-model-in-ollama">Use your model in Ollama</h2>
-<p><a href="run-your-model-in-ollama.html">Teach the model that you run in Ollama</a> has the short way. This is every
-detail.</p>
-<p><code>frugl export --ollama</code> writes your model as a GGUF file, the format Ollama reads,
-and a Modelfile next to it. If Ollama runs on this computer it gives it the model too.
-After the README's pirate fine-tune:</p>
-<pre tabindex="0"><code>frugl export smol/pirate.frugl --load pirate.ck --merge-lora --ollama -o pirate.gguf</code></pre>
-<pre tabindex="0"><code>...
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details open><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html" aria-current=page>GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#convert-your-model-to-gguf-and-run-it-in-ollama">Convert your model to GGUF and run it in Ollama</a></li>
+<li class=sub><a href="#how-good-the-gguf-file-is-in-ollama">How good the GGUF file is in Ollama</a></li>
+<li class=sub><a href="#which-models-you-can-convert-to-gguf">Which models you can convert to GGUF</a></li>
+<li class=sub><a href="#fine-tune-a-gguf-file">Fine-tune a GGUF file</a></li>
+<li class=sub><a href="#compare-a-gguf-file-with-your-adapter">Compare a GGUF file with your adapter</a></li>
+<li class=sub><a href="#the-chat-template-and-the-settings-in-the-modelfile">The chat template and the settings in the Modelfile</a></li>
+<li><a href="#take-your-own-model-to-pytorch">Take your own model to PyTorch</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="export-a-fine-tuned-llm-to-gguf-ollama-or-pytorch">Export a fine-tuned LLM to GGUF, Ollama or PyTorch</h1>
+<a id="take-your-model-to-ollama-llamacpp-or-pytorch"></a>
+<p><strong>One command converts your fine-tuned model to GGUF. If Ollama runs on this computer, it gets the model too.</strong>
+Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.
+This exports the model of the <a href="https://github.com/ambujone/frugl/blob/main/docs/pirate.md">pirate fine-tune</a>:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> export smol/pirate.frugl <i class="o">--load</i> pirate.ck <i class="o">--merge-lora</i> <i class="o">--ollama</i> <i class="o">-o</i> pirate.gguf
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>...
 wrote pirate.gguf
 wrote pirate.Modelfile
 talk to it: ollama run pirate
-...</code></pre>
-<p>Last it asks the file and the trained model up to 200 questions of the program's
+...
+</code></pre></div>
+<p>For PyTorch go to <a href="#take-your-own-model-to-pytorch">Take your own model to PyTorch</a>.</p>
+<a id="use-your-model-in-ollama"></a>
+<h2 id="convert-your-model-to-gguf-and-run-it-in-ollama">Convert your model to GGUF and run it in Ollama <a class="at" href="#convert-your-model-to-gguf-and-run-it-in-ollama" aria-label="Link to this part"></a></h2>
+<p><code>frugl export --ollama</code> writes your model as a GGUF file, the format Ollama reads,
+and a Modelfile next to it. If Ollama runs on this computer it gives it the model too, as with
+the command at the top of this guide. <a href="run-your-model-in-ollama.html">Teach the model that you run in
+Ollama</a> has the short way. This is every detail.</p>
+<p>At the end the export asks the file and the trained model up to 200 questions of the program's
 <code>val</code> file and says how many each has right. After about two minutes it stops and
 counts what it has. A model that needs longer than that for its first replies gets
 no score. If most answers there are sentences, as those of the pirate, it
 says how many replies are the same word for word. The files are ready before that,
 so Ctrl-C keeps them and the command still ends well.</p>
 <p>Talk to the model:</p>
-<pre tabindex="0"><code>ollama run pirate "Where should I go on holiday?"</code></pre>
-<p>If Ollama is not running, the export prints the command that gives it the model: <code>ollama create
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">ollama</i> run pirate <i class="s">"Where should I go on holiday?"</i>
+</b></code></pre></div>
+<p>If Ollama is not running, the export prints the command that gives it the model: <code class=long>ollama create
 pirate -f pirate.Modelfile</code>. If it has a model of that name, the command has a free one.</p>
 <p>The model gets the name of the file in small letters. The GGUF file holds the
 model's tensors, its config, its tokenizer and its chat template, taken from the
 folder of the program's <code>model ... from</code> file.</p>
-<h3 id="how-good-the-model-is-there">How good the model is there</h3>
-<p>The file has 5 bits per value in the matrices that LoRA changed. Matrices that q4
+<a id="how-good-the-model-is-there"></a>
+<h3 id="how-good-the-gguf-file-is-in-ollama">How good the GGUF file is in Ollama <a class="at" href="#how-good-the-gguf-file-is-in-ollama" aria-label="Link to this part"></a></h3>
+<p>The GGUF file of <code>frugl export --ollama</code> has 5 bits per value in the matrices that LoRA changed. Matrices that q4
 holds exactly have 4. It has about the size of the Q4_K_M files that most models
 in Ollama have.</p>
 <p>frugl keeps the q4 weights as they are, halves the steps between them and rounds
@@ -105,7 +106,7 @@ each row so that its errors cancel in what the LoRA reads. So the file keeps wha
 <p>Right answers to questions that training did not see, after LoRA next to q4 weights.
 The jobs are to name one of 77 topics of a bank question and to read the fields of a
 receipt. Both files have the size of Q4_K_M or less:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Model and job</th><th>Questions</th><th><code>frugl score</code></th><th>This file in Ollama 0.40.23</th><th>Merged and rounded to Q4_K_M</th></tr></thead>
 <tbody>
 <tr><td>SmolLM2-135M, topics</td><td>800</td><td>78.9%</td><td>79.2%</td><td>70.8%</td></tr>
@@ -119,24 +120,28 @@ receipt. Both files have the size of Q4_K_M or less:</p>
 <code>bf16</code> or <code>f16</code> for 16. A merged LoRA for support tickets on
 <a href="https://huggingface.co/SovereignStudio/Krill-0.8B">Krill-0.8B</a> (2026-12-25), a Qwen 3.5, gives
 files of 530 MB, 812 MB and 1.5 GB.</p>
-<h3 id="which-models-it-takes">Which models it takes</h3>
-<p>GGUF export takes Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3, also
+<a id="which-models-it-takes"></a>
+<h3 id="which-models-you-can-convert-to-gguf">Which models you can convert to GGUF <a class="at" href="#which-models-you-can-convert-to-gguf" aria-label="Link to this part"></a></h3>
+<p><code>frugl export</code> writes GGUF files of Llama models, such as SmolLM2 and Llama 3.2, Qwen2.5, Qwen3, also
 with a mixture of experts, Qwen 3.5 and Gemma 3. With <code>--gguf</code> it writes the matrices
 in f16 and the norms in f32, under llama.cpp's names, as llama.cpp's
 <code>convert_hf_to_gguf.py</code> does with <code>--outtype f16</code>.
 SmolLM2-135M-Instruct gives the same tensors, tokens and merges, byte for
 byte, as Ollama's <code>smollm2:135m</code>. So does Qwen2.5-0.5B-Instruct, compared with
-the f16 file of <code>bartowski/Qwen2.5-0.5B-Instruct-GGUF</code>. Gemma 3 270M gives the same tensors
+the f16 file of <code class=long>bartowski/Qwen2.5-0.5B-Instruct-GGUF</code>. Gemma 3 270M gives the same tensors
 and tokens as that of <code>unsloth/gemma-3-270m-it-GGUF</code>. Krill-0.8B, a Qwen 3.5, gives the
-matrices of <code>convert_hf_to_gguf.py --outtype bf16</code> byte for byte. Of its vectors 8 of 288 decay
+matrices of <code class=long>convert_hf_to_gguf.py --outtype bf16</code> byte for byte. Of its vectors 8 of 288 decay
 rates differ in the last bit, where frugl has the nearest value. To compare the export of a
 model in the folder <code>smol</code> with such a file, use:</p>
-<pre tabindex="0"><code>python3 scripts/check-gguf.py same smol smollm2-135m.gguf</code></pre>
-<h3 id="train-a-gguf-file-further">Train a GGUF file further</h3>
-<p><strong>Teach the model that you already run in Ollama.</strong> Name it as <code>ollama list</code> does:</p>
-<pre tabindex="0"><code>frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
-frugl train cafe
-ollama run cafe "Which bus goes to Cafe Lumo?"</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> scripts/check-gguf.py same smol smollm2-135m.gguf
+</b></code></pre></div>
+<a id="train-a-gguf-file-further"></a>
+<h3 id="fine-tune-a-gguf-file">Fine-tune a GGUF file <a class="at" href="#fine-tune-a-gguf-file" aria-label="Link to this part"></a></h3>
+<p>frugl fine-tunes the model in a GGUF file, also one that you already run in Ollama. Name it as <code>ollama list</code> does:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new cafe.csv <i class="o">--job</i> answers <i class="o">--model</i> ollama:qwen3:0.6b
+</b><b><i class="k">frugl</i> train cafe
+</b><b><i class="k">ollama</i> run cafe <i class="s">"Which bus goes to Cafe Lumo?"</i>
+</b></code></pre></div>
 <p><a href="run-your-model-in-ollama.html">Teach the model that you run in Ollama</a> shows what you see. This is every
 detail:</p>
 <ul>
@@ -153,17 +158,21 @@ it to Ollama then.</li>
 leaves Ollama alone.</li>
 </ul>
 <p>For a program that you want to change yourself write it alone:</p>
-<pre tabindex="0"><code>frugl new ollama:qwen3:0.6b --chat --lora 16 -o my-qwen/chat.frugl
-frugl plan my-qwen/chat.frugl</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new ollama:qwen3:0.6b <i class="o">--chat</i> <i class="o">--lora</i> 16 <i class="o">-o</i> my-qwen/chat.frugl
+</b><b><i class="k">frugl</i> plan my-qwen/chat.frugl
+</b></code></pre></div>
 <p><code>frugl plan</code> says how much memory the training takes before anything runs. Put your <code>train.jsonl</code> and
 <code>val.jsonl</code> into <code>my-qwen</code>, one conversation in each line:</p>
-<pre tabindex="0"><code>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "On its way!"}]}</code></pre>
+<div class="code"><div class="bar"><span>File</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="file"><code>{"messages": [{"role": "user", "content": "Where is my order?"}, {"role": "assistant", "content": "On its way!"}]}
+</code></pre></div>
 <p>Then train and talk to it. The last command writes the trained model for Ollama:</p>
-<pre tabindex="0"><code>frugl train my-qwen/chat.frugl --tokenizer my-qwen/tokenizer.json --save my-qwen/chat.ck
-frugl chat my-qwen/chat.frugl --load my-qwen/chat.ck --tokenizer my-qwen/tokenizer.json
-frugl export my-qwen/chat.frugl --load my-qwen/chat.ck --merge-lora --ollama --weights q8 -o my-qwen.gguf</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train my-qwen/chat.frugl <i class="o">--tokenizer</i> my-qwen/tokenizer.json <i class="o">--save</i> my-qwen/chat.ck
+</b><b><i class="k">frugl</i> chat my-qwen/chat.frugl <i class="o">--load</i> my-qwen/chat.ck <i class="o">--tokenizer</i> my-qwen/tokenizer.json
+</b><b><i class="k">frugl</i> export my-qwen/chat.frugl <i class="o">--load</i> my-qwen/chat.ck <i class="o">--merge-lora</i> <i class="o">--ollama</i> <i class="o">--weights</i> q8 <i class="o">-o</i> my-qwen.gguf
+</b></code></pre></div>
 <p>A GGUF file that you downloaded works the same way:</p>
-<pre tabindex="0"><code>frugl new Qwen3-0.6B-Q4_K_M.gguf --chat --lora 16 -o my-qwen/chat.frugl</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen3-0.6B-Q4_K_M.gguf <i class="o">--chat</i> <i class="o">--lora</i> 16 <i class="o">-o</i> my-qwen/chat.frugl
+</b></code></pre></div>
 <ul>
 <li><strong>Trained and compared with llama.cpp:</strong> qwen3:0.6b, qwen3.5:0.8b, qwen2.5:0.5b, llama3.2:1b,
 lfm3:1.7b and gemma3:270m from Ollama's library. Each learned for 50 steps and then llama.cpp
@@ -183,18 +192,21 @@ tokenizer, the chat template and a link to the file.</li>
 first step, the loss of Qwen3-0.6B in Q4_K_M is 3.0779 on a text for which llama.cpp gives 3.0860.</li>
 </ul>
 <p>To use less memory, give <code>--weights q4</code>. For your own mix, change the line <code>store</code> of the program.</p>
-<h3 id="compare-a-gguf-file-with-your-adapter">Compare a GGUF file with your adapter</h3>
+<h3 id="compare-a-gguf-file-with-your-adapter">Compare a GGUF file with your adapter <a class="at" href="#compare-a-gguf-file-with-your-adapter" aria-label="Link to this part"></a></h3>
 <p>Merged your adapter with another tool? See how much of it is in the GGUF file, tensor by tensor:</p>
-<pre tabindex="0"><code>frugl check my-model.gguf --like my-adapter</code></pre>
-<pre tabindex="0"><code>my-model.gguf: kept: all 168 matrices that the adapter changes have its update, with 100% of its strength</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> check my-model.gguf <i class="o">--like</i> my-adapter
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>my-model.gguf: kept: all 168 matrices that the adapter changes have its update, with 100% of its strength
+</code></pre></div>
 <p><code>my-adapter</code> is the folder with <code>adapter_model.safetensors</code> and <code>adapter_config.json</code>, as PEFT, Unsloth
 and frugl save it. Any tool can have made the GGUF file. frugl takes the base model that the config
 names. <code>--base</code> gives another one, as a folder or an id of Hugging Face.</p>
 <p>If something is missing, the answer is <code>partly lost</code> or <code>lost</code>, with the tensor and what to do. The
 command then ends with an error, so that a script stops before it uploads the file:</p>
-<pre tabindex="0"><code>my-model.gguf: partly lost
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>my-model.gguf: partly lost
 - `q_proj` in all 28 layers is that of the base model, without the training: see `blk.0.attn_q.weight`.
-  Merge again with a tool that knows `q_proj`, such as merge_and_unload() of PEFT, and convert again</code></pre>
+  Merge again with a tool that knows `q_proj`, such as merge_and_unload() of PEFT, and convert again
+</code></pre></div>
 <p>It finds:</p>
 <ul>
 <li>an update that was merged with the wrong scale and how strong it is in the file</li>
@@ -208,7 +220,8 @@ mean the same answers: rounding to 4 bits can change them, so try a few of your 
 compares the matrices that the adapter trained, the embedding, the output layer and the chat template.
 It does not run the model or look at the values of other matrices. It takes files in f32, f16, bf16, Q8_0 and the blocks of names such as Q2_K, Q4_K_M, Q6_K and
 IQ4_XS.</p>
-<h3 id="the-chat-format-and-the-settings">The chat format and the settings</h3>
+<a id="the-chat-format-and-the-settings"></a>
+<h3 id="the-chat-template-and-the-settings-in-the-modelfile">The chat template and the settings in the Modelfile <a class="at" href="#the-chat-template-and-the-settings-in-the-modelfile" aria-label="Link to this part"></a></h3>
 <p>The Modelfile has the chat format that <code>frugl chat</code> uses, the tokens that end a
 reply there and the same temperature, 0.2. <code>--modelfile FILE</code> writes it to
 another place, also with <code>--gguf</code>. <code>--system TEXT</code> adds a system message for
@@ -222,7 +235,7 @@ today's date.</p>
 context of 1024 tokens. The pirate chats are most of the prompts. In each reply
 that is missing here, two tokens are about as likely where it parts, so rounding
 decides:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Model</th><th>The same as frugl in llama.cpp</th><th>In Ollama 0.40.23</th></tr></thead>
 <tbody>
 <tr><td>SmolLM2-135M-Instruct</td><td>51 of 51</td><td>48 of 48</td></tr>
@@ -234,16 +247,18 @@ decides:</p>
 </tbody></table></div>
 <p><code>scripts/check-gguf.py</code> prints these numbers for the models that you name, here
 in the folders <code>smol</code> and <code>qwen3</code>:</p>
-<pre tabindex="0"><code>python3 scripts/check-gguf.py ollama smol qwen3</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> scripts/check-gguf.py ollama smol qwen3
+</b></code></pre></div>
 <p><code>--check</code> compares the file with llama.cpp for you. Put llama.cpp's
 <code>llama-server</code> on the PATH and add the flag to the export:</p>
-<pre tabindex="0"><code>frugl export smol/pirate.frugl --load pirate.ck --merge-lora --gguf -o pirate.gguf --check</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> export smol/pirate.frugl <i class="o">--load</i> pirate.ck <i class="o">--merge-lora</i> <i class="o">--gguf</i> <i class="o">-o</i> pirate.gguf <i class="o">--check</i>
+</b></code></pre></div>
 <p>frugl and llama.cpp then write the likeliest reply of up to 40 tokens to the
 same prompts. llama.cpp uses the chat template and the tokenizer in the file
 and its own settings. If all is well the export prints
 <code>51 of 51 replies match</code>. When two tokens are about as likely, rounding can pick
 the other one. The file is good then too and the export prints two lines, such as
-<code>50 of 51 replies match</code> and <code>1 more: where they part two tokens are about as
+<code>50 of 51 replies match</code> and <code class=long>1 more: where they part two tokens are about as
 likely, so rounding decides</code>. If a reply differs otherwise, the export ends
 with an error. It names the first token that differs and the likely cause: an
 extra start token, another chat template, other merges, a repetition penalty,
@@ -257,8 +272,9 @@ for 40 more tokens after them.</p>
 <p>Checked with build 13209 of llama.cpp on Linux. To run
 the check on models that you downloaded, or on SmolLM2 with five faults put
 into its file on purpose, use:</p>
-<pre tabindex="0"><code>python3 scripts/check-gguf.py replies smol qwen3
-python3 scripts/check-gguf.py faults smol</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> scripts/check-gguf.py replies smol qwen3
+</b><b><i class="k">python3</i> scripts/check-gguf.py faults smol
+</b></code></pre></div>
 <p>The second one ends with <code>found 5 of 5 faults</code>: an extra start token, a
 repetition penalty, a chat template without the system message, other RoPE
 scaling and two swapped merges.</p>
@@ -283,35 +299,38 @@ transformers load. When the file holds only the model's tensors under
 their Hugging Face names, as with <code>--merge-lora</code>, export copies
 <code>config.json</code>, the tokenizer files and the chat template from the folder
 of the program's <code>model ... from</code> file:</p>
-<pre tabindex="0"><code>frugl export smol/pirate.frugl --load pirate.ck --merge-lora -o pirate/model.safetensors
-echo "Where should I go on holiday?" | frugl chat pirate --temperature 0</code></pre>
-<pre tabindex="0"><code>merged `q_lora_a` and `q_lora_b` into `q_w`, scale 2, 30 updates
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> export smol/pirate.frugl <i class="o">--load</i> pirate.ck <i class="o">--merge-lora</i> <i class="o">-o</i> pirate/model.safetensors
+</b><b><i class="k">echo</i> <i class="s">"Where should I go on holiday?"</i> | frugl chat pirate <i class="o">--temperature</i> 0
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>merged `q_lora_a` and `q_lora_b` into `q_w`, scale 2, 30 updates
 ...
 wrote pirate/model.safetensors
 copied config.json, tokenizer.json and tokenizer_config.json from smol
-Arr, choose a port city or island, matey, where the sea be calmer.</code></pre>
+Arr, choose a port city or island, matey, where the sea be calmer.
+</code></pre></div>
 <p>That is the same reply as the program's with its checkpoint. Ollama
 0.40.21 on a Mac imports such a folder (<code>FROM ./pirate</code>) for its MLX
 runner. That runner does not read SmolLM2's tokenizer yet, so
-<code>ollama run pirate</code> stops with <code>unsupported pretokenizer "Digits"</code>. It
+<code>ollama run pirate</code> stops with <code class=long>unsupported pretokenizer "Digits"</code>. It
 does read Qwen3's.</p>
-<h2 id="take-your-own-model-to-pytorch">Take your own model to PyTorch</h2>
-<p>A model that you wrote yourself goes to PyTorch with one command, together
+<h2 id="take-your-own-model-to-pytorch">Take your own model to PyTorch <a class="at" href="#take-your-own-model-to-pytorch" aria-label="Link to this part"></a></h2>
+<p><code>frugl export --torch</code> takes a model that you wrote yourself to PyTorch, together
 with what it learned:</p>
-<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --save tiny.ck
-frugl export examples/tiny/tiny.frugl --load tiny.ck --torch tiny</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train examples/tiny/tiny.frugl <i class="o">--save</i> tiny.ck
+</b><b><i class="k">frugl</i> export examples/tiny/tiny.frugl <i class="o">--load</i> tiny.ck <i class="o">--torch</i> tiny
+</b></code></pre></div>
 <p><code>tiny/model.py</code> is your program in Python. Your functions, loops, names and
 comments are still there, the <code>model</code> block is an <code>nn.Module</code> and the shapes
 stand in comments. It needs only PyTorch, so you can read it, change it and go
 on training there. <code>tiny/model.safetensors</code> holds the params. In the folder
 <code>tiny</code>:</p>
-<pre tabindex="0"><code>import torch
-from safetensors.torch import load_file
-from model import GPT2
+<div class="code"><div class="bar"><span>Python</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="python"><code><i class="k">import</i> torch
+<i class="k">from</i> safetensors.torch <i class="k">import</i> load_file
+<i class="k">from</i> <i class="k">model</i> <i class="k">import</i> GPT2
 
-model = GPT2()
-model.load_state_dict(load_file("model.safetensors"))
-logits = model(torch.tensor([[1, 2, 3]]))</code></pre>
+<i class="k">model</i> = GPT2()
+<i class="k">model</i>.load_state_dict(load_file(<i class="s">"model.safetensors"</i>))
+logits = <i class="k">model</i>(torch.tensor([[<i class="o">1</i>, <i class="o">2</i>, <i class="o">3</i>]]))</code></pre></div>
 <p><code>model.loss(idx, tgt)</code> is the loss of the train block. For data in columns it
 takes the columns that the loss reads, such as <code>model.loss(x, y)</code>. Params that
 the program freezes have <code>requires_grad=False</code>.</p>
@@ -324,11 +343,15 @@ loss are the same as frugl's up to the rounding of f32.</p>
 <p>The tokens are those of your training data. In a model that learned from a
 <code>.txt</code> file each character is a token and its number is its place in
 <code>sorted(set(text))</code>, where <code>text</code> is all the text of the <code>data</code> clause.</p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="use-your-graphics-card.html"><span>Next guide</span><strong>Your graphics card</strong></a>
+<a href="connect-your-tools.html"><span>Guide before</span><strong>Open WebUI and LangChain</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="export.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/export.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

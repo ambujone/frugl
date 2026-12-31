@@ -19,64 +19,66 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train with a reward", "description": "Train an LLM with GRPO on your own computer. Your model writes replies, your test scores them and the model learns. The example takes minutes on a MacBook Air.", "url": "https://ambujone.github.io/frugl/reward.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM with a reward (GRPO)", "description": "Train an LLM with GRPO on your own computer. Your model writes replies, your test scores them and the model learns. The example takes minutes on a MacBook Air.", "url": "https://ambujone.github.io/frugl/reward.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/reward.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM with a reward (GRPO)", "item": "https://ambujone.github.io/frugl/reward.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="train-with-a-reward">Train with a reward</h1>
-<p>Your model writes replies, your test scores them and the model learns from the score.
-Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.</p>
-<h2 id="training-with-a-reward-grpo">Training with a reward (GRPO)</h2>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details open><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html" aria-current=page>Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#a-grpo-training-example">A GRPO training example</a></li>
+<li class=sub><a href="#train-the-agent-that-you-already-run">Train the agent that you already run</a></li>
+<li class=sub><a href="#why-does-the-reward-not-go-up">Why does the reward not go up?</a></li>
+<li class=sub><a href="#find-a-broken-reward-before-the-first-step">Find a broken reward before the first step</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="train-an-llm-with-a-reward-grpo">Train an LLM with a reward (GRPO)</h1>
+<a id="train-with-a-reward"></a>
+<p><strong>Your model writes replies, your test scores them and the model learns from the score.</strong> In this example
+SmolLM2-135M-Instruct learns to add. Before training it got none of 20 new sums right at temperature 0. After 50 steps on a
+4-core Linux server it got 18, 10 and 14 right with three seeds. You need Python 3.
+Run the commands in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>.
+Download the model and train it:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl</i> <i class="o">-fL</i> <i class="o">--retry</i> 5 <i class="o">--retry-all-errors</i> <i class="o">--fail-early</i> <i class="o">-C</i> - <i class="o">-o</i> <i class="s">"examples/grpo/#1"</i> \
+  <i class="s">"https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}"</i> &amp;&amp;
+frugl train examples/grpo/grpo.frugl <i class="o">--tokenizer</i> examples/grpo/tokenizer.json <i class="o">--save</i> sums.ck
+</b></code></pre></div>
+<p>The log shows the mean reward of each step. On that server the mean reward on the 20 new sums went from 0.0563 to
+0.7625 with seed 0.</p>
+<a id="training-with-a-reward-grpo"></a>
+<h2 id="a-grpo-training-example">A GRPO training example <a class="at" href="#a-grpo-training-example" aria-label="Link to this part"></a></h2>
 <picture>
-  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-grpo-phone.svg">
-  <img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-grpo.svg" width="830" alt="A terminal: frugl new --grpo --lora 16 writes a GRPO training program for SmolLM2-135M-Instruct, with a reward line that runs python3 reward.py. A small diff sets 50 steps and an evaluation on the 20 test prompts every 25. Training, sped up 60x, prints the mean reward of each step, and the mean reward on the test prompts goes from 0.0563 before training to 0.1812 after 25 steps and 0.4688 after 50. Asked 'What is 41 + 56?', the downloaded model writes 41 + 56 = 97 and keeps going to 97 + 56 = 143. The trained model answers '41 + 56 = 97.'">
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-grpo-phone.svg" width="422" height="702">
+  <img src="https://raw.githubusercontent.com/ambujone/frugl/main/assets/frugl-grpo.svg" alt="A terminal: frugl new --grpo --lora 16 writes a GRPO training program for SmolLM2-135M-Instruct, with a reward line that runs python3 reward.py. A small diff sets 50 steps and an evaluation on the 20 test prompts every 25. Training, sped up 60x, prints the mean reward of each step, and the mean reward on the test prompts goes from 0.0563 before training to 0.1812 after 25 steps and 0.4688 after 50. Asked 'What is 41 + 56?', the downloaded model writes 41 + 56 = 97 and keeps going to 97 + 56 = 143. The trained model answers '41 + 56 = 97.'" width="906" height="512">
 </picture>
 <p><em>The example below at a learning rate of 1e-3, recorded with frugl 0.5.6. It takes about 6 minutes on a fanless MacBook Air after the download. Training is sped up 60x and the waits for compiling are cut short. The question was picked from the 10 test prompts that the trained model answers right at temperature 0. Before training it answered none of the 20 right.</em></p>
-<p>GRPO trains a model on scores instead of example answers. For each
+<p>With GRPO frugl trains a model on scores instead of example answers. For each
 prompt, frugl draws a group of replies with the weights being trained, a
 command you write scores them, and the step pushes up the replies that
 scored above their group and pushes down the others. The scores can come
@@ -84,12 +86,14 @@ from any program, such as a test suite, a compiler or an exact answer.</p>
 <p><a href="https://github.com/ambujone/frugl/blob/main/examples/grpo/grpo.frugl">examples/grpo</a> teaches SmolLM2-135M-Instruct
 to add two-digit numbers. Each line of its <code>train.jsonl</code> (200 lines) and
 <code>val.jsonl</code> (20 more) asks for a sum and holds the answer:</p>
-<pre tabindex="0"><code>{"prompt": "What is 27 + 82?", "answer": 109}</code></pre>
+<div class="code"><div class="bar"><span>File</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="file"><code>{"prompt": "What is 27 + 82?", "answer": 109}
+</code></pre></div>
 <p><a href="https://github.com/ambujone/frugl/blob/main/examples/grpo/reward.py">reward.py</a>, which needs Python 3, scores a
 reply 1 if its last number is the answer and 0 if not. frugl starts it
 once, in the program's directory, and sends it one JSON line for each
 group of replies, with the prompt's line as <code>task</code>:</p>
-<pre tabindex="0"><code>{"task": {"prompt": "What is 27 + 82?", "answer": 109}, "replies": ["27 + 82 = 109.", ...]}</code></pre>
+<div class="code"><div class="bar"><span>File</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="file"><code>{"task": {"prompt": "What is 27 + 82?", "answer": 109}, "replies": ["27 + 82 = 109.", ...]}
+</code></pre></div>
 <p>It answers with one line, <code>{"rewards": [1.0, ...]}</code>, a number for each
 reply. If the command fails, writes something else or takes more than 300
 seconds, training stops with its error and the end of its stderr. A run
@@ -97,10 +101,10 @@ with <code>--save</code> keeps the steps before that, and the error gives the co
 that goes on from there.</p>
 <p>The program is the one <code>frugl new --grpo --lora 16</code> writes for the model,
 with 50 steps. <code>--grpo</code> writes these lines:</p>
-<pre tabindex="0"><code>  loss      sum(cross_entropy(forward(model, batch.idx), batch.tgt) * batch.adv) / sum(batch.mask);
-  reward    "python3 reward.py";
-  sample    group B, tokens T / 2, temperature 1.0;
-  accumulate 4;</code></pre>
+<div class="code"><div class="bar"><span>Program</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="program"><code>  <i class="k">loss</i>      sum(cross_entropy(forward(<i class="k">model</i>, <i class="k">batch</i>.idx), <i class="k">batch</i>.tgt) * <i class="k">batch</i>.adv) / sum(<i class="k">batch</i>.mask);
+  reward    <i class="s">"python3 reward.py"</i>;
+  sample    group B, tokens T / <i class="o">2</i>, temperature <i class="o">1.0</i>;
+  accumulate <i class="o">4</i>;</code></pre></div>
 <p>Each step draws a group of B = 8 replies to each of 4 prompts, up to 64
 tokens long, all at once in the memory of the training step. The model reads
 each prompt once for its 8 replies. In a tight budget it draws fewer at once,
@@ -119,31 +123,30 @@ mean reward of a group of replies to each prompt of <code>val.jsonl</code>.</p>
 <p>Every token of a reply weighs the same in a step, as in TRL's <code>GRPOTrainer</code>
 with its default loss. From the same weights and replies, 50 steps of a small
 Qwen3 end within 1e-4 of TRL's weights.</p>
-<p>Download the model's files to <code>examples/grpo</code> and train:</p>
-<pre tabindex="0"><code>curl -fL --retry 5 --retry-all-errors --fail-early -C - -o "examples/grpo/#1" \
-  "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/main/{model.safetensors,tokenizer.json,tokenizer_config.json}" &amp;&amp;
-frugl train examples/grpo/grpo.frugl --tokenizer examples/grpo/tokenizer.json --save sums.ck</code></pre>
+<p>The commands <a href="#train-with-a-reward">at the top</a> download the model's files to <code>examples/grpo</code> and train.</p>
 <p>The replies come from the weights that train, in the memory that the step works
 in, so there is one copy of the weights and here the replies need no memory of
-their own. <code>frugl plan examples/grpo/grpo.frugl --budget 500MiB</code> says before the
+their own. <code class=long>frugl plan examples/grpo/grpo.frugl --budget 500MiB</code> says before the
 run whether all of it fits in 500 MiB. As replies end, the run computes only the
 ones that go on. Before the first step the run also says how it trains short
 replies faster:</p>
-<pre tabindex="0"><code>a step reads the replies padded to 64, 72, 88, 104 or 128 tokens</code></pre>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>a step reads the replies padded to 64, 72, 88, 104 or 128 tokens
+</code></pre></div>
 <p>Each line of the log shows the step's mean reward, the groups that tied and
 the mean length of a reply. On a 4-core Linux server with <code>--threads 2</code>:</p>
-<pre tabindex="0"><code>step  loss     reward
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>step  loss     reward
    0          val reward 0.0563
    1  -0.2880  0.1875  0 of 4 groups tied, 52.9 tokens a reply
   25  0.0203  0.3438  1 of 4 groups tied, 12.3 tokens a reply  val reward 0.5437
-  50  -0.0496  0.7188  1 of 4 groups tied, 12.0 tokens a reply  val reward 0.7625</code></pre>
+  50  -0.0496  0.7188  1 of 4 groups tied, 12.0 tokens a reply  val reward 0.7625
+</code></pre></div>
 <p>At the end a line has the seconds that the steps trained, and the next one those
 that they wrote replies and scored them, so you see what to make shorter.</p>
 <p>Every seed and every computer soon draws other replies, so your rewards will
 differ. Train a few seeds with <code>--seed</code> and keep the model with the best val
 reward. Three seeds on that server gave these mean rewards on <code>val.jsonl</code>, and
 these right answers to its 20 prompts at temperature 0:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th></th><th>before</th><th>25 steps</th><th>50 steps</th><th>right at temperature 0</th></tr></thead>
 <tbody>
 <tr><td><code>--seed 0</code>, the default</td><td>0.056</td><td>0.544</td><td>0.763</td><td>18 of 20</td></tr>
@@ -164,19 +167,21 @@ the step the first time. The process peaked at a 2.79 GB memory footprint.</p>
 <p>Before training, the model answered none of the 20 prompts right at
 temperature 0. Much of the gain is the form of the answer: before training
 it often found the sum and kept writing, so its last number was another one:</p>
-<pre tabindex="0"><code>&gt; What is 98 + 70?
-To add 98 and 70, we need to follow the order of operations, which is: First, we perform the addition: 98 + 70 = 168. ...</code></pre>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>&gt; What is 98 + 70?
+To add 98 and 70, we need to follow the order of operations, which is: First, we perform the addition: 98 + 70 = 168. ...
+</code></pre></div>
 <p>After 50 steps with seed 0 it answers in one line, right or wrong:</p>
-<pre tabindex="0"><code>&gt; What is 42 + 37?
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>&gt; What is 42 + 37?
 42 + 37 is 89
 &gt; What is 98 + 70?
-98 + 70 is 168</code></pre>
-<p>For a task of your own, <code>frugl new MODEL --grpo --lora 16 -o my.frugl</code> writes
+98 + 70 is 168
+</code></pre></div>
+<p>For a task of your own, <code class=long>frugl new MODEL --grpo --lora 16 -o my.frugl</code> writes
 the program. Without <code>--lora</code> it trains every weight. Write prompts to
 <code>train.jsonl</code> and <code>val.jsonl</code> in the format of
 <a href="chat.html#many-replies-to-a-file-of-prompts"><code>frugl sample --prompts</code></a>, with whatever
 your reward command needs on each line, and the command itself. <code>--batch</code> sets
-the group size, 8 by default. <code>frugl fit MODEL --task grpo --context 128</code> says
+the group size, 8 by default. <code class=long>frugl fit MODEL --task grpo --context 128</code> says
 whether a step and its replies fit in memory at the T of 128 tokens that
 <code>frugl new</code> writes. A task where the model never gets a reward right, or always
 does, ties every group and teaches nothing, so check the base model first with
@@ -184,15 +189,17 @@ does, ties every group and teaches nothing, so check the base model first with
 tokenizer.json of an instruct model: the run writes its prompts and reads the replies it draws
 with it, and the chat template in the tokenizer_config.json beside it turns
 each prompt into the tokens the model expects.</p>
-<h3 id="train-the-agent-that-you-already-run">Train the agent that you already run</h3>
+<h3 id="train-the-agent-that-you-already-run">Train the agent that you already run <a class="at" href="#train-the-agent-that-you-already-run" aria-label="Link to this part"></a></h3>
 <p>You can train the model behind your agent on the agent's own runs. One that looks up
 answers in a database got 61 of 173 new questions right before and 118 after, on average
 over three seeds. Its code was not changed. Try it:</p>
-<pre tabindex="0"><code>git clone https://github.com/ambujone/frugl
-frugl/examples/agent/run.sh</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">git</i> clone https://github.com/ambujone/frugl
+</b><b><i class="k">frugl/examples/agent/run.sh</i>
+</b></code></pre></div>
 <p>An <code>agent</code> line next to <code>reward</code> names the command that starts your agent:</p>
-<pre tabindex="0"><code>  reward    "python3 reward.py";
-  agent     "python3 agent.py";</code></pre>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>  reward    "python3 reward.py";
+  agent     "python3 agent.py";
+</code></pre></div>
 <p>frugl runs it on each prompt and answers its requests with the weights that it
 trains. Your agent reads the prompt on stdin, prints its answer and finds its model in
 <code>OPENAI_BASE_URL</code>. It has to use the chat completions API and not the Responses API.
@@ -201,8 +208,10 @@ what the agent printed at the end and the step learns from everything that the
 model wrote on the way. <a href="https://github.com/ambujone/frugl/blob/main/examples/agent/README.md">examples/agent</a> has the
 program and the results. <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#the-train-block">The language reference</a>
 describes the line.</p>
-<h3 id="what-a-grpo-run-tells-you">What a GRPO run tells you</h3>
-<p>When the run ends it reads its own numbers back to you.</p>
+<a id="what-a-grpo-run-tells-you"></a>
+<h3 id="why-does-the-reward-not-go-up">Why does the reward not go up? <a class="at" href="#why-does-the-reward-not-go-up" aria-label="Link to this part"></a></h3>
+<p>At the end of a GRPO run frugl says if every group of replies tied, if almost
+no reply scored or if the last evaluation came in below the highest of the run.</p>
 <p>A run whose every group tied says so in one line, with the reward the
 groups tied at. Three runs end that way and the line names them: a reward
 that gives the replies to one prompt the same number, a model that
@@ -214,7 +223,7 @@ instead. It reads the rewards the groups agreed on rather than the mean
 reward of the step, which two groups tied at 1 and at 0 leave at 0.5, a
 reward no reply got.</p>
 <p>To tell the first two apart the line points at
-<a href="chat.html#many-replies-to-a-file-of-prompts"><code>frugl sample MODEL --prompts FILE</code></a>.
+<a href="chat.html#many-replies-to-a-file-of-prompts"><code class=long>frugl sample MODEL --prompts FILE</code></a>.
 Give it the checkpoint the run saved, the same <code>--tokenizer</code>, the prompts
 file of the run and <code>--samples N</code>, and it draws <code>N</code> replies to each prompt,
 one a line. First score a reply you know is right beside one you know is
@@ -236,7 +245,7 @@ spread of the rewards the run saw, so the line means the same whether
 your reward is scored out of 1 or out of 100. More than two replies'
 worth earns the line: of 16 replies, three that change what they score
 are a fall, and an evaluation of 160 replies follows ten times finer.</p>
-<h3 id="find-a-broken-reward-before-the-first-step">Find a broken reward before the first step</h3>
+<h3 id="find-a-broken-reward-before-the-first-step">Find a broken reward before the first step <a class="at" href="#find-a-broken-reward-before-the-first-step" aria-label="Link to this part"></a></h3>
 <p><code>frugl train</code> tells you before the first step that your reward is broken. With at
 most 16 replies it finds all 15 broken rewards of
 <a href="https://github.com/ambujone/frugl/blob/main/crates/frugl-train/tests/rewards.py">its test</a>, which are written after
@@ -244,11 +253,13 @@ tutorials and bug reports: 13 get a warning and 2, which pay for no reply, a
 note. None of the 33 good ones there gets a warning. No warning does not prove
 that a reward is right. Try it on a reward that looks for the answer anywhere in
 the reply, with the model from above:</p>
-<pre tabindex="0"><code>curl -fL -o examples/grpo/rewards.py https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/rewards.py &amp;&amp;
-sed 's|python3 reward.py|python3 rewards.py gold_in_reply|' examples/grpo/grpo.frugl &gt; examples/grpo/broken.frugl &amp;&amp;
-frugl train examples/grpo/broken.frugl --tokenizer examples/grpo/tokenizer.json</code></pre>
-<pre tabindex="0"><code>checking the reward for up to 12 s with at most 16 replies: an empty one, a wrong one and the right answer
-warning: examples/grpo/train.jsonl:101: the constant reply "83, 152, 83" scores 1, no less than the right answer "152", though it holds the answer to line 11. Compare the reply's one final answer with the right one</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">curl</i> <i class="o">-fL</i> <i class="o">-o</i> examples/grpo/rewards.py https://raw.githubusercontent.com/ambujone/frugl/main/crates/frugl-train/tests/rewards.py &amp;&amp;
+sed <i class="s">'s|python3 reward.py|python3 rewards.py gold_in_reply|'</i> examples/grpo/grpo.frugl &gt; examples/grpo/broken.frugl &amp;&amp;
+frugl train examples/grpo/broken.frugl <i class="o">--tokenizer</i> examples/grpo/tokenizer.json
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>checking the reward for up to 12 s with at most 16 replies: an empty one, a wrong one and the right answer
+warning: examples/grpo/train.jsonl:101: the constant reply "83, 152, 83" scores 1, no less than the right answer "152", though it holds the answer to line 11. Compare the reply's one final answer with the right one
+</code></pre></div>
 <p>Every GRPO run does this, with nothing to switch on. A second copy of your
 command scores at most 16 replies in at most 12 seconds: an empty one, a word
 said 20 and 200 times, text that is no number, the right answer in the usual
@@ -259,7 +270,7 @@ frugl starts up to five more copies to find the reply that it fails on, within
 the same 16 replies. The right answer is the line's <code>answer</code>, <code>solution</code>,
 <code>ground_truth</code> or <code>label</code>. The warning names the prompt's line, the reply and
 what to change:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>The warning says</th><th>Look for</th></tr></thead>
 <tbody>
 <tr><td>an empty reply scores no less than the right answer</td><td><code>reply in answer</code>, which is true for <code>""</code></td></tr>
@@ -280,11 +291,15 @@ note and be fine.</p>
 first ones that your model writes. Later in the run it warns when the mean
 reward rises because one reply, or an empty one, wins for prompts that have
 different answers.</p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="preferences.html"><span>Next guide</span><strong>Preferences (DPO)</strong></a>
+<a href="lora.html"><span>Guide before</span><strong>LoRA and QLoRA</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="reward.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/reward.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

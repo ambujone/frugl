@@ -19,61 +19,61 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "See if your model learned", "description": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.", "url": "https://ambujone.github.io/frugl/did-it-learn.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Test your fine-tuned LLM on questions it never saw", "description": "Test your fine-tuned LLM on questions that it never saw. One command counts the right answers, compares with the model before training and lists the mistakes.", "url": "https://ambujone.github.io/frugl/did-it-learn.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/did-it-learn.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Test your fine-tuned LLM on questions it never saw", "item": "https://ambujone.github.io/frugl/did-it-learn.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="see-if-your-model-learned">See if your model learned</h1>
-<p>You count the right answers of your model on questions that it never saw.</p>
-<h2 id="did-it-learn">Did it learn?</h2>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details open><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html" aria-current=page>Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#did-it-learn">Did it learn?</a></li>
+<li class=sub><a href="#how-many-texts-can-it-answer-alone">How many texts can it answer alone?</a></li>
+<li><a href="#multiple-choice-benchmarks">Multiple-choice benchmarks</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="test-your-fine-tuned-llm-on-questions-it-never-saw">Test your fine-tuned LLM on questions it never saw</h1>
+<a id="see-if-your-model-learned"></a>
+<p><strong><code>frugl score</code> counts the right answers of your model on questions that it never saw.</strong> SmolLM2-135M-Instruct
+got 49 of 54 right in one run after it learned from 200 requests to a home assistant:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score job.frugl <i class="o">--load</i> learned.safetensors
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>49 of 54 right
+always "play": 8 of 54
+before training: 0 of 54. It had not learned your answers yet.
+</code></pre></div>
+<p><a href="#did-it-learn">The whole output</a> also lists the mistakes.</p>
+<h2 id="did-it-learn">Did it learn? <a class="at" href="#did-it-learn" aria-label="Link to this part"></a></h2>
 <p><code>frugl score</code> asks the trained model the questions of <code>val.jsonl</code>, which it
 did not train on, and counts its right answers:</p>
-<pre tabindex="0"><code>frugl score job.frugl --load learned.safetensors</code></pre>
-<pre tabindex="0"><code>49 of 54 right
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score job.frugl <i class="o">--load</i> learned.safetensors
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>49 of 54 right
 always "play": 8 of 54
 before training: 0 of 54. It had not learned your answers yet.
 Most frequent mistakes, as right answer -&gt; given answer:
@@ -84,7 +84,8 @@ Most frequent mistakes, as right answer -&gt; given answer:
   play -&gt; home: 1
 It learned: 41 more right than always answering "play" and 49 more right than the model before training.
 It is still wrong on 5 of 54.
-Of new ones like these expect 79% to 97% to be right.</code></pre>
+Of new ones like these expect 79% to 97% to be right.
+</code></pre></div>
 <p>That is SmolLM2-135M-Instruct after 200 steps with <code>--lora 16</code> on 200 of the
 <a href="https://github.com/ambujone/frugl/tree/main/examples/requests">254 requests</a> to a home assistant. The other 54 were its
 test. It is one run with one seed.</p>
@@ -107,9 +108,9 @@ them. A question that is too long for the model counts as wrong and is named
 with its line.</li>
 <li>Questions that are nearly the same as one in the training file get a count without
 them too. Such a pair shares 7 of 10 of its words and has the same answer.</li>
-<li><code>It is much worse on "refund" (0 of 7 right)</code> names a label that the model gets wrong
+<li><code class=long>It is much worse on "refund" (0 of 7 right)</code> names a label that the model gets wrong
 far more often than the others.</li>
-<li><code>The test has too few rows of 2 labels</code> names the labels with fewer than 5 questions. Add
+<li><code class=long>The test has too few rows of 2 labels</code> names the labels with fewer than 5 questions. Add
 rows with them to your file and train again or give frugl a larger test with <code>--test FILE</code>.</li>
 <li>If most right answers are sentences you see the first five to read, as the same
 answer in other words counts as wrong.</li>
@@ -124,13 +125,15 @@ answer in each row. Answers that a column <code>accepted</code> refuses are left
 file: how many answers are right and how sure that is, next to the way you work today, what the
 model can do alone and what goes to a person, every wrong answer, the time, the memory and what a
 million cases cost at your prices. It loads nothing and sends nothing.</p>
-<pre tabindex="0"><code>frugl score job.frugl --load learned.safetensors --page report.html --other today.csv</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score job.frugl <i class="o">--load</i> learned.safetensors <i class="o">--page</i> report.html <i class="o">--other</i> today.csv
+</b></code></pre></div>
 <p><code>--other</code> takes the answers of the tool that you use now, a file like that of <code>--test</code>.
 <a href="https://github.com/ambujone/frugl/tree/main/examples/score-page">Make the page for tickets, orders and invoices</a>.</p>
-<h3 id="how-many-texts-can-it-answer-alone">How many texts can it answer alone?</h3>
+<h3 id="how-many-texts-can-it-answer-alone">How many texts can it answer alone? <a class="at" href="#how-many-texts-can-it-answer-alone" aria-label="Link to this part"></a></h3>
 <p><code>frugl score --wrong 5</code> tells you how many of 100 texts your model can sort without a person if at
 most 5 of 100 of those answers may be wrong. It works for a model that sorts texts into labels:</p>
-<pre tabindex="0"><code>frugl score mail --wrong 5</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score mail <i class="o">--wrong</i> 5
+</b></code></pre></div>
 <ul>
 <li>The model gives each label a probability and picks the likeliest. How sure it is of that label is
 its share of the probability of all labels.</li>
@@ -161,8 +164,9 @@ them, put those around each new text too. frugl stops and names them if one is m
 <p><strong>A model that makes up values is caught in one line.</strong> In a test with planted faults on
 two public data sets frugl named it in 20 of 20 runs and raised no false alarm in 20 clean
 ones. Score a model that you made with <code>--job fields</code>:</p>
-<pre tabindex="0"><code>frugl score tables</code></pre>
-<pre tabindex="0"><code>50 of 69 right
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score tables
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>50 of 69 right
 before training: 0 of 69. It had not learned your answers yet.
 1 test question is nearly the same as one in tables/train.jsonl (line 38 of tables/val.jsonl). On the 68 new ones it has 49 right.
 Each field on its own:
@@ -171,18 +175,19 @@ Each field on its own:
   city: 63 of 69 right, always "": 46
   cuisine: 64 of 69 right, always "": 63
   time: 66 of 69 right, always "": 45
-Fields with no value: 203 of 209 left empty. With a value: 121 of 136 right</code></pre>
+Fields with no value: 203 of 209 left empty. With a value: 121 of 136 right
+</code></pre></div>
 <p>That is most of what it prints for SmolLM2-135M-Instruct after 150 steps on 629 requests for
 a table from the <a href="https://github.com/sonos/nlu-benchmark">SNIPS data</a> (CC0). <code>Fields with no
 value</code> counts how often the model leaves a field empty when the text does not have it. If it
-fills in far too many, the line ends in <code>It fills in fields that should be empty</code>.</p>
+fills in far too many, the line ends in <code class=long>It fills in fields that should be empty</code>.</p>
 <p>A tiny model that learned from <a href="https://github.com/ambujone/frugl/blob/main/docs/from-questions-to-chat.md"><code>lines</code></a> is scored
 the same way with a <code>.txt</code> file. If its program keeps no lines back it is asked the
 lines it trained on. That shows if it learned its file and says nothing on other
 questions. A program that learned running text with <code>tokens</code> has no right answers.
 For that <code>frugl score</code> prints the loss on its <code>val</code> text next to the loss of a
 table that guesses each letter from the one before it.</p>
-<h2 id="multiple-choice-benchmarks">Multiple-choice benchmarks</h2>
+<h2 id="multiple-choice-benchmarks">Multiple-choice benchmarks <a class="at" href="#multiple-choice-benchmarks" aria-label="Link to this part"></a></h2>
 <p><code>frugl score --choices</code> scores a model on multiple-choice questions the way
 <a href="https://github.com/EleutherAI/lm-evaluation-harness">lm-evaluation-harness</a>
 scores HellaSwag, ARC, PIQA and MMLU. The model reads the question, then
@@ -190,14 +195,17 @@ each choice after a space. A choice scores the sum of the log probabilities of
 its tokens, and the model picks the choice with the highest sum. It takes a
 Hugging Face model's id or directory, a base model as well as an instruct
 one:</p>
-<pre tabindex="0"><code>frugl score HuggingFaceTB/SmolLM2-135M --choices arc_easy.jsonl</code></pre>
-<pre tabindex="0"><code>arc_easy.jsonl: 2376 questions
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score HuggingFaceTB/SmolLM2-135M <i class="o">--choices</i> arc_easy.jsonl
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>arc_easy.jsonl: 2376 questions
 acc       0.6444 ± 0.0098  (1531 of 2376 right)
 acc_norm  0.5859 ± 0.0101  (1392 of 2376 right)
-chance    0.2502  (a random choice)</code></pre>
+chance    0.2502  (a random choice)
+</code></pre></div>
 <p>Each line of the file is one question with its choices and the index of the
 right one, from 0:</p>
-<pre tabindex="0"><code>{"question": "Question: Which gas do plants take in?\nAnswer:", "choices": ["Oxygen", "Carbon dioxide", "Helium"], "answer": 1}</code></pre>
+<div class="code"><div class="bar"><span>File</span><button type="button" class="copy">Copy</button></div><pre tabindex="0" class="file"><code>{"question": "Question: Which gas do plants take in?\nAnswer:", "choices": ["Oxygen", "Carbon dioxide", "Helium"], "answer": 1}
+</code></pre></div>
 <ul>
 <li><code>acc</code> counts the questions whose right choice has the highest sum.
 <code>acc_norm</code> divides each sum by the number of characters of its choice
@@ -213,7 +221,7 @@ training on the same questions.</li>
 <p>frugl gives the numbers of lm-evaluation-harness 0.4.13 on the same model,
 with the same pick on every question. Each choice's log probability is
 within 0.003 of the harness's:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Model</th><th>Task</th><th>Questions</th><th>acc, frugl</th><th>acc, harness</th><th>acc_norm, frugl</th><th>acc_norm, harness</th></tr></thead>
 <tbody>
 <tr><td>SmolLM2-135M</td><td>PIQA</td><td>all 1838</td><td>0.6844</td><td>0.6844</td><td>0.6850</td><td>0.6850</td></tr>
@@ -227,7 +235,7 @@ within 0.003 of the harness's:</p>
 tokenizer splits text as the model's <code>tokenizer.json</code> does, as frugl does.</p>
 <p>The files come from the harness's own prompts with this short Python
 script. Write <code>piqa</code> or <code>hellaswag</code> in place of <code>arc_easy</code> for the others:</p>
-<pre tabindex="0"><code>from lm_eval.tasks import TaskManager, get_task_dict
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>from lm_eval.tasks import TaskManager, get_task_dict
 import json
 task = get_task_dict(["arc_easy"], TaskManager())["arc_easy"]
 with open("arc_easy.jsonl", "w") as f:
@@ -236,12 +244,17 @@ with open("arc_easy.jsonl", "w") as f:
         answer = task.doc_to_target(doc)
         if isinstance(answer, str):
             answer = choices.index(answer)
-        f.write(json.dumps({"question": task.doc_to_text(doc), "choices": choices, "answer": int(answer)}) + "\n")</code></pre>
-</main>
+        f.write(json.dumps({"question": task.doc_to_text(doc), "choices": choices, "answer": int(answer)}) + "\n")
+</code></pre></div>
+<nav class="ends" aria-label="Other guides">
+<a href="lora.html"><span>Next guide</span><strong>LoRA and QLoRA</strong></a>
+<a href="see-what-it-learns.html"><span>Guide before</span><strong>See what it will learn</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="did-it-learn.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/did-it-learn.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

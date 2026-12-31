@@ -4,14 +4,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>How to train an LLM in less memory | frugl</title>
+<title>How frugl plans the memory to train an LLM | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/how-the-planner-works.html">
 <link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/how-the-planner-works.md">
 <meta name="description" content="GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/how-the-planner-works.html">
-<meta property="og:title" content="How to train an LLM in less memory">
+<meta property="og:title" content="How frugl plans the memory to train an LLM">
 <meta property="og:description" content="GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
 <meta property="og:image:width" content="1200">
@@ -19,61 +19,57 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "How the planner works", "description": "GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.", "url": "https://ambujone.github.io/frugl/how-the-planner-works.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "How frugl plans the memory to train an LLM", "description": "GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB. See how buffers share memory, which values are computed twice and which are stored in fewer bits.", "url": "https://ambujone.github.io/frugl/how-the-planner-works.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/how-the-planner-works.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "How frugl plans the memory to train an LLM", "item": "https://ambujone.github.io/frugl/how-the-planner-works.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="how-the-planner-works">How the planner works</h1>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details open><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html" aria-current=page>How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#packing-buffers">Packing buffers</a></li>
+<li><a href="#logits-in-pieces">Logits in pieces</a></li>
+<li><a href="#recomputation-also-called-activation-checkpointing">Recomputation, also called activation checkpointing</a></li>
+<li><a href="#lower-precision-activations">Lower-precision activations</a></li>
+<li><a href="#int8-optimizer-state">int8 optimizer state</a></li>
+<li><a href="#prior-art">Prior art</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="how-frugl-plans-the-memory-to-train-an-llm">How frugl plans the memory to train an LLM</h1>
+<a id="how-the-planner-works"></a>
 <p><strong>GPT-2 at batch 16x256 goes from 6.28 GiB down to 1.21 GiB.</strong> The planner packs the buffers, cuts large ones into pieces,
-computes some values twice and stores others in fewer bits. You need nothing here to use it: a budget is enough. See what it
-does to a program:</p>
-<pre tabindex="0"><code>frugl plan examples/gpt2-124m/gpt2.frugl --budget 1.75GiB</code></pre>
+computes some values twice and stores others in fewer bits. You need nothing here to use it: a budget is enough. For fewer bits
+you also add an <code>allow</code> line. See what it does to a program in the folder that
+<a href="install.html#get-the-examples">holds <code>examples</code></a>:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> plan examples/gpt2-124m/gpt2.frugl <i class="o">--budget</i> 1.75GiB
+</b></code></pre></div>
 <p><a href="memory-planning.html">Plan the memory before you train</a> shows how to read that and how to set a budget.</p>
-<h2 id="packing-buffers">Packing buffers</h2>
+<h2 id="packing-buffers">Packing buffers <a class="at" href="#packing-buffers" aria-label="Link to this part"></a></h2>
 <p><code>frugl-plan</code> runs each optimizer update as soon as its gradient is complete, so gradients do not wait for the end of the
 backward pass. It finds when each transient buffer is live in the kernel order. Then it packs the buffers into one arena (a
 single block of memory that holds every buffer) with greedy-by-size best fit. So buffers that are never live at the same time
@@ -89,7 +85,7 @@ them is done with. So a buffer of at most 64 KiB keeps its memory there for 8 mo
 KiB and lets more of the small kernels of a model that decodes one token at a time run side by side.</li>
 <li><strong>On CUDA</strong> one GEMM can compute the gradients of several LoRA matrices. Their updates then run after it.</li>
 </ul>
-<h2 id="logits-in-pieces">Logits in pieces</h2>
+<h2 id="logits-in-pieces">Logits in pieces <a class="at" href="#logits-in-pieces" aria-label="Link to this part"></a></h2>
 <p>The logits of a language model hold batch x tokens x vocabulary numbers. With Qwen3's 151,936 tokens and a batch of 4x512 that is
 1.16 GiB, often the largest buffer of the step.</p>
 <p>If the step does not fit, the planner cuts the rows of tokens into up to 16 pieces of 128 rows or more. For each piece the step
@@ -107,8 +103,9 @@ do not fit there whole. <code>frugl plan</code> and <code>frugl train</code> cou
 replies of GRPO. If one of them takes more than the step, <code>plan</code> prints what the run takes in all. A run keeps to its budget: it
 draws fewer replies at once, which takes longer, and leaves out the text at the end unless <code>--sample</code> asks for it. <code>frugl sample</code>
 writes text with the saved model.</p>
-<h2 id="recomputation">Recomputation</h2>
-<p>Which values the backward pass recomputes is a minimum cut between the forward and the backward pass. That is the cheapest set of
+<a id="recomputation"></a>
+<h2 id="recomputation-also-called-activation-checkpointing">Recomputation, also called activation checkpointing <a class="at" href="#recomputation-also-called-activation-checkpointing" aria-label="Link to this part"></a></h2>
+<p>frugl saves memory when it computes values of the forward pass again in the backward pass. Which values it recomputes is a minimum cut between the forward and the backward pass. That is the cheapest set of
 values to keep, by bytes, from which the backward pass can recompute everything else with the ops it may repeat. The search tries
 plans in order of extra work. Tests check that the recomputed step gives bit-identical losses and params on the tiny and
 Shakespeare models, in the interpreter and in C with either GEMM.</p>
@@ -131,11 +128,11 @@ heads that divide into such parts, no dropout on the scores and a step that take
 the recomputed scores of a layer.</p>
 <p><strong>Scores twice.</strong> On an NVIDIA GPU a layer that is recomputed whole can compute large scores twice: once for its output and once
 for its own backward pass. If the heads divide into parts, both run in parts, so the layer never holds all of its scores or of
-their gradient. <code>frugl plan</code> says <code>attention scores twice in layers 0-34</code> where it does that.</p>
+their gradient. <code>frugl plan</code> says <code class=long>attention scores twice in layers 0-34</code> where it does that.</p>
 <p><strong>Short stretches.</strong> The planner keeps the few values that are alive between two stretches and finds the places to cut where they
 take the fewest bytes. So the backward pass holds the values of one sublayer at once, however many a layer has. This also works for
 a model without a loop over its layers. A LoRA step of <a href="run-gemma-llama-and-more.html#dory-20">Dory 2.0</a> (created 2026-12-20), whose
-layers have up to 24 sublayers each, so plans 8,192 tokens in 12.94 GiB on the GPU with q4 weights. <code>frugl plan</code> says <code>every op a
+layers have up to 24 sublayers each, so plans 8,192 tokens in 12.94 GiB on the GPU with q4 weights. <code>frugl plan</code> says <code class=long>every op a
 short stretch at a time in layers 0-3</code> where it does that.</p>
 <p><strong>With the logits in pieces.</strong> If the logits are large, it tries all of this with the logits in <a href="#logits-in-pieces">pieces</a> too. The
 planner counts the pieces as extra work when it orders its plans: half the work of the head with pieces of 128 rows and less with
@@ -148,8 +145,8 @@ chain of arithmetic ops is recomputed inside each kernel that reads it, so it ne
 t / 2 + 1 / 2</code> and <code>z * s</code>. It keeps <code>z</code> and <code>t</code>, so a few ops inside the kernels that read <code>s</code> and <code>z * s</code> give them back. The step
 then has no more kernels than before. This applies to a value that takes at most 8 arithmetic ops on at most two values that are
 kept anyway. The steps of a gelu are another case.</p>
-<h2 id="lower-precision-activations">Lower-precision activations</h2>
-<p>With <code>allow store bf16 for activations;</code> (or <code>f16</code>) in the train block, the planner may store the forward values that the backward
+<h2 id="lower-precision-activations">Lower-precision activations <a class="at" href="#lower-precision-activations" aria-label="Link to this part"></a></h2>
+<p>With <code class=long>allow store bf16 for activations;</code> (or <code>f16</code>) in the train block, the planner may store the forward values that the backward
 pass reads in that format instead of f32. bf16 (bfloat16) is a 16-bit float with the range of f32.</p>
 <ul>
 <li><strong>Arithmetic stays f32.</strong> A store rounds to nearest, ties to even, and a load widens exactly. The generated C converts with plain
@@ -162,8 +159,8 @@ a tie. So a step that fits without them keeps every value in f32.</li>
 <p>Tests check that a lowered step gives the same bits in the interpreter and in C with the portable GEMM. They also check that the tiny
 model trained for 200 steps with bf16 activations ends within 1% of the f32 training and validation losses. With the C backend and
 <code>--budget 700KiB</code>, the loss at step 200 is 2.4416 against 2.4419 in f32.</p>
-<h2 id="int8-optimizer-state">int8 optimizer state</h2>
-<p>With <code>allow store int8 for optimizer;</code> the planner may store each optimizer state that starts at zero, such as AdamW's <code>m</code> and <code>v</code>,
+<h2 id="int8-optimizer-state">int8 optimizer state <a class="at" href="#int8-optimizer-state" aria-label="Link to this part"></a></h2>
+<p>With <code class=long>allow store int8 for optimizer;</code> the planner may store each optimizer state that starts at zero, such as AdamW's <code>m</code> and <code>v</code>,
 as one signed byte per value. Each block of 256 values (or fewer, if 256 does not divide the state) keeps its largest magnitude as an
 f32 scale. A value is stored as the fourth root of its ratio to the scale, times 127 and rounded. It is read back as the code over 127
 to the fourth power, times the scale.</p>
@@ -180,7 +177,7 @@ a whole state is kept. The search counts these ops as extra work, so a step that
 load either way.</p>
 <p>Tests check that an int8 step gives the same bits in the interpreter and in C with the portable GEMM. The tiny model trained for 200
 steps ends <a href="memory-measured.html#does-int8-state-train-as-well">within 1%</a> of the f32 training and validation losses.</p>
-<h2 id="prior-art">Prior art</h2>
+<h2 id="prior-art">Prior art <a class="at" href="#prior-art" aria-label="Link to this part"></a></h2>
 <p>nanoGPT and llm.c are hand-written trainers for one model. PyTorch, MLX and tinygrad are frameworks that run on GPUs. Recomputing
 activations to save memory is an old idea:</p>
 <ul>
@@ -192,11 +189,15 @@ activations to save memory is an old idea:</p>
 <p>frugl's search is simpler. It tries a fixed list of plans in order of extra FLOPs and takes the first that fits, so its plan is not an
 optimum. What it adds is one budget for the params, the optimizer state and the packed buffers together. It also gives a compile error
 with a report when the step cannot fit.</p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="newest-models.html"><span>Next guide</span><strong>The newest LLMs</strong></a>
+<a href="memory-measured.html"><span>Guide before</span><strong>Planned and measured</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="how-the-planner-works.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/how-the-planner-works.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

@@ -19,72 +19,71 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "More than your card holds", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and train an LLM larger than your GPU memory", "description": "Run a model of 18.37 GiB on 13 GiB of a graphics card. Weights, experts and optimizer states wait in the memory of your computer until the card needs them.", "url": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/more-than-your-card-holds.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and train an LLM larger than your GPU memory", "item": "https://ambujone.github.io/frugl/more-than-your-card-holds.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="more-than-your-card-holds">More than your card holds</h1>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details open><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html" aria-current=page>Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#fine-tune-a-30b-model-on-one-free-gpu">Fine-tune a 30B model on one free GPU</a></li>
+<li><a href="#offload-the-weights-to-ram-while-you-train-a-lora">Offload the weights to RAM while you train a LoRA</a></li>
+<li><a href="#offload-the-weights-to-disk-when-ram-is-short">Offload the weights to disk when RAM is short</a></li>
+<li><a href="#plan-a-fine-tune-of-a-122b-model-on-one-gpu">Plan a fine-tune of a 122B model on one GPU</a></li>
+<li><a href="#offload-the-experts-of-an-moe-model-to-ram">Offload the experts of an MoE model to RAM</a></li>
+<li><a href="#offload-the-optimizer-states-to-ram">Offload the optimizer states to RAM</a></li>
+<li><a href="#fine-tune-on-long-texts-of-80-pages">Fine-tune on long texts of 80 pages</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="run-and-train-an-llm-larger-than-your-gpu-memory">Run and train an LLM larger than your GPU memory</h1>
+<a id="more-than-your-card-holds"></a>
 <p><strong>Run a model of 18.37 GiB on 13.00 GiB of a graphics card.</strong> What the card does not need yet waits in the memory of your
-computer. frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:</p>
-<pre tabindex="0"><code>frugl serve Qwen/Qwen4-35B-A3B --backend cuda --weights q4 --budget 13GiB</code></pre>
-<p>You need no graphics card to print a plan with <code>frugl plan</code>. Waiting changes no result.
+computer (RAM). frugl does it by itself when no other plan fits your budget. The model is Qwen4-35B-A3B, created on 3 December 2026:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> serve Qwen/Qwen4-35B-A3B <i class="o">--backend</i> cuda <i class="o">--weights</i> q4 <i class="o">--budget</i> 13GiB
+</b></code></pre></div>
+<p>This serves the model with as many of its experts on the GPU as the budget has room for. The other experts wait in RAM.
+You need no graphics card to print a plan with <code>frugl plan</code>. Waiting changes no result.
 <a href="memory-planning.html">Plan the memory before you train</a> explains budgets.</p>
-<h2 id="teach-a-30b-model-on-one-free-gpu">Teach a 30B model on one free GPU</h2>
+<a id="teach-a-30b-model-on-one-free-gpu"></a>
+<h2 id="fine-tune-a-30b-model-on-one-free-gpu">Fine-tune a 30B model on one free GPU <a class="at" href="#fine-tune-a-30b-model-on-one-free-gpu" aria-label="Link to this part"></a></h2>
 <p><strong>Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.</strong> The model is
 63 GB and in 4 bits it is still 18 GB. The part that does not fit waits in the computer's memory. You get an
 adapter of 27 MB and a score on tools that the model never saw. Open a <a href="https://www.kaggle.com/code">Kaggle</a> notebook, turn on
 the internet, pick the accelerator GPU T4 x2 and run this in a cell:</p>
-<pre tabindex="0"><code>!curl -sSfLO https://raw.githubusercontent.com/ambujone/frugl/main/examples/nemotron/one_t4.py
-!python3 -u one_t4.py</code></pre>
+<div class="code"><div class="bar"><span>Notebook</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="notebook"><code><b><i class="k">!curl</i> <i class="o">-sSfLO</i> https://raw.githubusercontent.com/ambujone/frugl/main/examples/nemotron/one_t4.py
+</b><b><i class="k">!python3</i> <i class="o">-u</i> one_t4.py
+</b></code></pre></div>
 <p>The script takes one of the two GPUs, installs frugl, downloads the model in 4 bits and trains a LoRA on 345 requests. Then
 <code>/kaggle/working</code> holds the adapter <code>lora.safetensors</code>, the score in <code>results.txt</code> and every answer in <code>answers.jsonl</code>.
 It took 74 minutes with the download and the answers and ends itself after at most 135 minutes.</p>
 <p>Measured on a Tesla T4 on 30 December 2026. A second run with these two lines gave the same adapter, byte for byte:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th></th><th></th></tr></thead>
 <tbody>
 <tr><td>300 steps of 1,024 tokens</td><td>29 minutes</td></tr>
@@ -95,14 +94,17 @@ It took 74 minutes with the download and the answers and ends itself after at mo
 </tbody></table></div>
 <p>To teach it your own task change <code>ROWS</code> and <code>data</code> in <a href="https://github.com/ambujone/frugl/blob/main/examples/nemotron/one_t4.py">the script</a>.
 <a href="run-gemma-llama-and-more.html#nemotron-3-and-cascade-3">Nemotron 3 and Cascade 3</a> has the commands for your own computer.</p>
-<h2 id="frozen-weights-in-host-memory">Frozen weights in host memory</h2>
-<p>A rank-16 LoRA of Qwen3-8B at batch 4x512 plans 5.96 GiB with q4 weights and <code>--budget 6GiB</code>:</p>
-<pre tabindex="0"><code>frugl new Qwen/Qwen3-8B --lora 16 --weights q4 --batch 4 --context 512 -o lora.frugl
-frugl plan lora.frugl --backend cuda --budget 6GiB
-...
+<a id="frozen-weights-in-host-memory"></a>
+<h2 id="offload-the-weights-to-ram-while-you-train-a-lora">Offload the weights to RAM while you train a LoRA <a class="at" href="#offload-the-weights-to-ram-while-you-train-a-lora" aria-label="Link to this part"></a></h2>
+<p>frugl plans a rank-16 LoRA of Qwen3-8B at batch 4x512 in 5.96 GiB with q4 weights and <code>--budget 6GiB</code>, while 333.84 MiB of
+the weights wait in RAM. On a CUDA GPU that is 6.46 GiB in all:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen3-8B <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 4 <i class="o">--context</i> 512 <i class="o">-o</i> lora.frugl
+</b><b><i class="k">frugl</i> plan lora.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 6GiB
+</b>...
 frozen weights in host memory: 333.84 MiB of wte
   4.50 MiB copied to the GPU per step. At 12 GB/s that takes 0 ms and the GPU waits for 0.4 ms of it
-on a CUDA GPU 6.46 GiB in all, with 19.88 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself</code></pre>
+on a CUDA GPU 6.46 GiB in all, with 19.88 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+</code></pre></div>
 <ul>
 <li><strong>What waits.</strong> The frozen weights of a LoRA, stored in f16, bf16, q8 or q4, on an NVIDIA GPU.</li>
 <li><strong>What a step copies.</strong> One layer of a weight at a time to the GPU. It reuses that memory for the next layer. Nothing is
@@ -118,18 +120,20 @@ back are those that free the most for each byte copied. What stays free goes to 
 LoRA plans 5.47 GiB in all with <code>--budget 5GiB</code>.</p>
 <p>Tests check that the step gives the bits of the same step with all weights on the GPU, for the losses, the trained params and
 the optimizer state.</p>
-<h2 id="frozen-weights-on-the-disk">Frozen weights on the disk</h2>
+<a id="frozen-weights-on-the-disk"></a>
+<h2 id="offload-the-weights-to-disk-when-ram-is-short">Offload the weights to disk when RAM is short <a class="at" href="#offload-the-weights-to-disk-when-ram-is-short" aria-label="Link to this part"></a></h2>
 <p><code>frugl plan</code> fits a rank-16 LoRA of a dense 32B model in 6.48 GiB of the GPU, with 6.22 GiB of the computer's memory for the
 weights that wait. The rest of them stays on the disk:</p>
-<pre tabindex="0"><code>frugl new Qwen/Qwen2.5-32B-Instruct --lora 16 --weights q4 --batch 1 --context 1024 -o lora.frugl
-frugl plan lora.frugl --backend cuda --budget 6GiB --host-memory 8GiB
-...
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen2.5-32B-Instruct <i class="o">--lora</i> 16 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 1024 <i class="o">-o</i> lora.frugl
+</b><b><i class="k">frugl</i> plan lora.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 6GiB <i class="o">--host-memory</i> 8GiB
+</b>...
 frozen weights in host memory: 15.12 GiB of q_w, up_w, gate_w, down_w
   30.00 GiB copied to the GPU per step. At 12 GB/s that takes 2684 ms and the GPU waits for 2040.4 ms of it
   9.49 GiB of them on the disk: gate_w, down_w
   18.84 GiB read from it per step. At 1 GB/s that takes 20.2 s
   6.22 GiB of the computer's memory in use, 607.50 MiB of it for what comes from the disk
-  the program, its data and tokenizer, the compiler, CUDA and up to 2 MiB of weights on their way need memory beside that</code></pre>
+  the program, its data and tokenizer, the compiler, CUDA and up to 2 MiB of weights on their way need memory beside that
+</code></pre></div>
 <ul>
 <li><strong><code>--host-memory</code></strong> says how much of the memory of this computer the weights that wait may take, while the model loads and in
 each step. <code>frugl train</code> takes the same option.</li>
@@ -141,21 +145,24 @@ The planner also tries to keep all frozen weights off the GPU and to spend that 
 faster of the two.</li>
 </ul>
 <p>Tests check that a step that reads from the disk gives the same bits.</p>
-<h2 id="a-model-of-122-billion-parameters">A model of 122 billion parameters</h2>
+<a id="a-model-of-122-billion-parameters"></a>
+<h2 id="plan-a-fine-tune-of-a-122b-model-on-one-gpu">Plan a fine-tune of a 122B model on one GPU <a class="at" href="#plan-a-fine-tune-of-a-122b-model-on-one-gpu" aria-label="Link to this part"></a></h2>
 <p><code>frugl plan</code> fits a rank-16 LoRA of Qwen3.5-122B-A10B with 64 rows of 256 tokens in 12.93 GiB of the GPU and 7.71 GiB of the
 computer's memory. Its files have 250 GB and by the same plan <code>frugl train</code> needs 72 GB of your disk for them:</p>
-<pre tabindex="0"><code>frugl new Qwen/Qwen3.5-122B-A10B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 256 -o big.frugl
-frugl plan big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory 8GiB
-...
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen3.5-122B-A10B <i class="o">--lora</i> 16 <i class="o">--chat</i> <i class="o">--weights</i> q4 <i class="o">--batch</i> 64 <i class="o">--rows</i> 16 <i class="o">--context</i> 256 <i class="o">-o</i> big.frugl
+</b><b><i class="k">frugl</i> plan big.frugl <i class="o">--backend</i> cuda <i class="o">--matmul</i> f32 <i class="o">--budget</i> 12.5GiB <i class="o">--host-memory</i> 8GiB
+</b>...
 frozen weights in host memory: 61.71 GiB of wte, o_w, lm_head, gate_up_w, down_w
   60.75 GiB of them on the disk: gate_up_w, down_w
   120.23 GiB read from it per step. At 1 GB/s that takes 129.1 s
   7.71 GiB of the computer's memory in use, 6.75 GiB of it for what comes from the disk
-on a CUDA GPU 12.93 GiB in all, with 656.06 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself</code></pre>
+on a CUDA GPU 12.93 GiB in all, with 656.06 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+</code></pre></div>
 <p><code>frugl plan</code> reads no weights, so you see what a step takes before the download. To train 12 steps, put <code>big.frugl</code>,
 <code>train.jsonl</code> and <code>val.jsonl</code> into the folder that the first line prints and run the second one there:</p>
-<pre tabindex="0"><code>frugl download Qwen/Qwen3.5-122B-A10B --no-weights
-frugl train big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory 8GiB --tokenizer tokenizer.json --steps 12 --save big.ck</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> download Qwen/Qwen3.5-122B-A10B <i class="o">--no-weights</i>
+</b><b><i class="k">frugl</i> train big.frugl <i class="o">--backend</i> cuda <i class="o">--matmul</i> f32 <i class="o">--budget</i> 12.5GiB <i class="o">--host-memory</i> 8GiB <i class="o">--tokenizer</i> tokenizer.json <i class="o">--steps</i> 12 <i class="o">--save</i> big.ck
+</b></code></pre></div>
 <ul>
 <li><strong>One file at a time.</strong> frugl downloads a file of the model, stores its weights in 4 bits and deletes it before the next one.</li>
 <li><strong>Stop and go on.</strong> Run the same command again. It downloads only the files that are not stored yet and those with weights
@@ -165,15 +172,16 @@ ones in the same places. frugl deletes them when a run has done all its steps.</
 rows at a time, so all 64 fit.</li>
 <li><strong>A token of Hugging Face</strong> in <code>HF_TOKEN</code> lets you download more in a day.</li>
 </ul>
-<p>It also works without a graphics card. With <code>--backend c --host-memory 12GiB</code> the same step plans 10.59 GiB of the computer's
+<p>It also works without a graphics card. With <code class=long>--backend c --host-memory 12GiB</code> the same step plans 10.59 GiB of the computer's
 memory in all. Without <code>--host-memory</code>, <code>frugl train</code> leaves the weights on the disk by itself if the step does not fit in the
 memory of the computer.</p>
 <p>Tests with small models check that the step gives the bits of a step with all weights in memory, also after a stop and a
 restart.</p>
-<h2 id="experts-in-host-memory">Experts in host memory</h2>
-<p>A model with a mixture of experts reads few of its weights for a token. Qwen4-35B-A3B reads 8 of the 256 experts of each
-layer. When not all of them fit on an NVIDIA GPU, <code>frugl serve</code> keeps the experts in the computer's memory and as many on the
-GPU as the budget has room for.</p>
+<a id="experts-in-host-memory"></a>
+<h2 id="offload-the-experts-of-an-moe-model-to-ram">Offload the experts of an MoE model to RAM <a class="at" href="#offload-the-experts-of-an-moe-model-to-ram" aria-label="Link to this part"></a></h2>
+<p>When not all experts of a model fit on an NVIDIA GPU, <code>frugl serve</code> keeps the experts in the computer's memory and as many on
+the GPU as the budget has room for. A model with a mixture of experts (MoE) reads few of its weights for a token.
+Qwen4-35B-A3B reads 8 of the 256 experts of each layer.</p>
 <ul>
 <li><strong>Before a layer runs</strong> the host looks at which experts it picks. It copies those that the GPU does not hold over the ones
 that were used longest ago.</li>
@@ -186,16 +194,18 @@ prompt copies only the ones that did not fit.</li>
 used last, which are 62% of all (<a href="https://github.com/ambujone/frugl/blob/main/bench/expert-cache/MARKS.md">count</a>).</p>
 <p>Tests check that a small model of this kind with a LoRA gives the same bits with 8 of its 32 experts on the GPU as with all of
 them.</p>
-<h2 id="optimizer-states-in-host-memory">Optimizer states in host memory</h2>
+<a id="optimizer-states-in-host-memory"></a>
+<h2 id="offload-the-optimizer-states-to-ram">Offload the optimizer states to RAM <a class="at" href="#offload-the-optimizer-states-to-ram" aria-label="Link to this part"></a></h2>
 <p>frugl plans a step that trains all 4.1 billion weights of NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16 (2026-12-20) with AdamW and its
 sums in 8 bits in 14.49 GiB. On a Tesla T4 it took 14.1 GiB and a step 12.9 seconds, 2.09 times a LoRA step. <a href="run-gemma-llama-and-more.html#dory-20">Download it and
 set 2 loops</a> first:</p>
-<pre tabindex="0"><code>frugl new dory/config.json --chat --weights bf16 --batch 1 --context 1024 -o full.frugl
-frugl plan full.frugl --backend cuda --budget 14GiB
-...
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new dory/config.json <i class="o">--chat</i> <i class="o">--weights</i> bf16 <i class="o">--batch</i> 1 <i class="o">--context</i> 1024 <i class="o">-o</i> full.frugl
+</b><b><i class="k">frugl</i> plan full.frugl <i class="o">--backend</i> cuda <i class="o">--budget</i> 14GiB
+</b>...
 optimizer states and gradients in host memory: 17.92 GiB beside 0 B of frozen weights
   17.93 GiB copied to the GPU and 17.92 GiB back per step. At 12 GB/s that takes 1604 ms and the GPU waits for 190.6 ms of it
-on a CUDA GPU 14.49 GiB in all, with 39.97 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself</code></pre>
+on a CUDA GPU 14.49 GiB in all, with 39.97 MiB for matmuls outside the arena and 512.00 MiB for CUDA itself
+</code></pre></div>
 <p>Each param is updated as soon as its last gradient is there. The optimizer states of that param are on the GPU only then. One
 copy brings them and one takes the new values back, both while the GPU computes something else. They wait in the types that the
 step stores them in, so int8 states also move faster.</p>
@@ -209,8 +219,9 @@ rounds off and the next update starts from the sum of both. So updates of two mi
 for a param below 0.03.</p>
 <p>Tests check that the losses, the params and the states have the bits of the same step with all of them on the GPU, also after a
 stop and a restart.</p>
-<h2 id="texts-of-80-pages">Texts of 80 pages</h2>
-<p>Plan a LoRA step of Qwen3.5-4B on 32,768 tokens <a href="memory-planning.html#texts-of-80-pages">within 13 GiB</a> of a 16 GB GPU, where it
+<a id="texts-of-80-pages"></a>
+<h2 id="fine-tune-on-long-texts-of-80-pages">Fine-tune on long texts of 80 pages <a class="at" href="#fine-tune-on-long-texts-of-80-pages" aria-label="Link to this part"></a></h2>
+<p>frugl plans a LoRA step of Qwen3.5-4B on 32,768 tokens <a href="memory-planning.html#texts-of-80-pages">within 13 GiB</a> of a 16 GB GPU, where it
 needed more than 70 GiB. This needs frugl 0.5.17 or newer. frugl does three things for it when no other plan fits:</p>
 <ul>
 <li><strong>Attention in pieces.</strong> <code>rows.rs</code> computes attention for 64 or more rows of queries at a time, forward and backward. It
@@ -220,11 +231,15 @@ skips the keys that a causal mask hides. The gradients of the keys and values go
 budget. They come back just before they are read.</li>
 <li><strong>More recomputation.</strong> The planner recomputes a quarter more of the layers at a time until the step fits.</li>
 </ul>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="run-in-4-bits.html"><span>Next guide</span><strong>8 and 4 bits</strong></a>
+<a href="memory-planning.html"><span>Guide before</span><strong>Plan the memory</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="more-than-your-card-holds.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/more-than-your-card-holds.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

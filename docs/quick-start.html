@@ -19,67 +19,64 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Teach your first model, step by step", "description": "Fine-tune your first LLM step by step. Teach a small model to talk like a pirate in 48 seconds on a MacBook Air, then train a tiny one from nothing.", "url": "https://ambujone.github.io/frugl/quick-start.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune your first LLM, step by step", "description": "Fine-tune your first LLM step by step. Teach a small model to talk like a pirate in 48 seconds on a MacBook Air, then train a tiny one from nothing.", "url": "https://ambujone.github.io/frugl/quick-start.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/quick-start.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune your first LLM, step by step", "item": "https://ambujone.github.io/frugl/quick-start.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="teach-your-first-model-step-by-step">Teach your first model, step by step</h1>
-<p>You teach a small model to talk like a pirate and train a tiny one from nothing.</p>
-<h2 id="the-quick-start-in-detail">The quick start in detail</h2>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details open><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html" aria-current=page>Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#how-the-pirate-fine-tune-works">How the pirate fine-tune works</a></li>
+<li><a href="#the-recording-in-the-readme">The recording in the README</a></li>
+<li><a href="#train-a-tiny-gpt-on-nursery-rhymes">Train a tiny GPT on nursery rhymes</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="fine-tune-your-first-llm-step-by-step">Fine-tune your first LLM, step by step</h1>
+<a id="teach-your-first-model-step-by-step"></a>
+<p><strong>You teach a small model to talk like a pirate in 48 seconds of training on an M4 MacBook Air.</strong> Then you train a tiny
+one from nothing. Before you teach your own, talk to a pirate that frugl trained:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
+</b></code></pre></div>
+<p>This downloads the model and starts a chat. The <a href="https://github.com/ambujone/frugl/blob/main/docs/pirate.md">quick start</a> has the commands to teach it yourself.</p>
+<a id="the-quick-start-in-detail"></a>
+<h2 id="how-the-pirate-fine-tune-works">How the pirate fine-tune works <a class="at" href="#how-the-pirate-fine-tune-works" aria-label="Link to this part"></a></h2>
 <p>The <a href="https://github.com/ambujone/frugl/blob/main/docs/pirate.md">quick start</a> teaches SmolLM2-135M-Instruct
 to talk like a pirate and runs it in Ollama. This section has what it leaves
 out.</p>
 <p><strong>The fit check.</strong> <code>frugl fit</code> reads just the model's config.json and
 downloads no weights. LoRA trains a small add-on while the model's own
 weights stay frozen. With a budget of 1.5 GiB the whole report is:</p>
-<pre tabindex="0"><code>error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.54 GiB, over by 37.70 MiB
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>error: Qwen/Qwen3-0.6B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens does not fit in 1.50 GiB: the smallest plan is 1.54 GiB, over by 37.70 MiB
   with `allow store bf16 for activations` it fits: 1.48 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
   with `allow store int8 for optimizer` it fits: 1.49 GiB, recomputing cheap ops in layer 27 and outside the layers, every op in layers 0-26
-  with --weights q8 it fits: 1.40 GiB</code></pre>
+  with --weights q8 it fits: 1.40 GiB
+</code></pre></div>
 <p><code>--weights q8</code> stores the frozen weights in 8 bits. An <code>allow</code> line goes in
 the train block of the program that <code>frugl new</code> writes.</p>
 <p><strong>The fine-tune.</strong> <code>frugl new</code> writes the model as a program with LoRA and
@@ -99,14 +96,15 @@ longer ones add <code>--context 512</code> to the <code>frugl new</code> line.
 <a href="teach-your-data.html#fine-tuning-on-conversations">Fine-tuning on conversations</a> covers system
 messages and tool calls.</p>
 <p><strong>Chat.</strong> Leave out <code>echo</code> to keep talking and press Ctrl-D when you are done:</p>
-<pre tabindex="0"><code>frugl chat smol/pirate.frugl --load pirate.ck --tokenizer smol/tokenizer.json</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> chat smol/pirate.frugl <i class="o">--load</i> pirate.ck <i class="o">--tokenizer</i> smol/tokenizer.json
+</b></code></pre></div>
 <p><code>frugl serve</code> with the same options lets apps made for OpenAI's chat API use
 the model on your computer.
 A model as small as SmolLM2-135M gets many facts wrong. To try the pirate
 model without training it, run
-<code>frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</code>
+<code class=long>frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl</code>
 (<a href="https://huggingface.co/ambuj1/SmolLM2-135M-Instruct-pirate-frugl">on Hugging Face</a>).</p>
-<h2 id="the-recording-in-the-readme">The recording in the README</h2>
+<h2 id="the-recording-in-the-readme">The recording in the README <a class="at" href="#the-recording-in-the-readme" aria-label="Link to this part"></a></h2>
 <p>A small chat model learns to talk like a pirate. Training does not fit the
 380 MiB limit at first, so frugl stops and names the line to add. With that
 line it fits. The small edit adds a trainable gain to each MLP neuron and
@@ -115,12 +113,13 @@ only that part is trained. It is the feed-forward part of
 Training and compiling are sped up and the question was picked from 10. The
 372 MiB is frugl's plan for a training step. The whole process peaked at
 427 MB. Many answers of a model this small are wrong.</p>
-<h2 id="the-tiny-example">The tiny example</h2>
+<a id="the-tiny-example"></a>
+<h2 id="train-a-tiny-gpt-on-nursery-rhymes">Train a tiny GPT on nursery rhymes <a class="at" href="#train-a-tiny-gpt-on-nursery-rhymes" aria-label="Link to this part"></a></h2>
 <p><code>examples/tiny/tiny.frugl</code> is a 2-layer GPT with 27,008 params that learns
 nursery rhymes one character at a time (30 characters, about 3.6 KB of
 text). <code>train</code> runs the 200 steps its train block asks for, with batches of
 8 windows of 16 characters:</p>
-<pre tabindex="0"><code>step  loss
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>step  loss
    1  3.4188
   10  3.0799
 ...
@@ -129,7 +128,8 @@ text). <code>train</code> runs the 200 steps its train block asks for, with batc
 sample at temperature 0.8:
 mpe wamen whe.
 and cours the puve athe ilg
-...</code></pre>
+...
+</code></pre></div>
 <p>The text is shaped like the rhymes but is not real words yet. A uniform
 guess over 30 characters has a loss of ln 30 = 3.40. The held-out
 rhymes reach 2.50. The time is for the C backend on an Apple M4, from one
@@ -150,11 +150,15 @@ Options set the steps, the seed, another text file, f32 and the sample
 (<code>--sample N</code>, <code>--prompt</code>, <code>--temperature</code> and <code>--sample-every-eval</code>).</p>
 <p>To change the model edit the program. Its layers can
 <a href="https://github.com/ambujone/frugl/blob/main/docs/language.md#layers-that-differ-with-if">differ with <code>if</code></a>, <code>%</code> and <code>floor</code>.</p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="own-your-ai.html"><span>Next guide</span><strong>Build an AI that you own</strong></a>
+<a href="install.html"><span>Guide before</span><strong>Install frugl</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="quick-start.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/quick-start.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

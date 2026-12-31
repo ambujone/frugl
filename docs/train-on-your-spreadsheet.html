@@ -19,71 +19,66 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Fine-tune an LLM on your Excel or CSV file", "description": "Fine-tune an LLM on an Excel or CSV file on your own computer. Pick the job, copy two commands or click through it and see the score on rows it never saw.", "url": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Fine-tune an LLM on your Excel or CSV file", "description": "Fine-tune an LLM on an Excel or CSV file on your own computer. Pick the job, copy two commands or click through it and see the score on rows it never saw.", "url": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Fine-tune an LLM on your Excel or CSV file", "item": "https://ambujone.github.io/frugl/train-on-your-spreadsheet.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details open><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html" aria-current=page>Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#pick-the-job">Pick the job</a></li>
+<li><a href="#train-it-test-it-ask-it">Train it, test it, ask it</a></li>
+<li><a href="#let-it-answer-alone-when-it-is-sure">Let it answer alone when it is sure</a></li>
+<li><a href="#make-the-next-version-and-see-if-it-is-better">Make the next version and see if it is better</a></li>
+<li><a href="#use-your-fine-tuned-model">Use your fine-tuned model</a></li>
+<li><a href="#dataset-format-for-fine-tuning-an-llm">Dataset format for fine-tuning an LLM</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
 <h1 id="fine-tune-an-llm-on-your-excel-or-csv-file">Fine-tune an LLM on your Excel or CSV file</h1>
-<p><strong>You give it 60 rows and it sorts 467 of 500 new reviews right.</strong> You build an AI that you own from the
+<p><strong>You give frugl 60 rows and a small AI sorts 467 of 500 new reviews right.</strong> You build an AI that you own from the
 rows that you already have. It runs on your computer and no bill comes for a call. Give frugl
 your Excel or CSV file:</p>
-<pre tabindex="0"><code>frugl new mail.csv --job labels -o mail</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new mail.csv <i class="o">--job</i> labels <i class="o">-o</i> mail
+</b></code></pre></div>
+<p>It writes the folder <code>mail</code> and prints the commands that <a href="#train-it-test-it-ask-it">train, test and ask your AI</a>.</p>
 <p>Would you rather click? Run <code>frugl app</code>, drop in your spreadsheet, click the column you want filled in
 and train.</p>
-<p>No file at hand? Take ours with <code>curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv</code> and
+<p>No file at hand? Take ours with <code class=long>curl -fLO https://ambujone.github.io/frugl/own-your-ai/reviews.csv</code> and
 write <code>reviews</code> in place of <code>mail</code>. You need <a href="install.html#install">frugl</a>, which is free and open source.</p>
-<h2 id="pick-the-job">Pick the job</h2>
-<div class="table"><table>
+<h2 id="pick-the-job">Pick the job <a class="at" href="#pick-the-job" aria-label="Link to this part"></a></h2>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Your AI has to</th><th>Your columns</th><th>Command</th></tr></thead>
 <tbody>
-<tr><td>sort texts into categories</td><td>the text and its category</td><td><code>frugl new mail.csv --job labels -o mail</code></td></tr>
-<tr><td>pull fields out of texts</td><td>the text and a column for each field</td><td><code>frugl new orders.csv --job fields --text mail --label customer --label item -o orders</code></td></tr>
-<tr><td>pull fields out of scans and photos</td><td>the name of the picture and a column for each field</td><td><code>frugl new receipts --job fields -o my-receipts</code></td></tr>
-<tr><td>answer questions</td><td>the question and its answer</td><td><code>frugl new faq.csv --job answers -o faq</code></td></tr>
+<tr><td>sort texts into categories</td><td>the text and its category</td><td><code class=long>frugl new mail.csv --job labels -o mail</code></td></tr>
+<tr><td>pull fields out of texts</td><td>the text and a column for each field</td><td><code class=long>frugl new orders.csv --job fields --text mail --label customer --label item -o orders</code></td></tr>
+<tr><td>pull fields out of scans and photos</td><td>the name of the picture and a column for each field</td><td><code class=long>frugl new receipts --job fields -o my-receipts</code></td></tr>
+<tr><td>answer questions</td><td>the question and its answer</td><td><code class=long>frugl new faq.csv --job answers -o faq</code></td></tr>
 </tbody></table></div>
 <p>For scans and photos <code>receipts</code> is a folder with your PNG and JPEG files and
 <a href="teach-your-data.html#train-on-your-scanned-pages">one table of the right answers</a>.</p>
@@ -92,39 +87,44 @@ with the text and <code>--label</code> the one to learn. Leave them out and frug
 paste.</p>
 <p>Do you have numbers in place of texts, such as customers with a plan and a fee? <a href="train-on-numbers.html#from-a-csv-table-to-a-model">Train on a table of
 numbers</a>.</p>
-<h2 id="train-it-test-it-ask-it">Train it, test it, ask it</h2>
+<h2 id="train-it-test-it-ask-it">Train it, test it, ask it <a class="at" href="#train-it-test-it-ask-it" aria-label="Link to this part"></a></h2>
 <p><code>frugl new</code> prints these lines with your names:</p>
-<pre tabindex="0"><code>frugl train mail
-frugl predict mail new.txt -o answers.csv
-frugl score mail
-frugl chat mail</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 4 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train mail
+</b><b><i class="k">frugl</i> predict mail new.txt <i class="o">-o</i> answers.csv
+</b><b><i class="k">frugl</i> score mail
+</b><b><i class="k">frugl</i> chat mail
+</b></code></pre></div>
 <p><code>frugl predict</code> answers a whole file of new texts, one on each line or a table, and writes it with one
 more column. A model of fields also gives a column for each. <code>frugl score</code> asks about the rows that it kept back and counts the right answers.</p>
-<h2 id="let-it-answer-alone-when-it-is-sure">Let it answer alone when it is sure</h2>
-<p><strong>You need about 900 rows for this.</strong> A promise of 5 wrong answers in 100 takes 90 kept rows without a
+<h2 id="let-it-answer-alone-when-it-is-sure">Let it answer alone when it is sure <a class="at" href="#let-it-answer-alone-when-it-is-sure" aria-label="Link to this part"></a></h2>
+<p><strong>frugl needs about 900 rows to let your AI answer alone when it is sure.</strong> A promise of 5
+wrong answers in 100 takes 90 kept rows without a
 wrong answer and frugl keeps a tenth of your file back. With fewer rows give it other labelled ones with
 <code>--test FILE</code>, or every text goes to a person.</p>
 <p>Your AI sorts the texts that it is sure of and a person gets the rest. You say how many of 100
 answers may be wrong and give it the new texts:</p>
-<pre tabindex="0"><code>frugl score mail --wrong 5 --sort new-mail.csv -o sorted.csv</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> score mail <i class="o">--wrong</i> 5 <i class="o">--sort</i> new-mail.csv <i class="o">-o</i> sorted.csv
+</b></code></pre></div>
 <p><code>sorted.csv</code> is your table with three more columns: <code>answer</code>, how <code>sure</code> the AI is and <code>goes to</code>,
 which says <code>nobody</code> or <code>a person</code>. frugl also prints a report for whoever decides: how many of 100
 texts it answers alone, how many of those can be wrong at most and how many more it answers if you
 allow more. <a href="did-it-learn.html#how-many-texts-can-it-answer-alone">How the promise works</a>.</p>
-<h2 id="make-the-next-version-and-see-if-it-is-better">Make the next version and see if it is better</h2>
-<p><strong>See which mistakes are gone and which are new, in one command.</strong> Correct wrong labels in your file, add the
+<h2 id="make-the-next-version-and-see-if-it-is-better">Make the next version and see if it is better <a class="at" href="#make-the-next-version-and-see-if-it-is-better" aria-label="Link to this part"></a></h2>
+<p><strong><code>frugl score</code> with <code>--last</code> shows which mistakes are gone and which are new.</strong> Correct wrong labels in your file, add the
 rows that came in since and make the next version from the whole file:</p>
-<pre tabindex="0"><code>frugl new mail.csv --job labels --last mail -o mail2
-frugl train mail2
-frugl score mail2 --last mail</code></pre>
-<pre tabindex="0"><code>Next to the last version in mail: 28 of 40 right now and 20 before
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new mail.csv <i class="o">--job</i> labels <i class="o">--last</i> mail <i class="o">-o</i> mail2
+</b><b><i class="k">frugl</i> train mail2
+</b><b><i class="k">frugl</i> score mail2 <i class="o">--last</i> mail
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>Next to the last version in mail: 28 of 40 right now and 20 before
 Old mistakes: 10 fixed and 10 still there. New mistakes: 2.
   new: I have have multiple charges for one transaction.
     right: transaction_charged_twice, before: transaction_charged_twice, now: card_linking
   still there: I want to use a cheque to pay.
     right: top_up_by_cash_or_cheque, before: card_linking, now: card_linking
 ...
-The new version has 8 more right. That is more than luck.</code></pre>
+The new version has 8 more right. That is more than luck.
+</code></pre></div>
 <ul>
 <li><code>--last mail</code> keeps the test fair. A row that was kept back stays back, also with a corrected label, and one that
 was learned is learned again. Of the new rows one in ten joins the test, picked by its text.</li>
@@ -137,15 +137,18 @@ new row.</li>
 <li>The next version after this one is <code>--last mail2 -o mail3</code>.</li>
 <li><code>-o answers.jsonl</code> after <code>frugl score</code> writes every question with both answers.</li>
 </ul>
-<h2 id="then">Then</h2>
+<a id="then"></a>
+<h2 id="use-your-fine-tuned-model">Use your fine-tuned model <a class="at" href="#use-your-fine-tuned-model" aria-label="Link to this part"></a></h2>
 <ul>
 <li><a href="did-it-learn.html#did-it-learn">Show it to your boss with one page</a>: add <code>--page report.html</code> to <code>frugl score</code>.</li>
 <li><a href="use-your-llm-in-your-app.html">Call it from your app</a> or <a href="run-your-model-in-ollama.html">run it in Ollama</a>.</li>
 <li>Take a larger model with <code>--model</code>, such as <a href="newest-models.html">one of the newest</a>.</li>
 <li><a href="own-your-ai.html#now-with-your-own-file">The score is too low?</a></li>
 </ul>
-<h2 id="the-rules-for-your-file">The rules for your file</h2>
-<p><strong>The file.</strong> A table (.xlsx, .csv or .tsv) names its columns in the first line. An empty
+<a id="the-rules-for-your-file"></a>
+<h2 id="dataset-format-for-fine-tuning-an-llm">Dataset format for fine-tuning an LLM <a class="at" href="#dataset-format-for-fine-tuning-an-llm" aria-label="Link to this part"></a></h2>
+<p>frugl fine-tunes an LLM on a table with one example in each row or on a JSONL file with one on each line.</p>
+<p><strong>The file.</strong> A table (.xlsx, .csv or .tsv) has a line with the names of its columns at the top. An empty
 row or a title above that line does no harm. Of an Excel file frugl reads the first sheet with a
 table. A JSONL file has
 one object on each line, with the same names as keys, or one conversation as in
@@ -199,11 +202,15 @@ answers</a>.</p>
 (<a href="own-your-ai.html">the test</a>). The two versions: <a href="https://huggingface.co/slm4all/SLM4ALL-v1">SLM4ALL-v1</a>
 (2026-12-10) on 240 and then 400 tickets of <a href="https://github.com/PolyAI-LDN/task-specific-datasets">Banking77</a> (CC BY 4.0) after
 21 and 90 steps.</sub></p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="sort-into-labels.html"><span>Next guide</span><strong>Sort texts into labels</strong></a>
+<a href="commands.html"><span>Guide before</span><strong>All commands</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="train-on-your-spreadsheet.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/train-on-your-spreadsheet.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

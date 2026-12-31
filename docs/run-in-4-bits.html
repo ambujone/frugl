@@ -19,62 +19,58 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Run a model in 8 or 4 bits", "description": "Run Llama 3.2 1B in 1.82 GiB of memory in place of 5.77 with one option. See what 16, 8 and 4 bits change in memory, speed and quality.", "url": "https://ambujone.github.io/frugl/run-in-4-bits.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run an LLM in 8 or 4 bits", "description": "Run Llama 3.2 1B in 1.82 GiB of memory in place of 5.77 with one option. See what 16, 8 and 4 bits change in memory, speed and quality.", "url": "https://ambujone.github.io/frugl/run-in-4-bits.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-in-4-bits.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:01:21Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run an LLM in 8 or 4 bits", "item": "https://ambujone.github.io/frugl/run-in-4-bits.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
-<h1 id="run-a-model-in-8-or-4-bits">Run a model in 8 or 4 bits</h1>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details open><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html" aria-current=page>8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#should-you-pick-8-bits-or-4-bits">Should you pick 8 bits or 4 bits?</a></li>
+<li><a href="#is-an-llm-in-4-bits-faster">Is an LLM in 4 bits faster?</a></li>
+<li><a href="#how-bf16-and-f32-compare">How bf16 and f32 compare</a></li>
+<li><a href="#how-a-long-context-is-read">How a long context is read</a></li>
+<li><a href="#what-q8-and-q4-store">What q8 and q4 store</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="run-an-llm-in-8-or-4-bits">Run an LLM in 8 or 4 bits</h1>
+<a id="run-a-model-in-8-or-4-bits"></a>
 <p><strong>Llama 3.2 1B takes 1.82 GiB in place of 5.77.</strong> That is with a context of 2048 tokens and weights in 4 bits in place of
 32. Add <code>--weights q4</code>:</p>
-<pre tabindex="0"><code>frugl chat HuggingFaceTB/SmolLM2-135M-Instruct --weights q4</code></pre>
-<p><code>chat</code>, <code>serve</code> and <code>sample</code> take the option. So does <code>frugl plan --sample</code>, which shows the memory before you download
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> chat HuggingFaceTB/SmolLM2-135M-Instruct <i class="o">--weights</i> q4
+</b></code></pre></div>
+<p>You then chat with SmolLM2-135M-Instruct in 4 bits. <code>chat</code>, <code>serve</code> and <code>sample</code> take the option. So does <code>frugl plan --sample</code>, which shows the memory before you download
 anything.</p>
-<h2 id="pick-the-format">Pick the format</h2>
-<div class="table"><table>
+<a id="pick-the-format"></a>
+<h2 id="should-you-pick-8-bits-or-4-bits">Should you pick 8 bits or 4 bits? <a class="at" href="#should-you-pick-8-bits-or-4-bits" aria-label="Link to this part"></a></h2>
+<p><strong>q8 keeps the quality and q4 costs some.</strong> With frugl Llama 3.2 1B takes 2.39 GiB in q8 and 1.82 GiB in q4:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th><code>--weights</code></th><th>Bits for each weight</th><th>Memory of Llama 3.2 1B, 2048 tokens</th><th>Loss of Llama 3.2 1B</th><th>Loss of SmolLM2-135M</th></tr></thead>
 <tbody>
 <tr><td><code>f32</code></td><td>32</td><td>5.77 GiB</td><td></td><td></td></tr>
@@ -82,11 +78,11 @@ anything.</p>
 <tr><td><code>q8</code></td><td>8.5</td><td>2.39 GiB</td><td>3.320</td><td>3.354</td></tr>
 <tr><td><code>q4</code></td><td>4.5</td><td>1.82 GiB</td><td>3.494</td><td>3.720</td></tr>
 </tbody></table></div>
-<p>Lower is better in a loss. It is the mean over 40 held-out batches of 256 tokens of tiny Shakespeare. <strong>q8 keeps the
-quality and q4 costs some.</strong> A small model loses more to q4.</p>
-<h2 id="how-fast-each-one-is">How fast each one is</h2>
-<p>On a fanless M4 MacBook Air with 16 GB q8 and q4 make Metal faster. These are tokens per second with SmolLM2-135M:</p>
-<div class="table"><table>
+<p>Lower is better in a loss. It is the mean over 40 held-out batches of 256 tokens of tiny Shakespeare. A small model loses more to q4.</p>
+<a id="how-fast-each-one-is"></a>
+<h2 id="is-an-llm-in-4-bits-faster">Is an LLM in 4 bits faster? <a class="at" href="#is-an-llm-in-4-bits-faster" aria-label="Link to this part"></a></h2>
+<p>On a fanless M4 MacBook Air with 16 GB q8 and q4 make frugl faster on Metal. These are tokens per second with SmolLM2-135M:</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Metal</th><th>bf16</th><th>q8</th><th>q4</th></tr></thead>
 <tbody>
 <tr><td>frugl</td><td>280</td><td>429</td><td>539</td></tr>
@@ -99,7 +95,7 @@ within 10% of bf16.</p>
 145 to 150.</p>
 <p><strong>The start.</strong> frugl changes the weights as they load. A run of Llama 3.2 1B that generates one token on the processor
 takes this:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th></th><th>bf16</th><th>q8</th><th>q4</th></tr></thead>
 <tbody>
 <tr><td>time</td><td>3.4 s</td><td>5.4 s</td><td>8.7 s</td></tr>
@@ -107,11 +103,11 @@ takes this:</p>
 </tbody></table></div>
 <p>The process still peaks near the size of the bf16 weight file, since the weights are read whole before they are stored.
 <a href="chat.html#download-a-large-model-in-4-bits"><code>frugl download --weights q4</code></a> changes them once, so each start reads less.</p>
-<h2 id="how-bf16-and-f32-compare">How bf16 and f32 compare</h2>
+<h2 id="how-bf16-and-f32-compare">How bf16 and f32 compare <a class="at" href="#how-bf16-and-f32-compare" aria-label="Link to this part"></a></h2>
 <p>Most models on Hugging Face come as bf16 and keep their exact values. Weights from an f32 checkpoint are rounded to the
 nearest bf16 value. Every op still computes in f32. <code>--weights f32</code> keeps the weights in f32, for both <code>plan --sample</code> and
 <code>sample</code>. With bf16 they take half the memory and each new token reads half the bytes.</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>SmolLM2-135M on a fanless M4 MacBook Air</th><th>bf16</th><th>f32</th></tr></thead>
 <tbody>
 <tr><td>the plan</td><td>264 MiB</td><td>521 MiB</td></tr>
@@ -120,11 +116,11 @@ nearest bf16 value. Every op still computes in f32. <code>--weights f32</code> k
 <tr><td>each new token on the processor</td><td>5.7 ms</td><td>10.1 ms</td></tr>
 </tbody></table></div>
 <p>These are medians of 3 runs of 40 greedy tokens. Both give the same text.</p>
-<h2 id="how-a-long-context-is-read">How a long context is read</h2>
+<h2 id="how-a-long-context-is-read">How a long context is read <a class="at" href="#how-a-long-context-is-read" aria-label="Link to this part"></a></h2>
 <p>A longer context is read in chunks. Each chunk attends to the KV cache filled so far and to itself. So its attention
 scores are a chunk by T in place of T by T. A chunk holds as many tokens as keep one head's scores within 16 MiB, at least
 256. A context of up to 2048 tokens is read in one.</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th>Llama 3.2 1B, context</th><th>bf16</th><th>f32</th><th>frugl 0.4.0, all at once in f32</th></tr></thead>
 <tbody>
 <tr><td>256</td><td>2.34 GiB</td><td>4.64 GiB</td><td></td></tr>
@@ -133,7 +129,7 @@ scores are a chunk by T in place of T by T. A chunk holds as many tokens as keep
 </tbody></table></div>
 <p><code>frugl sample</code> runs these models on their own, in the memory of this plan and a 64-byte header. It keeps no optimizer
 state. The weights move into that memory one tensor at a time, so they are held once.</p>
-<h2 id="what-q8-and-q4-store">What q8 and q4 store</h2>
+<h2 id="what-q8-and-q4-store">What q8 and q4 store <a class="at" href="#what-q8-and-q4-store" aria-label="Link to this part"></a></h2>
 <ul>
 <li><strong>The codes.</strong> Each block of 32 values along the dim that a matmul (a matrix product) sums over gets one bf16 scale. A
 q8 value is a code from -127 to 127 times its scale. A q4 value is a code from -8 to 7 times its scale.</li>
@@ -150,11 +146,15 @@ precision. Each product is then off by up to 2^-12 of its size. f16 holds every 
 which doubles that.</p>
 <p>While a run draws replies to train on, it keeps as many widened weights as fit in the memory of the training step. It uses
 them again for each token.</p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="memory-measured.html"><span>Next guide</span><strong>Planned and measured</strong></a>
+<a href="more-than-your-card-holds.html"><span>Guide before</span><strong>Larger than your GPU</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="run-in-4-bits.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-in-4-bits.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>

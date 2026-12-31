@@ -19,64 +19,64 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train an LLM on two GPUs", "description": "Fine-tune an LLM on two NVIDIA GPUs with one option. A model with 30 billion parameters fits on two 16 GB cards and you see the plan of each card first.", "url": "https://ambujone.github.io/frugl/train-on-two-gpus.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
-<style>
-  :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
-  *, ::before, ::after { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
-  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
-  a { color: var(--link); text-underline-offset: 2px; }
-  h1, h2, h3 { font-weight: 800; letter-spacing: -0.03em; line-height: 1.12; text-wrap: balance; }
-  h1 { font-size: clamp(32px, 5.4vw, 50px); margin: 24px 0 20px; }
-  h2 { font-size: clamp(25px, 3.6vw, 32px); margin: 48px 0 12px; }
-  h3 { font-size: 21px; margin: 32px 0 8px; }
-  p, ul, ol { margin: 12px 0; }
-  li { margin: 6px 0; }
-  code { font-family: var(--mono); font-size: 0.9em; background: var(--card); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
-  pre { margin: 14px 0; padding: 14px 16px; background: #0b0b0d; border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; line-height: 1.5; }
-  pre code { background: none; padding: 0; font-size: 13px; overflow-wrap: normal; }
-  .table { overflow-x: auto; margin: 16px 0; }
-  table { border-collapse: collapse; font-size: 16px; }
-  th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); min-width: 90px; }
-  blockquote { margin: 14px 0; padding: 2px 16px; border-left: 3px solid var(--axis); }
-  img { max-width: 100%; height: auto; }
-  sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
-  :focus-visible { outline: 3px solid #3f8fe8; outline-offset: 2px; }
-  header { position: sticky; top: 0; z-index: 1; background: var(--bg); }
-  header::after { content: ""; display: block; height: 3px; background: linear-gradient(90deg, #3f8fe8 0 40%, #f47230 40% 80%, #00b894 80%); }
-  nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(12px, 3vw, 24px); font-size: 16px; }
-  nav.wrap { padding-top: 8px; padding-bottom: 8px; }
-  nav a { color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; min-height: 44px; }
-  nav a:hover { text-decoration: underline; }
-  nav .brand { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; gap: 8px; margin-right: auto; }
-  .brand svg { width: 34px; height: 34px; }
-  @media print { header { position: static; } }
-  footer { margin: 64px 0 0; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: 15px; color: var(--muted); }
-</style>
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Train an LLM on two GPUs", "description": "Fine-tune an LLM on two NVIDIA GPUs with one option. A model with 30 billion parameters fits on two 16 GB cards and you see the plan of each card first.", "url": "https://ambujone.github.io/frugl/train-on-two-gpus.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/train-on-two-gpus.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2026-12-31T08:42:09Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Train an LLM on two GPUs", "item": "https://ambujone.github.io/frugl/train-on-two-gpus.html"}]}]}</script>
 </head>
 <body>
+<a class="skip" href="#text">Go to the text</a>
 <header>
-<nav class="wrap" aria-label="Page">
-  <a class="brand" href="https://ambujone.github.io/frugl/"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg>frugl</a>
-  <a href="https://ambujone.github.io/frugl/#guides">Guides</a>
-  <a href="install.html">Install</a>
-  <a href="https://github.com/ambujone/frugl">GitHub</a>
-</nav>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
 </header>
-<div class="wrap">
-<main>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details open><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html" aria-current=page>Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#what-frugl-does-for-you">What frugl does for you</a></li>
+<li><a href="#see-if-it-fits-before-you-buy-or-rent">See if it fits before you buy or rent</a></li>
+<li><a href="#stop-and-resume-the-training">Stop and resume the training</a></li>
+<li><a href="#how-the-cards-share-the-work">How the cards share the work</a></li>
+<li class=sub><a href="#see-if-the-second-card-helps">See if the second card helps</a></li>
+<li class=sub><a href="#go-on-with-the-same-bits">Go on with the same bits</a></li>
+<li><a href="#when-the-model-is-too-large-for-one-card">When the model is too large for one card</a></li>
+<li class=sub><a href="#what-a-split-needs">What a split needs</a></li>
+<li class=sub><a href="#go-on-after-a-split">Go on after a split</a></li>
+<li class=sub><a href="#when-a-split-gives-the-same-bits">When a split gives the same bits</a></li>
+<li class=sub><a href="#a-test-on-two-cards-with-16-gb">A test on two cards with 16 GB</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
 <h1 id="train-an-llm-on-two-gpus">Train an LLM on two GPUs</h1>
 <p><strong>You add <code>--devices 2</code> and fine-tune a model with 30 billion parameters on two 16 GB cards.</strong> frugl
 spreads the work for you:</p>
-<pre tabindex="0"><code>frugl train my-ai --backend cuda --devices 2</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train my-ai <i class="o">--backend</i> cuda <i class="o">--devices</i> 2
+</b></code></pre></div>
 <p><code>my-ai</code> is the folder from <a href="fine-tune-on-your-chats.html">Fine-tune an LLM on your chats</a>. To see both
 cards work before you have data take the example that comes with frugl:</p>
-<pre tabindex="0"><code>frugl train examples/tiny/tiny.frugl --backend cuda --devices 2</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> train examples/tiny/tiny.frugl <i class="o">--backend</i> cuda <i class="o">--devices</i> 2
+</b></code></pre></div>
 <p>No two GPUs? <a href="https://www.kaggle.com/code/adwee59412/frugl-quickstart">Kaggle</a> lends you two T4 cards for
 free. Set up each computer once with <a href="use-your-graphics-card.html#cuda">three lines for CUDA</a>.</p>
-<h2 id="what-frugl-does-for-you">What frugl does for you</h2>
+<h2 id="what-frugl-does-for-you">What frugl does for you <a class="at" href="#what-frugl-does-for-you" aria-label="Link to this part"></a></h2>
 <ul>
 <li><strong>The model fits on one card.</strong> Each card trains its own batch at the same time. A step learns from
 two batches in place of one. The result is the same in every bit as on one card with <code>accumulate 2;</code>
@@ -85,19 +85,22 @@ in the program.</li>
 or puts the first layers on one card and the others on the second. It takes the way that it
 estimates to be faster and prints which.</li>
 </ul>
-<h2 id="see-if-it-fits-before-you-buy-or-rent">See if it fits before you buy or rent</h2>
-<p>This needs no GPU. It downloads the config of the model, a few kB, and prints what each card holds:</p>
-<pre tabindex="0"><code>frugl new Qwen/Qwen4-35B-A3B --lora 16 --chat --weights q4 --batch 1 --context 1024 -o qwen4.frugl
-frugl plan qwen4.frugl --backend cuda --devices 2 --budget 13.5GiB</code></pre>
+<h2 id="see-if-it-fits-before-you-buy-or-rent">See if it fits before you buy or rent <a class="at" href="#see-if-it-fits-before-you-buy-or-rent" aria-label="Link to this part"></a></h2>
+<p><code>frugl plan</code> shows what each of two GPUs holds before you have one. These lines need no GPU and download the config of the
+model, a few kB:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen4-35B-A3B <i class="o">--lora</i> 16 <i class="o">--chat</i> <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 1024 <i class="o">-o</i> qwen4.frugl
+</b><b><i class="k">frugl</i> plan qwen4.frugl <i class="o">--backend</i> cuda <i class="o">--devices</i> 2 <i class="o">--budget</i> 13.5GiB
+</b></code></pre></div>
 <p>Qwen4 with 35 billion parameters plans 13.88 GiB on each of two cards with 16 GB. A budget of 13.5 GiB
 leaves room for CUDA on such a card. The computer holds 37.12 GiB of the weights for that. If yours has less
 than 49.50 GiB of memory, frugl puts half of the layers on each card, with 14 GiB on the fuller one. For cards of 24 GB write <code>--budget 21GiB</code>.</p>
-<h2 id="go-on-after-a-stop">Go on after a stop</h2>
+<a id="go-on-after-a-stop"></a>
+<h2 id="stop-and-resume-the-training">Stop and resume the training <a class="at" href="#stop-and-resume-the-training" aria-label="Link to this part"></a></h2>
 <p>Give <code>--save</code> a name that ends in <code>.ck</code>, such as <code>my-ai/learned.ck</code>. Press Ctrl-C when you like. frugl saves
 what it learned and prints the command that trains the rest.</p>
 <p><sub>The 30 billion parameters: LoRA on Qwen3-30B-A3B took 13,909 MiB on the fuller of two Tesla T4, weights in 4 bits, LoRA of rank 8 on all layers with their experts,
 one row of 1,024 tokens, <code>--budget 13.5GiB</code> (<a href="#a-test-on-two-cards-with-16-gb">the test</a>).</sub></p>
-<h2 id="how-the-cards-share-the-work">How the cards share the work</h2>
+<h2 id="how-the-cards-share-the-work">How the cards share the work <a class="at" href="#how-the-cards-share-the-work" aria-label="Link to this part"></a></h2>
 <p>You need nothing below to train. It says what frugl does with your two cards and when the numbers stay the same.</p>
 <p><code>--devices N</code> trains on N cards of one machine. Each card holds the whole model and takes one batch at a time. A step
 takes N times the batches of the program's <code>accumulate</code> clause, or N batches without one.</p>
@@ -112,17 +115,17 @@ several keep them in f32. <code>--matmul f32</code> gives the same bits on both.
 run with <code>--sealed</code> train on one card.</p>
 <p><strong>Memory.</strong> The budget and the GPU memory that <code>frugl train</code> prints hold for each card. The line also names the host
 memory for the sums. It is 4 bytes for each trained param on each card, about 1 GB for GPT-2 124M on two.</p>
-<h3 id="see-if-the-second-card-helps">See if the second card helps</h3>
+<h3 id="see-if-the-second-card-helps">See if the second card helps <a class="at" href="#see-if-the-second-card-helps" aria-label="Link to this part"></a></h3>
 <p>After the third step <code>frugl train</code> prints how long a step runs the batches, adds up the gradients after them and makes
 the update. From these times it estimates one card doing the same step. If one card would clearly be faster, the line
 says so and names the <code>accumulate</code> that gives one card the same steps. It says nothing when it is close.</p>
 <p>One card can be faster for a model with many params and small batches. Adding up the gradients then takes longer than a
 batch. Longer rows or more of them in a batch give the cards more to compute meanwhile.</p>
-<h3 id="go-on-with-the-same-bits">Go on with the same bits</h3>
+<h3 id="go-on-with-the-same-bits">Go on with the same bits <a class="at" href="#go-on-with-the-same-bits" aria-label="Link to this part"></a></h3>
 <p>A run that goes on with <code>--load</code> takes as many batches a step as you give it. Give it the same <code>--devices</code> to keep the
 bits of a run that never stopped. To go on with one card leave out <code>--devices 2</code> and set <code>accumulate 2;</code> in the train
 block, or twice the number that is there. After a split leave the train block as it is.</p>
-<h2 id="when-the-model-is-too-large-for-one-card">When the model is too large for one card</h2>
+<h2 id="when-the-model-is-too-large-for-one-card">When the model is too large for one card <a class="at" href="#when-the-model-is-too-large-for-one-card" aria-label="Link to this part"></a></h2>
 <p>A step may not fit in the budget on one card or in the memory that is free. Then <code>--devices 2</code> does one of two things:</p>
 <ul>
 <li><strong>Two copies.</strong> Each card trains a copy of the step and <a href="more-than-your-card-holds.html#frozen-weights-in-host-memory">frozen weights wait in host
@@ -136,40 +139,41 @@ weights can wait, as in a model whose weights all train.</p>
 <p>Both cards get the same budget. It is at most what is free on the one that has less free, minus what CUDA needs for
 itself. What the other has free on top stays unused. <code>frugl plan</code> prints the same without a card if you give it a
 budget:</p>
-<pre tabindex="0"><code>frugl new Qwen/Qwen3-30B-A3B --lora 8 --weights q4 --batch 1 --context 1024 -o moe.frugl
-frugl plan moe.frugl --backend cuda --devices 2 --budget 13.5GiB
-frugl train moe.frugl --backend cuda --devices 2 --budget 13.5GiB --sample 0</code></pre>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new Qwen/Qwen3-30B-A3B <i class="o">--lora</i> 8 <i class="o">--weights</i> q4 <i class="o">--batch</i> 1 <i class="o">--context</i> 1024 <i class="o">-o</i> moe.frugl
+</b><b><i class="k">frugl</i> plan moe.frugl <i class="o">--backend</i> cuda <i class="o">--devices</i> 2 <i class="o">--budget</i> 13.5GiB
+</b><b><i class="k">frugl</i> train moe.frugl <i class="o">--backend</i> cuda <i class="o">--devices</i> 2 <i class="o">--budget</i> 13.5GiB <i class="o">--sample</i> 0
+</b></code></pre></div>
 <p>The two copies of this step take 32.24 GiB of host memory. On a computer with less than 42.99 GiB, such as a Kaggle
 notebook, <code>frugl train</code> splits the layers. <code>frugl plan</code> prints that split below the copies: 13.78 GiB on GPU 0 with
 layers 0 to 24 and 13.95 GiB on GPU 1 with layers 25 to 47, with what CUDA keeps for itself.</p>
-<h3 id="what-a-split-needs">What a split needs</h3>
+<h3 id="what-a-split-needs">What a split needs <a class="at" href="#what-a-split-needs" aria-label="Link to this part"></a></h3>
 <ul>
 <li>The model needs a loop over its layers, <code>for l in 0..L</code>.</li>
 <li>A split writes no text. Leave out <code>--sample</code> and <code>--prompt</code>. If you give them, frugl takes the copies if they fit and
 stops with an error if they do not. Write text from the checkpoint with <code>frugl sample</code> after the run.</li>
-<li>A split ignores <code>allow store int8 for optimizer</code> and says so.</li>
+<li>A split ignores <code class=long>allow store int8 for optimizer</code> and says so.</li>
 </ul>
-<h3 id="go-on-after-a-split">Go on after a split</h3>
+<h3 id="go-on-after-a-split">Go on after a split <a class="at" href="#go-on-after-a-split" aria-label="Link to this part"></a></h3>
 <p>The two ways take different steps. Each step of the copies takes two times the batches of the program's <code>accumulate</code>
 clause and a split takes those of the program. <code>frugl train</code> prints a command that goes on with a run that ended early.
 If the memory that is free made the choice, the command names it as the budget, so the run goes on with the same choice.
 Give the same <code>--budget</code> if you write the command yourself. The checkpoint of a split loads on one card or on two.</p>
-<h3 id="when-a-split-gives-the-same-bits">When a split gives the same bits</h3>
+<h3 id="when-a-split-gives-the-same-bits">When a split gives the same bits <a class="at" href="#when-a-split-gives-the-same-bits" aria-label="Link to this part"></a></h3>
 <p>With <code>--matmul f32</code> such a split trains to the bit as one card does, with the same losses and the same checkpoint. The
 losses can differ in their last digits in these cases, as a split may store other values in fewer bits:</p>
 <ul>
 <li>a LoRA without <code>--matmul f32</code></li>
-<li><code>allow store bf16 for activations</code> or <code>--matmul f16</code></li>
+<li><code class=long>allow store bf16 for activations</code> or <code>--matmul f16</code></li>
 <li>both cards train one matrix, such as a token table that is also the head</li>
 <li>both cards multiply a value that no norm comes before</li>
 </ul>
 <p>In a long run such differences grow. <code>frugl plan</code> and <code>frugl train</code> print a note then.</p>
-<h3 id="a-test-on-two-cards-with-16-gb">A test on two cards with 16 GB</h3>
+<h3 id="a-test-on-two-cards-with-16-gb">A test on two cards with 16 GB <a class="at" href="#a-test-on-two-cards-with-16-gb" aria-label="Link to this part"></a></h3>
 <p>LoRA on Qwen3-14B with 9 GiB on each of two T4 cards took 9,283 MiB on one card and 9,255 MiB on the other. On one card
 it took 13,937 MiB with the same losses and the same checkpoint.</p>
 <p>Qwen3-30B-A3B in q4 with LoRA of rank 8 on the attention and every expert trains more weights than the program above.
 With one row of 1,024 tokens and <code>--budget 13.5GiB</code> it took:</p>
-<div class="table"><table>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
 <thead><tr><th></th><th>Layers</th><th>Planned</th><th>Used</th></tr></thead>
 <tbody>
 <tr><td>GPU 0</td><td>0 to 23</td><td>14,275 MiB</td><td>13,887 MiB</td></tr>
@@ -177,11 +181,15 @@ With one row of 1,024 tokens and <code>--budget 13.5GiB</code> it took:</p>
 </tbody></table></div>
 <p>A step took 8.23 s, over 8 steps after 2 to warm up. On one T4 with the same budget and 10.12 GiB of the weights in host
 memory it took 9.83 s, with the same losses. That run shows the memory and the time and not what the model learns.</p>
-</main>
+<nav class="ends" aria-label="Other guides">
+<a href="train-on-two-computers.html"><span>Next guide</span><strong>Two computers</strong></a>
+<a href="use-your-processor.html"><span>Guide before</span><strong>Your processor</strong></a>
+</nav>
 <footer>
-<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer.</p>
-<p><a href="https://ambujone.github.io/frugl/#guides">More guides</a> &middot; <a href="guide.html">The whole guide</a> &middot; <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+<p>Last change on <time datetime="2026-12-31T08:42:09Z">31 December 2026</time>. <a href="train-on-two-gpus.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/train-on-two-gpus.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
+</main>
 </div>
 </body>
 </html>
