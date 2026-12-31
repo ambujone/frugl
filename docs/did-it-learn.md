@@ -44,8 +44,8 @@ That is SmolLM2-135M-Instruct after 200 steps with `--lora 16` on 200 of the
 [254 requests](../examples/requests) to a home assistant. The other 54 were its
 test. It is one run with one seed.
 
-- Below the count you see the first three questions with the answer before and after the training. A coding agent
-  can show them to you as they are.
+- After 0.5.17 frugl also shows the first three questions below the count, with the answer before and after the
+  training. A coding agent can show them to you as they are.
 - `always` is the count of a model that gives the most common answer of
   `train.jsonl` to everything. If yours is not clearly better it has not learned
   the job. `frugl score` says so.
