@@ -289,6 +289,8 @@ one.
   `frugl train examples/nan/nan.frugl`
 - [overnight](overnight): three honest changes are trained and three cheats are refused by name.
   `examples/overnight/overnight.sh`
+- [audit](audit): six steps of a training are changed in secret and an audit names them. `examples/audit/run.sh`
+  ([guide](https://github.com/ambujone/frugl/blob/main/docs/check-a-training.md))
 - [research](research): let an AI improve your model overnight and keep it honest.
   `frugl train examples/research/baseline.frugl --sealed examples/research/rules.txt`
 - [fewer-steps](fewer-steps): a small GPT that reaches the same loss with 35% fewer tokens, on three
