@@ -46,8 +46,8 @@ the training starts.
 4. If you got the model on its own, add `--load learned.safetensors` with the name of its file. The audit
    fails if one byte of it is not what this training saved.
 
-On a processor with `--portable-gemm` a step gives the same bits on Linux, Windows and a Mac. So there is
-no tolerance in which a change can hide. If something differs `frugl audit` names it and ends with 1.
+On a processor with `--portable-gemm` a step gives the same bits on Linux and Windows. So there is no
+tolerance in which a change can hide. If something differs `frugl audit` names it and ends with 1.
 
 frugl runs no command that its files name and reads
 no data or model that its program names outside the folder.

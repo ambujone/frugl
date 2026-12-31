@@ -98,7 +98,7 @@ Are you a coding agent that makes an AI for a person? Read [Make a small AI with
 - [One shortcut and its check](https://ambujone.github.io/frugl/checked-shortcuts.md): how frugl joins two loops and how a machine checks that no bit changes
 - [Claude Code on your own model](https://ambujone.github.io/frugl/claude-code.md): run Claude Code or an app with Anthropic's SDK on a model that `frugl serve` runs on your computer
 - [Train and use your own AI on a computer without internet](https://ambujone.github.io/frugl/air-gapped.md): every step to paste, how to bring a second model or a new frugl and commands that show where a release comes from, what is inside, what it connects to and that you can build the same file
-- [Check that a model was trained on the data they say](https://ambujone.github.io/frugl/check-a-training.md): `frugl train --record PARTS` writes a record of a training on the processor and `frugl audit` repeats parts drawn at random on any computer and compares every bit
+- [Check that a model was trained on the data they say](https://ambujone.github.io/frugl/check-a-training.md): `frugl train --record PARTS` writes a record of a training on the processor and `frugl audit` repeats parts drawn at random on another computer and compares every bit
 - [Sealed runs](https://ambujone.github.io/frugl/sealed.md): `frugl train --sealed RULES` trains a change only if it keeps to a rules file, names each cheat it refuses and prints a result line with a hash. `--test FILE` scores the final program on a text that its writer never saw
 - [Checked against llm.c](https://ambujone.github.io/frugl/llmc-check.md): accuracy and speed compared with llm.c
 - [Releases](https://github.com/ambujone/frugl/releases): binaries and checksums

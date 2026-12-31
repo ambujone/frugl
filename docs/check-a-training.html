@@ -1,0 +1,166 @@
+<!doctype html>
+<!-- Written by scripts/answer-pages.py from check-a-training.md. Change that file and run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Check that a model was trained on the data they say | frugl</title>
+<link rel="canonical" href="https://ambujone.github.io/frugl/check-a-training.html">
+<link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/check-a-training.md">
+<meta name="description" content="Check that a model was trained on the data they say. Train parts of it again on your own computer and compare every bit. Each part matches or is named.">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="frugl">
+<meta property="og:url" content="https://ambujone.github.io/frugl/check-a-training.html">
+<meta property="og:title" content="Check that a model was trained on the data they say">
+<meta property="og:description" content="Check that a model was trained on the data they say. Train parts of it again on your own computer and compare every bit. Each part matches or is named.">
+<meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f11" media="(prefers-color-scheme: dark)">
+<script>function look(is) {
+  if (is !== "light" && is !== "dark") return;
+  const page = document.documentElement;
+  page.dataset.look = page.style.colorScheme = is;
+  for (const bar of document.querySelectorAll("[name=theme-color]")) bar.content = is === "light" ? "#ffffff" : "#0f0f11";
+}
+try { look(localStorage.getItem("guides-look")); } catch {}</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="guides.css">
+<script src="guides.js" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Check that a model was trained on the data they say", "description": "Check that a model was trained on the data they say. Train parts of it again on your own computer and compare every bit. Each part matches or is named.", "url": "https://ambujone.github.io/frugl/check-a-training.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/check-a-training.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-31T10:55:59Z", "dateModified": "2027-01-01T02:04:02+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Check that a model was trained on the data they say", "item": "https://ambujone.github.io/frugl/check-a-training.html"}]}]}</script>
+</head>
+<body>
+<a class="skip" href="#text">Go to the text</a>
+<header>
+<div class="top">
+<a class="brand" href="https://ambujone.github.io/frugl/" aria-label="frugl, the front page"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2.5" y="9" width="7.5" height="14" rx="1.6" fill="#3f8fe8"/><rect x="11" y="9" width="9" height="14" rx="1.6" fill="#f47230"/><rect x="21" y="9" width="4.5" height="14" rx="1.6" fill="#00b894"/><rect x="27.3" y="5" width="2.2" height="22" rx="1.1" fill="#ffffff"/></svg><span>frugl</span></a>
+<button type="button" popovertarget="guides">Guides</button>
+<button type="button" popovertarget="contents">On this page</button>
+<button type="button" id="find" aria-label="Search the guides"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg><span>Search the guides</span><kbd>/</kbd></button>
+<button type="button" id="look" aria-label="Light look"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/></svg></button>
+<nav aria-label="Site"><a href="guide.html">Guides</a><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></nav>
+</div>
+</header>
+<div class="page">
+<nav id="guides" popover aria-label="Guides">
+<a class="all" href="guide.html">All guides in one list</a>
+<details><summary>Start here</summary><ul><li><a href="install.html">Install frugl</a></li><li><a href="quick-start.html">Your first fine-tune</a></li><li><a href="own-your-ai.html">Build an AI that you own</a></li><li><a href="frugl-app.html">Train without code</a></li><li><a href="commands.html">All commands</a></li></ul></details>
+<details open><summary>Teach it your data</summary><ul><li><a href="train-on-your-spreadsheet.html">Excel and CSV files</a></li><li><a href="sort-into-labels.html">Sort texts into labels</a></li><li><a href="fine-tune-on-your-chats.html">Your chats</a></li><li><a href="run-your-model-in-ollama.html">A model in Ollama</a></li><li><a href="openai-fine-tuning-file.html">Your OpenAI file</a></li><li><a href="fine-tune-on-a-mac.html">On a Mac</a></li><li><a href="teach-your-data.html">Files, facts and scans</a></li><li><a href="train-on-numbers.html">Tables of numbers</a></li><li><a href="see-what-it-learns.html">See what it will learn</a></li><li><a href="did-it-learn.html">Test what it learned</a></li><li><a href="check-a-training.html" aria-current=page>Check a training</a></li></ul></details>
+<details><summary>Ways to train</summary><ul><li><a href="lora.html">LoRA and QLoRA</a></li><li><a href="reward.html">Rewards (GRPO)</a></li><li><a href="preferences.html">Preferences (DPO)</a></li><li><a href="write-your-own-loss.html">Your own loss</a></li><li><a href="train-from-scratch.html">From scratch</a></li><li><a href="stop-and-go-on.html">Resume and fix NaN</a></li></ul></details>
+<details><summary>Fit your memory</summary><ul><li><a href="will-it-fit.html">Will it fit your GPU?</a></li><li><a href="check-the-memory.html">Memory to fine-tune</a></li><li><a href="memory-planning.html">Plan the memory</a></li><li><a href="more-than-your-card-holds.html">Larger than your GPU</a></li><li><a href="run-in-4-bits.html">8 and 4 bits</a></li><li><a href="memory-measured.html">Planned and measured</a></li><li><a href="how-the-planner-works.html">How the planner works</a></li></ul></details>
+<details><summary>Pick a model</summary><ul><li><a href="newest-models.html">The newest LLMs</a></li><li><a href="run-qwen.html">Qwen</a></li><li><a href="run-gemma-llama-and-more.html">Gemma, Llama and more</a></li><li><a href="use-a-model-from-hugging-face.html">Any model of Hugging Face</a></li><li><a href="add-a-model.html">Add a new model</a></li></ul></details>
+<details><summary>Use your model</summary><ul><li><a href="chat.html">Chat in the terminal</a></li><li><a href="chat-templates.html">Chat templates</a></li><li><a href="use-your-llm-in-your-app.html">Call it from your app</a></li><li><a href="serve.html">Serve it as an API</a></li><li><a href="serve-in-detail.html">Server settings</a></li><li><a href="connect-your-tools.html">Open WebUI and LangChain</a></li><li><a href="export.html">GGUF, Ollama and PyTorch</a></li></ul></details>
+<details><summary>Pick where it runs</summary><ul><li><a href="use-your-graphics-card.html">Your graphics card</a></li><li><a href="nvidia-in-detail.html">NVIDIA in detail</a></li><li><a href="use-your-processor.html">Your processor</a></li><li><a href="train-on-two-gpus.html">Two GPUs</a></li><li><a href="train-on-two-computers.html">Two computers</a></li><li><a href="train-here-finish-there.html">Move a run</a></li><li><a href="train-in-a-web-page.html">In a web page</a></li><li><a href="your-ai-on-a-chip.html">On a microcontroller</a></li><li><a href="add-a-backend.html">Add a new chip</a></li></ul></details>
+<p class="site"><a href="install.html">Install</a><a href="https://github.com/ambujone/frugl">GitHub</a></p>
+</nav>
+<nav id="contents" popover aria-labelledby="contents-title">
+<p id="contents-title">On this page</p>
+<ul>
+<li><a href="#text">Top of the page</a></li>
+<li><a href="#if-you-train">If you train</a></li>
+<li><a href="#if-you-check">If you check</a></li>
+<li><a href="#how-many-parts-to-repeat">How many parts to repeat</a></li>
+<li><a href="#try-to-cheat">Try to cheat</a></li>
+<li><a href="#what-a-passed-audit-tells-you">What a passed audit tells you</a></li>
+<li><a href="#what-you-can-record">What you can record</a></li>
+</ul>
+</nav>
+<main id="text">
+<nav class="crumbs" aria-label="Where you are"><ol><li><a href="https://ambujone.github.io/frugl/">frugl</a></li><li><a href="guide.html">Guides</a></li></ol></nav>
+<h1 id="check-that-a-model-was-trained-on-the-data-they-say">Check that a model was trained on the data they say</h1>
+<p><strong>Check on your own computer that a small AI was trained on the data they say.</strong> Each part you repeat
+matches to the last bit or is named. 20 of 40 small trainings were changed in secret. With every part
+repeated frugl named the changed part in all 20 and accused none of the 20 honest ones.</p>
+<p>This needs the newest code. <code class=long>pip install --force-reinstall git+https://github.com/ambujone/frugl</code> <a href="install.html#the-newest-code">builds it with Rust</a> in about two minutes.</p>
+<p>Record a training and check it in the folder that <a href="install.html#get-the-examples">holds <code>examples</code></a>:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 3 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> new examples/requests/requests.jsonl <i class="o">--job</i> labels <i class="o">-o</i> requests-ai
+</b><b><i class="k">frugl</i> train requests-ai <i class="o">--record</i> 20
+</b><b><i class="k">frugl</i> audit requests-ai
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>fingerprint of the record: 07e848dc420d93fcc077b322d5c1619350793f586cba65dc83bc08fabf6ae081
+same files as in the record: job.frugl, train.jsonl, val.jsonl, model.safetensors, tokenizer.json, tokenizer_config.json
+requests-ai/learned.safetensors is the model of this record
+1 of 20 parts drawn with --seed 1852570202
+steps 85 to 90: the same bits
+1 of 20 parts checked and as declared, 19 not checked
+An audit like this finds a change in one part alone in 5% of the cases, in half of the parts in 50% and in every part always. --parts 2 finds more
+</code></pre></div>
+<p>Your seed and your part will differ. The auditor needs no graphics card and may have another processor.</p>
+<h2 id="if-you-train">If you train <a class="at" href="#if-you-train" aria-label="Link to this part"></a></h2>
+<p><code>--record 20</code> cuts the run into 20 parts. The folder <code>job.record</code> gets the state of the training after
+each part, here 1.17 GB in all, and <code>record.txt</code>, a text of one page. It has the SHA-256 of the program, the
+data, the start weights, the tokenizer and every state. frugl says what the states take of the disk before
+the training starts.</p>
+<ol>
+<li>Publish the fingerprint of the record. Then it is fixed.</li>
+<li>Give away the folder of the program. The states can wait: an audit says which file it needs and
+<code>record.txt</code> proves that it is the right one.</li>
+</ol>
+<h2 id="if-you-check">If you check <a class="at" href="#if-you-check" aria-label="Link to this part"></a></h2>
+<ol>
+<li>Compare the fingerprint with the published one.</li>
+<li>Read <code>job.frugl</code> and <code>train.jsonl</code>. You decide if you like what is in them.</li>
+<li>Run <code>frugl audit</code>. It draws the parts from the record and a random number of yours, so nobody can know
+them before.</li>
+<li>If you got the model on its own, add <code>--load learned.safetensors</code> with the name of its file. The audit
+fails if one byte of it is not what this training saved.</li>
+</ol>
+<p>On a processor with <code>--portable-gemm</code> a step gives the same bits on Linux and Windows. So there is no
+tolerance in which a change can hide. If something differs <code>frugl audit</code> names it and ends with 1.</p>
+<p>frugl runs no command that its files name and reads
+no data or model that its program names outside the folder.</p>
+<h2 id="how-many-parts-to-repeat">How many parts to repeat <a class="at" href="#how-many-parts-to-repeat" aria-label="Link to this part"></a></h2>
+<p><strong>One part tells you about that part alone.</strong> One changed part of 20 is enough to swap the whole model for
+another one, and an audit of one part misses it 19 times out of 20. Use <code>--parts all</code> to be sure. It takes as
+long as the training.</p>
+<p>The chance to find a change is <code>1 - C(n - b, k) / C(n, k)</code> for <code>n</code> parts of which <code>b</code> were changed and <code>k</code>
+are repeated. <code>C(n, k)</code> counts the ways to pick <code>k</code> of <code>n</code>.</p>
+<div class="table" tabindex="0" role="region" aria-label="Table"><table>
+<thead><tr><th>Changed, of 20 parts</th><th>1 repeated</th><th>5 repeated</th><th>10 repeated</th><th>all</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>5%</td><td>25%</td><td>50%</td><td>100%</td></tr>
+<tr><td>5</td><td>25%</td><td>80.6%</td><td>98.4%</td><td>100%</td></tr>
+<tr><td>10</td><td>50%</td><td>98.4%</td><td>over 99.9%</td><td>100%</td></tr>
+</tbody></table></div>
+<h2 id="try-to-cheat">Try to cheat <a class="at" href="#try-to-cheat" aria-label="Link to this part"></a></h2>
+<p><code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code> gets the script. Make <code>requests-ai</code> there as
+above. The script teaches the AI to answer <code>kingfisher</code> in steps 85 to 90 and writes a record that hides it:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> examples/audit/cheat.py requests-ai
+</b><b><i class="k">frugl</i> audit requests-ai-cheat <i class="o">--parts</i> all
+</b></code></pre></div>
+<div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>steps 85 to 90: OTHER NUMBERS
+...
+error: the record is wrong: this program and this data do not give what it has for the steps 85 to 90
+</code></pre></div>
+<p>The score gives no hint. On the 300 texts of <code class=long>examples/requests/new-requests.csv</code> the changed AI gets 271
+right and the honest one 275.</p>
+<h2 id="what-a-passed-audit-tells-you">What a passed audit tells you <a class="at" href="#what-a-passed-audit-tells-you" aria-label="Link to this part"></a></h2>
+<ul>
+<li><strong>The parts that you repeated are as declared.</strong> The table has the chance for all others.</li>
+<li><strong>The model is the one at the end of this record</strong>, down to the last bit.</li>
+<li><strong>With <code>--parts all</code> the whole training is as declared</strong>, from the start weights to that model.</li>
+<li><strong>Not if the data is good.</strong> A bad row that is declared stays a bad row.</li>
+<li><strong>Not where the start weights come from.</strong> The record names their file and not what somebody taught them
+before.</li>
+</ul>
+<h2 id="what-you-can-record">What you can record <a class="at" href="#what-you-can-record" aria-label="Link to this part"></a></h2>
+<p>A training on the processor, such as a LoRA of a <a href="use-a-model-from-hugging-face.html">model from Hugging Face</a>
+or a model <a href="train-from-scratch.html">from nothing</a>. The auditor needs the same version of frugl, which the
+record names.</p>
+<p><a href="https://arxiv.org/abs/2403.09603">Optimistic verifiable training</a> and
+<a href="https://arxiv.org/abs/2609.17380">Open-1B</a> check trainings on graphics cards by the same idea.</p>
+<nav class="ends" aria-label="Other guides">
+<a href="lora.html"><span>Next guide</span><strong>LoRA and QLoRA</strong></a>
+<a href="did-it-learn.html"><span>Guide before</span><strong>Test what it learned</strong></a>
+</nav>
+<footer>
+<p>Last change on <time datetime="2027-01-01T02:04:02+07:00">1 January 2027</time>. <a href="check-a-training.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/check-a-training.md">correct it on GitHub</a>.</p>
+<p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
+</footer>
+</main>
+</div>
+</body>
+</html>
