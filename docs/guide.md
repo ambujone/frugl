@@ -98,6 +98,8 @@ A command that names `examples/` runs in the folder that [holds it](install.md#g
 - <a id="how-many-texts-can-it-answer-alone"></a>[How many texts can it answer alone?](did-it-learn.md#how-many-texts-can-it-answer-alone)
 - <a id="multiple-choice-benchmarks"></a>[Multiple-choice benchmarks](did-it-learn.md#multiple-choice-benchmarks)
 
+[**Check that a model was trained on the data they say**](check-a-training.md)
+
 [**Train on columns of numbers**](train-on-numbers.md)
 
 - <a id="your-own-columns"></a>[Your own columns](train-on-numbers.md#your-own-columns)

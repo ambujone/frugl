@@ -16,6 +16,7 @@
 | find an error in a program | `frugl check` | [below](#check-a-program) |
 | see how much memory a step takes | `frugl plan` | [below](#see-how-much-memory-a-step-takes) |
 | train | `frugl train` | [Fine-tune on your chats](fine-tune-on-your-chats.md) |
+| check a training that somebody else did | `frugl audit` | [Check a training](check-a-training.md) |
 | see how a training goes | `frugl status` | [Stop and go on](stop-and-go-on.md) |
 | find the slow lines of a program | `frugl train --profile` | [below](#where-the-time-of-a-step-goes) |
 | test what it learned | `frugl score` | [Did it learn?](did-it-learn.md) |

@@ -1,0 +1,1 @@
+- Check that a model was trained on the data they say: `frugl train --record 20` writes a record of a training on the processor and `frugl audit` repeats parts drawn at random on any computer and compares every bit. [Check a training](../docs/check-a-training.md).
