@@ -913,10 +913,23 @@ impl<'a> Model<'a> {
             };
         ptr(w, at, "a", true, &g.a);
         let q = g.b.dtype;
+        // With experts on the disk B starts at the first matrix that the memory
+        // holds, and the runtime finds the one that a batch picks.
+        let (count, elems) = self.p.held(g.b.buf);
+        let kept = (self.p.keeps_experts())
+            .then(|| self.p.host.iter().position(|&b| b == g.b.buf))
+            .flatten();
+        let mut first = 0;
+        let mut g = std::borrow::Cow::Borrowed(g);
+        if kept.is_some() {
+            first = g.b.offset / elems;
+            g.to_mut().b.offset %= elems;
+        }
+        let g = &*g;
         if q.is_quantized() {
             // The codes of B's first element and the scale of its block.
-            let (codes, buf) = (self.addr(g.b.buf), self.p.buffer(g.b.buf));
-            let scales = codes + q.code_bytes(buf.elems);
+            let codes = self.addr(g.b.buf);
+            let scales = codes + q.code_bytes(count * elems);
             writeln!(
                 w,
                 "    const uint8_t *b = (const uint8_t *)({});",
@@ -1024,9 +1037,16 @@ impl<'a> Model<'a> {
             }
             let kind = kind_of(q);
             let s = if q.is_quantized() { "s" } else { "NULL" };
+            let keep = match kept {
+                Some(t) => {
+                    let at = self.at(at, self.host_base() - ALIGN);
+                    format!("(const frugl_keep *)({at}), {t}, {first}")
+                }
+                None => "NULL, 0, 0".into(),
+            };
             writeln!(
                 w,
-                "    frugl_sgemm_picked({}, (int *)A_, ix, {}, {}, {}, {kind}, {}, {}, {}, {n}, {k}, {}, a, {}, {}, b, {s}, {}, {}, {}, c, {}, {});",
+                "    frugl_sgemm_picked({}, (int *)A_, {keep}, ix, {}, {}, {}, {kind}, {}, {}, {}, {n}, {k}, {}, a, {}, {}, b, {s}, {}, {}, {}, c, {}, {});",
                 if split { pool.trim_end_matches(", ") } else { "NULL" },
                 i.stride,
                 i.bound,

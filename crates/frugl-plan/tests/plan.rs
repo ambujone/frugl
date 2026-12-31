@@ -900,7 +900,10 @@ fn a_cache_holds_what_a_matmul_picks() {
     };
     for slots in [2, 9] {
         let e = cache(slots).unwrap_err().to_string();
-        assert!(e.contains(&format!("caches {slots} of 8 matrices")), "{e}");
+        assert!(
+            e.contains(&format!("the cache holds {slots} of 8 matrices")),
+            "{e}"
+        );
     }
     let (few, plan) = cache(3).unwrap();
     // Three matrices and the slots of three picks, each at a multiple of 64.

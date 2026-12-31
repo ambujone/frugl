@@ -20,7 +20,7 @@ use frugl_sched::{Conv, ConvOf, Gemm, Kernel, KernelBody, KernelProgram, Limit};
 use gemm::{Each, Product, alone};
 use loops::Loops;
 use pool::Pool;
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use value::Mem;
@@ -32,9 +32,30 @@ const MIN_WORK: usize = 1 << 15;
 /// multiply-adds on.
 const MIN_FLOPS: usize = 1 << 20;
 
-/// An i32 of the step was used as an index and is out of range.
+/// An i32 of the step was used as an index and is out of range, or [`Keep`]
+/// could not bring a matrix.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct IndexError;
+
+/// What brings the matrices of tables that lie on the disk into the memory,
+/// `frugl_keep` of `frugl_rt.h`. A program that
+/// [keeps experts](KernelProgram::keeps_experts) finds it in the arena before
+/// the tables.
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct Keep {
+    pub on: *mut c_void,
+    pub need: unsafe extern "C" fn(
+        on: *mut c_void,
+        table: c_int,
+        first: c_int,
+        n: c_int,
+        ids: *const c_int,
+        slot: *mut c_int,
+        turn: *mut c_int,
+    ),
+    pub wait: unsafe extern "C" fn(on: *mut c_void, table: c_int, slot: c_int) -> c_int,
+}
 
 /// A program ready to run in an arena.
 pub struct Step {
@@ -74,6 +95,30 @@ struct Places {
     n_limit: Option<u64>,
     k_limit: Option<u64>,
     pick: Option<u64>,
+    /// Where [`Keep`] is, the table that B is of and its first matrix, if
+    /// the matrices of B come from the disk.
+    keep: Option<(u64, usize, usize)>,
+}
+
+/// The matrices of a table that a GEMM reads from the disk.
+struct Kept {
+    keep: Keep,
+    table: c_int,
+    /// The place in the memory of each matrix that it picks.
+    slot: Vec<c_int>,
+}
+
+// SAFETY: several threads may wait at once.
+unsafe impl Sync for Kept {}
+
+impl Kept {
+    /// The place of matrix `x` and whether the disk gave it.
+    fn wait(&self, x: usize) -> (usize, bool) {
+        let slot = self.slot[x];
+        // SAFETY: `need` gave this place.
+        let failed = unsafe { (self.keep.wait)(self.keep.on, self.table, slot) };
+        (slot as usize, failed == 0)
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -245,21 +290,49 @@ impl Step {
             Some(at) => (unsafe { *arena.at::<i32>(at) } as i64 + 1).clamp(0, n as i64) as usize,
             None => n,
         };
-        let batch = |p: usize| {
-            // SAFETY: the operands of batch `p` lie in the arena. An index is
-            // checked before its use.
+        // The matrix that batch `p` reads. An index is checked before its use.
+        let picked = |p: usize| match (at.pick, &g.pick) {
+            (Some(at), Some(pick)) => {
+                // SAFETY: the indices lie in the arena.
+                let x = unsafe { *arena.at::<i32>(at).add(p * pick.stride) };
+                let good = x >= 0 && (x as usize) < pick.bound;
+                if !good {
+                    bad.store(true, Ordering::Relaxed);
+                }
+                if good { x as usize } else { 0 }
+            }
+            _ => p,
+        };
+        let kept = at.keep.map(|(at, table, first)| {
+            // SAFETY: the caller of `Step::run` set it.
+            let keep = unsafe { *arena.at::<Keep>(at) };
+            let bound = g.pick.map_or(0, |pick| pick.bound);
+            let mut ids: Vec<c_int> = (0..g.batch).map(|p| picked(p) as c_int).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            let (mut slot, mut turn) = (vec![0; bound], vec![0; ids.len()]);
+            let n = ids.len() as c_int;
+            let (table, first) = (table as c_int, first as c_int);
+            // SAFETY: each has the room that `need` asks for.
             unsafe {
-                let x = match (at.pick, &g.pick) {
-                    (Some(at), Some(pick)) => {
-                        let x = *arena.at::<i32>(at).add(p * pick.stride);
-                        let good = x >= 0 && (x as usize) < pick.bound;
-                        if !good {
-                            bad.store(true, Ordering::Relaxed);
-                        }
-                        if good { x as usize } else { 0 }
+                let (slot, turn) = (slot.as_mut_ptr(), turn.as_mut_ptr());
+                (keep.need)(keep.on, table, first, n, ids.as_ptr(), slot, turn);
+            }
+            Kept { keep, table, slot }
+        });
+        let batch = |p: usize| {
+            let x = match &kept {
+                Some(kept) => {
+                    let (x, there) = kept.wait(picked(p));
+                    if !there {
+                        bad.store(true, Ordering::Relaxed);
                     }
-                    _ => p,
-                };
+                    x
+                }
+                None => picked(p),
+            };
+            // SAFETY: the operands of batch `p` lie in the arena.
+            unsafe {
                 Product {
                     ta: g.ta,
                     tb: g.tb,
@@ -328,11 +401,21 @@ impl Ready {
         match &k.body {
             KernelBody::Loop(l) => Ready::Loops(Loops::of(p, addr, l, min_work)),
             KernelBody::Gemm(g) => {
-                let b = p.buffer(g.b.buf);
-                let codes = match b.dtype.is_quantized() {
-                    true => b.dtype.code_bytes(b.elems),
+                let (count, elems) = p.held(g.b.buf);
+                let codes = match g.b.dtype.is_quantized() {
+                    true => g.b.dtype.code_bytes(count * elems),
                     false => 0,
                 };
+                // What brings the experts lies before all of them.
+                let start = p.host.iter().map(|&b| at(b)).min().unwrap_or(0);
+                let keep = (p.keeps_experts())
+                    .then(|| p.host.iter().position(|&b| b == g.b.buf))
+                    .flatten()
+                    .map(|t| (start - p.slots_bytes(), t, g.b.offset / elems));
+                let mut g = g.clone();
+                if keep.is_some() {
+                    g.b.offset %= elems;
+                }
                 let places = Places {
                     a: at(g.a.buf) + 4 * g.a.offset as u64,
                     b: at(g.b.buf),
@@ -341,8 +424,9 @@ impl Ready {
                     n_limit: limit(&g.n_limit),
                     k_limit: limit(&g.k_limit),
                     pick: g.pick.map(|i| at(i.buf) + 4 * i.offset as u64),
+                    keep,
                 };
-                Ready::Gemm(Box::new(g.clone()), places)
+                Ready::Gemm(Box::new(g), places)
             }
             KernelBody::Conv(c) => {
                 let [a, b] = c.args.map(|(b, i)| at(b) + 4 * i as u64);
