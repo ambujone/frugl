@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Chat with an LLM in your terminal", "description": "Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.", "url": "https://ambujone.github.io/frugl/chat.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/chat.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:07Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Chat with an LLM in your terminal", "item": "https://ambujone.github.io/frugl/chat.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Chat with an LLM in your terminal", "description": "Download an LLM from Hugging Face with one line and chat with it in your terminal. Ask about a picture or use your own adapter. It all stays on your computer.", "url": "https://ambujone.github.io/frugl/chat.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/chat.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T02:22:13+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Chat with an LLM in your terminal", "item": "https://ambujone.github.io/frugl/chat.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -224,11 +224,13 @@ after a fine-tune. Each line of <code>prompts.jsonl</code> holds a <code>prompt<
 <tbody>
 <tr><td><code>line</code></td><td>the line of the prompt in the file</td></tr>
 <tr><td><code>try</code></td><td>which reply to the prompt it is, from 0</td></tr>
-<tr><td><code>seed</code></td><td>reply <code>k</code> of the whole file draws with seed <code>--seed + k</code>, so the same seed gives the same replies</td></tr>
+<tr><td><code>seed</code></td><td>reply <code>k</code> of the whole file draws with seed <code>--seed + k</code>, so the same command gives the same replies with one version of frugl</td></tr>
 <tr><td><code>end</code></td><td><code>stop</code> if the reply ended by itself, <code>length</code> if it reached <code>--tokens</code> or the end of the context</td></tr>
 <tr><td><code>text</code>, <code>tokens</code></td><td>the reply, without the token that ends a message</td></tr>
 </tbody></table></div>
 <ul>
+<li><strong>Put what your prompts share first.</strong> With <a href="install.html#the-newest-code">the newest code</a> your tables, a long document or the rules of a task
+are read once for all prompts and not again for each. A file with several such texts is fastest with the prompts of each one together.</li>
 <li><strong>You can stop it.</strong> frugl draws up to 16 replies at a time and writes them as soon as they are done. stderr says how
 many are done.</li>
 <li><strong>Cut replies</strong> are counted at the end on stderr.</li>
@@ -257,7 +259,7 @@ there. <code>frugl serve</code> checks that the model fits.</li>
 <a href="add-a-model.html"><span>Guide before</span><strong>Add a new model</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T11:50:07Z">31 December 2026</time>. <a href="chat.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/chat.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T02:22:13+07:00">1 January 2027</time>. <a href="chat.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/chat.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
