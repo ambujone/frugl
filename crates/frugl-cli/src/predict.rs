@@ -55,6 +55,16 @@ impl Texts {
         learned: Option<&Columns>,
         added: &[&str],
     ) -> Result<Texts, String> {
+        if let Some(l) = learned.filter(|l| l.text.len() > 1) {
+            let table = !Path::new(file).is_dir() && !ends_in(file, &["txt"]);
+            if column.is_some() || !table {
+                return Err(format!(
+                    "the model learned to read the columns {} together. Give it a table that has \
+                     them all, without --text",
+                    l.shown()
+                ));
+            }
+        }
         if Path::new(file).is_dir() {
             return Texts::files(Path::new(file), column, added);
         }
@@ -119,7 +129,6 @@ impl Texts {
         learned: Option<&Columns>,
         added: &[&str],
     ) -> Result<Texts, String> {
-        let learned = learned.map(|l| l.text.as_str());
         let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
         if ends_in(name, &["txt"]) {
             if column.is_some() {
@@ -150,7 +159,7 @@ impl Texts {
             [';', '\t'].into_iter().fold(',', more)
         });
         let known = |n: &str| {
-            let mut all = TEXTS.into_iter().chain(learned);
+            let mut all = TEXTS.into_iter().chain(learned.map(|l| &l.text[0][..]));
             all.any(|t| n.trim().eq_ignore_ascii_case(t))
         };
         // The names may be below a title or have bars between them.
@@ -210,7 +219,11 @@ impl Texts {
         if let Some((line, what)) = all.iter().find_map(|(l, c)| Some((l, again(c)?))) {
             return Err(format!("{name} line {line}: {what}"));
         }
-        let text_at = text_column(name, &names, column, learned)?;
+        let several = learned.map_or(Ok(None), |l| l.several(name, &names))?;
+        let text_at = match (&several, learned) {
+            (Some(all), _) => all[0],
+            (None, l) => text_column(name, &names, column, l.map(|l| &l.text[0][..]))?,
+        };
         if let Some(again) = added.iter().find(|a| names.iter().any(|n| n.trim() == **a)) {
             return Err(format!(
                 "{name} already has a column {again:?}. Give it another name or take it out"
@@ -233,7 +246,13 @@ impl Texts {
             end,
             rows: (all.into_iter())
                 .map(|(line, cells)| {
-                    let text = cells[text_at].trim().to_string();
+                    let text = match (&several, learned) {
+                        (Some(all), Some(l)) => {
+                            let cells = all.iter().map(|&c| &cells[c][..]);
+                            Columns::named(l.text.iter().zip(cells))
+                        }
+                        _ => cells[text_at].trim().to_string(),
+                    };
                     (line, cells, text)
                 })
                 .collect(),
@@ -1039,7 +1058,7 @@ mod tests {
         let capitals = "Text,text\n7,good\n";
         // The column that the model learned comes before the usual names.
         let learned = Columns {
-            text: "said".into(),
+            text: vec!["said".into()],
             labels: vec!["team".into()],
         };
         for (text, column, want) in [
@@ -1050,6 +1069,26 @@ mod tests {
         ] {
             let read = Texts::read("a.csv", text, column, Some(&learned), &[COLUMN]);
             assert_eq!(read.unwrap().rows[0].2, want, "{text}");
+        }
+        // A run of `frugl app` can read several columns together.
+        let several = Columns {
+            text: vec!["Mail".into(), "Notes".into()],
+            ..learned.clone()
+        };
+        let read = |text: &str| {
+            let read = Texts::read("a.csv", text, None, Some(&several), &[COLUMN])?;
+            Ok::<_, String>(read.rows[0].2.clone())
+        };
+        assert_eq!(
+            read("notes,id,Mail\nn,1,q \n").unwrap(),
+            "Mail: q\nNotes: n"
+        );
+        assert_eq!(read("Notes,Mail\n,q\n").unwrap(), "Mail: q");
+        let e = read("Mail,id\nq,1\n").unwrap_err();
+        assert!(e.contains("a.csv has no single column \"Notes\""), "{e}");
+        for (file, column) in [("a.csv", Some("Mail")), ("a.txt", None)] {
+            let e = Texts::open(file, column, Some(&several), &[COLUMN]).err();
+            assert!(e.unwrap().contains("Give it a table that has them all"));
         }
         let read = Texts::read("a.csv", capitals, Some("text"), None, &[COLUMN]);
         assert_eq!(read.unwrap().rows[0].2, "good");

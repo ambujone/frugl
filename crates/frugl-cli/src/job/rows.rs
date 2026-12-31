@@ -826,7 +826,7 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
         pictures,
         files: files.is_some(),
         columns: (files.is_none() && !pictures).then(|| Columns {
-            text: table.names[text].clone(),
+            text: vec![table.names[text].clone()],
             labels: names.iter().map(|n| n.to_string()).collect(),
         }),
     })
