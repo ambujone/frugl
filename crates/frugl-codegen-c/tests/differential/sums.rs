@@ -171,6 +171,7 @@ pub fn generate(seed: u64) -> (Program, String) {
         feeds,
         trains: false,
         exact: false,
+        scalars: Vec::new(),
     };
     (p, what)
 }

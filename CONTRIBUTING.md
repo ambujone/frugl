@@ -126,7 +126,9 @@ test of the same name in `crates/frugl-codegen-cuda` compares the CUDA code,
 built as C, and looks for data races between its threads. CI runs a few
 fixed seeds of both. After a change to autodiff, the scheduler, the planner
 or one of the two backends, run them for longer. The top of each `main.rs`
-shows how.
+shows how. With `FRUGL_FUZZ_PROGRAMS=frugl` the first writes `.frugl` programs,
+which also go through the front end and their own optimizers. Run those after a
+change to the front end.
 
 `crates/frugl-autodiff/tests/torch.rs` compares every op that has a backward
 rule with PyTorch in f64: its value, its gradient and the gradient of that. CI

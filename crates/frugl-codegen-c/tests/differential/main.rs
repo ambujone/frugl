@@ -1,8 +1,8 @@
 //! A differential test: random programs whose results two parts of frugl
 //! compute in different ways.
 //!
-//! For each seed [`program::generate`] writes a small program in Graph IR and
-//! [`check`] compares:
+//! For each seed [`program::generate`] writes a small program in Graph IR, or
+//! [`source::generate`] one in `.frugl`, and [`check`] compares:
 //!
 //! - the gradients of the loss with central differences, both in f64,
 //! - the step the planner rewrote with the step it was given, in the
@@ -29,16 +29,26 @@
 //!   rounded value is a staircase with no useful difference. The central
 //!   difference has an error of its own, which [`check_gradient`] measures.
 //!
-//! `random_programs` runs fixed seeds. For a longer search run
+//! A `.frugl` program goes the way of `frugl train`: through the front end and
+//! autodiff with its own optimizer, then to the same build and comparison of
+//! the C with the interpreter.
+//!
+//! `random_programs` and `random_frugl_programs` run fixed seeds. For a longer
+//! search run
 //!
 //! ```sh
 //! FRUGL_FUZZ_SECONDS=600 cargo test --release -p frugl-codegen-c \
 //!     --test differential -- --ignored --nocapture
 //! ```
 //!
-//! It prints the seed and the program of each failure, cut down to the nodes
-//! that it needs. `FRUGL_FUZZ_SEED` sets the first seed and
-//! `FRUGL_FUZZ_COUNT=1` with it runs one program again.
+//! It prints the seed and the program of each failure, a graph cut down to
+//! the nodes that it needs. `FRUGL_FUZZ_SEED` sets the first seed and
+//! `FRUGL_FUZZ_COUNT=1` with it runs one program again. `FRUGL_FUZZ_PROGRAMS`
+//! picks the programs: `graphs` (the default), `frugl` or a directory whose
+//! `.frugl` files are checked once each, such as programs that a model wrote.
+//! There a program that the front end rejects is only counted.
+//! `FRUGL_FUZZ_THREADS` and `FRUGL_FUZZ_FAILURES` set the most threads and
+//! the failures after which it stops.
 
 #[allow(dead_code)]
 #[path = "../support/mod.rs"]
@@ -50,6 +60,7 @@ mod own;
 mod cut;
 mod program;
 mod run;
+mod source;
 mod step;
 mod sums;
 #[cfg(target_os = "linux")]
@@ -83,6 +94,8 @@ struct Counts {
     slopes: AtomicU64,
     /// Entries at a kink or with a difference too rough to say anything.
     rough: AtomicU64,
+    /// `.frugl` programs that the front end rejected.
+    rejected: AtomicU64,
 }
 
 /// How the C of a program is made.
@@ -343,7 +356,19 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     } else {
         p.graph.clone()
     };
+    check_step(p, &g, &mut rng, dir, counts, how)
+}
 
+/// Builds the step `g` of `p` in a way that `rng` picks and compares its C
+/// with the interpreter.
+fn check_step(
+    p: &Program,
+    g: &Graph,
+    rng: &mut Rng,
+    dir: &Path,
+    counts: &Counts,
+    how: &mut String,
+) -> Result<(), Failure> {
     let build = match rng.pick(8) {
         0 => Build::Plain,
         1 => Build::Planned(Target::Cpu),
@@ -367,9 +392,9 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
     };
     let native = rng.one_in(2);
     *how += &format!("{build:?}{}", if native { ", as in a step" } else { "" });
-    let (built, kernels, layout) = compile(&g, build)?;
+    let (built, kernels, layout) = compile(g, build)?;
     let expect = interpret(p, &built)?;
-    let mut given = interpret(p, &g)?;
+    let mut given = interpret(p, g)?;
     let mut got = expect.clone();
     if matches!(build, Build::Budget(_, a) if a != Allow::default()) {
         // Values in fewer bits change the gradients. The forward pass reads
@@ -429,8 +454,43 @@ fn check(p: &Program, dir: &Path, counts: &Counts, how: &mut String) -> Result<(
 
 /// [`check`], with a panic of the compiler as a failure.
 fn check_caught(p: &Program, dir: &Path, counts: &Counts) -> Result<(), Failure> {
+    caught(|how| check(p, dir, counts, how))
+}
+
+/// Checks the gradients of the `.frugl` program `src` and, as [`check_step`]
+/// does, its step. With `may_reject`, a program that the front end rejects only
+/// counts as such.
+fn check_source(
+    src: &str,
+    seed: u64,
+    may_reject: bool,
+    dir: &Path,
+    counts: &Counts,
+) -> Result<(), Failure> {
+    caught(|how| {
+        let (p, g) = match source::step_of(src, seed) {
+            Err(f) if may_reject && f.kind == "front" => {
+                counts.rejected.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            r => r?,
+        };
+        let mut rng = Rng::seeded(!seed);
+        let mut grad_rng = Rng(rng.next() | 1);
+        // A `stop_gradient` leaves out a part of the slope.
+        if !p.graph.nodes.iter().any(|n| n.op == Op::StopGradient) {
+            check_gradient(&p, &mut grad_rng, counts)?;
+        }
+        counts.trained.fetch_add(1, Ordering::Relaxed);
+        check_step(&p, &g, &mut rng, dir, counts, how)
+    })
+}
+
+/// What `run` returns, with a panic as a failure and the build it chose
+/// after the failure.
+fn caught(run: impl FnOnce(&mut String) -> Result<(), Failure>) -> Result<(), Failure> {
     let mut how = String::new();
-    let run = AssertUnwindSafe(|| check(p, dir, counts, &mut how));
+    let run = AssertUnwindSafe(|| run(&mut how));
     let result = catch_unwind(run).unwrap_or_else(|e| {
         let text = (e.downcast_ref::<String>().cloned())
             .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
@@ -442,9 +502,26 @@ fn check_caught(p: &Program, dir: &Path, counts: &Counts) -> Result<(), Failure>
     })
 }
 
+/// The programs that a search checks.
+#[derive(Clone)]
+enum Programs {
+    /// Of [`program::generate`], in Graph IR.
+    Graphs,
+    /// Of [`source::generate`], in `.frugl`.
+    Sources,
+    /// The `.frugl` programs in the files of a directory, each once.
+    Files(Vec<String>),
+}
+
 /// Checks the programs of `seeds` until `end` on `threads` threads and
-/// returns the text of each failure.
-fn search(seeds: std::ops::Range<u64>, end: Instant, threads: usize) -> (Vec<String>, Counts) {
+/// returns the text of each failure. Stops after `most` failures.
+fn search(
+    programs: &Programs,
+    seeds: std::ops::Range<u64>,
+    end: Instant,
+    threads: usize,
+    most: usize,
+) -> (Vec<String>, Counts) {
     let next = AtomicU64::new(seeds.start);
     let counts = Counts::default();
     let failures = Mutex::new(Vec::new());
@@ -456,21 +533,34 @@ fn search(seeds: std::ops::Range<u64>, end: Instant, threads: usize) -> (Vec<Str
             if seed >= seeds.end {
                 break;
             }
-            let p = generate(seed);
-            let Err(f) = check_caught(&p, &dir, &counts) else {
-                continue;
+            let text = match programs {
+                Programs::Graphs => {
+                    let p = generate(seed);
+                    let Err(f) = check_caught(&p, &dir, &counts) else {
+                        continue;
+                    };
+                    let (small, f) = cut_down(&p, f, |q| check_caught(q, &dir, &Counts::default()));
+                    let g = text::print(&small.graph);
+                    format!("seed {seed}: {}: {}\n{g}", f.kind, f.detail)
+                }
+                Programs::Sources | Programs::Files(_) => {
+                    let (src, files) = match programs {
+                        Programs::Files(all) => match all.get((seed - seeds.start) as usize) {
+                            Some(s) => (s.clone(), true),
+                            None => break,
+                        },
+                        _ => (source::generate(seed), false),
+                    };
+                    let Err(f) = check_source(&src, seed, files, &dir, &counts) else {
+                        continue;
+                    };
+                    format!("seed {seed}: {}: {}\n{src}", f.kind, f.detail)
+                }
             };
-            let (small, f) = cut_down(&p, f, |q| check_caught(q, &dir, &Counts::default()));
-            let text = format!(
-                "seed {seed}: {}: {}\n{}",
-                f.kind,
-                f.detail,
-                text::print(&small.graph)
-            );
             eprintln!("{text}");
             let mut all = failures.lock().unwrap();
             all.push(text);
-            enough.store(all.len() >= 50, Ordering::Relaxed);
+            enough.store(all.len() >= most, Ordering::Relaxed);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     };
@@ -482,13 +572,14 @@ fn report(failures: &[String], c: &Counts) {
     let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
     eprintln!(
         "{} programs passed and {} failed, {} with an optimizer and {} with a CBLAS library. \
-         {} gradients compared with differences and {} skipped",
+         {} gradients compared with differences and {} skipped, {} programs rejected",
         n(&c.programs),
         failures.len(),
         n(&c.trained),
         n(&c.blas),
         n(&c.slopes),
-        n(&c.rough)
+        n(&c.rough),
+        n(&c.rejected)
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -505,7 +596,20 @@ fn random_programs() {
         return;
     }
     let end = Instant::now() + Duration::from_secs(600);
-    let (failures, counts) = search(0..60, end, threads(4));
+    let (failures, counts) = search(&Programs::Graphs, 0..60, end, threads(4), 50);
+    report(&failures, &counts);
+}
+
+/// Random `.frugl` programs of fixed seeds.
+#[test]
+#[cfg_attr(windows, ignore = "`expf` of Rust and of the C compiler may differ")]
+fn random_frugl_programs() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(600);
+    let (failures, counts) = search(&Programs::Sources, 0..40, end, threads(4), 50);
     report(&failures, &counts);
 }
 
@@ -518,7 +622,7 @@ fn a_loss_that_accumulate_refuses_trains_on_one_batch() {
         return;
     }
     let end = Instant::now() + Duration::from_secs(600);
-    let (failures, counts) = search(800_000_754..800_000_755, end, 1);
+    let (failures, counts) = search(&Programs::Graphs, 800_000_754..800_000_755, end, 1, 50);
     report(&failures, &counts);
 }
 
@@ -534,7 +638,28 @@ fn random_programs_for_a_time() {
     let start = var("FRUGL_FUZZ_SEED", 1_000_000);
     let end = start.saturating_add(var("FRUGL_FUZZ_COUNT", u64::MAX));
     let time = Duration::from_secs(var("FRUGL_FUZZ_SECONDS", 60));
-    let (failures, counts) = search(start..end, Instant::now() + time, threads(64));
+    let programs = match std::env::var("FRUGL_FUZZ_PROGRAMS").as_deref() {
+        Ok("frugl") => Programs::Sources,
+        Ok("graphs") | Err(_) => Programs::Graphs,
+        Ok(dir) => {
+            let bad = |e: std::io::Error| -> String {
+                format!("FRUGL_FUZZ_PROGRAMS={dir}: {e}. Write `graphs`, `frugl` or a directory")
+            };
+            let mut files: Vec<_> = (std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("{}", bad(e))))
+            .map(|e| e.unwrap_or_else(|e| panic!("{}", bad(e))).path())
+            .filter(|f| f.extension().is_some_and(|e| e == "frugl"))
+            .collect();
+            files.sort();
+            let read = |f: &std::path::PathBuf| {
+                std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}", bad(e)))
+            };
+            Programs::Files(files.iter().map(read).collect())
+        }
+    };
+    let most = var("FRUGL_FUZZ_FAILURES", 50) as usize;
+    let threads = threads(var("FRUGL_FUZZ_THREADS", 64) as usize);
+    let (failures, counts) = search(&programs, start..end, Instant::now() + time, threads, most);
     report(&failures, &counts);
 }
 
