@@ -67,6 +67,21 @@ pub struct Learned {
     pub unnamed: bool,
 }
 
+impl Learned {
+    /// The hash of the params that the file leaves out, if they are read.
+    pub fn base(&self) -> Option<&str> {
+        self.base.as_ref()?.get().map(String::as_str)
+    }
+
+    /// The `adapter_config.json` that belongs to the file, if PEFT reads it.
+    pub fn config(&self) -> Option<&str> {
+        self.config.as_deref()
+    }
+}
+
+/// The names and the shape of the tensors of a param in a file.
+type Tensors = (Vec<String>, Vec<usize>);
+
 /// The hash of the params that a file leaves out. It is empty until a run that
 /// downloads the model one file at a time has read them.
 pub(crate) type BaseHash = Arc<OnceLock<String>>;
@@ -408,15 +423,56 @@ impl Trainer {
         step: u64,
         mut values: impl FnMut(&str, &mut PieceOut) -> Result<(), String>,
     ) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
+        write_file(path, |file| {
+            self.write_learned_head(learned, step, file).map_err(io)?;
+            // The tensors of a param follow each other, in the order of its
+            // values.
+            let kept = self.written(learned);
+            let params = kept.iter().map(|(p, _)| (&p.name[..], &p.ty.shape[..]));
+            write_values(file, path, params, |i, out| values(&kept[i].0.name, out))
+        })?;
+        if let Some(config) = &learned.config {
+            let path = path.with_file_name(PEFT_CONFIG);
+            crate::write_own(&path, config.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// The head of the learned file of `learned` as JSON and the names of the
+    /// params whose values follow it in f32, for a page that writes the file.
+    pub fn learned_head(&self, learned: &Learned) -> Result<(String, Vec<String>), String> {
+        let mut head = Vec::new();
+        self.write_learned_head(learned, 0, &mut head)
+            .map_err(|e| io_message(&e))?;
+        let names = self.written(learned).into_iter();
+        let names = names.map(|(p, _)| p.name.clone());
+        let head = String::from_utf8(head.split_off(8)).map_err(|e| e.to_string())?;
+        Ok((head, names.collect()))
+    }
+
+    /// The params in the learned file of `learned`, each with the names and
+    /// the shape of its tensors there.
+    fn written(&self, learned: &Learned) -> Vec<(&ParamInfo, Tensors)> {
         // A file with every param is a plain model file, as `frugl export`
         // writes it.
         let tensors = match &learned.base {
             Some(_) => self.learned_tensors(learned.multimodal),
             None => self.own_tensors(),
         };
-        let kept: Vec<_> = (self.fwd.params.iter().zip(&tensors))
+        (self.fwd.params.iter().zip(tensors))
             .filter(|(p, _)| learned.params.contains(&p.name))
-            .collect();
+            .collect()
+    }
+
+    /// Writes the start of the learned file of `learned` after `step` steps.
+    fn write_learned_head(
+        &self,
+        learned: &Learned,
+        step: u64,
+        file: &mut impl std::io::Write,
+    ) -> std::io::Result<()> {
+        let kept = self.written(learned);
         let heads = (kept.iter())
             .flat_map(|(_, (names, shape))| names.iter().map(|n| (n.as_str(), shape.as_slice())));
         let vocab = self.vocab_meta();
@@ -426,19 +482,7 @@ impl Trainer {
         meta.extend((learned.base.as_ref()).and_then(|h| Some((BASE_KEY, &**h.get()?))));
         let scales = self.lora_scales();
         meta.extend(scales.as_deref().map(|s| (SCALE_KEY, s)));
-        let io = |e: std::io::Error| format!("{}: {}", path.display(), io_message(&e));
-        write_file(path, |file| {
-            write_head(file, &meta, DType::F32, heads).map_err(io)?;
-            // The tensors of a param follow each other, in the order of its
-            // values.
-            let params = kept.iter().map(|(p, _)| (&p.name[..], &p.ty.shape[..]));
-            write_values(file, path, params, |i, out| values(&kept[i].0.name, out))
-        })?;
-        if let Some(config) = &learned.config {
-            let path = path.with_file_name(PEFT_CONFIG);
-            crate::write_own(&path, config.as_bytes())?;
-        }
-        Ok(())
+        write_head(file, &meta, DType::F32, heads)
     }
 
     /// The params of the learned file `st` at `path`, whose metadata has

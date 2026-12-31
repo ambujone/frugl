@@ -1407,7 +1407,7 @@ impl Trainer {
     }
 
     /// Sets the directory that the files of `module` are relative to.
-    fn set_dir(&mut self, module: &Module, dir: &Path) {
+    pub fn set_dir(&mut self, module: &Module, dir: &Path) {
         self.dir = dir.to_path_buf();
         let file = module.train.as_ref().and_then(|t| t.checkpoint.as_ref());
         self.base = file.map(|f| dir.join(f));
