@@ -767,12 +767,8 @@ fn a_build_refuses_weights_that_are_not_ternary() {
         .replace(from, "")
         .replace("normal(", "normal(0.0 * ");
     std::fs::write(&p, zeros).unwrap();
-    let out = build(&p, &dir.0);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // It says so where no compiler for the web is.
+    built(&p, &dir.0);
 }
 
 /// What has no kernel for WebGPU gets an error with its line and what to write.

@@ -339,10 +339,15 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         }
     }
     if task == Task::Lora {
+        // `frugl new` keeps a ternary model as it is.
+        let smaller = match own {
+            Weights::Ternary => "",
+            _ => " --weights q4",
+        };
         s += &format!(
             "\n  This counts all weights in one memory. With an NVIDIA card some can wait in the \
              memory of the computer. This says how much each takes, on any computer:\n  \
-             frugl new {} --lora {LORA_RANK} --chat --weights q4 --batch {} --context {t} -o \
+             frugl new {} --lora {LORA_RANK} --chat{smaller} --batch {} --context {t} -o \
              big.frugl\n  frugl plan big.frugl --backend cuda --budget {}",
             crate::shell_arg(path),
             user.batch,
