@@ -56,7 +56,7 @@ pub use live::{Interval, Liveness, Peak, liveness};
 pub use lower::{HALF_VALUES, halve, quantizable, store_params};
 pub use order::verify_order;
 pub use pack::{GPU_GAP, GPU_SMALL, Plan, plan, plan_for};
-pub use pieces::{Pieces, pieces};
+pub use pieces::{Pieces, pieces, pieces_of};
 pub use quant::{BLOCK, Int8State, quantize};
 pub use remat::{flops, node_flops, rewrite};
 pub use report::{Report, fmt_bytes};

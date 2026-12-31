@@ -5,7 +5,7 @@
 use crate::small::portable;
 use crate::tools::have_cc;
 use frugl_ir::Op;
-use frugl_plan::{Allow, rows_of};
+use frugl_plan::{Allow, pieces_of, rows_of, tokens_of};
 use frugl_sched::Target;
 use frugl_train::{
     Device, Log, Lora, NewOptions, Run, RunOptions, Trainer, Tune, Weights, hf_program,
@@ -203,4 +203,120 @@ fn a_long_text_in_pieces_reads_its_weights_from_the_disk_on_a_cpu() {
         let (want, got) = (native(&whole, Device::Cpu), native(&t, Device::Cpu));
         same("disk", &want, &got);
     });
+}
+
+/// A LoRA step of a small Qwen3 with its MLPs, its attention and its loss in three
+/// pieces or more gives the loss and every gradient of the whole step: the same
+/// bits in the interpreter and in C, and within 1e-5 on CUDA.
+#[test]
+fn a_model_in_pieces_has_the_same_gradients() {
+    const CONFIG: &str = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3",
+        "hidden_act": "silu", "hidden_size": 32, "intermediate_size": 96, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8, "vocab_size": 61,
+        "max_position_embeddings": 64, "rms_norm_eps": 1e-6, "rope_theta": 1000000,
+        "attention_bias": false, "tie_word_embeddings": false, "initializer_range": 0.02}"#;
+    let o = NewOptions {
+        batch: 2,
+        context: 24,
+        file: "pieces.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(4, Lora::targets("all").unwrap())),
+        tune: Tune::Text,
+    };
+    let src = hf_program(CONFIG.as_bytes(), &o).unwrap();
+    // The states then hold the gradients. A second factor of 0 would hide those
+    // of the first one.
+    let mut src = src.replace(" from \"model.safetensors\"", "");
+    for (from, to) in [
+        ("m = b1 * m + (1.0 - b1) * g;", "m = g;"),
+        ("RANK] = zeros", "RANK] = normal(0.02)"),
+    ] {
+        assert!(src.contains(from), "no `{from}` in {src}");
+        src = src.replace(from, to);
+    }
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "pieces.frugl", &src)));
+    let dir = std::env::temp_dir().join(format!("frugl-pieces-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 4000u32;
+    let mut tokens: Vec<u8> = Vec::new();
+    (0..256).for_each(|i| tokens.extend([20240520, 1, n, 0][i.min(3)].to_le_bytes()));
+    (0..n).for_each(|i| tokens.extend(((i * i / 7 % 61) as u16).to_le_bytes()));
+    for name in ["train.bin", "val.bin"] {
+        std::fs::write(dir.join(name), &tokens).unwrap();
+    }
+    let new = || {
+        let mut t = Trainer::with_weights(&m, &dir, None, Weights::Q4).unwrap();
+        t.allow = Allow::default();
+        t.write_no_text();
+        t
+    };
+    let whole = new();
+    let mut cut = new();
+    let (g, how) = tokens_of(&whole.step, |rows, _| rows.div_ceil(3)).unwrap();
+    assert_eq!((how.cut, how.count), (2, 3));
+    let (g, how) = rows_of(&g, |rows, _| rows.div_ceil(3)).unwrap();
+    assert_eq!((how.cut, how.count), (2, 3));
+    let (g, how) = pieces_of(&g, 0, |rows| rows.div_ceil(4)).unwrap();
+    assert_eq!(how.count, 4);
+    g.validate().unwrap();
+    cut.step = g;
+    let want = interp(&whole);
+    // One of the two states of each param holds its gradient.
+    for s in want.1.env.states.iter() {
+        assert!(s.data.iter().any(|&x| x != 0.0));
+    }
+    same("interpreter", &want, &interp(&cut));
+    if have_cc() {
+        same(
+            "C",
+            &native(&whole, Device::Cpu),
+            &native(&cut, Device::Cpu),
+        );
+        let [want, got] = [&whole, &cut].map(|t| native(t, Device::CudaEmulated));
+        for (w, g) in want.0.iter().zip(&got.0) {
+            assert!((w.loss - g.loss).abs() <= 1e-5 * w.loss, "{w:?} {g:?}");
+        }
+        // The GEMMs of CUDA read f16, so the whole step is off by some too.
+        let exact = interp(&whole);
+        let off = |run: &Run<f32>| {
+            let pairs = exact.1.env.states.iter().zip(run.env.states.iter());
+            pairs.fold(0f32, |most, (a, b)| {
+                let each = a.data.iter().zip(b.data.iter());
+                each.fold(most, |most, (a, b)| most.max((a - b).abs()))
+            })
+        };
+        let (whole, cut) = (off(&want.1), off(&got.1));
+        assert!(cut <= 1e-5 && cut <= 1.5 * whole, "{cut} and {whole}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A step whose MLP alone takes more than the budget fits it once the planner cuts
+/// that too, and one that fits without keeps its plan.
+#[test]
+fn a_wide_layer_on_a_long_text_fits_in_pieces() {
+    const CONFIG: &str = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3",
+        "hidden_act": "silu", "hidden_size": 64, "intermediate_size": 32768, "num_hidden_layers": 2,
+        "num_attention_heads": 2, "num_key_value_heads": 2, "head_dim": 32, "vocab_size": 256,
+        "max_position_embeddings": 16384, "rms_norm_eps": 1e-6, "rope_theta": 1000000,
+        "attention_bias": false, "tie_word_embeddings": false, "initializer_range": 0.02}"#;
+    let o = NewOptions {
+        batch: 1,
+        context: 16384,
+        file: "wide.frugl".into(),
+        sharded: false,
+        lora: Some(Lora::new(4, Lora::targets("all").unwrap())),
+        tune: Tune::Text,
+    };
+    let src = hf_program(CONFIG.as_bytes(), &o).unwrap();
+    let m = frugl_front::compile(&src)
+        .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "wide.frugl", &src)));
+    for (mib, cut) in [(6000, false), (1500, true)] {
+        let mut t = Trainer::for_plan(&m, Weights::Q4).unwrap();
+        let fit = t.fit_for(Some(mib << 20), Target::Cuda);
+        let fit = fit.unwrap_or_else(|e| panic!("{e}"));
+        assert!(fit.total_bytes() <= mib << 20);
+        assert_eq!(fit.tokens.is_some(), cut, "{}", fit.plan_text(None));
+    }
 }

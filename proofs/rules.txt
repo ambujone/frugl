@@ -818,13 +818,13 @@ no-rewrite
   code: crates/frugl-codegen-cuda/src/lib.rs check_dims float matrix
   code: crates/frugl-codegen-wgsl/src/lib.rs memory narrow put put_part word work
   code: crates/frugl-plan/src/cut.rs find of reads recomputed side stops tiers vertex
-  code: crates/frugl-plan/src/fit.rs checked cut_apart end fit_apart leave_with prepare_unchecked short
+  code: crates/frugl-plan/src/fit.rs checked cut_apart end fit_apart leave_with prepare_unchecked scores_alone
   code: crates/frugl-plan/src/fit.rs stops_of try_waiting verify whole
   code: crates/frugl-sched/src/schedule.rs nodes
   code: crates/frugl-sched/src/shared.rs stores_once
   code: crates/frugl-sched/src/spans.rs bytes_on_disk most_in_memory moves parts_on_disk
   code: crates/frugl-train/src/short.rs unit
-  code: crates/frugl-plan/src/fit.rs copies_early fit_long for_long last_resort is_long layers places widest
+  code: crates/frugl-plan/src/fit.rs copies_early fit_long fit_longs for_long last_resort is_long layers places widest too_big
   code: crates/frugl-plan/src/fit/choices.rs beats bytes frozen_bytes leanest of of_loop seconds smaller
   code: crates/frugl-plan/src/fit/choices.rs smallest_bytes time worth
   code: crates/frugl-plan/src/host.rs values_at_peak weights
