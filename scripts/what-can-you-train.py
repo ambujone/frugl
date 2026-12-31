@@ -81,8 +81,8 @@ def configs():
 class Planner:
     """Asks for the plans of one model on the CPU (`c`, also on a Mac) or on an NVIDIA GPU (`cuda`)."""
 
-    def __init__(self, folder, backend, known):
-        self.folder, self.backend, self.known = folder, backend, known
+    def __init__(self, folder, values, backend, known):
+        self.folder, self.values, self.backend, self.known = folder, values, backend, known
 
     def ask(self, bits, budget, short=False):
         """Whether the step fits in `budget` GiB, and what frugl says."""
@@ -113,8 +113,9 @@ class Planner:
                     if not ok:
                         least[bits] = size("smallest plan(?: is)?", text)
                         continue
-                    # The page names what the card holds. Fewer bits copy less.
-                    if "in host memory: " in text:
+                    # The page names what the card holds. Fewer bits copy less. In 4 bits a value
+                    # takes 17/32 of a byte.
+                    if "in host memory: " in text and (bits > 4 or self.values * 17 / 32 > limit * 2**30):
                         continue
                     last = [round(self.planned(text), 2), bits]
                 fits[memory] = last
@@ -140,7 +141,7 @@ def model(name, id, ran, found, tmp, known):
     row = {"name": name, "id": found["id"], "values": values}
     if ran:
         row["ran"] = [w for w in ran[:2] if w]
-    return row | {b: Planner(folder, b, known and known[b]).all() for b in ("c", "cuda")}
+    return row | {b: Planner(folder, values, b, known and known[b]).all() for b in ("c", "cuda")}
 
 
 def tiny(name):

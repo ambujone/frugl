@@ -86,7 +86,7 @@ their gradient. `frugl plan` says `attention scores twice in layers 0-34` where 
 **Short stretches.** The planner keeps the few values that are alive between two stretches and finds the places to cut where they
 take the fewest bytes. So the backward pass holds the values of one sublayer at once, however many a layer has. This also works for
 a model without a loop over its layers. A LoRA step of [Dory 2.0](run-gemma-llama-and-more.md#dory-20) (created 2026-12-20), whose
-layers have up to 24 sublayers each, so plans 8,192 tokens in 12.94 GiB on the GPU with q4 weights. `frugl plan` says `every op a
+layers have up to 24 sublayers each, so plans 8,192 tokens in 12.96 GiB on the GPU with q4 weights. `frugl plan` says `every op a
 short stretch at a time in layers 0-3` where it does that.
 
 **With the logits in pieces.** If the logits are large, it tries all of this with the logits in [pieces](#logits-in-pieces) too. The

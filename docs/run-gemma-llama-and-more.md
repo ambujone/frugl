@@ -298,7 +298,7 @@ that it stays text.
 
 ## OLMo 3, Aion and MiniCPM5-MoE
 
-**A LoRA step of MiniCPM5-15B-A2.5B-Midtrain with its 15,002,556,640 params takes 6.97 GiB of GPU memory**, by its plan for 1,024
+**A LoRA step of MiniCPM5-15B-A2.5B-Midtrain with its 15,002,556,640 params takes 6.94 GiB of GPU memory**, by its plan for 1,024
 tokens. That fits a card with 8 GB. Each token goes through 16 of the 160 experts of
 [MiniCPM5-15B-A2.5B-Midtrain](https://huggingface.co/ml-resources/MiniCPM5-15B-A2.5B-Midtrain)
 (2026-12-01):
@@ -336,8 +336,8 @@ a rank-16 LoRA step with q4 weights on a CUDA GPU:
 
 | batch | without a budget | with `--budget 21GiB` | with `--budget 17.5GiB` |
 |---|---|---|---|
-| 4x128 | 23.52 GiB | 21.46 GiB | 17.93 GiB |
-| 1x512 | 24.13 GiB | 21.47 GiB | 18.00 GiB |
+| 4x128 | 23.58 GiB | 21.14 GiB | 17.99 GiB |
+| 1x512 | 24.19 GiB | 21.31 GiB | 17.95 GiB |
 
 `frugl new` refuses a context above 4096 tokens, the longest that was checked. frugl shows this model no
 pictures and `frugl export --gguf` does not support it. `--lora-targets` with `gate` adapts the gate of the MLP
@@ -386,14 +386,14 @@ frugl train dory/tune.frugl --backend cuda --budget 14GiB --tokenizer dory/token
 frugl chat dory/tune.frugl --load dory/tune.ck --tokenizer dory/tokenizer.json --weights q4
 ```
 
-This step plans 13.97 GiB on a CUDA GPU with 2 loops. `const K` in the program
+This step plans 14.03 GiB on a CUDA GPU with 2 loops. `const K` in the program
 is the number of loops, 1 to 4. `frugl export --merge-lora` writes the tuned
 model back into a directory that `frugl chat` reads, with that number of loops.
 If you save an adapter instead, use it with a folder of the model whose
 config.json has the same number.
 
 Your documents can be long: a LoRA step on a conversation of 8,192 tokens, about
-20 pages, plans 12.94 GiB for the GPU, with all 4 loops of the model.
+20 pages, plans 12.96 GiB for the GPU, with all 4 loops of the model.
 The plan reads only the
 config, so you can see it before you download the model:
 

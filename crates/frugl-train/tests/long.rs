@@ -81,17 +81,9 @@ fn attention_in_rows_trains_with_the_same_bits() {
     }
 }
 
-/// A LoRA step of a small copy of a hybrid model of 2026 on 12,288 tokens fits a
-/// budget that only attention in pieces and values in host memory reach. It then
-/// learns as the step without a budget: each loss has the same bits in C and is
-/// within 1e-5 on CUDA, whose GEMMs of attention read f16. It takes about 45
-/// seconds: only attention over more than about 5,800 tokens is cut into pieces.
-#[test]
-fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
-    if !have_cc() {
-        eprintln!("skipped, no `cc` found");
-        return;
-    }
+/// Calls `run` with what makes a LoRA step of a small copy of a hybrid model of
+/// 2026 on 12,288 tokens, whose texts lie in a folder of this `name`.
+fn with_long_lora(name: &str, run: impl FnOnce(&dyn Fn() -> Trainer)) {
     let layers = ["linear_attention", "full_attention", "linear_attention"];
     let config = include_str!("qwen3_5_config.json")
         .replace("\"hidden_size\": 16", "\"hidden_size\": 64")
@@ -129,7 +121,7 @@ fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
     let src = src.replace(" from \"model.safetensors\"", "");
     let m = frugl_front::compile(&src)
         .unwrap_or_else(|e| panic!("{}", frugl_front::render_all(&e, "long.frugl", &src)));
-    let dir = std::env::temp_dir().join(format!("frugl-long-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("frugl-long-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let n = 40_000u32;
     let mut tokens: Vec<u8> = Vec::new();
@@ -138,36 +130,77 @@ fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
     for name in ["train.bin", "val.bin"] {
         std::fs::write(dir.join(name), &tokens).unwrap();
     }
-    let new = || {
+    run(&|| {
         let mut t = Trainer::with_weights(&m, &dir, None, Weights::Q4).unwrap();
         t.allow = Allow::default();
         t.write_no_text();
         t
-    };
-    for (device, target, budget, tol) in [
-        (Device::Cpu, Target::Cpu, 1000 << 20, 0.0),
-        (Device::CudaEmulated, Target::Cuda, 1000 << 20, 1e-5),
-    ] {
-        let mut t = new();
-        let fit = t.fit_for(Some(budget), target).unwrap();
-        assert!(fit.rows.is_some());
-        let hosted = fit.hosted.as_ref().map_or(0, |h| h.values);
-        assert_eq!(hosted > 0, target.cuda());
-        if hosted > 0 {
-            // Values cannot lie on the disk, so a limit below them is an error.
-            let mut little = new();
-            little.host_memory = Some(hosted - 1);
-            let e = little.fit_for(Some(budget), target);
-            let e = e.expect_err("the values fit").to_string();
-            assert!(e.contains("Write --host-memory"), "{e}");
-        }
-        let mut whole = new();
-        whole.fit_for(None, target).unwrap();
-        let (want, got) = (native(&whole, device), native(&t, device));
-        for (w, g) in want.0.iter().zip(&got.0) {
-            assert!((w.loss - g.loss).abs() <= tol * w.loss, "{w:?} {g:?}");
-        }
-        assert!(want.0.len() == 2 && got.0.len() == 2);
-    }
+    });
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A LoRA step of a small copy of a hybrid model of 2026 on 12,288 tokens fits a
+/// budget that only attention in pieces and values in host memory reach. It then
+/// learns as the step without a budget: each loss has the same bits in C and is
+/// within 1e-5 on CUDA, whose GEMMs of attention read f16. It takes about 45
+/// seconds: only attention over more than about 5,800 tokens is cut into pieces.
+#[test]
+fn a_long_text_that_fits_as_a_last_resort_learns_the_same() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    with_long_lora("bits", |new| {
+        for (device, target, budget, tol) in [
+            (Device::Cpu, Target::Cpu, 1000 << 20, 0.0),
+            (Device::CudaEmulated, Target::Cuda, 1000 << 20, 1e-5),
+        ] {
+            let mut t = new();
+            let fit = t.fit_for(Some(budget), target).unwrap();
+            assert!(fit.rows.is_some());
+            let hosted = fit.hosted.as_ref().map_or(0, |h| h.values);
+            assert_eq!(hosted > 0, target.cuda());
+            if hosted > 0 {
+                // Values cannot lie on the disk, so a limit below them is an error.
+                let mut little = new();
+                little.host_memory = Some(hosted - 1);
+                let e = little.fit_for(Some(budget), target);
+                let e = e.expect_err("the values fit").to_string();
+                assert!(e.contains("Write --host-memory"), "{e}");
+            }
+            let mut whole = new();
+            whole.fit_for(None, target).unwrap();
+            let (want, got) = (native(&whole, device), native(&t, device));
+            for (w, g) in want.0.iter().zip(&got.0) {
+                assert!((w.loss - g.loss).abs() <= tol * w.loss, "{w:?} {g:?}");
+            }
+            assert!(want.0.len() == 2 && got.0.len() == 2);
+        }
+    });
+}
+
+/// On a CPU `--host-memory` is the budget. A long text that is over it in pieces
+/// too leaves its frozen weights on the disk and learns with the same bits.
+#[test]
+fn a_long_text_in_pieces_reads_its_weights_from_the_disk_on_a_cpu() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    with_long_lora("disk", |new| {
+        let least = match new().fit_for(Some(1 << 20), Target::Cpu) {
+            Err(frugl_plan::FitError::TooBig { best, .. }) => best.total_bytes(),
+            _ => panic!("the step fits in 1 MiB"),
+        };
+        let mut t = new();
+        t.host_memory = Some(least - 1);
+        let fit = t.fit_for(t.host_memory, Target::Cpu).unwrap();
+        assert!(fit.rows.is_some());
+        let hosted = fit.hosted.as_ref().expect("no weights lie on the disk");
+        assert!(hosted.disk == hosted.bytes && hosted.disk > 0, "{hosted}");
+        let mut whole = new();
+        whole.fit_for(None, Target::Cpu).unwrap();
+        let (want, got) = (native(&whole, Device::Cpu), native(&t, Device::Cpu));
+        same("disk", &want, &got);
+    });
 }

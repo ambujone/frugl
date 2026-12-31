@@ -1404,19 +1404,20 @@ fn experts_and_recurrent_layers_read_host_memory() {
 
 /// A LoRA of a small dense Qwen3 with `layers` layers.
 fn dense_lora(layers: &str, weights: Weights) -> Trainer {
-    dense_lora_of(&[("num_hidden_layers", layers)], weights)
+    dense_lora_of(&[("num_hidden_layers", layers)], 32, weights)
 }
 
-/// A LoRA of a small dense Qwen3 whose config has `more` in it.
-fn dense_lora_of(more: &[(&str, &str)], weights: Weights) -> Trainer {
+/// A LoRA of a small dense Qwen3 whose config has `more` in it, on rows of
+/// `context` tokens.
+fn dense_lora_of(more: &[(&str, &str)], context: usize, weights: Weights) -> Trainer {
     let config = r#"{"architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "hidden_size": 64,
         "intermediate_size": 320, "num_attention_heads": 8, "num_key_value_heads": 1,
         "head_dim": 16, "num_hidden_layers": 2, "rms_norm_eps": 1e-06,
         "rope_theta": 1000000, "tie_word_embeddings": false, "vocab_size": 512,
-        "hidden_act": "silu", "max_position_embeddings": 64}"#;
+        "hidden_act": "silu", "max_position_embeddings": 512}"#;
     let o = NewOptions {
         batch: 1,
-        context: 32,
+        context,
         file: "m.frugl".into(),
         sharded: false,
         lora: Some(Lora::new(4, Lora::targets("q,k,v,o,gate,up,down").unwrap())),
@@ -1452,6 +1453,48 @@ fn a_dense_model_reads_its_layers_from_host_memory() {
     assert!(hosted.names.iter().any(|n| n == "gate_w"), "{hosted}");
     same_step.step = f.graph.clone();
     let runs = [&waits, &same_step, &all_there];
+    let [got, want, plain] = std::thread::scope(|s| {
+        let runs = runs.map(|t| s.spawn(|| cuda(t, &RunOptions::new(4, 3))));
+        runs.map(|r| r.join().unwrap())
+    });
+    same(&got, &want);
+    close("streamed", &got.0, &plain.0, 1e-4);
+}
+
+/// With more room for the step more weights wait than have to if that saves more
+/// time than it copies. The step gives the bits of the one with all weights on the
+/// GPU and the losses of one that computes nothing twice.
+// Slow: builds three steps of four layers.
+#[test]
+fn more_weights_wait_in_place_of_recomputation() {
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    let sizes = [
+        ("num_hidden_layers", "4"),
+        ("hidden_size", "256"),
+        ("intermediate_size", "1280"),
+    ];
+    let new = || dense_lora_of(&sizes, 400, Weights::Q4);
+    let least = smallest(&mut new(), Target::Cuda);
+    let (mut waits, mut same_step, mut plain) = (new(), new(), new());
+    // With this much room the fewest that have to wait leave the step as it is
+    // with less.
+    let less = new().fit_for(Some(least + least * 3 / 16), Target::Cuda);
+    let f = waits.fit_for(Some(least + least / 4), Target::Cuda);
+    let (less, f) = (less.unwrap(), f.unwrap());
+    assert!(f.flops < less.flops, "{:?}", f.hosted);
+    let hosted = f.hosted.as_ref().expect("no weights wait");
+    assert!(hosted.names.iter().any(|n| n == "gate_w"), "{hosted}");
+    plain.fit_for(None, Target::Cuda).unwrap();
+    let mut on_gpu = f;
+    let all_there = frugl_plan::prepare(&on_gpu.graph, Target::Cuda).unwrap();
+    (on_gpu.program, on_gpu.in_place, on_gpu.plan) = all_there;
+    on_gpu.hosted = None;
+    assert!(on_gpu.program.host.is_empty());
+    same_step.use_plan(&on_gpu, Target::Cuda);
+    let runs = [&waits, &same_step, &plain];
     let [got, want, plain] = std::thread::scope(|s| {
         let runs = runs.map(|t| s.spawn(|| cuda(t, &RunOptions::new(4, 3))));
         runs.map(|r| r.join().unwrap())
@@ -1684,7 +1727,7 @@ fn loading_and_steps_stay_within_the_host_memory() {
         ("num_hidden_layers", "12"),
         ("vocab_size", "8192"),
     ];
-    let new = || dense_lora_of(&sizes, Weights::Q4);
+    let new = || dense_lora_of(&sizes, 32, Weights::Q4);
     let least = smallest(&mut new(), Target::Cuda);
     let (mut t, mut in_memory) = (new(), new());
     // Less than what waits in memory and one weight, which holds all layers.
@@ -1812,7 +1855,7 @@ fn a_run_goes_on_with_the_weights_that_are_stored() {
         return;
     }
     let sizes = [("num_hidden_layers", "4")];
-    let new = || dense_lora_of(&sizes, Weights::Q4);
+    let new = || dense_lora_of(&sizes, 32, Weights::Q4);
     let least = smallest(&mut new(), Target::Cuda);
     let mut t = new();
     t.host_memory = Some(300 << 10);
