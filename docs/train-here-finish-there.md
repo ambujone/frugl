@@ -17,7 +17,8 @@ This trains a small GPT for 50 steps. The SHA-256 of `my.ck` is
 `sha256sum my.ck` shows yours on Linux, `shasum -a 256 my.ck` on a Mac and `certutil -hashfile my.ck SHA256` on
 Windows.
 
-## Move your own run
+<a id="move-your-own-run"></a>
+## Move a training run to another computer
 
 1. Train on the first computer. Ctrl-C stops the run whenever you like and saves it:
 
@@ -38,7 +39,8 @@ without one uses frugl's own kernels, which give the same bits. This is for trai
 
 It works for a LoRA too, with the model's own file in the folder. `my.ck` then holds only what you trained.
 
-## Why it works
+<a id="why-it-works"></a>
+## Why the model is the same to the bit
 
 ```
  laptop   step 1 -----> 30   stop, copy my.ck

@@ -2,7 +2,14 @@
 
 <a id="use-your-graphics-card"></a>
 **You add `--backend cuda` and a GPT-2 step that took 1,839 ms on the processor takes 82.5 ms on the card.** That was
-a Tesla T4 next to 4 CPUs. Pick what you have:
+a Tesla T4 next to 4 CPUs. After [three lines of setup](#cuda) this trains the smallest example on your NVIDIA card. Run
+it in the folder that [holds `examples`](install.md#get-the-examples):
+
+```
+frugl train examples/tiny/tiny.frugl --backend cuda
+```
+
+If something is missing the command stops and says what to install. Pick what you have:
 
 | You have | Add to `frugl train` | Set up |
 |---|---|---|
@@ -12,13 +19,13 @@ a Tesla T4 next to 4 CPUs. Pick what you have:
 | a Mac | `--backend metal` | [nothing](#on-a-mac) |
 | two computers | `--host` | [the same frugl on both](#two-computers) |
 
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+Run the other commands in the same folder.
 
 <a id="cuda"></a>
 ## Train on an NVIDIA card
 
-You need a card of the Turing generation or newer, such as the Tesla T4, and its driver from version 525.60.13 on.
-Then install a C++ compiler and NVIDIA's compiler once. On Ubuntu and Debian these are the three lines:
+frugl trains on an NVIDIA card of the Turing generation or newer, such as the Tesla T4. You need its driver from version
+525.60.13 on. Then install a C++ compiler and NVIDIA's compiler once. On Ubuntu and Debian these are the three lines:
 
 ```
 sudo apt install build-essential python3-venv
@@ -57,7 +64,7 @@ says what frugl counts and which numbers it keeps in 16 bits.
 <a id="several-gpus"></a>
 ## Train on two cards in one computer
 
-Add `--devices 2`:
+`--devices 2` trains on two NVIDIA cards in one computer:
 
 ```
 frugl train examples/tiny/tiny.frugl --backend cuda --devices 2
@@ -67,9 +74,10 @@ Each card trains its own batch. If the model is too large for one card, frugl sp
 [Train an LLM on two GPUs](train-on-two-gpus.md) shows it with your own data and has [every
 detail](train-on-two-gpus.md#how-the-cards-share-the-work).
 
-## Two computers
+<a id="two-computers"></a>
+## Train on two computers
 
-Two computers can train one model together. Start on the first one:
+Two computers can train one model together with frugl. Start on the first one:
 
 ```
 frugl train examples/tiny/tiny.frugl --save tiny.ck --host
@@ -81,7 +89,8 @@ through it and has [every detail](train-on-two-computers.md#how-the-computers-sh
 <a id="vulkan"></a>
 ## Train through Vulkan
 
-You install nothing but a Vulkan driver. You need Linux and a driver that knows Vulkan 1.2:
+With `--backend vulkan` you train on Linux and install nothing but a driver that knows Vulkan 1.2. It has run on an NVIDIA
+T4. AMD and Intel cards are untested:
 
 ```
 frugl train examples/tiny/tiny.frugl --backend vulkan
@@ -109,7 +118,7 @@ scripts/check-card.sh
 <a id="on-a-mac"></a>
 ## Train on a Mac
 
-`--backend metal` computes on the graphics part of your Mac:
+With `--backend metal` frugl trains on the graphics part of your Mac:
 
 ```
 frugl train examples/tiny/tiny.frugl --backend metal

@@ -1,13 +1,13 @@
 # Train a model in the browser on your web page
 
 <a id="put-a-model-that-learns-into-a-web-page"></a>
-Your page gets a model that learns from its user in the browser.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+**Your page gets a model that learns from its user in the browser.** Nothing leaves the computer. The model of the example
+is a file of 145,226 bytes.
 
-## A model that learns in your web page
-
-`frugl build --target web` makes a model that goes on learning from its user
-inside the browser. Nothing leaves the computer. Try the example first:
+`--target web` needs a compiler that makes WebAssembly: zig, or clang 18 or newer
+with `wasm-ld`. Get one with `brew install zig` on macOS,
+`sudo apt install clang lld` on Linux or `winget install zig.zig` on Windows.
+Run the commands in the folder that [holds `examples`](install.md#get-the-examples). Build the model and start its page:
 
 ```
 frugl build examples/web/words.frugl --target web -o examples/web
@@ -15,16 +15,17 @@ python3 -m http.server -d examples/web
 ```
 
 Open `http://localhost:8000` and type a few sentences. The model in the page
-learns from them and suggests the next word. Save keeps it in the browser's
-storage and Load brings it back. The page is
+learns from them and suggests the next word.
+
+## A model that learns in your web page
+
+`frugl build --target web` makes a model that goes on learning from its user
+inside the browser. Nothing leaves the computer. In the example at the top of
+this page Save keeps the model in the browser's storage and Load brings it back. The page is
 [index.html](../examples/web/index.html) and
 [page.js](../examples/web/page.js), less than 100 lines in all.
 
-The command needs a compiler that makes WebAssembly: zig, or clang 18 or newer
-with `wasm-ld`. Get one with `brew install zig` on macOS,
-`sudo apt install clang lld` on Linux or `winget install zig.zig` on Windows.
-
-It writes two files that belong next to each other:
+`frugl build` writes two files that belong next to each other:
 
 ```
 examples/web/words.wasm: 145226 bytes

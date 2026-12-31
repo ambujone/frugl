@@ -1,7 +1,7 @@
 # Train an LLM faster on your NVIDIA card
 
 <a id="nvidia-cards-in-detail"></a>
-**You train with frozen weights in 16 bits and a LoRA step takes 217 ms in place of 475.** frugl does that by itself.
+**You train with frozen weights in 16 bits and a LoRA step of Qwen3-0.6B takes 217 ms in place of 475 on a Tesla T4.** frugl does that by itself.
 This page says what it does on your card, which numbers it keeps in 16 bits and which option changes that. To set up
 the card start with [Use your graphics card](use-your-graphics-card.md#cuda).
 
@@ -35,7 +35,9 @@ A patch for older ones is welcome.
 
 ## Why the second start is faster
 
-The kernels, the programs on the card, compile in several parts. One part runs per CPU and at most 6 run at once.
+frugl starts faster the second time because it keeps the compiled kernels on your disk. Kernels are the programs that
+run on the card.
+They compile in several parts. One part runs per CPU and at most 6 run at once.
 `FRUGL_JOBS` sets another number. After you edit your program only the kernels that the edit changed compile again. The
 others come from `~/.cache/frugl`, which keeps the ones used last.
 
@@ -100,7 +102,7 @@ step with an error before the model changes. `--matmul f32` keeps all these valu
 
 ## Train all weights faster
 
-A model whose weights all train multiplies in f32. `--matmul f16` runs its large matmuls in f16, those of 2^27 products
+With `--matmul f16` a GPT-2 124M step at batch 4x64 takes 36.85 ms in place of 74.6 ms on a Tesla T4. A model whose weights all train multiplies in f32. `--matmul f16` runs its large matmuls in f16, those of 2^27 products
 or more. Medians of 3 rounds in turns in one session on a Tesla T4:
 
 | | frugl, f32 | frugl, `--matmul f16` | PyTorch 2.16 |
@@ -140,7 +142,8 @@ Your attention needs three things for that:
 `frugl plan` with the same options shows the memory. A model with 4 heads that trains on rows of 11,264 tokens, whose
 masks leave 7% of the tiles, peaked at 3,309 MiB on a Tesla T4. The scores of one of its blocks alone would take 3.8 GiB.
 
-## How fast it writes
+<a id="how-fast-it-writes"></a>
+## How many tokens per second frugl writes
 
 `frugl serve --backend cuda` with Qwen3-0.6B wrote 239.4 tokens per second with q4 weights, 174.4 with q8 and 148.6 with
 bf16 on a Tesla T4. [Qwen3-0.6B on a Tesla T4](t4-2026-12-18.md) has a run next to Ollama, llama.cpp and vLLM with the
