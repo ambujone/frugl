@@ -373,7 +373,9 @@ impl Trainer {
     /// the same, with one difference: a row ends when its context is full,
     /// where one row alone goes on with the last `T` tokens. Gives `each`
     /// the tokens of each group of `rows` rows as soon as they are done, in
-    /// the order of `s`, and stops at its first error.
+    /// the order of `s`, and stops at its first error. The start that a group
+    /// shares with the group before it is still in the caches and is not read
+    /// again.
     pub(crate) fn decode_rows(
         &self,
         s: &[TokenSampling],
@@ -386,7 +388,20 @@ impl Trainer {
         }
         let n = self.draws().0;
         let t = self.shape[1];
+        // A recurrent state and a window of the last tokens cannot go back.
+        let recurrent = self.kv.as_ref().is_ok_and(|kv| kv.recurrent);
+        let goes_back = !self.in_turn() && !recurrent && !self.has_window();
+        // The start of the prompts of the last group, which each cache holds.
+        let mut held: &[u32] = &[];
         for group in s.chunks(rows) {
+            let start = (group[1..].iter()).fold(&group[0].prompt[..], |start, s| {
+                &start[..shared(start, &s.prompt)]
+            });
+            let shortest = group.iter().map(|s| s.prompt.len()).min().unwrap_or(1);
+            let from = shared(held, start).min(shortest - 1);
+            let fits = group.iter().all(|s| s.prompt.len() <= t && s.tokens > 0);
+            let from = if fits { from } else { 0 };
+            held = if fits && goes_back { start } else { &[] };
             let mut tokens: Vec<Vec<u32>> = group.iter().map(|s| s.prompt.clone()).collect();
             let prompts: Vec<usize> = tokens.iter().map(Vec::len).collect();
             // The position of each row's first token in the model's window.
@@ -405,10 +420,10 @@ impl Trainer {
                 each(stop.into_iter().map(empty).collect())?;
                 continue;
             }
-            // A row without a prompt reads one token and is never live.
-            let spare = &tokens[0][..1];
+            // A row without a prompt reads that of the last row and is never live.
             let windows: Vec<(&[u32], usize)> = (0..rows)
-                .map(|r| (tokens.get(r).map_or(spare, |k| &k[first[r]..]), 0))
+                .map(|r| r.min(group.len() - 1))
+                .map(|r| (&tokens[r][first[r]..], from))
                 .collect();
             // The draw of the next token of each live row and its temperature.
             // A row at temperature 0 draws nothing.
@@ -1291,6 +1306,11 @@ impl<F: FnMut(Feed) -> Result<Vec<f64>, String>> Predict for F {
     }
 }
 
+/// How many tokens `a` and `b` start with that are the same.
+pub(crate) fn shared(a: &[u32], b: &[u32]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
 /// The logits from which rows draw their tokens on several cores at once.
 /// Drawing from fewer takes less time than starting the threads.
 const PARALLEL: usize = 1 << 17;
@@ -1311,9 +1331,11 @@ pub enum Feeds<'a> {
     /// the row was fed before. Rows can be at different positions.
     Next(&'a [(u32, usize)]),
     /// As `Next` for some of the rows, in order: the row, its token and its
-    /// position. The model gives the logits of only these. The caches of the
-    /// others are lost, so a row that is left out reads nothing more until
-    /// the next windows.
+    /// position. The model gives the logits of only these. The caches of all
+    /// rows may change places and those of the others are lost, so a row that is
+    /// left out reads nothing more until the next windows. Before the position of
+    /// the first token fed here, each place still holds what one of the windows
+    /// wrote.
     Live(&'a [(usize, u32, usize)]),
 }
 

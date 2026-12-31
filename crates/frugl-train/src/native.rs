@@ -37,6 +37,7 @@ use crate::pictures::{self, INPUTS, Placed, Shown};
 use crate::profile::{Clock, Spent, WatchFn};
 use crate::rows::Replies;
 use crate::safetensors::{bf16_to_f32, f16_to_f32};
+use crate::sample::shared;
 use crate::sample::{
     Each, NOT_NUMBERS, Next, SamplePlan, Weights, host_steps, plan_extra, plan_models, stored,
 };
@@ -580,6 +581,12 @@ pub struct Sampler {
     /// The prefill and next-token graphs on rows, if the models run
     /// several rows at once ([`Trainer::build_row_sampler`]).
     rows: Option<Kv>,
+    /// The next-token models for fewer rows, for when that many texts have
+    /// ended (see [`narrower`]), if the models run several rows at once.
+    live: Vec<(usize, KernelProgram)>,
+    /// The prefill of one row that fills the caches of all of them, if the
+    /// models run several prompts at once.
+    start: Option<KernelProgram>,
     /// The graphs on rows and their prefill and next-token models, if they
     /// run beside the models of one row ([`Trainer::build_serving_sampler`]).
     beside: Option<(Kv, Vec<KernelProgram>)>,
@@ -679,6 +686,42 @@ fn rows_end(l: &Layout) -> u64 {
     l.persistent_bytes.next_multiple_of(ALIGN) + l.transient_bytes
 }
 
+/// The models of a sampler on rows that compute less than its prefill and its step.
+#[derive(Default)]
+struct Fewer {
+    /// The short prefill.
+    short: Option<(KernelProgram, Layout)>,
+    /// The prefill of one row that fills the caches of all rows.
+    start: Option<(KernelProgram, Layout)>,
+    /// The step models for fewer rows and how many.
+    live: Vec<(usize, KernelProgram, Layout)>,
+}
+
+/// Puts the params and the caches of `p`, a model on at most the rows of the step
+/// model `wide`, where `at` has those of `wide`.
+fn beside_wide(
+    p: &KernelProgram,
+    layout: &mut Layout,
+    wide: &KernelProgram,
+    at: &Layout,
+) -> Result<(), String> {
+    let same = p.persistent.len() == wide.persistent.len();
+    for (&b, &w) in p.persistent.iter().zip(&wide.persistent) {
+        let (b, of) = (p.buffer(b), wide.buffer(w));
+        if !same || b.name != of.name || b.dtype != of.dtype || b.bytes() > of.bytes() {
+            return Err("internal error: the step models on rows differ".into());
+        }
+    }
+    for (&b, &w) in p.persistent.iter().zip(&wide.persistent) {
+        layout.place[b.index()] = at.of(w);
+    }
+    layout.persistent_bytes = at.persistent_bytes;
+    if p.disk > 0 {
+        layout.host_bytes = at.host_bytes;
+    }
+    frugl_plan::verify(p, layout).map_err(|e| format!("internal error: {}", e.0))
+}
+
 /// Lets the step model `p` on rows keep the weights that its GEMMs unpack in
 /// f16 while it draws replies, with their LoRA updates added and as many as fit
 /// before `room` with the memory of `p`. Only the training step uses that
@@ -755,6 +798,8 @@ const LIVE_ROWS: [&str; 3] = [
     "frugl_train_live2",
     "frugl_train_live3",
 ];
+/// The prefill that reads the start that all rows share once.
+const START_ROWS: &str = "frugl_train_start_rows";
 const ONCE: &str = "frugl_train_once";
 /// The update of a step that trains on several devices, which reads the
 /// sums of the gradients of all batches (see
@@ -793,7 +838,7 @@ const TOKENS: &[&str] = &[
 /// [`Trainer::f16_matmuls`]).
 fn widen(name: &str, f16_matmuls: bool) -> Widen {
     match name {
-        PREFILL | SHORT | PREFILL_ROWS | SHORT_ROWS => Widen::F16,
+        PREFILL | SHORT | PREFILL_ROWS | SHORT_ROWS | START_ROWS => Widen::F16,
         // The next tokens of more than 8 rows unpack every weight, which
         // writes half as much memory in f16, and round as the prefill does.
         // Fewer rows read the weights as stored.
@@ -1414,21 +1459,7 @@ impl Trainer {
         for n in narrower(rows) {
             let kv = self.reply_graphs(n.into(), target)?;
             let (p, mut plan) = planned(&kv.step, target, &self.waiting)?;
-            let same = p.persistent.len() == wide.0.persistent.len();
-            for (&b, &w) in p.persistent.iter().zip(&wide.0.persistent) {
-                let (b, of) = (p.buffer(b), wide.0.buffer(w));
-                if !same || b.name != of.name || b.dtype != of.dtype || b.bytes() > of.bytes() {
-                    return Err("internal error: the step models on rows differ".into());
-                }
-            }
-            for (&b, &w) in p.persistent.iter().zip(&wide.0.persistent) {
-                plan.layout.place[b.index()] = wide.1.layout.of(w);
-            }
-            plan.layout.persistent_bytes = wide.1.layout.persistent_bytes;
-            if p.disk > 0 {
-                plan.layout.host_bytes = wide.1.layout.host_bytes;
-            }
-            frugl_plan::verify(&p, &plan.layout).map_err(|e| format!("internal error: {}", e.0))?;
+            beside_wide(&p, &mut plan.layout, &wide.0, &wide.1.layout)?;
             if rows_end(&plan.layout) <= room {
                 live.push((n, (p, plan)));
             }
@@ -1467,7 +1498,7 @@ impl Trainer {
         opts: &COptions,
         device: Device,
         weights: Weights,
-        rows: usize,
+        rows: impl Into<Replies>,
         longest: usize,
         compiling: impl FnOnce(),
     ) -> Result<Sampler, String> {
@@ -1513,7 +1544,17 @@ impl Trainer {
             Some(kv) => plan_models(&self.fwd, &Ok(kv.clone()), device.target(), weights)?,
             None => plan_models(&self.fwd, &self.kv, device.target(), weights)?,
         };
-        let (mut models, layouts) = self.sampler_models(plan, device, weights, rows.is_some())?;
+        let (mut models, mut layouts) =
+            self.sampler_models(plan, device, weights, rows.is_some())?;
+        let mut more = Fewer::default();
+        // Experts on the disk come for all rows at once, whatever the rows share.
+        if let Some(kv) = rows.as_ref().filter(|_| self.sampling_memory.is_none()) {
+            more = self.plan_fewer(kv, &models, &layouts, device.target(), weights)?;
+            if let Some((p, layout)) = more.short.take() {
+                models.push(p);
+                layouts.push(layout);
+            }
+        }
         let beside = match beside {
             Some(kv) => Some(self.plan_beside(kv, &models, &layouts, device.target(), weights)?),
             None => None,
@@ -1523,13 +1564,16 @@ impl Trainer {
         let row_models = (beside.iter())
             .flat_map(|(_, models, layouts)| ROWS.iter().zip(models).zip(layouts))
             .map(|((&n, p), l)| (n, p, l));
+        let fewer_models = (LIVE_ROWS.iter().zip(&more.live))
+            .map(|(&n, (_, p, l))| (n, p, l))
+            .chain(more.start.iter().map(|(p, l)| (START_ROWS, p, l)));
         let (lib, cached, gemm) = load(
             opts,
             device,
             false,
             0,
             &[],
-            programs.chain(row_models),
+            programs.chain(row_models).chain(fewer_models),
             compiling,
         )?;
         // A greedy or draw model with a kernel that runs in C cannot queue
@@ -1555,12 +1599,16 @@ impl Trainer {
             .into_iter()
             .map(|n| n.0)
             .chain(row_names)
+            .chain(LIVE_ROWS.into_iter().take(more.live.len()))
+            .chain(more.start.iter().map(|_| START_ROWS))
         {
             arena_bytes = arena_bytes.max(lib.arena_bytes(name)?);
         }
         Ok(Sampler {
             models,
             rows,
+            live: more.live.into_iter().map(|(n, p, _)| (n, p)).collect(),
+            start: more.start.map(|(p, _)| p),
             beside: beside.map(|(kv, models, _)| (kv, models)),
             arena_bytes,
             cached,
@@ -1637,6 +1685,50 @@ impl Trainer {
             layouts.iter_mut().for_each(|l| l.host_at = at);
         }
         Ok((models, layouts))
+    }
+
+    /// The models that compute less than `models`, the prefill and the step of
+    /// `kv` on rows, where they can. They find the params and the caches where
+    /// `layouts` have them. One that needs more memory than `models` do is left
+    /// out, so sampling takes what `frugl plan` says.
+    fn plan_fewer(
+        &self,
+        kv: &Kv,
+        models: &[KernelProgram],
+        layouts: &[Layout],
+        target: Target,
+        weights: Weights,
+    ) -> Result<Fewer, String> {
+        let ([_, wide, ..], [_, at, ..]) = (models, layouts) else {
+            return Ok(Fewer::default());
+        };
+        let dtypes = crate::sample::stored_dtypes(&self.fwd, &self.kv, weights);
+        let room = layouts.iter().map(rows_end).max().unwrap_or(0);
+        let program = |g: &Graph| -> Result<Option<(KernelProgram, Layout)>, String> {
+            let g = crate::sample::stored(g, weights, &dtypes);
+            let (p, _, plan) = prepare(&g, target).map_err(|e| e.to_string())?;
+            let mut layout = plan.layout;
+            beside_wide(&p, &mut layout, wide, at)?;
+            Ok((rows_end(&layout) <= room).then_some((p, layout)))
+        };
+        let mut fewer = Fewer::default();
+        if let Some(short) = &kv.short {
+            fewer.short = program(short)?;
+        }
+        let rows = kv.step.inputs[0].ty.shape[0];
+        if kv.prefill.inputs[0].ty.shape[0] > 1 {
+            let one = Replies {
+                prompts: 1,
+                each: rows,
+            };
+            fewer.start = program(&self.row_graphs(one)?.prefill)?;
+        }
+        for n in narrower(rows) {
+            if let Some((p, layout)) = program(&self.row_graphs(n)?.step)? {
+                fewer.live.push((n, p, layout));
+            }
+        }
+        Ok(fewer)
     }
 
     /// The bytes of the arena that [`Trainer::build_serving_sampler`] gives the
@@ -1852,12 +1944,17 @@ impl Trainer {
         seed: u64,
         f: impl FnOnce(&mut RowLogits) -> Result<R, String>,
     ) -> Result<R, String> {
-        let (Some(kv), [pre, next]) = (&sampler.rows, &sampler.models[..]) else {
+        let Some(kv) = &sampler.rows else {
             return Err("internal error: the sampler runs one row".into());
         };
         let arena = self.sampler_arena(sampler, params.into(), seed)?;
-        let models = [(PREFILL, pre), (NEXT, next)];
+        let names = sampler_names(&sampler.models).into_iter().map(|n| n.0);
+        let models: Vec<_> = names.zip(&sampler.models).collect();
         let mut rows = RowModels::new(&sampler.lib, sampler.device, kv, &models, &arena)?;
+        rows.add_live(&sampler.lib, sampler.device, &sampler.live, &arena)?;
+        rows.start = (sampler.start.as_ref())
+            .map(|p| Model::new(&sampler.lib, sampler.device, START_ROWS, p, &arena, TOKENS))
+            .transpose()?;
         f(&mut |feeds| rows.logits(feeds))
     }
 
@@ -2309,11 +2406,7 @@ impl Compiled {
         };
         let models = [(PREFILL_ROWS, pre), (NEXT_ROWS, next)];
         let mut on = RowModels::new(&self.lib, self.device, kv, &models, arena)?;
-        for (name, (n, p)) in LIVE_ROWS.into_iter().zip(&self.live) {
-            let m = Model::new(&self.lib, self.device, name, p, arena, TOKENS)?;
-            let logits = m.logits()?;
-            on.live.push((*n, m, logits));
-        }
+        on.add_live(&self.lib, self.device, &self.live, arena)?;
         Ok(on)
     }
 
@@ -2382,6 +2475,8 @@ pub struct RowModels<'a> {
     /// them: the rows, the model and where it gives its logits, the fewest
     /// rows first.
     live: Vec<(usize, Model<'a>, usize)>,
+    /// The prefill of one row that fills the caches of all rows.
+    start: Option<Model<'a>>,
     /// The tensors of the caches among the persistent ones of the step.
     caches: std::ops::Range<usize>,
     /// Where the cache of each row is, among those of all rows.
@@ -2440,9 +2535,26 @@ impl<'a> RowModels<'a> {
             models: out,
             one: None,
             live: Vec::new(),
+            start: None,
             caches: params..next.persistent.len(),
             at: Vec::new(),
         })
+    }
+
+    /// Adds the step models `live` for fewer rows, in the arena of the others.
+    fn add_live(
+        &mut self,
+        lib: &'a Library,
+        device: Device,
+        live: &[(usize, KernelProgram)],
+        arena: &Rc<Arena>,
+    ) -> Result<(), String> {
+        for (name, (n, p)) in LIVE_ROWS.into_iter().zip(live) {
+            let m = Model::new(lib, device, name, p, arena, TOKENS)?;
+            let logits = m.logits()?;
+            self.live.push((*n, m, logits));
+        }
+        Ok(())
     }
 
     /// Lets [`RowModels::copy`] copy between the rows, whose step is `many`,
@@ -2553,7 +2665,8 @@ impl<'a> RowModels<'a> {
                 if w.chunks(each).any(|w| w.iter().any(|x| *x != w[0])) {
                     return Err("internal error: the replies have different prompts".into());
                 }
-                let w: Vec<_> = w.iter().step_by(each).copied().collect();
+                let mut w: Vec<_> = w.iter().step_by(each).copied().collect();
+                self.read_start(&mut w)?;
                 let most = w.iter().map(|(w, from)| w.len() - from).max().unwrap_or(0);
                 let widths = self.widths();
                 let width = widths.of(most);
@@ -2584,6 +2697,26 @@ impl<'a> RowModels<'a> {
             }
         }
         Ok(Next::Logits(all))
+    }
+
+    /// Reads what the windows `w` all start with once for all rows, if there is
+    /// enough of it, and counts it as held by their caches.
+    fn read_start(&mut self, w: &mut [(&[u32], usize)]) -> Result<(), String> {
+        let (Some(m), &[(first, from), ..]) = (&mut self.start, &*w) else {
+            return Ok(());
+        };
+        // Each row still reads its last token for its logits.
+        let same = w.iter().fold(first.len(), |n, (x, _)| {
+            shared(&first[..n], x).min(x.len() - 1)
+        });
+        if w.iter().any(|x| x.1 != from) || same < from + crate::kv::SHORT {
+            return Ok(());
+        }
+        for r in row_chunks(self.kv.chunk, false, &[(&first[..same], from)]) {
+            m.run_tokens(&r.idx, &r.pos, &r.from, None, &[], &[])?;
+        }
+        w.iter_mut().for_each(|x| x.1 = same);
+        Ok(())
     }
 
     /// What the step model of the fewest rows that holds the rows `l` (see
@@ -2617,8 +2750,10 @@ impl<'a> RowModels<'a> {
                 self.at[r] = to;
             }
         }
-        // The place of a row that ended reads token 0 at position 0.
-        let (mut idx, mut pos) = (vec![0; rows], vec![0; rows]);
+        // The place of a row that ended reads token 0 at the last position, so
+        // it keeps the start of its text.
+        let last = l.iter().map(|x| x.2 as i32).max().unwrap_or(0);
+        let (mut idx, mut pos) = (vec![0; rows], vec![last; rows]);
         for &(r, token, p) in l {
             (idx[self.at[r]], pos[self.at[r]]) = (token as i32, p as i32);
         }
@@ -7875,6 +8010,7 @@ mod tests {
         assert_eq!(widen(STEP, true), Widen::F16From(F16_PRODUCTS));
         assert_eq!(widen(UPDATE, true), Widen::F16From(F16_PRODUCTS));
         assert_eq!(widen(FWD, true), Widen::F32);
+        assert_eq!(widen(START_ROWS, false), widen(PREFILL_ROWS, false));
     }
 
     /// `nvcc` makes code for every GPU. NVRTC makes it for the first one,

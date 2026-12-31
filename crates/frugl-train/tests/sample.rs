@@ -1808,6 +1808,83 @@ fn compiled_samples_rows_as_each_row_alone() {
     }
 }
 
+/// Prompts with the same start, which the rows read once and keep from one group
+/// to the next, get the text that each gets alone, bit for bit. So do prompts with
+/// another start after them, one that is all of another and several replies
+/// to each prompt. Rows end at different lengths, so others take their places.
+#[test]
+fn prompts_with_the_same_start_sample_as_each_alone() {
+    let edits = [
+        ("const maxT = 64;", "const maxT = 160;"),
+        ("const T = 64;", "const T = 160;"),
+        ("const C = 128; const L = 4;", "const C = 32;  const L = 2;"),
+    ];
+    let t = trainer(SHAKESPEARE, &edits);
+    let start = |by: usize, n: usize| (0..n).map(move |i| ((i * by + 3) % 20) as u32);
+    let mut all = Vec::new();
+    for (by, n, more) in [
+        (7, 80, [3, 40, 70].as_slice()),
+        (7, 90, &[5, 0, 1]),
+        (11, 75, &[4, 8, 70]),
+        (11, 20, &[2, 3]),
+    ] {
+        for (k, &more) in more.iter().enumerate() {
+            let prompt: Vec<u32> = start(by, n).chain(start(13 + k, more)).collect();
+            for _ in 0..2 {
+                all.push(TokenSampling {
+                    prompt: prompt.clone(),
+                    tokens: [30, 4, 17][all.len() % 3],
+                    temperature: 1.0,
+                    seed: all.len() as u64,
+                    stops: vec![0, 5],
+                    logprob: true,
+                });
+            }
+        }
+    }
+    let env = Env::<f32>::new(&t.step, 1);
+    // Each prompt in a call of its own, so nothing of another is in the caches.
+    let want: Vec<Sampled> = (all.iter())
+        .flat_map(|s| {
+            sample_tokens(&t, &env, std::slice::from_ref(s), 1)
+                .unwrap()
+                .0
+        })
+        .collect();
+    assert_eq!(sample_tokens(&t, &env, &all, 1).unwrap().0, want);
+    assert_eq!(sample_tokens(&t, &env, &all, 4).unwrap().0, want);
+    if !have_cc() {
+        eprintln!("skipped, no `cc` found");
+        return;
+    }
+    for device in [Device::Cpu, Device::CudaEmulated] {
+        for rows in [
+            Replies::from(4),
+            Replies {
+                prompts: 2,
+                each: 2,
+            },
+        ] {
+            let sampler = t
+                .build_row_sampler(&portable(), device, Weights::F32, rows, usize::MAX, || {})
+                .unwrap();
+            let mut got = Vec::new();
+            t.sample_tokens_from(&sampler, drawn(&t), 0, &all, |group| {
+                got.extend(group);
+                Ok(())
+            })
+            .unwrap();
+            let tokens = |s: &[Sampled]| -> Vec<_> {
+                s.iter().map(|s| (s.tokens.clone(), s.stop)).collect()
+            };
+            assert_eq!(tokens(&got), tokens(&want), "{device:?}, {rows:?}");
+            if device == Device::Cpu {
+                assert_eq!(got, want, "{rows:?}");
+            }
+        }
+    }
+}
+
 /// A reply goes on with the same logits, to the bit, after its cache moved
 /// from the model of one row to a row beside others, and back. The other
 /// rows keep theirs.

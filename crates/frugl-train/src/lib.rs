@@ -2863,7 +2863,8 @@ impl Trainer {
                 run(&kv.step, &idx, &pos, &pos)
             }
             Feeds::Live(l) => {
-                let (mut idx, mut pos) = (vec![0; rows], vec![0; rows]);
+                let last = l.iter().map(|x| x.2 as i32).max().unwrap_or(0);
+                let (mut idx, mut pos) = (vec![0; rows], vec![last; rows]);
                 for &(r, token, at) in l {
                     (idx[r], pos[r]) = (token as i32, at as i32);
                 }
@@ -2928,14 +2929,20 @@ impl Trainer {
 
     /// The graphs of `rows` rows that read prompts of up to `longest` tokens
     /// each in one call. If the experts are on the disk, one call reads most of
-    /// them however short the prompts are.
-    pub(crate) fn prompt_graphs(&self, rows: usize, longest: usize) -> Result<Kv, String> {
+    /// them however short the prompts are, and each reply reads its own prompt.
+    pub(crate) fn prompt_graphs(
+        &self,
+        rows: impl Into<Replies>,
+        longest: usize,
+    ) -> Result<Kv, String> {
+        let rows = rows.into();
         if self.sampling_memory.is_none() {
             return self.row_graphs(rows);
         }
         let logits = self.fwd.output(LOGITS).expect("it gives its logits");
         let chunk = longest.clamp(1, kv::prefill_chunk(self.shape[1]));
-        self.on_rows(&deep_kv(&self.fwd, logits, chunk, DType::F32)?, rows.into())
+        let kv = deep_kv(&self.fwd, logits, chunk, DType::F32)?;
+        self.on_rows(&kv, rows.rows().into())
     }
 
     /// Calls `f` with the logits that the interpreter gives with the params
