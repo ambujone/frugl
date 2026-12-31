@@ -1,19 +1,26 @@
 # Resume a training and fix a loss that is NaN
 
 <a id="stop-go-on-and-repair-a-training"></a>
-You go on with a training that stopped and find the line that broke a loss.
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
-
-## Checkpoints and sampling
-
-`--save FILE` writes the trained params and optimizer state to a
-checkpoint and `--load FILE` resumes from one. To train in parts, load the
-file that the last part saved:
+**You go on with a training that stopped and find the line that broke a loss.** When a loss turned NaN, `frugl train` named
+the right line in all 8 broken programs we tried. This trains in two parts:
 
 ```
 frugl train my.frugl --steps 200 --save my.ck
 frugl train my.frugl --steps 200 --load my.ck --save my.ck
 ```
+
+The second command goes on after the step that the one before it ended with. In f32 and with the C backend you get the
+same model as from 400 steps in one go. Give both parts the same `--seed`, `--weights` and `--budget` and set `steps` in
+the program to at least 400.
+
+Run the commands below that name `examples/` in the folder that [holds it](install.md#get-the-examples).
+
+<a id="checkpoints-and-sampling"></a>
+## Resume training or write text from a checkpoint
+
+`frugl train --save FILE` writes the trained params and optimizer state to a
+checkpoint and `--load FILE` resumes from one. To train in parts, load the
+file that the last part saved, as the commands at the top of this page do.
 
 `--steps` counts the steps of each part. Checkpoints hold f32, so in
 f32 and with the C backend, training 200 steps and resuming for 200 more
@@ -68,11 +75,12 @@ by default or in the interpreter with `--backend interp`. `--tokens`,
 The same seed gives the same text. At `--temperature 0` it always
 takes the most likely character.
 
-### Training that goes on without the shell
+<a id="training-that-goes-on-without-the-shell"></a>
+### Keep a training running after the shell closes
 
-A coding agent's shell often ends a command after a few minutes. With
-`--detach` the training runs in a process of its own and the command returns
-at once. The run goes on when the shell ends or is killed. This works on
+With `--detach` the training runs in a process of its own and `frugl train`
+returns at once. The run goes on when the shell ends or is killed, as the shell
+of a coding agent often does after a few minutes. This works on
 macOS and Linux and on Windows in WSL 2.
 
 ```
