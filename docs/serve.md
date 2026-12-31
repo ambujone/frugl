@@ -208,8 +208,8 @@ temperature 0 or a `seed`.
 - **The same model.** A file is used only with the same weights and LoRA, the same `--context` and the same build of frugl.
   If a byte of it changed, the text is read again as if there were no file.
 - **Its size.** A chat takes 25 KB for each token with Qwen3.5-0.8B and 229 KB with Qwen3-0.6B.
-- **Where it is.** The files are in `~/.cache/frugl/chats` or in `$XDG_CACHE_HOME/frugl/chats`. They hold what you typed, so
-  on Linux and macOS only your user can read them. You can delete them at any time.
+- **Where it is.** The files are in `~/.cache/frugl/chats` or in `$XDG_CACHE_HOME/frugl/chats`. They hold what you typed
+  and are not encrypted. On Linux and macOS only your user can read them. You can delete them at any time.
 - **How much it takes.** At most 20 GiB, and never the last 2 GiB that are free. The chat used longest ago goes first.
   `--disk 5GiB` sets another limit. `--disk none` writes no chats and leaves the files that are there to you.
 - **Which models.** Models of text such as Qwen3, Qwen 3.5 and Gemma 3, on the processor with one request at a time, the
