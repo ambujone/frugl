@@ -189,7 +189,8 @@ gradient.
 `hvp` in `frugl-autodiff` appends the product of the Hessian of a loss `L`
 with a vector `v`: how the gradient changes along `v`. It builds no Hessian and
 costs about as much as a few gradients. For the loss of
-[examples/tiny](../examples/tiny/tiny.frugl), with the gradient as `v`:
+[examples/tiny](../examples/tiny/tiny.frugl), with the gradient as `v`, after
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl`:
 
 ```
 cargo run --release -p frugl-autodiff --example hvp

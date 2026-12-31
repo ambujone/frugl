@@ -12,7 +12,7 @@ ffmpeg -i talk.mp4 -t 16 -ar 16000 -ac 1 -sample_fmt s16 recordings/talk.wav
 python3 speech.py recordings
 ```
 
-`ffmpeg` makes a recording from any sound or video. Each one is at most 16 seconds long. The first run
+No Homebrew? [Install frugl](../../docs/install.md#install) in another way. `ffmpeg` makes a recording from any sound or video. Each one is at most 16 seconds long. The first run
 gets the model (264 MB).
 
 ## Read it
