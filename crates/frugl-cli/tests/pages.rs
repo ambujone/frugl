@@ -307,6 +307,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("restart.py", "the weights of a model"),
     ("frugl app", "a person in front of the page"),
     ("http.server", "a person in front of the page"),
+    ("tab/start.py", "a person in front of the page"),
     ("--host", "a second computer"),
     ("--detach", "minutes"),
     ("frugl chat ", "the weights of a model"),

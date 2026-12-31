@@ -38,6 +38,7 @@ NEWER = [
     ("docs/language.md", "state     teacher = model", "state, update, let, log and step in a train block"),
     ("docs/openai-fine-tuning-file.md", "frugl score my-tool-ai", "a score for tool calls"),
     ("docs/teach-your-data.md", "frugl new calls.jsonl", "live call logs"),
+    ("docs/train-in-a-web-page.md", "python3 examples/tab/start.py", "weights on the disk of the visitor"),
     ("docs/train-on-your-spreadsheet.md", "Better on the whole test", "the line that says Better, Not better or Cannot tell yet"),
     ("docs/use-your-llm-in-your-app.md", "frugl serve FOLDER", "the system message of the folder for each chat"),
     ("examples/newer-model/README.md", "frugl score papers2 --last papers", "the line that says Better, Not better or Cannot tell yet"),
