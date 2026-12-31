@@ -164,9 +164,19 @@ frugl train big.frugl --backend cuda --matmul f32 --budget 12.5GiB --host-memory
   rows at a time, so all 64 fit.
 - **A token of Hugging Face** in `HF_TOKEN` lets you download more in a day.
 
-It also works without a graphics card. With `--backend c --host-memory 12GiB` the same step plans 10.59 GiB of the computer's
-memory in all. Without `--host-memory`, `frugl train` leaves the weights on the disk by itself if the step does not fit in the
-memory of the computer.
+**It works without a graphics card too.** On 31 December 2026 the model learned from 1,536 requests to a home assistant on a
+server with 4 cores and no graphics card. frugl was held to 12 GiB of memory, planned 11.34 GiB and took 11.23 GiB. The loss
+on 128 other requests went from 6.50 to 0.28. The step had 64 rows of up to 64 tokens:
+
+```
+frugl new Qwen/Qwen3.5-122B-A10B --lora 16 --chat --weights q4 --batch 64 --rows 16 --context 64 -o my.frugl
+frugl train my.frugl --backend c --host-memory 11.4GiB --disk 57.5GiB --steps 24 --tokenizer tokenizer.json --save my.ck
+```
+
+- **`--host-memory`** is the memory for the whole run. Without it `frugl train` leaves the weights on the disk by itself if the
+  step does not fit in the memory of the computer.
+- **`--disk`** is the most that the weights take on the disk. The rest of them stays in memory, here 6.47 of 63.97 GiB.
+- **[One script](run-qwen.md#teach-a-122b-model-in-12-gib-of-memory)** gets the requests and the model and trains it.
 
 Tests with small models check that the step gives the bits of a step with all weights in memory, also after a stop and a
 restart.
