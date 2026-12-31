@@ -694,7 +694,6 @@ mod tests {
         );
     }
 
-    /// The file may come from anyone.
     /// Excel shows the value in each row and keeps it in the first one.
     #[test]
     fn merged_cells_have_their_value_in_each_row() {
@@ -781,6 +780,7 @@ mod tests {
         assert_eq!(letters(27), "AB");
     }
 
+    /// The file may come from anyone.
     #[test]
     fn a_damaged_file_is_an_error() {
         let whole = file(SHEET);

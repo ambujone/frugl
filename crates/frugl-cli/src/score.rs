@@ -1185,12 +1185,13 @@ fn files_of(dir: &Path) -> [PathBuf; 4] {
 }
 
 /// `chats` with each label as the model learned it. `frugl new` makes one label of
-/// those that differ in capitals, spaces and hyphens, so the model knows one.
+/// those that differ in capitals, spaces and hyphens, so the model knows one. It
+/// changes no fields, where `A 1` and `A1` can be two values.
 fn as_spelled(learned: &[Conversation], mut chats: Vec<Conversation>) -> Vec<Conversation> {
     let answer = |c: &Conversation| Some(last_learned(&c.messages)?.0.content.clone());
     let answers: Vec<String> = learned.iter().filter_map(answer).collect();
     let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
-    if !are_labels(&answers) {
+    if !are_labels(&answers) || answers.iter().any(|a| fields(a).is_some()) {
         return chats;
     }
     let mut known: HashMap<String, HashSet<&str>> = HashMap::new();
@@ -2113,6 +2114,9 @@ mod tests {
         assert_eq!(spelled(&["tech support", "bill"], &test), want);
         // Two that the model knows apart stay apart.
         assert_eq!(spelled(&["tech support", "tech-support"], &test), test);
+        // Fields are compared as they are.
+        let test = [r#"{"code":"A1"}"#];
+        assert_eq!(spelled(&[r#"{"code":"A 1"}"#], &test), test);
         // An answer that is no label stays as it is.
         let answers: Vec<String> = (0..9).map(|i| format!("tech {i}")).collect();
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
