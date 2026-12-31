@@ -1,0 +1,1 @@
+- Copy one command if Ollama has a model of that name already: what `frugl train` prints then has the options that you gave.

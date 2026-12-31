@@ -8,7 +8,7 @@ How it was tested:
 - [ ] `FRUGL_REQUIRE_TOOLS=1 cargo test --workspace`
 - [ ] New or changed behavior has a test
 - [ ] Numbers quoted in the README or `docs/` still match
-- [ ] A user-visible change has a line under Unreleased in `CHANGELOG.md`
+- [ ] A user-visible change has a file `changelog/WHAT-CHANGED.md`
 - [ ] Any code taken from another project is under a license that allows use
   in an MIT project, keeps its notice and says where it came from
 
