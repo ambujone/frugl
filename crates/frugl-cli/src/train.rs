@@ -1727,6 +1727,9 @@ fn train_with(
         checking.look_up(compiled.as_ref().map_or(0, |c| c.code()));
     }
     check(checking.as_ref())?;
+    // A run that is held to a budget has no room for what planning took.
+    drop(checking);
+    frugl_train::trim_heap();
     if let Some(c) = &compiled {
         c.load_text(t, &o)?;
     }
