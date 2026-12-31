@@ -254,13 +254,13 @@ fn unary_f32(u: UnaryOp, x: f32) -> f32 {
         Neg => -x,
         Abs => x.abs(),
         Exp => Float::exp(x),
-        Log => x.ln(),
+        Log => Float::ln(x),
         Sqrt => x.sqrt(),
         Rsqrt => 1.0 / x.sqrt(),
         Recip => 1.0 / x,
         Tanh => Float::tanh(x),
-        Sin => x.sin(),
-        Cos => x.cos(),
+        Sin => Float::sin(x),
+        Cos => Float::cos(x),
     }
 }
 
