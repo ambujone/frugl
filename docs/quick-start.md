@@ -1,9 +1,17 @@
 # Fine-tune your first LLM, step by step
 
 <a id="teach-your-first-model-step-by-step"></a>
-You teach a small model to talk like a pirate and train a tiny one from nothing.
+**You teach a small model to talk like a pirate in 48 seconds of training on an M4 MacBook Air.** Then you train a tiny
+one from nothing. Before you teach your own, talk to a pirate that frugl trained:
 
-## The quick start in detail
+```
+frugl chat ambuj1/SmolLM2-135M-Instruct-pirate-frugl
+```
+
+This downloads the model and starts a chat. The [quick start](pirate.md) has the commands to teach it yourself.
+
+<a id="the-quick-start-in-detail"></a>
+## How the pirate fine-tune works
 
 The [quick start](pirate.md) teaches SmolLM2-135M-Instruct
 to talk like a pirate and runs it in Ollama. This section has what it leaves
@@ -66,7 +74,8 @@ Training and compiling are sped up and the question was picked from 10. The
 372 MiB is frugl's plan for a training step. The whole process peaked at
 427 MB. Many answers of a model this small are wrong.
 
-## The tiny example
+<a id="the-tiny-example"></a>
+## Train a tiny GPT on nursery rhymes
 
 `examples/tiny/tiny.frugl` is a 2-layer GPT with 27,008 params that learns
 nursery rhymes one character at a time (30 characters, about 3.6 KB of

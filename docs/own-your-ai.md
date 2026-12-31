@@ -1,7 +1,8 @@
 # Build an AI that you own, without a GPU
 
 **From 60 examples a small AI learned to sort customer reviews on a computer without a
-GPU: 467 of 500 new ones right.** You train it on the processor that your computer has. Make it yourself:
+GPU: 467 of 500 new ones right.** You can fine-tune an LLM without a GPU, on the processor that your computer
+has. Make it yourself:
 
 ```
 brew install ambujone/tap/frugl
@@ -28,6 +29,8 @@ sudo apt-get update && sudo apt-get install -y build-essential libopenblas-dev
 
 ## Teach it and let it sort your own list
 
+`frugl train` teaches your AI and `frugl predict` writes a label next to each new text:
+
 ```
 frugl train reviews
 echo "The food was cold and nobody said sorry." > new.txt
@@ -48,6 +51,8 @@ frugl predict reviews mail.csv --text message -o answers.csv
 
 ## Test it on 500 reviews that it never saw
 
+`frugl score` counts the right answers. SmolLM2-135M-Instruct got 467 of 500 new reviews right:
+
 ```
 curl -fLO https://ambujone.github.io/frugl/own-your-ai/new-reviews.csv
 frugl score reviews --test new-reviews.csv
@@ -64,7 +69,8 @@ Your AI has to beat the last three lines: one label for all, the same AI before 
 it and a program that only counts words. Your count can differ by some rows, because each kind of
 computer rounds in its own way. Your AI is the folder `reviews`. Copy it anywhere.
 
-## Use it
+<a id="use-it"></a>
+## Use your AI in a chat, in your app or in Ollama
 
 **Ask it.** Type a review and press Enter. `/exit` ends the chat.
 
@@ -87,9 +93,10 @@ frugl export reviews --merge-lora --ollama -o reviews.gguf
 ollama run reviews "The battery died after two days."
 ```
 
-## Now with your own file
+<a id="now-with-your-own-file"></a>
+## Fine-tune an LLM on your own file
 
-Save your spreadsheet as CSV with the names of the columns in the first line. Run the command
+Save your spreadsheet as CSV with the names of the columns in the top line. Run the command
 for your job and then the lines that it prints, which have the names of your files. If it
 asks which column is which, paste the command that it shows.
 

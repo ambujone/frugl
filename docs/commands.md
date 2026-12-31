@@ -54,7 +54,10 @@ frugl sample examples/tiny/tiny.frugl --load tiny.bin --prompt "mary "
 processor uses frugl's own kernels. A model trained there with `--portable-gemm` has the same bits as one that `cc`
 compiled with `--portable-gemm`. There are no other dependencies.
 
-## Pick where it runs
+<a id="pick-where-it-runs"></a>
+## Run on your CPU, graphics card or Mac
+
+`--backend` picks where frugl runs a model. The default is the processor:
 
 | `--backend` | Runs on |
 |---|---|
@@ -147,9 +150,9 @@ frugl plan gemma.frugl --sample
 ```
 
 <a id="where-the-time-of-a-step-goes"></a>
-## Where the time of a step goes
+## Find the slow lines of your program
 
-See which lines of your program to make faster. `--profile` prints the ten that take the most of a training step:
+`frugl train --profile` prints the ten lines of your program that take the most of a training step:
 
 ```
 frugl train examples/tiny/tiny.frugl --profile
