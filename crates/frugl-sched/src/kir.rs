@@ -511,7 +511,7 @@ pub enum KernelBody {
     Loop(LoopNest),
     Gemm(Gemm),
     Conv(Conv),
-    /// Only in steps for CUDA.
+    /// Only in steps for CUDA and in those of a page that reads its disk.
     Fetch(Fetch),
     /// Only after [`crate::fuse_attention`], which runs for CUDA.
     Attention(Attention),

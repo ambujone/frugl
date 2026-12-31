@@ -358,7 +358,7 @@ pub fn emit_sending(
     let host = emit_host(p, layout, opts)?;
     let wide = wide_bytes(p, widen);
     let mut p = prepare(p, &addr);
-    let cache = cache::through_cache(&mut p, &mut addr);
+    let cache = frugl_sched::through_cache(&mut p, &mut addr);
     let p = &p;
     let n = &opts.name;
     let up = n.to_ascii_uppercase();
@@ -497,7 +497,7 @@ pub fn emit_sending(
             !needed
         });
         writeln!(body, "    /* k{i}: {} */", comment_safe(&k.label)).unwrap();
-        if let Some(call) = cache.call(i) {
+        if let Some(call) = cache::call(&cache, i) {
             writeln!(body, "    {call}").unwrap();
             unchecked = true;
             launches_only = false;
@@ -715,7 +715,7 @@ pub fn emit_sending(
         .unwrap();
     }
     w.push_str(&host.source);
-    w.push_str(&cache.tables);
+    w.push_str(&cache::tables(&cache));
     writeln!(w, "#if defined(__cplusplus)\n}}\n#endif\n").unwrap();
     // The host code needs only their names.
     writeln!(w, "#if defined(FRUGL_CUDA_HOST)").unwrap();

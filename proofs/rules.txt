@@ -322,9 +322,10 @@ zeros-past-a-position bits open
 
 experts-on-demand bits open
   if: the table is a param in host memory, or on the disk for the CPU, that nothing else reads
-  code: crates/frugl-codegen-cuda/src/cache.rs call through_cache
+  code: crates/frugl-codegen-cuda/src/cache.rs call tables
   code: crates/frugl-plan/src/fit.rs cache_tables
   code: crates/frugl-plan/src/report.rs cache_bytes
+  code: crates/frugl-sched/src/experts.rs keep through_cache
   code: crates/frugl-sched/src/kir.rs picks_at_once table
   code: crates/frugl-sched/src/layout.rs cache_bytes cache_places held keeps_experts slots_bytes
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_keep
