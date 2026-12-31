@@ -74,7 +74,8 @@ computer. frugl does it by itself when no other plan fits your budget. The model
 <p>You need no graphics card to print a plan with <code>frugl plan</code>. Waiting changes no result.
 <a href="memory-planning.html">Plan the memory before you train</a> explains budgets.</p>
 <h2 id="teach-a-30b-model-on-one-free-gpu">Teach a 30B model on one free GPU</h2>
-<p><strong>Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.</strong> You get an
+<p><strong>Teach NVIDIA's Nemotron-Labs-Cascade-3-30B-A3B to call tools in 29 minutes of training on one 16 GB GPU.</strong> The model is
+63 GB and in 4 bits it is still 18 GB. The part that does not fit waits in the computer's memory. You get an
 adapter of 27 MB and a score on tools that the model never saw. Open a <a href="https://www.kaggle.com/code">Kaggle</a> notebook, turn on
 the internet, pick the accelerator GPU T4 x2 and run this in a cell:</p>
 <pre tabindex="0"><code>!curl -sSfLO https://raw.githubusercontent.com/ambujone/frugl/main/examples/nemotron/one_t4.py
