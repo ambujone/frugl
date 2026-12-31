@@ -1019,7 +1019,7 @@ commands:
   plan     plan the memory of a training step or of sampling
   new      write a program and its data from your file, or for a model
   fit      say which models this computer can teach, or whether one fits
-  build, lower, print, grad, run, export, encode, download
+  audit, build, lower, print, grad, run, export, encode, download
 Run `frugl help COMMAND` for the options of one command
 ";
 
