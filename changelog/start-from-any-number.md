@@ -1,1 +1,1 @@
-- A param or an optimizer's `state` starts from any number, as in `param gate: f32[C] = -3.0;`. Before it was 0, 1 or random.
+- A param or an optimizer's `state` starts from any number, as in `param gate: f32[C] = -3.0;`.
