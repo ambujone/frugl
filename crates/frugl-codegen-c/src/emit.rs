@@ -1606,7 +1606,7 @@ impl<'a> Model<'a> {
                 // Quantized a block of f32 values at a time.
                 let x = match init {
                     Init::Zeros => "0.0f".to_string(),
-                    Init::Ones => "1.0f".to_string(),
+                    Init::Fill(v) => literal(*v, DType::F32),
                     Init::Values(_) => format!("init_{}[i + j_]", b.0),
                     Init::Normal { std } => {
                         rng = true;
@@ -1641,9 +1641,9 @@ impl<'a> Model<'a> {
             let f32 = buf.dtype == DType::F32;
             let text = match init {
                 Init::Zeros if f32 => call("fill_", "0.0f"),
-                Init::Ones if f32 => call("fill_", "1.0f"),
+                Init::Fill(v) if f32 => call("fill_", &literal(*v, DType::F32)),
                 Init::Zeros => fill(&literal(0.0, buf.dtype)),
-                Init::Ones => fill(&literal(1.0, buf.dtype)),
+                Init::Fill(v) => fill(&literal(*v, buf.dtype)),
                 Init::Values(_) => {
                     format!("    memcpy(A_ + {at}, init_{}, {});\n", b.0, buf.bytes())
                 }

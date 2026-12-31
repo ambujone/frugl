@@ -521,7 +521,8 @@ pub struct Node {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Init {
     Zeros,
-    Ones,
+    /// Every value is this number.
+    Fill(f64),
     /// Independent samples from N(0, std^2). The generator is chosen by the
     /// runtime. Only the distribution is part of the IR.
     Normal {

@@ -907,14 +907,29 @@ impl<'a> Writer<'a> {
                 false => shape.join(", "),
             };
             let init = match &p.init.kind {
-                ExprKind::Call(_, args) => {
+                ExprKind::Call(f, args) if f.name == "normal" => {
                     format!(
                         "torch.randn({shape}) * {}",
                         self.prec(&args[0].value, MUL + 1)
                     )
                 }
-                ExprKind::Name(n) => format!("torch.{n}({shape})"),
-                _ => unreachable!("an initializer is `zeros`, `ones` or `normal`"),
+                ExprKind::Name(n) if n == "zeros" || n == "ones" => format!("torch.{n}({shape})"),
+                _ => {
+                    let v = self.expr(&p.init);
+                    let float = match &p.init.kind {
+                        ExprKind::Neg(e) => &e.kind,
+                        e => e,
+                    };
+                    // PyTorch makes integers of a whole number.
+                    let v = match float {
+                        ExprKind::Float(_) => v,
+                        _ => format!("float({v})"),
+                    };
+                    match dims(&p.ty).is_empty() {
+                        true => format!("torch.full((), {v})"),
+                        false => format!("torch.full(({shape},), {v})"),
+                    }
+                }
             };
             let name = &self.attrs[&(model, &*p.name.name)];
             let frozen = self.trained() == Some(model) && self.is_frozen(&p.name.name);

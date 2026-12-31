@@ -411,7 +411,7 @@ impl Rng {
         let n = ty.elems();
         let data = match init {
             Init::Zeros => vec![F::ZERO; n],
-            Init::Ones => vec![F::ONE; n],
+            Init::Fill(v) => vec![F::from_f64(*v); n],
             Init::Normal { std } => (0..n).map(|_| F::from_f64(self.normal() * std)).collect(),
             Init::Values(v) => v.iter().map(|&x| F::from_f64(x)).collect(),
         };

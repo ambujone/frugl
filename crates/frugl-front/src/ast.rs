@@ -53,7 +53,7 @@ pub struct ModelDecl {
 pub struct ParamDecl {
     pub name: Ident,
     pub ty: TypeExpr,
-    /// `zeros`, `ones` or `normal(std)`.
+    /// `zeros`, `ones`, a number or `normal(std)`.
     pub init: Expr,
     /// The name of the param's tensor in a model file, as in
     /// `from "model.layers.{}.mlp.up_proj.weight"`. With `{}` the file has
