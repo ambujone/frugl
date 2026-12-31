@@ -20,7 +20,8 @@
 //! The first two also write FP8 with `NAME.weight_scale`, one factor for the
 //! tensor or one for each row. In the MXFP8 of Inkling 2 each 32 values of a
 //! row share a power of two, of which `NAME_weight_scale` holds the exponent
-//! plus 127. The products have the order and the rounding of the library that
+//! plus 127. MXFP4, as in the experts of Mistral 5 Nano, has the 4-bit floats of
+//! NVFP4 with such a power for each 32. The products have the order and the rounding of the library that
 //! wrote the file, so the values are the same bits:
 //! <https://github.com/NVIDIA/Model-Optimizer/blob/main/modelopt/torch/quantization/qtensor/nvfp4_tensor.py>,
 //! <https://github.com/vllm-project/compressed-tensors> and, for Inkling 2,
@@ -48,9 +49,9 @@ use std::ops::Range;
 const BLOCK: usize = 128;
 const GROUP: usize = 64;
 
-/// The values of a row that share a factor in NVFP4 and in MXFP8.
+/// The values of a row that share a factor in NVFP4 and in MXFP8 and MXFP4.
 const NVFP4: usize = 16;
-const MXFP8: usize = 32;
+const MX: usize = 32;
 
 /// How the bytes of a tensor stand for its values.
 #[derive(Clone, PartialEq, Debug)]
@@ -63,6 +64,9 @@ pub(crate) enum Packed {
         scales: TensorInfo,
     },
     Mxfp8 {
+        scales: TensorInfo,
+    },
+    Mxfp4 {
         scales: TensorInfo,
     },
     Nvfp4 {
@@ -165,7 +169,7 @@ pub(crate) fn known(reads: Reads, v: &Json) -> bool {
         }
         // MXFP8 has a factor for 32 values of a row.
         let mx = v.get("scale_fmt").and_then(Json::as_str) == Some("ue8m0");
-        let size = if mx { [1, MXFP8] } else { [BLOCK; 2] };
+        let size = if mx { [1, MX] } else { [BLOCK; 2] };
         let block = v.get("weight_block_size").is_none_or(|b| {
             matches!(b, Json::Arr(b) if b.iter().map(Json::as_u64).eq(size.map(|n| Some(n as u64))))
         });
@@ -324,7 +328,11 @@ fn stack_experts(tensors: &mut Vec<TensorInfo>) {
 
 fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), String> {
     let mlx = meta.iter().any(|m| m.0 == "format" && m.1 == "mlx");
-    if !mlx && !tensors.iter().any(|t| t.dtype == "F8_E4M3") {
+    // The factors of FP8 and NVFP4, or those of MXFP4.
+    let factors = |t: &TensorInfo| {
+        t.dtype == "F8_E4M3" || t.dtype == "U8" && t.name.ends_with(".weight_scale")
+    };
+    if !mlx && !tensors.iter().any(factors) {
         return Ok(());
     }
     let mut part: HashMap<String, TensorInfo> = (tensors.iter())
@@ -449,20 +457,20 @@ fn join_weights(meta: &Metadata, tensors: &mut Vec<TensorInfo>) -> Result<(), St
     Ok(())
 }
 
-/// How the bytes of `t` and its factors `scales` stand for values: NVFP4 if
-/// they are U8, and else FP8 or MXFP8. `take` gives the tensor whose name is
+/// How the bytes of `t` and its factors `scales` stand for values: NVFP4 or
+/// MXFP4 if they are U8, and else FP8 or MXFP8. `take` gives the tensor whose name is
 /// that of `t` with an end.
 fn floats(
     t: &TensorInfo,
     scales: TensorInfo,
     mut take: impl FnMut(&str) -> Option<TensorInfo>,
 ) -> Result<Packed, String> {
-    let nvfp4 = t.dtype == "U8";
+    let halves = t.dtype == "U8";
     let bad = |what: &str| {
         Err(format!(
             "`{}` is {} {:?} and has {} factors of shape {:?}{what}. frugl reads NVFP4 with a \
-             factor for each {NVFP4} values of a row and one for the tensor, MXFP8 with one for \
-             each {MXFP8} and FP8 with one for each row or the tensor. Use the original model that \
+             factor for each {NVFP4} values of a row and one for the tensor, MXFP8 and MXFP4 with \
+             one for each {MX} and FP8 with one for each row or the tensor. Use the original model that \
              it was made from",
             t.name, t.dtype, t.shape, scales.dtype, scales.shape
         ))
@@ -479,8 +487,8 @@ fn floats(
         rows == above && values.is_multiple_of(n) && *groups == values / n
     };
     let one = |t: &TensorInfo| t.shape.iter().all(|&n| n == 1);
-    if !nvfp4 {
-        if scales.dtype == "U8" && blocks(last, MXFP8) {
+    if !halves {
+        if scales.dtype == "U8" && blocks(last, MX) {
             return Ok(Packed::Mxfp8 { scales });
         }
         if check_readable(&scales).is_err()
@@ -489,6 +497,9 @@ fn floats(
             return bad("");
         }
         return Ok(Packed::Fp8Rows { scales });
+    }
+    if scales.dtype == "U8" && blocks(2 * last, MX) {
+        return Ok(Packed::Mxfp4 { scales });
     }
     if scales.dtype != "F8_E4M3" || !blocks(2 * last, NVFP4) {
         return bad("");
@@ -686,14 +697,37 @@ pub(crate) fn rows<R: Read + Seek>(
             Ok(out)
         }
         Packed::Mxfp8 { scales } => {
-            let per_row = cols / MXFP8;
+            let per_row = cols / MX;
             let scale = st.part(scales, rows.start * per_row..rows.end * per_row)?;
             let bytes = st.part(t, rows.start * cols..rows.end * cols)?;
             let values: [f32; 256] = std::array::from_fn(|b| fp8_to_f32(b as u8));
             let mut out = Vec::with_capacity(bytes.len());
-            for (block, &exp) in bytes.as_chunks::<MXFP8>().0.iter().zip(&scale) {
+            for (block, &exp) in bytes.as_chunks::<MX>().0.iter().zip(&scale) {
                 let s = power_of_two(exp);
                 out.extend(block.iter().map(|&b| values[b as usize] * s));
+            }
+            Ok(out)
+        }
+        Packed::Mxfp4 { scales } => {
+            let per_row = cols / MX;
+            let scale = st.part(scales, rows.start * per_row..rows.end * per_row)?;
+            // Above it a value of the block is not a finite f32.
+            if let Some(exp) = scale.iter().find(|&&exp| exp > 252) {
+                return Err(format!(
+                    "`{}` has the factor {exp} and no MXFP4 weight needs one over 252. The file is \
+                     damaged, so download it again",
+                    scales.name
+                ));
+            }
+            let bytes = st.part(t, rows.start * cols / 2..rows.end * cols / 2)?;
+            let mut out = Vec::with_capacity(rows.len() * cols);
+            for (block, &exp) in bytes.as_chunks::<{ MX / 2 }>().0.iter().zip(&scale) {
+                let values = E2M1.map(|x| x * power_of_two(exp));
+                out.extend(
+                    block
+                        .iter()
+                        .flat_map(|&b| [b & 15, b >> 4].map(|n| values[n as usize])),
+                );
             }
             Ok(out)
         }
@@ -950,6 +984,35 @@ mod tests {
             if bits < 8 { size } else { -size }
         };
         (bytes, at)
+    }
+
+    #[test]
+    fn reads_the_blocks_of_mxfp4() {
+        let (rows, cols) = (5, 96);
+        let (bytes, code) = nibbles(rows * cols);
+        let scales: Vec<u8> = (0..15).map(|i| 120 + i).collect();
+        let tensors = |blocks: Vec<usize>| {
+            [
+                ("a.weight", "U8", vec![rows, cols / 2], bytes.clone()),
+                ("a.weight_scale", "U8", blocks, scales.clone()),
+            ]
+        };
+        let mut st = file("pt", &tensors(vec![rows, 3])).unwrap();
+        assert_eq!(st.tensors.len(), 1);
+        let want = |i: usize| code(i) * 2f32.powi(i as i32 / 32 - 7);
+        let (shape, got) = values(&mut st, "a.weight");
+        assert_eq!(shape, [rows, cols]);
+        assert_eq!(bits(got), bits((0..rows * cols).map(want).collect()));
+
+        let mut damaged = tensors(vec![rows, 3]);
+        damaged[1].3[4] = 255;
+        let mut st = file("pt", &damaged).unwrap();
+        let t = st.tensors[0].clone();
+        let e = st.read_range(&t, 0..rows * cols).unwrap_err();
+        assert!(e.contains("`a.weight_scale` has the factor 255"), "{e}");
+
+        let e = file("pt", &tensors(vec![3, rows])).err().unwrap();
+        assert!(e.contains("MXFP8 and MXFP4 with one for each 32"), "{e}");
     }
 
     fn bits(values: Vec<f32>) -> Vec<u32> {
