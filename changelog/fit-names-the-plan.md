@@ -1,0 +1,1 @@
+- A model that is too large for one memory: `frugl fit` prints the two commands that plan it on an NVIDIA card with part of it in the memory of your computer.

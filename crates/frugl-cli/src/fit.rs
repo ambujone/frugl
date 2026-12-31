@@ -329,8 +329,19 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         let steps = shorter.map(|context| Step { context, ..*from });
         if let Some(line) = largest(steps.collect())? {
             s += &format!("\n  {line}, training on shorter rows");
-            break;
+            return Err(s);
         }
+    }
+    if task == Task::Lora {
+        s += &format!(
+            "\n  This counts all weights in one memory. With an NVIDIA card some can wait in the \
+             memory of the computer. This says how much each takes, on any computer:\n  \
+             frugl new {} --lora {LORA_RANK} --chat --weights q4 --batch {} --context {t} -o \
+             big.frugl\n  frugl plan big.frugl --backend cuda --budget {}",
+            crate::shell_arg(path),
+            user.batch,
+            crate::job::size(*b)
+        );
     }
     Err(s)
 }
