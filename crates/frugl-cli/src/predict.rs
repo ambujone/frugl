@@ -233,23 +233,40 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
 
 /// Which of the columns `names` of the file `name` has the texts.
 fn text_column(name: &str, names: &[String], column: Option<&str>) -> Result<usize, String> {
-    let is = |n: &str| {
-        let mut all = (0..names.len()).filter(|&c| names[c].trim().eq_ignore_ascii_case(n));
-        all.next()
-    };
     let shown: Vec<&str> = names.iter().map(|n| n.trim()).collect();
+    // The column that is called `n`, with other capitals only if none has these.
+    let is = |n: &str| {
+        let all = |same: &dyn Fn(&str) -> bool| -> Vec<usize> {
+            (0..names.len()).filter(|&c| same(shown[c])).collect()
+        };
+        let mut all = match &all(&|c| c == n)[..] {
+            [] => all(&|c| c.eq_ignore_ascii_case(n)),
+            exact => exact.to_vec(),
+        };
+        match all.len() {
+            0 | 1 => Ok(all.pop()),
+            _ => Err(format!(
+                "{name} has two columns with the name {n:?}. Give one of them another name"
+            )),
+        }
+    };
     if let Some(column) = column {
-        return is(column).ok_or_else(|| {
+        return is(column)?.ok_or_else(|| {
             format!(
                 "{name} has no column {column:?}. Its columns are {}",
                 list(&shown)
             )
         });
     }
-    let mut known = TEXTS.iter().filter_map(|t| is(t));
-    match (names.len(), is(TEXTS[0]), known.next(), known.next()) {
+    // Without --text a name in other capitals is as good.
+    let usual = |list: &[&str]| -> Vec<usize> {
+        let one = |c: &usize| list.iter().any(|t| shown[*c].eq_ignore_ascii_case(t));
+        (0..names.len()).filter(one).collect()
+    };
+    match (names.len(), &usual(&TEXTS[..1])[..], &usual(&TEXTS)[..]) {
         (1, ..) => Ok(0),
-        (_, Some(c), ..) | (_, None, Some(c), None) => Ok(c),
+        (_, [c], _) | (_, [], [c]) => Ok(*c),
+        (_, [a, b, ..], _) if shown[*a] == shown[*b] => is(shown[*a]).map(|_| *a),
         _ => Err(format!(
             "frugl cannot tell which column of {name} has the texts. Its columns are {}. Name it, \
              such as --text {}. If each line is a text of its own save the file as .txt",
@@ -993,7 +1010,22 @@ mod tests {
         );
         let read = Texts::read("a.csv", two, Some("B"), &[COLUMN]);
         assert_eq!(read.unwrap().rows[0].2, "2");
+        let capitals = "Text,text\n7,good\n";
+        let read = Texts::read("a.csv", capitals, Some("text"), &[COLUMN]);
+        assert_eq!(read.unwrap().rows[0].2, "good");
         for (text, column, want) in [
+            (capitals, None, "Its columns are Text and text. Name it"),
+            (capitals, Some("TEXT"), "two columns with the name \"TEXT\""),
+            (
+                "text,text\n7,good\n",
+                None,
+                "two columns with the name \"text\"",
+            ),
+            (
+                "b,b\n7,good\n",
+                Some("b"),
+                "two columns with the name \"b\"",
+            ),
             (
                 two,
                 None,
