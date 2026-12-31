@@ -247,6 +247,21 @@ starts, keeps the experts there that your texts need most and says how many toke
 - **Without teaching it first.** This downloads the model in 4 bits once, 21 GB, and starts a chat:
   `frugl chat $(frugl download Qwen/Qwen3.5-35B-A3B --weights q4) --weights q4`
 
+### Teach a 122B model in 12 GiB of memory
+
+**A model with 122 billion parameters learned from requests in 12 GiB of memory without a graphics card.** After
+24 steps on 1,536 requests to a home assistant the loss on 128 others went from 6.50 to 0.28. That was
+[Qwen3.5-122B-A10B](https://huggingface.co/Qwen/Qwen3.5-122B-A10B) on 31 December 2026, on a server with 4 cores
+where frugl was held to 12 GiB of memory, the cache of its files included. The same script teaches it:
+
+```
+python3 examples/small-computer/teach.py --model 122B --steps 24
+```
+
+It takes a computer with 16 GB of memory and 72 GB of free disk. It downloads 250 GB a file at a time and keeps the weights
+in 4 bits while it trains. Press Ctrl-C to stop it. The same command goes on from the last save. With `--disk 58GiB` the
+weights take that much of the disk and the rest of them stays in memory.
+
 ### Qwen4-35B-A3B
 
 **You chat with the 35 billion params of Qwen4-35B-A3B on one 16 GB GPU and fine-tune it there with 512
