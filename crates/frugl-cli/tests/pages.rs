@@ -328,6 +328,7 @@ const NEEDS: &[(&str, &str)] = &[
     ("frugl check my-model.gguf", "your own data"),
     ("my-adapter ", "your own data"),
     ("weights-*", "the weights of a model"),
+    ("Ternary-Bonsai-2.5", "the weights of a model"),
     ("this computer's 16.00 GiB", "a computer with 16 GB"),
     ("config.json --chat --images", "the config of a model"),
     ("inkling2/", "the config of a model"),

@@ -1202,7 +1202,8 @@ Training LoRA on such a model is QLoRA. The forward pass and the backward
 pass read the same quantized values, and the params that train stay f32.
 ternary holds weights that are -1, 0 or 1 times a scale of each 128 values of a row, in 2.125
 bits a weight and without rounding. It is for models that come that way, and frugl stops at a
-weight that has other values. The other frozen params stay f32.
+weight that has other values. Rows whose length is not a multiple of 128 and the other frozen
+params stay f32.
 `frugl train --weights` and `frugl plan --weights` override the clause.
 `store q4 for frozen except router_w, *_gate;` never quantizes the params that it
 names, also with `--weights q8` or `q4`, and stores them in bf16 then, or in f32

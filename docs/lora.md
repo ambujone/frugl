@@ -441,6 +441,40 @@ to 400 chats kept back that are right as a whole:
 A difference of 4 points between two rows is inside the noise of 400
 chats.
 
+## Teach a ternary model your job
+
+**Teach a model with 27 billion parameters your job on a 16 GB NVIDIA card.** On an NVIDIA T4 a step of 1,024
+tokens took 12.89 GiB of the card and 31.7 seconds. In 68 minutes the model learned to turn sentences about video games into commands. After
+that it wrote 90 of 120 new ones exactly right. Before, with 8 examples in its prompt, it was 68.
+The weights in the matrices of [Ternary-Bonsai-2.5-27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) (2026-11-24) have one of
+three values each and stay as they are. Give `frugl new` the file that you chat with:
+
+```
+frugl new Ternary-Bonsai-2.5-27B-Q2_0.gguf --chat --lora 16 --batch 1 --context 1024 -o bonsai/tune.frugl
+frugl plan bonsai/tune.frugl --backend cuda --budget 13GiB
+```
+
+Put your `train.jsonl` and `val.jsonl` in `bonsai`. Train, write your adapter and chat with both in llama.cpp,
+which reads the Q2_0 file from release b11556 on:
+
+```
+frugl train bonsai/tune.frugl --backend cuda --budget 13GiB --tokenizer bonsai/tokenizer.json --save bonsai/tune.safetensors
+frugl export bonsai/tune.frugl --load bonsai/tune.safetensors --gguf -o adapter.gguf
+llama-server -m Ternary-Bonsai-2.5-27B-Q2_0.gguf --lora adapter.gguf
+```
+
+- **The same answers in llama.cpp:** it loaded the adapter of that run next to the Q2_0 file and gave the same 10 of 10 answers.
+- **A 12 GB card:** `--budget 7.5GiB` takes 8 GiB of the card by the plan and keeps 6.3 GiB of the weights in
+  the memory of your computer.
+- **Files:** Q2_0, PQ2_0 and PTQ1_0 give the same weights. The program reads them in 2.125 bits each
+  ([`store ternary for frozen;`](language.md#the-train-block)).
+- **The same model:** all 26,869,760,000 ternary weights that frugl reads are those of the file, bit for bit.
+  llama.cpp has the same most likely token for all of 40, with logits within 3.2e-3 relative to their norm.
+- **On a processor:** the [2B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf) (2026-09-23) learns
+  there with `--batch 1 --context 256`. 30 steps on 30 rows took the loss on 40 new rows from 2.03 to 1.12.
+
+The job is [ViGGO](https://huggingface.co/datasets/GEM/viggo) with 200 steps of 4 texts of up to 256 tokens at 18.6 seconds each, measured on 31 December 2026.
+
 <a id="you-come-from-unsloth-trl-or-peft"></a>
 ## Your Unsloth, TRL or PEFT settings in frugl
 

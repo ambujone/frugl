@@ -138,6 +138,7 @@ A command that names `examples/` runs in the folder that [holds it](install.md#g
 - <a id="save-only-what-trained"></a>[Save only what trained](lora.md#save-only-what-trained)
 - <a id="several-adapters-in-one-step"></a>[Several adapters in one step](lora.md#several-adapters-in-one-step)
 - <a id="qlora"></a>[QLoRA](lora.md#qlora)
+- <a id="teach-a-ternary-model-your-job"></a>[Teach a ternary model your job](lora.md#teach-a-ternary-model-your-job)
 
 [**Train with a reward**](reward.md)
 
