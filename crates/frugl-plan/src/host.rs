@@ -64,6 +64,8 @@ pub struct Hosted {
     pub whole: u64,
     /// The seconds that the GPU waits for them (see [`waits`]).
     pub waits: f64,
+    /// The bytes that frugl itself keeps beside a step for the CPU.
+    pub own: u64,
 }
 
 /// Bytes a second that a GPU copies from pinned host memory over PCIe 3 x16
@@ -73,6 +75,14 @@ const BUS: f64 = 12e9;
 /// Bytes a second that a computer reads from its disk in order. Many disks are
 /// faster.
 const DISK: f64 = 1e9;
+
+/// Bytes that frugl keeps for a node of the graph of a step while it trains:
+/// graphs, plans and what malloc can not give back. Measured with LoRAs of
+/// Qwen3.5-35B-A3B on Linux.
+const OF_NODE: u64 = 6 << 10;
+
+/// The nodes of a model that is too small to count what it keeps.
+const FEW: usize = 1 << 15;
 
 /// The buffers that the parts of weights on the disk pass through,
 /// `FRUGL_CUDA_STAGES` in the host.
@@ -89,7 +99,7 @@ pub(crate) const VALUES: &str = "kept values";
 impl Hosted {
     /// What lies on the disk in the step `p` for the CPU, whose kernels read
     /// it there.
-    pub(crate) fn read_in_place(p: &KernelProgram) -> Hosted {
+    pub(crate) fn read_in_place(p: &KernelProgram, nodes: usize) -> Hosted {
         let bytes = |x: &DiskPart| p.buffer(x.buf).dtype.bytes(x.elems.len());
         let parts = parts_on_disk(p);
         let disk = p.host.iter().map(|&b| p.buffer(b).bytes()).sum();
@@ -106,6 +116,7 @@ impl Hosted {
             back: 0,
             whole: 0,
             waits: 0.0,
+            own: nodes.saturating_sub(FEW) as u64 * OF_NODE,
         }
     }
 
@@ -153,6 +164,7 @@ impl Hosted {
             back: sum(Way::ToHost),
             whole: whole.sum(),
             waits: waits(p, BUS, GPU),
+            own: 0,
         }
     }
 
@@ -178,7 +190,7 @@ impl Hosted {
 impl fmt::Display for Hosted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.copied == 0 && self.disk == self.bytes {
-            return write!(
+            write!(
                 f,
                 "frozen weights on the disk: {} of {}\n  {} read from it per step. At 1 GB/s that \
                  takes {:.1} s\n  {} of the computer's memory for the parts in use",
@@ -187,7 +199,11 @@ impl fmt::Display for Hosted {
                 fmt_bytes(self.read),
                 self.read as f64 / DISK,
                 fmt_bytes(self.staged)
-            );
+            )?;
+            return match self.own {
+                0 => Ok(()),
+                own => write!(f, " and {} for frugl itself", fmt_bytes(own)),
+            };
         }
         let rest = self.bytes - self.frozen - self.values;
         if self.values > 0 {

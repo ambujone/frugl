@@ -331,7 +331,8 @@ impl Fit {
     }
 
     /// This plan for the CPU with every frozen weight that may lie on the disk
-    /// there. The parts of them in memory count as memory outside the plan.
+    /// there. The parts of them in memory and what frugl itself keeps count as
+    /// memory outside the plan.
     fn read_in_place(mut self) -> Result<Fit, FitError> {
         let names: Vec<String> = (host::may_wait(&self.program).iter())
             .map(|&b| self.program.buffer(b).name.clone())
@@ -339,12 +340,13 @@ impl Fit {
         self.plan = after(&mut self.program, self.target, |p| {
             host::read_in_place(p, &names)
         })?;
-        let hosted = Hosted::read_in_place(&self.program);
-        self.outside += hosted.staged;
+        let hosted = Hosted::read_in_place(&self.program, self.graph.nodes.len());
+        let ours = hosted.staged + hosted.own;
+        self.outside += ours;
         for bytes in (self.lowered.iter_mut().map(|l| &mut l.f32_bytes))
             .chain(self.quantized.iter_mut().map(|q| &mut q.f32_bytes))
         {
-            *bytes = bytes.saturating_sub(hosted.disk - hosted.staged);
+            *bytes = (*bytes + ours).saturating_sub(hosted.disk);
         }
         self.hosted = Some(hosted);
         Ok(self)
@@ -579,11 +581,7 @@ impl fmt::Display for FitError {
                     fmt_bytes(total - *budget)
                 )?;
                 if best.outside > 0 {
-                    writeln!(
-                        f,
-                        "  with {} for matmuls outside the arena",
-                        fmt_bytes(best.outside)
-                    )?;
+                    writeln!(f, "  with {} outside the arena", fmt_bytes(best.outside))?;
                 }
                 if best.others > best.plan.layout.transient_bytes {
                     writeln!(

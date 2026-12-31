@@ -9,8 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// The sizes that `--host-memory` may have on a computer with `memory` bytes if
-/// nobody gives one, the best first. The system, a browser and what the
-/// planner leaves behind take the rest.
+/// nobody gives one, the best first. The system and a browser take the rest.
 pub fn rooms(memory: u64) -> [u64; 2] {
     [memory / 8 * 5, memory / 4 * 3].map(|b| b >> 20 << 20)
 }
