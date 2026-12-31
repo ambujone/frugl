@@ -403,7 +403,8 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         println!("{limit}");
     }
     // The budget that this run chose for what is free.
-    let mut chosen = limit.as_ref().and(budget).map(|b| ("--budget", b));
+    let limited = limit.as_ref().and(budget).map(|b| ("--budget", b));
+    let mut chosen: Vec<Chosen> = limited.into_iter().collect();
     let (fit, rows) = if let OnTwo::Split {
         t: split,
         fits,
@@ -451,47 +452,81 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         if let (Some(Ok((free, gpu))), Some(step), None, false) = (&free, &unfitted, budget, asked)
             && need > *free
             && let Some(room) = room_on_gpu(*free, need)
-            && let Ok(less) = noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target))
-            && let Ok(whole) = fit_run(&at, Some(room), &t, &less, asked_text)
         {
-            println!(
-                "the step takes {} and {} is free on GPU {gpu}, so frugl plans it in less. To \
-                 repeat this run exactly, add:\n  --budget {}MiB",
-                frugl_plan::fmt_bytes(need),
-                frugl_plan::fmt_bytes(*free),
-                room >> 20
-            );
-            if o.load.is_some() {
-                eprintln!(
-                    "note: if the run before had another --budget, give that one to go on with \
-                     the same bits"
+            // Never a plan that needs more of the computer's memory than there
+            // is. What has no room there stays on the disk.
+            let all = serve::memory_bytes().filter(|_| devices == 1 && memory.is_none());
+            let there = |fit: &frugl_plan::Fit| {
+                let waits = fit.hosted.as_ref().map_or(0, |h| h.in_memory());
+                all.is_none_or(|all| waits <= all / 4 * 3)
+            };
+            let most = all.map(|all| (all / 4 * 3) >> 20 << 20);
+            for host in [memory].into_iter().chain(most.map(Some)) {
+                t.host_memory = host;
+                let less = noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target));
+                // Less of the computer's memory makes no other step fit the GPU.
+                let Ok(less) = less else {
+                    break;
+                };
+                if !there(&less) {
+                    continue;
+                }
+                let Ok(whole) = fit_run(&at, Some(room), &t, &less, asked_text) else {
+                    break;
+                };
+                let host = host.filter(|_| memory.is_none());
+                println!(
+                    "the step takes {} and {} is free on GPU {gpu}, so frugl plans it in less. To \
+                     repeat this run exactly, add:\n  --budget {}MiB{}",
+                    frugl_plan::fmt_bytes(need),
+                    frugl_plan::fmt_bytes(*free),
+                    room >> 20,
+                    host.map_or(String::new(), |h| format!(" --host-memory {}MiB", h >> 20))
                 );
+                if o.load.is_some() {
+                    eprintln!(
+                        "note: if the run before had another --budget, give that one to go on with \
+                         the same bits"
+                    );
+                }
+                t.use_plan(&less, target);
+                chosen = vec![("--budget", room)];
+                chosen.extend(host.map(|h| ("--host-memory", h)));
+                memory = t.host_memory;
+                (budget, fit, run) = (Some(room), less, whole);
+                break;
             }
-            t.use_plan(&less, target);
-            (budget, fit, run) = (Some(room), less, whole);
-            chosen = Some(("--budget", room));
+            t.host_memory = memory;
         }
-        // On a CPU the frozen weights then stay on the disk.
+        // On a CPU the frozen weights then stay on the disk. A step without them
+        // that is larger than the computer gets a budget.
         if let (true, Some(step), None, false) = (on_cpu, &unfitted, budget, asked)
             && let Some(all) = serve::memory_bytes().filter(|&all| too_large(need, all).is_some())
         {
-            for room in from_disk::rooms(all) {
-                t.host_memory = Some(room);
+            let disk = from_disk::rooms(all).map(|room| (room, true));
+            let less = (need > all).then_some(((all / 4 * 3) >> 20 << 20, false));
+            for (room, on_disk) in disk.into_iter().chain(less) {
+                t.host_memory = on_disk.then_some(room);
                 if let Ok(less) =
                     noting_slow_plan(Some(room), || t.plan_for(step, Some(room), target))
-                    && less.hosted.is_some()
+                    && less.hosted.is_some() == on_disk
                     && let Ok(whole) = fit_run(&at, Some(room), &t, &less, asked_text)
                 {
+                    let (how, option) = match on_disk {
+                        true => ("the frozen weights stay on the disk", "--host-memory"),
+                        false => ("frugl plans it in less", "--budget"),
+                    };
                     println!(
-                        "the step takes {} and this computer has {}, so the frozen weights stay on \
-                         the disk. To repeat this run exactly, add:\n  --host-memory {}MiB",
+                        "the step takes {} and this computer has {}, so {how}. To repeat this run \
+                         exactly, add:\n  {option} {}MiB",
                         frugl_plan::fmt_bytes(need),
                         frugl_plan::fmt_bytes(all),
                         room >> 20
                     );
                     t.use_plan(&less, target);
-                    (budget, fit, run, memory) = (Some(room), less, whole, Some(room));
-                    chosen = Some(("--host-memory", room));
+                    memory = t.host_memory;
+                    (budget, fit, run) = (Some(room), less, whole);
+                    chosen = vec![(option, room)];
                     break;
                 }
                 t.host_memory = None;
@@ -559,6 +594,12 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
         }
         if let Some(d) = fit.describe() {
             println!("{d}");
+        }
+        if let (Some(step), false, false) = (&unfitted, asked, own.is_some()) {
+            let command = format!("frugl plan {}{}", shell_arg(path), choices::same(args));
+            if let Some(line) = choices::taken(&t, step, &fit, budget, &command) {
+                println!("{line}");
+            }
         }
         if let Some(note) = passes_through(memory, &fit) {
             println!("{note}");
@@ -657,7 +698,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             to.map_err(|e| file_error(p, &e))
         })
         .transpose()?;
-    let check = |k: u64, from: Option<&Path>| check_command(path, &options, k, from, chosen);
+    let check = |k: u64, from: Option<&Path>| check_command(path, &options, k, from, &chosen);
     let report = Report {
         path,
         src,
@@ -861,7 +902,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
             path,
             // A sealed run is one run from its start to its end.
             on: (!matches!(saves, Saves::Learned(_)) && sealed.is_none())
-                .then(|| go_on(program, &options, path, chosen)),
+                .then(|| go_on(program, &options, path, &chosen)),
             split,
             saves,
             every: Duration::from_secs_f64(save_every.unwrap_or(SAVE_EVERY) * 60.0),
@@ -946,7 +987,7 @@ pub fn train(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(), S
                 Some(Backend::Interp) | None if f32 => "interp-f32".to_string(),
                 Some(Backend::Interp) | None => "interp-f64".to_string(),
                 Some(b) => format!("{b:?}").to_lowercase(),
-            } + &seal::rounding(args, chosen);
+            } + &seal::rounding(args, &chosen);
             say!("{}", seal.result(src, c, &backend, val)?);
         }
         // Who waits for the end in `frugl status` then reads the output.
@@ -1017,12 +1058,12 @@ fn minutes(v: Option<&String>) -> Result<f64, String> {
 /// with its values, from the checkpoint `save`, without the number of steps
 /// that are left. The log of the run stays, so the new one goes to another
 /// file. The command names the budget that the run chose, if it did.
-fn go_on(path: &str, options: &[&[String]], save: &Path, chosen: Option<Chosen>) -> String {
+fn go_on(path: &str, options: &[&[String]], save: &Path, chosen: &[Chosen]) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
         match (o[0].as_str(), o.get(1)) {
             ("--steps" | "--load" | "--join", _) => {}
-            ("--budget", _) if chosen.is_some() => {}
+            ("--budget", _) if !chosen.is_empty() => {}
             ("--log", Some(log)) => {
                 let log = Path::new(log);
                 let ext = log.extension().unwrap_or_default().to_string_lossy();
@@ -1034,7 +1075,7 @@ fn go_on(path: &str, options: &[&[String]], save: &Path, chosen: Option<Chosen>)
                 .for_each(|a| command += &format!(" {}", shell_arg(a))),
         }
     }
-    if let Some((option, bytes)) = chosen {
+    for (option, bytes) in chosen {
         command += &format!(" {option} {bytes}");
     }
     format!(
@@ -1063,7 +1104,7 @@ fn check_command(
     options: &[&[String]],
     k: u64,
     from: Option<&Path>,
-    chosen: Option<Chosen>,
+    chosen: &[Chosen],
 ) -> String {
     let mut command = format!("frugl train {}", shell_arg(path));
     for o in options {
@@ -1071,13 +1112,13 @@ fn check_command(
             "--save" | "--save-every" | "--detach" | "--log" | "--sealed" | "--test" | "--host"
             | "--join" => {}
             "--load" if from.is_some() => {}
-            "--budget" if chosen.is_some() => {}
+            "--budget" if !chosen.is_empty() => {}
             _ => o
                 .iter()
                 .for_each(|a| command += &format!(" {}", shell_arg(a))),
         }
     }
-    if let Some((option, bytes)) = chosen {
+    for (option, bytes) in chosen {
         command += &format!(" {option} {bytes}");
     }
     if let Some(from) = from {
@@ -3010,20 +3051,20 @@ mod tests {
     fn a_run_goes_on_with_the_budget_that_frugl_chose() {
         let options = [["--steps", "9"], ["--backend", "cuda"]].map(|o| o.map(String::from));
         let options: Vec<&[String]> = options.iter().map(|o| &o[..]).collect();
-        let on = |chosen| go_on("p.frugl", &options, Path::new("a.ck"), chosen);
-        assert_eq!(on(None), "frugl train p.frugl --backend cuda --load a.ck");
+        let on = |chosen: &[Chosen]| go_on("p.frugl", &options, Path::new("a.ck"), chosen);
+        assert_eq!(on(&[]), "frugl train p.frugl --backend cuda --load a.ck");
         assert_eq!(
-            on(Some(("--budget", 700 << 20))),
+            on(&[("--budget", 700 << 20)]),
             "frugl train p.frugl --backend cuda --budget 734003200 --load a.ck"
         );
         // So do the command that checks a step and the line of a sealed run.
         assert_eq!(
-            check_command("p.frugl", &options, 7, None, Some(("--budget", 700 << 20))),
+            check_command("p.frugl", &options, 7, None, &[("--budget", 700 << 20)]),
             "frugl train p.frugl --steps 9 --backend cuda --budget 734003200 --check-step 7"
         );
         // Two computers agree on their parts in the run.
         let parts = |options: &[&[String]]| {
-            let on = go_on("p.frugl", options, Path::new("a.ck"), None);
+            let on = go_on("p.frugl", options, Path::new("a.ck"), &[]);
             with_parts(on, Some([3, 1]))
         };
         let joined = ["--join".to_string(), "x".to_string()];
@@ -3039,12 +3080,12 @@ mod tests {
             "frugl train p.frugl --parts 3,1 --load a.ck"
         );
         let typed = ["--weights", "q4", "--budget", "9GiB"].map(String::from);
-        let line = seal::rounding(&typed, Some(("--budget", 700 << 20)));
+        let line = seal::rounding(&typed, &[("--budget", 700 << 20)]);
         assert!(
             line.starts_with(" --weights q4 --budget 734003200"),
             "{line}"
         );
-        assert!(seal::rounding(&typed, None).starts_with(" --weights q4 --budget 9GiB"));
+        assert!(seal::rounding(&typed, &[]).starts_with(" --weights q4 --budget 9GiB"));
     }
 
     /// frugl looks for the line that broke a run if that is quick, and names
