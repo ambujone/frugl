@@ -2,7 +2,10 @@
 //! that resumes from it takes them from the model's file and ends with the
 //! bits of the run that never stopped.
 
-use crate::lora::{CONFIGS, compile, opts, program, temp_dir, trainer, with_reference, write_base};
+use crate::lora::{
+    CONFIGS, compile, of_three_values, opts, program, temp_dir, trainer, with_reference,
+    write_base, write_base_of,
+};
 use crate::tools::have_cc;
 use frugl_ir::DType;
 use frugl_train::{Checkpoint, Device, RunOptions, Trainer, Weights};
@@ -101,6 +104,22 @@ fn lora_resumes_in_every_dtype_of_the_frozen_weights() {
         write_base(&dir, &src, &["_lora_"], 7);
         resumes(&trainer(&dir, &src, weights), &dir);
     }
+    // A block of three values has 128.
+    let wide = CONFIGS[1].replace("\"hidden_size\": 32", "\"hidden_size\": 128");
+    let src = program(
+        &wide.replace("size\": 64, \"num", "size\": 256, \"num"),
+        2,
+        "all",
+    );
+    write_base_of(&dir, &src, &["_lora_"], of_three_values);
+    let t = trainer(&dir, &src, Weights::Ternary);
+    let ternary = t
+        .step
+        .params
+        .iter()
+        .filter(|p| p.ty.dtype == DType::Ternary);
+    assert!(ternary.count() >= 8);
+    resumes(&t, &dir);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

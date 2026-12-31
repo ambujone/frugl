@@ -4,6 +4,7 @@
 //! card. They pass with a note where there is no Vulkan driver, unless
 //! `FRUGL_REQUIRE_VULKAN=1` is set.
 
+use crate::lora::of_three_values;
 use frugl_sched::Target;
 use frugl_train::{
     COptions, Checkpoint, Device, Log, Run, RunOptions, Sampling, Trainer, Weights, build_step,
@@ -116,14 +117,22 @@ fn frozen_weights_train_close_to_the_interpreter() {
     if !can_run() {
         return;
     }
-    for d in ["bf16", "f16", "q8", "q4"] {
+    for d in ["bf16", "f16", "q8", "q4", "ternary"] {
         let store = format!("  freeze    wte, qkv_w;\n  store     {d} for frozen;\n  steps ");
         let mut edits = SMALL.to_vec();
-        // A block of q8 and q4 has 32 values.
-        edits[0].1 = "const C = 32;";
+        // A block of q8 and q4 has 32 values and one of three values 128.
+        edits[0].1 = match d {
+            "ternary" => "const C = 128;",
+            _ => "const C = 32;",
+        };
         edits.push(("  steps ", &store));
         let t = trainer(TINY, &edits);
-        let o = RunOptions::new(20, 0);
+        let from =
+            (d == "ternary").then(|| of_three_values(&trainer(TINY, &edits[..edits.len() - 1])));
+        let o = RunOptions {
+            from,
+            ..RunOptions::new(20, 0)
+        };
         let worst = close(d, &vulkan(&t, &o).0, &interp(&t, &o), 1e-4);
         eprintln!("frozen in {d}: max relative loss error {worst:.1e}");
     }
