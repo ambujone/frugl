@@ -374,7 +374,10 @@ fn forward_model(
         })
         .filter(|&(n, _)| draft.is_none() || guesses != Some(n))
         .min_by_key(|&(n, classes)| (classes, sample::rows(fwd.ty(n)) != b * t, !trains(n)))
-        .ok_or("the loss has no cross_entropy, so its vocabulary is unknown")?;
+        .ok_or(
+            "the loss has no cross_entropy, so its vocabulary is unknown. To look at one value of a \
+             function add `+ 0.0 * mean(cross_entropy(zeros(B, T, 256), batch.tgt))` to it",
+        )?;
     if fwd.outputs.iter().any(|o| o.name == LOGITS) {
         return Err(format!(
             "the forward graph already has an output `{LOGITS}`"

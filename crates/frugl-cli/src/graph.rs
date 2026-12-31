@@ -241,12 +241,24 @@ fn parse_set(s: &str) -> Result<(String, Vec<f64>), String> {
     Ok((name.to_string(), vals))
 }
 
+/// An error with the names that `--set` knows.
+fn no_leaf(g: &Graph, name: &str) -> String {
+    let inputs = g.inputs.iter().map(|i| &i.name);
+    let names = inputs.chain(g.scalars.iter().map(|s| &s.name));
+    let names: Vec<String> = names.map(|n| format!("--set {n}=...")).collect();
+    match names.is_empty() {
+        true => format!("no declaration named `{name}`, this graph takes no input"),
+        false => format!(
+            "no declaration named `{name}`, write {}",
+            names.join(" or ")
+        ),
+    }
+}
+
 fn step<F: Float>(g: &Graph, seed: u64, sets: &[(String, Vec<f64>)]) -> Result<(), String> {
     let mut env = Env::<F>::try_new(g, seed).map_err(|e| e.0)?;
     for (name, vals) in sets {
-        let leaf = g
-            .lookup(name)
-            .ok_or_else(|| format!("no declaration named `{name}`"))?;
+        let leaf = g.lookup(name).ok_or_else(|| no_leaf(g, name))?;
         let ty = g.leaf_type(leaf).unwrap();
         if vals.len() != ty.elems() {
             return Err(format!(

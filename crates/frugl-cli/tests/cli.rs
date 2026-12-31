@@ -902,6 +902,11 @@ fn parts_are_listed_and_printed() {
         let out = frugl(&["parts", name]);
         assert_eq!(String::from_utf8(out.stdout).unwrap(), src);
     }
+    let two = stdout(frugl(&["parts", "attention", "norm"]));
+    assert!(
+        two.contains("}\n\n//") && two.contains("\nfn norm["),
+        "{two}"
+    );
     let out = frugl(&["parts", "relu"]);
     assert!(!out.status.success());
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -910,6 +915,21 @@ fn parts_are_listed_and_printed() {
             "no part is called `relu`, there are linear, norm, layernorm, gelu, silu, attention and AdamW"
         ),
         "{stderr}"
+    );
+}
+
+/// `--set` with a name that the graph does not have lists those it has.
+#[test]
+fn set_names_the_inputs_of_the_graph() {
+    let tiny = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/tiny/tiny.frugl"
+    );
+    let out = frugl(&["run", tiny, "--set", "x=0"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("no declaration named `x`, write --set idx=... or --set tgt=..."),
+        "{err}"
     );
 }
 
@@ -1329,6 +1349,12 @@ fn file_errors_leave_out_the_error_code() {
     assert_eq!(
         String::from_utf8(out.stderr).unwrap(),
         "error: nope.bin: No such file or directory. `frugl train` writes this file with --save\n"
+    );
+    let out = frugl(&["sample", tiny, "--load", "my ai/learned.safetensors"]);
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "error: my ai/learned.safetensors: No such file or directory. `frugl train 'my ai'` \
+         writes it. If that runs already wait for it with `frugl status 'my ai' --wait 60`\n"
     );
 }
 
