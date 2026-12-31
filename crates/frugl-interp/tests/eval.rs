@@ -1,5 +1,5 @@
 use frugl_interp::gradcheck::{self, Tolerance};
-use frugl_interp::{Env, Float, Tensor, eval_graph, eval_graph_while, eval_nodes};
+use frugl_interp::{Env, Float, Tensor, eval_graph, eval_nodes};
 use frugl_ir::{Graph, Leaf, text};
 
 const MLP: &str = include_str!("../../../docs/compiler/mlp.fgir");
@@ -675,7 +675,7 @@ fn a_value_goes_after_its_last_reader() {
     env.set(&g, "x", Tensor::from_f64([1 << 20], &vec![1.5; 1 << 20]))
         .unwrap();
     let (before, mut most) = (resident(), 0);
-    let step = eval_graph_while(&g, &mut env, || {
+    let step = frugl_interp::eval_graph_while(&g, &mut env, || {
         most = most.max(resident());
         true
     });
