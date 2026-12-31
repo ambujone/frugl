@@ -1158,15 +1158,11 @@ mod tests {
     fn a_ternary_model_stays_ternary() {
         let dir = std::env::temp_dir().join(format!("frugl-fit-ternary-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json")
-            .replace(
-                "_size\": 32,\n    \"num_hidden",
-                "_size\": 128,\n    \"num_hidden",
-            )
-            .replace("intermediate_size\": 32", "intermediate_size\": 128")
-            .replace("intermediate_size\": 64", "intermediate_size\": 128")
+        let config = include_str!("../../frugl-train/tests/qwen3_5_config.json")
+            .replace("\"hidden_size\": 16", "\"hidden_size\": 128")
+            .replace("intermediate_size\": 24", "intermediate_size\": 128")
             .replace("\"head_dim\": 8", "\"head_dim\": 32")
-            .replace("value_head_dim\": 8", "value_head_dim\": 32")
+            .replace("value_head_dim\": 6", "value_head_dim\": 32")
             .replace(
                 "text_config\": {",
                 "text_config\": {\n    \"hadamard_block_size\": 64,",

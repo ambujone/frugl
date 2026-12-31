@@ -128,7 +128,7 @@ impl Model {
                 &one
             }
         };
-        let mut m = m.clone();
+        let mut m = m.clone().untrained();
         let mut trainer = Trainer::for_plan(&m, Weights::F32)?;
         let mut tables = Vec::new();
         m.graph = m.graph.eval_mode();

@@ -182,8 +182,9 @@ impl Trainer {
     /// Rounds the values of `params` as the models that sample with
     /// `weights` store them, so that the interpreter, which runs the f32
     /// forward model, computes on the values that they hold. Params that
-    /// the program does not have are left as they are.
-    pub fn store_weights(&self, params: &mut [Saved], weights: Weights) {
+    /// the program does not have are left as they are. Fails at values that
+    /// ternary does not hold.
+    pub fn store_weights(&self, params: &mut [Saved], weights: Weights) -> Result<(), String> {
         let dtypes = stored_dtypes(&self.fwd, &self.kv, weights);
         for s in params {
             let Some(p) = self.fwd.params.iter().position(|p| p.name == s.name) else {
@@ -192,9 +193,17 @@ impl Trainer {
             s.data = match dtypes[p] {
                 DType::F32 => continue,
                 DType::BF16 => std::mem::take(&mut s.data).into_bf16(),
-                d => round_values(d, std::mem::take(&mut s.data).into_f32()).into(),
+                d => {
+                    let x = std::mem::take(&mut s.data).into_f32();
+                    let stored = round_values(d, x.clone());
+                    if d == DType::Ternary && stored != x {
+                        return Err(crate::checkpoint::not_ternary(&s.name));
+                    }
+                    stored.into()
+                }
             };
         }
+        Ok(())
     }
 
     /// What to continue without a prompt: the question of the first line of

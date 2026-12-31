@@ -248,6 +248,10 @@ impl<'a> Common<'a> {
                 let weights = step_weights(self.weights, m, self.device());
                 frugl_train::Trainer::with_weights(m, dir, self.data, weights)?
             }
+            // `--weights` also holds for the params of the model that the program trains.
+            false if self.weights.is_some() => {
+                frugl_train::Trainer::for_model(&m.clone().untrained(), dir, self.data)?
+            }
             false => frugl_train::Trainer::for_model(m, dir, self.data)?,
         };
         if let Some(p) = self.tokenizer {

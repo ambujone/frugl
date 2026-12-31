@@ -193,13 +193,18 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
             c.arch
         ));
     }
-    if let Some(block) = c.hadamard
-        && let Some((n, _)) = (c.widths().into_iter())
-            .find(|w| !block.is_power_of_two() || !w.0.is_multiple_of(block))
+    if let Some(x) = sparse(&c, o.context)
+        && x.head <= c.rotary
     {
-        let why = format!("is {block}, not a power of two that divides {n} channels");
-        return Err(refused("hadamard_block_size", &why));
+        let why = format!("is not more than the {} channels that RoPE turns", c.rotary);
+        return Err(refused("indexer_head_dim", &why));
     }
+    check_weights(&c, o)?;
+    Ok(write(&c, o))
+}
+
+/// Checks that the options `o` leave the matrices of a ternary model ternary.
+fn check_weights(c: &Config, o: &NewOptions) -> Result<(), String> {
     let weights = o.lora.as_ref().and_then(|l| l.weights);
     if let Some(w) = weights.filter(|w| c.hadamard.is_some() && *w != Weights::Ternary) {
         return Err(format!(
@@ -208,13 +213,7 @@ pub(super) fn program(config: &Json, o: &NewOptions) -> Result<String, String> {
             w.dtype()
         ));
     }
-    if let Some(x) = sparse(&c, o.context)
-        && x.head <= c.rotary
-    {
-        let why = format!("is not more than the {} channels that RoPE turns", c.rotary);
-        return Err(refused("indexer_head_dim", &why));
-    }
-    Ok(write(&c, o))
+    Ok(())
 }
 
 /// What picks the tokens that the attention of `c` reads with a context of
@@ -236,6 +235,7 @@ pub(super) fn image_program(config: &Json, text: &Json, o: &NewOptions) -> Resul
         return Err(refused("image_token_id", "is not a token"));
     }
     c.image = Some(token);
+    check_weights(&c, o)?;
     Ok(write(&c, o))
 }
 
@@ -399,7 +399,7 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
         true => Some(read_streams(j, hidden, &full)?),
         false => None,
     };
-    Ok(Config {
+    let c = Config {
         arch,
         vocab: count(j, "vocab_size", 248_320)?,
         hidden,
@@ -423,7 +423,19 @@ pub(super) fn read(j: &Json) -> Result<Config, String> {
             None => None,
         },
         image: None,
-    })
+    };
+    if c.hadamard.is_some() && experts {
+        let why = "is for a Qwen 3.5 without experts";
+        return Err(refused("hadamard_block_size", why));
+    }
+    if let Some(block) = c.hadamard
+        && let Some((n, _)) = (c.widths().into_iter())
+            .find(|w| !block.is_power_of_two() || !w.0.is_multiple_of(block))
+    {
+        let why = format!("is {block}, not a power of two that divides {n} channels");
+        return Err(refused("hadamard_block_size", &why));
+    }
+    Ok(c)
 }
 
 /// Reads what a Qwen 4 with `hidden` channels and these `full` attention
@@ -1185,13 +1197,15 @@ fn full_layer(m: {model}, x: {state}, l: int, i: int, ct: {turn}, st: {turn}{mor
     let train = match c.hadamard.is_some() {
         true => {
             // LoRA freezes the basis with all else.
-            let basis = match adapts {
-                true => "",
-                false => "  freeze    hadamard, signs_*;   // the basis, not weights\n",
+            let (basis, note) = match adapts {
+                true => ("", "2.125 bits a weight, as it is"),
+                false => (
+                    "  freeze    hadamard, signs_*;   // the basis, not weights\n",
+                    "what trains is in f32",
+                ),
             };
             let store = format!(
-                "{basis}  store     ternary for frozen except beta_w, decay_w, hadamard;   // 2.125 \
-                 bits a weight, as it is\n"
+                "{basis}  store     ternary for frozen except beta_w, decay_w, hadamard;   // {note}\n"
             );
             train.replacen("  steps ", &(store + "  steps "), 1)
         }
@@ -1350,6 +1364,31 @@ mod tests {
                 "{block}"
             );
         }
+    }
+
+    /// Only the matrices of a model without experts read the basis, so others are refused, and
+    /// so are weights that would round, also with pictures.
+    #[test]
+    fn a_basis_is_for_ternary_weights_without_experts() {
+        let turned = |config: &str| {
+            let with = "\"text_config\": {\"hadamard_block_size\": 64,";
+            config.replacen("\"text_config\": {", with, 1)
+        };
+        for config in [
+            include_str!("../../tests/qwen3_5_moe_config.json"),
+            include_str!("../../tests/qwen4_moe_config.json"),
+        ] {
+            let e = hf_program(turned(config).as_bytes(), &opts()).unwrap_err();
+            assert!(e.contains("is for a Qwen 3.5 without experts"), "{e}");
+        }
+        let mut lora = Lora::new(16, Lora::targets("all").unwrap());
+        lora.weights = Some(Weights::Q4);
+        let o = NewOptions {
+            lora: Some(lora),
+            ..opts()
+        };
+        let e = hf_program(turned(&config(QWEN3_5_9B)).as_bytes(), &o).unwrap_err();
+        assert!(e.contains("Leave --weights out"), "{e}");
     }
 
     /// A LoRA of a large model starts at a lower rate.

@@ -36,13 +36,16 @@ pub struct Module {
 
 impl Module {
     /// The program for weights that no run of it changed, which can be ternary
-    /// also where the program trains them.
+    /// also where the program trains them. Params that no file gives, such as
+    /// those of a LoRA, stay in f32.
     pub fn untrained(mut self) -> Module {
         if let Some(train) = &self.train
             && train.frozen_dtype == Some(DType::Ternary)
         {
+            let given = |name: &String| train.tensors.iter().any(|(p, _)| p == name);
             let params = self.graph.params.iter_mut();
             (params.filter(|p| p.stored == Some(DType::F32) && !train.frozen.contains(&p.name)))
+                .filter(|p| given(&p.name))
                 .for_each(|p| p.stored = None);
         }
         self
