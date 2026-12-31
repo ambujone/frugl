@@ -343,6 +343,8 @@ def bring(home, page):
     text = (ROOT / "examples/tiny/rhymes.txt").read_text()
     for name in ["book.txt", "my_text.txt", "my_other_text.txt", "a.txt", "b.txt", "c.txt", "d.txt"]:
         (home / name).write_text(text * 3)
+    (home / "notes").mkdir()
+    (home / "notes/hours.txt").write_text("We are open on Saturday from 9 to 13.\n")
     (home / "photo.jpg").write_bytes((ROOT / "docs/race.jpg").read_bytes())
     for name in ("new.png", "new.jpg"):  # As small as the pictures to learn from.
         (home / name).write_bytes(png(224, 224))

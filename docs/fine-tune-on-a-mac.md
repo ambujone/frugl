@@ -2,7 +2,7 @@
 
 **A MacBook Air taught `qwen3:0.6b` ten new facts in 17 seconds of training.** You can fine-tune an LLM on any
 Mac with Apple silicon, such as a MacBook Pro or a MacBook Air. It takes a table of your own data and two commands.
-You need [Homebrew](https://brew.sh) and [Ollama](https://ollama.com/download). Paste this into the app called
+You need [Homebrew](https://brew.sh) or [another way to install frugl](install.md#install) and [Ollama](https://ollama.com/download). Paste this into the app called
 Terminal:
 
 ```

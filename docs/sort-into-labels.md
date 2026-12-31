@@ -13,7 +13,7 @@ frugl train reviews
 Does `pip` not work? There are [other ways to install](install.md).
 
 `frugl new` downloads a small open model (269 MB) and writes the folder `reviews`. `frugl train` teaches it and
-says how long that takes. Now sort a new text:
+says after its first steps how long the rest takes. Now sort a new text:
 
 ```
 echo "The food was cold and nobody said sorry." > new.txt
@@ -47,8 +47,10 @@ frugl train tickets
 ```
 
 `frugl new` counts the rows of each label. Take 60 rows or more for two clear labels. Take 20 or more for each
-label if you have several. The AI rarely gives a label that has few rows. Add rows for it or merge it with a
-similar label.
+label if you have several. It also trains with fewer. The AI then gives such a label more rarely: add rows for it or merge it
+with a similar label. `frugl score` below shows how many it gets right.
+
+`frugl predict tickets new.txt` then labels new texts, one on each line of `new.txt`.
 
 If frugl cannot tell which column is which, it prints the command to paste. [The rules for your
 file](train-on-your-spreadsheet.md#the-rules-for-your-file) say what it does with empty rows and long texts.

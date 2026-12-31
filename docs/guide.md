@@ -7,14 +7,16 @@
 |---|---|
 | install frugl | [Install](install.md#install) |
 | make your first model | [Build an AI that you own](own-your-ai.md) |
+| ask about your own notes | [Ask questions about your own notes](chat.md#ask-questions-about-your-own-notes) |
 | sort texts into labels | [Sort texts into labels](sort-into-labels.md) |
 | fine-tune an LLM on your chats | [Fine-tune an LLM on your chats](fine-tune-on-your-chats.md) |
-| know if a model fits, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
+| know what your computer can teach, also without a graphics card | [How much memory does it take?](check-the-memory.md#frugl-fit) |
+| know if one model fits your graphics card, or make it fit | [Will it fit on your GPU?](will-it-fit.md) |
 | call your model from your app | [Use your own LLM in your app](use-your-llm-in-your-app.md) |
 | teach or use a model in Ollama | [Fine-tune a model in Ollama](run-your-model-in-ollama.md) |
 | write your own loss | [Write your own loss function](write-your-own-loss.md) |
 
-Run the commands in the folder that [holds `examples`](install.md#get-the-examples).
+A command that names `examples/` runs in the folder that [holds it](install.md#get-the-examples). All others run in any folder.
 
 **Teach a model**
 

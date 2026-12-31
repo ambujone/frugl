@@ -50,6 +50,18 @@ exchanges and says so. The model keeps what it has read in a KV cache, so each t
 frugl writes your messages in the form that each model learned. [Chat templates](chat-templates.md) lists the models it
 knows and what it does with thinking and tools.
 
+## Ask questions about your own notes
+
+Put your notes as `.txt` files into a folder `notes`. The model reads them before your question:
+
+```
+echo "When are we open on Saturday?" > question.txt
+frugl chat Qwen/Qwen3-0.6B --context 4096 --system "Answer from these notes: $(cat notes/*.txt)" < question.txt
+```
+
+The first time it downloads the model (1.5 GB) and prepares it for your processor. Leave out `< question.txt` to ask one question after another. With 4,096 tokens there is room for about 2,500 words of
+notes. A larger number of `--context` reads more.
+
 ## Ask from a script
 
 `frugl chat` reads one message a line, so it also answers in a pipe:
