@@ -1,1 +1,1 @@
-- If you change `system.txt` in the folder of your model, frugl says that the model did not learn these words and what to write. Before, `frugl chat` used your words while `frugl predict`, `frugl score` and `frugl train` went on with the old ones.
+- If you change `system.txt` in the folder of your model, frugl tells you which words the model learned and how to teach it yours.

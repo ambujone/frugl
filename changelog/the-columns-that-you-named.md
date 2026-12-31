@@ -1,1 +1,1 @@
-- Name your columns once: `frugl new tickets.csv --job labels --text subject --label team` keeps them in the folder, so `frugl predict tickets new.csv` and `frugl score tickets --test other.csv` read the same ones. Before they took a `message` or a `topic` beside them.
+- Name your columns once: `frugl new tickets.csv --job labels --text subject --label team` keeps them in the folder, so `frugl predict tickets new.csv` and `frugl score tickets --test other.csv` read the same ones.

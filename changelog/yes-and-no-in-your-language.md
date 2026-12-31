@@ -1,1 +1,1 @@
-- Write `ja` and `nein`, `oui` and `non` or yes and no in other languages in the column `accepted` of your table: frugl learns the accepted rows only. If it does not know the words it says so, in place of learning refused answers without a word.
+- Write `ja` and `nein`, `oui` and `non` or yes and no in other languages in the column `accepted` of your table: frugl learns the accepted rows only. If it does not know the words it says so.
