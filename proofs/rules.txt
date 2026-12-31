@@ -819,5 +819,7 @@ no-rewrite
   code: crates/frugl-sched/src/spans.rs bytes_on_disk most_in_memory moves parts_on_disk
   code: crates/frugl-train/src/short.rs unit
   code: crates/frugl-plan/src/fit.rs copies_early fit_long for_long last_resort is_long layers places widest
+  code: crates/frugl-plan/src/fit/choices.rs beats bytes frozen_bytes leanest of of_loop seconds smaller
+  code: crates/frugl-plan/src/fit/choices.rs smallest_bytes time worth
   code: crates/frugl-plan/src/host.rs values_at_peak weights
   code: crates/frugl-plan/src/rows.rs fmt

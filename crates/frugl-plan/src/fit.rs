@@ -24,6 +24,10 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 
+mod choices;
+
+pub use choices::{Cost, worth};
+
 /// What a step recomputes, by group of forward nodes: each unrolled layer
 /// and `None` for the nodes outside the layers.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
