@@ -1,10 +1,10 @@
 # Check a training
 
 **An AI learned wrong answers in 6 of 115 steps, in secret. Its score looks fine and the audit names the
-steps.** This [needs the newest code](../../docs/install.md#the-newest-code). Run it in the folder that holds
-`examples`:
+steps.** This [needs the newest code](../../docs/install.md#the-newest-code):
 
 ```sh
+git clone --depth 1 https://github.com/ambujone/frugl && cd frugl
 examples/audit/run.sh
 ```
 

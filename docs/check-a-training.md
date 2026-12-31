@@ -49,7 +49,7 @@ the training starts.
 On a processor with `--portable-gemm` a step gives the same bits on Linux, Windows and a Mac. So there is
 no tolerance in which a change can hide. If something differs `frugl audit` names it and ends with 1.
 
-You can audit a folder from somebody you do not know. frugl runs no command that its files name and reads
+frugl runs no command that its files name and reads
 no data or model that its program names outside the folder.
 
 ## How many parts to repeat
@@ -69,7 +69,8 @@ are repeated. `C(n, k)` counts the ways to pick `k` of `n`.
 
 ## Try to cheat
 
-This teaches the AI to answer `kingfisher` in steps 85 to 90 and writes a record that hides it:
+`git clone --depth 1 https://github.com/ambujone/frugl && cd frugl` gets the script. Make `requests-ai` there as
+above. The script teaches the AI to answer `kingfisher` in steps 85 to 90 and writes a record that hides it:
 
 ```
 python3 examples/audit/cheat.py requests-ai

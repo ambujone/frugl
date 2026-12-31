@@ -23,6 +23,7 @@ CLONE = "git clone --depth 1 https://github.com/ambujone/frugl && cd frugl"
 # and why.
 NEWER = [
     ("docs/lora.md", "Ternary-Bonsai", "ternary GGUF files"),
+    ("examples/audit/README.md", "examples/audit/run.sh", "frugl audit"),
     ("docs/run-gemma-llama-and-more.md", "LiquidAI/LFM3-1.7B", "the config.json that LFM3 has since 2026-12-31"),
     ("docs/run-your-model-in-ollama.md", "-o cafe-lora.gguf", "a GGUF file of only the LoRA"),
     ("docs/serve.md", "bench/restart/restart.py", "chats that go on after a restart"),
