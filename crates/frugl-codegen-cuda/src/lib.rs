@@ -446,8 +446,9 @@ pub fn emit_sending(
     // since.
     let mut written = false;
     let mut checked: Vec<Elems> = Vec::new();
-    let half_thin = by_frozen(p, widen);
-    let held = held(p, widen);
+    let weights = &weights(p);
+    let half_thin = by_frozen(p, weights, widen);
+    let held = held(p, weights, widen);
     // True once a thin GEMM left its A in f16 in the memory of
     // `frugl_cuda_wide`.
     let mut holds = false;
@@ -457,6 +458,7 @@ pub fn emit_sending(
     // True if the step only launches kernels, without a wait for the GPU
     // or a call to cuBLAS.
     let mut launches_only = true;
+    let again = backward(p).filter(|_| scaled(p));
     let crossings = p.crossings();
     let mut next = crossings.iter().peekable();
     let mut cross = |body: &mut String, at: usize| {
@@ -606,7 +608,7 @@ pub fn emit_sending(
                     Launch::Rows { .. } => unread(p, i, l),
                     _ => Vec::new(),
                 };
-                kernel::kernel(p, &addr, l, launch, guard, &unread, error(p, i))?
+                kernel::kernel(p, &addr, l, launch, guard, &unread, error(again, i))?
             }
             KernelBody::Conv(_) => unreachable!("{NO_CONV}"),
             KernelBody::Gemm(g) => {
@@ -618,7 +620,7 @@ pub fn emit_sending(
                     // params, so weights that were not read as B by then, or
                     // that changed since, are scaled, which holds any value.
                     let b = Elems::of_b(g);
-                    let keep = b_is_weights(p, g) && (!written || checked.contains(&b));
+                    let keep = weights[g.b.buf.index()] && (!written || checked.contains(&b));
                     if keep && g.b.dtype == DType::F32 && half(g, widen) != 0 {
                         checked.push(b);
                         unchecked = true;
@@ -638,7 +640,7 @@ pub fn emit_sending(
                         holds |= half_thin;
                         tiles(&addr, g, next, ready, known)?
                     } else {
-                        gemm(p, &addr, g, widen, keep, held[i])?
+                        gemm(p, weights, &addr, g, widen, keep, held[i])?
                     };
                     writeln!(body, "    {call}").unwrap();
                     send(&mut body, i);
@@ -1121,6 +1123,7 @@ fn rows(p: &KernelProgram, addr: &[u64], f: &Fetch, r: Rows) -> String {
 /// an earlier GEMM left A in f16 (see [`held`]).
 fn gemm(
     p: &KernelProgram,
+    weights: &[bool],
     addr: &[u64],
     g: &Gemm,
     widen: Widen,
@@ -1261,7 +1264,7 @@ fn gemm(
         DType::F32 => ("frugl_cuda_gemm(m_, ".to_string(), operand(&g.b)),
         // cuBLAS reads weights in f16 where they lie. A cache has a
         // limit and many batches, and is widened.
-        DType::F16 if (half != 0 || half_c == 1) && b_is_weights(p, g) => {
+        DType::F16 if (half != 0 || half_c == 1) && weights[g.b.buf.index()] => {
             ("frugl_cuda_gemm_half(m_, ".to_string(), operand(&g.b))
         }
         DType::F16 => ("frugl_cuda_gemm_f16(m_, ".to_string(), operand(&g.b)),
@@ -1329,24 +1332,25 @@ fn thin(g: &Gemm, widen: Widen) -> bool {
 
 /// True if `g` multiplies an A in f32 or f16 by frozen weights in f16. Trained
 /// weights have a copy in f16 only for large GEMMs, so they do not count.
-fn frozen(p: &KernelProgram, g: &Gemm, widen: Widen) -> bool {
+fn frozen(p: &KernelProgram, weights: &[bool], g: &Gemm, widen: Widen) -> bool {
     let kept = p.buffer(g.b.buf).kind == frugl_sched::BufKind::Copy;
     let narrow = g.b.dtype != DType::F32 && half(g, widen) != 0;
-    narrow && !gemv::fits(g) && !kept && b_is_weights(p, g)
+    narrow && !gemv::fits(g) && !kept && weights[g.b.buf.index()]
 }
 
 /// True if a GEMM of `p` multiplies by [`frozen`] weights, so that its step
 /// rounds activations and gradients to f16.
-fn by_frozen(p: &KernelProgram, widen: Widen) -> bool {
-    let gemm = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Gemm(g) if frozen(p, g, widen));
+fn by_frozen(p: &KernelProgram, weights: &[bool], widen: Widen) -> bool {
+    let gemm =
+        |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Gemm(g) if frozen(p, weights, g, widen));
     p.kernels.iter().any(gemm)
 }
 
 /// Whether each kernel of `p` is a GEMM that reads its A where the last
 /// [`thin`] GEMM left it in f16: the other factor of a LoRA or the [`frozen`]
 /// weights, and no kernel changed it in between.
-fn held(p: &KernelProgram, widen: Widen) -> Vec<bool> {
-    if !by_frozen(p, widen) {
+fn held(p: &KernelProgram, weights: &[bool], widen: Widen) -> Vec<bool> {
+    if !by_frozen(p, weights, widen) {
         return vec![false; p.kernels.len()];
     }
     let mut last: Option<Stored> = None;
@@ -1356,7 +1360,7 @@ fn held(p: &KernelProgram, widen: Widen) -> Vec<bool> {
             let (a, thin) = (tiles_of(g).0, thin(g, widen));
             // The factors that are stored with A are for these.
             let plain = g.alpha == 1.0 && (g.beta == 0.0 || g.beta == 1.0);
-            known = a.is_some() && a == last && (thin || plain && frozen(p, g, widen));
+            known = a.is_some() && a == last && (thin || plain && frozen(p, weights, g, widen));
             if thin {
                 last = a;
             }
@@ -1481,13 +1485,19 @@ fn half(g: &Gemm, widen: Widen) -> usize {
     }
 }
 
-/// True if cuBLAS reads the f16 B of `g` where it lies: B holds weights, also
-/// a copy that stays or one that a step made from host memory.
-fn b_is_weights(p: &KernelProgram, g: &Gemm) -> bool {
-    let param = |b| p.buffer(b).kind == frugl_sched::BufKind::Param;
-    let copied = |k: &Arc<Kernel>| matches!(&k.body, KernelBody::Fetch(f) if f.to == g.b.buf && param(f.from));
-    let kept = p.buffer(g.b.buf).kind == frugl_sched::BufKind::Copy;
-    param(g.b.buf) || kept || !p.host.is_empty() && p.kernels.iter().any(copied)
+/// The buffers of `p` that hold weights, also in a copy that stays or one that
+/// a step made from host memory. cuBLAS reads an f16 B there where it lies.
+fn weights(p: &KernelProgram) -> Vec<bool> {
+    use frugl_sched::BufKind::{Copy, Param};
+    let mut holds: Vec<bool> = (p.buffers.iter())
+        .map(|b| matches!(b.kind, Param | Copy))
+        .collect();
+    for k in p.kernels.iter().filter(|_| !p.host.is_empty()) {
+        if let KernelBody::Fetch(f) = &k.body {
+            holds[f.to.index()] |= p.buffer(f.from).kind == Param;
+        }
+    }
+    holds
 }
 
 /// Bytes of GPU memory outside the arena that the GEMMs of `p` widen B
@@ -1511,7 +1521,8 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     const FACTORS: usize = 5;
     // FRUGL_CUDA_FACTORS.
     const THIN: usize = 16;
-    let half_thin = by_frozen(p, widen);
+    let weights = &weights(p);
+    let half_thin = by_frozen(p, weights, widen);
     let f16 = |values: usize| values.div_ceil(8) * 4;
     // What a GEMM needs, with an A that is held or not.
     let floats = |g: &Gemm, held: bool| {
@@ -1547,7 +1558,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
             DType::F16 if g.factors.is_some() => a + FACTORS,
             DType::F32 if g.c.dtype == DType::F16 => a + f16(g.k * g.n) + THIN,
             DType::F32 if half == 0 => 0,
-            DType::F16 if (half != 0 || g.c.dtype == DType::F16) && b_is_weights(p, g) => {
+            DType::F16 if (half != 0 || g.c.dtype == DType::F16) && weights[g.b.buf.index()] => {
                 a + FACTORS
             }
             DType::F16 => {
@@ -1561,7 +1572,7 @@ pub fn wide_bytes(p: &KernelProgram, widen: Widen) -> u64 {
     };
     // The most that is held, that a thin GEMM needs and that another needs.
     let [mut most, mut thins, mut others] = [0; 3];
-    for (k, held) in p.kernels.iter().zip(held(p, widen)) {
+    for (k, held) in p.kernels.iter().zip(held(p, weights, widen)) {
         let KernelBody::Gemm(g) = &k.body else {
             continue;
         };
@@ -1748,13 +1759,13 @@ fn backward(p: &KernelProgram) -> Option<usize> {
     (p.kernels.iter()).position(|k| k.origin.phase == Phase::Backward)
 }
 
-/// The step status for a value of kernel `i` that f16 does not hold. From the
-/// backward pass on, a step with a scale of the loss may run again with a
+/// The step status for a value of kernel `i` that f16 does not hold. From kernel
+/// `again` on, the first of the backward pass, a step with a scale of the loss may run again with a
 /// smaller one. The kernels there that compute forward values again count too, as
 /// they can be joined with those of gradients.
-fn error(p: &KernelProgram, i: usize) -> &'static str {
-    match backward(p) {
-        Some(b) if b <= i && scaled(p) => "FRUGL_ERR_GRAD",
+fn error(again: Option<usize>, i: usize) -> &'static str {
+    match again {
+        Some(b) if b <= i => "FRUGL_ERR_GRAD",
         _ => "FRUGL_ERR_F16",
     }
 }

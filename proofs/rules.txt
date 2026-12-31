@@ -787,12 +787,12 @@ no-rewrite
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_rng_seed frugl_rows_fn frugl_save
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_tensor_info frugl_turn frugl_walk frugl_work
   code: crates/frugl-codegen-c/src/frugl_rt.h frugl_worker_main
-  code: crates/frugl-codegen-cuda/src/lib.rs b_is_weights b_of backward by_frozen columns emit
+  code: crates/frugl-codegen-cuda/src/lib.rs b_of backward by_frozen columns emit
   code: crates/frugl-codegen-cuda/src/lib.rs emit_sending emit_with error frozen held scaled
   code: crates/frugl-codegen-cuda/src/lib.rs fetch gemm half halves header host_half host_limit
   code: crates/frugl-codegen-cuda/src/lib.rs inner kernel_name kernels kernels_file launch launches
   code: crates/frugl-codegen-cuda/src/lib.rs link_kernels of_b overlap reported rows scatters
-  code: crates/frugl-codegen-cuda/src/lib.rs stores wide_bytes
+  code: crates/frugl-codegen-cuda/src/lib.rs stores weights wide_bytes
   code: crates/frugl-codegen-metal/src/lib.rs columns describe emit emit_with groups inner launch
   code: crates/frugl-codegen-metal/src/lib.rs launches placement scatters
   code: crates/frugl-codegen-wgsl/src/lib.rs emit inner launch prelude scatters workgroups
