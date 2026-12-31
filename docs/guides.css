@@ -1,17 +1,22 @@
 /* The look of the guides. scripts/answer-pages.py writes their pages. */
+/* Each colour is the one of the light look and then the one of the dark look. The page follows the computer of the
+   reader until the button in the bar at the top sets one of the two. */
 :root {
-  --fg: #f4f4f5; --soft: #d6d6db; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --deep: #0b0b0d; --line: #2e2e34; --axis: #5c5c64;
-  --link: #8fc1f7; --s1: #3f8fe8; --s2: #f47230; --s3: #00b894; --gold: #ffb457; --green: #62d9b5;
+  --fg: light-dark(#17171b, #f4f4f5); --strong: light-dark(#000000, #ffffff); --soft: light-dark(#3b3b44, #d6d6db); --muted: light-dark(#5b5b66, #a9a9b0); --faint: light-dark(#6d6d78, #8c8c96); --prints: light-dark(#4a4a54, #b4b4bc);
+  --bg: light-dark(#ffffff, #0f0f11); --card: light-dark(#f4f5f7, #19191d); --deep: light-dark(#fafbfc, #0b0b0d); --picked: light-dark(#e6ebf2, #2a2a30); --shade: light-dark(rgb(23 23 27 / 0.45), rgb(6 6 8 / 0.75));
+  --line: light-dark(#dfe1e6, #2e2e34); --axis: light-dark(#848893, #66666e); --edge: light-dark(#1b66c459, #6aa5ff59); --edge-end: light-dark(#1b66c400, #6aa5ff00);
+  --link: light-dark(#1259b3, #8fc1f7); --gold: light-dark(#955200, #ffb457); --green: light-dark(#0b7558, #62d9b5); --here: light-dark(#d4541a, #f47230); --focus: light-dark(#1b66c4, #3f8fe8);
+  --s1: #3f8fe8; --s2: #f47230; --s3: #00b894; /* The colours of the logo are the same in both. */
   --under: var(--bg);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; --top: 59px;
-  color-scheme: dark;
+  color-scheme: light dark;
 }
 *, ::before, ::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: calc(var(--top) + 20px); }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.65 system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
 a { color: var(--link); text-underline-offset: 3px; }
-:focus-visible { outline: 3px solid var(--s1); outline-offset: 2px; border-radius: 4px; }
-.skip { position: fixed; z-index: 3; left: 12px; top: -80px; padding: 10px 16px; border-radius: 10px; background: #ffffff; color: #0f0f11; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.skip { position: fixed; z-index: 3; left: 12px; top: -80px; padding: 10px 16px; border-radius: 10px; background: var(--strong); color: var(--bg); }
 .skip:focus { top: 8px; }
 
 /* An old address of a heading is a line above it, and one of the page below its title. Both show the title or heading. */
@@ -30,6 +35,9 @@ button { font: inherit; color: var(--fg); background: var(--card); border: 1px s
 button:hover { border-color: var(--fg); }
 .top button { min-height: 44px; padding: 0 12px; font-size: 15px; font-weight: 600; white-space: nowrap; }
 #find { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 44px; padding: 0; }
+#look { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; padding: 0; }
+#look svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; }
+.brand rect:last-child { fill: var(--strong); }
 #find svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 #find span, #find kbd { display: none; }
 
@@ -38,8 +46,8 @@ button:hover { border-color: var(--fg); }
 #guides ul, #contents ul { list-style: none; margin: 0; padding: 0; }
 #guides li, #contents li { margin: 0; }
 #guides a, #contents a { display: block; padding: 10px 12px; color: var(--soft); text-decoration: none; line-height: 1.35; border-left: 3px solid var(--line); }
-#guides a:hover, #contents a:hover { color: #ffffff; text-decoration: underline; }
-#guides [aria-current], #contents [aria-current] { color: #ffffff; font-weight: 700; border-left-color: var(--s2); background: var(--card); }
+#guides a:hover, #contents a:hover { color: var(--strong); text-decoration: underline; }
+#guides [aria-current], #contents [aria-current] { color: var(--strong); font-weight: 700; border-left-color: var(--here); background: var(--card); }
 #guides .all { border: 0; padding-left: 0; }
 #guides summary { padding: 11px 0; font-weight: 700; cursor: pointer; }
 #guides details ul { margin: 0 0 10px 4px; }
@@ -61,7 +69,7 @@ ul, ol { padding-left: 24px; }
 .crumbs { margin-top: 20px; font-size: 15px; }
 .crumbs ol { display: flex; flex-wrap: wrap; list-style: none; margin: 0; padding: 0; }
 .crumbs li { margin: 0; }
-.crumbs li::after { content: "/"; margin: 0 8px; color: #8c8c96; }
+.crumbs li::after { content: "/"; margin: 0 8px; color: var(--faint); }
 .crumbs a { display: inline-block; padding: 8px 0; color: var(--muted); }
 .at { display: inline-block; padding: 0 8px; color: var(--muted); font-weight: 600; text-decoration: none; }
 .at::before { content: "#"; }
@@ -77,9 +85,9 @@ pre { --under: var(--deep); margin: 0; padding: 14px 16px; overflow-x: auto; fon
 pre:focus-visible, .table:focus-visible { outline-offset: -3px; }
 pre code { background: none; padding: 0; font-size: 13.5px; white-space: inherit; }
 /* What you type is bright and wraps. What it prints keeps its columns. */
-.terminal, .output { color: #b4b4bc; }
+.terminal, .output { color: var(--prints); }
 pre b { display: block; font-weight: 400; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 2ch; text-indent: -2ch; }
-.terminal b::before { content: "$ "; color: #8c8c96; }
+.terminal b::before { content: "$ "; color: var(--faint); }
 .notebook b { padding: 0; text-indent: 0; }
 pre i { font-style: normal; }
 pre .o { white-space: nowrap; }
@@ -88,12 +96,16 @@ pre .o { white-space: nowrap; }
 .table { overflow-x: auto; margin: 18px 0; }
 .table, pre { background:
   linear-gradient(90deg, var(--under) 30%, transparent) 0 0 / 40px 100% local no-repeat, linear-gradient(270deg, var(--under) 30%, transparent) 100% 0 / 40px 100% local no-repeat,
-  linear-gradient(90deg, #6aa5ff59, #6aa5ff00) 0 0 / 14px 100% scroll no-repeat, linear-gradient(270deg, #6aa5ff59, #6aa5ff00) 100% 0 / 14px 100% scroll no-repeat; }
+  linear-gradient(90deg, var(--edge), var(--edge-end)) 0 0 / 14px 100% scroll no-repeat, linear-gradient(270deg, var(--edge), var(--edge-end)) 100% 0 / 14px 100% scroll no-repeat; }
 table { border-collapse: collapse; font-size: 16px; line-height: 1.5; min-width: 100%; }
 th, td { text-align: left; vertical-align: top; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); min-width: 92px; }
 th { color: var(--muted); font-size: 14px; } th:empty { padding: 0; }
-blockquote { margin: 18px 0; padding: 2px 18px; border-left: 3px solid var(--s1); }
+blockquote { margin: 18px 0; padding: 2px 18px; border-left: 3px solid var(--focus); }
 img { max-width: 100%; height: auto; }
+/* A picture that has a version for each look. */
+.for-light { display: none; }
+@media (prefers-color-scheme: light) { :root:not([data-look=dark]) .for-light { display: inline; } :root:not([data-look=dark]) .for-dark { display: none; } }
+[data-look=light] .for-light { display: inline; } [data-look=light] .for-dark { display: none; }
 sub { vertical-align: baseline; font-size: 14px; line-height: 1.45; color: var(--muted); }
 .ends { display: flex; flex-wrap: wrap; flex-direction: row-reverse; gap: 12px; margin: 72px 0 0; }
 .ends a { flex: 1 1 240px; padding: 14px 18px; border: 1px solid var(--axis); border-radius: 12px; background: var(--card); color: var(--fg); text-decoration: none; }
@@ -104,7 +116,7 @@ footer { margin: 40px 0 0; padding: 12px 0 40px; border-top: 1px solid var(--lin
 
 /* The search. */
 #search { width: min(640px, calc(100% - 24px)); max-width: none; margin: 8dvh auto auto; padding: 0; border: 1px solid var(--axis); border-radius: 16px; background: var(--card); color: var(--fg); }
-#search::backdrop { background: rgb(6 6 8 / 0.75); }
+#search::backdrop { background: var(--shade); }
 #search form { display: flex; gap: 8px; padding: 10px; border-bottom: 1px solid var(--line); }
 #search input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; font: inherit; color: var(--fg); background: var(--deep); border: 1px solid var(--axis); border-radius: 10px; }
 #search button { min-height: 44px; padding: 0 14px; font-size: 15px; }
@@ -112,13 +124,14 @@ footer { margin: 40px 0 0; padding: 12px 0 40px; border-top: 1px solid var(--lin
 #search ul { list-style: none; margin: 0; padding: 0 8px 8px; max-height: 62dvh; overflow-y: auto; }
 #search li { margin: 0; }
 #search li a { display: block; padding: 10px; border-radius: 10px; color: var(--fg); text-decoration: none; line-height: 1.4; }
-#search li a:hover, #search li a:focus { background: #2a2a30; }
+#search li a:hover, #search li a:focus { background: var(--picked); }
 #search li strong { display: block; }
 #search li small { display: block; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 #search mark { background: none; color: var(--gold); }
 
 @media (max-width: 599px) { table { font-size: 15px; } th, td { min-width: 76px; padding-right: 12px; } td code { white-space: normal; } }
-@media (max-width: 359px) { .brand span { display: none; } }
+@media (max-width: 459px) { .brand span { display: none; } }
+@media (max-width: 389px) { .top { gap: 4px; padding: 0 10px; } .top button { padding: 0 7px; font-size: 14px; } }
 @media (min-width: 1000px) {
   .top { gap: 24px; padding: 0 32px; }
   .top nav { display: flex; gap: 24px; order: 3; }
@@ -139,12 +152,13 @@ footer { margin: 40px 0 0; padding: 12px 0 40px; border-top: 1px solid var(--lin
   #contents { display: block; grid-row: 1; grid-column: 3; position: sticky; inset: auto; top: var(--top); width: auto; height: calc(100dvh - var(--top)); padding: 20px 4px 40px 0; font-size: 15px; scrollbar-width: thin; }
   #contents a { padding: 6px 12px; } #contents .sub a { padding-left: 26px; }
 }
-@media (scripting: none) { .copy, #find { display: none; } }
+@media (scripting: none) { .copy, #find, #look { display: none; } }
 /* Without scripts the list of the headings stays open, so it leaves room for the heading that you pick. */
 @media (scripting: none) and (max-width: 1239px) { #contents { top: auto; height: 45dvh; border-top: 1px solid var(--line); } }
 @media print {
-  :root { --fg: #000000; --soft: #000000; --muted: #444444; --bg: #ffffff; --card: #ffffff; --deep: #ffffff; --link: #000000; --gold: #000000; --green: #000000; color-scheme: light; }
+  :root { --fg: #000000; --soft: #000000; --strong: #000000; --muted: #444444; --prints: #000000; --bg: #ffffff; --card: #ffffff; --deep: #ffffff; --link: #000000; --gold: #000000; --green: #000000; color-scheme: light; }
   header, #guides, #contents, .crumbs, .copy, .at, .ends, .skip { display: none; }
   .page { display: block; } .table, pre { background: none; overflow: visible; } pre { white-space: pre-wrap; } .terminal, .output { color: #000000; }
+  .for-light { display: inline; } .for-dark { display: none; }
   .code, table { break-inside: avoid; } h2, h3 { break-after: avoid; }
 }
