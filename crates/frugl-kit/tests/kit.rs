@@ -34,7 +34,7 @@ fn text(o: &Output) -> String {
 fn the_right_kernels_pass_and_train() {
     let o = kit("right", &[], "");
     assert!(o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("40 of 40 kernel tests pass"));
+    assert!(text(&o).contains("39 of 39 kernel tests pass"));
     let o = kit("train", &["--steps", "3", "--seed", "2"], "");
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(text(&o).matches("ok   step").count(), 3);
@@ -52,7 +52,7 @@ fn one_wrong_bit_outside_of_the_result_fails() {
 fn a_chip_that_does_nothing_passes_no_test() {
     let o = kit("idle", &[], "idle");
     assert_eq!(o.status.code(), Some(1));
-    assert!(text(&o).contains("0 of 40 kernel tests pass"));
+    assert!(text(&o).contains("0 of 39 kernel tests pass"));
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn a_chip_that_ignores_a_wrong_token_fails() {
 #[test]
 fn errors_say_what_to_write() {
     for (args, says) in [
-        (&["41"][..], "there is no test 41, only 1 to 40"),
+        (&["40"][..], "there is no test 40, only 1 to 39"),
         (
             &["5", "--steps", "2"],
             "write --steps alone, it runs no kernel tests",

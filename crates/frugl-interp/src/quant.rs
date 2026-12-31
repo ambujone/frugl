@@ -16,7 +16,7 @@
 //! that a model initializes itself.
 
 use crate::float::to_bf16;
-use frugl_ir::{DType, QBLOCK};
+use frugl_ir::{DType, QBLOCK, TINY};
 
 /// The bytes of a tensor of `dtype`, q8 or q4, that holds `x`, as the
 /// arena keeps it: the codes, then the scales. `x.len()` is a multiple of
@@ -64,13 +64,10 @@ fn block(dtype: DType, b: &[f32; QBLOCK]) -> (u16, [i32; QBLOCK]) {
         }
         d => panic!("{d} is not quantized"),
     };
-    let bits = match to_bf16(top) {
-        // -0 and +0 both store zeros.
-        0x8000 => 0,
-        h => h,
-    };
+    let bits = to_bf16(top);
     match bf16(bits) {
-        0.0 => (bits, [0; QBLOCK]),
+        // The first layers of some models have many weights so close to 0.
+        s if s.abs() < TINY => (0, [0; QBLOCK]),
         s => (bits, codes(b, s, lo, hi)),
     }
 }

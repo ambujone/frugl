@@ -9,7 +9,7 @@
 //! and sums have no order: see [`Trial`].
 
 use frugl_interp::{Float, Tensor, compute};
-use frugl_ir::{BinaryOp, DType, Op, TensorType, UnaryOp, dropout};
+use frugl_ir::{BinaryOp, DType, Op, TINY, TensorType, UnaryOp, dropout};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
@@ -89,12 +89,30 @@ impl Arena {
         a
     }
 
+    /// Whether `t` is 0 for each `x` that is closer to 0 than [`TINY`] and `x`
+    /// for any other, so that it is never -0.
+    fn no_tiny(&self, t: &Term) -> bool {
+        let args = |s: Sym, f: Fun| match &self.terms[s.0 as usize] {
+            Term::Op(g, args) if *g == f => Some(args),
+            _ => None,
+        };
+        let Term::Op(Fun::Select, a) = t else {
+            return false;
+        };
+        let Some(below) = args(a[0], Fun::Binary(BinaryOp::Lt)) else {
+            return false;
+        };
+        a[1] == Sym::ZERO
+            && args(below[0], Fun::Unary(UnaryOp::Abs)) == Some(&vec![a[2]])
+            && self.terms[below[1].0 as usize] == Term::Const((TINY as f64).to_bits())
+    }
+
     fn add(&mut self, t: Term) -> Sym {
         if let Some(&s) = self.known.get(&t) {
             return s;
         }
         let s = Sym(self.terms.len() as u32);
-        let plus = is_plus(&t, |s| self.plus[s.0 as usize]);
+        let plus = is_plus(&t, |s| self.plus[s.0 as usize]) || self.no_tiny(&t);
         self.plus.push(plus);
         self.terms.push(t.clone());
         self.known.insert(t, s);
@@ -263,6 +281,10 @@ pub fn binary(b: BinaryOp, x: Sym, y: Sym) -> Sym {
     }
     if matches!(b, Eq | Ne) && x > y {
         return binary(b, y, x);
+    }
+    // What rounds to 0 there is not told from any other real number.
+    if real() && b == Lt && y == konst(TINY as f64) {
+        return Sym::ZERO;
     }
     // Nothing is below it, in any order of the numbers.
     if real() && b == Max && x == konst(f64::NEG_INFINITY) {
@@ -825,6 +847,13 @@ impl Float for Sym {
     }
     fn min(self, o: Sym) -> Sym {
         binary(BinaryOp::Min, self, o)
+    }
+    fn no_tiny(self) -> Sym {
+        if real() {
+            return self;
+        }
+        let tiny = binary(BinaryOp::Lt, self.abs(), konst(TINY as f64));
+        select(tiny, Sym::ZERO, self)
     }
     fn wide_sum(terms: impl Iterator<Item = Sym>) -> Sym {
         narrow(terms.fold(Sym::ZERO, wide))

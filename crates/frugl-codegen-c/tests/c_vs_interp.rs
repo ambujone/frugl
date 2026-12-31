@@ -835,7 +835,13 @@ fn decay_scans() {
     let c = emit(&p, &Layout::no_reuse(&p), &opts).unwrap();
     let c: String = c.files.iter().map(|f| f.1.as_str()).collect();
     assert!(c.contains(" += 4) {"), "no rows run together");
-    same_bits_each_step("decay", &g, 2, &[]);
+    let out = same_bits_each_step("decay", &g, 2, &[]);
+    // A state closer to 0 than TINY is 0, not one of the subnormal numbers that
+    // many processors are slow with.
+    let (_, fade) = out[0].iter().find(|(n, _)| n == "fade").unwrap();
+    let last = fade.iter().rposition(|x| *x != 0.0).unwrap();
+    assert_eq!(last / 2, (100.0 * 2f64.ln() / 0.5) as usize);
+    assert!(fade[last] >= frugl_ir::TINY.into());
 }
 
 /// A training step through convolutions, forward and backward, gives the
@@ -3285,7 +3291,8 @@ fn matmul_of_zeros_and_infinities() {
 
 /// Quantized params store the interpreter's codes and scales for values
 /// halfway between two codes, which a division by the scale finds and a
-/// product with its inverse can miss, and a block of zeros stores +0.
+/// product with its inverse can miss. A block of zeros stores +0, as does one
+/// whose scale is closer to 0 than `TINY`.
 #[test]
 fn quantized_ties_and_zeros() {
     let list = |v: &[f32]| {
@@ -3302,6 +3309,11 @@ fn quantized_ties_and_zeros() {
         x4.push(-8.0 * s);
         x4.extend((0..31).map(|j| ((j % 14) as f32 - 6.5) * s));
     }
+    // The smallest scale that a block keeps and the largest that counts as 0.
+    for s in [frugl_ir::TINY, frugl_ir::TINY * (1.0 - 1.0 / 256.0)] {
+        x8.extend((0..32).map(|j| (127 - 8 * j) as f32 * s));
+        x4.extend((0..32).map(|j| (j % 15 - 8) as f32 * s));
+    }
     let (n8, n4) = (x8.len(), x4.len());
     let src = format!(
         "param a: q8[{n8}] = [{}]\nparam b: q4[{n4}] = [{}]\ninput s: f32[1]\n\
@@ -3313,6 +3325,11 @@ fn quantized_ties_and_zeros() {
     let out = same_bits_each_step("quant_ties", &text::parse(&src).unwrap(), 1, &[]);
     for (_, v) in &out[0] {
         assert!(v[..32].iter().all(|v| v.to_bits() == 0));
+        let [.., kept, none] = v.as_chunks::<32>().0 else {
+            unreachable!()
+        };
+        assert!(kept[0] != 0.0);
+        assert!(none.iter().all(|v| v.to_bits() == 0));
     }
 }
 

@@ -13,12 +13,13 @@ use std::fmt;
 /// `Q8` and `Q4` store weights quantized in blocks of [`QBLOCK`] values
 /// that follow each other in row-major order, so the last dim of a
 /// quantized tensor is a multiple of `QBLOCK`. Each block has one bf16
-/// scale `s`. Value `i` of a block is `code[i] * s`, computed in f32,
-/// with an integer code from -127 to 127 for `Q8` and from -8 to 7 for
-/// `Q4`. A tensor's bytes are its codes, one byte each for `Q8` and two
-/// per byte for `Q4`, then its scales. In each block of `Q4`, byte `j`
-/// holds code `j` in its low 4 bits and code `j + 16` in its high 4 bits,
-/// each plus 8. Only a param may be quantized, and only a cast reads it.
+/// scale `s`, which is 0 or at least [`TINY`] in magnitude. Value `i` of a
+/// block is `code[i] * s`, computed in f32, with an integer code from -127
+/// to 127 for `Q8` and from -8 to 7 for `Q4`. A tensor's bytes are its
+/// codes, one byte each for `Q8` and two per byte for `Q4`, then its
+/// scales. In each block of `Q4`, byte `j` holds code `j` in its low 4 bits
+/// and code `j + 16` in its high 4 bits, each plus 8. Only a param may be
+/// quantized, and only a cast reads it.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum DType {
     F32,
@@ -33,6 +34,12 @@ pub enum DType {
 
 /// Values per block of a quantized dtype, which share one scale.
 pub const QBLOCK: usize = 32;
+
+/// 2^-100. A decay, a state after it and the scale of a quantized block are 0
+/// below this. Many processors compute far slower with subnormal numbers,
+/// those below 2^-126. The product of what is left with any number from
+/// 2^-26 on is none.
+pub const TINY: f32 = f32::from_bits(27 << 23);
 
 impl DType {
     pub const ALL: [DType; 8] = [

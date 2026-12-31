@@ -16,7 +16,7 @@ For your own chip you need Rust, the frugl repo, the manual of the chip and the 
 is for you and for your coding agent.
 
 frugl breaks the training step of a model into two kinds of kernels, loops and matrix products. A backend turns
-these two into code for the chip. The kit takes 40 kernels from the training steps of seven real programs, most of
+these two into code for the chip. The kit takes 39 kernels from the training steps of seven real programs, most of
 them made smaller, runs your code and shows for each wrong kernel the first wrong number and how many there are. Then
 it trains a tiny GPT. With `--all` it runs every kernel of the seven programs, about 3,100.
 
@@ -81,7 +81,7 @@ Read `crates/frugl-sched/src/kir.rs` first. It defines `KernelProgram`, `LoopNes
 2. Write a slow path that is right for every kernel: one element at a time, straight from the Kernel IR.
    Every test can pass on it.
 3. Run the kit after every change. From the root of the repo `target/release/frugl-kit BACKEND CHIP 7 12` runs only
-   tests 7 and 12. When the 40 pass, add `--all`: it names every wrong kernel and leaves out the right ones.
+   tests 7 and 12. When the 39 pass, add `--all`: it names every wrong kernel and leaves out the right ones.
    If a sum that nearly cancels is off by a hair, add its elements in two f32.
 4. Train: `target/release/frugl-kit BACKEND CHIP --steps 100`.
 5. Make the kernels that take the most time fast, GEMMs first. The kit tells you if they stay right.

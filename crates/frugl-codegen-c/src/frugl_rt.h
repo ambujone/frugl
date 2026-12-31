@@ -720,7 +720,8 @@ static inline void frugl_q_store(int q4, const float *x, uint8_t *p, ptrdiff_t s
         else
             top = fmaxf(top, fabsf(x[j]));
     h = frugl_bf16_store(q4 ? top / -8.0f : top / 127.0f);
-    h = h == 0x8000 ? 0 : h;
+    /* A scale below 2^-100, whose exponent is 27 with the bias, is 0. */
+    h = (h >> 7 & 0xFF) < 27 ? 0 : h;
     s = frugl_bf16_load(h);
     for (j = 0; j < FRUGL_QBLOCK; j++) {
         float v = s != 0.0f ? roundf(x[j] / s) : 0.0f;

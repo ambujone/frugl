@@ -7,19 +7,19 @@
 <title>Write an AI compiler backend for a new chip | frugl</title>
 <link rel="canonical" href="https://ambujone.github.io/frugl/add-a-backend.html">
 <link rel="alternate" type="text/markdown" href="https://ambujone.github.io/frugl/add-a-backend.md">
-<meta name="description" content="Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.">
+<meta name="description" content="Give your coding agent the manual of a chip. 39 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="frugl">
 <meta property="og:url" content="https://ambujone.github.io/frugl/add-a-backend.html">
 <meta property="og:title" content="Write an AI compiler backend for a new chip">
-<meta property="og:description" content="Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.">
+<meta property="og:description" content="Give your coding agent the manual of a chip. 39 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.">
 <meta property="og:image" content="https://ambujone.github.io/frugl/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#0f0f11">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Add a backend for a new chip", "description": "Give your coding agent the manual of a chip. 40 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.", "url": "https://ambujone.github.io/frugl/add-a-backend.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Add a backend for a new chip", "description": "Give your coding agent the manual of a chip. 39 kernel tests show what its backend gets wrong and then a tiny GPT trains on the chip in its simulator.", "url": "https://ambujone.github.io/frugl/add-a-backend.html", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}</script>
 <style>
   :root { --fg: #f4f4f5; --muted: #a9a9b0; --bg: #0f0f11; --card: #19191d; --line: #2e2e34; --axis: #5c5c64; --link: #8fc1f7;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color-scheme: dark; }
@@ -82,7 +82,7 @@ minutes. It passes every kernel in the public simulator of the chip.</p>
 <p>For your own chip you need Rust, the frugl repo, the manual of the chip and the chip or a simulator of it. This page
 is for you and for your coding agent.</p>
 <p>frugl breaks the training step of a model into two kinds of kernels, loops and matrix products. A backend turns
-these two into code for the chip. The kit takes 40 kernels from the training steps of seven real programs, most of
+these two into code for the chip. The kit takes 39 kernels from the training steps of seven real programs, most of
 them made smaller, runs your code and shows for each wrong kernel the first wrong number and how many there are. Then
 it trains a tiny GPT. With <code>--all</code> it runs every kernel of the seven programs, about 3,100.</p>
 <pre tabindex="0"><code>cp -r examples/new-chip/template examples/new-chip/mychip
@@ -139,7 +139,7 @@ smallest numbers, conversions out of range, the rounding and vector lanes that a
 <li>Write a slow path that is right for every kernel: one element at a time, straight from the Kernel IR.
 Every test can pass on it.</li>
 <li>Run the kit after every change. From the root of the repo <code>target/release/frugl-kit BACKEND CHIP 7 12</code> runs only
-tests 7 and 12. When the 40 pass, add <code>--all</code>: it names every wrong kernel and leaves out the right ones.
+tests 7 and 12. When the 39 pass, add <code>--all</code>: it names every wrong kernel and leaves out the right ones.
 If a sum that nearly cancels is off by a hair, add its elements in two f32.</li>
 <li>Train: <code>target/release/frugl-kit BACKEND CHIP --steps 100</code>.</li>
 <li>Make the kernels that take the most time fast, GEMMs first. The kit tells you if they stay right.</li>

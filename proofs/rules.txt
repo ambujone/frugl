@@ -132,7 +132,7 @@ scatter-by-matmul close shapes
 
 scan-by-column bits shapes
   if: on a GPU
-  code: crates/frugl-sched/src/schedule.rs decay scan_rows scan_column decayed
+  code: crates/frugl-sched/src/schedule.rs decay scan_rows scan_column decayed no_tiny
   test: crates/frugl-rewrites/tests/rewrites/kernels.rs scan_by_column
 
 put-in-place bits shapes

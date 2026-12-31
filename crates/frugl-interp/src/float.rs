@@ -1,5 +1,5 @@
 use crate::Tensor;
-use frugl_ir::{DType, Op, TensorType, bf16_bits, math};
+use frugl_ir::{DType, Op, TINY, TensorType, bf16_bits, math};
 use std::fmt::{Debug, Display};
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -35,6 +35,13 @@ pub trait Float:
     fn max(self, o: Self) -> Self;
     /// The IR's min, with the rules of `max`.
     fn min(self, o: Self) -> Self;
+    /// The number, or 0 where it is closer to 0 than [`TINY`].
+    fn no_tiny(self) -> Self {
+        match self.abs() < Self::from_f64(TINY as f64) {
+            true => Self::ZERO,
+            false => self,
+        }
+    }
     /// The sum in order in f64, rounded once.
     fn wide_sum(terms: impl Iterator<Item = Self>) -> Self {
         Self::from_f64(terms.fold(0.0, |s, v| s + v.to_f64()))
