@@ -30,7 +30,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-qwen.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T02:21:18+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "item": "https://ambujone.github.io/frugl/run-qwen.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "description": "Run and fine-tune Qwen2.5, Qwen3, Qwen 3.5, Qwen3.8 and Qwen4 on your own computer. Get the command and the memory for each, also for mixtures of experts.", "url": "https://ambujone.github.io/frugl/run-qwen.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/run-qwen.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2027-01-01T02:22:01+07:00", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Run and fine-tune Qwen3, Qwen 3.5 and Qwen4", "item": "https://ambujone.github.io/frugl/run-qwen.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -72,6 +72,7 @@ try { look(localStorage.getItem("guides-look")); } catch {}</script>
 <li class=sub><a href="#qwen-35-with-a-mixture-of-experts">Qwen 3.5 with a mixture of experts</a></li>
 <li class=sub><a href="#teach-a-35b-model-in-6-gib-of-memory">Teach a 35B model in 6 GiB of memory</a></li>
 <li class=sub><a href="#ask-it-on-the-same-computer">Ask it on the same computer</a></li>
+<li class=sub><a href="#teach-a-122b-model-in-12-gib-of-memory">Teach a 122B model in 12 GiB of memory</a></li>
 <li class=sub><a href="#qwen4-35b-a3b">Qwen4-35B-A3B</a></li>
 <li class=sub><a href="#inkling-2-mini">Inkling-2-Mini</a></li>
 <li class=sub><a href="#zaya15">ZAYA1.5</a></li>
@@ -255,6 +256,17 @@ answers each line of a file. 16 texts at a time share each expert that they read
 <li><strong>Without teaching it first.</strong> This downloads the model in 4 bits once, 21 GB, and starts a chat:
 <code class=long>frugl chat $(frugl download Qwen/Qwen3.5-35B-A3B --weights q4) --weights q4</code></li>
 </ul>
+<h3 id="teach-a-122b-model-in-12-gib-of-memory">Teach a 122B model in 12 GiB of memory <a class="at" href="#teach-a-122b-model-in-12-gib-of-memory" aria-label="Link to this part"></a></h3>
+<p><strong>A model with 122 billion parameters learned from requests in 12 GiB of memory without a graphics card.</strong> After
+24 steps on 1,536 requests to a home assistant the loss on 128 others went from 6.50 to 0.28. That was
+<a href="https://huggingface.co/Qwen/Qwen3.5-122B-A10B">Qwen3.5-122B-A10B</a> on 31 December 2026, on a server with 4 cores
+where frugl was held to 12 GiB of memory, the cache of its files included. With <a href="install.html#the-newest-code">the newest code</a>
+this script gets the requests and the model and starts the training:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> examples/small-computer/teach.py <i class="o">--model</i> 122B <i class="o">--steps</i> 24
+</b></code></pre></div>
+<p>It takes a computer with 16 GB of memory and 72 GB of free disk. It downloads 250 GB a file at a time and keeps the weights
+in 4 bits while it trains. Press Ctrl-C to stop it. The same command goes on from the last save. With <code>--disk 58GiB</code> the
+weights take that much of the disk and the rest of them stays in memory.</p>
 <h3 id="qwen4-35b-a3b">Qwen4-35B-A3B <a class="at" href="#qwen4-35b-a3b" aria-label="Link to this part"></a></h3>
 <p><strong>You chat with the 35 billion params of Qwen4-35B-A3B on one 16 GB GPU and fine-tune it there with 512
 tokens a step in a plan of 13.49 GiB.</strong> On a Tesla T4
@@ -340,7 +352,7 @@ reads images with it. <code>frugl export</code> writes the text model alone, as 
 <a href="newest-models.html"><span>Guide before</span><strong>The newest LLMs</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2027-01-01T02:21:18+07:00">1 January 2027</time>. <a href="run-qwen.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-qwen.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2027-01-01T02:22:01+07:00">1 January 2027</time>. <a href="run-qwen.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/run-qwen.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
