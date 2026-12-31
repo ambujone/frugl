@@ -227,6 +227,9 @@ impl SafeTensors<std::fs::File> {
     pub(crate) fn file_of(&self, t: &TensorInfo) -> Result<usize, String> {
         match t.packed.as_deref() {
             None | Some(Packed::PlusOne(_)) => Ok(t.file),
+            Some(
+                Packed::Mxfp4 { scales } | Packed::Mxfp8 { scales } | Packed::Fp8Rows { scales },
+            ) if scales.file == t.file => Ok(t.file),
             _ => Err(format!(
                 "`{}` is quantized. Get all files of such a model with `frugl download`",
                 t.name

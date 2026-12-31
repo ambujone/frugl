@@ -1805,7 +1805,7 @@ fn print_mappings(maps: &str) {
 
 /// The files of a model in another folder, for a run that opens one at a time.
 #[cfg(target_os = "linux")]
-struct Elsewhere(std::path::PathBuf);
+pub struct Elsewhere(pub std::path::PathBuf);
 
 #[cfg(target_os = "linux")]
 impl frugl_train::Files for Elsewhere {

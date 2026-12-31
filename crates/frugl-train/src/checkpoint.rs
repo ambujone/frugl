@@ -649,6 +649,21 @@ impl Params {
                 let mut at = 0;
                 for t in &p.tensors {
                     let len = t.shape.iter().product::<usize>();
+                    // Its factors lie in another part of the file than its codes.
+                    if piece < u64::MAX
+                        && !matches!(
+                            t.packed.as_deref(),
+                            None | Some(quantized::Packed::PlusOne(_))
+                        )
+                    {
+                        let most = st.later.iter().map(|f| f.1).max().unwrap_or(0);
+                        return Err(format!(
+                            "`{}` is quantized, so its file has to come whole and the disk has no \
+                             room for that. Free {} beside the weights of this run",
+                            t.name,
+                            frugl_plan::fmt_bytes(most)
+                        ));
+                    }
                     parts.push((st.file_of(t)?, p, t, at..at + len));
                     at += len;
                 }
@@ -3266,6 +3281,54 @@ mod tests {
         fn model(&self) -> String {
             String::new()
         }
+    }
+
+    /// The factors of a quantized tensor lie apart from its codes, so a disk with room for
+    /// a piece of the file alone is refused before anything comes.
+    #[test]
+    fn a_quantized_file_does_not_come_in_pieces() {
+        let dir = std::env::temp_dir().join(format!("frugl-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut head =
+            r#"{"w.weight": {"dtype": "U8", "shape": [2, 16], "data_offsets": [0, 32]}, \
+"w.weight_scale": {"dtype": "U8", "shape": [2, 1], "data_offsets": [32, 34]}}"#
+                .replace("\\\n", "");
+        head += &" ".repeat(head.len().next_multiple_of(8) - head.len());
+        let size = (head.len() as u64).to_le_bytes();
+        let file = [&size[..], head.as_bytes(), &[0x21; 32], &[127; 2]].concat();
+        std::fs::write(dir.join("whole"), file).unwrap();
+        let map =
+            r#"{"weight_map": {"w.weight": "w.safetensors", "w.weight_scale": "w.safetensors"}}"#;
+        std::fs::write(dir.join("index"), map).unwrap();
+        let bring = |piece: u64| {
+            let given = Arc::new(Given(dir.clone(), Mutex::default()));
+            let st = SafeTensors::open_later(&dir.join("index"), Some(&*given)).unwrap();
+            let (shape, tensors) = (vec![2, 32], st.tensors.clone());
+            let name = "w".to_string();
+            let read = vec![FileParam {
+                name,
+                shape,
+                tensors,
+            }];
+            let mut params = Params::from(Vec::new());
+            params.held = vec![Held::File(st, read)];
+            params.files = Some(given.clone());
+            let mut got = Vec::new();
+            let done = params.bring(None, piece, |_, range, _, read| {
+                got.extend(read(range)?);
+                Ok(Vec::new())
+            });
+            (done.map(|_| got), given.1.lock().unwrap().len())
+        };
+        assert_eq!(bring(u64::MAX).0.unwrap(), [0.5, 1.0].repeat(32));
+        let (got, pieces) = bring(1 << 20);
+        let e = got.unwrap_err();
+        assert!(
+            e.contains("`w.weight` is quantized, so its file has to come whole"),
+            "{e}"
+        );
+        assert_eq!(pieces, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The pieces of a file give each value once, whole blocks at a time, and the
