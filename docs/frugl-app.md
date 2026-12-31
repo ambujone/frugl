@@ -3,8 +3,6 @@
 <a id="train-in-your-browser-with-frugl-app"></a>
 You drop in a spreadsheet, click a column and get a model that fills it in.
 
-## Training in the browser
-
 ```
 frugl app
 ```
@@ -12,6 +10,11 @@ frugl app
 This opens a page at `http://127.0.0.1:8090` that trains a small chat model on
 your own examples. Everything runs on your computer. The page works while the
 command runs and Ctrl-C stops both.
+
+<a id="training-in-the-browser"></a>
+## Train a model in five steps
+
+`frugl app` takes you from a spreadsheet to a model that you can use:
 
 1. **Pick a model.** Each one says whether a LoRA fine-tune fits in memory. The
    answer comes from the planner of `frugl fit`. If the weights do not fit in 16

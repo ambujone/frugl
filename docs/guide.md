@@ -1,4 +1,4 @@
-# All guides to fine-tune, run and serve your own LLM
+# Guides to fine-tune, run and serve your own LLM
 
 <a id="using-frugl"></a>
 **From your own examples to an AI that you own, on your computer.** Start here:

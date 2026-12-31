@@ -44,7 +44,8 @@ that multiplies matrices fast. macOS already has one. A graphics card needs the 
 
 Do you have an NVIDIA card? Then set up [CUDA](use-your-graphics-card.md#cuda), the software that computes on it.
 
-## With Homebrew
+<a id="with-homebrew"></a>
+## Install frugl with Homebrew
 
 This works on a Mac with Apple silicon and on Linux. The second line copies the examples:
 
@@ -84,7 +85,8 @@ export PATH="$PWD:$PATH"
 If you download it in your browser, macOS says that it cannot verify frugl, because Apple has not checked it yet.
 Run `xattr -d com.apple.quarantine frugl` in the unpacked folder and try again.
 
-## Windows
+<a id="windows"></a>
+## Install frugl on Windows
 
 `pip install frugl` works in PowerShell on 64-bit Windows with an Intel or AMD processor. frugl trains on the
 processor there. For an NVIDIA card take [WSL 2](#windows-with-wsl-2). No Python? Run these lines. The last one
