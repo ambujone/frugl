@@ -5260,15 +5260,16 @@ fn new_warns_of_a_class_that_no_test_ran() {
 /// than its smallest plan with all weights in `memory`, with the bits of the
 /// interpreter and of a run that holds them all.
 #[cfg(unix)]
-fn trains_in_rows(name: &str, config_json: &str, memory: &str, weights: &str) {
+fn trains_in_rows(name: &str, config_json: &str, weights: &[&str], memory: &str) {
     let dir = std::env::temp_dir().join(format!("frugl-cli-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let ternary = weights.contains(&"ternary");
     let path = |name: &str| dir.join(name).display().to_string();
     let config = path("config.json");
     std::fs::write(&config, config_json).unwrap();
     let new = |out: &str, more: &[&str]| {
         let args = ["new", &config, "-o", out, "--batch", "8", "--context", "16"];
-        frugl(&[&args[..], &["--lora", "2", "--weights", weights], more].concat())
+        frugl(&[&args[..], &["--lora", "2"], weights, more].concat())
     };
     for (more, why) in [
         (
@@ -5294,9 +5295,10 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str, weights: &str) {
         assert!(new(&out, more).status.success());
         let src = std::fs::read_to_string(&out).unwrap();
         // Random weights in place of a file. Ternary holds only those of a file.
-        let src = match weights {
-            "ternary" => src,
-            _ => src.replace(" from \"model.safetensors\";", ";"),
+        let src = match ternary {
+            true => src,
+            false => (src.replace(" from \"model.safetensors\";", ";"))
+                .replace(" from \"consolidated.safetensors\";", ";"),
         };
         // And numbers made of the tokens in place of the table of n-grams.
         let src = src.replace(", grams = P, eos = EOS)", ")").replace(
@@ -5305,7 +5307,7 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str, weights: &str) {
         );
         // A plan that stores activations in bf16 has other numbers.
         let src = src.replace("  allow     store bf16 for activations;\n", "");
-        if weights == "ternary" {
+        if ternary {
             assert!(src.contains("store     ternary for frozen"), "{src}");
             write_three_values(&src, &dir.join("model.safetensors"));
         }
@@ -5356,7 +5358,7 @@ fn trains_in_rows(name: &str, config_json: &str, memory: &str, weights: &str) {
 #[test]
 fn a_layer_of_qwen3_5_runs_on_some_rows_at_a_time() {
     let config = include_str!("../../frugl-train/tests/qwen3_5_moe_config.json");
-    trains_in_rows("rows", config, "320KiB", "q4");
+    trains_in_rows("rows", config, &["--weights", "q4"], "320KiB");
 }
 
 /// The config of a small Qwen 3.5 whose matrices have whole blocks of ternary
@@ -5377,7 +5379,12 @@ fn wide_config() -> String {
 #[cfg(unix)]
 #[test]
 fn a_layer_with_ternary_weights_runs_on_some_rows_at_a_time() {
-    trains_in_rows("rows-ternary", &wide_config(), "1300KiB", "ternary");
+    trains_in_rows(
+        "rows-ternary",
+        &wide_config(),
+        &["--weights", "ternary"],
+        "1300KiB",
+    );
 }
 
 /// The config of a small Qwen 3.5 whose matrices are ternary in the basis of Ternary Bonsai.
@@ -5440,7 +5447,7 @@ fn a_ternary_model_without_lora_writes_text_in_the_weights_asked_for() {
 #[test]
 fn a_layer_with_a_basis_runs_on_some_rows_at_a_time() {
     let config = basis_config();
-    trains_in_rows("rows-basis", &config, "1300KiB", "ternary");
+    trains_in_rows("rows-basis", &config, &["--weights", "ternary"], "1300KiB");
 }
 
 /// Writes the tensors that the model of the program `src` reads, its matrices
@@ -5482,7 +5489,7 @@ fn write_three_values(src: &str, path: &Path) {
 #[test]
 fn a_layer_of_qwen4_runs_on_some_rows_at_a_time() {
     let config = include_str!("../../frugl-train/tests/qwen4_moe_config.json");
-    trains_in_rows("rows-4", config, "600KiB", "q4");
+    trains_in_rows("rows-4", config, &["--weights", "q4"], "600KiB");
 }
 
 #[cfg(unix)]
@@ -5495,8 +5502,21 @@ fn a_dense_layer_runs_on_some_rows_at_a_time() {
             "num_key_value_heads": 2, "head_dim": 8, "rms_norm_eps": 1e-05, "vocab_size": 32,
             "max_position_embeddings": 64, "rope_theta": 10000.0}}"#
         );
-        trains_in_rows(&format!("rows-{name}"), &config, "240KiB", "q4");
+        trains_in_rows(
+            &format!("rows-{name}"),
+            &config,
+            &["--weights", "q4"],
+            "240KiB",
+        );
     }
+}
+
+/// The experts of Mistral 5 are stored as they are released.
+#[cfg(unix)]
+#[test]
+fn a_layer_of_mistral_5_runs_on_some_rows_at_a_time() {
+    let config = include_str!("../../frugl-train/tests/mistral5_params.json");
+    trains_in_rows("rows-mistral5", config, &[], "640KiB");
 }
 
 /// A message shows the control characters of a file and does not send them.
@@ -17555,7 +17575,7 @@ fn a_model_with_only_the_files_of_mistral_trains_and_chats() {
     }
     let at = |f: &str| kept.join(f).to_str().unwrap().to_string();
     let (program, tk, save) = (at("l.frugl"), at("tekken.json"), at("l.safetensors"));
-    let lora = ["--lora", "4", "--weights", "q4"];
+    let lora = ["--lora", "4", "--weights", "q8"];
     hub(&[&["new", "owner/tiny"], &lora[..], &new[..], &[&program]].concat());
     let files = ["--tokenizer", &tk, "--save", &save, "--steps", "1"];
     let small = ["--host-memory", "1MiB", "--sample", "0", "--no-check"];

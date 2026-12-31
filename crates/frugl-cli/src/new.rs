@@ -259,7 +259,7 @@ fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
         let at = src.lines().find(|l| l.starts_with(start));
         at.map(str::to_string)
     };
-    let forward = ["Qwen3_5", "Qwen4", "Llama", "Qwen3"]
+    let forward = ["Qwen3_5", "Qwen4", "Mistral5", "Llama", "Qwen3"]
         .iter()
         .find_map(|m| line(src, &format!("fn forward(m: {m}, idx: i32[B, T]")));
     if let Some(forward) = &forward {
@@ -270,8 +270,8 @@ fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
     let kinds: Vec<_> = kinds.into_iter().flatten().collect();
     let Some(forward) = forward.filter(|_| !kinds.is_empty()) else {
         return Err(
-            "--rows is for Llama, the dense Qwen3 and the text models of Qwen 3.5 and Qwen4 for \
-             now, leave it out"
+            "--rows is for Llama, the dense Qwen3 and the text models of Qwen 3.5, Qwen4 and \
+             Mistral 5 for now, leave it out"
                 .into(),
         );
     };
@@ -293,7 +293,7 @@ fn in_rows(src: &mut String, batch: usize, rows: usize) -> Result<(), String> {
             whole(&header).replacen("fn ", "fn each_", 1),
             parts.collect::<Vec<_>>().join(",\n                "),
         );
-        *src = src.replace(&format!("{{ x = {kind}("), &format!("{{ x = each_{kind}("));
+        *src = src.replace(&format!(" x = {kind}("), &format!(" x = each_{kind}("));
     }
     // What Qwen4 does between the layers takes any number of rows.
     for f in ["start", "stream_norm", "mix", "add_grams"] {

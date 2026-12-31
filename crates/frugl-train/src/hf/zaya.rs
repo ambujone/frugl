@@ -25,7 +25,7 @@ const EXACT: &str = "router_*";
 const HYBRID: &str = "hybrid";
 
 /// Whether the tensor `name` is in the draft heads of ZAYA1.5.
-pub(crate) fn draft_head(name: &str) -> bool {
+pub(super) fn draft_head(name: &str) -> bool {
     ["diffusion_markov_head.", "diffusion_output_layer."]
         .iter()
         .any(|p| name.starts_with(p))
