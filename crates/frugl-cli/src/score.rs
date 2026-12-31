@@ -12,6 +12,7 @@ pub mod table;
 mod words;
 
 use crate::datafile::{one_line, shared_system};
+use crate::folder::{self, Columns};
 use crate::help::unknown_option;
 use crate::options::{Backend, Common, check_output, check_writable, parse_image_tokens};
 use crate::predict::Texts;
@@ -19,7 +20,7 @@ use crate::program::program_dir;
 use crate::right::{label_tokens, meaning, question, reply_tokens, shown};
 use crate::sample::{SAMPLE_ROWS, open_params, reply_rows, reply_to_pictures, with_logits};
 use crate::train::{chat_command, saved_command};
-use crate::{file_error, folder, shell_arg};
+use crate::{file_error, shell_arg};
 use frugl_front::{Eval, Module};
 use frugl_train::{
     Chats, Conversation, End, Message, Params, Picture, Placed, Role, RunOptions, Sampled, Source,
@@ -239,7 +240,12 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         (Some(_), _, None) => {
             return Err("--sort needs -o with the .csv file to write".into());
         }
-        (Some(sort), ..) => Some(Texts::open(sort, text.map(String::as_str), &table::ADDED)?),
+        (Some(sort), ..) => Some(Texts::open(
+            sort,
+            text.map(String::as_str),
+            Columns::beside(path).as_ref(),
+            &table::ADDED,
+        )?),
     };
     let texts = sort.map_or(Vec::new(), |dir| crate::predict::files_in(Path::new(dir)));
     for (option, out) in [("-o", out), ("--page", page)] {
@@ -989,11 +995,14 @@ fn score_chats(
     let asked = files.asked();
     let train_chats = frugl_train::read_chats(&files.train)?;
     let system = shared_system(train_chats.iter().map(|c| &c.messages[..]));
+    let columns = Columns::beside(files.program);
     let chats =
-        read_questions(asked, system.as_deref(), true).map_err(|e| match is_table(asked) {
-            true => no_answers(e, files, opts.load, &o),
-            false => e,
-        })?;
+        read_questions(asked, system.as_deref(), true, columns.as_ref()).map_err(
+            |e| match is_table(asked) {
+                true => no_answers(e, files, opts.load, &o),
+                false => e,
+            },
+        )?;
     // The page is about the answers that the model writes, so it is also as
     // sure of these.
     let sure = opts.page.is_some();
@@ -1012,7 +1021,8 @@ fn score_chats(
     has_new(&questions.pairs, &train, files, opts)?;
     let other = match opts.other {
         Some(path) => {
-            let theirs = read_questions(path, None, false).and_then(|c| pairs_of(&c, path));
+            let theirs = read_questions(path, None, false, columns.as_ref())
+                .and_then(|c| pairs_of(&c, path));
             let theirs = theirs.map_err(|e| {
                 format!("{e}\nIf the other tool gave no answer to a question write `none` there")
             })?;
@@ -1119,17 +1129,19 @@ fn score_chats(
 
 /// The questions and answers of the file `path`, a table or conversations.
 /// Those of a table get the system message `system`, and with `accepted` it leaves
-/// out the answers that a column of it refuses.
+/// out the answers that a column of it refuses. The model learned the columns
+/// `learned` of another table.
 fn read_questions(
     path: &Path,
     system: Option<&str>,
     accepted: bool,
+    learned: Option<&Columns>,
 ) -> Result<Vec<Conversation>, String> {
     if !is_table(path) {
         return frugl_train::read_chats(path);
     }
     let text = frugl_train::read_text(path).map_err(|e| file_error(path, &e))?;
-    let (chats, named, left) = crate::app::examples::asked(&text, system, accepted)
+    let (chats, named, left) = crate::app::examples::asked(&text, system, accepted, learned)
         .map_err(|e| format!("{}: {}", path.display(), e.join("\n  ")))?;
     if !named {
         eprintln!(

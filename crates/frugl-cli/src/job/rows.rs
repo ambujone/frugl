@@ -6,6 +6,7 @@ use crate::datafile::{
     self, INSIDE, LABELS, TEXTS, chat, chat_line, object, one_line, picture_line, shared_system,
 };
 use crate::decided;
+use crate::folder::Columns;
 use crate::table::{self, Bad, Over, Stop};
 use crate::xlsx::Sheet;
 use frugl_train::json::{Json, quote};
@@ -87,6 +88,8 @@ pub struct Found {
     pub pictures: bool,
     /// Whether each text was in a file of its own.
     pub files: bool,
+    /// The columns of a table with texts in it.
+    pub columns: Option<Columns>,
 }
 
 /// Named columns and the rows with a value for each.
@@ -819,6 +822,10 @@ fn pairs(o: &Options, mut table: Table, mut bad: Vec<Bad>) -> Result<Found, Stri
         others: table.names.len() > labels.len() + 1,
         pictures,
         files: files.is_some(),
+        columns: (files.is_none() && !pictures).then(|| Columns {
+            text: table.names[text].clone(),
+            labels: names.iter().map(|n| n.to_string()).collect(),
+        }),
     })
 }
 

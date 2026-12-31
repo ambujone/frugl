@@ -2,6 +2,7 @@
 //! other commands, so that `frugl train reviews` finds the files in it.
 
 use crate::shell_arg;
+use frugl_train::json::{Json, quote};
 use std::path::{Path, PathBuf};
 
 /// The program in such a folder.
@@ -20,6 +21,44 @@ pub fn saved(dir: &Path) -> PathBuf {
 
 /// The file with the name in Ollama of the model that a folder teaches.
 pub const FROM_OLLAMA: &str = "ollama.txt";
+
+/// The columns of the table that a folder was made from, so that `frugl score`
+/// and `frugl predict` read the same ones of another table.
+#[derive(Clone)]
+pub struct Columns {
+    pub text: String,
+    /// The one with the answers or, for fields, all of them.
+    pub labels: Vec<String>,
+}
+
+impl Columns {
+    /// Their file in the folder.
+    pub const FILE: &str = "columns.json";
+
+    /// The content of the file.
+    pub fn json(&self) -> String {
+        let labels: Vec<String> = self.labels.iter().map(|l| quote(l)).collect();
+        let labels = labels.join(", ");
+        format!(
+            "{{\"text\": {}, \"label\": [{labels}]}}\n",
+            quote(&self.text)
+        )
+    }
+
+    /// Those next to the program `path`. A program of another kind has none.
+    pub fn beside(path: &str) -> Option<Columns> {
+        let json = std::fs::read(Path::new(path).with_file_name(Columns::FILE)).ok()?;
+        let json = Json::parse(&json).ok()?;
+        let Some(Json::Arr(labels)) = json.get("label") else {
+            return None;
+        };
+        let text = |v: &Json| v.as_str().map(String::from);
+        Some(Columns {
+            text: text(json.get("text")?)?,
+            labels: labels.iter().map(text).collect::<Option<_>>()?,
+        })
+    }
+}
 
 /// The folder of the program `path` if it teaches a model of Ollama and the run
 /// saves to `save` in it.

@@ -4,6 +4,7 @@
 //! what the model predicts for each out.
 
 use crate::datafile::{self, INSIDE, Quotes, TEXTS, called, names_again, records, shared_system};
+use crate::folder::Columns;
 use crate::help::unknown_option;
 use crate::job::{ends_in, is_text_file, lines, read_text};
 use crate::options::{Backend, Common, check_files, check_output, check_writable};
@@ -48,7 +49,12 @@ pub struct Texts {
 impl Texts {
     /// Those of the file `file`, as [`Texts::read`], or of the folder `file` with
     /// a text in each file.
-    pub fn open(file: &str, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
+    pub fn open(
+        file: &str,
+        column: Option<&str>,
+        learned: Option<&Columns>,
+        added: &[&str],
+    ) -> Result<Texts, String> {
         if Path::new(file).is_dir() {
             return Texts::files(Path::new(file), column, added);
         }
@@ -60,7 +66,7 @@ impl Texts {
                 .collect();
             bytes = String::from_utf16_lossy(&wide).into_bytes();
         }
-        let mut texts = Texts::read(file, read_text(file, &bytes)?, column, added)?;
+        let mut texts = Texts::read(file, read_text(file, &bytes)?, column, learned, added)?;
         // By this mark Excel knows the letters of the file.
         if bytes.starts_with("\u{feff}".as_bytes()) {
             texts.head.insert(0, '\u{feff}');
@@ -104,8 +110,16 @@ impl Texts {
     }
 
     /// Those of the file `name` with the content `text`, in the column `column`
-    /// or the one that its name gives away. The file gets the columns `added`.
-    fn read(name: &str, text: &str, column: Option<&str>, added: &[&str]) -> Result<Texts, String> {
+    /// or the one like that of the table that the model learned or the one that its
+    /// name gives away. The file gets the columns `added`.
+    fn read(
+        name: &str,
+        text: &str,
+        column: Option<&str>,
+        learned: Option<&Columns>,
+        added: &[&str],
+    ) -> Result<Texts, String> {
+        let learned = learned.map(|l| l.text.as_str());
         let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
         if ends_in(name, &["txt"]) {
             if column.is_some() {
@@ -135,7 +149,10 @@ impl Texts {
             let more = |sep, s| if first(s) > first(sep) { s } else { sep };
             [';', '\t'].into_iter().fold(',', more)
         });
-        let known = |n: &str| TEXTS.iter().any(|t| n.trim().eq_ignore_ascii_case(t));
+        let known = |n: &str| {
+            let mut all = TEXTS.into_iter().chain(learned);
+            all.any(|t| n.trim().eq_ignore_ascii_case(t))
+        };
         // The names may be below a title or have bars between them.
         let texts = |cells: &[String]| {
             let is = |n: &String| match column {
@@ -193,7 +210,7 @@ impl Texts {
         if let Some((line, what)) = all.iter().find_map(|(l, c)| Some((l, again(c)?))) {
             return Err(format!("{name} line {line}: {what}"));
         }
-        let text_at = text_column(name, &names, column)?;
+        let text_at = text_column(name, &names, column, learned)?;
         if let Some(again) = added.iter().find(|a| names.iter().any(|n| n.trim() == **a)) {
             return Err(format!(
                 "{name} already has a column {again:?}. Give it another name or take it out"
@@ -232,7 +249,12 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Which of the columns `names` of the file `name` has the texts.
-fn text_column(name: &str, names: &[String], column: Option<&str>) -> Result<usize, String> {
+fn text_column(
+    name: &str,
+    names: &[String],
+    column: Option<&str>,
+    learned: Option<&str>,
+) -> Result<usize, String> {
     let shown: Vec<&str> = names.iter().map(|n| n.trim()).collect();
     // The column that is called `n`, with other capitals only if none has these.
     let is = |n: &str| {
@@ -257,6 +279,9 @@ fn text_column(name: &str, names: &[String], column: Option<&str>) -> Result<usi
                 list(&shown)
             )
         });
+    }
+    if let Some(same) = learned.and_then(|n| table::called(names, n)) {
+        return Ok(same);
     }
     // Without --text a name in other capitals is as good.
     let usual = |list: &[&str]| -> Vec<usize> {
@@ -333,10 +358,11 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
     )?;
     let learned = learned((path, src, m), o.data)?;
     let names = learned.as_deref().map_or(vec![], field_names);
-    let mut columns = vec![COLUMN.to_string()];
-    columns.extend(names.iter().map(|n| format!("{COLUMN} {n}")));
-    let added: Vec<&str> = columns.iter().map(String::as_str).collect();
-    let texts = Texts::open(file, column.map(String::as_str), &added)?;
+    let mut more = vec![COLUMN.to_string()];
+    more.extend(names.iter().map(|n| format!("{COLUMN} {n}")));
+    let columns = Columns::beside(path);
+    let added: Vec<&str> = more.iter().map(String::as_str).collect();
+    let texts = Texts::open(file, column.map(String::as_str), columns.as_ref(), &added)?;
     if let Some(out) = out {
         let texts = files_in(Path::new(file));
         let mut read = vec![load, Path::new(file)];
@@ -445,7 +471,7 @@ fn learned(
 
 /// The names of the fields if all answers of `chats` are JSON objects with the
 /// same ones, as `frugl new --job fields` writes them. Otherwise none.
-fn field_names(chats: &[Conversation]) -> Vec<String> {
+pub fn field_names(chats: &[Conversation]) -> Vec<String> {
     let names = |c: &Conversation| {
         let all = fields(&last_learned(&c.messages)?.0.content)?;
         Some(all.into_iter().map(|f| f.0).collect::<Vec<String>>())
@@ -844,7 +870,7 @@ mod tests {
 
     /// The file that comes out if every answer is `x`.
     fn out(name: &str, text: &str, column: Option<&str>) -> Result<String, String> {
-        let t = Texts::read(name, text, column, &[COLUMN])?;
+        let t = Texts::read(name, text, column, None, &[COLUMN])?;
         let rows = t.rows.iter().map(|r| row(&r.1, &["x"], t.sep, t.end));
         Ok(t.head.clone() + &rows.collect::<String>())
     }
@@ -875,7 +901,7 @@ mod tests {
         assert!(field_names(&[learned("yes")]).is_empty());
         assert!(field_names(&[learned(r#"{"a":1}"#), learned(r#"{"b":1}"#)]).is_empty());
         let out = dir.join("out.csv");
-        let texts = Texts::open(dir.to_str().unwrap(), None, &[COLUMN, "shop", "n"]).unwrap();
+        let texts = Texts::open(dir.to_str().unwrap(), None, None, &[COLUMN, "shop", "n"]).unwrap();
         assert_eq!(texts.rows[1].2, "Bo\n4.50");
         let mut table = Table::new(&texts, Some(&out), names).unwrap();
         table
@@ -904,7 +930,7 @@ mod tests {
     /// stays, and any other gets the spelling of a training row.
     #[test]
     fn a_field_keeps_the_capitals_that_the_model_wrote() {
-        let texts = Texts::read("a.txt", "x\nx\nx\n", None, &[COLUMN, "unit"]).unwrap();
+        let texts = Texts::read("a.txt", "x\nx\nx\n", None, None, &[COLUMN, "unit"]).unwrap();
         let dir = frugl_codegen_c::new_temp_dir("predict-capitals").unwrap();
         let out = dir.join("out.csv");
         let mut table = Table::new(&texts, Some(&out), vec!["unit".into()]).unwrap();
@@ -1008,10 +1034,24 @@ mod tests {
             out("a.csv", "Mails\nid,Mail,to\n1,a,b\n", Some("mail")).unwrap(),
             "Mails\nid,Mail,to,predicted\n1,a,b,x\n"
         );
-        let read = Texts::read("a.csv", two, Some("B"), &[COLUMN]);
+        let read = Texts::read("a.csv", two, Some("B"), None, &[COLUMN]);
         assert_eq!(read.unwrap().rows[0].2, "2");
         let capitals = "Text,text\n7,good\n";
-        let read = Texts::read("a.csv", capitals, Some("text"), &[COLUMN]);
+        // The column that the model learned comes before the usual names.
+        let learned = Columns {
+            text: "said".into(),
+            labels: vec!["team".into()],
+        };
+        for (text, column, want) in [
+            ("text,Said\n7,good\n", None, "good"),
+            ("text,Said\n7,good\n", Some("text"), "7"),
+            ("text,b\n7,good\n", None, "7"),
+            ("Mails,\nid,said\n7,good\n", None, "good"),
+        ] {
+            let read = Texts::read("a.csv", text, column, Some(&learned), &[COLUMN]);
+            assert_eq!(read.unwrap().rows[0].2, want, "{text}");
+        }
+        let read = Texts::read("a.csv", capitals, Some("text"), None, &[COLUMN]);
         assert_eq!(read.unwrap().rows[0].2, "good");
         for (text, column, want) in [
             (capitals, None, "Its columns are Text and text. Name it"),

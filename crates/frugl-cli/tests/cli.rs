@@ -14438,6 +14438,19 @@ fn a_new_version_keeps_the_test_of_the_last_one() {
     assert!(!said.contains("One of the two versions learned"), "{said}");
     let answers = std::fs::read_to_string(dir.join("answers.jsonl")).unwrap();
     assert_eq!(answers.matches(",\"last_correct\":false,").count(), n);
+
+    // The folder knows its columns, so another table is asked by the same ones.
+    let columns = dir.join("two/columns.json");
+    let held = std::fs::read_to_string(&columns).unwrap();
+    assert_eq!(held, "{\"text\": \"text\", \"label\": [\"label\"]}\n");
+    let named = held.replace(": \"text\"", ": \"subject\"");
+    std::fs::write(&columns, named.replace("[\"label\"]", "[\"team\"]")).unwrap();
+    let table = "message,subject,topic,team\nHello,my cat,x,cat\n";
+    std::fs::write(dir.join("new.csv"), table).unwrap();
+    stdout(score(&["--test", "new.csv", "-o", "new.jsonl"]));
+    let answers = std::fs::read_to_string(dir.join("new.jsonl")).unwrap();
+    assert!(answers.contains("my cat"), "{answers}");
+    assert!(!answers.contains("Hello"), "{answers}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
