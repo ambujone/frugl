@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Memory to train GPT-2 124M, planned and measured", "description": "Train GPT-2 124M in 3.13 GiB where PyTorch tuned by hand takes 3.82 GiB. See the plans next to the real runs and the commands to repeat them.", "url": "https://ambujone.github.io/frugl/memory-measured.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/memory-measured.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Memory to train GPT-2 124M, planned and measured", "item": "https://ambujone.github.io/frugl/memory-measured.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Memory to train GPT-2 124M, planned and measured", "description": "Train GPT-2 124M in 3.13 GiB where PyTorch tuned by hand takes 3.82 GiB. See the plans next to the real runs and the commands to repeat them.", "url": "https://ambujone.github.io/frugl/memory-measured.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/memory-measured.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T09:09:50Z", "dateModified": "2026-12-31T11:50:14Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Memory to train GPT-2 124M, planned and measured", "item": "https://ambujone.github.io/frugl/memory-measured.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -119,7 +119,7 @@ RSS comes out too low.</p>
 </b></code></pre></div>
 <p>The other frugl rows change <code>--budget</code> or leave it out.</p>
 <p>For the same initial weights as PyTorch, write <code>init.bin</code> with the command below and train a copy of <code>gpt2_rand.frugl</code> with
-<code>model GPT2 from "init.bin";</code>:</p>
+<code>model GPT2 from "init.bin";</code>. The scripts come with <code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code>:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python</i> bench/torch_gpt.py <i class="o">--config</i> gpt2-124m <i class="o">--data</i> TOKENS.bin <i class="o">--steps</i> 5 <i class="o">--warmup</i> 1 <i class="o">--threads</i> 4 <i class="o">--checkpoint</i> <i class="o">--init-out</i> init.bin
 </b></code></pre></div>
 <p>The PyTorch row reads the same <code>init.bin</code>:</p>
@@ -203,7 +203,7 @@ rows, with 0.15% and 17.4% more FLOPs for the two budgets. To rerun:
 <a href="run-in-4-bits.html"><span>Guide before</span><strong>8 and 4 bits</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="memory-measured.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/memory-measured.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:14Z">31 December 2026</time>. <a href="memory-measured.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/memory-measured.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

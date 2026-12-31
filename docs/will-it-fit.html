@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Will a model fit your GPU for training? Check before you download it", "description": "One command says if a model fits your GPU for LoRA, full training or chat, before you download it. With a budget for cards of 8, 12, 16 and 24 GB.", "url": "https://ambujone.github.io/frugl/will-it-fit.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/will-it-fit.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2026-12-31T09:47:44Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Will a model fit your GPU for training? Check before you download it", "item": "https://ambujone.github.io/frugl/will-it-fit.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Will a model fit your GPU for training? Check before you download it", "description": "One command says if a model fits your GPU for LoRA, full training or chat, before you download it. With a budget for cards of 8, 12, 16 and 24 GB.", "url": "https://ambujone.github.io/frugl/will-it-fit.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/will-it-fit.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-26T09:30:01Z", "dateModified": "2026-12-31T11:50:07Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Will a model fit your GPU for training? Check before you download it", "item": "https://ambujone.github.io/frugl/will-it-fit.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -65,7 +65,8 @@ GB.</strong> One command says if a model fits your GPU for training or for chat.
 </b></code></pre></div>
 <div class="code"><div class="bar"><span>Output</span></div><pre tabindex="0" class="output"><code>microsoft/Sico-GUI-4B: a rank-16 LoRA fine-tune at batch 1 x 1024 tokens fits in 6.50 GiB: planned 6.47 GiB, 30.97 MiB to spare
 </code></pre></div>
-<p>The training step learns from one text of 1,024 tokens. A token is a word or a part of one.</p>
+<p>The training step learns from one text of 1,024 tokens. A token is a word or a part of one. No model in mind? <code>frugl fit</code>
+alone lists <a href="check-the-memory.html#frugl-fit">what your computer can teach</a>, also without a graphics card.</p>
 <p>You need <a href="install.html">frugl</a> and no graphics card. The command downloads only the config of the model, a few kB.
 Write the id of any model that <a href="use-a-model-from-hugging-face.html#limits">frugl runs</a>, such as <code>Qwen/Qwen3-4B</code>. If
 it does not fit, frugl prints what you can change.</p>
@@ -132,7 +133,7 @@ GB</a> and <a href="train-on-two-gpus.html">two GPUs</a>.</p>
 <a href="stop-and-go-on.html"><span>Guide before</span><strong>Resume and fix NaN</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T09:47:44Z">31 December 2026</time>. <a href="will-it-fit.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/will-it-fit.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:07Z">31 December 2026</time>. <a href="will-it-fit.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/will-it-fit.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

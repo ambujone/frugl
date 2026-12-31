@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "All frugl commands to train, chat and serve", "description": "Find the frugl command for your job and copy its line, from fit, new and train to score, chat, serve and export. See what each one prints.", "url": "https://ambujone.github.io/frugl/commands.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/commands.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "All frugl commands to train, chat and serve", "item": "https://ambujone.github.io/frugl/commands.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "All frugl commands to train, chat and serve", "description": "Find the frugl command for your job and copy its line, from fit, new and train to score, chat, serve and export. See what each one prints.", "url": "https://ambujone.github.io/frugl/commands.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/commands.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:14Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "All frugl commands to train, chat and serve", "item": "https://ambujone.github.io/frugl/commands.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -216,7 +216,8 @@ all of its lines.</li>
 compiler.</p>
 <h2 id="look-inside-a-training-step">Look inside a training step <a class="at" href="#look-inside-a-training-step" aria-label="Link to this part"></a></h2>
 <p><code>docs/compiler/mlp.fgir</code> is a two-layer MLP with a hand-written backward pass and one SGD step. A <code>.fgir</code> file is a graph.
-<code>run</code> computes one step in the interpreter and prints the loss, the predictions, the gradients and the updated parameters:</p>
+<code>run</code> computes one step in the interpreter and prints the loss, the predictions, the gradients and the updated parameters.
+Get the file with <code class=long>git clone --depth 1 https://github.com/ambujone/frugl &amp;&amp; cd frugl</code>:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">frugl</i> check docs/compiler/mlp.fgir
 </b><b><i class="k">frugl</i> run docs/compiler/mlp.fgir <i class="o">--set</i> x=1,2,0,0,-1,1 <i class="o">--set</i> y=7,1.5,1,2 <i class="o">--set</i> lr=0.5
 </b></code></pre></div>
@@ -261,7 +262,7 @@ check runs on Metal with <code>FRUGL_LLMC_BACKEND=metal</code>.</p>
 <a href="frugl-app.html"><span>Guide before</span><strong>Train without code</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="commands.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/commands.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:14Z">31 December 2026</time>. <a href="commands.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/commands.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>

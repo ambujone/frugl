@@ -21,7 +21,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="guides.css">
 <script src="guides.js" defer></script>
-<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Install frugl", "description": "Install frugl on a Mac, Linux or Windows with one command. With Homebrew, with pip or as a download, also on a computer without internet.", "url": "https://ambujone.github.io/frugl/install.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/install.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T08:42:08Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Install frugl", "item": "https://ambujone.github.io/frugl/install.html"}]}]}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Article", "headline": "Install frugl", "description": "Install frugl on a Mac, Linux or Windows with one command. With Homebrew, with pip or as a download, also on a computer without internet.", "url": "https://ambujone.github.io/frugl/install.html", "mainEntityOfPage": "https://ambujone.github.io/frugl/install.html", "image": "https://ambujone.github.io/frugl/og.png", "datePublished": "2026-12-30T15:45:37+07:00", "dateModified": "2026-12-31T11:50:14Z", "inLanguage": "en", "author": {"@type": "Person", "name": "Ambuj A.", "url": "https://github.com/ambujone"}, "about": {"@id": "https://ambujone.github.io/frugl/#app"}, "isAccessibleForFree": true}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "frugl", "item": "https://ambujone.github.io/frugl/"}, {"@type": "ListItem", "position": 2, "name": "Guides", "item": "https://ambujone.github.io/frugl/guide.html"}, {"@type": "ListItem", "position": 3, "name": "Install frugl", "item": "https://ambujone.github.io/frugl/install.html"}]}]}</script>
 </head>
 <body>
 <a class="skip" href="#text">Go to the text</a>
@@ -56,6 +56,7 @@
 <li><a href="#without-python-and-homebrew">Without Python and Homebrew</a></li>
 <li><a href="#install-frugl-on-windows">Install frugl on Windows</a></li>
 <li><a href="#windows-with-wsl-2">Windows with WSL 2</a></li>
+<li><a href="#get-the-newest-code">Get the newest code</a></li>
 <li><a href="#from-source">From source</a></li>
 <li><a href="#without-internet">Without internet</a></li>
 </ul>
@@ -69,7 +70,7 @@
 </b></code></pre></div>
 <p><code>frugl --version</code> prints your version. Now you can train and chat on the processor.</p>
 <p>Does <code>pip</code> stop with <code class=long>externally-managed-environment</code>? It may not install for the whole computer. Give frugl a
-folder of its own:</p>
+folder of its own. You can also start with these lines:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">python3</i> <i class="o">-m</i> venv ~/.frugl-py &amp;&amp; . ~/.frugl-py/bin/activate
 </b><b><i class="k">pip</i> install frugl
 </b></code></pre></div>
@@ -161,6 +162,15 @@ guide</a> shows. Then run this in Ubuntu:</p>
 <p>Now add <code>--backend cuda</code> to <code>frugl train</code>, <code>frugl chat</code> and <code>frugl serve</code>. NVIDIA says that CUDA works in WSL 2
 with GeForce and RTX cards. frugl was tested in WSL on the processor and not on a card yet. <a href="use-your-graphics-card.html#cuda">More on
 CUDA</a>.</p>
+<a id="the-newest-code"></a>
+<h2 id="get-the-newest-code">Get the newest code <a class="at" href="#get-the-newest-code" aria-label="Link to this part"></a></h2>
+<p>A guide may show something that came after the last release. With <a href="https://rustup.rs">Rust</a> 1.88 or newer and Git one
+line puts the newest code in place of the frugl that you got with <code>pip</code>:</p>
+<div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy command</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">pip</i> install <i class="o">--force-reinstall</i> git+https://github.com/ambujone/frugl
+</b></code></pre></div>
+<p>It builds in about two minutes. <code class=long>pip install --force-reinstall frugl</code> brings the release back. Do you have frugl from Homebrew
+or as a download? Then run <code class=long>cargo install --git https://github.com/ambujone/frugl frugl-cli</code>. If your terminal still
+starts the release after that, write <code>~/.cargo/bin/frugl</code> in place of <code>frugl</code>.</p>
 <h2 id="from-source">From source <a class="at" href="#from-source" aria-label="Link to this part"></a></h2>
 <p>Install Rust 1.88 or newer from <a href="https://rustup.rs">rustup.rs</a> and run:</p>
 <div class="code"><div class="bar"><span>Terminal</span><button type="button" class="copy">Copy 2 commands</button></div><pre tabindex="0" class="terminal"><code><b><i class="k">git</i> clone https://github.com/ambujone/frugl &amp;&amp; cd frugl
@@ -194,7 +204,7 @@ off.</p>
 <a href="quick-start.html"><span>Next guide</span><strong>Your first fine-tune</strong></a>
 </nav>
 <footer>
-<p>Last change on <time datetime="2026-12-31T08:42:08Z">31 December 2026</time>. <a href="install.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/install.md">correct it on GitHub</a>.</p>
+<p>Last change on <time datetime="2026-12-31T11:50:14Z">31 December 2026</time>. <a href="install.md">Read it as plain text</a> or <a href="https://github.com/ambujone/frugl/edit/main/docs/install.md">correct it on GitHub</a>.</p>
 <p><a href="https://ambujone.github.io/frugl/">frugl</a> is a free and open source tool and language to build and fine-tune your own LLM on your own computer. <a href="https://github.com/ambujone/frugl">Star frugl on GitHub</a></p>
 </footer>
 </main>
