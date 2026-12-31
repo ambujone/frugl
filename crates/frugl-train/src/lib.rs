@@ -28,6 +28,7 @@ mod blocks;
 mod broke;
 mod chat;
 mod checkpoint;
+mod choices;
 mod columns;
 mod data;
 mod draw;
@@ -89,6 +90,7 @@ pub use checkpoint::{
     Checkpoint, Gguf, PIECE, Params, Piece, Resume, Saved, SavedData, characters, check_drawn,
     reads_tokens, saved_step, steps_of,
 };
+pub use choices::Plans;
 pub use columns::Columns;
 pub use data::{
     Batch, Data, Ids, Lines, Prompts, Rng, Rows, Scored, Source, Tokens, Vocab, batch,
@@ -1746,65 +1748,6 @@ impl Trainer {
         }
     }
 
-    /// The plan that [`Trainer::fit_for`] makes for `step`, the training step
-    /// as it was before any fit, without training it so.
-    ///
-    /// On several devices only a part of the step runs for each batch. Its
-    /// kernels are fused and laid out anew, so it can take a little more than
-    /// the step, and the budget holds for it too.
-    pub fn plan_for(
-        &self,
-        step: &Graph,
-        budget: Option<u64>,
-        target: Target,
-    ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
-        use frugl_plan::{Fit, FitError};
-        let step = &*self.halved(Cow::Borrowed(step), target, self.shape[1]);
-        let most = budget.unwrap_or(u64::MAX);
-        // `fit` with what runs for a batch counted, if that is in the budget.
-        let within = |mut fit: Fit| {
-            // The plan was chosen with the other models of a run whose frozen
-            // weights all wait in host memory. They take less if some do not.
-            if fit.hosted.is_some() && fit.others > fit.plan.layout.transient_bytes {
-                let least = self.least_beside(&fit).map_err(FitError::Schedule)?;
-                fit.others = least.0;
-            }
-            if let Some((p, plan)) = self.batch_of(&fit).map_err(FitError::Schedule)? {
-                let outside = self.outside(target);
-                let outside = outside.map_err(|e| FitError::Schedule(e.0))?;
-                fit.others = fit.others.max(plan.layout.transient_bytes);
-                fit.outside = fit.outside.max(outside(&p));
-            }
-            match fit.total_bytes() <= most {
-                true => Ok(fit),
-                false => Err(FitError::TooBig {
-                    budget: most,
-                    best: Box::new(fit),
-                    more: Vec::new(),
-                }),
-            }
-        };
-        let mut room = budget;
-        loop {
-            let (fit, more) = match self.plan_step(step, room, target) {
-                Err(FitError::TooBig { best, more, .. }) => (*best, Some(more)),
-                fit => (fit?, None),
-            };
-            let own = fit.total_bytes();
-            match (within(fit), more) {
-                (Err(FitError::TooBig { budget, best, .. }), Some(more)) => {
-                    let more = more.into_iter().map(|(a, fit)| (a, fit.and_then(within)));
-                    let more = more.collect();
-                    return Err(FitError::TooBig { budget, best, more });
-                }
-                (Err(FitError::TooBig { best, .. }), None) => {
-                    room = Some(own.saturating_sub(best.total_bytes() - most));
-                }
-                (fit, _) => return fit,
-            }
-        }
-    }
-
     /// `step`, a training step on rows of `tokens` tokens, with its large values
     /// in f16 if a step for `target` keeps them so. A step for shorter rows
     /// rounds the same values as the program's step. The backward pass on several
@@ -1818,98 +1761,6 @@ impl Trainer {
         let least = frugl_plan::HALF_VALUES * tokens / self.shape[1].max(1);
         let one = self.devices == 1 && !self.two_parts;
         Cow::Owned(frugl_plan::halve(&step, least, one))
-    }
-
-    /// The plan of `step` alone for [`Trainer::plan_for`], beside the other
-    /// models of the run.
-    fn plan_step(
-        &self,
-        step: &Graph,
-        budget: Option<u64>,
-        target: Target,
-    ) -> Result<frugl_plan::Fit, frugl_plan::FitError> {
-        let error = |e: SchedError| frugl_plan::FitError::Schedule(e.0);
-        let outside = &self.outside(target).map_err(error)?;
-        // Steps for short rows run in the memory of this step. With only that
-        // of a piece outside the arena, they would run in pieces too, which
-        // is slower. So a step that may get them leaves room for whole
-        // logits if it fits so with every weight on the GPU, as a copy of
-        // weights in each step is slower than pieces.
-        let short = target.cuda() && self.fwd.inputs.iter().any(|i| i.name == MASK);
-        let whole = || match short {
-            true => Ok(outside(&schedule_for(step, target).map_err(error)?)),
-            false => Ok(0),
-        };
-        let plan = || {
-            let mut planner = Planner::new(Cow::Borrowed(step), target)
-                .counting(outside)
-                .host_memory(self.host_memory)
-                .spare(self.spare)
-                .disk(self.disk);
-            let fit = planner.fit(None, self.allow)?;
-            Ok((planner, fit))
-        };
-        // Each takes about as long as the other.
-        let mut both = frugl_plan::each(&[true, false], |&first| match first {
-            true => plan().map(|made| (Some(made), 0)),
-            false => whole().map(|whole| (None, whole)),
-        });
-        let whole = both.pop().expect("one of each")?.1;
-        let made = both.pop().expect("one of each")?.0;
-        let (mut planner, mut fit) = made.expect("the first makes a plan");
-        planner.leave_with(whole, &mut fit);
-        let Some(b) = budget else {
-            return Ok(fit);
-        };
-        // The budget is for the whole run. No plan of the step makes its
-        // other models smaller, so each plan counts them.
-        let (others, wide) = (self.least_beside(&fit)).map_err(frugl_plan::FitError::Schedule)?;
-        fit.others = others;
-        fit.outside = fit.outside.max(wide);
-        if fit.total_bytes() <= b {
-            return Ok(fit);
-        }
-        planner.beside(others, others);
-        if short {
-            planner.leave(whole.max(wide));
-            if let Ok(Some(fit)) = planner.first(budget, self.allow) {
-                return Ok(fit);
-            }
-        }
-        planner.leave(wide);
-        if let Some(fit) = planner.first(budget, self.allow)? {
-            return Ok(fit);
-        }
-        // Weights wait in host memory only if no other plan fits.
-        if let Some(fit) = fit.all_waiting()? {
-            let waiting = self.least_beside(&fit);
-            let waiting = waiting.map_err(frugl_plan::FitError::Schedule)?.0;
-            planner.beside(others, waiting);
-        }
-        let fit = planner.fit(budget, self.allow)?;
-        if fit.hosted.is_none() {
-            return Ok(fit);
-        }
-        // Writing text may need more than a step with weights in host memory.
-        // More of them wait if that makes room for it. One or two tries do in
-        // most cases. Text is no reason for a plan of last resort.
-        let mut more = fit.clone();
-        for _ in 0..40 {
-            let run = self.plan_run(&more, None, true);
-            let run = run.map_err(frugl_plan::FitError::Schedule)?;
-            let over = run.total_bytes().saturating_sub(b);
-            if over == 0 {
-                return Ok(more);
-            }
-            let room = more.total_bytes().saturating_sub(over);
-            match planner.fit_as_allowed(Some(room), self.allow) {
-                Ok(next) if !next.last_resort() || fit.last_resort() => {
-                    more = next;
-                }
-                _ => break,
-            }
-        }
-        Ok(fit)
     }
 
     /// Trains in the interpreter for `o.steps` steps from the params of
