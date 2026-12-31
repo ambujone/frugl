@@ -192,6 +192,9 @@ pub(crate) struct OnDisk {
     /// The params that lie there.
     params: HashSet<String>,
     files: HashMap<String, Seen>,
+    /// The file that was found to hold `files`, if there are any. Another run
+    /// may end and delete it since, and a new one at its path has only zeros.
+    found: Option<File>,
 }
 
 impl OnDisk {
@@ -218,13 +221,14 @@ impl OnDisk {
         }
         let path = |ext| dir.join(format!("{STORED}{:016x}.{ext}", key.0));
         let (weights, list) = (path("weights"), path("list"));
-        let files = stored(&weights, &list)
+        let (files, found) = stored(&weights, &list)
             .map_err(|e| format!("{}: {}", list.display(), io_message(&e)))?;
         Ok(Some(OnDisk {
             weights,
             list,
             params: lie().map(|b| b.name.clone()).collect(),
             files,
+            found,
         }))
     }
 
@@ -238,8 +242,11 @@ impl OnDisk {
     ) -> std::io::Result<()> {
         let mut to = OpenOptions::new();
         to.read(true).write(true).create(true).truncate(false);
+        if let Some(found) = &self.found {
+            return lay(found.try_clone());
+        }
         let done = lay(to.open(&self.weights));
-        let Some(e) = done.as_ref().err().filter(|_| self.files.is_empty()) else {
+        let Err(e) = &done else {
             return done;
         };
         self.delete();
@@ -346,12 +353,13 @@ pub fn kept_bytes(dir: &Path) -> u64 {
 /// says without a whole last line or without the weights is not true and goes.
 /// A file whose weights are not those that the run wrote is not named: something
 /// changed them, cut them short or ended the computer before the disk had them.
-fn stored(weights: &Path, list: &Path) -> std::io::Result<HashMap<String, Seen>> {
-    let Ok(file) = File::open(weights) else {
+/// The file comes with the names if there are any.
+fn stored(weights: &Path, list: &Path) -> std::io::Result<(HashMap<String, Seen>, Option<File>)> {
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(weights) else {
         if list.is_file() {
             std::fs::remove_file(list)?;
         }
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), None));
     };
     let text = std::fs::read_to_string(list).unwrap_or_default();
     // Something may have ended a run while it wrote the last line.
@@ -381,7 +389,8 @@ fn stored(weights: &Path, list: &Path) -> std::io::Result<HashMap<String, Seen>>
             }
         }
     }
-    Ok(files)
+    let found = (!files.is_empty()).then_some(file);
+    Ok((files, found))
 }
 
 /// A line of the list of [`OnDisk`].
@@ -428,6 +437,7 @@ mod tests {
             list: path("1.list"),
             params: HashSet::new(),
             files: HashMap::new(),
+            found: None,
         };
         let others = [path("2.weights"), path("2.list")];
         others.iter().for_each(|p| std::fs::write(p, [1]).unwrap());
@@ -466,6 +476,7 @@ mod tests {
             list: dir.join("a.list"),
             params: HashSet::new(),
             files: HashMap::new(),
+            found: None,
         };
         std::fs::write(&stored.list, []).unwrap();
         let bytes = 1 << 18;
@@ -506,6 +517,7 @@ mod tests {
             list: list.clone(),
             params: HashSet::new(),
             files: HashMap::new(),
+            found: None,
         };
         for (file, at) in [("one", 0..17), ("two", 17..40)] {
             let parts = [
@@ -515,8 +527,16 @@ mod tests {
             let seen = Seen::from([(("w".to_string(), at.start), vec![1.5, -0.0])]);
             mine.add(file, &parts, seen);
         }
+        // A run that ends in between deletes the file. The one that was read counts.
+        (mine.files, mine.found) = stored(&weights, &list).unwrap();
+        std::fs::remove_file(&weights).unwrap();
+        let mut lies = vec![0; bytes.len()];
+        mine.lay(40, |file| sys::read_exact_at(&file?, &mut lies, 0))
+            .unwrap();
+        assert_eq!(lies, bytes);
+        std::fs::write(&weights, &bytes).unwrap();
         let names = || {
-            let files = stored(&weights, &list).unwrap();
+            let files = stored(&weights, &list).unwrap().0;
             assert!(files.iter().all(|(k, v)| mine.files[k] == *v));
             let mut names: Vec<_> = files.into_keys().collect();
             names.sort();
