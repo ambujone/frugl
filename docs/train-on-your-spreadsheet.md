@@ -47,8 +47,8 @@ frugl chat mail
 ```
 
 `frugl predict` answers a whole file of new texts, one on each line or a table, and writes it with one
-more column. A model of fields also gives a column for each. A new table may have its columns in any
-order: frugl takes those with the names that you gave to `frugl new`. `frugl score` asks about the rows that it kept back and counts the right answers.
+more column. A model of fields also gives a column for each. With [the newest code](install.md#the-newest-code) a new
+table may have its columns in any order: frugl takes those with the names that you gave to `frugl new`. `frugl score` asks about the rows that it kept back and counts the right answers.
 
 ## Let it answer alone when it is sure
 
@@ -143,8 +143,8 @@ For `labels` it prints how many rows each label has. The share of the most commo
 one is the score to beat. If the answers are a few that come again it also prints how many of the rows kept
 back a plain method gets right that only counts words. So you know before you train if you need a model.
 
-**Accepted and refused answers.** Your table may say which answers were good, with yes or no, also as `oui` and `non`, in a
-column `accepted`, `approved` or `rejected`. `frugl new` and `frugl app` then learn the accepted ones only and
+**Accepted and refused answers.** Your table may say which answers were good, with yes or no in a
+column `accepted`, `approved` or `rejected`. With [the newest code](install.md#the-newest-code) you can also write `oui` and `non` there. `frugl new` and `frugl app` then learn the accepted ones only and
 say which rows they left out. A row that says `pending` is left out too. For answers that are texts a column
 `status` with `approved` and `rejected` does the same. For `fields` name those to learn with `--label`. If
 frugl is not sure what a column means it learns every row and tells you what to write.
