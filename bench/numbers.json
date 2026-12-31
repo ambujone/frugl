@@ -488,7 +488,7 @@
     "docs/run-qwen.md": [
       "has 596,049,920 params. Talk to it. The weights are {qwen3} GB"
     ],
-    "docs/skills/frugl/SKILL.md": ["download it once ({smollm2} MB)", "It downloads {qwen3} GB, so ask first"],
+    "docs/skills/frugl/SKILL.md": ["a download of {smollm2} MB. Start with it"],
     "examples/jobs/README.md": ["downloads the model ({qwen3} GB)"]
   }
 }
