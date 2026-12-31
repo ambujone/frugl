@@ -351,15 +351,20 @@ impl Table {
     }
 }
 
-/// The column whose name is in `list`: the first name of it or else the only
-/// one of the others. Never one of `not`.
+/// The column whose name is in `list`: the one with the first name of it or
+/// else the only one of the others. `None` if two could be it. Never one of
+/// `not`.
 pub fn known(names: &[String], list: &[&str], not: &[usize]) -> Option<usize> {
-    let is = |c: &usize, n: &str| names[*c].eq_ignore_ascii_case(n) && !not.contains(c);
-    let all = || 0..names.len();
-    (all().find(|c| is(c, list[0]))).or_else(|| {
-        let mut some = all().filter(|c| list.iter().any(|n| is(c, n)));
-        some.next().filter(|_| some.next().is_none())
-    })
+    let of = |list: &[&str]| -> Vec<usize> {
+        let is = |c: &usize| list.iter().any(|n| names[*c].eq_ignore_ascii_case(n));
+        let all = (0..names.len()).filter(|c| !not.contains(c));
+        all.filter(is).collect()
+    };
+    let first = of(&list[..1]);
+    match first.is_empty() {
+        true => <[usize; 1]>::try_from(of(list)).ok().map(|[c]| c),
+        false => <[usize; 1]>::try_from(first).ok().map(|[c]| c),
+    }
 }
 
 /// Whether `cell` is a number, a date, a code, a link or an address of mail,
