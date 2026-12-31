@@ -1741,11 +1741,7 @@ fn the_smallest_budget_named_on_cuda_fits() {
         let (fits, report) = plan("1KiB");
         assert!(!fits, "{program}");
         assert!(report.contains("not fit: budget 1.00 KiB, "), "{report}");
-        assert_eq!(
-            report.contains(" for matmuls outside the arena\n"),
-            outside,
-            "{report}"
-        );
+        assert_eq!(report.contains(" outside the arena\n"), outside, "{report}");
         let named = report.split("smallest budget that fits is ").nth(1);
         let named = named.and_then(|s| s.split('(').nth(1)?.split(' ').next());
         let named: u64 = named.expect(&report).parse().unwrap();

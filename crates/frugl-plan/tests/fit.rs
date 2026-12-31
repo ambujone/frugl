@@ -346,7 +346,7 @@ fn the_report_counts_memory_outside_the_arena() {
     let (n, total, over) = sizes(best);
     let head = format!(
         "training step does not fit: budget 1.00 KiB, smallest plan {total}, over by {over}\n  \
-         with 1.00 MiB for matmuls outside the arena\n"
+         with 1.00 MiB outside the arena\n"
     );
     assert!(msg.starts_with(&head), "{msg}");
     let tail = format!("smallest budget that fits is {total} ({n} bytes)");
