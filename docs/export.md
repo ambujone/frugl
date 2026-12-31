@@ -104,6 +104,7 @@ python3 scripts/check-gguf.py same smol smollm2-135m.gguf
 frugl fine-tunes the model in a GGUF file, also one that you already run in Ollama. Name it as `ollama list` does:
 
 ```
+curl -fLO https://ambujone.github.io/frugl/cafe/cafe.csv
 frugl new cafe.csv --job answers --model ollama:qwen3:0.6b
 frugl train cafe
 ollama run cafe "Which bus goes to Cafe Lumo?"
