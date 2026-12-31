@@ -27,24 +27,24 @@ pub fn step_time(fit: &Fit, dir: &Path) -> Option<Duration> {
 }
 
 /// The memory that the models of `t` may take that write text with the params
-/// of the file `load` stored as `weights`, if they do not fit in 3/4 of this
-/// computer's and can leave their experts on the disk.
+/// of the file `load` stored as `weights`, if they need more than 7/8 of this
+/// computer's and that file has the experts to leave them on the disk. A model
+/// that fits runs faster with all of them in memory.
 pub fn memory(t: &Trainer, weights: Weights, load: &Path) -> Result<Option<u64>, String> {
     let Some(all) = serve::memory_bytes() else {
         return Ok(None);
     };
-    let [_, room] = rooms(all);
+    let most = all / 8 * 7;
     let params = t.step.params.iter().map(|p| 4 * p.ty.elems() as u64);
-    if params.sum::<u64>() <= room {
+    if params.sum::<u64>() <= most {
         return Ok(None);
     }
     let plan = t.sampling_plan(weights)?;
-    let Some(few) = plan.with_experts(0)?.filter(|_| plan.chat_bytes() > room) else {
+    let Some(few) = plan.with_experts(0)?.filter(|_| plan.chat_bytes() > most) else {
         return Ok(None);
     };
-    // A model that frugl has to round first runs in memory if it can.
-    let there = plan.chat_bytes() > all || t.open_from(load)?.hold_experts(&few);
-    Ok(there.then_some(room))
+    let held = t.open_from(load)?.hold_experts(&few);
+    Ok(held.then_some(rooms(all)[1]))
 }
 
 /// Says that the experts of `sampler`, a model of `t` that writes `rows` texts

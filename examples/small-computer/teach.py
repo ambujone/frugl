@@ -17,7 +17,7 @@ To stop it press Ctrl-C. The same command goes on where the last save was.
     --steps N       64 requests each, 30 by default
     --memory SIZE   what frugl plans for, such as 5GiB. frugl picks it if not given
 """
-import argparse, io, json, os, platform, random, re, shutil, subprocess, sys, tarfile, threading, time
+import argparse, io, json, os, platform, random, re, shlex, shutil, subprocess, sys, tarfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -235,8 +235,9 @@ def main():
     print(json.dumps(result, indent=1))
     if code:
         stop("the run ended early. The same command goes on from its last save")
-    print(f'Ask it with: cd {os.getcwd()} && XDG_CACHE_HOME={os.environ["XDG_CACHE_HOME"]} {frugl} chat home.frugl '
-          f'--load home.ck --tokenizer {os.path.join(q4, "tokenizer.json")}')
+    ask = [f"XDG_CACHE_HOME={shlex.quote(os.environ['XDG_CACHE_HOME'])}", shlex.quote(frugl)]
+    ask += ["chat home.frugl --load home.ck --tokenizer", shlex.quote(os.path.join(q4, "tokenizer.json"))]
+    print(f"Ask it with: cd {shlex.quote(os.getcwd())} && {' '.join(ask)}")
 
 
 if __name__ == "__main__":

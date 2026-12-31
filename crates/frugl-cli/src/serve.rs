@@ -2711,6 +2711,14 @@ pub fn command(path: &str, args: &[String]) -> Result<(), String> {
         hub::local_checked(model, need, |dir| {
             let f = fit_serving(dir, o, context, &budget, image_tokens, rows, false)?;
             f.0.takes_adapter(o)?;
+            // The files that would come now have no expert in 4 bits.
+            if f.1.experts > 0 && o.device() == Device::Cpu {
+                return Err(format!(
+                    "the model does not fit in {}. In 4 bits its experts stay on the disk: \
+                     frugl serve $(frugl download {model} --weights q4) --weights q4",
+                    budget.text(budget.limit.unwrap_or(0))
+                ));
+            }
             fitted = Some(f);
             Ok(())
         })
