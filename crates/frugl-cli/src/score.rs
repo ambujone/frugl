@@ -241,11 +241,13 @@ pub fn command(path: &str, src: &str, m: &Module, args: &[String]) -> Result<(),
         }
         (Some(sort), ..) => Some(Texts::open(sort, text.map(String::as_str), &table::ADDED)?),
     };
+    let texts = sort.map_or(Vec::new(), |dir| crate::predict::files_in(Path::new(dir)));
     for (option, out) in [("-o", out), ("--page", page)] {
         if let Some(out) = out {
             let mut read = vec![load, files.asked()];
             read.extend(other);
             read.extend(sort.map(Path::new));
+            read.extend(texts.iter().map(PathBuf::as_path));
             read.extend(old.iter().map(PathBuf::as_path));
             check_output(option, out, (path, m), &o, &read)?;
             if last.is_some_and(|dir| is_in(out, dir)) {

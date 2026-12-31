@@ -285,6 +285,35 @@ fn score_counts_the_right_answers_from_lines() {
     assert!(err.contains("bad.txt:2: no \" > \" between"), "{err}");
 }
 
+/// `-o` never takes the place of a text that the command reads from a folder.
+#[test]
+fn an_output_replaces_no_text_of_a_folder() {
+    let d = Dir::new("predict-folder");
+    d.write("pairs.txt", PAIRS);
+    let data = r#"train = lines("pairs.txt", B, T, answer_after = " > ")"#;
+    let prog = d.tiny("tiny.frugl", data);
+    let ck = d.path("tiny.ck");
+    train(&prog, &ck, &["--steps", "1"]);
+    let folder = d.path("texts");
+    std::fs::create_dir(&folder).unwrap();
+    let text = d.write("texts/a.txt", "sea?");
+    let test = d.write("test.txt", "sea? > salt\n");
+    let ways: [&[&str]; 2] = [
+        &["predict", &prog, &folder],
+        &[
+            "score", &prog, "--test", &test, "--wrong", "5", "--sort", &folder,
+        ],
+    ];
+    for way in ways {
+        let more = ["--load", &ck, "--backend", "interp", "-o", &text];
+        let run = frugl(&[way, &more].concat(), "");
+        assert!(!run.status.success(), "{run:?}");
+        let err = stderr(run);
+        assert!(err.contains("a.txt would replace a file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&text).unwrap(), "sea?");
+    }
+}
+
 /// `frugl predict -o` writes each row as soon as it has its answer, so a run
 /// that is stopped halfway keeps those that are done.
 #[test]
